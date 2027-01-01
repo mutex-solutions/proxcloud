@@ -159,7 +159,7 @@ function Sites({ ids, fleet, nameOf }: { ids: string[]; fleet: Fleet; nameOf: (i
     <section aria-labelledby="runner-sites">
       <h2 id="runner-sites" className="text-eyebrow mb-3">Providers</h2>
       <p className="mb-2 text-sm text-muted-foreground">Admission as of the last start of the API. {fleet.live} runner VMs exist now.</p>
-      <Table>
+      <Table aria-label="Runner providers">
         <TableHeader><TableRow><TableHead>Provider</TableHead><TableHead>Admission</TableHead><TableHead>VMs on each node</TableHead></TableRow></TableHeader>
         <TableBody>
           {ids.map((id) => (
@@ -180,7 +180,7 @@ function Pools({ pools, nameOf }: { pools: Pool[]; nameOf: (id: string) => strin
   return (
     <section aria-labelledby="runner-pools">
       <h2 id="runner-pools" className="text-eyebrow mb-3">Pools</h2>
-      <Table>
+      <Table aria-label="Runner pools">
         <TableHeader><TableRow>
           <TableHead>Pool</TableHead><TableHead>Project</TableHead><TableHead>Provider</TableHead><TableHead>State</TableHead>
           <TableHead>VMs now</TableHead><TableHead>Idle target / maximum</TableHead><TableHead>Jobs waiting</TableHead><TableHead>Failed boots</TableHead>

@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from "react"
-import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { Copy, Eye, EyeOff, KeyRound, MoreHorizontal, Plus, RefreshCw, RotateCw } from "lucide-react"
@@ -85,8 +85,13 @@ export default function S3KeysPage() {
     void qc.invalidateQueries({ queryKey: ["s3-credentials", pid] })
   }
 
+  const createKey = ["create-s3-key", pid]
+  const creating = useIsMutating({ mutationKey: createKey }) > 0
   const create = useMutation({
-    mutationFn: () => apiFetch<S3Key>(`/project/${pid}/s3-keys`, { method: "POST", body: { name: name.trim() } }),
+    mutationKey: createKey,
+    mutationFn: async () => {
+      await apiFetch(`/project/${pid}/s3-keys`, { method: "POST", body: { name: name.trim() } })
+    },
     onSuccess: () => {
       toast.success("Access key created")
       setCreateOpen(false)
@@ -266,7 +271,7 @@ export default function S3KeysPage() {
             <PlainField label="Access key" value={creds.data.accessKey} />
             <SecretField label="Secret key" value={creds.data.secretKey} />
           </div>
-          <pre className="mt-4 overflow-x-auto bg-muted p-3 font-mono text-xs">
+          <pre className="mt-4 bg-muted p-3 font-mono text-xs break-all whitespace-pre-wrap">
 {`aws --endpoint-url ${creds.data.s3Endpoint} s3 ls`}
           </pre>
         </Card>
@@ -317,8 +322,8 @@ export default function S3KeysPage() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button>
-            <Button onClick={() => create.mutate()} disabled={!name.trim() || create.isPending}>
-              {create.isPending ? "Creating…" : "Create key"}
+            <Button onClick={() => !qc.isMutating({ mutationKey: createKey }) && create.mutate()} disabled={!name.trim() || creating}>
+              {creating ? "Creating…" : "Create key"}
             </Button>
           </DialogFooter>
         </DialogContent>

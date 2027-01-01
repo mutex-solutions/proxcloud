@@ -18,6 +18,8 @@ Head to **System → Price plans** and create one.
 
 You can clone an existing plan, which duplicates all of its rules — the fastest way to spin up a customer-specific variant of your standard pricing. A rule saved by an old version with a time unit or a resource type that ProxCloud does not know never bills, and the clone is refused until you correct or delete it; the message names the rule.
 
+If the console loses the reply when you create or clone a plan or add a rule, it closes the form and refreshes the list. **Check the list before trying again.** Clear any search filter and wait for a successful refresh. Names are not unique. Check the plan ID and rule details: two matching rules can charge twice. The console does not remove duplicates left by earlier submissions.
+
 ### Which plans charge a customer
 
 Open **Client area → Billing profiles**, choose a profile and open **Price plans**. You can assign enabled `SCOPED` plans. Review the **Include public price plans** setting before assigning one. Profiles created automatically for an organization start with it on. Profiles without a saved setting show it as off. Assigning or removing a plan does not change the switch.

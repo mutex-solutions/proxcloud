@@ -259,7 +259,7 @@ export function AdminShell() {
             <Button variant="ghost" size="sm" asChild>
               <NavLink to="/docs">
                 <BookOpen className="size-4" />
-                <span className="hidden md:inline">Docs</span>
+                <span className="max-md:sr-only">Docs</span>
               </NavLink>
             </Button>
             <ThemeMenu />

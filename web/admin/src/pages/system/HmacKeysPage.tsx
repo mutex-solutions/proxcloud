@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react"
+import { useMemo, useRef, useState } from "react"
+import { useBeforeUnload, useBlocker } from "react-router-dom"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { Check, Copy, KeyRound, MoreHorizontal, Plus, Trash2 } from "lucide-react"
@@ -42,15 +43,19 @@ function CopyField({ label, value }: { label: string; value: string }) {
     <div>
       <Label className="text-xs text-muted-foreground">{label}</Label>
       <div className="mt-1 flex items-center gap-2">
-        <code className="min-w-0 flex-1 truncate border bg-muted/50 px-2 py-1.5 font-mono text-xs">{value}</code>
+        <code className="min-w-0 flex-1 border bg-muted/50 px-2 py-1.5 font-mono text-xs break-all select-all">{value}</code>
         <Button
           variant="outline"
           size="icon"
           className="size-8 shrink-0"
-          onClick={() => {
-            void navigator.clipboard.writeText(value)
-            setCopied(true)
-            setTimeout(() => setCopied(false), 1500)
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(value)
+              setCopied(true)
+              setTimeout(() => setCopied(false), 1500)
+            } catch {
+              toast.error(`Couldn't copy ${label}. Select and copy it manually.`)
+            }
           }}
           aria-label={`Copy ${label}`}
         >
@@ -110,16 +115,33 @@ export default function HmacKeysPage() {
     onError: (e) => toast.error((e as Error).message),
   })
 
-  const generate = useMutation({
-    mutationFn: () => apiFetch<GeneratedKey>(PATH, { method: "POST", body: { description } }),
-    onSuccess: (key) => {
+  // Protect the page from the click through acknowledgement. Only the open
+  // reveal dialog needs the secret; do not retain it in the mutation cache.
+  const unsaved = useRef(false)
+  const [generating, setGenerating] = useState(false)
+  useBlocker(() => unsaved.current)
+  useBeforeUnload((event) => {
+    if (unsaved.current) event.preventDefault()
+  })
+
+  async function generate() {
+    if (unsaved.current) return
+    unsaved.current = true
+    setGenerating(true)
+    try {
+      const key = await apiFetch<GeneratedKey>(PATH, { method: "POST", body: { description } })
+      if (!key?.secretKey) throw new Error("No secret returned. Check the key list before trying again.")
       setGenOpen(false)
       setDescription("")
-      setGenerated(key) // reveal the secret once
-      qc.invalidateQueries({ queryKey: ["admin-list", PATH] })
-    },
-    onError: (e) => toast.error((e as Error).message),
-  })
+      setGenerated(key)
+    } catch (error) {
+      unsaved.current = false
+      toast.error((error as Error).message)
+    } finally {
+      setGenerating(false)
+      void qc.invalidateQueries({ queryKey: ["admin-list", PATH] })
+    }
+  }
 
   const columns = useMemo<ColumnDef<HmacKey, any>[]>(
     () => [
@@ -203,8 +225,8 @@ export default function HmacKeysPage() {
       <MCPReachCard />
 
       {/* Generate dialog */}
-      <Dialog open={genOpen} onOpenChange={(o) => !o && setGenOpen(false)}>
-        <DialogContent>
+      <Dialog open={genOpen} onOpenChange={(o) => !o && !generating && setGenOpen(false)}>
+        <DialogContent showCloseButton={!generating}>
           <DialogHeader>
             <DialogTitle>Generate API key</DialogTitle>
             <DialogDescription>
@@ -216,23 +238,24 @@ export default function HmacKeysPage() {
             <Label htmlFor="desc">Description (optional)</Label>
             <Input
               id="desc"
+              disabled={generating}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="e.g. billing export script"
             />
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setGenOpen(false)}>Cancel</Button>
-            <Button onClick={() => generate.mutate()} disabled={generate.isPending}>
-              {generate.isPending ? "Generating…" : "Generate key"}
+            <Button variant="outline" disabled={generating} onClick={() => setGenOpen(false)}>Cancel</Button>
+            <Button onClick={() => void generate()} disabled={generating}>
+              {generating ? "Generating…" : "Generate key"}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
       {/* Reveal-once dialog */}
-      <Dialog open={!!generated} onOpenChange={(o) => !o && setGenerated(null)}>
-        <DialogContent>
+      <Dialog open={!!generated}>
+        <DialogContent showCloseButton={false} className="max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Save your API key</DialogTitle>
             <DialogDescription>
@@ -246,7 +269,10 @@ export default function HmacKeysPage() {
             </div>
           ) : null}
           <DialogFooter>
-            <Button onClick={() => setGenerated(null)}>I've saved it</Button>
+            <Button onClick={() => {
+              unsaved.current = false
+              setGenerated(null)
+            }}>I've saved it</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

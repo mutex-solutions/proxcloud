@@ -27,6 +27,7 @@ export function VaultPricing({ providerId, canManage, metering }: { providerId?:
   const billing = useQuery({ queryKey: ["vault-price-currency"], queryFn: () => readEffectiveBaseCurrency(apiFetch), enabled: canRead && canReadCurrency, retry: false })
   const currency = canReadCurrency && billing.data || "billing currency"
   const create = useMutation({
+    mutationKey: queryKey,
     mutationFn: async (rule: NonNullable<ReturnType<typeof vaultPriceRule>>) => {
       const current = await readVaultPrice(apiFetch, providerId)
       if (current.plan?.id !== rule.pricePlanId || current.rules.length) throw new Error("The applicable price plans changed. Review the current rate before trying again.")
@@ -61,7 +62,7 @@ export function VaultPricing({ providerId, canManage, metering }: { providerId?:
             <Input id={`${id}-key`} inputMode="decimal" value={keyMonth} onChange={(e) => setKeyMonth(e.target.value)} placeholder={currency === "USD" ? "1.00" : undefined} /></div>
         </div>
         {!rule && secretMonth.trim() && keyMonth.trim() && <p>Enter nonnegative amounts with up to four decimal places.</p>}
-        <Button type="button" disabled={!rule || create.isPending || price.isFetching} onClick={() => rule && create.mutate(rule)}>Add Vault rate</Button>
+        <Button type="button" disabled={!rule || create.isPending || price.isFetching} onClick={() => rule && !qc.isMutating({ mutationKey: queryKey }) && create.mutate(rule)}>Add Vault rate</Button>
       </>}
     </>}
     {create.isError && <p role="alert">Adding the rate was not confirmed. Check the current rates before trying again.</p>}

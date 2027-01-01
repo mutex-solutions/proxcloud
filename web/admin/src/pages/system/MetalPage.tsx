@@ -437,7 +437,7 @@ function Settings({ site, open }: { site: Site; open: (s: Step) => void }) {
     request: (v) => ({ method: "PUT", path: `/projects/${encodeURIComponent(v("project"))}/limit`, body: { max_machines: Number(v("max")) } }),
   }
   return (
-    <div className="grid gap-6">
+    <div className="grid grid-cols-1 gap-6">
       <Card>
         <CardHeader><CardTitle className="text-base">Site file</CardTitle><CardDescription>Read when the API starts. Change the file and restart the API to change these values.</CardDescription></CardHeader>
         <CardContent>

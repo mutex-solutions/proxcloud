@@ -19,11 +19,24 @@ async function openFunds(page: Page, summary: { status: string; [k: string]: unk
     if (path === "/project") return ok([{ id: "p1", name: "p1", status: "DISABLED", services: [] }])
     if (path === "/project/p1") return ok({ id: "p1", name: "p1", status: "DISABLED", services: [] })
     if (path === "/project/p1/billing") return ok({ id: "bp", currency: "USD", ...("hasBillingDetails" in summary ? { balance: 0, accountCredit: 0, promotionalCredit: 0 } : {}), ...summary })
-    if (path === "/payment/bp/gateway" || path === "/card/bp") return ok([])
+    if (path === "/bill/bp/b1") return ok({ id: "b1", status: "OPEN", invoiceCurrency: "USD", items: [{ name: "Compute instance", resourceType: "SERVER" }] })
+    if (path === "/payment/bp/gateway" || path === "/card/bp" || path === "/collect-transactions/bp/bill/b1") return ok([])
     return route.fulfill({ status: 404, headers: CORS, json: { errors: { code: 404, message: "not found" } } })
   })
   await page.goto(`/p/p1/${at}`)
 }
+
+test("bill line items scroll by keyboard only while wider than the page", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await openFunds(page, { status: "ACTIVE" }, "billing/history/bills/b1")
+  const items = page.getByRole("region", { name: "Line items" })
+  await expect(items).toHaveAttribute("tabindex", "0")
+  await items.press("ArrowRight")
+  await expect.poll(() => items.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0)
+  await page.setViewportSize({ width: 1280, height: 844 })
+  await expect(items).toHaveCount(0)
+  await expect(page.getByRole("table", { name: "Line items" })).toBeVisible()
+})
 
 const amount = (page: Page) => page.getByLabel("Amount", { exact: false })
 

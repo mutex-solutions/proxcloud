@@ -43,6 +43,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { apiFetch } from "@/lib/api"
 import { fmtMoney } from "@/lib/format"
 import { useAdminGet, useAdminList } from "@/lib/hooks"
+import { usePricePlanSave } from "./usePricePlanSave"
 
 type PricePlan = {
   id: string
@@ -306,12 +307,12 @@ function AdjRuleDialog({
   planId,
   rule,
   onClose,
-  onSaved,
+  listPath,
 }: {
   planId: string
   rule?: AdjRule
   onClose: () => void
-  onSaved: () => void
+  listPath: string
 }) {
   const [name, setName] = useState(rule?.name ?? "")
   const [description, setDescription] = useState(rule?.description ?? "")
@@ -321,7 +322,9 @@ function AdjRuleDialog({
   const setTier = (i: number, patch: Partial<AdjTierForm>) =>
     setTiers((ts) => ts.map((t, j) => (j === i ? { ...t, ...patch } : t)))
 
-  const save = useMutation({
+  const save = usePricePlanSave({
+    listPath,
+    close: onClose,
     mutationFn: () => {
       const body: Record<string, unknown> = {
         name,
@@ -340,10 +343,7 @@ function AdjRuleDialog({
     },
     onSuccess: () => {
       toast.success(rule ? "Adjustment rule updated" : "Adjustment rule created")
-      onSaved()
-      onClose()
     },
-    onError: (e: Error) => toast.error(e.message),
   })
 
   const tiersOk =
@@ -565,10 +565,10 @@ function AdjustmentRulesTab({ planId }: { planId: string }) {
       )}
 
       {createOpen ? (
-        <AdjRuleDialog planId={planId} onClose={() => setCreateOpen(false)} onSaved={() => void invalidate()} />
+        <AdjRuleDialog planId={planId} onClose={() => setCreateOpen(false)} listPath={listPath} />
       ) : null}
       {toEdit ? (
-        <AdjRuleDialog planId={planId} rule={toEdit} onClose={() => setToEdit(null)} onSaved={() => void invalidate()} />
+        <AdjRuleDialog planId={planId} rule={toEdit} onClose={() => setToEdit(null)} listPath={listPath} />
       ) : null}
 
       <Dialog open={!!toDelete} onOpenChange={(o) => !o && setToDelete(null)}>
@@ -605,7 +605,7 @@ export default function PricePlanDetailPage() {
 
   const { data: plan, isLoading: planLoading, error: planError } = useAdminGet<PricePlan>(`/admin/price-plan/${id}`, !!id)
   const rulesPath = `/admin/price-plan/${id}/rule`
-  const { data: rulesEnv, isLoading: rulesLoading } = useAdminList<Rule>(rulesPath, !!id)
+  const { data: rulesEnv, isLoading: rulesLoading, error: rulesError } = useAdminList<Rule>(rulesPath, !!id)
   const rules = rulesEnv?.data ?? []
 
   const { data: typesEnv } = useAdminList<ResourceType>("/admin/price-plan/resource-types")
@@ -623,7 +623,9 @@ export default function PricePlanDetailPage() {
 
   const selectedType = resourceTypes.find((t) => t.resourceType === resourceType)
 
-  const createRule = useMutation({
+  const createRule = usePricePlanSave({
+    listPath: rulesPath,
+    close: () => setAddOpen(false),
     mutationFn: () =>
       apiFetch("/admin/price-plan/rule", {
         method: "POST",
@@ -637,14 +639,11 @@ export default function PricePlanDetailPage() {
       }),
     onSuccess: () => {
       toast.success("Rule added")
-      setAddOpen(false)
       setName("")
       setResourceType("")
       setAttribute("")
       setPrice("")
-      void invalidateRules()
     },
-    onError: (e: Error) => toast.error(e.message),
   })
 
   const [toDelete, setToDelete] = useState<Rule | null>(null)
@@ -781,7 +780,7 @@ export default function PricePlanDetailPage() {
         </TabsList>
 
         <TabsContent value="rules" className="mt-4">
-          {!rulesLoading && !rules.length ? (
+          {!rulesLoading && !rulesError && !rules.length ? (
             <EmptyState
               icon={Ruler}
               title="No rules yet"
@@ -797,6 +796,7 @@ export default function PricePlanDetailPage() {
               columns={ruleColumns}
               data={rules}
               isLoading={rulesLoading}
+              error={rulesError}
               searchPlaceholder="Search rules…"
               getRowId={(r) => r.id}
             />

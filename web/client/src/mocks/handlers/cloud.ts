@@ -592,7 +592,7 @@ on("POST /project/:pid/cloud/:resourceId/upload-bucket-file", ({ query }) => {
 
 on("GET /project/:pid/s3-credentials", () => ({ data: s3Credentials }))
 on("POST /project/:pid/s3-credentials/rotate", () => ({ data: {} }))
-on("GET /project/:pid/s3-keys", () => ({ data: db.s3Keys }))
+on("GET /project/:pid/s3-keys", () => ({ data: [...db.s3Keys] }))
 on("POST /project/:pid/s3-keys", ({ opts }) => {
   const key = {
     id: db.nextId("s3k"),
