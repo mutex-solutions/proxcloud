@@ -4346,6 +4346,7 @@ While the status of a provider is `DISABLED`, a request that makes or enlarges s
 `This location takes no new work now.`, whatever `config.notOffered` says. This covers:
 
 - every `POST /api/v1/project/{id}/cloud` except a `KEYPAIR`, which belongs to the account. Restores and clones into a new server or database, imports of a server, images, networks and security groups are included;
+- `RETRY`, `SET_VALUES` or `UPDATE` on an app when a failed server create needs a replacement. If the provider is enabled but `compute` is not offered, these requests return `403` instead. Neither refusal queues a run. Repairs that reuse the app's servers still work;
 - an order of a physical server;
 - `POST /api/v1/project/{id}/s3-keys` for a new key. Listing, rotating and deleting existing keys still work;
 - `SET_QUOTA` on a bucket if it raises or removes either the byte limit or the object count limit, even if it lowers the other. Adding a limit to an unlimited bucket is allowed;

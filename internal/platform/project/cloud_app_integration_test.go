@@ -35,6 +35,61 @@ func (appZone) Records(context.Context) ([]powerdns.RRSet, error) {
 	return []powerdns.RRSet{{Name: "www.example.org.", Type: "A", TTL: 300, Records: []powerdns.Record{{Content: "203.0.113.9"}}}}, nil
 }
 
+func TestAppRunReplacementOffer(t *testing.T) {
+	ctx := t.Context()
+	db, jobs := serverJobDB(ctx, t, map[string]int{"p1": 3})
+	h := serverJobHandler(ctx, t, db, jobs, "https://example.invalid")
+	_, row, a := appGuardRows(t, h)
+	failed, err := h.cloud.Insert(ctx, &cloud.CloudResource{ProjectID: row.ProjectID, ServiceID: row.ServiceID, Type: cloud.TypeServer,
+		ExternalID: cloud.BuildNamePrefix + "failed", Data: map[string]any{"server": pgdoc.M{"status": "ERROR"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Installed, a.Status = false, "FAILED"
+	a.Roles = append(a.Roles, appRole{Name: "worker", ServerRowID: failed.ID})
+	queue := func(reason string) error {
+		return db.WithTx(ctx, func(tc context.Context) error {
+			return h.appQueueRun(tc, row, a, &appInstance{RowID: row.ID}, reason)
+		})
+	}
+	provider := func(status string, closed ...string) {
+		t.Helper()
+		if ok, err := db.C("externalService").SetByID(ctx, row.ServiceID, pgdoc.M{"status": status, "config.notOffered": closed}, nil); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+	}
+	for _, reason := range []string{"install", "settings", "update"} {
+		provider("PUBLIC", "compute")
+		if err := queue(reason); errStatus(err) != 403 {
+			t.Fatalf("%s without compute: got %v, want 403", reason, err)
+		}
+		provider("DISABLED")
+		if err := queue(reason); errStatus(err) != 503 {
+			t.Fatalf("%s on disabled provider: got %v, want 503", reason, err)
+		}
+	}
+	var queued, servers int
+	err = db.Pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM durable_job),
+		(SELECT count(*) FROM "cloudResource" WHERE doc->>'type'='SERVER')`).Scan(&queued, &servers)
+	if err != nil || queued != 0 || servers != 2 {
+		t.Fatalf("got %d jobs, %d servers: %v", queued, servers, err)
+	}
+	provider("PUBLIC")
+	if err := queue("install"); err != nil {
+		t.Fatal(err)
+	}
+	provider("DISABLED")
+	a.Roles, a.Installed = a.Roles[:1], true
+	if err := queue("repair"); err != nil {
+		t.Fatal(err)
+	}
+	// A successful create can be waiting for the app to read its UUID.
+	a.Installed, a.Roles[0].UUID = false, ""
+	if err := queue("install"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAppCreate(t *testing.T) {
 	ctx := t.Context()
 	logs := logged(t)

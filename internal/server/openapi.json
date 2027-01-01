@@ -12912,13 +12912,13 @@
      "401": {
       "$ref": "#/components/responses/Unauthorized"
      },
-      "403": {"$ref": "#/components/responses/Error"},
+      "403": {"$ref": "#/components/responses/Error", "description": "Forbidden. APP RETRY, SET_VALUES and UPDATE cannot replace a failed server create where compute is not offered."},
       "404": {"$ref": "#/components/responses/Error"},
      "409": {
       "$ref": "#/components/responses/Error"
      },
       "501": {"$ref": "#/components/responses/Error"},
-      "503": {"$ref": "#/components/responses/Error", "description": "Service unavailable. On a disabled object store, SET_QUOTA cannot raise or remove a bucket's byte or object count limit."},
+      "503": {"$ref": "#/components/responses/Error", "description": "Service unavailable. On a disabled provider, APP RETRY, SET_VALUES and UPDATE cannot replace a failed server create. Repairs on existing servers are allowed. On a disabled object store, SET_QUOTA cannot raise or remove a bucket's byte or object count limit."},
      "default": {
       "$ref": "#/components/responses/Error"
      }
