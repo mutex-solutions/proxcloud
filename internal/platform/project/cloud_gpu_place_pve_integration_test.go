@@ -52,6 +52,7 @@ type gpuFake struct {
 	did                         []string // what was done to VMs: "POST 101/status/stop"
 	clones                      int      // how many were asked for
 	rebuildDonor                string
+	built                       bool   // the last clone is a create's server, not a rebuild's donor
 	refuse                      string // the path that answers an error
 }
 
@@ -113,7 +114,8 @@ func (f *gpuFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		say("200")
 	case p == "/nodes/pve1/qemu/9000/clone":
 		f.clones++
-		if name := r.FormValue("name"); strings.HasPrefix(name, "pc-img-build-rjob-") {
+		name := r.FormValue("name")
+		if f.built = !strings.HasPrefix(name, "pc-img-build-rjob-"); !f.built {
 			f.rebuildDonor = name
 		}
 		if f.cloned != nil {
@@ -129,7 +131,7 @@ func (f *gpuFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		say(upid)
 	case f.rebuildDonor != "" && p == "/nodes/pve1/qemu/200/config":
 		say(map[string]any{"name": f.rebuildDonor, "scsi0": "local:vm-200-disk-0,size=10G"})
-	case r.Method == http.MethodGet && p == "/nodes/pve1/qemu/200/config" && r.URL.Query().Get("current") == "1":
+	case r.Method == http.MethodGet && p == "/nodes/pve1/qemu/200/config" && r.URL.Query().Get("current") == "1" && !f.built:
 		w.WriteHeader(http.StatusNotFound)
 	case r.Method == http.MethodDelete && p == "/nodes/pve1/qemu/200" && f.rebuildDonor != "":
 		f.rebuildDonor = ""

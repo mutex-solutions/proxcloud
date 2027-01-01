@@ -762,6 +762,23 @@ price or quota of its own. Its servers, disks and public addresses count as usua
   `form` (secret fields), `generated` and `log` are sealed separately with `keyId` and authenticated
   against the project, app and field. They never enter the cloud row or its history.
 
+`data.app.roles` names each server by its row ID and, once a run has read them, by VM number (`serverId`), SMBIOS
+`uuid` and exact address allocations (`addresses`: allocation ID and `createdAt`). A delete goes by these, never by
+the number alone, and takes a role out of the list only when its server, disks and addresses are gone.
+
+### A `SERVER` row whose create failed
+
+Until it is deleted or a day has passed, the row (external ID `pc-build-…`, status `ERROR`) also has:
+
+- `data.createFailure`: the code the create job ended with.
+- `data.createUncertain`: `true` when a VM may be left.
+- `data.createBuild`: `{name, vmid, uuid, started}`, with `createUncertain` only. It is the clone's build name, its
+  number (0: none was given), its UUID (empty until the clone ended) and the start of the attempt. It is absent when
+  an earlier release ran the build and kept no UUID.
+
+When such a row has gone to `cloudResourceHistory` before its create ended, the create writes the same fields there, so
+that the delete of an app still finds the VM it has to remove.
+
 ### `cloudResourceHistory`
 A soft-delete archive: when a cached resource is removed, a history row is
 written (idempotent per `cloudResourceId`) so recreation can be detected and its last interval billed. A row of type
@@ -810,6 +827,7 @@ given the address ([Several Proxmox clusters](cloud-integration.md#several-proxm
 | `projectId` | string FK → `project` | |
 | `serverId` | string | the server's `externalId` (VMID) |
 | `nic` | string | the VM NIC holding it (`net1`) |
+| `rowId` | string | optional: the `SERVER` row it was allocated for; stays true when the number is another VM's |
 | `createdAt` | time | |
 
 ### `networkPeering`

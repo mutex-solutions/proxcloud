@@ -79,7 +79,7 @@ func TestOpenAPICloudCoreOperations(t *testing.T) {
 			op := cloudCoreObject(t, doc, "paths", cloudCorePath+tc.suffix, tc.method)
 			res := cloudCoreObject(t, op, "responses")
 			want := []string{tc.code}
-			if tc.name == "create" {
+			if tc.name == "create" || tc.name == "resource action" {
 				want = append(want, "202")
 			}
 			var codes []string
@@ -135,6 +135,7 @@ func TestOpenAPICloudCoreWireShapes(t *testing.T) {
 			`{"data":{"result":true}}`, `{"data":{"result":"UPDATING","backupStarted":false,"credentials":{}}}`, `{"data":{"result":[{"name":"one"}]}}`,
 			`{"data":{"result":{"rules":"unavailable"}}}`, `{"data":{"result":{"kubeconfig":"example"}}}`, `{"data":{"id":"lb","type":"LOAD_BALANCER"}}`,
 		}, []string{`{"result":false}`, `{"data":[]}`, `{"data":{"unknown":true}}`}},
+		{"accepted app actions return the app row", "post", "/{resourceId}/action", "202", []string{`{"data":{"id":"row","type":"APP"}}`}, []string{`{"data":{"type":"APP"}}`, `{"data":{"id":"row","type":"SERVER"}}`}},
 		{"detail still validates provider-specific fields", "get", "/{resourceId}", "200", []string{
 			`{"data":{"type":"SERVER","data":{"server":{"networkIds":{"net0":"my-net"},"securityGroupIds":"unavailable"}}}}`,
 			`{"data":{"type":"BUCKET","data":{"objectLockEnabled":true,"objectLockReadback":"live"}}}`,

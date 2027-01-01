@@ -501,11 +501,11 @@ Apps ship with the release and are off by default. In the operator console, go t
 Before offering an app, set up the locations where customers will install it:
 
 - Publish the `debian-13` image with the QEMU guest agent. Check the app's requirements for any other images it needs.
-- Provide a network with platform-managed addresses and, for public apps, a public network. The app's servers need outbound internet access to the listed download hosts. Apps can reach public addresses only, so a private package mirror will not work.
+- Provide a network with platform-managed addresses and, for public apps, a public network. Apps with one private server can also use DHCP. The app's servers need outbound access to the listed download hosts. They cannot use a private package mirror.
 - Enable the Proxmox firewall at the datacenter and on every eligible node. Configure the portal's encryption key.
-- Configure a certificate authority for apps that use certificates. To offer names of this cloud, configure a DNS provider with a site zone.
+- Configure a certificate authority and keep certificate-order maintenance enabled for apps that use certificates. To offer names of this cloud, configure a DNS provider with a site zone.
 
-Turning an offer off stops new installs. Installed apps continue to run and can still be changed or deleted. If you restore an app server in Proxmox, have the customer choose **Repair** on their app page to reapply its settings. If a failed install says an operator has to look, find the VM named in the failed server's row and verify its identity before touching it. Decide whether to remove it in Proxmox, then delete the app from the project.
+Turning an offer off stops new orders. Queued installs continue, and customers can still change, repair, update or delete installed apps. Updates use the version shipped with the release and keep the existing servers. Ask customers to back up their servers first: an update does not take a snapshot or roll back on failure. If you restore an app server in Proxmox, have the customer choose **Repair** on their app page to reapply its settings. If a failed install says an operator has to look, find the VM named in the failed server's row and verify its identity before touching it. Decide whether to remove it in Proxmox, then delete the app from the project.
 
 ---
 

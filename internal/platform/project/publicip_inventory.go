@@ -19,6 +19,9 @@ func (r *PublicIPRepo) ReleaseIfUnchanged(ctx context.Context, expected PublicIP
 	if expectedServer == nil || expectedServer.ID == "" || expectedServer.ServiceID != expected.ServiceID || expectedServer.ProjectID != expected.ProjectID || expectedServer.ExternalID != expected.ServerID || expected.BeforeRow || expected.NIC == ReservedNIC || expected.OwnedByLB() || expected.OwnedByMetal() {
 		return false, nil
 	}
+	if held, err := r.appHolds(ctx, expected.ProjectID); err != nil || expected.in(held) {
+		return false, err
+	}
 	db := r.col.DB()
 	for _, name := range []string{"cloudResource", "cloudResourceHistory", "pvePublicIp"} {
 		if err := db.C(name).Ensure(ctx); err != nil {

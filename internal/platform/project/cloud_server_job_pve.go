@@ -631,7 +631,11 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 	// What a run that stopped left.
 	if b.BuildName != "" {
 		began := time.Now().UTC()
-		vmid, err := ps.RemoveBuild(ctx, b.ProjectID, b.BuildName, b.VMID)
+		clone := ctx
+		if uuid := b.vmUUID(); uuid != "" {
+			clone = pve.WithServerIdentity(ctx, uuid)
+		}
+		vmid, err := ps.RemoveBuild(clone, b.ProjectID, b.BuildName, b.VMID)
 		var cr *cloud.CloudResource
 		// The server gets its name after its uuid is recorded: with none, the run named no server, unless it was an
 		// earlier release's. Such a run's server cannot be told from another create's of the same name.
@@ -744,7 +748,7 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 		seed.UserData = h.seeds.enc.Decrypt(seed.UserData)
 		plan.Seed = &seed
 	}
-	cr, err := h.pveRunPlan(ctx, ps, es, proj, &plan, nil)
+	cr, err := h.pveRunPlan(allocateFor(ctx, b.RowID), ps, es, proj, &plan, nil)
 	if ctx.Err() != nil {
 		return ctx.Err() // the lease is lost: the job's owner takes it from here
 	}
@@ -874,6 +878,11 @@ func (h *Handler) finishServerJob(ctx context.Context, jobs *durablejobs.Store, 
 				return err
 			}
 		}
+		if !published { // an app's delete looks there for the VM that the sync gives a row of its own
+			if err := h.cloud.SetArchivedPending(tc, b.RowID, failedServerData(b, serverCreateFailed, "row_gone", true)); err != nil {
+				return err
+			}
+		}
 		if b.ClaimedGPU {
 			if err := h.gpuCheckpoint(tc, b, "publish"); err != nil {
 				return err
@@ -909,6 +918,19 @@ func serverCreateUncertain(b *pveServerBuild, code string) bool {
 	return b.BuildName != ""
 }
 
+// failedServerData is the row of a create that ended with code: why, and when a VM may be left, which one (createBuild).
+func failedServerData(b *pveServerBuild, fault, code string, uncertain bool) map[string]any {
+	data := pendingServerData(b.Plan.Req, "ERROR", fault)
+	data["createFailure"] = code
+	if uncertain {
+		data["createUncertain"] = true
+		if !b.noUUIDKept() { // else that number can be another server's, and nothing here says so
+			data["createBuild"] = createBuild{Name: b.BuildName, VMID: b.VMID, UUID: b.vmUUID(), Started: b.Started}
+		}
+	}
+	return data
+}
+
 // failServerJob ends an unsuccessful create: its row shows ERROR and fault (row nil or fault "":
 // nothing to show), its key is settled according to dispatch evidence, the create's FAILURE event is
 // written, and the job is dead with code. The row is written by its id, while it still has its build name: an
@@ -922,13 +944,18 @@ func (h *Handler) failServerJob(ctx context.Context, jobs *durablejobs.Store, j 
 	}
 	uncertain := serverCreateUncertain(b, code)
 	if err := jobs.Checkpoint(ctx, j, func(tc context.Context) error {
-		if row != nil && fault != "" && b != nil {
-			data := pendingServerData(b.Plan.Req, "ERROR", fault)
-			if uncertain {
-				data["createUncertain"] = true
+		if b != nil {
+			data, kept := failedServerData(b, cmp.Or(fault, serverCreateFailed), code, uncertain), false
+			if row != nil && fault != "" {
+				var err error
+				if kept, err = h.cloud.SetPendingData(tc, row, data, time.Now().UTC()); err != nil {
+					return err
+				}
 			}
-			if _, err := h.cloud.SetPendingData(tc, row, data, time.Now().UTC()); err != nil {
-				return err
+			if !kept {
+				if err := h.cloud.SetArchivedPending(tc, b.RowID, data); err != nil {
+					return err
+				}
 			}
 		}
 		if h.idempotency != nil {

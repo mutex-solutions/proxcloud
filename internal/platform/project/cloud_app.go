@@ -69,13 +69,25 @@ type appInstance struct {
 	Generated        []byte              `json:"generated"`
 	Log              []byte              `json:"log,omitempty"`
 	OnceGone         []string            `json:"onceGone,omitempty"`
+	Applied          *appApplied         `json:"applied,omitempty"` // last working inputs while a change is pending or failed
 	Replace          map[string][]string `json:"replace,omitempty"`
+	SSHKey           string              `json:"sshKey,omitempty"` // the public key selected at install, also for a replacement server
 	By               string              `json:"by"`
 	ByName           string              `json:"byName"`
 	ByServiceAccount bool                `json:"byServiceAccount,omitempty"`
 	Credential       string              `json:"credential,omitempty"`
 	Renew            map[string]appRenew `json:"renew,omitempty"` // one attempt per role
 	Run              appRun              `json:"run"`
+}
+
+type appApplied struct {
+	Links []apps.Link `json:"links"`
+	// Only apps with certificates need the old bundle and sealed inputs for renewals.
+	Bundle    string         `json:"bundle,omitempty"`
+	Values    map[string]any `json:"values,omitempty"`
+	KeyID     string         `json:"keyId,omitempty"`
+	Form      []byte         `json:"form,omitempty"`
+	Generated []byte         `json:"generated,omitempty"`
 }
 
 type appRenew struct {
@@ -87,6 +99,8 @@ type appRun struct {
 	ID      string    `json:"id"`
 	JobID   string    `json:"jobId"`
 	Reason  string    `json:"reason"`
+	Action  string    `json:"action,omitempty"` // empty for the original create
+	Fields  []string  `json:"fields,omitempty"` // names only, for the audit event
 	Phase   string    `json:"phase"`
 	Role    int       `json:"role"`
 	Attempt int       `json:"attempt"`
@@ -94,6 +108,11 @@ type appRun struct {
 	HeldAt  time.Time `json:"heldAt,omitzero"`
 	BootID  string    `json:"bootId,omitempty"`
 	Ready   []string  `json:"ready,omitempty"`
+
+	Reordered    string `json:"reordered,omitempty"`    // current replacement's SERVER row id
+	TLSFile      string `json:"tlsFile,omitempty"`      // the chain pushed for Attempt, not the current certificate
+	ApplyExit    *int   `json:"applyExit,omitempty"`    // sealed result; only guest cleanup remains
+	RetryTimeout bool   `json:"retryTimeout,omitempty"` // this attempt may have timed out during a hold
 }
 
 type appHook struct{}

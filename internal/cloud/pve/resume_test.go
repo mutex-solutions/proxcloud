@@ -133,6 +133,49 @@ func TestRemoveBuild(t *testing.T) {
 	}
 }
 
+// A create that knows its clone's uuid names it: another VM under the same build name and number is not touched, not before
+// the stop and not when it takes the clone's place during it.
+func TestRemoveBuildHoldsToTheRecordedUUID(t *testing.T) {
+	const buildName = "pc-build-1700000000-0123456789ab"
+	for name, c := range map[string]struct {
+		uuid, after      string // the VM's, and from the stop on
+		pending          string // what its config says for the next start, when that is another one
+		want             int
+		stopped, deleted int
+	}{
+		"its own":              {uuid: "mine", after: "mine", want: 500, stopped: 1, deleted: 1},
+		"another VM":           {uuid: "other", after: "other"},
+		"no uuid to be seen":   {},
+		"replaced by the stop": {uuid: "mine", after: "other", want: 500, stopped: 1},
+		"ours only pending":    {uuid: "other", after: "other", pending: "mine"},
+		"ours pending, later":  {uuid: "mine", after: "other", pending: "mine", want: 500, stopped: 1},
+		"another one pending":  {uuid: "mine", after: "mine", pending: "other", want: 500, stopped: 1, deleted: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := &buildCluster{name: buildName}
+			ps := b.service(t, fakeRoutes{
+				"GET /api2/json/cluster/resources": say(`{"data":[{"id":"qemu/500","type":"qemu","vmid":500,"node":"pve1","pool":"tp-p1","name":"` + buildName + `"}]}`),
+				"GET /api2/json/nodes/pve1/qemu/500/config": func(w http.ResponseWriter, r *http.Request) {
+					b.mu.Lock()
+					defer b.mu.Unlock()
+					uuid := c.uuid
+					if b.stopped > 0 {
+						uuid = c.after
+					}
+					if c.pending != "" && r.URL.Query().Get("current") != "1" {
+						uuid = c.pending
+					}
+					fmt.Fprintf(w, `{"data":{"name":%q,"smbios1":"uuid=%s"}}`, buildName, uuid)
+				},
+			})
+			vmid, err := ps.RemoveBuild(WithServerIdentity(t.Context(), "mine"), "p1", buildName, 500)
+			if err != nil || vmid != c.want || b.stopped != c.stopped || b.deleted != c.deleted {
+				t.Fatalf("vmid %d, %v, %d stops, %d destroys", vmid, err, b.stopped, b.deleted)
+			}
+		})
+	}
+}
+
 func TestRemoveBuildInPoolRequiresBuildName(t *testing.T) {
 	b := &buildCluster{}
 	s := b.service(t, fakeRoutes{
@@ -153,11 +196,13 @@ func TestRemoveLBCreateSlot(t *testing.T) {
 	req.LoadBalancerID = "abcdef"
 	for _, tc := range []struct {
 		name, recorded, liveUUID, tags string
+		vmName                         string // req.Name when empty
 		dead, hidden, busy, deleted    bool
 		lost                           bool // the balancer's lease ends during the stop
 	}{
 		{name: "reused before clone", liveUUID: "theirs"},
 		{name: "reused after clone", recorded: "ours", liveUUID: "theirs", dead: true},
+		{name: "reused under the build name", recorded: "ours", liveUUID: "theirs", vmName: buildName, dead: true},
 		{name: "held but not listed", recorded: "ours", hidden: true, dead: true, busy: true},
 		{name: "same VM without tag", recorded: "ours", liveUUID: "ours", dead: true, busy: true},
 		{name: "published during retry", recorded: "ours", liveUUID: "ours", tags: LBTag(req.LoadBalancerID), busy: true},
@@ -167,13 +212,13 @@ func TestRemoveLBCreateSlot(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			b := &buildCluster{name: req.Name}
+			b := &buildCluster{name: cmp.Or(tc.vmName, req.Name)}
 			routes := fakeRoutes{
 				"GET /api2/json/cluster/nextid": func(w http.ResponseWriter, _ *http.Request) {
 					w.WriteHeader(http.StatusBadRequest)
 					fmt.Fprint(w, `{"errors":{"vmid":"VM 500 already exists"}}`)
 				},
-				"GET /api2/json/nodes/pve1/qemu/500/config": say(fmt.Sprintf(`{"data":{"name":%q,"tags":%q,"smbios1":"uuid=%s"}}`, req.Name, tc.tags, tc.liveUUID)),
+				"GET /api2/json/nodes/pve1/qemu/500/config": say(fmt.Sprintf(`{"data":{"name":%q,"tags":%q,"smbios1":"uuid=%s"}}`, b.name, tc.tags, tc.liveUUID)),
 			}
 			if tc.hidden {
 				routes["GET /api2/json/cluster/resources"] = say(`{"data":[]}`)

@@ -727,9 +727,14 @@ func (h *Handler) pvePlugPublic(ctx context.Context, ps *pve.Service, es *extern
 	var ip, net0IP *PublicIP
 	for i := range held {
 		// PVE reuses vmids: a row a failed release left behind for another
-		// project's deleted VM is never handed to this one.
-		if held[i].ProjectID != proj.ID {
+		// project's deleted VM is never handed to this one, nor one made for another server of this project.
+		if held[i].ProjectID != proj.ID || held[i].RowID != "" && held[i].RowID != cr.ID {
 			continue
+		}
+		if resume && held[i].RowID == "" && (held[i].NIC == publicNIC || held[i].NIC == privateNIC) {
+			// App allocations name their server row. A legacy allocation under
+			// the same number could belong to an earlier VM of this project.
+			return nil, false, pve.ErrOtherVM
 		}
 		switch held[i].NIC {
 		case publicNIC:
@@ -792,7 +797,7 @@ func (h *Handler) pvePlugPublic(ctx context.Context, ps *pve.Service, es *extern
 		return nil, false, pveVolumeErr(err)
 	}
 	if fresh {
-		if ip, err = h.pveTakePublicIP(ctx, proj, es, cr.ExternalID, pn, h.publicIPs.Allocate); err != nil {
+		if ip, err = h.pveTakePublicIP(allocateFor(ctx, cr.ID), proj, es, cr.ExternalID, pn, h.publicIPs.Allocate); err != nil {
 			return nil, false, err
 		}
 	}

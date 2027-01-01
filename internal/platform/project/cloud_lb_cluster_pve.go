@@ -1430,8 +1430,16 @@ func (h *Handler) lbClusterReleaseKept(ctx context.Context, proj *Project, clust
 // write over each other; the address's release archives it (lbDropAddressRow).
 func (h *Handler) lbAddressRows(ctx context.Context, es *externalservice.ExternalService, proj *Project, owner string) error {
 	allocs, err := h.publicIPs.ForServer(ctx, es.ID, owner)
-	if err != nil || len(allocs) == 0 {
+	if err != nil {
 		return err
+	}
+	return h.addressRows(ctx, es, proj, allocs)
+}
+
+// addressRows is lbAddressRows for the allocations given.
+func (h *Handler) addressRows(ctx context.Context, es *externalservice.ExternalService, proj *Project, allocs []PublicIP) error {
+	if len(allocs) == 0 {
+		return nil
 	}
 	rows, err := h.cloud.FindByServiceProjectAndType(ctx, es.ID, proj.ID, cloud.TypeFloatingIP)
 	if err != nil {

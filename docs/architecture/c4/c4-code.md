@@ -1311,6 +1311,14 @@ Invariants:
   applies and the VM reaches whatever the uplink routes. Filtering that is the operator's edge
   (see Public networks in the operator docs).
 
+## One-click apps
+
+| Symbol | Location | Role |
+|---|---|---|
+| `AppRunner`, `runApp`, `appWork.save` | `internal/platform/project/cloud_app_run.go` | Claim one leased step, lock the app before reading it, pause the deadline for disabled or scheduled-for-deletion projects, and checkpoint the row and instance together. Complete and audit the run in one transaction. |
+| `appWork.server`, `rules`, `boot`, `address`, `name`, `certificate` | `internal/platform/project/cloud_app_run_steps.go` | Record the create's VM identity and private allocation, then configure the firewall, start the guest, attach its public NIC, set the cloud name and wait for certificate material as needed. |
+| `appWork.apply`, `health`, `rules`, `dns` | `internal/platform/project/cloud_app_run_steps.go` | Push and record one attempt before starting it; seal the result and remove one-time inputs before guest cleanup. Check each role before opening inbound ports, then reconcile customer DNS and publish links. |
+
 ## C4.2a Load balancers
 
 | Symbol | Location | Role |

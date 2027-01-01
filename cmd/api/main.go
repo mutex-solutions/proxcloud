@@ -1111,7 +1111,7 @@ func run() error {
 	suspensionJob.SetNotifier(mailSvc)
 	suspensionJob.SetAudit(auditSvc) // writes a system audit trail for CREATE/NOTIFY/SUSPEND/UNSUSPEND
 	cloudSuspender := billingCloudSuspender{orgs: orgRepo, projects: projectRepo, cloud: cloudRepo, services: esSvc, log: log, allowsEnabled: projectSvc.BillingAllowsEnabled,
-		deleteSandboxes: projectH.DeleteProjectSandboxes, waitForLoadBalancers: projectH.WaitForLoadBalancers, kamajiFor: kamajiFactory}
+		deleteSandboxes: projectH.DeleteProjectSandboxes, waitForLoadBalancers: projectH.WaitForLoadBalancers, waitForApps: projectH.WaitForApps, kamajiFor: kamajiFactory}
 	suspensionJob.SetCloudSuspender(cloudSuspender)
 	// ActivationService (billing/activation): the DIRECT activate/suspend/resume driven by
 	// the admin status transitions + the public Admin API. Activating a profile provisions
@@ -1390,6 +1390,12 @@ func run() error {
 	scDone := make(chan struct{})
 	go func() { defer close(scDone); scRunner.Run(scCtx) }()
 	defer stopSC() // the shutdown below waits for it; an error return does not
+	appRunner := &project.AppRunner{Jobs: jobStore, Handler: projectH, Workers: 4, Poll: cfg.Jobs.PollInterval, Lease: cfg.Jobs.LeaseDuration, Log: log}
+	appCtx, stopApps := context.WithCancel(ctx)
+	appDone := make(chan struct{})
+	go func() { defer close(appDone); appRunner.Run(appCtx) }()
+	defer stopApps()
+	projectH.SetAppRuns(true)
 	// The orders of certificates, part of the maintenance jobs: while those are off nothing is ordered, and an order that is
 	// open waits. At a stop a try that costs nothing yet is cancelled, and one that has asked for its certificate is finished.
 	ceCtx, stopCE := context.WithCancel(ctx)
@@ -2243,6 +2249,7 @@ func run() error {
 	stopPlatformRuns()
 	stopRunnerController()
 	stopSC()
+	stopApps()
 	stopCE()
 	stopMedia()
 
@@ -2262,6 +2269,13 @@ func run() error {
 		case <-scDone:
 		case <-sctx.Done():
 			log.Warn("shutdown: server creates were still undoing their builds when the grace ended; their jobs resume elsewhere")
+		}
+	})
+	drain.Go(func() {
+		select {
+		case <-appDone:
+		case <-sctx.Done():
+			log.Warn("shutdown: app steps did not return; their jobs resume elsewhere")
 		}
 	})
 	drain.Go(func() {
@@ -2767,6 +2781,8 @@ type billingCloudSuspender struct {
 	// waitForLoadBalancers returns when no change of the project's load balancers that began before the suspension is at
 	// work any more: one may be starting a stopped VM. Nil: nothing is waited for.
 	waitForLoadBalancers func(ctx context.Context, p *project.Project) error
+	// waitForApps is the same for the steps of the project's apps.
+	waitForApps func(ctx context.Context, p *project.Project) error
 	// kamajiFor reaches the project's Kubernetes clusters, whose autoscalers a suspension stops before it pauses the
 	// workers. Nil: they are left alone.
 	kamajiFor func(*externalservice.ExternalService) (*kamaji.Service, error)
@@ -2940,6 +2956,11 @@ func (s billingCloudSuspender) pauseProjectServers(ctx context.Context, p *proje
 	if pause && s.waitForLoadBalancers != nil && !p.IsEnabled() {
 		if err := s.waitForLoadBalancers(ctx, p); err != nil {
 			s.log.Error("suspender: a load balancer may still be changing, the servers are paused anyway", "project", p.ID, "err", err)
+		}
+	}
+	if pause && s.waitForApps != nil && !p.IsEnabled() {
+		if err := s.waitForApps(ctx, p); err != nil {
+			s.log.Error("suspender: an app may still be changing, the servers are paused anyway", "project", p.ID, "err", err)
 		}
 	}
 	s.walkServers(ctx, p, pause, !pause)

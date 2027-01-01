@@ -152,8 +152,9 @@ func External(kind string) bool {
 // pass deletes the job's worker pods and restores a pin the DaemonSets never ran), the driver image runner's (its dead-job
 // pass removes what was not published) and the server
 // create runner's (its dead-job pass fails the create and releases what it held). A rebuild
-// reclaims an expired last attempt so a detached disk is not abandoned. A dead bulk attach (ProviderAttach) is deliberately not one: it has no cleanup pass.
-var ClaimDeadKinds = []string{TemplateUpdateVM, TemplateUpdateSmoke, TemplateUpdateSandbox, TemplateUpdateNvidia, ServerCreate, ServerRebuild, LoadBalancerCreate, ImageCreate}
+// reclaims an expired last attempt so a detached disk is not abandoned. The app runner marks interrupted runs failed.
+// A dead bulk attach (ProviderAttach) is deliberately not one: it has no cleanup pass.
+var ClaimDeadKinds = []string{TemplateUpdateVM, TemplateUpdateSmoke, TemplateUpdateSandbox, TemplateUpdateNvidia, ServerCreate, ServerRebuild, LoadBalancerCreate, ImageCreate, AppRun}
 
 // Checkpoint commits fn (DB-only writes: a step receipt) only while j's acquisition still owns an
 // unexpired lease, exactly like Complete but without acknowledging the job. A runner calls it

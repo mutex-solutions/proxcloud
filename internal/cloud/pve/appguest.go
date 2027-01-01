@@ -61,6 +61,7 @@ type AppStep struct {
 	Run, Role string
 	Attempt   int
 	Timeout   time.Duration
+	BootID    string // optional: do not start after a reboot that lost one-time files
 }
 
 // AppResult is how a step stands. Known is false when the guest knows no such step: it was never started, it was ended,
@@ -129,6 +130,7 @@ mv -fT $O/current.new $O/current`
 	// appStart starts apply as a unit of its own, so that neither the agent's command nor its restart ends it, and
 	// nothing of its output reaches the journal. Arguments: the unit, the role, the seconds.
 	appStart = appDirs + `U=$1 A=$2 T=$3
+[ -z "${4:-}" ] || [ "$4" = "$(cat /proc/sys/kernel/random/boot_id)" ]
 s=$(systemctl show -p LoadState --value "$U")
 [ "$s" = not-found ] || exit 0
 mkdir -p $R/log
@@ -423,8 +425,15 @@ func (s *Service) StartApp(ctx context.Context, g AppGuest, p AppStep) error {
 	if p.Timeout < time.Second { // 0 would be no limit to systemd
 		return errors.New("pve app: the step has no time limit")
 	}
+	if p.BootID != "" && !appBootIDRe.MatchString(p.BootID) {
+		return errors.New("pve app: the step has no valid boot ID")
+	}
+	args := []string{unit, p.Role, strconv.Itoa(int(p.Timeout.Seconds()))}
+	if p.BootID != "" {
+		args = append(args, p.BootID)
+	}
 	v := appShell{s, g}
-	_, err = v.must(ctx, "starting the app's script", appStart, unit, p.Role, strconv.Itoa(int(p.Timeout.Seconds())))
+	_, err = v.must(ctx, "starting the app's script", appStart, args...)
 	return err
 }
 

@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -937,6 +938,23 @@ func TestSuspensionStopsTheAutoscalersFirst(t *testing.T) {
 	kube.away = false
 	if c := walk(true); !slices.Equal(c, []string{"apply application", "apply application"}) || kube.paused() != true {
 		t.Fatalf("the next pass: %v, paused %v", c, kube.paused())
+	}
+}
+
+// So does the step of an app. An error of the wait does not keep the servers running.
+func TestSuspensionWaitsForApps(t *testing.T) {
+	e := newWalkEnv(t)
+	e.project("p1", project.StatusEnabled, 101, 102)
+	e.pve.set(func() { e.pve.status[102] = "stopped" })
+	waited := []string{}
+	e.sus.waitForApps = func(_ context.Context, p *project.Project) error {
+		waited = append(waited, p.Status+" "+e.pve.st(101))
+		e.pve.set(func() { e.pve.status[102] = "running" }) // the step ends with the start it had asked for
+		return errors.New("app a stayed locked")
+	}
+	e.suspend()
+	if !slices.Equal(waited, []string{"DISABLED running"}) || e.pve.st(101) != "paused" || e.pve.st(102) != "paused" {
+		t.Fatalf("waited %v, 101 %s, 102 %s", waited, e.pve.st(101), e.pve.st(102))
 	}
 }
 

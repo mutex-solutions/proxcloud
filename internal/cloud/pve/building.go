@@ -78,6 +78,7 @@ var ErrBuildUnproven = errors.New("pve: the vmid holds a server of this name tha
 // RemoveBuild destroys the clone a create left under buildName in the project's pool, when the create stopped before
 // it named the server, and answers its vmid (0: there is none). The name is what proves the clone is this create's:
 // vmid, the clone's number if the create recorded it, only finds a VM that /cluster/resources lists without a name yet.
+// Under WithServerIdentity a VM with another uuid is not the clone, whatever its name.
 func (s *Service) RemoveBuild(ctx context.Context, projectID, buildName string, vmid int) (int, error) {
 	return s.RemoveBuildInPool(ctx, s.PoolFor(projectID), buildName, vmid)
 }
@@ -101,7 +102,7 @@ func (s *Service) RemoveBuildInPool(ctx context.Context, pool, buildName string,
 		if r.NodeDown || r.Lock != "" {
 			return r.VMID, ErrBuildBusy
 		}
-		cfg, err := s.C.GetVMConfig(ctx, r.Node, r.VMID)
+		cfg, err := s.C.GetVMConfigCurrent(ctx, r.Node, r.VMID) // a uuid that waits for the next start is not the VM's
 		if err != nil {
 			return r.VMID, err
 		}
@@ -111,7 +112,11 @@ func (s *Service) RemoveBuildInPool(ctx context.Context, pool, buildName string,
 		if cfg.Str("lock") != "" {
 			return r.VMID, ErrBuildBusy
 		}
-		if err := s.undoBuild(ctx, r.Node, r.VMID, buildName, vmConfigUUID(cfg), nil); err != nil {
+		uuid := vmConfigUUID(cfg)
+		if want, ok := ctx.Value(serverIdentityKey{}).(string); ok && uuid != want {
+			continue
+		}
+		if err := s.undoBuild(ctx, r.Node, r.VMID, buildName, uuid, nil); err != nil {
 			return r.VMID, err
 		}
 		slog.Warn("pve: removed the clone of a create that stopped", "vmid", r.VMID, "name", buildName, "node", r.Node, "pool", pool)
@@ -127,7 +132,11 @@ func (s *Service) RemoveLBCreateSlot(ctx context.Context, req CreateServerReq, b
 		return ErrBuildUnproven
 	}
 	ctx = context.WithValue(ctx, applianceBuildKey{}, true) // the undo ends with the balancer's lease
-	removed, err := s.RemoveBuild(ctx, req.ProjectID, buildName, vmid)
+	build := ctx
+	if uuid != "" {
+		build = WithServerIdentity(ctx, uuid)
+	}
+	removed, err := s.RemoveBuild(build, req.ProjectID, buildName, vmid)
 	if err != nil || vmid == 0 || removed == vmid {
 		return err
 	}
@@ -151,13 +160,16 @@ func (s *Service) RemoveLBCreateSlot(ctx context.Context, req CreateServerReq, b
 			return err
 		}
 		name, liveUUID := cfg.Str("name"), vmConfigUUID(cfg)
+		if uuid != "" && liveUUID != "" && liveUUID != uuid { // another VM, whatever its name
+			return nil
+		}
 		if name == "" || name == buildName {
 			break
 		}
 		tagged := LBOfTags(cfg.Str("tags")) == req.LoadBalancerID
 		// Before the UUID checkpoint our clone cannot have been renamed. After it,
 		// a missing tag alone is not proof that a still-live UUID lost its addresses.
-		if (uuid == "" && !tagged) || (uuid != "" && liveUUID != "" && liveUUID != uuid) {
+		if uuid == "" && !tagged {
 			return nil
 		}
 		if dead && tagged && uuid != "" && liveUUID == uuid && name == req.Name && r.Pool == s.PoolFor(req.ProjectID) && r.Template != 1 && r.Lock == "" && cfg.Str("lock") == "" {
@@ -294,7 +306,7 @@ func (s *Service) RemoveStaleBuilds(ctx context.Context, projectID string, remov
 				"vmid", r.VMID, "name", r.Name, "node", r.Node, "pool", pool, "lock", r.Lock, "since", since.UTC())
 			continue
 		}
-		cfg, err := s.C.GetVMConfig(ctx, r.Node, r.VMID)
+		cfg, err := s.C.GetVMConfigCurrent(ctx, r.Node, r.VMID) // as undoBuild reads it
 		if err != nil || cfg.Str("name") != r.Name || cfg.Str("lock") != "" || cfg.Int("template") == 1 {
 			continue
 		}
