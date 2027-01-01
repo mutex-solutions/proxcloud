@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+
+	"golang.org/x/sync/errgroup"
 )
 
 // Cluster firewall security groups (GET /cluster/firewall/groups). No pool scoping
@@ -261,24 +263,43 @@ func (c *Client) missingFirewallRefs(ctx context.Context, repair func(ctx contex
 		vm         ClusterResource
 		name, line string
 	}
-	var groupRefs, setRefs []missing
-	for _, vm := range vms {
+	// Bound concurrent reads against the cluster API. Process the results in inventory order so
+	// diagnostics and repairs stay deterministic, even when an individual read fails.
+	reads := make([]struct {
+		rules []FirewallRule
+		err   error
+	}, len(vms))
+	var scan errgroup.Group
+	scan.SetLimit(8)
+	for i, vm := range vms {
+		if ctx.Err() != nil {
+			break
+		}
 		if vm.Type != "qemu" || vm.NodeDown {
 			continue
 		}
-		rules, err := c.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
-		if err != nil {
-			if !IsNotFound(err) { // else gone since the list
-				failed = cmp.Or(failed, err)
+		scan.Go(func() error {
+			reads[i].rules, reads[i].err = c.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
+			return nil // one failed read must not stop the others
+		})
+	}
+	_ = scan.Wait()
+	var groupRefs, setRefs []missing
+	for i, vm := range vms {
+		read := reads[i]
+		if read.err != nil {
+			if !IsNotFound(read.err) { // else gone since the list
+				failed = cmp.Or(failed, read.err)
 			}
 			continue
 		}
-		for _, r := range rules {
+		for _, r := range read.rules {
 			if r.Type == "group" && !heldGroup[r.Action] {
 				groupRefs = append(groupRefs, missing{vm, r.Action, fmt.Sprintf("VM %d (%s) names the security group %s", vm.VMID, vm.Name, r.Action)})
 			}
 		}
 	}
+	failed = cmp.Or(failed, ctx.Err())
 	if len(groupRefs) > 0 {
 		if again, err := c.ListFirewallGroups(ctx); err == nil {
 			for _, g := range again {

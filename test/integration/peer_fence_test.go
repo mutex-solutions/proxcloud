@@ -71,6 +71,7 @@ func TestPeerFences(t *testing.T) {
 	operator := []string{"203.0.113.8/32", "10.12.0.0/16"}
 	first := rig.mustAddPVE(t, pveBody("east", "east", cluster("east", "192.0.2.3"), pgdoc.M{"network": pgdoc.M{
 		"cidrPool": "10.11.0.0/16", "blockedCidrs": operator, "peerBlockedCidrs": []string{"203.0.113.16/32"},
+		"peering": pgdoc.M{"enabled": true},
 	}}, nil))
 	path := "service/" + first + "/peer-fence"
 	read := func() map[string]any { return rig.peerCall(t, "GET", path, "") }
@@ -85,6 +86,9 @@ func TestPeerFences(t *testing.T) {
 		n := es.PVENetworkConfig()
 		if !slices.Equal(n.LocalBlockedCIDRs, operator) {
 			t.Fatalf("operator entries changed: %v", n)
+		}
+		if n.Peering.Enabled {
+			t.Fatal("a new provider's form switched network peering on")
 		}
 		rules = nil
 		if _, err := job.Run(ctx); err != nil {

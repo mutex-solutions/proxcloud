@@ -81,6 +81,23 @@ on("DELETE /admin/service/:id", ({ params }) => {
 })
 
 on("GET /admin/service/:id/peer-fence", () => ({ data: null }))
+
+// Network peering: the switch of one location. The mock has one Proxmox provider, so there is no part for other locations.
+const peeringOn = new Set<string>()
+const peeringView = (id: string) => ({
+  enabled: peeringOn.has(id), gateway: null, sameLocation: { ok: true, reason: "" }, enforced: { ok: true, reason: "" },
+  livePeerings: 0, drained: !peeringOn.has(id),
+})
+on("GET /admin/service/:id/peering", ({ params }) => ({ data: peeringView(params.id) }))
+on("PUT /admin/service/:id/peering", ({ params, opts }) => {
+  if ((opts.body as Doc).enabled) peeringOn.add(params.id)
+  else peeringOn.delete(params.id)
+  return { data: peeringView(params.id) }
+})
+on("POST /admin/service/:id/peering/drain", ({ params }) => {
+  peeringOn.delete(params.id)
+  return { data: peeringView(params.id) }
+})
 on("GET /admin/service/:id/gpu-info", ({ params }) => ({ data: db.gpuInfoByService[params.id] ?? [] }))
 on("POST /admin/service/:id/server/:vmid/sort-gpus", () => ({ data: { sorted: true } }))
 on("GET /admin/service/:id/media-attempts", () => ({ data: [] }))

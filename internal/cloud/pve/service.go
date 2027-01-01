@@ -80,6 +80,11 @@ type Service struct {
 	LegBridges func(ctx context.Context, c *Client) (map[string]string, error)
 	// ApplyGuardOff is config.network.applyGuard "off": BeforeApply refuses nothing.
 	ApplyGuardOff bool
+	// Peers answers the connections with other networks whose rule this project carries here (peer_rules.go). It is asked
+	// whenever the project's isolation rules are written, and its error leaves them as they are. Nil = none: tools and tests.
+	Peers func(ctx context.Context, projectID string) ([]PeerGrant, error)
+	// MarkEndingPeerings writes the flow cleanup markers before ordinary isolation reconciliation can remove the rules.
+	MarkEndingPeerings func(ctx context.Context, projectID string) error
 	// Applying hears of every network apply right before Proxmox is asked for it: the sync then looks whether tenants
 	// still reach the platform (syncjob.checkTenantPath). Nil = nobody looks: tools and tests.
 	Applying func(ctx context.Context)

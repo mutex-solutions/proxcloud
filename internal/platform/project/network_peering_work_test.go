@@ -1,0 +1,743 @@
+package project
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/peering"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
+	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
+)
+
+const peeringTestCIDRA = "10.30.1.0/24"
+
+// peeringCluster speaks the Proxmox API used by the real check, reconcile and readback code.
+type peeringCluster struct {
+	mu                                             sync.Mutex
+	vnets                                          []pve.SDNVnet
+	subs                                           map[string][]pve.SDNSubnet
+	rules                                          []pve.FirewallRule
+	writes                                         []string
+	ruleReads, vmRuleReads                         int
+	vms                                            []pve.ClusterResource
+	vmRuleDelay                                    time.Duration
+	away, legacy, frozen, failMarker, refuseDelete bool
+	exitNodes                                      string
+}
+
+func (c *peeringCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	path := strings.TrimPrefix(r.URL.Path, "/api2/json")
+	if c.away {
+		http.Error(w, "upstream detail must stay private", http.StatusServiceUnavailable)
+		return
+	}
+	var data any
+	if r.Method == http.MethodGet {
+		switch path {
+		case "/cluster/status", "/cluster/firewall/groups", "/cluster/firewall/ipset", "/nodes/node/firewall/rules":
+			data = []any{}
+		case "/cluster/resources":
+			data = []pve.ClusterResource{}
+			if r.URL.Query().Get("type") == "vm" {
+				if c.frozen {
+					data = []pve.ClusterResource{{Type: "qemu", Node: "node", VMID: 101}}
+				} else if c.vms != nil {
+					data = c.vms
+				}
+			}
+		case "/cluster/firewall/options":
+			data = map[string]int{"enable": 1}
+		case "/nodes":
+			data = []pve.Node{{Node: "node", Status: "online"}}
+		case "/nodes/node/firewall/options":
+			flag := 1
+			if c.legacy {
+				flag = 0
+			}
+			data = map[string]int{"nftables": flag}
+		case "/nodes/node/apt/versions":
+			data = []any{map[string]string{"Package": "pve-manager", "CurrentState": "Installed", "Version": "9.3.1"}}
+		case "/cluster/firewall/rules":
+			c.ruleReads++
+			for i := range c.rules {
+				c.rules[i].Pos, c.rules[i].Digest = i, "fixture"
+			}
+			data = c.rules
+		case "/cluster/sdn/vnets":
+			data = c.vnets
+		case "/cluster/sdn/zones":
+			data = []pve.SDNZone{{Zone: "shared", Type: "evpn", ExitNodes: c.exitNodes}}
+		default:
+			if strings.HasPrefix(path, "/nodes/node/qemu/") && strings.HasSuffix(path, "/firewall/rules") {
+				c.vmRuleReads++
+				data = []pve.FirewallRule{}
+				if c.frozen {
+					data = []pve.FirewallRule{{Type: "group", Action: "missing", Enable: 1}}
+				}
+				if delay := c.vmRuleDelay; delay > 0 {
+					c.mu.Unlock() // independent rule reads can overlap
+					time.Sleep(delay)
+					c.mu.Lock()
+				}
+			} else if v, ok := strings.CutPrefix(path, "/cluster/sdn/vnets/"); ok && strings.HasSuffix(v, "/subnets") {
+				data = c.subs[strings.TrimSuffix(v, "/subnets")]
+			} else {
+				http.Error(w, path, http.StatusNotFound)
+				return
+			}
+		}
+	} else {
+		switch {
+		case r.Method == http.MethodPost && path == "/cluster/firewall/rules":
+			_ = r.ParseForm()
+			form := r.Form.Get
+			enabled, _ := strconv.Atoi(form("enable"))
+			if c.failMarker && strings.HasPrefix(form("comment"), "proxcloud:peering-ended:") {
+				http.Error(w, "upstream detail", http.StatusBadRequest)
+				return
+			}
+			c.rules = append([]pve.FirewallRule{{Type: form("type"), Action: form("action"), Source: form("source"), Dest: form("dest"),
+				Proto: form("proto"), DPort: form("dport"), Comment: form("comment"), Enable: enabled}}, c.rules...)
+			c.writes = append(c.writes, form("comment"))
+		case r.Method == http.MethodDelete && strings.HasPrefix(path, "/cluster/firewall/rules/"):
+			position, _ := strconv.Atoi(strings.TrimPrefix(path, "/cluster/firewall/rules/"))
+			if c.refuseDelete {
+				http.Error(w, "upstream detail", http.StatusBadRequest)
+				return
+			}
+			c.writes = append(c.writes, "delete "+c.rules[position].Comment)
+			c.rules = slices.Delete(c.rules, position, position+1)
+		case r.Method == http.MethodDelete && strings.HasPrefix(path, "/cluster/sdn/vnets/"):
+			c.writes = append(c.writes, path)
+			vnet, _, nested := strings.Cut(strings.TrimPrefix(path, "/cluster/sdn/vnets/"), "/")
+			if !nested {
+				c.vnets = slices.DeleteFunc(c.vnets, func(v pve.SDNVnet) bool { return v.Vnet == vnet })
+			}
+		case r.Method == http.MethodPut && path == "/cluster/sdn":
+			c.writes = append(c.writes, "SDN apply")
+		default:
+			http.Error(w, path, http.StatusNotFound)
+			return
+		}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+}
+
+type peeringFixture struct {
+	*testing.T
+	*Handler
+	db       *pgdoc.DB
+	clusters map[string]*peeringCluster
+	a, b     peering.Side
+}
+
+func newPeeringFixture(t *testing.T, two bool) *peeringFixture {
+	t.Helper()
+	db := projectPostgresDB(t, "peerwork")
+	ctx := t.Context()
+	f := &peeringFixture{T: t, db: db, clusters: map[string]*peeringCluster{}, Handler: &Handler{
+		svc: &Service{repo: NewRepo(db)}, cloud: cloud.NewRepo(db), peerings: peering.NewRepo(db), sdnLock: lock.New(db),
+		esSvc: externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("")),
+	}}
+	f.must(f.peerings.Ensure(ctx))
+	f.must(f.cloud.Ensure(ctx))
+	f.must(f.svc.repo.EnsureIndexes(ctx))
+	for _, site := range []struct{ id, pool string }{{"site-a", "10.30.0.0/16"}, {"site-b", "10.40.0.0/16"}} {
+		if site.id == "site-b" && !two {
+			break
+		}
+		c := &peeringCluster{vnets: []pve.SDNVnet{}, rules: []pve.FirewallRule{}, subs: map[string][]pve.SDNSubnet{}, exitNodes: "node"}
+		server := httptest.NewTLSServer(c)
+		t.Cleanup(server.Close)
+		f.clusters[site.id] = c
+		f.must(db.C("externalService").Upsert(ctx, site.id, externalservice.ExternalService{
+			Status: externalservice.StatusPublic, Type: externalservice.TypeCloud,
+			Config: map[string]any{"provider": "proxmox", "apiUrl": server.URL, "tokenId": "fixture@pve!test", "insecureTls": true,
+				"network": map[string]any{"defaultZone": "shared", "cidrPool": site.pool, "peering": map[string]any{"enabled": true,
+					"gateway": map[string]any{"node": "node", "address": "192.0.2.10", "port": 51820}}}},
+			Secret: map[string]any{"tokenSecret": "fixture"},
+		}))
+	}
+	f.SetProxmox(func(es *externalservice.ExternalService) (*pve.Service, error) {
+		ps, err := pve.NewService(es.PVEConfig(), es.ID, es.PVEPoolPrefix())
+		if err != nil {
+			return nil, err
+		}
+		cfg := es.PVENetworkConfig()
+		ps.ApplyGuardOff = true
+		ps.Peers = func(ctx context.Context, projectID string) ([]pve.PeerGrant, error) {
+			grants, err := f.peerings.Grants(ctx, es.ID, projectID)
+			for i := range grants {
+				grants[i].Zone = cfg.DefaultZone
+				if len(grants[i].Remote) > 0 {
+					grants[i].Gateway = cfg.Peering.Gateway.Node
+				}
+			}
+			return grants, err
+		}
+		ps.MarkEndingPeerings = func(ctx context.Context, id string) error {
+			rows, err := f.peerings.Ending(ctx, es.ID, id)
+			for _, row := range rows {
+				if err := ps.MarkEnded(ctx, row.ID, row.Requester.CIDRs, row.Accepter.CIDRs); err != nil {
+					return err
+				}
+			}
+			return err
+		}
+		return ps, nil
+	})
+	f.a = f.addNetwork("alpha", "site-a", "va", peeringTestCIDRA)
+	if two {
+		f.b = f.addNetwork("beta", "site-b", "vb", "10.40.2.0/24")
+		f.SetPeerTunnel(func(context.Context, string, string) error { return nil }, nil)
+	} else {
+		f.b = f.addNetwork("beta", "site-a", "vb", "10.30.2.0/24")
+	}
+	return f
+}
+
+func (f *peeringFixture) addNetwork(project, site, vnet, cidr string) peering.Side {
+	f.Helper()
+	ctx := f.Context()
+	f.must(f.db.C("project").Upsert(ctx, project, Project{Status: StatusEnabled, OrganizationID: "org-" + project,
+		Services: []any{map[string]any{"serviceId": site}}}))
+	row, err := f.cloud.Upsert(ctx, &cloud.CloudResource{Type: cloud.TypeNetwork, ExternalID: vnet, ProjectID: project, ServiceID: site,
+		Data: pve.NetworkData(vnet, vnet, "shared", map[string]any{"subnets": []string{cidr}})}, nil)
+	f.must(err)
+	c := f.clusters[site]
+	c.mu.Lock()
+	c.vnets = append(c.vnets, pve.SDNVnet{Vnet: vnet, Zone: "shared", Alias: pve.VnetAlias(project, vnet)})
+	c.subs[vnet] = []pve.SDNSubnet{{Subnet: "sub-" + vnet, CIDR: cidr, Gateway: strings.Replace(cidr, ".0/24", ".1", 1)}}
+	c.mu.Unlock()
+	f.must(f.peeringLocation(ctx, site).reconcile(ctx, project))
+	return peering.Side{ProjectID: project, ServiceID: site, NetworkID: row.ID, VNet: vnet, CIDRs: []string{cidr}}
+}
+
+func (f *peeringFixture) must(err error) {
+	f.Helper()
+	if err != nil {
+		f.Fatal(err)
+	}
+}
+
+func (f *peeringFixture) request(a, b peering.Side) peering.Peering {
+	f.Helper()
+	p, _, err := f.peerings.Request(f.Context(), peering.Peering{Requester: a, Accepter: b})
+	f.must(err)
+	return p
+}
+
+func (f *peeringFixture) activate(a, b peering.Side) peering.Peering {
+	f.Helper()
+	ctx, unlock, err := f.lockSDN(f.Context(), f.Context(), 0)
+	f.must(err)
+	defer unlock()
+	plan, err := f.peeringPath(ctx, a, b)
+	f.must(err)
+	p := f.request(a, b)
+	p, err = f.activatePeering(ctx, p.ID, plan, "owner")
+	f.must(err)
+	return p
+}
+
+func (f *peeringFixture) get(id string) peering.Peering {
+	f.Helper()
+	p, err := f.peerings.Get(f.Context(), id)
+	f.must(err)
+	return p
+}
+
+func (f *peeringFixture) set(table, id string, fields pgdoc.M) {
+	f.Helper()
+	found, err := f.db.C(table).SetByID(f.Context(), id, fields, nil)
+	f.must(err)
+	if !found {
+		f.Fatalf("missing fixture row %s/%s", table, id)
+	}
+}
+
+func (f *peeringFixture) joined(p peering.Peering, site string) bool {
+	f.Helper()
+	l := f.peeringLocation(f.Context(), site)
+	f.must(l.err)
+	joined, err := l.ps.Joined(f.Context(), p.Requester.CIDRs, p.Accepter.CIDRs)
+	f.must(err)
+	return joined
+}
+
+func TestPeeringListManagePermission(t *testing.T) {
+	f := newPeeringFixture(t, false)
+	f.policy = NewPolicy(nil) // service accounts are scoped without an organization membership lookup
+	router := chi.NewRouter()
+	f.peeringRoutes(router)
+	for _, level := range []string{"read", "manage"} {
+		t.Run(level, func(t *testing.T) {
+			ctx := httpx.WithRC(t.Context(), &httpx.RequestContext{Sub: "fixture", ProjectToken: &httpx.ProjectToken{
+				ProjectID: f.a.ProjectID, Level: level, ReadRequest: true,
+				ServiceAccount: &httpx.ServiceAccount{ID: "fixture", OrganizationID: "org-" + f.a.ProjectID, Level: "manage"},
+			}})
+			w := httptest.NewRecorder()
+			r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/project/"+f.a.ProjectID+"/network-peerings?networkId="+f.a.NetworkID, nil)
+			router.ServeHTTP(w, r)
+			var out httpx.Response[struct {
+				CanManage *bool         `json:"canManage"`
+				Items     []peeringView `json:"items"`
+			}]
+			if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != http.StatusOK || out.Data == nil || out.Data.Items == nil || out.Data.CanManage == nil || *out.Data.CanManage != (level == "manage") {
+				t.Fatalf("unexpected list response for %s: %d %s", level, w.Code, w.Body)
+			}
+		})
+	}
+}
+
+func TestPeeringLifecycleAndRepair(t *testing.T) {
+	for _, suspended := range []string{"alpha", "beta"} {
+		t.Run(suspended, func(t *testing.T) {
+			f := newPeeringFixture(t, false)
+			ctx := t.Context()
+			c := f.clusters["site-a"]
+			p := f.request(f.a, f.b)
+			f.must(f.checkPeeredNetwork(ctx, f.a.ServiceID, f.a.NetworkID))
+			p = f.activate(f.a, f.b)
+			f.set("project", suspended, pgdoc.M{"status": StatusDisabled})
+			f.must(f.SettlePeering(ctx, p.ID))
+			if f.get(p.ID).AppliedAt == nil || !f.joined(p, "site-a") {
+				t.Fatal("not applied with a suspended project")
+			}
+			str := strings.Join(append(slices.Clone(f.a.CIDRs), f.b.CIDRs...), ",")
+			isPeer := func(r pve.FirewallRule) bool {
+				return r.Type == "forward" && r.Action == "ACCEPT" && r.Source == str && r.Dest == str
+			}
+			c.mu.Lock()
+			count := 0
+			for _, r := range c.rules {
+				if isPeer(r) && r.Comment == "proxcloud:isolation:alpha" {
+					count++
+				}
+			}
+			c.rules = slices.DeleteFunc(c.rules, isPeer)
+			c.mu.Unlock()
+			if count != 1 {
+				t.Fatalf("want exactly one requester ACCEPT, got %d", count)
+			}
+			f.SweepPeerings(ctx)
+			if f.get(p.ID).Problem != peering.Unconfirmed || !f.joined(p, "site-a") {
+				t.Fatal("missing rule was not repaired and reported")
+			}
+			f.SweepPeerings(ctx)
+			if f.get(p.ID).Problem != "" {
+				t.Fatal("repair was not confirmed on next pass")
+			}
+			c.mu.Lock()
+			c.legacy, c.frozen = suspended == "alpha", suspended == "beta"
+			c.mu.Unlock()
+			f.SweepPeerings(ctx)
+			if f.get(p.ID).Problem != peering.Unconfirmed {
+				t.Fatal("non-enforcing firewall appeared healthy")
+			}
+			_, err := f.peerings.End(ctx, p.ID)
+			f.must(err)
+			if err := f.SettlePeering(ctx, p.ID); err == nil || f.get(p.ID).WithdrawnAt != nil {
+				t.Fatal("withdrawal confirmed without enforcement")
+			}
+			var conflict *httpx.HTTPError
+			if err := f.checkPeeredNetwork(ctx, f.b.ServiceID, f.b.NetworkID); !errors.As(err, &conflict) || conflict.Status != 409 {
+				t.Fatalf("ranges are not held: %v", err)
+			}
+			c.mu.Lock()
+			marker := slices.Index(c.writes, "proxcloud:peering-ended:"+p.ID)
+			deleted := slices.Index(c.writes, "delete proxcloud:isolation:alpha")
+			c.legacy, c.frozen = false, false
+			c.mu.Unlock()
+			if marker < 0 || deleted <= marker || f.joined(p, "site-a") {
+				t.Fatal("expected marker before ACCEPT deletion")
+			}
+			f.SweepPeerings(ctx)
+			f.must(f.checkPeeredNetwork(ctx, f.b.ServiceID, f.b.NetworkID))
+			if f.get(p.ID).WithdrawnAt == nil {
+				t.Fatal("withdrawal was not confirmed after repair")
+			}
+			f.set("networkPeering", p.ID, pgdoc.M{"withdrawnAt": time.Now().Add(-2 * time.Minute)})
+			f.SweepPeerings(ctx)
+			f.get(p.ID)
+			f.set("networkPeering", p.ID, pgdoc.M{"withdrawnAt": time.Now().Add(-4 * time.Minute)})
+			f.SweepPeerings(ctx)
+			if _, err := f.peerings.Get(ctx, p.ID); !errors.Is(err, peering.ErrNotFound) {
+				t.Fatalf("ended row retained: %v", err)
+			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if !slices.Contains(c.writes, "delete proxcloud:peering-ended:"+p.ID) || slices.Contains(c.writes, "SDN apply") {
+				t.Fatal("cleanup did not remove the marker without applying SDN")
+			}
+		})
+	}
+}
+
+func TestPeeringSettlesAtLargeLocation(t *testing.T) {
+	f := newPeeringFixture(t, false)
+	ctx := t.Context()
+	p := f.activate(f.a, f.b)
+	c := f.clusters[f.a.ServiceID]
+	// A serial scan takes over 40 seconds, exceeding the per-location budget.
+	const vmCount = 800
+	c.mu.Lock()
+	c.vmRuleDelay = 50 * time.Millisecond
+	for i := range vmCount {
+		c.vms = append(c.vms, pve.ClusterResource{Type: "qemu", Node: "node", VMID: 100 + i})
+	}
+	c.mu.Unlock()
+
+	f.must(f.SettlePeering(ctx, p.ID))
+	if f.get(p.ID).AppliedAt == nil {
+		t.Fatal("peering application was not confirmed")
+	}
+	_, err := f.peerings.End(ctx, p.ID)
+	f.must(err)
+	f.must(f.SettlePeering(ctx, p.ID))
+	if f.get(p.ID).WithdrawnAt == nil {
+		t.Fatal("peering withdrawal was not confirmed")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.vmRuleReads != 2*vmCount {
+		t.Fatalf("want one full VM firewall scan per settle, got %d rule reads", c.vmRuleReads)
+	}
+}
+
+func TestPeeringTeardownConfirmsWithdrawalBeforeRangeReuse(t *testing.T) {
+	f := newPeeringFixture(t, false)
+	ctx := t.Context()
+	p := f.activate(f.a, f.b)
+	f.must(f.SettlePeering(ctx, p.ID))
+	ps := f.peeringLocation(ctx, f.a.ServiceID).ps
+	f.must(f.pveTeardownNetworks(ctx, ps, f.a.ServiceID, f.a.ProjectID))
+	withdrawnBeforeReuse := f.get(p.ID).WithdrawnAt != nil
+
+	// Once beta reuses alpha's range, its normal intra-project ACCEPT joins the old ranges.
+	f.addNetwork(f.b.ProjectID, f.b.ServiceID, "vc", f.a.CIDRs[0])
+	if !f.joined(p, f.b.ServiceID) {
+		t.Fatal("the surviving project's own rule should connect its old and newly assigned ranges")
+	}
+	f.SweepPeerings(ctx)
+	if !withdrawnBeforeReuse || f.get(p.ID).WithdrawnAt == nil {
+		t.Fatal("teardown did not confirm withdrawal before the released range was reused")
+	}
+	f.must(f.checkPeeredNetwork(ctx, f.b.ServiceID, f.b.NetworkID))
+}
+
+func TestPeeringActivationRechecksRows(t *testing.T) {
+	for _, tc := range []struct {
+		name, table, id, field string
+		value                  any
+	}{
+		{"pool change", "externalService", "site-a", "config.network.cidrPool", "10.50.0.0/16"},
+		{"switch off", "externalService", "site-a", "config.network.peering.enabled", false},
+		{"credential change", "externalService", "site-a", "secret.tokenSecret", "new-test-token"},
+		{"suspension", "project", "alpha", "status", StatusDisabled},
+		{"transfer", "project", "beta", "organizationId", "new-org"},
+		{"deletion", "project", "beta", "status", StatusDeleteInProgress},
+		{"detached", "project", "alpha", "services", []any{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPeeringFixture(t, false)
+			ctx, unlock, err := f.lockSDN(t.Context(), t.Context(), 0)
+			f.must(err)
+			defer unlock()
+			plan, err := f.peeringPath(ctx, f.a, f.b)
+			f.must(err)
+			p := f.request(f.a, f.b)
+			// The change wins after the live check but before the transactional recheck.
+			f.set(tc.table, tc.id, pgdoc.M{tc.field: tc.value})
+			_, err = f.activatePeering(ctx, p.ID, plan, "owner")
+			var conflict *httpx.HTTPError
+			if !errors.As(err, &conflict) || conflict.Status != 409 || f.get(p.ID).State != peering.Pending {
+				t.Fatalf("stale plan activated: %v", err)
+			}
+		})
+	}
+}
+
+func TestPeeringTeardownClosesReachableLocation(t *testing.T) {
+	f := newPeeringFixture(t, true)
+	ctx := t.Context()
+	p := f.activate(f.a, f.b)
+	f.must(f.SettlePeering(ctx, p.ID))
+	a, b := f.clusters["site-a"], f.clusters["site-b"]
+	b.mu.Lock()
+	b.away = true
+	b.mu.Unlock()
+	a.mu.Lock()
+	a.failMarker = true
+	a.mu.Unlock()
+	ps := f.peeringLocation(ctx, "site-a").ps
+	if err := f.pveTeardownNetworks(ctx, ps, "site-a", "alpha"); err == nil || !f.joined(p, "site-a") {
+		t.Fatal("teardown went ahead without writing the cleanup marker")
+	}
+	a.mu.Lock()
+	a.failMarker = false
+	a.mu.Unlock()
+	f.must(f.pveTeardownNetworks(ctx, ps, "site-a", "alpha"))
+	a.mu.Lock()
+	deletedRule := slices.Index(a.writes, "delete proxcloud:isolation:alpha")
+	deletedNetwork := slices.Index(a.writes, "/cluster/sdn/vnets/va")
+	a.mu.Unlock()
+	if deletedRule < 0 || deletedNetwork <= deletedRule || f.joined(p, "site-a") || f.get(p.ID).WithdrawnAt != nil {
+		t.Fatal("local rule was not withdrawn before deleting the network, or remote absence was assumed")
+	}
+	f.SweepPeerings(ctx)
+	if row := f.get(p.ID); row.WithdrawnAt != nil || row.Problem != peering.Unconfirmed || strings.Contains(row.LastError, "upstream detail") {
+		t.Fatalf("unreachable location was not safely reported: %+v", row)
+	}
+	b.mu.Lock()
+	b.away = false
+	b.mu.Unlock()
+	_, err := f.db.C("project").DeleteByID(ctx, "alpha")
+	f.must(err)
+	// Two replicas can sweep the same row; each must reread it after acquiring the SDN lock.
+	var wg sync.WaitGroup
+	wg.Go(func() { f.SweepPeerings(ctx) })
+	wg.Go(func() { f.SweepPeerings(ctx) })
+	wg.Wait()
+	if f.get(p.ID).WithdrawnAt == nil || f.joined(p, "site-b") {
+		t.Fatal("withdrawal did not resume after the remote site returned")
+	}
+}
+
+func TestPeeringPathRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name, message string
+		two           bool
+		change        func(*peeringFixture)
+	}{
+		{"same project", "Already connected", false, func(f *peeringFixture) { f.b = f.addNetwork("alpha", "site-a", "vc", "10.30.3.0/24") }},
+		{"provider disabled", "not enabled", false, func(f *peeringFixture) {
+			f.set("externalService", "site-a", pgdoc.M{"status": externalservice.StatusDisabled})
+		}},
+		{"switch off", "not enabled", false, func(f *peeringFixture) {
+			f.set("externalService", "site-a", pgdoc.M{"config.network.peering.enabled": false})
+		}},
+		{"pool missing", "address pool", false, func(f *peeringFixture) { f.set("externalService", "site-a", pgdoc.M{"config.network.cidrPool": ""}) }},
+		{"isolated projects", "shared isolation", false, func(f *peeringFixture) {
+			f.set("externalService", "site-a", pgdoc.M{"config.network.isolation": pve.IsolationEVPN})
+		}},
+		{"isolation rules missing", "confirm its network isolation", false, func(f *peeringFixture) { f.clusters["site-a"].rules = []pve.FirewallRule{} }},
+		{"legacy firewall", "firewall rules are enforced", false, func(f *peeringFixture) { f.clusters["site-a"].legacy = true }},
+		{"missing security group", "firewall rules are enforced", false, func(f *peeringFixture) { f.clusters["site-a"].frozen = true }},
+		{"pending network", "waiting for an apply", false, func(f *peeringFixture) { f.clusters["site-a"].vnets[1].State = "changed" }},
+		{"different default zone", "default zone", false, func(f *peeringFixture) {
+			f.set("externalService", "site-a", pgdoc.M{"config.network.defaultZone": "another"})
+		}},
+		{"live range mismatch", "address ranges changed", false, func(f *peeringFixture) {
+			f.set("cloudResource", f.b.NetworkID, pgdoc.M{"data.network.subnets": []string{"10.30.9.0/24"}})
+		}},
+		{"overlapping networks", "ranges overlap", false, func(f *peeringFixture) { f.b = f.addNetwork("gamma", "site-a", "vc", peeringTestCIDRA) }},
+		{"out of pool", "inside its location's pool", true, func(f *peeringFixture) { f.b = f.addNetwork("beta", "site-b", "vc", "10.50.9.0/24") }},
+		{"gateway missing", "locations are not connected", true, func(f *peeringFixture) {
+			f.set("externalService", "site-b", pgdoc.M{"config.network.peering.gateway": nil})
+		}},
+		{"gateway draining", "locations are not connected", true, func(f *peeringFixture) {
+			f.set("externalService", "site-b", pgdoc.M{"config.network.peering.gateway.draining": true})
+		}},
+		{"tunnel unavailable", "locations are not connected", true, func(f *peeringFixture) { f.SetPeerTunnel(nil, nil) }},
+		{"tunnel quiet", "No answer between", true, func(f *peeringFixture) {
+			f.SetPeerTunnel(func(context.Context, string, string) error {
+				return peeringConflict("No answer between these locations now")
+			}, nil)
+		}},
+		{"tunnel check failed", "locations are not connected", true, func(f *peeringFixture) {
+			f.SetPeerTunnel(func(context.Context, string, string) error { return errors.New("upstream detail") }, nil)
+		}},
+		{"one project, tunnel quiet", "No answer between", true, func(f *peeringFixture) {
+			f.b = f.addNetwork("alpha", "site-b", "vc", "10.40.3.0/24")
+			f.set("project", "alpha", pgdoc.M{"services": []any{map[string]any{"serviceId": "site-a"}, map[string]any{"serviceId": "site-b"}}})
+			f.SetPeerTunnel(func(context.Context, string, string) error {
+				return peeringConflict("No answer between these locations now")
+			}, nil)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPeeringFixture(t, tc.two)
+			tc.change(f)
+			ctx, unlock, err := f.lockSDN(t.Context(), t.Context(), 0)
+			f.must(err)
+			defer unlock()
+			_, err = f.peeringPath(ctx, f.a, f.b)
+			var conflict *httpx.HTTPError
+			if !errors.As(err, &conflict) || conflict.Status != 409 || !strings.Contains(err.Error(), tc.message) {
+				t.Fatalf("want conflict about %q: %v", tc.message, err)
+			}
+		})
+	}
+}
+
+// Two networks of one project at two locations use the tunnel like those of two projects.
+func TestPeeringOneProjectTwoLocations(t *testing.T) {
+	f := newPeeringFixture(t, true)
+	b := f.addNetwork("alpha", "site-b", "vc", "10.40.3.0/24")
+	f.set("project", "alpha", pgdoc.M{"services": []any{map[string]any{"serviceId": "site-a"}, map[string]any{"serviceId": "site-b"}}})
+	p := f.activate(f.a, b)
+	f.must(f.SettlePeering(t.Context(), p.ID))
+	if !f.joined(p, "site-a") || !f.joined(p, "site-b") || f.get(p.ID).AppliedAt == nil {
+		t.Fatalf("not connected at both: %+v", f.get(p.ID))
+	}
+}
+
+func TestPeeringSweepExpiryAndDrift(t *testing.T) {
+	f := newPeeringFixture(t, false)
+	ctx := t.Context()
+	p := f.activate(f.a, f.b)
+	f.must(f.SettlePeering(ctx, p.ID))
+	other := f.addNetwork("gamma", "site-a", "vc", "10.30.3.0/24")
+	pending := f.request(f.a, other)
+	f.set("networkPeering", pending.ID, pgdoc.M{"expiresAt": time.Now().Add(-time.Minute)})
+	c := f.clusters["site-a"]
+	c.mu.Lock()
+	c.away = true
+	c.mu.Unlock()
+	f.SweepPeerings(ctx)
+	if row := f.get(p.ID); row.State != peering.Active || row.Problem != peering.Unconfirmed {
+		t.Fatalf("read failure did not leave the peering active and unconfirmed: %+v", row)
+	}
+	if _, err := f.peerings.Get(ctx, pending.ID); !errors.Is(err, peering.ErrNotFound) {
+		t.Fatalf("expired pending request retained: %v", err)
+	}
+	c.mu.Lock()
+	c.away = false
+	c.mu.Unlock()
+	f.set("cloudResource", f.b.NetworkID, pgdoc.M{"data.network.subnets": []string{"10.30.22.0/24"}})
+	f.SweepPeerings(ctx)
+	if f.get(p.ID).WithdrawnAt == nil || f.joined(p, "site-a") {
+		t.Fatal("a changed network row did not end the peering")
+	}
+}
+
+func TestPeeringGuardAndCrashBeforeMarker(t *testing.T) {
+	f := newPeeringFixture(t, false)
+	ctx := t.Context()
+	p := f.activate(f.a, f.b)
+	f.must(f.SettlePeering(ctx, p.ID))
+	row, err := f.cloud.FindByID(ctx, f.a.NetworkID)
+	f.must(err)
+	project, err := f.svc.repo.FindByID(ctx, f.a.ProjectID)
+	f.must(err)
+	es, err := f.esSvc.Get(ctx, f.a.ServiceID)
+	f.must(err)
+	f.audit = audit.NewService(audit.NewRepo(f.db), nil)
+	for _, action := range []string{"DELETE", "ADD_SUBNET", "REMOVE_SUBNET", "SET_SNAT"} {
+		w := httptest.NewRecorder()
+		if action == "DELETE" {
+			f.pveDeleteNetwork(ctx, w, es, project, row)
+		} else {
+			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil)
+			f.pveSubnetAction(ctx, w, r, &user.User{}, project, es, row, action, map[string]any{"cidr": peeringTestCIDRA, "snat": false})
+		}
+		if action == "SET_SNAT" && w.Code != 200 || action != "SET_SNAT" && (w.Code != 409 || !strings.Contains(w.Body.String(), p.ID)) {
+			t.Fatalf("%s: %d %s", action, w.Code, w.Body.String())
+		}
+	}
+	work, unlock, err := f.lockSDN(ctx, ctx, 0)
+	f.must(err)
+	defer unlock()
+	_, err = f.peerings.End(work, p.ID)
+	f.must(err)
+	if err := f.withPeeringLock(ctx, p.ID, 0, f.settlePeering); !errors.Is(err, errNetworkBusy) {
+		t.Fatalf("settled without the SDN lock: %v", err)
+	}
+	c := f.clusters["site-a"]
+	c.mu.Lock()
+	c.refuseDelete = true
+	c.mu.Unlock()
+	// Ordinary isolation sync runs before the peering worker resumes after a crash.
+	l := f.peeringLocation(work, f.a.ServiceID)
+	if l.reconcile(work, f.a.ProjectID) == nil || !f.joined(p, f.a.ServiceID) {
+		t.Fatal("failed ACCEPT deletion was treated as success")
+	}
+	c.mu.Lock()
+	c.refuseDelete = false
+	c.mu.Unlock()
+	f.must(l.reconcile(work, f.a.ProjectID))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	marker := slices.Index(c.writes, "proxcloud:peering-ended:"+p.ID)
+	deletion := slices.Index(c.writes, "delete proxcloud:isolation:alpha")
+	if marker < 0 || deletion <= marker {
+		t.Fatal("ordinary reconcile removed the ACCEPT without first writing a cleanup marker")
+	}
+}
+
+func TestPeeringSweepChecksTunnelAndReusesRuleList(t *testing.T) {
+	f := newPeeringFixture(t, true)
+	ctx := t.Context()
+	one := f.activate(f.a, f.b)
+	local := f.addNetwork("gamma", "site-a", "vc", "10.30.3.0/24")
+	two := f.activate(local, f.b)
+	f.must(f.SettlePeering(ctx, one.ID))
+	f.must(f.SettlePeering(ctx, two.ID))
+	for _, c := range f.clusters {
+		c.mu.Lock()
+		c.ruleReads = 0
+		c.mu.Unlock()
+	}
+	repaired, looks := false, 0
+	f.SetPeerTunnel(func(context.Context, string, string) error {
+		looks++
+		if !repaired {
+			t.Error("tunnel check ran before its repair")
+		}
+		return errors.New("upstream tunnel detail")
+	}, func(context.Context) { repaired = true })
+	f.SweepPeerings(ctx)
+	if looks != 1 {
+		t.Fatalf("%d live looks at one tunnel in one pass", looks)
+	}
+	for _, p := range []peering.Peering{one, two} {
+		if row := f.get(p.ID); row.Problem != peering.TunnelDown || strings.Contains(row.LastError, "upstream tunnel detail") {
+			t.Fatalf("tunnel failure was not safely reported: %+v", row)
+		}
+	}
+	for id, c := range f.clusters {
+		c.mu.Lock()
+		reads := c.ruleReads
+		c.mu.Unlock()
+		if reads != 1 {
+			t.Fatalf("%s cluster rules read %d times in one pass", id, reads)
+		}
+	}
+	f.SetPeerTunnel(func(context.Context, string, string) error { return nil }, nil)
+	f.SweepPeerings(ctx)
+	if f.get(one.ID).Problem != "" {
+		t.Fatal("tunnel recovery did not clear the problem")
+	}
+	c := f.clusters["site-a"]
+	c.mu.Lock()
+	c.exitNodes = "node,another"
+	c.mu.Unlock()
+	f.SweepPeerings(ctx)
+	if f.joined(one, "site-a") || f.get(one.ID).Problem != peering.Unconfirmed {
+		t.Fatal("old ACCEPT remained after the location added another exit node")
+	}
+}

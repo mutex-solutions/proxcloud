@@ -62,7 +62,7 @@ func (f *runnerNetPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for i := range f.rules {
 			f.rules[i]["pos"] = i
 		}
-		reply(f.rules)
+		reply(append([]map[string]any{}, f.rules...)) // no rule is [], not null
 	case p == "/cluster/firewall/options":
 		reply(map[string]any{"enable": 1})
 	case p == "/cluster/resources":

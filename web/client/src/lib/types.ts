@@ -106,6 +106,18 @@ export type CloudResource = {
   [k: string]: unknown
 }
 
+export type NetworkPeering = {
+  id: string
+  status: "waiting" | "connecting" | "connected" | "tunnel_down" | "unconfirmed" | "removing"
+  direction: "incoming" | "outgoing"
+  local: { networkId: string; name: string; serviceId: string; cidrs: string[] | null }
+  peer: {
+    projectId: string; projectName?: string; organizationName?: string
+    networkId: string; name?: string; serviceId?: string; cidrs?: string[]
+  }
+  sameLocation?: boolean
+}
+
 export type ProjectService = {
   id: string
   // Sandbox services only: the template catalog, offered GPU models and size/lifetime limits.

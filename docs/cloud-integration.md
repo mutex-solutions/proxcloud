@@ -1369,7 +1369,20 @@ a removed rule translated. It works on these rules only:
 - the subnet lies inside the `cidrPool` given to the script. The sandbox network is outside it.
 
 A NAT rule of your own for a subnet of the pool therefore needs a comment (`-m comment --comment ...`), or the script removes it. It
-does nothing while a network reload runs, or when the file is missing or holds a rule it does not know.
+does nothing to NAT rules while a network reload runs, or when the file is missing or holds a rule it does not know.
+
+The same script ends the open connections between two networks when their network peering ends. Proxmox accepts
+established connections before it reads the cluster's firewall rules, so without this they go on after the peering's rule
+is gone. The portal leaves a disabled `FORWARD DROP` rule with the comment `proxcloud:peering-ended:<id>` in the
+datacenter firewall for some minutes. It has no effect on traffic and only tells the script which two sides to look at; do not delete it.
+The script ends connections between these two sides, in both directions, unless an enabled `FORWARD ACCEPT` rule for
+every protocol and port covers them. Such a rule counts when it names IPv4 addresses, ranges or subnets; one with an alias or
+an IP set does not. It touches no other connection, and as long as no peering has ended it does not read
+the connections at all.
+
+New connections stop with the peering's rule. Open ones end at a later run of the script on each node, and the portal
+does not see when that is done, so do not count on a fixed time. On a node without the script, or with an older
+one, open connections go on until they close by themselves.
 
 **With the installer**, `make install`, `make upgrade`, `make services` and `make add-node` put it on every node of the `pve`
 inventory group that they reach as root, for `network.cidr_pool`. They print a warning and the command for each other node.
@@ -1382,10 +1395,11 @@ ssh root@pve1 'f=/usr/local/sbin/proxcloud-snat-cleanup.py; cat > $f && python3 
 ```
 
 Give several pools one after the other when more than one portal uses the cluster, or when networks from a former `cidrPool`
-are left. Running it again replaces the script and the pools. An installer run sets its own pool again.
+are left. A node that got the script by hand from an older release needs the command once more for the
+connections of ended peerings. Running it again replaces the script and the pools. An installer run sets its own pool again.
 
 To check a node: `systemctl list-timers proxcloud-snat-cleanup.timer`, and `journalctl -u proxcloud-snat-cleanup` for what it
-deleted. To remove it, run `systemctl disable --now proxcloud-snat-cleanup.timer`, then delete the script and the two
+deleted and ended. To remove it, run `systemctl disable --now proxcloud-snat-cleanup.timer`, then delete the script and the two
 `proxcloud-snat-cleanup` files in `/etc/systemd/system`.
 
 #### Networks with the customer's own gateway

@@ -21,7 +21,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
-func TestManualProjectDeletionNeedsOperator(t *testing.T) {
+func TestManualMaintenanceWritesNeedOperator(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -34,21 +34,27 @@ func TestManualProjectDeletionNeedsOperator(t *testing.T) {
 	a := auth.New(slog.Default())
 	a.SetRealms([]auth.Realm{realm("main"), realm("admin")})
 	h := admin.NewHandler(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "", "admin", "console")
-	calls := 0
-	mux := MgmtRouter(health.New(), map[string]http.HandlerFunc{
-		"run-project-deletion": func(w http.ResponseWriter, _ *http.Request) { calls++; w.WriteHeader(http.StatusNoContent) },
-	}, nil, a, h)
-	for issuer, want := range map[string]int{"main": http.StatusForbidden, "admin": http.StatusNoContent} {
-		r := httptest.NewRequest(http.MethodPost, "/debug/run-project-deletion", nil)
-		r.Header.Set("Authorization", "Bearer "+signedToken(t, key, issuer, "console", "console"))
-		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, r)
-		if w.Code != want {
-			t.Errorf("%s: status %d, want %d", issuer, w.Code, want)
-		}
-	}
-	if calls != 1 {
-		t.Fatalf("ran %d sweeps, want only the operator's", calls)
+	for _, name := range []string{"run-project-deletion", "run-network-peerings"} {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			mux := MgmtRouter(health.New(), map[string]http.HandlerFunc{
+				name: func(w http.ResponseWriter, _ *http.Request) { calls++; w.WriteHeader(http.StatusNoContent) },
+			}, nil, a, h)
+			for issuer, want := range map[string]int{"": http.StatusUnauthorized, "main": http.StatusForbidden, "admin": http.StatusNoContent} {
+				r := httptest.NewRequest(http.MethodPost, "/debug/"+name, nil)
+				if issuer != "" {
+					r.Header.Set("Authorization", "Bearer "+signedToken(t, key, issuer, "console", "console"))
+				}
+				w := httptest.NewRecorder()
+				mux.ServeHTTP(w, r)
+				if w.Code != want {
+					t.Errorf("%s: status %d, want %d", issuer, w.Code, want)
+				}
+			}
+			if calls != 1 {
+				t.Fatalf("ran %d sweeps, want only the operator's", calls)
+			}
+		})
 	}
 }
 

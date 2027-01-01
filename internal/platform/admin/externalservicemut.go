@@ -77,6 +77,11 @@ func (h *Handler) routeExternalServiceMut(r chi.Router) {
 	r.Post("/service/{id}/test-dns", h.dnsTestStored)
 	r.Get("/service/{id}/peer-fence", h.providerPeerFence)
 	r.Put("/service/{id}/peer-fence", h.providerPeerFence)
+	r.Get("/service/{id}/peering", h.providerPeering)
+	r.Put("/service/{id}/peering", h.providerPeering)
+	r.Post("/service/{id}/peering/drain", h.providerPeering)
+	r.Post("/service/{id}/peering/command", h.peeringTunnel)
+	r.Post("/service/{id}/peering/apply", h.peeringTunnel)
 	r.Put("/service/{id}", h.externalServiceUpdate)
 	r.Delete("/service/{id}", h.externalServiceDelete)
 	// the no-provision re-save (PUT /{id}/update) — get-or-404 then merge + resave.
@@ -388,6 +393,7 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 		}
 		n, _ := cfg["network"].(map[string]any)
 		delete(n, "peerBlockedCidrs")
+		delete(n, "peering")
 	}
 	if d, _ := cfg["nvidiaDriver"].(map[string]any); d != nil {
 		delete(d, "licence") // only the call that asks for it writes it (templatenvidia.go)
@@ -771,43 +777,36 @@ func (h *Handler) applyServiceConnectionBody(req *http.Request, doc pgdoc.M) *ht
 	return h.applyPrometheusAuth(doc, body["prometheusAuth"])
 }
 
-// externalServiceDelete runs the three in-use guards (exact 400 strings, in order: projects →
-// users → cloud resources), then looks up by id (404 if absent), refuses while ISO files are left, and deletes. The
-// deletion is pure datastore (delete has NO live cloud teardown) → faithful. Returns a 200 with an empty body on
-// success.
+// A live peering normally also has projects and resources. Report the drain required
+// first, then the usual in-use errors in their original order. No cloud teardown here.
 func (h *Handler) externalServiceDelete(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, externalServiceManagePerm) {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	// In use if any project references this service via services.serviceId.
-	inUse, err := h.repo.externalServiceInUse(r.Context(), "project", id)
-	if httpx.WriteError(w, err) {
-		return
+	var inUse error
+	for _, check := range []struct{ collection, what string }{{"project", "projects"}, {"users", "users"}, {"cloudResource", "cloud resources"}} {
+		held, err := h.repo.externalServiceInUse(r.Context(), check.collection, id)
+		if httpx.WriteError(w, err) {
+			return
+		}
+		if held {
+			inUse = httpx.BadRequest("External service is in use for some " + check.what)
+			break
+		}
 	}
-	if inUse {
-		httpx.WriteError(w, httpx.BadRequest("External service is in use for some projects"))
-		return
-	}
-	// In use if any user references this service via services.serviceId.
-	inUse, err = h.repo.externalServiceInUse(r.Context(), "users", id)
-	if httpx.WriteError(w, err) {
-		return
-	}
-	if inUse {
-		httpx.WriteError(w, httpx.BadRequest("External service is in use for some users"))
-		return
-	}
-	// In use if any cloud resource references this service.
-	inUse, err = h.repo.externalServiceInUse(r.Context(), "cloudResource", id)
-	if httpx.WriteError(w, err) {
-		return
-	}
-	if inUse {
-		httpx.WriteError(w, httpx.BadRequest("External service is in use for some cloud resources"))
-		return
-	}
-	err = h.compared(r.Context(), func(ctx context.Context) error {
+	err := h.compared(r.Context(), func(ctx context.Context) error {
+		existing, err := h.repo.FindDoc(ctx, externalServiceCollection, id)
+		if err != nil {
+			return err
+		}
+		stored, _ := existing["config"].(map[string]any)
+		if err := h.checkPeeringProvider(ctx, id, &externalservice.ExternalService{Config: stored}, nil); err != nil {
+			return err
+		}
+		if inUse != nil {
+			return inUse
+		}
 		if err := h.checkMetalProvider(ctx, id); err != nil {
 			return err
 		}
@@ -822,11 +821,6 @@ func (h *Handler) externalServiceDelete(w http.ResponseWriter, r *http.Request) 
 					". Delete them first, or save another id, or an empty one, as their proxmoxServiceId")
 			}
 		}
-		// Look up by id (404 if absent), then delete (pure datastore, faithful).
-		existing, err := h.repo.FindDoc(ctx, externalServiceCollection, id)
-		if err != nil {
-			return err
-		}
 		if existing == nil {
 			return serviceNotFoundErr(id)
 		}
@@ -838,7 +832,6 @@ func (h *Handler) externalServiceDelete(w http.ResponseWriter, r *http.Request) 
 				return httpx.BadRequest("External service is in use for some ISO files. Settle unfinished copies and remove the files, the official ISO catalog included, first")
 			}
 		}
-		stored, _ := existing["config"].(map[string]any)
 		if herr := vaultProviderEditErr(nil, stored); herr != nil && stored[externalservice.DataGoneKey] == nil {
 			return herr
 		}
@@ -1566,11 +1559,11 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 // console sends a config block back as it read it, which may have been before the run. The same goes for
 // networkApplied and tenantPath, written at a network apply and by the state sync after it: without them nobody looks for the
 // tenants' path any more. And for the room for a MariaDB backup that a run wrote, by which the next one knows its own figure
-// (keepStaging). Only a confirmed peer fence can change peerBlockedCidrs, and only the offer route notOffered and
-// lbHttpRouting. A form can carry an old copy.
+// (keepStaging). Only a confirmed peer fence can change peerBlockedCidrs, only the peering routes peering, and only the
+// offer route notOffered and lbHttpRouting. A form can carry an old copy.
 // The last three keys record what a run removed and what it does not own.
 var runOwnedConfig = [][]string{{"migration", "customerFiles"}, {"media", "offered"}, {"notOffered"}, {"lbHttpRouting"}, {"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}, {"networkApplied"}, {"tenantPath"}, {externalservice.PVESDNReloadFailuresKey},
-	{"database", platformlife.StagingRunKey}, {"network", "peerBlockedCidrs"}, {"sandbox", externalservice.SandboxOffSinceKey},
+	{"database", platformlife.StagingRunKey}, {"network", "peerBlockedCidrs"}, {"network", "peering"}, {"sandbox", externalservice.SandboxOffSinceKey},
 	{statusBeforeRemove}, {externalservice.DataGoneKey}, {platformlife.ProviderReplaced}}
 
 // installationConfig are more such keys, on the row of a managed-services installation: a run writes that the site can give nodes
@@ -1788,8 +1781,8 @@ func vaultProviderEditErr(next, stored map[string]any) *httpx.HTTPError {
 func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was providerRead, write func(ctx context.Context) error) error {
 	cfg := ensureConfig(doc)
 	run := h.repo.db.WithTx
-	if cfg["provider"] == "kamaji" {
-		run = h.compared
+	if cfg["provider"] == "kamaji" || cfg["provider"] == "proxmox" {
+		run = h.compared // before the row lock, including saves by managed services
 	}
 	return run(ctx, func(ctx context.Context) error {
 		var now pgdoc.M
@@ -1911,6 +1904,9 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 		}
 		before := &externalservice.ExternalService{ID: id, Config: stored, Secret: now["secret"], Status: str(now["status"]), Type: str(now["type"])}
 		after := &externalservice.ExternalService{ID: id, Config: cfg, Secret: doc["secret"], Status: str(doc["status"]), Type: str(doc["type"])}
+		if err := h.checkPeeringProvider(ctx, id, before, after); err != nil {
+			return err
+		}
 		if before.IsProxmox() && (externalservice.RawPVEObservationGeneration(before) != externalservice.RawPVEObservationGeneration(after) ||
 			!reflect.DeepEqual(before.PVENetworkConfig(), after.PVENetworkConfig())) {
 			if err := h.checkMetalProvider(ctx, id); err != nil {

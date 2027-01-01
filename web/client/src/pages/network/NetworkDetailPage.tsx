@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { Link, useParams } from "react-router-dom"
+import { Link, useParams, useSearchParams } from "react-router-dom"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { Plus, Trash2 } from "lucide-react"
@@ -22,9 +22,10 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { apiFetch, type CloudScope } from "@/lib/api"
-import { useCloudResource, useCloudScope, useLocations, useNetworkServers, useProjectId, useServiceScope, useUIMenu } from "@/lib/hooks"
+import { useCloudFeatures, useCloudResource, useCloudScope, useLocations, useNetworkServers, useProjectId, useServiceScope, useUIMenu } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
-import { isCustomerGatewayNetwork, networkName, networkStatus } from "./networkFields"
+import { ConnectionsTab } from "./ConnectionsTab"
+import { isCustomerGatewayNetwork, isPeeringConflict, isPrivateNetwork, networkName, networkStatus } from "./networkFields"
 
 function NetworkBreadcrumb({ pid, name }: { pid: string; name?: string }) {
   return (
@@ -62,6 +63,9 @@ export default function NetworkDetailPage() {
   const locations = useLocations(pid)
   const canCreateGateway = !!gatewayScope && init?.features?.[gatewayScope.serviceId]?.includes("customerGateway") &&
     locations.data?.some((l) => l.serviceId === gatewayScope.serviceId && l.resourceTypes?.includes("SERVER"))
+  const features = useCloudFeatures(pid, network?.serviceId)
+  const [tab, setTab] = useState("overview")
+  const [search, setSearch] = useSearchParams()
 
   if (isLoading || (!network && !error)) {
     return (
@@ -88,6 +92,10 @@ export default function NetworkDetailPage() {
   const net = (network.data?.network ?? {}) as Record<string, unknown>
   const subnets = (net.subnets as string[] | undefined) ?? []
   const netId = (net.id as string) ?? network.externalId ?? ""
+  // A connection needs the gateway of the platform, which the API checks too.
+  const hasPeering = !customerGateway && features.has("networkPeering") && isPrivateNetwork(network)
+  const connectionSearch = new URLSearchParams(search)
+  connectionSearch.set("tab", "connections")
 
   return (
     <>
@@ -102,12 +110,23 @@ export default function NetworkDetailPage() {
         <StatusBadge status={networkStatus(network)} />
       </div>
 
-      <Tabs defaultValue="overview">
+      <Tabs value={hasPeering && search.get("tab") === "connections" ? "connections" : tab} onValueChange={(value) => {
+        if (value === "connections") setSearch(connectionSearch, { replace: true })
+        else {
+          setTab(value)
+          if (search.get("tab") === "connections") {
+            const next = new URLSearchParams(search)
+            next.delete("tab")
+            setSearch(next, { replace: true })
+          }
+        }
+      }}>
         <div className="-mx-1 overflow-x-auto border-b border-border px-1 pb-1">
           <TabsList variant="line" className="w-max">
             <TabsTrigger value="overview">Overview</TabsTrigger>
             <TabsTrigger value="servers">Servers</TabsTrigger>
             {canShowSubnets && <TabsTrigger value="subnets">Subnets</TabsTrigger>}
+            {hasPeering && <TabsTrigger value="connections">Connections</TabsTrigger>}
           </TabsList>
         </div>
 
@@ -147,7 +166,7 @@ export default function NetworkDetailPage() {
                 )
               ) : (
                 <p className="mt-4 text-xs text-muted-foreground">
-                  The project router routes between all of this project's networks and subnets. Other projects cannot reach them.
+                  The project router routes between all of this project's networks and subnets. Other projects cannot reach them{hasPeering ? " unless you connect the networks" : ""}.
                 </p>
               )}
             </div>
@@ -160,7 +179,12 @@ export default function NetworkDetailPage() {
 
         {canShowSubnets && (
           <TabsContent value="subnets" className="mt-4">
-            <SubnetsTab pid={pid} network={network} />
+            <SubnetsTab pid={pid} network={network} connectionsSearch={hasPeering ? `?${connectionSearch}` : undefined} />
+          </TabsContent>
+        )}
+        {hasPeering && (
+          <TabsContent value="connections" className="mt-4">
+            <ConnectionsTab key={network.id} pid={pid} network={network} />
           </TabsContent>
         )}
       </Tabs>
@@ -210,7 +234,7 @@ function NetworkServers({ pid, resourceId, scope }: { pid: string; resourceId: s
 // and snat of the one subnet it was created with.
 type SubnetRow = { cidr: string; gateway?: string; snat?: boolean }
 
-function SubnetsTab({ pid, network }: { pid: string; network: CloudResource }) {
+function SubnetsTab({ pid, network, connectionsSearch }: { pid: string; network: CloudResource; connectionsSearch?: string }) {
   const scope = useCloudScope(pid)
   const qc = useQueryClient()
   const net = network.data?.network
@@ -229,13 +253,18 @@ function SubnetsTab({ pid, network }: { pid: string; network: CloudResource }) {
       void qc.invalidateQueries({ queryKey: ["cloud-resource", pid, network.id] })
       void qc.invalidateQueries({ queryKey: ["cloud", pid, "NETWORK"] })
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error) => { if (!connectionsSearch || !isPeeringConflict(e)) toast.error(e.message) },
   })
+  const conflict = connectionsSearch && isPeeringConflict(act.error) && (
+    <p role="alert" className="text-sm text-destructive-text">
+      {act.error.message}. <Link className="underline" to={connectionsSearch}>Open Connections</Link>
+    </p>
+  )
   return (
     <>
       <div className="mb-3 flex items-center justify-between gap-2">
         <span className="text-eyebrow">Subnets</span>
-        <Button size="sm" onClick={() => setAddOpen(true)}>
+        <Button size="sm" onClick={() => { act.reset(); setAddOpen(true) }}>
           <Plus className="size-4" /> Add subnet
         </Button>
       </div>
@@ -267,7 +296,7 @@ function SubnetsTab({ pid, network }: { pid: string; network: CloudResource }) {
                     variant="ghost"
                     size="icon-sm"
                     disabled={rows.length < 2}
-                    onClick={() => setToDelete(r.cidr)}
+                    onClick={() => { act.reset(); setToDelete(r.cidr) }}
                     aria-label={`Delete subnet ${r.cidr}`}
                   >
                     <Trash2 className="size-4 text-muted-foreground" />
@@ -292,6 +321,7 @@ function SubnetsTab({ pid, network }: { pid: string; network: CloudResource }) {
             <Label htmlFor="sn-cidr">CIDR (optional)</Label>
             <Input id="sn-cidr" value={cidr} onChange={(e) => setCidr(e.target.value)} placeholder="auto" className="font-mono" />
           </div>
+          {conflict}
           <DialogFooter>
             <Button variant="outline" onClick={() => setAddOpen(false)}>
               Cancel
@@ -311,6 +341,7 @@ function SubnetsTab({ pid, network }: { pid: string; network: CloudResource }) {
             <DialogTitle>Delete subnet</DialogTitle>
             <DialogDescription>Delete subnet {toDelete}? It must have no servers on it.</DialogDescription>
           </DialogHeader>
+          {conflict}
           <DialogFooter>
             <Button variant="outline" onClick={() => setToDelete(null)}>
               Cancel

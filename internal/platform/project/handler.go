@@ -25,6 +25,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/lbgw"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/peering"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
@@ -128,7 +129,10 @@ type Handler struct {
 	pveFlavors *pveflavor.Repo
 	// sdnLock serializes PVE SDN applies platform-wide (SetSDNLock; nil = proxmox
 	// network writes are unavailable).
-	sdnLock *lock.ShedLock
+	sdnLock          *lock.ShedLock
+	peerings         *peering.Repo
+	peerTunnelCheck  func(context.Context, string, string) error
+	peerTunnelRepair func(context.Context)
 	// publicIPs allocates Proxmox public-NIC addresses (SetPublicIPs; nil = public
 	// NICs cannot attach).
 	publicIPs    *PublicIPRepo
@@ -527,6 +531,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/project/{id}/resource/count", h.resourceStats)
 	r.Get("/project/{id}/quota-usage", h.quotaUsage)
 	h.runnerRoutes(r)
+	h.peeringRoutes(r)
 	h.bareMetalRoutes(r)
 	r.Get("/project/{id}/gpu-capacity", h.projectGPUCapacity)
 	r.Get("/project/{id}/resource-types", h.resourceTypes)

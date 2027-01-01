@@ -2,7 +2,9 @@ package pve
 
 import (
 	"context"
+	"errors"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 )
@@ -167,6 +169,57 @@ func (c *Client) ListSDNSubnets(ctx context.Context, vnet string) ([]SDNSubnet, 
 		for i, sub := range out {
 			if _, network, err := net.ParseCIDR(sub.CIDR); err == nil && sub.Gateway == "" {
 				out[i].Gateway = firstHost(network)
+			}
+		}
+	}
+	return out, nil
+}
+
+// PeeringSubnetCIDRs includes foreign vnets and subnets still running after a staged deletion.
+// Staged additions count too: an SDN apply for the tunnel can activate them.
+func (c *Client) PeeringSubnetCIDRs(ctx context.Context) ([]netip.Prefix, error) {
+	if _, err := c.verifyGlobalSDNVisibility(ctx); err != nil {
+		return nil, err
+	}
+	pending := url.Values{"pending": {"1"}}
+	var vnets []SDNVnet
+	if err := c.get(ctx, "/cluster/sdn/vnets", pending, &vnets); err != nil {
+		return nil, err
+	}
+	if vnets == nil {
+		return nil, errors.New("missing SDN vnet list")
+	}
+	var out []netip.Prefix
+	for _, v := range vnets {
+		if v.Vnet == "" {
+			return nil, errors.New("missing SDN vnet ID")
+		}
+		var subs []SDNSubnet
+		if err := c.get(ctx, "/cluster/sdn/vnets/"+url.PathEscape(v.Vnet)+"/subnets", pending, &subs); err != nil {
+			return nil, err
+		}
+		if subs == nil {
+			return nil, errors.New("missing SDN subnet list")
+		}
+		for _, sub := range subs {
+			cidrs := []string{sub.CIDR}
+			edit, _ := sub.Pending.(map[string]any)
+			if raw, exists := edit["cidr"]; exists {
+				staged, _ := raw.(string)
+				if sub.State == "new" && sub.CIDR == "" {
+					cidrs[0] = staged
+				} else {
+					cidrs = append(cidrs, staged)
+				}
+			}
+			for _, cidr := range cidrs {
+				p, err := netip.ParsePrefix(cidr)
+				if err != nil {
+					return nil, errors.New("invalid SDN subnet CIDR")
+				}
+				if p.Addr().Is4() {
+					out = append(out, p.Masked())
+				}
 			}
 		}
 	}

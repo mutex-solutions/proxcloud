@@ -40,6 +40,8 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/metrics"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/metricsjob"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/peering"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/peertunnel"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/providers"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
@@ -515,6 +517,11 @@ func run() error {
 			log.Error("note a network apply: nothing will look whether tenants still reach the platform after it", "serviceId", serviceID, "err", err)
 		}
 	}
+	peerings := peering.NewRepo(pg)
+	if err := peerings.Ensure(context.Background()); err != nil {
+		return fmt.Errorf("network peering store: %w", err)
+	}
+	projectH.SetPeerings(peerings)
 	pveWithHolderLock := func(es *externalservice.ExternalService) (*pve.Service, error) {
 		s, err := pve.NewService(es.PVEConfig(), es.ID, es.PVEPoolPrefix())
 		if err != nil {
@@ -556,6 +563,19 @@ func run() error {
 		// What an SDN apply is held back for (pve/applyguard.go). Read also with the platform switched off: what it
 		// installed still runs.
 		s.ApplyGuardOff = es.PVENetworkConfig().ApplyGuardOff
+		s.Peers = peerGrants(peerings.Grants, es)
+		s.MarkEndingPeerings = func(ctx context.Context, projectID string) error {
+			rows, err := peerings.Ending(ctx, es.ID, projectID)
+			if err != nil {
+				return errors.New("could not read ending network peerings")
+			}
+			for _, p := range rows {
+				if err := s.MarkEnded(ctx, p.ID, p.Requester.CIDRs, p.Accepter.CIDRs); err != nil {
+					return errors.New("could not write a network peering cleanup marker")
+				}
+			}
+			return nil
+		}
 		s.LegBridges = platformlife.NewStore(pg, enc).LegBridges
 		s.Applying = func(ctx context.Context) { noteApply(ctx, es.ID) }
 		s.PendingVMs = func(ctx context.Context) (func([]pve.ClusterResource) []pve.ClusterResource, error) {
@@ -793,6 +813,11 @@ func run() error {
 	// answer empty — live-caught: /admin/service/{id}/gpu-info returned [] with four
 	// mapped cards present.
 	adminH.SetProxmox(pveWithHolderLock)
+	peerTunnels := peertunnel.New(esSvc, peerings, pveWithHolderLock, func(ctx, asker context.Context) (context.Context, func(), bool, error) {
+		return project.HoldSDN(ctx, asker, lock.New(pg), project.SDNRequestWait)
+	})
+	adminH.SetPeerTunnels(peerTunnels)
+	projectH.SetPeerTunnel(peerTunnels.Check, peerTunnels.Repair)
 	// Runner site preparation also needs the SDN lock without managed services.
 	adminH.SetPlatformSDNLock(func(ctx, client context.Context, wait time.Duration) (context.Context, func(), bool, error) {
 		return project.HoldSDN(ctx, client, lock.New(pg), wait)
@@ -1917,6 +1942,10 @@ func run() error {
 				n, err := syncJob.RunPVEState(r.Context())
 				jobResult(w, map[string]any{"changed": n}, err)
 			},
+			"run-network-peerings": func(w http.ResponseWriter, r *http.Request) {
+				projectH.SweepPeerings(r.Context())
+				jobResult(w, map[string]any{"ran": "network-peerings"}, nil)
+			},
 			"run-sandbox-state": func(w http.ResponseWriter, r *http.Request) {
 				n, err := syncJob.RunSandboxState(r.Context())
 				jobResult(w, map[string]any{"changed": n}, err)
@@ -2503,6 +2532,7 @@ func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, 
 		{Name: "backupExpiry", Spec: scheduler.BackupExpirySpec, AtMostFor: 14 * time.Minute, AtLeastFor: 30 * time.Second, Fn: upkeep.ExpireBackups},
 		{Name: "gpuQuotaHolds", Spec: scheduler.GPUQuotaHoldsSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.SweepClusterGPUClaims},
 		{Name: "clusterAPIAccess", Spec: scheduler.ClusterAPIAccessSpec, AtMostFor: 2 * time.Minute, AtLeastFor: 10 * time.Second, Fn: upkeep.LetClusterAPIIn},
+		{Name: "networkPeerings", Spec: scheduler.NetworkPeeringsSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.SweepPeerings},
 	}
 	if lostMachines != nil {
 		jobs = append(jobs, scheduler.Job{Name: "platformLostMachines", Spec: scheduler.LostMachinesSpec, AtMostFor: time.Minute, AtLeastFor: 10 * time.Second, Fn: lostMachines.Pass})

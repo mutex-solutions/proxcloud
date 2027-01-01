@@ -220,7 +220,9 @@ on("GET /init/:pid", ({ params }) => ({
         ? ["serverSnapshots", "volumeRetype", "serverPassword"]
         : ["serverSnapshots", "volumeRetype", "volumeSnapshots", "subnets", "serverBackups", "serverRebuild", "serverPassword", "publicIp",
           ...((globalThis as { __mockServerImport?: boolean }).__mockServerImport ? ["serverImport"] : []),
-          ...(globalThis.__mockIneligibleBackupStore ? [] : ["serverBackupCreate"])],
+          ...(globalThis.__mockIneligibleBackupStore ? [] : ["serverBackupCreate"]),
+          ...((globalThis as { __mockNetworkPeering?: unknown }).__mockNetworkPeering ? ["networkPeering"] : [])],
+      ...((globalThis as { __mockNetworkPeering?: unknown }).__mockNetworkPeering ? { "svc-proxmox-2": ["networkPeering"] } : {}),
     },
     menu: {
       ...uiMenu.menu,

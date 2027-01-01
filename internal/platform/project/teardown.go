@@ -922,6 +922,11 @@ func (h *Handler) deleteExtraS3Keys(ctx context.Context, cc *client.Client, proj
 // asked for, the abuse sweep's observations of its sandboxes, DNS ownership proofs and remembered creates. Best effort:
 // a row left behind is harmless. Bills, archived resources, usage and audit events are history and stay.
 func (h *Handler) dropProjectRows(ctx context.Context, projectID string) {
+	if h.peerings != nil {
+		if err := h.peerings.DropPendingProject(ctx, projectID); err != nil {
+			slog.WarnContext(ctx, "teardown: delete pending network peerings", "project", projectID)
+		}
+	}
 	of := pgdoc.M{"projectId": projectID}
 	for _, x := range []struct {
 		what  string

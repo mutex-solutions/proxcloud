@@ -1,4 +1,9 @@
+import { ApiError } from "@/lib/api"
 import type { CloudResource } from "@/lib/types"
+
+export function isPeeringConflict(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.status === 409 && error.message.startsWith("Network is connected to another network (peering ")
+}
 
 export function networkName(r: CloudResource): string {
   return (r.data?.networkName as string) || (r.data?.network?.name as string) || r.name || r.id

@@ -26,7 +26,7 @@ import { createOnce } from "@/lib/create-key"
 import { timeAgo } from "@/lib/format"
 import { useCloudCursorList, useCloudFeatures, useCloudScope, useProject, useProjectId, useCanCreate } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
-import { networkName, networkStatus, isPrivateNetwork, ownGatewayGuide } from "./networkFields"
+import { isPeeringConflict, networkName, networkStatus, isPrivateNetwork, ownGatewayGuide } from "./networkFields"
 
 export default function NetworksPage() {
   const pid = useProjectId()
@@ -46,6 +46,8 @@ export default function NetworksPage() {
   )
   const [createOpen, setCreateOpen] = useState(false)
   const [toDelete, setToDelete] = useState<CloudResource | null>(null)
+  const hasPeering = useCloudFeatures(pid).has("networkPeering")
+  const canLinkToConnections = useCloudFeatures(pid, toDelete?.serviceId).has("networkPeering") && !!toDelete && isPrivateNetwork(toDelete)
 
   // create form
   const [name, setName] = useState("")
@@ -85,7 +87,7 @@ export default function NetworksPage() {
       setToDelete(null)
       setTimeout(invalidate, 1500)
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error) => { if (!canLinkToConnections || !isPeeringConflict(e)) toast.error(e.message) },
   })
 
   const columns = useMemo<ColumnDef<CloudResource, any>[]>(
@@ -233,7 +235,7 @@ export default function NetworksPage() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Create network</DialogTitle>
-            <DialogDescription>A private network with one IPv4 subnet, isolated from other projects.</DialogDescription>
+            <DialogDescription>A private network with one IPv4 subnet, isolated from other projects{hasPeering ? " unless you connect the networks" : ""}.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-2">
             <div className="grid gap-2">
@@ -293,7 +295,7 @@ export default function NetworksPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!toDelete} onOpenChange={(o) => !o && setToDelete(null)}>
+      <Dialog open={!!toDelete} onOpenChange={(o) => { if (!o) { del.reset(); setToDelete(null) } }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Delete network</DialogTitle>
@@ -302,8 +304,13 @@ export default function NetworksPage() {
               cannot be undone.
             </DialogDescription>
           </DialogHeader>
+          {canLinkToConnections && isPeeringConflict(del.error) && (
+            <p role="alert" className="text-sm text-destructive-text">
+              {del.error.message}. <Link className="underline" to={`/p/${pid}/networks/${toDelete.id}?tab=connections`}>Open Connections</Link>
+            </p>
+          )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setToDelete(null)}>
+            <Button variant="outline" onClick={() => { del.reset(); setToDelete(null) }}>
               Cancel
             </Button>
             <Button variant="destructive" onClick={() => toDelete && del.mutate(toDelete)} disabled={del.isPending}>

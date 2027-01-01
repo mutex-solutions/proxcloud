@@ -28,7 +28,7 @@ You install, update and secure the firewall software yourself. The portal does n
 
 - Load balancers, Kubernetes clusters, GitHub runners, physical servers and servers imported from disk files cannot use it.
 - It has one subnet, one gateway server, and no outbound internet switch (SNAT) of the platform.
-- It is not connected to the other networks of your project.
+- It is not connected to the other networks of your project, and cannot be connected to a network of another project.
 - File shares and other services on private addresses of the platform cannot be reached from it.
 
 ### Set up the gateway

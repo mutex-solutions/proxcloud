@@ -33,7 +33,8 @@ All four are described in `docs/auth.md`. The management port (`:8081`, separate
 from the API port `:8080`) additionally serves health probes and, only with
 `PROXCLOUD_JOBS_DEBUG_TRIGGERS` on, the debug triggers. `POST /debug/run-project-deletion`
 requires an operator console bearer with `admin:project:delete` and returns `409`
-if a sweep is running. Other debug triggers are unauthenticated; see
+if a sweep is running. `POST /debug/run-network-peerings` runs one maintenance pass
+and requires an operator console bearer with `admin:service:manage`. Other debug triggers are unauthenticated; see
 `docs/configuration.md`. On demand in production, use `/api/v1/admin/job/*`
 ([jobs-scheduling.md](jobs-scheduling.md#manual-triggers)).
 
@@ -610,6 +611,42 @@ An object store entry also carries, for a caller who may read the project's API 
   services is signed with `us-east-1` and sits under the site's own region key.
 
 Both are left out when the provider lists several regions and this location is not the signing one.
+
+### Network peerings
+
+Use `/api/v1/project/{id}/network-peerings` at locations that advertise `networkPeering` in `/init`.
+`GET` requires `project:cloud_resource:read`; changes require `project:cloud_resource:manage`.
+Project tokens need `read` and `manage` respectively. Use network **row IDs**, not provider names.
+
+**Before connecting:** each network can reach the other's agreed ranges by private address. Security groups still
+apply. At the same location the unchanged default group admits the peer **at once**, and the unchanged Kubernetes
+worker group exposes NodePorts **30000–32767 at once**. At another location add rules for the peer ranges.
+Two networks of one project at one location already reach each other, except a network with its
+[own gateway server](#networks-with-your-own-gateway-server). Such a network cannot be connected.
+
+- `POST` with `{"networkId":"net-a","peerProjectId":"other","peerNetworkId":"net-b"}` asks to connect.
+  Each ID is 1–64 letters, digits, `_` or `-` (ASCII). The other project sees your project and organization names,
+  network and ranges. A new request returns `202 waiting` for seven days. Only the two supplied IDs appear in
+  `data.peer`; the response does not confirm the target exists. The API accepts immediately (`200`) within one
+  project or when a signed-in browser user can manage both projects. Across projects, personal and project tokens
+  always require a separate acceptance. An existing pair returns `200` without accepting an incoming request.
+  A closing pair or a limit of 10 live connections or 20 outstanding requests per network returns `409`.
+- `GET` returns `data.items` and `data.canManage`, which reports whether the caller has the project's cloud resource
+  manage permission. Filter with `?networkId=net-b`. Each item includes `id`, `status`, `direction`
+  (`incoming` or `outgoing`), `local`, `peer`, `createdAt`, and, where applicable, `sameLocation` and `expiresAt`.
+  The oldest 20 incoming requests show your current ranges and the requester's original ranges. After acceptance
+  both sides see the network names, IDs, service IDs and agreed `cidrs`.
+- `POST /{peeringId}/accept` as the receiver with `localNetworkId`, `localCidrs`, `peerNetworkId`, `peerCidrs`
+  copied from the two displayed networks. All four fields are required. A change or expiry returns `409`.
+  Review the networks again; if the requester changed ranges or the request expired, they must ask again.
+  Success returns `200`. Poll the list: `connecting` means the rules are not confirmed yet, `connected` means
+  they are in place, `unconfirmed` means the location cannot confirm them, and `tunnel_down` means the locations
+  cannot reach each other.
+- `POST /{peeringId}/reject` as the receiver deletes a waiting request (`204`).
+- `DELETE /{peeringId}` from either side cancels a request (`204`) or starts closing a connection (`202 removing`).
+  New connections stop once the rules are withdrawn. **There is no guaranteed cutoff time for open connections.**
+  Wait for the row to disappear before asking again. A suspended project cannot ask or accept, but can still end
+  a connection. Existing rows can still be listed and ended after the operator switches peering off.
 
 ### Managed Vault Transit keys
 
@@ -3954,6 +3991,86 @@ values (including loopback and link-local addresses) return `400`. An update tha
 `[]` or `null` clears it. New servers and load balancer appliances on networks without DHCP use these addresses if their
 template has no `nameserver`; without the setting they inherit their node's DNS as before. See
 [DNS servers of customer servers](cloud-integration.md#dns-servers-of-customer-servers).
+
+**Network peering of a location** (`/api/v1/admin/service/{id}/peering`, Proxmox only):
+
+- `GET` (`admin:service:read`) returns the switch and live checks. A failed check has `ok: false`
+  and a `reason`. If Proxmox does not answer, the request still returns `200`. For example:
+
+  ```json
+  {"data":{"enabled":false,"gateway":null,"sameLocation":{"ok":true,"reason":""},
+           "enforced":{"ok":true,"reason":""},"livePeerings":0,"drained":true}}
+  ```
+
+- `PUT` (`admin:service:manage`) takes `{"enabled":true}` or `{"enabled":false}`, the `gateway` of the
+  next section, or both, and returns the same view. Peering starts off. Turn it on only after all replicas run v0.20.0 or later. Both checks
+  must pass: `sameLocation` needs shared isolation, a tenant `cidrPool` and a default EVPN zone or a
+  simple zone without a dedicated VRF on a single node. `enforced` checks the Proxmox firewall.
+  Otherwise the server returns `409` with the reason. When enabled, `/api/v1/init/{projectId}` lists
+  `networkPeering` for this service. Turning it off with live peerings returns `409` with their count.
+- `POST /api/v1/admin/service/{id}/peering/drain` (`admin:service:manage`) with `{"scope":"all"}`
+  switches peering off and starts ending every active peering here in one transaction. It returns
+  `202` with the same view and can be repeated. Poll `GET`: `livePeerings` includes peerings being
+  removed until the firewall rules have been confirmed gone. `drained` means the switch is off and
+  that count is zero, not that every established connection has closed.
+
+**The tunnel between locations.** One node of each location, the gateway, ends an encrypted WireGuard
+tunnel, which Proxmox keeps. The same `GET` has for it, read live at all locations:
+
+- `gateways`: `node`, the one node that can be the gateway (the only EVPN exit node, or the node of a
+  one-node simple zone, with Proxmox VE 9.3 or later), or the `reason` why there is none.
+- `gateway` (`node`, `address`, `port`, `draining`), `publicKey`, and `tunnelConnections`, the live
+  peerings with other locations.
+- `peers`: each other Proxmox location with `serviceId`, `name`, `state`, and where they apply `reason`,
+  `where` (the service IDs at which the next step has to be done) and `handshakeAt`.
+
+| `state` | Meaning |
+|---|---|
+| `not_set_up` | `where` has no gateway yet |
+| `overlap` | the address ranges do not allow a tunnel, `reason` says which |
+| `command_needed` | run the command at `where`: a key is missing, or the saved tunnel or its firewall rules differ from what is set |
+| `apply_needed` | the saved tunnel does not run at `where` yet |
+| `connected` | one end had a handshake within three minutes |
+| `no_answer` | no such handshake, or a location or its address ranges could not be read (`reason`) |
+
+To connect two locations:
+
+1. `PUT {"gateway":{"address":"203.0.113.10","port":51820}}` at each, with the IPv4 address and UDP port
+   that the other one sees. `409` names a conflict with a location that has a gateway already. An
+   address or port that cannot be used is a `400`.
+2. `POST .../peering/command` (`admin:service:manage`) at each. It writes the firewall rules that close the
+   tunnel, reads them back, and answers `{"script","complete"}`. Run the script as root on the gateway
+   node. Proxmox makes the key there, so `complete` is `false` while another location has none: run the
+   command there, then get this one again and run it once more. If the rules are not in place or not
+   enforced there is no script. A location with a conflict is left out; one that is connected already
+   stays as Proxmox has it, with its former address and port. When settings of a location change during the
+   check the answer is `409`: try again. While the rules are written, a save of a Proxmox provider waits.
+3. `POST .../peering/apply` (`admin:service:manage`) at each. It checks the rules again and runs one SDN
+   apply, which reloads the location's network configuration. It answers when Proxmox is done; `GET`
+   shows `connected` once the locations reach each other. An ordinary network change of a customer also
+   starts a saved tunnel. That opens nothing: the rules were there before.
+
+While another network change runs, command and apply answer `409` with `Retry-After`. The command also
+loads a guard on the node that keeps this traffic inside the tunnel. The portal cannot read the guard:
+run the command again to check it. The command stops without a change when the cluster firewall does not
+have the rules that close the tunnel, as after the gateway was taken away: get it again from the portal then.
+It looks at the rules once more before it connects a new location. If they went away meanwhile, only the
+locations without rules are left out. If they cannot be read, what was connected stays connected.
+Once a minute the portal restores missing rules of an existing tunnel, also for a peer that is no location of
+the portal any more. It changes nothing while the fabric `pcwan` has parts that the command did not make.
+
+A gateway is never edited. `{"scope":"locations"}` at `drain` ends the peerings with other locations and
+accepts no new ones (`gateway.draining`); sending the same `gateway` again ends the draining. Another
+gateway, or `null`, is `409` until `tunnelConnections` is zero and the tunnel is gone from the node, saved
+and running. It is `503` when Proxmox does not answer.
+
+An ordinary provider save cannot set or clear `config.network.peering`. With live peerings or a
+configured gateway, deleting the provider or changing its pool, isolation, default zone or that
+zone's settings returns `409`. Drain first, wait for `drained: true` and remove any gateway.
+
+**Before returning to an older release** after using peering, drain every location and wait for
+`drained: true` at each one before stopping the replicas. An older release can otherwise reuse an
+address range while a rule still permits access. Drained connections do not return automatically.
 
 **Peer fence** (`/api/v1/admin/service/{id}/peer-fence`, Proxmox only):
 

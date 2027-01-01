@@ -35,6 +35,47 @@ func TestPVENetworkConfigIsolation(t *testing.T) {
 	}
 }
 
+func TestPVENetworkConfigPeering(t *testing.T) {
+	gateway := func(change map[string]any) map[string]any {
+		g := map[string]any{"node": "pve1", "address": "203.0.113.10", "port": 51820.0, "draining": false}
+		maps.Copy(g, change)
+		return map[string]any{"enabled": true, "gateway": g}
+	}
+	gw := PVEPeeringGateway{Node: "pve1", Address: "203.0.113.10", Port: 51820}
+	draining := gw
+	draining.Draining = true
+	for name, tc := range map[string]struct {
+		peering any
+		want    PVEPeering
+	}{
+		"absent":             {nil, PVEPeering{}},
+		"off":                {map[string]any{"enabled": false}, PVEPeering{}},
+		"on":                 {map[string]any{"enabled": true}, PVEPeering{Enabled: true}},
+		"null gateway":       {map[string]any{"enabled": true, "gateway": nil}, PVEPeering{Enabled: true}},
+		"gateway":            {gateway(nil), PVEPeering{Enabled: true, Gateway: &gw}},
+		"draining":           {gateway(map[string]any{"draining": true}), PVEPeering{Enabled: true, Gateway: &draining}},
+		"not a block":        {"on", PVEPeering{}},
+		"enabled as text":    {map[string]any{"enabled": "true"}, PVEPeering{}},
+		"gateway as text":    {map[string]any{"enabled": true, "gateway": "pve1"}, PVEPeering{}},
+		"no node":            {gateway(map[string]any{"node": ""}), PVEPeering{}},
+		"host name":          {gateway(map[string]any{"address": "gw.example.org"}), PVEPeering{}},
+		"IPv6":               {gateway(map[string]any{"address": "2001:db8::1"}), PVEPeering{}},
+		"no port":            {gateway(map[string]any{"port": nil}), PVEPeering{}},
+		"port as a text":     {gateway(map[string]any{"port": "51820"}), PVEPeering{}},
+		"fractional port":    {gateway(map[string]any{"port": 51820.5}), PVEPeering{}},
+		"port too high":      {gateway(map[string]any{"port": 65536.0}), PVEPeering{}},
+		"draining as a text": {gateway(map[string]any{"draining": "yes"}), PVEPeering{}},
+	} {
+		n := map[string]any{}
+		if tc.peering != nil {
+			n["peering"] = tc.peering
+		}
+		if got := (&ExternalService{Config: map[string]any{"network": n}}).PVENetworkConfig().Peering; !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: %+v, want %+v", name, got, tc.want)
+		}
+	}
+}
+
 func TestPVEGuestDNS(t *testing.T) {
 	for _, tc := range []struct {
 		value string
