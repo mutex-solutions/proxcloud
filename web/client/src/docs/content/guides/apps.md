@@ -56,6 +56,8 @@ When the portal has a newer version of the app, its page shows **Update to** wit
 
 The page says at which step it stopped. **Show log** shows what the setup printed. Press **Try again**, or **Repair** if the app was installed before. Both go on from what is there and keep your data. If a one-time secret was used up by the first try, the portal asks you for it again.
 
+If the portal could not create a server, **Try again**, saving settings or updating the app can order a replacement. If the location no longer accepts new servers, ask your operator when it will reopen. You can still repair an app on its existing servers.
+
 **Repair** also helps when somebody changed the app's files on the server: it writes the app's own files, secrets and certificate again.
 
 ## Backup and restore

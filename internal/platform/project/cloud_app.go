@@ -283,6 +283,29 @@ func (h *Handler) appQueueRun(tc context.Context, row *cloud.CloudResource, a *a
 	if a.Status == "DELETING" {
 		return httpx.NewError(409, 409, "This app is being deleted")
 	}
+	// The first install checked the offer before ordering its servers. A new
+	// run needs it again only to replace a failed create, even after sync
+	// has archived the failed row. A repair uses the servers already there.
+	for _, role := range a.Roles {
+		if row.ID == "" || role.UUID != "" {
+			continue
+		}
+		server, err := h.cloud.FindByID(tc, role.ServerRowID)
+		if err != nil {
+			return err
+		}
+		if resourceOwnedBy(server, row.ProjectID) && server.ServiceID == row.ServiceID && server.Type == cloud.TypeServer && !serverCreateFailedRow(server) {
+			continue
+		}
+		es, err := h.esSvc.Get(tc, row.ServiceID)
+		if err != nil {
+			return err
+		}
+		if err := requireOffer(es, createOffer[cloud.TypeApp]); err != nil {
+			return err
+		}
+		break
+	}
 	run := appRun{ID: pgdoc.NewID(), Reason: reason, Phase: "server", Since: time.Now().UTC()}
 	job, err := h.serverJobs.EnqueueTx(tc, durablejobs.AppRun, a.ID+"/"+run.ID, []byte(`{}`), serverJobAttempts)
 	if err != nil {
