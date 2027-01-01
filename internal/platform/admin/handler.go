@@ -1288,8 +1288,13 @@ func shapeExternalService(d pgdoc.M) {
 		}
 	}
 	if cfg, _ := d["config"].(map[string]any); cfg["provider"] == "proxmox" {
+		notes := (&externalservice.ExternalService{Config: cfg}).PVESDNReloadWarnings()
+		delete(cfg, externalservice.PVESDNReloadFailuresKey)
 		if err := externalservice.ValidatePVEIsolationCIDRs(cfg["network"], nil); err != nil {
-			d["configNotes"] = []string{err.Error()}
+			notes = append(notes, err.Error())
+		}
+		if len(notes) > 0 {
+			d["configNotes"] = notes
 		}
 	}
 	// A dbaas config the provider's Validate refuses (the egress fence beside an operator-configured backup store)

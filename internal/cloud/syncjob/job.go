@@ -452,6 +452,7 @@ func (j *Job) detectProxmoxCapabilities(ctx context.Context, serviceID string) b
 			}
 		}
 		j.reconcileProviderIsolation(ctx, ps, es)
+		j.checkSDNReloads(ctx, ps, es)
 		if j.workerFW != nil {
 			if err := j.workerFW(ctx, ps, es); err != nil {
 				j.log.Error("syncjob: kubernetes worker firewalls", "serviceId", es.ID, "err", err)
@@ -466,6 +467,12 @@ func (j *Job) detectProxmoxCapabilities(ctx context.Context, serviceID string) b
 		}
 	}
 	return ready && ctx.Err() == nil
+}
+
+func (j *Job) checkSDNReloads(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) {
+	if err := j.services.RefreshPVESDNReloads(ctx, es, ps.C, j.log); err != nil {
+		j.log.Warn("syncjob: could not refresh SDN reload warnings", "serviceId", es.ID)
+	}
 }
 
 // Audit actions of the site's firewall state: one row when a provider stops enforcing (or for another reason than

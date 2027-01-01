@@ -294,6 +294,7 @@ func (h *Handler) externalServiceCreate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	cfg, _ := body["config"].(map[string]any)
+	delete(cfg, externalservice.PVESDNReloadFailuresKey)
 	if cfg[platformlife.ProviderMarker] != nil && cfg[platformlife.ProviderMarker] != "" {
 		httpx.WriteError(w, httpx.BadRequest("config."+platformlife.ProviderMarker+" is set by a managed-services run only"))
 		return
@@ -1520,7 +1521,7 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 // tenants' path any more. And for the room for a MariaDB backup that a run wrote, by which the next one knows its own figure
 // (keepStaging). Only a confirmed peer fence can change peerBlockedCidrs, and only the offer route notOffered. A form can carry an old copy.
 // The last three keys record what a run removed and what it does not own.
-var runOwnedConfig = [][]string{{"migration", "customerFiles"}, {"media", "offered"}, {"notOffered"}, {"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}, {"networkApplied"}, {"tenantPath"},
+var runOwnedConfig = [][]string{{"migration", "customerFiles"}, {"media", "offered"}, {"notOffered"}, {"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}, {"networkApplied"}, {"tenantPath"}, {externalservice.PVESDNReloadFailuresKey},
 	{"database", platformlife.StagingRunKey}, {"network", "peerBlockedCidrs"}, {"sandbox", externalservice.SandboxOffSinceKey},
 	{statusBeforeRemove}, {externalservice.DataGoneKey}, {platformlife.ProviderReplaced}}
 

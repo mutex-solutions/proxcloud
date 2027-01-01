@@ -18439,7 +18439,26 @@
     "responses": {"200": {"description": "Updated provider without credentials."}, "400": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
+  "/api/v1/admin/service/proxmox/auth": {
+   "post": {
+    "summary": "Test a Proxmox connection (admin:service:read)",
+    "parameters": [
+     {"name": "externalServiceId", "in": "query", "schema": {"type": "string"}},
+     {"name": "checks", "in": "query", "schema": {"type": "string", "enum": ["all"]}}
+    ],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "description": "Connection settings, or an empty object to test a stored provider."}}}},
+    "responses": {
+     "200": {"description": "Connection test results. For a stored provider, unresolved node reload failures after an SDN apply appear in warnings and, with checks=all, as a warn row with ID sdn-reload. Warnings clear after a later successful SDN reload or confirmed removal from the cluster. They do not fail the test."},
+     "400": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
   "/api/v1/admin/service/{id}": {
+   "get": {
+    "summary": "Read a provider (admin:service:read)",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "responses": {"200": {"description": "Provider without credentials. For Proxmox, configNotes can include unresolved node reload failures after an SDN apply."}, "404": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+   },
    "put": {
     "summary": "Update a provider (admin:service:manage)",
     "description": "On a Proxmox location, set the complete config.platformAccess block. Empty cidrs stays empty. Existing databases pick up changes, including removals, at the next eligible services sync.",

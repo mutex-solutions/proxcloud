@@ -233,6 +233,9 @@ func pveConnectionTest(ctx context.Context, cfg pve.Config, es *externalservice.
 	}
 	var importFound []string // what is wrong with the import store; its row comes with the storage list below
 	if es != nil {
+		if warnings := es.PVESDNReloadWarnings(); len(warnings) > 0 {
+			out.Warnings = append(out.Warnings, warn("sdn-reload", "", warnings)...)
+		}
 		if es.PVEImportStorage() != "" {
 			importFound = importStoreWarnings(ctx, cc, es.PVEImportStorage())
 			out.Warnings = append(out.Warnings, importFound...)
