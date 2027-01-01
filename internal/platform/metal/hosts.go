@@ -264,6 +264,10 @@ func (r *Maintainer) EnrollHost(ctx context.Context, in NewHost, actor string, e
 		!validBMC(in.BMCAddress, in.BMCUsername, in.BMCPassword) {
 		return Host{}, ErrInvalid
 	}
+	switch in.Node {
+	case "all", "ungrouped", "localhost", "pve", "mgmt":
+		return Host{}, fmt.Errorf("%w: the node name %q is reserved by the installer inventory", ErrInvalid, in.Node)
+	}
 	u, _ := url.Parse(in.BMCAddress)
 	if bmc, _ := netip.ParseAddr(u.Hostname()); bmc.Unmap() == ip {
 		return Host{}, fmt.Errorf("%w: the BMC address must differ from the host address", ErrInvalid)

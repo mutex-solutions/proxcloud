@@ -3,15 +3,22 @@ import ipaddress
 import re
 
 
-def check_inventory(node, address, inventory):
+def inventory_conflicts(node, address, inventory):
     # A later -i overrides the address from an earlier file. Check each source independently.
     for group in inventory.values():
         if not group:
             continue
         hosts = group.get('hosts') or {}
         if node in hosts and (hosts[node] or {}).get('ansible_host', node) != address:
-            raise ValueError('Another address in the inventory for ' + node)
-        check_inventory(node, address, group.get('children') or {})
+            return True
+        if inventory_conflicts(node, address, group.get('children') or {}):
+            return True
+    return False
+
+
+def without_server(inventory, node):
+    inventory['all']['children']['pve']['hosts'].pop(node)
+    return inventory
 
 
 def next_server(hosts, pending, groups, hostvars, original, added):
@@ -31,15 +38,14 @@ def next_server(hosts, pending, groups, hostvars, original, added):
     node, address = server['node'], server['address']
     if (not re.fullmatch(r'[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?', node)
             or node in groups or node.lower() == 'localhost' or node in groups.get('mgmt', [])):
-        raise ValueError('Invalid or reserved inventory name')
+        return {'inventory_error': 'Invalid or reserved inventory name'}
     ipaddress.IPv4Address(address)
-    if node in groups['all'] and hostvars[node].get('ansible_host', node) != address:
-        raise ValueError('Another address in the inventory for ' + node)
-    for source in (original, added):
-        check_inventory(node, address, source)
+    if ((node in groups['all'] and hostvars[node].get('ansible_host', node) != address)
+            or any(inventory_conflicts(node, address, source) for source in (original, added))):
+        return {'inventory_error': 'Another address in the inventory for ' + node}
     members = [name for name in groups.get('pve', []) if name != node]
     if not members:
-        raise ValueError('A cluster member in pve with root SSH is required')
+        return {'inventory_error': 'A cluster member in pve with root SSH is required'}
     if (pending.get('state') in ('installed', 'joining') and not pending.get('join_settled')
             and host['state'] in ('installed', 'joining')):
         # Keep the original member until recovery verifies that it left and revokes the old key.
@@ -64,4 +70,5 @@ def other_guests(resources, node):
 
 class FilterModule:
     def filters(self):
-        return {'pc_next_server': next_server, 'pc_server_inventory': inventory, 'pc_other_guests': other_guests}
+        return {'pc_next_server': next_server, 'pc_server_inventory': inventory, 'pc_other_guests': other_guests,
+                'pc_without_server': without_server}
