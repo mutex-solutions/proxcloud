@@ -118,9 +118,14 @@ class Preflight(unittest.TestCase):
                 self.wfile.write(json.dumps({'data': data}).encode())
 
             def do_GET(self):
-                vm = names.get(self.path.split('/')[-2])
-                self.answer(rows if self.path.startswith('/cluster/resources') else vm and {'name': vm} if self.path.endswith('/config')
-                            else {'status': 'stopped', 'exitstatus': 'OK'})
+                vmid = self.path.split('/')[-2]
+                if self.path.startswith('/cluster/resources'):
+                    self.answer(rows)
+                elif self.path.endswith('/config'):
+                    name = names.get(vmid)
+                    self.answer(name and {'name': name, 'scsi0': f'local-lvm:vm-{vmid}-disk-0,size=5G'})
+                else:
+                    self.answer({'status': 'stopped', 'exitstatus': 'OK'})
 
             def do_POST(self):
                 writes.append(self.path)
@@ -150,8 +155,8 @@ class Preflight(unittest.TestCase):
                     out = ' '.join((result.stdout + result.stderr).split())
                     self.assertEqual(result.returncode, 2 if said else 0, out)
                     self.assertIn(said, out)
-                    # Its own clone without settings is an interrupted run: configured, resized and started where it is now.
-                    self.assertEqual(writes, [] if said else ['/nodes/pve2/qemu/9001/' + w for w in ('config', 'resize', 'status/start')])
+                    # Its own clone without settings is an interrupted run: resized, configured and started where it is now.
+                    self.assertEqual(writes, [] if said else ['/nodes/pve2/qemu/9001/' + w for w in ('resize', 'config', 'status/start')])
                 # Three servers: the last one is judged before a template is built or the first one is written.
                 vm.update(servers=3, ips=['192.0.2.%d/24' % i for i in (30, 31, 32)])
                 rows[:] = [{'type': 'qemu', 'vmid': 9001 + i, 'node': 'pve%d' % (i + 1), 'pool': 'system'} for i in range(3)]
@@ -167,7 +172,7 @@ class Preflight(unittest.TestCase):
                     self.assertIn(said, out)
                     self.assertEqual('TASK [Ensure a base template' in out, not said, out)
                     self.assertEqual(writes, [] if said else ['/nodes/pve%d/qemu/900%d/%s' % (i, i, w) for i in (1, 2)
-                                                              for w in ('config', 'resize', 'status/start')])
+                                                              for w in ('resize', 'config', 'status/start')])
             finally:
                 server.shutdown()
                 thread.join()

@@ -675,7 +675,7 @@ Written by the script; change them by re-running `install` with flags.
 | `GITHUB_RUNNER_DIR`, `GITHUB_RUNNERS_LINK_PROJECTS`, `GITHUB_RUNNER_CONTROLLER` | [GitHub runner pools](../../docs/github-runners.md#settings-and-files) with `compose.runners.yaml`: the directory of the two approval files, the projects that may connect GitHub, and the controller (`false` when absent) |
 | `COMPOSE_FILE` | `compose.yaml`, plus enabled overlays for the cluster gateway, repair CD, [Vault](#managed-vault), runners, ISO staging and physical servers. Files of your own that you add here are kept |
 | `PORTAL_CERT_SHA256` | TLS mode `internal`: the fingerprint of Traefik's certificate. Derived; a new value recreates Traefik |
-| `PG_PASSWORD`, `KEYCLOAK_DB_PASSWORD`, `KC_ADMIN_PASSWORD`, `SSO_CLIENT_SECRET`, `ENCRYPTION_KEY` | Generated secrets. The two database passwords only take effect when the database is first created |
+| `PG_PASSWORD`, `KEYCLOAK_DB_PASSWORD`, `KC_ADMIN_PASSWORD`, `SSO_CLIENT_SECRET`, `ENCRYPTION_KEY` | Generated secrets. If supplying a database password before first install, use Compose `.env` quoting as needed, not SQL or URL escaping. Setting either database password in `.env` does not change it in an existing database. |
 
 ## Troubleshooting
 

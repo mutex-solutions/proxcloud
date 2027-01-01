@@ -20,6 +20,7 @@ CONTINUITY = {"host_path": "/mnt/witness", "domain": DOMAIN, "node": "mgmt-1"}
 
 
 NATIVE = {"enabled": True, "existingSecret": "vault-native", "allowedSources": ["192.0.2.7/32"]}
+PLATFORM = {"name": "PROXCLOUD_PLATFORM_ENABLED", "value": "true"}
 OIDC = {"hosts": ["vault.example.org"], "existingSecret": "vault-oidc"}
 
 
@@ -43,7 +44,7 @@ class PortalSettings(unittest.TestCase):
         self.assertEqual(problem("v0.19.1"), "")
         self.assertEqual(problem(vault=CONTINUITY, iso={"staging_claim": "iso-staging"}, values={
             "api": {
-                "extraEnv": [{"name": "PROXCLOUD_VAULT_METERING_ENABLED", "value": "true"},
+                "extraEnv": [PLATFORM, {"name": "PROXCLOUD_VAULT_METERING_ENABLED", "value": "true"},
                              {"name": "PROXCLOUD_DB_MAX_CONNS", "value": "20"},
                              {"name": "PROXCLOUD_BILLING_TOKEN", "valueFrom": {"secretKeyRef": {"name": "billing", "key": "token"}}}],
                 "extraVolumes": [{"name": "metal-site", "secret": {"secretName": "proxcloud-metal-site"}}],
@@ -51,6 +52,14 @@ class PortalSettings(unittest.TestCase):
                 "vaultNative": {"enabled": True, "existingSecret": "vault-native", "allowedSources": ["192.0.2.7/32"]},
             },
             "keycloakConfigCli": {"vault": {"hosts": ["vault.example.org"], "existingSecret": "vault-oidc"}}}), "")
+
+    def test_documented_vault_listener_needs_managed_services(self):
+        docs = (INSTALLER.parent / "docs/install.md").read_text().split("### More portal settings\n", 1)[1]
+        values = yaml.safe_load(docs.split("```yaml\n", 1)[1].split("```", 1)[0])["proxcloud"]["portal_values"]
+        self.assertEqual(problem(values=values), "")
+        self.refused("needs PROXCLOUD_PLATFORM_ENABLED", values={"api": {"vaultNative": NATIVE}})
+        values["api"]["extraEnv"] = [{**PLATFORM, "value": "false"}]
+        self.refused("needs PROXCLOUD_PLATFORM_ENABLED", values=values)
 
     def test_every_allowed_value_is_one_of_the_chart(self):
         chart = yaml.safe_load((INSTALLER.parent / "deploy/charts/proxcloud/values.yaml").read_text())
@@ -142,7 +151,7 @@ class PortalSettings(unittest.TestCase):
         for release in ("v0.19.1", ""):
             self.refused("v0.20.0 or later", release=release, vault=CONTINUITY)
             self.refused("v0.20.0 or later", release=release, iso={"staging_claim": "iso"})
-            self.refused("v0.20.0 or later", release=release, values={"api": {"vaultNative": NATIVE}})
+            self.refused("v0.20.0 or later", release=release, values={"api": {"vaultNative": NATIVE, "extraEnv": [PLATFORM]}})
         self.assertEqual(problem("v0.19.1", vault=CONTINUITY, build=True), "")
         self.assertEqual(problem("v0.19.1", values={"api": {"extraEnv": [{"name": "A", "value": "1"}]}}), "")
         self.assertEqual(problem("v0.20.0-rc.1", vault=CONTINUITY), "")

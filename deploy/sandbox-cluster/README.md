@@ -64,7 +64,6 @@ kubectl apply --server-side -f agent-sandbox/sandbox-with-extensions.yaml
 kubectl -n agent-sandbox-system patch deploy agent-sandbox-controller --type merge -p '{"spec":{"template":{"spec":{
   "nodeSelector":{"node-restriction.kubernetes.io/proxcloud-system":"true"},
   "tolerations":[{"key":"proxcloud.io/sandbox-system","operator":"Exists","effect":"NoSchedule"}]}}}}'
-kubectl -n agent-sandbox-system rollout status deploy/agent-sandbox-controller
 
 # 4. Guardrail and the portal's identity.
 kubectl apply -f network-policy.yaml -f rbac.yaml
@@ -102,3 +101,11 @@ Build a kubeconfig from the `proxcloud-system/proxcloud-token` Secret (the recip
 and register it as a `sandbox` provider with `config.sandbox.proxmoxServiceId` naming the Proxmox provider of the workers.
 Store it `DISABLED` first: it goes live only while its release gates hold (NodeRestriction, the isolation drops, the
 worker fence; [managed-sandbox.md §3](../../docs/managed-sandbox.md#36-release-gates-how-the-portal-checks-each)).
+
+Configure the Proxmox provider's worker firewall sync with the `proxcloud-system/proxcloud-firewall` identity's
+kubeconfig in `secret.sandboxKubeconfig` and the worker settings in `config.sandbox` ([worker fencing](../../docs/managed-sandbox.md#24-permissions)).
+After the sync fences a system worker and removes its `unsecured` taint, check the controller rollout:
+
+```sh
+kubectl -n agent-sandbox-system rollout status deploy/agent-sandbox-controller
+```

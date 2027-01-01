@@ -242,27 +242,30 @@
       changed_when: true
       loop: "{{ mint_group_users }}"
 
-    - name: Create a token
-      when: item.value.token not in (have_users[item.key] | default([], true) | map(attribute='tokenid') | list)
-      pinned_uri:
-        url: "{{ pc_api }}/access/users/{{ item.key }}/token/{{ item.value.token }}"
-        method: POST
-        body_format: form-urlencoded
-        body: {privsep: 1, comment: ProxCloud installer}
-      changed_when: true
-      no_log: true
-      register: pc_new_tokens
-      loop: "{{ users | dict2items }}"
-      loop_control: {label: "{{ item.key }}"}
-
-    - name: Keep the new token secrets
-      when: item.json is defined
-      ansible.builtin.copy:
-        dest: "{{ pc_gen }}/token-{{ item.item.value.token }}"
-        content: "{{ item.json.data.value }}\n"
-        mode: "0600"
-      no_log: true
-      loop: "{{ pc_new_tokens.results }}"
+    # A secret is returned only once: save successful mints even when another item fails.
+    - name: Mint missing tokens and save their secrets
+      block:
+        - name: Create a token
+          when: item.value.token not in (have_users[item.key] | default([], true) | map(attribute='tokenid') | list)
+          pinned_uri:
+            url: "{{ pc_api }}/access/users/{{ item.key }}/token/{{ item.value.token }}"
+            method: POST
+            body_format: form-urlencoded
+            body: {privsep: 1, comment: ProxCloud installer}
+          changed_when: true
+          no_log: true
+          register: pc_new_tokens
+          loop: "{{ users | dict2items }}"
+          loop_control: {label: "{{ item.key }}"}
+      always:
+        - name: Keep the new token secrets
+          when: item is succeeded and item.json.data.value is defined
+          ansible.builtin.copy:
+            dest: "{{ pc_gen }}/token-{{ item.item.value.token }}"
+            content: "{{ item.json.data.value }}\n"
+            mode: "0600"
+          no_log: true
+          loop: "{{ pc_new_tokens.results | default([]) }}"
 
     - name: Create the CSI gateway token
       when:

@@ -256,6 +256,7 @@ proxcloud:
   portal_values:
     api:
       extraEnv:
+        - {name: PROXCLOUD_PLATFORM_ENABLED, value: "true"}
         - {name: PROXCLOUD_METAL_A_ENABLED, value: "true"}
         - {name: PROXCLOUD_METAL_SITE_FILE, value: /etc/proxcloud/metal/site.json}
         - {name: PROXCLOUD_VAULT_METERING_ENABLED, value: "true"}
@@ -276,6 +277,7 @@ proxcloud:
 
 - **Allowed:** `api.extraEnv`, `api.extraVolumes`, `api.extraVolumeMounts`, `api.vaultNative` and `keycloakConfigCli.vault`. The installer decides the other values, and preflight refuses them here. Set Vault continuity and ISO staging with their own keys in the table above. Preflight also refuses Vault values that the chart would not render, and an `extraEnv` name that the installer or the chart already sets.
 - **Lists replace each other.** Keep all entries of `extraEnv` in one place. Every `value` is a quoted string.
+- **Vault listener:** Keep `PROXCLOUD_PLATFORM_ENABLED` set to `"true"` in `api.extraEnv` when `api.vaultNative.enabled` is true. See [managed Vault prerequisites](managed-vault.md#1-check-the-site).
 - **Secrets:** make a Secret in the portal's namespace on a management server (`k3s kubectl -n proxcloud create secret generic ...`) before you run the installer, and name it here. For a variable use `valueFrom: {secretKeyRef: {name: ..., key: ...}}`. The inventory and the Argo CD Application hold these values in clear text, so preflight refuses a variable whose name says password, secret, token or key and that has a `value`.
 - After a change of such a Secret alone, restart the API: `k3s kubectl -n proxcloud rollout restart deploy/proxcloud-api`.
 - The Vault values, `vault_continuity` and `customer_iso.staging_claim` need a portal of v0.20.0 or later.
@@ -401,6 +403,8 @@ proxcloud:
 
 Leave the inventory group `mgmt` empty for `pve-vm`: the installer fills it from `mgmt.vm.ips`. When running a management playbook directly, put
 `playbooks/mgmt-hosts.yml` and `playbooks/mgmt-probe.yml` before it to discover and select a server. The VMs go into pool `proxcloud-system`, which the platform token cannot touch. Stage 25 finds them by VM ID, pool and name on whichever node they run, and stops without a change when another guest has one of the IDs.
+
+The installer grows a new VM's boot disk before setting cloud-init and starting the VM. A retry skips growth if the disk already meets the requested size. For a VM already configured by an older installer, check and grow an undersized disk in Proxmox before retrying.
 
 The installer prefers the first healthy k3s API in inventory order and skips unavailable hosts and existing members whose API is not ready. It bootstraps embedded etcd only when every listed server is known empty and there is no record of an existing cluster in `generated/`. Otherwise an empty server must join a healthy member. If none answers, restore the existing cluster before retrying. This selection does not move portal URLs or the non-HA CSI gateway address, which still name the first configured server by default.
 
@@ -559,6 +563,7 @@ a CNI that enforces policies. The installer does not apply one, since the ranges
 
 ## Credentials
 
+- **Proxmox tokens:** Stage 10 keeps successfully minted secrets in `generated/` even if another mint fails. Retry after the API recovers. The installer never rotates an existing token; if its secret is missing locally, supply it in the installer vault.
 - **Installer's admin key:** `proxcloud-api admin-key create -description installer`, run in the API pod by stage 60, mints an Admin-API SigV4 key directly in PostgreSQL. It needs database access and no login, which is what makes it usable before the first operator exists. Stage 60 registers the provider and runs the first-run seed (`deploy/seed/seed-operator.py`) with it; no client takes the password grant. Delete it from the admin console (API keys) if you do not want to keep it, and remove `generated/admin-api-key.json`.
 - **Operator login:** user `keycloak.operator.username` in realm `proxcloud-admin`, password in `generated/operator-password`. That realm has no self-registration, because every login in it is an administrator.
 - **Customers:** realm `proxcloud`, with self-registration on.
@@ -691,9 +696,10 @@ registers, once the operator sets it live (step 2).
    `sandbox.limits`; a site's `templates` replace the default `python` one). Once the taint is off, open it under Cloud
    providers, run "Check release gates" and set the status to `PUBLIC`. A re-run leaves an existing sandbox provider
    alone, also one renamed in the console.
-3. The portal creates the default EVPN zone with the first tenant network. On a first install stage 55 therefore says
-   SKIPPED; create a network, then run stage 55 again (and stage 60 if the provider was registered before
-   `sandbox.enabled`). Until stage 60 and one sync have run, the workers have no isolation drops and no VM firewall,
+3. The portal creates the default EVPN zone with the first tenant network. If the zone is missing on first install,
+   stage 55 skips the cluster and stage 56 skips the public entry. Stage 60 still registers the Proxmox provider.
+   Create a tenant network, then rerun stages 55, 56 and 60 (or `make install`). Until stage 60 and one sync have run,
+   the workers have no isolation drops and no VM firewall,
    and they keep the taint, so nothing but platform DaemonSets runs on them (CoreDNS and the agent-sandbox
    controller wait too).
 

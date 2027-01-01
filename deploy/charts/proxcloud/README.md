@@ -547,6 +547,18 @@ pg=$(kubectl -n proxcloud get cluster.postgresql.cnpg.io proxcloud-pg -o jsonpat
 kubectl -n proxcloud exec -i "$pg" -c postgres -- pg_restore -f /dev/null < portal-before-0.20.dump && echo readable
 ```
 
+Before stopping the API, render the previous chart in upgrade mode with the values saved before the upgrade,
+plus the reviewed `migration-values.yaml` from the forward upgrade. Use the same files and job switches when
+you deploy it. Do not proceed if the render fails.
+
+```sh
+previous_chart=./proxcloud-0.19.1.tgz  # use the chart you are restoring
+previous_values=./values-before-0.20.yaml
+helm template proxcloud "$previous_chart" -n proxcloud --is-upgrade \
+  -f "$previous_values" -f migration-values.yaml \
+  --set api.jobs.schedulerEnabled=false --set api.jobs.maintenanceEnabled=false >/dev/null
+```
+
 To go back, stop the API, replace the database with the dump, then deploy the old version. **This deletes the
 database of now**: what was made or changed after the dump is missing from the restored portal, while servers,
 volumes and other resources stay on Proxmox. Dump it first under another name if you may need it. Start the API with
@@ -563,7 +575,9 @@ kubectl -n proxcloud wait --for=delete pod -l app.kubernetes.io/component=api --
 pg=$(kubectl -n proxcloud get cluster.postgresql.cnpg.io proxcloud-pg -o jsonpath='{.status.currentPrimary}')
 kubectl -n proxcloud exec -i "$pg" -c postgres -- \
   pg_restore --clean --if-exists --create --exit-on-error -d postgres < portal-before-0.20.dump
-helm upgrade proxcloud <previous chart> -n proxcloud -f <values of before the upgrade>
+helm upgrade proxcloud "$previous_chart" -n proxcloud \
+  -f "$previous_values" -f migration-values.yaml \
+  --set api.jobs.schedulerEnabled=false --set api.jobs.maintenanceEnabled=false
 ```
 
 If Argo CD deploys the release, first switch its automatic sync off, or it starts the API again during the
