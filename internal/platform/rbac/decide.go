@@ -41,11 +41,11 @@ const (
 	CodePermissionMissing = "permission_missing" // the role they have does not hold the key
 )
 
-// Decision is the answer about one key. Visible and Allowed are two questions: a role of the organization may hold a
-// project key for somebody who is not in the project and does not see it.
+// Decision is the answer about one key. Nothing is Allowed in a place that is not Visible: a role of the organization may
+// hold a project key for somebody who is not in the project, and it opens the projects they are in, not this one.
 type Decision struct {
 	// WithinToken is the ceiling alone. The router can refuse before loading a person or a project;
-	// passing that check never grants anything. The handler still needs Visible and Allowed.
+	// passing that check never grants anything. The handler still needs Allowed.
 	WithinToken bool
 	Visible     bool
 	Allowed     bool
@@ -112,7 +112,7 @@ func Decide(f Facts, key string) Decision {
 			d.Role, d.Via, granted = RoleOwner, ViaProject, staticRolePermissions[RoleAdmin]
 		}
 	}
-	d.Allowed = d.WithinToken && (f.Token == nil || d.Visible) && Matches(granted, key)
+	d.Allowed = d.WithinToken && d.Visible && Matches(granted, key)
 	switch {
 	case d.Allowed:
 	case !d.WithinToken:

@@ -2472,7 +2472,7 @@
     "description": "What is missing on a 403 for a missing permission. It never says who holds a role. project, organization, role, roleIn and grantedBy are left out for a caller who may not see the place.",
     "properties": {
      "code": {
-      "description": "permission_missing: the caller's role does not hold the permission. not_a_member: the caller does not see the place.",
+      "description": "permission_missing: the caller's role does not hold the permission. not_a_member: the caller is not a member of the organization.",
       "enum": [
        "not_a_member",
        "permission_missing"

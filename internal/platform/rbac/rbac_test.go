@@ -134,7 +134,7 @@ func TestWhoCanManageServiceAccounts(t *testing.T) {
 			want := role == RoleOwner || role == RoleAdmin || role == "CUSTOM" && pattern == "*"
 			for _, p.projectRole = range []string{"", RoleMember, RoleOwner} {
 				org, project := Decide(p.facts(false), key), Decide(p.facts(true), key)
-				if org.Allowed != want || project.Allowed != (want || p.projectRole == RoleOwner) {
+				if org.Allowed != want || project.Allowed != (want && p.oldCanAccess() || p.projectRole == RoleOwner) {
 					t.Errorf("%+v: organization=%t project=%t", p, org.Allowed, project.Allowed)
 				}
 			}

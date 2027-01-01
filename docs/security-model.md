@@ -9,8 +9,9 @@ To report a vulnerability, follow the [security policy](../SECURITY.md).
 ## What separates projects
 
 - **API access.** The consoles are two interfaces, not a security boundary. The API checks the
-  caller's identity, organization and project membership, and permissions for the operation. The
-  operator manages the underlying provider and is trusted. See [Authentication](auth.md) and
+  caller's identity, organization and project membership, and permissions for the operation. A custom
+  role's project permissions count only in the projects its holder is in; any other project answers as
+  if it did not exist. The operator manages the underlying provider and is trusted. See [Authentication](auth.md) and
   [Tenant authorization boundaries](tenant-authorization-boundaries.md).
 - **People who leave.** Deleting a user ends the personal keys, project tokens, sandbox keys and registry tokens that
   act as them, and a session token that has not expired is refused. What belongs to a project, such as service accounts,

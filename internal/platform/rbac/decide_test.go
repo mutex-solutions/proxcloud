@@ -7,7 +7,8 @@ import (
 )
 
 // The code of the permission checks as it was before Decide, kept as the judge: what a person may see and do must not
-// change with the function that says so.
+// change with the function that says so. One thing did change on purpose: a role of the organization no longer counts in a
+// project that its holder cannot see (the last line of oldProjectPermission).
 
 type person struct {
 	orgMember      bool
@@ -34,7 +35,7 @@ func (p person) oldProjectPermission(key string) bool {
 	if p.projectRole == "OWNER" && (p.noOrganization || p.orgMember) {
 		return RoleHasPermission(RoleAdmin, key)
 	}
-	return p.oldOrgPermission(key)
+	return p.oldCanAccess() && p.oldOrgPermission(key)
 }
 
 func (p person) oldCanAccess() bool {

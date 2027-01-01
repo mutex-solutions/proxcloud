@@ -109,7 +109,8 @@ func faultReads(t *testing.T, db *pgdoc.DB) *readFault {
 }
 
 // The facts the policies collect from the store lead to the answers the checks gave before rbac.Decide. The old code is
-// the judge here too (its other half, over every pattern, is TestDecideAnswersAsBefore in internal/platform/rbac).
+// the judge here too (its other half, over every pattern, is TestDecideAnswersAsBefore in internal/platform/rbac), but for
+// one thing: a role of the organization counts only in the projects its holder can see.
 func TestAccessAnswersAsBefore(t *testing.T) {
 	f := newAuthzFixture(t)
 	ctx := context.Background()
@@ -175,8 +176,9 @@ func TestAccessAnswersAsBefore(t *testing.T) {
 					t.Fatalf("%q as %q in a project of %q: visible %v %v, before %v", sub, role, orgID, got, err, oldAccess(sub, p))
 				}
 				for _, key := range rbac.AllPermissions {
-					if got, err := f.projPolicy.HasProjectPermission(ctx, sub, p, key); err != nil || got != (sub != "" && oldProject(sub, p, key)) {
-						t.Fatalf("%q as %q in a project of %q, %s: %v %v, before %v", sub, role, orgID, key, got, err, oldProject(sub, p, key))
+					want := sub != "" && oldAccess(sub, p) && oldProject(sub, p, key)
+					if got, err := f.projPolicy.HasProjectPermission(ctx, sub, p, key); err != nil || got != want {
+						t.Fatalf("%q as %q in a project of %q, %s: %v %v, want %v", sub, role, orgID, key, got, err, want)
 					}
 					if got := holds(t, f.orgPolicy, sub, orgID, key); got != oldOrg(sub, orgID, key) {
 						t.Fatalf("%q in %q, %s: %v, before %v", sub, orgID, key, got, oldOrg(sub, orgID, key))
@@ -610,8 +612,6 @@ func TestRefusalSaysWhatIsMissing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	outside := `"message":"You do not have permission to perform this action on this project: Add/remove project members",` +
-		`"details":{"code":"not_a_member","permission":"project:manage_members","description":"Add/remove project members"}}`
 	place := `"organization":{"id":"` + o + `","name":"Example Ltd"}`
 	shop := `"project":{"id":"` + p.ID + `","name":"shop"},` + place
 	onProject := "You do not have permission to perform this action on this project: "
@@ -624,10 +624,6 @@ func TestRefusalSaysWhatIsMissing(t *testing.T) {
 		{"the organization itself", "ada", http.MethodDelete, "/organizations/" + o, "",
 			`"message":"You do not have permission to perform this action: Delete organizations","details":{"code":"permission_missing","permission":"organization:delete",` +
 				`"description":"Delete organizations",` + place + `,"role":"ADMIN","roleIn":"organization","grantedBy":["OWNER"]}`},
-		{"a stranger who knows the id", "stranger", http.MethodPost, "/project-invites/invite", `{"email":"x@example.invalid","projectId":"` + p.ID + `"}`,
-			outside},
-		{"a member of the organization who is not in the project", "otto", http.MethodPost, "/project-invites/invite", `{"email":"x@example.invalid","projectId":"` + p.ID + `"}`,
-			outside},
 		{"somebody whose role only an owner can change", "aud", http.MethodPost, "/organizations/" + o + "/member", `{"email":"x@example.invalid","role":"MEMBER"}`,
 			`"permission":"organization:manage_members","description":"Add/remove users from organization",` + place + `,"role":"CLOSER","roleIn":"organization","grantedBy":["OWNER"]}`},
 		{"a role with more than one's own", "ada", http.MethodPost, "/organizations/" + o + "/roles", `{"name":"DELETER","permissions":["organization:read","organization:delete"]}`,
@@ -643,6 +639,12 @@ func TestRefusalSaysWhatIsMissing(t *testing.T) {
 		}
 		if strings.Contains(body, "olga") || strings.Contains(body, "@") {
 			t.Errorf("%s: the answer names a person: %s", c.name, body)
+		}
+	}
+	// A stranger who knows the id, and a member of the organization who is not in the project, learn nothing about it.
+	for _, sub := range []string{"stranger", "otto"} {
+		if code := f.sameAsMissing(sub, http.MethodPost, "/project-invites/invite", `{"email":"x@example.invalid","projectId":"`+p.ID+`"}`, p.ID); code != http.StatusNotFound {
+			t.Errorf("%s: %d, want 404", sub, code)
 		}
 	}
 	// The advice holds: whom it names can do it, and whom it leaves out cannot.

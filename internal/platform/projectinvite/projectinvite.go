@@ -206,14 +206,15 @@ func (h *Handler) authz() projectAuthorizer {
 }
 
 // requireInvitePermission enforces project:manage_members for the caller on proj (the HTTP-invite
-// authorization boundary — separated for unit testing without the datastore).
+// authorization boundary — separated for unit testing without the datastore). Somebody who cannot
+// see the project gets the 404 of a project that does not exist, whatever their role holds.
 func (h *Handler) requireInvitePermission(ctx context.Context, sub string, proj *project.Project) error {
 	return h.authz().RequireProjectPermission(ctx, sub, proj, rbac.ProjectManageMembers)
 }
 
 // mayInvite is what sending a project invitation to email takes, checked when it is made and again
-// for its sender when it is accepted: project:manage_members, and in an organization that requires
-// SSO, organization:manage_members for an address outside its verified domains (TD3).
+// for its sender when it is accepted: project:manage_members in a project they can see, and in an
+// organization that requires SSO, organization:manage_members for an address outside its verified domains (TD3).
 func (h *Handler) mayInvite(ctx context.Context, sub string, proj *project.Project, email string) error {
 	if err := h.requireInvitePermission(ctx, sub, proj); err != nil {
 		return err
@@ -364,14 +365,7 @@ func (h *Handler) inviteAccess(ctx context.Context, sub, projectID string) (proj
 	if !errors.As(err, &he) || he.Status != http.StatusForbidden {
 		return nil, false, err
 	}
-	in, err := h.projectSvc.CanAccess(ctx, sub, proj)
-	if err != nil {
-		return nil, false, err
-	}
-	if !proj.IsMember(sub) || !in {
-		return nil, false, httpx.NotFound(fmt.Sprintf("The project with id %s was not found. ", projectID))
-	}
-	return proj, false, nil
+	return proj, false, nil // a 403 is for somebody who sees the project
 }
 
 // visibleInvites are the project's pending invitations the caller may list and revoke.

@@ -23,9 +23,10 @@ func (p *Policy) RequireOrgPermission(ctx context.Context, sub, orgID, permKey s
 }
 
 // RequireProjectPermission: a project OWNER always has ADMIN-level permissions;
-// otherwise fall back to the user's org-level permission. Denies with the
-// project-scoped 403 message and what is missing in its details (rbac.Refusal);
-// a 503 when that could not be read.
+// otherwise fall back to the user's org-level permission, which counts only in a
+// project they can see. Denies with the project-scoped 403 message and what is
+// missing in its details (rbac.Refusal), with the 404 of a project that does not
+// exist to somebody who cannot see it, and with a 503 when that could not be read.
 func (p *Policy) RequireProjectPermission(ctx context.Context, sub string, proj *Project, permKey string) error {
 	d, err := p.decide(ctx, sub, proj, permKey)
 	if err != nil || d.Allowed {
@@ -34,16 +35,17 @@ func (p *Policy) RequireProjectPermission(ctx context.Context, sub string, proj 
 	return p.refuse(ctx, d, proj, permKey, "You do not have permission to perform this action on this project: "+rbac.Description(permKey))
 }
 
-// refuse is the 403 with text and, in its details, what is missing and what the person holds (rbac.Refusal).
+// refuse is the 403 with text and, in its details, what is missing and what the person holds (rbac.Refusal). Somebody who
+// cannot see the project is told what they are told everywhere: there is none.
 func (p *Policy) refuse(ctx context.Context, d rbac.Decision, proj *Project, permKey, text string) error {
-	var at, in *rbac.Place
-	if d.Visible {
-		at = &rbac.Place{ID: proj.ID, Name: proj.Name}
-		if proj.OrganizationID != "" {
-			in = p.org.Place(ctx, proj.OrganizationID)
-		}
+	if !d.Visible {
+		return errNoProject(proj.ID)
 	}
-	return httpx.Forbidden(text).WithDetails(d.Refusal(permKey, at, in))
+	var in *rbac.Place
+	if proj.OrganizationID != "" {
+		in = p.org.Place(ctx, proj.OrganizationID)
+	}
+	return httpx.Forbidden(text).WithDetails(d.Refusal(permKey, &rbac.Place{ID: proj.ID, Name: proj.Name}, in))
 }
 
 // OwnerCheck is the rule for the project role OWNER, given, changed or taken away by sub: whoever does it must hold on the
@@ -63,18 +65,11 @@ func (p *Policy) OwnerCheck(sub string) OwnerCheck {
 	}
 }
 
-// HasProjectPermission is RequireProjectPermission as a yes or no. An error is a read that failed: not a no.
+// HasProjectPermission is RequireProjectPermission as a yes or no. An error is a read that failed: not a no. It also answers
+// for somebody who is not the caller, as a background job asks before it works on their authority: no once they left the project.
 func (p *Policy) HasProjectPermission(ctx context.Context, sub string, proj *Project, permKey string) (bool, error) {
 	d, err := p.decide(ctx, sub, proj, permKey)
 	return d.Allowed, err
-}
-
-// StillManages reports whether sub, who is not the caller, may manage the project's resources today: what a background job
-// asks before it works on somebody's authority. HasProjectPermission is not enough there: without a caller who was let into
-// the project first, it says yes for a member of the organization who was removed from the project.
-func (p *Policy) StillManages(ctx context.Context, sub string, proj *Project) (bool, error) {
-	d, err := p.decide(ctx, sub, proj, rbac.ProjectCloudResourceManage)
-	return d.Visible && d.Allowed, err
 }
 
 // decide collects the facts about sub in the project and its organization and asks rbac.Decide.
