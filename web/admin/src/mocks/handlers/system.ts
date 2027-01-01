@@ -493,7 +493,7 @@ on("PUT /admin/platform-configuration/:id/regions", ({ opts }) => {
   return { data: db.platformConfiguration }
 })
 
-on("GET /admin/billing/configuration/current", () => ({ data: db.billingConfiguration }))
+on("GET /admin/billing/configuration/current", () => ({ data: { effectiveBaseCurrency: db.billingConfiguration.baseCurrency, ...db.billingConfiguration } }))
 on("GET /admin/billing/configuration/currencies", () => ({ data: db.currencies }))
 on("GET /admin/billing/configuration/countries", () => ({ data: db.countries }))
 

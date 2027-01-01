@@ -158,8 +158,8 @@ func (h *Handler) billingConfigCreate(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, shapeDoc(saved))
 }
 
-// billingConfigUpdate handles updateConfiguration (PUT /{id}): validate → getById-or-400 → overwrite
-// the 13 mutable fields → save → single. Gated ADMIN_BILLING_CONFIG_UPDATE.
+// billingConfigUpdate replaces the mutable fields under the base-currency lock.
+// Gated ADMIN_BILLING_CONFIG_UPDATE.
 func (h *Handler) billingConfigUpdate(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, billingConfigUpdatePerm) {
 		return
@@ -170,30 +170,25 @@ func (h *Handler) billingConfigUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
-	// configurationValidator: baseCurrency required; if address.country set, it must be a valid
-	// country. Both are asserts → 400 (code 400). Runs BEFORE the
-	// getById lookup.
-	if err := h.validateBillingConfig(req); err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-	existing, err := h.repo.FindDoc(r.Context(), billingConfigCollection, id)
-	if httpx.WriteError(w, err) {
-		return
-	}
-	if existing == nil {
-		httpx.WriteError(w, httpx.BadRequest(msgBillingConfigNotFound))
-		return
-	}
-	before := maps.Clone(existing)
-	d := req.doc()
-	for _, k := range billingConfigMutableKeys {
-		delete(existing, k) // overwrite — drop the old value first so an omitted field becomes null
-	}
-	for k, v := range d {
-		existing[k] = v
-	}
+	var before, existing pgdoc.M
 	if err := h.repo.changeBillingConfig(r.Context(), func(ctx context.Context) error {
+		var err error
+		existing, err = h.repo.FindDoc(ctx, billingConfigCollection, id)
+		if err != nil {
+			return err
+		}
+		if existing == nil {
+			return httpx.BadRequest(msgBillingConfigNotFound)
+		}
+		storedCurrency, _ := existing["baseCurrency"].(string)
+		if err := h.validateBillingConfig(req, storedCurrency); err != nil {
+			return err
+		}
+		before = maps.Clone(existing)
+		for _, k := range billingConfigMutableKeys {
+			delete(existing, k) // omitted fields are cleared
+		}
+		maps.Copy(existing, req.doc())
 		return h.repo.ReplaceDoc(ctx, billingConfigCollection, id, existing)
 	}); httpx.WriteError(w, err) {
 		return
@@ -344,9 +339,13 @@ func validateBaseCurrency(code string) *httpx.HTTPError {
 	return nil
 }
 
-func (h *Handler) validateBillingConfig(req billingConfigReq) *httpx.HTTPError {
-	if err := validateBaseCurrency(req.BaseCurrency); err != nil {
-		return err
+func (h *Handler) validateBillingConfig(req billingConfigReq, storedCurrency string) *httpx.HTTPError {
+	// Allow an unchanged legacy spelling. Normalizing it would change the
+	// currency of recorded amounts without converting them.
+	if req.BaseCurrency == "" || req.BaseCurrency != storedCurrency {
+		if err := validateBaseCurrency(req.BaseCurrency); err != nil {
+			return err
+		}
 	}
 	if country := addressCountry(req.Address); country != "" {
 		if !countryExists(country) {

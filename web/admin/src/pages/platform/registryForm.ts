@@ -90,6 +90,11 @@ export const HOURS = 730 // a month, as the price list counts it (docs/pricing-r
 
 type GetPrice = <T>(path: string) => Promise<T>
 
+export async function readEffectiveBaseCurrency(get: GetPrice): Promise<string> {
+  const billing = await get<{ effectiveBaseCurrency?: string } | null>("/admin/billing/configuration/current")
+  return billing?.effectiveBaseCurrency ?? ""
+}
+
 export async function coveringPricePlans(get: GetPrice, providerId?: string) {
   const plans = await get<Plan[]>("/admin/price-plan")
   return plans.filter((p) => p.enabled && (!p.serviceProviders?.length || p.serviceProviders.some((s) => !!providerId && s.serviceId === providerId)))
@@ -103,14 +108,14 @@ export async function readPlanRates(get: GetPrice, plans: Plan[], resourceType: 
 // readRegistryPrice looks where the charge looks (registryRates in internal/platform/admin/registryprice.go): in the enabled
 // plans for every provider or for the registry's own.
 export async function readRegistryPrice(get: GetPrice, providerId?: string): Promise<RegistryPrice> {
-  const [covering, billing] = await Promise.all([
+  const [covering, currency] = await Promise.all([
     coveringPricePlans(get, providerId),
-    get<{ baseCurrency?: string }>("/admin/billing/configuration/current").catch(() => undefined), // then no price is proposed
+    readEffectiveBaseCurrency(get).catch(() => ""), // then no price is proposed
   ])
   const publicPlans = covering.filter((p) => p.accessMode === "PUBLIC")
   const [rules, own] = await Promise.all([readPlanRates(get, publicPlans, "registry"), readPlanRates(get, covering.filter((p) => p.accessMode === "SCOPED"), "registry")])
   const first = publicPlans[0]
-  return { planId: first?.id, planName: first?.name, rules, own, currency: billing?.baseCurrency ?? "" }
+  return { planId: first?.id, planName: first?.name, rules, own, currency }
 }
 
 // The price in the field: what was typed, else 0.10 for a registry that this save turns on. The figure is one in USD, so

@@ -373,11 +373,10 @@ func (h *Handler) readDefaultsState(ctx context.Context, serviceID string) (defa
 		}
 		st.Provider = &st.Services[i]
 	}
-	bill, err := h.repo.currentConfigDoc(ctx, billingConfigCollection)
+	st.Currency, err = h.billing.BaseCurrency(ctx)
 	if err != nil {
 		return st, err
 	}
-	st.Currency = str(bill["baseCurrency"])
 	st.PlatformID, st.Regions, err = h.repo.currentRegions(ctx)
 	return st, err
 }

@@ -558,6 +558,35 @@ func TestBaseCurrencyInUseIsKept(t *testing.T) {
 	})
 }
 
+func TestLegacyBaseCurrencyAllowsSuspensionEdits(t *testing.T) {
+	db := freshPG(t)
+	mustInsert(t, db, "billingConfiguration", pgdoc.M{"_id": "legacy", "baseCurrency": "usd"})
+	mustInsert(t, db, "accountCredit", pgdoc.M{"billingProfileId": "bp", "currency": "usd", "amount": 10})
+	h := newAdminRouter(db, "test-iss", "test-cid", nil)
+	const path = "/admin/billing/configuration/legacy"
+	for _, tc := range []struct {
+		body string
+		want int
+	}{
+		{`{"baseCurrency":"usd","suspensionConfiguration":{"enabled":true}}`, http.StatusOK},
+		{`{"baseCurrency":"usd","address":{"country":"ZZ"}}`, http.StatusBadRequest},
+		{`{"baseCurrency":"usd","settings":{"timeUnitLimits":{"month":2}}}`, http.StatusBadRequest},
+		{`{"baseCurrency":""}`, http.StatusBadRequest},
+		{`{"baseCurrency":"eur"}`, http.StatusBadRequest},
+		{`{"baseCurrency":"USD"}`, http.StatusConflict},
+		{`{"baseCurrency":"EUR"}`, http.StatusConflict},
+	} {
+		if w := doAdmin(h, billingConfigOperator, http.MethodPut, path, tc.body); w.Code != tc.want {
+			t.Fatalf("PUT %s: %d %s, want %d", tc.body, w.Code, w.Body, tc.want)
+		}
+	}
+	cfg := dataOf(t, doAdmin(h, billingConfigOperator, http.MethodGet, path, ""))
+	policy, _ := cfg["suspensionConfiguration"].(map[string]any)
+	if cfg["baseCurrency"] != "usd" || policy["enabled"] != true {
+		t.Fatalf("legacy configuration after edits: %+v", cfg)
+	}
+}
+
 // A change of the base currency at the same moment as the first amount in it: one of the two is refused, and what is stored
 // is in the currency in effect.
 func TestBaseCurrencyChangeRacesTheFirstAmount(t *testing.T) {

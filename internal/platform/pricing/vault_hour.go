@@ -17,7 +17,8 @@ const (
 )
 
 // VaultTariff chooses a single flat hourly rule from already-selected plans.
-// Public plans can have legacy start clocks; scoped plans require both clocks.
+// A scoped plan requires an entry in starts; a zero clock means its start is
+// unknown. Only matching observations can prove a billable hour.
 // Decline both partial and overlapping rates, including generic existence.
 func VaultTariff(plans []PricePlan, rules []PricePlanRule, starts map[string]time.Time, latest time.Time) (*PricePlanRule, string) {
 	var result *PricePlanRule
@@ -38,12 +39,12 @@ func VaultTariff(plans []PricePlan, rules []PricePlanRule, starts map[string]tim
 		if p.ID != result.PricePlanID || !p.Enabled {
 			continue
 		}
-		start := starts[p.ID]
+		start, assigned := starts[p.ID]
 		switch p.AccessMode {
 		case AccessPublic:
 			start = starts[""]
 		case AccessScoped:
-			if start.IsZero() || p.ActiveSince.IsZero() {
+			if !assigned {
 				return nil, ""
 			}
 		default:

@@ -231,6 +231,12 @@ Use the installation API only after the live gates above pass. The same interact
 
 If you intend to charge, explicitly set `PROXCLOUD_VAULT_METERING_ENABLED=true` (`api.extraEnv` on Helm, [`portal_values`](install.md#more-portal-settings) with the installer, `VAULT_METERING_ENABLED=true` in `.env` on Compose) with native billing (`PROXCLOUD_BILLING_PROVIDER=native`), platform and maintenance enabled. Scheduled charging also needs `PROXCLOUD_JOBS_SCHEDULER_ENABLED=true` (`api.jobs.schedulerEnabled`); the snapshot job does not depend on the charge scheduler. Do not enable the global charge scheduler just to take backups. While metering is off, nothing is charged whatever the rate, and the pricing section says so (`data.metering` of [the status](#vault-status)). If it is on and cannot run, the API's log names the settings it needs. On the published installation use **Managed Vault pricing** to review or add one applicable public rule. Enter both amounts in the billing currency per 730-hour month, one per secret path and one per Transit key; zero is valid. The rule uses hourly `secret_count` and `key_count`. It does not count versions, fields or rotations as more paths or keys. A missing rule does not invent a price. Resolve overlapping rates before opting in to billing.
 
+The price form uses the [effective base currency](billing.md#tax-rates-and-currencies), even when the
+editable billing configuration shows a different code. An enabled legacy scoped plan already assigned
+to a profile can also supply the one applicable Vault rule. No reassignment is needed after upgrade.
+Only completed hours with matching observations of the new rule are charged; earlier hours are not
+backfilled. Removing and reassigning the plan or re-enabling it breaks continuity.
+
 Attach needs project-update permission as well. The enabled project and organization must match and the project must already have the installation's Proxmox location attached. Fetch the latest installation revision and call `POST …/vault/attach`:
 
 ```json

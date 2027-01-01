@@ -15,7 +15,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { apiFetch } from "@/lib/api"
 import { useAdminGet, useAdminList } from "@/lib/hooks"
 
-// The read (GET /admin/billing/configuration/current) returns the FULL stored document.
+// The read returns the full stored document and the read-only effectiveBaseCurrency.
 // Save is PUT /admin/billing/configuration/{id}, which REPLACES exactly these mutable fields
 // (an omitted field is set to null): name, address, company, baseCurrency, mailGatewayId,
 // invoiceGatewayId, settings, defaultConfiguration, promotionCodesEnabled, provisioningSettings,
@@ -197,6 +197,7 @@ function buildBody(cfg: BillingConfig, form: Form, initial: Form): Record<string
 
   const body: Record<string, unknown> = { ...cfg }
   delete body.id
+  delete body.effectiveBaseCurrency
 
   body.name = form.name.trim() || undefined
   body.baseCurrency = form.baseCurrency || undefined

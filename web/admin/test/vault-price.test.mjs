@@ -3,6 +3,7 @@ import test from 'node:test'
 import { runnerImport } from 'vite'
 
 const { module: { readVaultPrice, vaultMonthlyRates, vaultPriceRule } } = await runnerImport('./src/pages/platform/vaultPrice.ts')
+const { module: { priceShown, readEffectiveBaseCurrency, readRegistryPrice, registryPriceRule, ruleText } } = await runnerImport('./src/pages/platform/registryForm.ts')
 
 const plan = (id, extra) => ({ id, name: id, enabled: true, accessMode: 'PUBLIC', ...extra })
 const plans = [plan('global'), plan('matching', {serviceProviders: [{serviceId: 'vault-one'}]}),
@@ -26,6 +27,25 @@ test('Vault only reads enabled public plans covering the selected provider', asy
   const price = await readVaultPrice(get, 'vault-one')
   assert.deepEqual(price.rules, [{...rule, planName: 'matching'}])
   assert.deepEqual(vaultMonthlyRates(price.rules[0]), {secret: 0, key: 1.25})
+})
+
+test('managed service pricing uses the effective currency, not the editable default', async () => {
+  for (const [effective, stored] of [['USD', 'JPY'], ['JPY', 'USD']]) {
+    const rule = registryPriceRule('global', '730')
+    const get = async (path) => {
+      switch (path) {
+        case '/admin/billing/configuration/current': return {baseCurrency: stored, effectiveBaseCurrency: effective}
+        case '/admin/price-plan': return [plans[0]]
+        case '/admin/price-plan/global/rule': return [rule]
+        default: assert.fail(`unexpected price lookup: ${path}`)
+      }
+    }
+    assert.equal(await readEffectiveBaseCurrency(get), effective) // also used by Vault pricing
+    const price = await readRegistryPrice(get)
+    assert.equal(ruleText(price.rules[0], price.currency), `1 ${effective} per GB-hour, about 730 ${effective} per GB-month`)
+    assert.equal(priceShown({}, true, price), effective === 'USD' ? '0.10' : '')
+  }
+  assert.equal(await readEffectiveBaseCurrency(async () => ({baseCurrency: 'USD'})), '')
 })
 
 test('monthly amounts make one flat hourly rule; blanks and zero are distinct', () => {

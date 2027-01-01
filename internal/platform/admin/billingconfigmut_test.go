@@ -99,21 +99,21 @@ func TestUpdateInvoiceGatewayReqDecode(t *testing.T) {
 func TestValidateBillingConfig(t *testing.T) {
 	h := &Handler{}
 	// Missing baseCurrency → 400 "Base Currency is required ".
-	if err := h.validateBillingConfig(billingConfigReq{}); err == nil {
+	if err := h.validateBillingConfig(billingConfigReq{}, ""); err == nil {
 		t.Fatal("want error for missing baseCurrency")
 	} else if err.Status != 400 || err.Msg != msgBaseCurrencyRequired {
 		t.Errorf("baseCurrency err = (%d,%q), want (400,%q)", err.Status, err.Msg, msgBaseCurrencyRequired)
 	}
 	// baseCurrency set, no address → ok.
-	if err := h.validateBillingConfig(billingConfigReq{BaseCurrency: "USD"}); err != nil {
+	if err := h.validateBillingConfig(billingConfigReq{BaseCurrency: "USD"}, ""); err != nil {
 		t.Errorf("no-address want nil, got %v", err)
 	}
 	// baseCurrency set, blank country → ok (country check only runs when non-blank).
-	if err := h.validateBillingConfig(billingConfigReq{BaseCurrency: "USD", Address: pgdoc.M{"country": ""}}); err != nil {
+	if err := h.validateBillingConfig(billingConfigReq{BaseCurrency: "USD", Address: pgdoc.M{"country": ""}}, ""); err != nil {
 		t.Errorf("blank country want nil, got %v", err)
 	}
 	// Invalid country → 400 "Country is not valid ".
-	if err := h.validateBillingConfig(billingConfigReq{BaseCurrency: "USD", Address: pgdoc.M{"country": "ZZ"}}); err == nil {
+	if err := h.validateBillingConfig(billingConfigReq{BaseCurrency: "USD", Address: pgdoc.M{"country": "ZZ"}}, ""); err == nil {
 		t.Fatal("want error for invalid country")
 	} else if err.Status != 400 || err.Msg != msgCountryNotValid {
 		t.Errorf("country err = (%d,%q), want (400,%q)", err.Status, err.Msg, msgCountryNotValid)
@@ -124,13 +124,11 @@ func TestBillingConfigRejectsInvalidBaseCurrencyBeforeStorage(t *testing.T) {
 	r := chi.NewRouter()
 	(&Handler{adminIssuer: "operator"}).routeBillingConfigMut(r)
 	ctx := httpx.WithRC(t.Context(), &httpx.RequestContext{Issuer: "operator"})
-	for method, path := range map[string]string{http.MethodPost: "/billing/configuration", http.MethodPut: "/billing/configuration/cfg"} {
-		for _, body := range []string{`{}`, `{"baseCurrency":""}`, `{"baseCurrency":"ZZZ"}`, `{"baseCurrency":"usd"}`, `{"baseCurrency":" USD"}`} {
-			w := httptest.NewRecorder()
-			r.ServeHTTP(w, httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body)))
-			if w.Code != http.StatusBadRequest || !strings.Contains(strings.ToLower(w.Body.String()), "currency") {
-				t.Errorf("%s %s: got %d %s, want 400 for base currency", method, body, w.Code, w.Body)
-			}
+	for _, body := range []string{`{}`, `{"baseCurrency":""}`, `{"baseCurrency":"ZZZ"}`, `{"baseCurrency":"usd"}`, `{"baseCurrency":" USD"}`} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodPost, "/billing/configuration", strings.NewReader(body)))
+		if w.Code != http.StatusBadRequest || !strings.Contains(strings.ToLower(w.Body.String()), "currency") {
+			t.Errorf("%s: got %d %s, want 400 for base currency", body, w.Code, w.Body)
 		}
 	}
 }
@@ -231,7 +229,7 @@ func TestValidateTimeUnitLimits(t *testing.T) {
 	}
 	// The update's validator runs it too.
 	h := &Handler{}
-	if err := h.validateBillingConfig(billingConfigReq{BaseCurrency: "USD", Settings: pgdoc.M{"timeUnitLimits": map[string]any{"month": 2.0}}}); err == nil {
+	if err := h.validateBillingConfig(billingConfigReq{BaseCurrency: "USD", Settings: pgdoc.M{"timeUnitLimits": map[string]any{"month": 2.0}}}, ""); err == nil {
 		t.Error("validateBillingConfig accepted a month limit of 2")
 	}
 }

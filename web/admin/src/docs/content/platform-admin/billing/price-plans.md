@@ -29,6 +29,8 @@ Open **Client area → Billing profiles**, choose a profile and open **Price pla
 To replace public rates, turn the switch off before assigning the negotiated plan. Check coverage first.
 New native minute and hour rates on an assigned plan start with the next whole billing unit (immediately if the change is on its boundary). Removing and reassigning a plan starts a new interval; plans that stay selected keep their original starts. An added rule in an already selected plan can still bill missed time. Month fees, usage totals and bill-wide adjustments are not split this way.
 
+Managed Vault can use a single matching rule on an enabled, already assigned legacy scoped plan without a recorded start. It charges only completed hours with matching observations, not earlier usage. Reassigning or re-enabling the plan breaks tariff continuity.
+
 Deleting, disabling or making an assigned plan public can stop charges. Under **System → Price plans**, the console shows how many profiles hold the plan and asks before disabling or deleting it. The admin API returns `409` with that count. To proceed, include `"confirm": true` in the plan update or send `{"confirm": true}` with the delete request.
 
 Confirmation leaves the assigned IDs in place. Missing, disabled and public plans do not count as scoped plans, but their IDs still count as assignments.
