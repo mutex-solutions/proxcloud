@@ -270,6 +270,16 @@ func FloatingIPRow(a PublicIP, region string) cloud.CloudResource {
 	}
 }
 
+// hasRow reports whether cr is the FloatingIPRow of this allocation. The row's id has the second of the allocation, and
+// its CreatedAt the exact time: that tells two allocations of one address within a second apart. A row whose CreatedAt is
+// not of that second got it from elsewhere (an older version stamped the first sample), so only its id counts.
+func (p PublicIP) hasRow(cr *cloud.CloudResource) bool {
+	if FloatingIPRow(p, "").ExternalID != cr.ExternalID {
+		return false
+	}
+	return p.CreatedAt == nil || cr.CreatedAt == nil || cr.CreatedAt.Unix() != p.CreatedAt.Unix() || cr.CreatedAt.Equal(*p.CreatedAt)
+}
+
 // publicOfProject selects what the floatingIps quota counts: public NICs only, not the net0 addresses
 // allocated on the project's own vnets.
 func publicOfProject(serviceID, projectID string) pgdoc.M {

@@ -248,11 +248,27 @@ func (h *Handler) reconcileShareExports(ctx context.Context, p *Project, service
 				return err
 			}
 			defer ts.C.Close()
+			cached, err := h.cloud.FindByServiceProjectAndType(ctx, es.ID, p.ID, cloud.TypeShare)
+			if err != nil {
+				return err
+			}
 			list, err := ts.List(ctx, p.ID)
 			if err != nil {
 				return err
 			}
+			// The export of a share that the list leaves out may still list the address.
+			for i := range cached {
+				if slices.ContainsFunc(list, func(s truenas.Share) bool { return s.Dataset == cached[i].ExternalID }) {
+					continue
+				}
+				if err := ts.Gone(ctx, cached[i].ExternalID); err != nil {
+					return fmt.Errorf("share %s: %w", cached[i].ExternalID, err)
+				}
+			}
 			for i := range list {
+				if list[i].ShareID == 0 { // no export, so none that lists an address
+					continue
+				}
 				if !list[i].MapsRoot && ts.SameExport(list[i].Networks, networks) {
 					continue
 				}

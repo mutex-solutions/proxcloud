@@ -916,7 +916,8 @@ without waiting for the delay, but does not bypass ownership checks or holds, re
 While an object store cannot revoke the project's credentials, or a Proxmox provider cannot remove the project's VMs or
 cannot see one of them, the project stays `DELETE_IN_PROGRESS` and the job keeps its existing retry behavior.
 The operator reads the reason per provider in `provisionFailures` (`GET /api/v1/admin/project/{id}`) and
-`provision_failures` (Admin API). It is gone once the buckets or VMs are.
+`provision_failures` (Admin API). It is gone once the buckets or VMs are. A NAS whose file shares are not known to be gone
+keeps the project waiting in the same way, with its reason there.
 
 A customer's bills: `GET /api/v1/bill/{billingProfileId}` (list) and `GET /api/v1/bill/{billingProfileId}/{billId}`
 answer `sentAt`, the instant the bill was issued, and `dueAt`, the instant it is due (RFC 3339), on a `SENT` or `PAID`
@@ -1012,6 +1013,10 @@ address from that network's pool, pinned by the VM firewall's ipfilter
 (`internal/platform/project/cloud_network_pve.go`). The network must be in the
 project's allow-list. Attaching again while the NIC is plugged answers 409 and
 leaves it alone; an address held by a NIC that never got plugged is plugged.
+A running server that does not take the NIC (it still boots, for example) answers 409: the change is taken back and
+the address that was allocated for it is free again. Repeat the attach once the server has booted, or stop it first.
+Deleting the `FLOATING_IP` row of the address is the same detach. Attach, detach and that delete wait for each other on
+one server; a delete answers 409 when another action still runs on the server after a minute.
 
 Security group rules on a Proxmox provider: actions on
 `POST /api/v1/project/{id}/cloud/{resourceId}/action`, where the resource is a

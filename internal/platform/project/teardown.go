@@ -21,6 +21,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/providers"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/truenas"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
@@ -455,6 +456,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	for _, es := range shareServices {
 		left, terr := h.teardownShares(ctx, p, es, remaining)
 		remaining = left
+		h.noteNotDeleted(ctx, p, es.ID, terr)
 		if terr != nil {
 			slog.Error("teardown: file shares", "project", p.ID, "serviceId", es.ID, "err", terr)
 			sharesLeft = true
@@ -605,9 +607,10 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 			}
 			// Archives first: PVE only lets the token delete one while its VM exists.
 			if store := es.PVEBackupStorage(); store != "" {
-				if berr := ps.DeleteProjectBackups(ctx, p.ID, store); berr != nil {
+				if berr := ps.DeleteProjectBackups(ctx, p.ID, pool, store); berr != nil {
 					slog.Error("teardown: backups", "project", p.ID, "serviceId", svcID, "err", berr)
 					pveTeardownFailed = true
+					h.noteNotDeleted(ctx, p, svcID, berr)
 					continue
 				}
 			}
@@ -1026,7 +1029,18 @@ func (h *Handler) teardownShares(ctx context.Context, p *Project, es *externalse
 	}
 	for i := range list {
 		if err := ts.Delete(ctx, p.ID, list[i].Dataset); err != nil {
-			return rows, err
+			return rows, fmt.Errorf("share %s: %w", list[i].Dataset, err)
+		}
+	}
+	// One that the list left out is gone only when the NAS says so of it alone. It may be under an earlier parentDataset,
+	// where Delete does not go.
+	for i := range rows {
+		id := rows[i].ExternalID
+		if rows[i].ServiceID != es.ID || rows[i].Type != cloud.TypeShare || slices.ContainsFunc(list, func(s truenas.Share) bool { return s.Dataset == id }) {
+			continue
+		}
+		if err := ts.Gone(ctx, id); err != nil {
+			return rows, fmt.Errorf("share %s: %w", id, err)
 		}
 	}
 	now := time.Now().UTC()

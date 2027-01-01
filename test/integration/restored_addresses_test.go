@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/syncjob"
+	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
@@ -39,6 +41,11 @@ type netPVE struct {
 	*syncWire
 	cfg  map[int]map[string]string
 	sets map[int]map[string][]string
+	// booting guests do not take a new network card: it waits in waiting, and everything else of the write lands.
+	booting bool
+	waiting map[string]string
+	// onConfig, when set, is asked about each write of a config, without the lock held. True refuses the write.
+	onConfig func(form url.Values) bool
 }
 
 func (f *netPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -70,6 +77,16 @@ func (f *netPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.mu.Unlock()
 	_ = r.ParseForm()
+	if f.onConfig != nil && rest == "config" && r.Method != http.MethodGet {
+		ask := f.onConfig
+		f.mu.Unlock()
+		refused := ask(r.PostForm)
+		f.mu.Lock()
+		if refused {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+	}
 	set, inSet := strings.CutPrefix(rest, "firewall/ipset")
 	set = strings.TrimPrefix(set, "/")
 	name, entry, _ := strings.Cut(set, "/")
@@ -84,8 +101,27 @@ func (f *netPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			out[k] = v
 		}
 		write(out)
+	case rest == "pending":
+		out := []any{}
+		for k, v := range f.waiting {
+			out = append(out, map[string]any{"key": k, "pending": v})
+		}
+		write(out)
 	case rest == "config":
+		for _, k := range strings.Split(r.PostForm.Get("revert"), ",") {
+			delete(f.waiting, k)
+		}
+		for _, k := range strings.Split(r.PostForm.Get("delete"), ",") {
+			delete(cfg, k)
+		}
 		for k := range r.PostForm {
+			if k == "revert" || k == "delete" || k == "digest" {
+				continue
+			}
+			if k == "net1" && f.booting {
+				f.waiting = map[string]string{k: r.PostForm.Get(k)}
+				continue
+			}
 			cfg[k] = strings.Replace(r.PostForm.Get(k), "virtio,", fmt.Sprintf("virtio=BC:24:11:00:01:%02d,", id%100), 1) // Proxmox gives a NIC its address
 		}
 		write(fmt.Sprintf("UPID:n1:00000001:00000002:00000003:qmconfig:%d:t@pve:", id))
@@ -143,6 +179,7 @@ type restoredSite struct {
 	db  *pgdoc.DB
 	ips *project.PublicIPRepo
 	job *syncjob.Job
+	h   *project.Handler
 	do  func(method, projectID, path, body string) (int, string)
 }
 
@@ -185,7 +222,7 @@ func newRestoredSite(t *testing.T) *restoredSite {
 	h.SetPublicIPs(ips)
 	router := chi.NewRouter()
 	h.Routes(router)
-	s := &restoredSite{t: t, f: f, db: db, ips: ips,
+	s := &restoredSite{t: t, f: f, db: db, ips: ips, h: h,
 		job: syncjob.New(project.NewRepo(db), services, rows, nil).WithProxmoxFactory(pveFor).WithSDNLock(locks).WithAudit(audits).
 			WithPublicIPs(ips.ForProject, ips.ReleaseNIC).WithPublicIPInventory(ips),
 		do: func(method, projectID, path, body string) (int, string) {
@@ -485,5 +522,140 @@ func TestSyncClaimsTheAddressesOfACluster(t *testing.T) {
 	create("two")
 	if got := held(); len(got) != 2*len(before) {
 		t.Fatalf("%d addresses of two clusters, want %d", len(got), 2*len(before))
+	}
+}
+
+// A server that still boots does not take a public network card. The attach answers 409 and leaves the server as it was:
+// no card, its default route on the private network, and no public address held. Once it has booted the same request works.
+func TestRefusedPublicAttachHoldsNoAddress(t *testing.T) {
+	s := newRestoredSite(t)
+	row, err := cloud.NewRepo(s.db).FindByServiceIDAndExternalID(t.Context(), "s", "101")
+	if err != nil || row == nil {
+		t.Fatal(row, err)
+	}
+	before, route := s.table(), s.f.config(101, "ipconfig0")
+	s.f.mu.Lock()
+	s.f.booting = true
+	s.f.mu.Unlock()
+	code, body := s.do(http.MethodPost, "p1", "/cloud/"+row.ID+"/action", `{"action":"ATTACH_PUBLIC_NETWORK","data":{"networkId":"vmbr1"}}`)
+	if code != http.StatusConflict || !strings.Contains(body, "did not take the change") {
+		t.Fatalf("attach while it boots: %d %s", code, body)
+	}
+	s.want(before)
+	if got := s.f.config(101, "ipconfig0"); got != route || s.f.config(101, "net1") != "" || s.f.config(101, "ipconfig1") != "" {
+		t.Fatalf("the server lost its route: %q, was %q, %v", got, route, s.f.cfg[101])
+	}
+	s.f.mu.Lock()
+	s.f.booting = false
+	s.f.mu.Unlock()
+	if ip := s.attach("p1", 101); !strings.HasPrefix(ip, pubPrefix) {
+		t.Fatalf("attach after the boot: %q", ip)
+	}
+}
+
+// Deleting a floating IP is the detach of its server and holds the server as that does: an attach that comes while
+// Proxmox refuses a write waits, and then gets a card with an address that is its own. The row of an address that was
+// given back in the meantime takes nothing from the server.
+func TestFloatingIPDeleteHoldsItsServer(t *testing.T) {
+	ctx := t.Context()
+	s := newRestoredSite(t)
+	jobs := durablejobs.New(s.db)
+	if err := jobs.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.h.SetServerJobs(ctx, jobs, s.db); err != nil {
+		t.Fatal(err)
+	}
+	s.attach("p1", 101)
+	s.sync()
+	rows := cloud.NewRepo(s.db)
+	server, err := rows.FindByServiceIDAndExternalID(ctx, "s", "101")
+	if err != nil || server == nil {
+		t.Fatal(server, err)
+	}
+	fips, err := rows.FindByServiceProjectAndType(ctx, "s", "p1", cloud.TypeFloatingIP)
+	if err != nil || len(fips) != 1 {
+		t.Fatal(fips, err)
+	}
+	action := func(body string) (int, string) {
+		return s.do(http.MethodPost, "p1", "/cloud/"+server.ID+"/action", body)
+	}
+	type answer struct {
+		code int
+		body string
+	}
+	attached := make(chan answer, 1)
+	refused := false
+	s.f.mu.Lock()
+	s.f.onConfig = func(form url.Values) bool {
+		if form.Get("delete") != "ipconfig1" || refused {
+			return false
+		}
+		refused = true
+		// A stop does not wait for another action on the server, so its answer tells whether one holds it.
+		if code, body := action(`{"action":"STOP"}`); code != http.StatusConflict || !strings.Contains(body, "Another action on this server is in progress") {
+			t.Errorf("the server is not held while its floating IP is deleted: %d %s", code, body)
+		}
+		go func() {
+			code, body := action(`{"action":"ATTACH_PUBLIC_NETWORK","data":{"networkId":"vmbr1"}}`)
+			attached <- answer{code, body}
+		}()
+		return true
+	}
+	s.f.mu.Unlock()
+	if code, body := s.do(http.MethodDelete, "p1", "/cloud/"+fips[0].ID, ""); code != http.StatusAccepted || !refused {
+		t.Fatalf("delete of the floating IP: %d %s", code, body)
+	}
+	if got := <-attached; got.code != http.StatusOK {
+		t.Fatalf("the attach that waited: %d %s", got.code, got.body)
+	}
+	holds := func(when string) {
+		t.Helper()
+		ip, _, _ := strings.Cut(strings.TrimPrefix(s.f.config(101, "ipconfig1"), "ip="), "/")
+		if s.f.config(101, "net1") == "" || s.table()["vmbr1/"+ip] != "p1/101/net1" {
+			t.Fatalf("%s the server has card %q with address %q, and the table is %v", when, s.f.config(101, "net1"), ip, s.table())
+		}
+	}
+	holds("after both")
+
+	old := project.FloatingIPRow(project.PublicIP{ServiceID: "s", ProjectID: "p1", NetworkID: "vmbr1", IP: pubPrefix + "5", ServerID: "101", NIC: "net1", CreatedAt: &time.Time{}}, "r")
+	stale, err := rows.Insert(ctx, &old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, body := s.do(http.MethodDelete, "p1", "/cloud/"+stale.ID, ""); code != http.StatusAccepted {
+		t.Fatalf("delete of the row of an address given back: %d %s", code, body)
+	}
+	holds("after the delete of an old row")
+
+	// Given back and allocated again within one second, the address has a row of the same id. Only the time tells them apart.
+	held, err := s.ips.ForServer(ctx, "s", "101")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := held[slices.IndexFunc(held, project.PublicIP.IsPublic)]
+	second := now.CreatedAt.Truncate(time.Second)
+	again := func(row, allocation time.Time) string {
+		t.Helper()
+		if _, err := s.db.C("pvePublicIp").SetByID(ctx, now.ID, pgdoc.M{"createdAt": allocation}, nil); err != nil {
+			t.Fatal(err)
+		}
+		now.CreatedAt = &row
+		cr := project.FloatingIPRow(now, "r")
+		now.CreatedAt = &allocation
+		cr.ExternalID = project.FloatingIPRow(now, "r").ExternalID
+		saved, err := rows.Insert(ctx, &cr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return saved.ID
+	}
+	if code, body := s.do(http.MethodDelete, "p1", "/cloud/"+again(second.Add(time.Millisecond), second.Add(2*time.Millisecond)), ""); code != http.StatusAccepted {
+		t.Fatalf("delete of a row from the same second: %d %s", code, body)
+	}
+	holds("after the delete of a row from the same second")
+	// The row of an older version has the time of the sample that first saw the address, and is the address's own.
+	if code, body := s.do(http.MethodDelete, "p1", "/cloud/"+again(second.Add(time.Minute), second), ""); code != http.StatusAccepted || s.f.config(101, "net1") != "" {
+		t.Fatalf("delete of a row with the time of its first sample: %d %s, card %q", code, body, s.f.config(101, "net1"))
 	}
 }

@@ -25,7 +25,7 @@ func machineRig(t *testing.T, cluster string) *wfwRig {
 	t.Helper()
 	g := newWFWRig(t)
 	mustInsert(t, g.db, "cloudResource", serverDoc)
-	g.vms = `{"type":"qemu","vmid":301,"node":"pve1","name":"w","pool":"pc-p1","status":"running","tags":"pc-k8s;pc-k8s-1-35-10;pc-k8s-` +
+	g.vms = `{"id":"qemu/301","type":"qemu","vmid":301,"node":"pve1","name":"w","pool":"pc-p1","status":"running","tags":"pc-k8s;pc-k8s-1-35-10;pc-k8s-` +
 		cluster + `;proxcloud"}`
 	return g
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/truenas"
 	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
 )
 
@@ -17,7 +18,7 @@ func (p *ShareProvider) Type() string { return cloud.TypeShare }
 
 func (p *ShareProvider) GetBillingInformation(_ context.Context, _ billingapi.BillingContext, cr *cloud.CloudResource) ([]*billingapi.BillingResource, error) {
 	sh, ok := mapAt(cr.Data, "share")
-	if !ok {
+	if !ok || str(sh["status"]) == truenas.StatusError { // no client can use one without an export
 		return []*billingapi.BillingResource{}, nil
 	}
 	return []*billingapi.BillingResource{{

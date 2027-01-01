@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strings"
@@ -41,6 +42,12 @@ const (
 
 // ErrShare is a request the NAS or the rules refuse; the message is safe to show.
 var ErrShare = errors.New("share")
+
+var (
+	errNoList     = errors.New("truenas: the NAS answered a query without a list")
+	errNoExportID = errors.New("truenas: the NAS listed the export of a share without its id")
+	errNoPath     = errors.New("truenas: the NAS listed an export without its path, which may be that of a share without one")
+)
 
 func sharef(format string, a ...any) error {
 	return fmt.Errorf("%w: %s", ErrShare, fmt.Sprintf(format, a...))
@@ -174,22 +181,19 @@ func (s *Service) Create(ctx context.Context, projectID, name, protocol string, 
 		return nil, sharef("size must be at most %d GB", MaxShareGiB)
 	}
 	size := int64(sizeGiB) << 30
-	var parent []dataset
-	if err := s.C.Call(ctx, "pool.dataset.query", []any{[][]any{{"id", "=", s.Parent}}, map[string]any{"select": []string{"id", "available"}}}, &parent); err != nil {
+	parent, err := s.parent(ctx)
+	if err != nil {
 		return nil, err
 	}
-	if len(parent) == 0 {
-		return nil, fmt.Errorf("truenas: parent dataset %s not found", s.Parent)
-	}
-	if size > parent[0].Available.bytes() {
-		return nil, sharef("the NAS has only %s free", parent[0].Available.Display)
+	if size > parent.Available.bytes() {
+		return nil, sharef("the NAS has only %s free", parent.Available.Display)
 	}
 	id := s.datasetFor(projectID, name)
 	props := []map[string]string{{"key": projectProp, "value": projectID}, {"key": protoProp, "value": protocol}}
 	if protocol == ProtocolSMB {
 		props = append(props, map[string]string{"key": smbUserProp, "value": smbUser(projectID, name)})
 	}
-	err := s.C.Call(ctx, "pool.dataset.create", []any{map[string]any{
+	err = s.C.Call(ctx, "pool.dataset.create", []any{map[string]any{
 		"name": id, "refquota": size, "share_type": "GENERIC", "user_properties": props,
 	}}, nil)
 	if err != nil {
@@ -201,11 +205,53 @@ func (s *Service) Create(ctx context.Context, projectID, name, protocol string, 
 	}
 	sh := &Share{Name: name, Protocol: protocol, Dataset: id, SizeBytes: size, Networks: s.exportList(networks)}
 	if err := s.export(ctx, projectID, sh); err != nil {
-		// A dataset nobody can reach is only a bill: remove what was made.
-		_ = s.Delete(ctx, projectID, id)
+		// A dataset nobody can reach is no share: remove what was made, also when the caller is gone.
+		undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		if derr := s.Delete(undo, projectID, id); derr != nil {
+			slog.Warn("truenas: dataset left after a failed create", "dataset", id, "err", derr)
+		}
 		return nil, err
 	}
 	return sh, nil
+}
+
+// find reads one dataset by its exact id, nil when the NAS does not show it.
+func (s *Service) find(ctx context.Context, id string) (*dataset, error) {
+	var rows []dataset
+	if err := s.C.Call(ctx, "pool.dataset.query", []any{[][]any{{"id", "=", id}}, map[string]any{"select": []string{"id", "available"}}}, &rows); err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		return nil, errNoList
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	return &rows[0], nil
+}
+
+// parent reads the parent dataset. While its pool is not imported the NAS answers, and lists neither it nor a share.
+func (s *Service) parent(ctx context.Context) (*dataset, error) {
+	d, err := s.find(ctx, s.Parent)
+	if err == nil && d == nil {
+		err = fmt.Errorf("truenas: parent dataset %s not found", s.Parent)
+	}
+	return d, err
+}
+
+// Gone is nil when the NAS has no dataset id, which is what a share that List leaves out has to show before its row or an
+// address of its export goes. The parent is read last: a pool that went away hides both.
+func (s *Service) Gone(ctx context.Context, id string) error {
+	d, err := s.find(ctx, id)
+	if err != nil {
+		return err
+	}
+	if d != nil {
+		return sharef("the NAS has the data of this share but does not list it as a share of this project; ask the operator to check the dataset")
+	}
+	_, err = s.parent(ctx)
+	return err
 }
 
 func (s *Service) export(ctx context.Context, projectID string, sh *Share) error {
@@ -292,8 +338,13 @@ func (s *Service) waitJob(ctx context.Context, id int) error {
 	return fmt.Errorf("truenas: job %d still running", id)
 }
 
-// List returns the project's shares with their usage. An error is an error, never "no shares".
+// List returns the project's shares with their usage. An error is an error, never "no shares": a NAS that does not show
+// the parent dataset, or answers without a list, says nothing about the shares. A share has ShareID 0 only when no
+// export has its path and every export shows one.
 func (s *Service) List(ctx context.Context, projectID string) ([]Share, error) {
+	if _, err := s.parent(ctx); err != nil { // first: a pool imported between the two reads then shows its shares
+		return nil, err
+	}
 	var rows []dataset
 	prefix := s.Parent + "/" + projectID + "-"
 	if err := s.C.Call(ctx, "pool.dataset.query", []any{[][]any{{"id", "^", prefix}}, map[string]any{
@@ -301,9 +352,13 @@ func (s *Service) List(ctx context.Context, projectID string) ([]Share, error) {
 	}}, &rows); err != nil {
 		return nil, err
 	}
+	if rows == nil {
+		return nil, errNoList
+	}
 	out := []Share{}
 	if len(rows) == 0 {
-		return out, nil
+		_, err := s.parent(ctx) // again: the pool may have gone away since
+		return out, err
 	}
 	var nfs []nfsRow
 	if err := s.C.Call(ctx, "sharing.nfs.query", []any{}, &nfs); err != nil {
@@ -313,6 +368,11 @@ func (s *Service) List(ctx context.Context, projectID string) ([]Share, error) {
 	if err := s.C.Call(ctx, "sharing.smb.query", []any{}, &smb); err != nil {
 		return nil, err
 	}
+	if nfs == nil || smb == nil {
+		return nil, errNoList
+	}
+	noPath := slices.ContainsFunc(nfs, func(n nfsRow) bool { return n.Path == "" }) ||
+		slices.ContainsFunc(smb, func(n smbRow) bool { return n.Path == "" })
 	for _, d := range rows {
 		if d.Props[projectProp].Raw != projectID {
 			continue
@@ -323,18 +383,27 @@ func (s *Service) List(ctx context.Context, projectID string) ([]Share, error) {
 		}
 		for _, n := range nfs {
 			if n.Path == MountPath(d.ID) {
+				if n.ID <= 0 {
+					return nil, errNoExportID
+				}
 				sh.ShareID, sh.Networks = n.ID, n.Networks
 				sh.MapsRoot = n.MaprootUser != "" || n.MaprootGroup != ""
 			}
 		}
 		for _, n := range smb {
 			if n.Path == MountPath(d.ID) {
+				if n.ID <= 0 {
+					return nil, errNoExportID
+				}
 				sh.ShareID, sh.Networks = n.ID, n.Options.HostsAllow
 				sh.Username = d.Props[smbUserProp].Raw
 				if sh.Username == "" {
 					sh.Username = legacySMBUser(projectID, sh.Name)
 				}
 			}
+		}
+		if sh.ShareID == 0 && noPath {
+			return nil, errNoPath
 		}
 		out = append(out, sh)
 	}
@@ -449,14 +518,15 @@ func (s *Service) DeleteByName(ctx context.Context, projectID, name string) erro
 	return s.Delete(ctx, projectID, s.datasetFor(projectID, name))
 }
 
-// Delete removes the share, its SMB user and the dataset with its data. A share already gone is a no-op.
+// Delete removes the share, its SMB user and the dataset with its data. A share already gone is a no-op, and one that the
+// list left out is gone only when the NAS has no dataset of that id.
 func (s *Service) Delete(ctx context.Context, projectID, id string) error {
 	if !strings.HasPrefix(id, s.Parent+"/"+projectID+"-") {
 		return sharef("share not found")
 	}
 	sh, err := s.Get(ctx, projectID, id)
 	if errors.Is(err, ErrShare) {
-		return nil
+		return s.Gone(ctx, id)
 	}
 	if err != nil {
 		return err
@@ -487,14 +557,22 @@ func (s *Service) Delete(ctx context.Context, projectID, id string) error {
 	return s.C.Call(ctx, "pool.dataset.delete", []any{id, map[string]any{"recursive": true, "force": true}}, nil)
 }
 
+// StatusError is the status of a share without an export, which a create that was cut off leaves. No client can mount
+// it, so it is not billed and lists no address. It can be deleted.
+const StatusError = "error"
+
 // ShareData is the cache row payload.
 func (s *Service) ShareData(projectID string, sh *Share) map[string]any {
+	status := "available"
+	if sh.ShareID == 0 {
+		status = StatusError
+	}
 	mount := fmt.Sprintf("mount -t nfs %s:%s /mnt/%s", s.Host, MountPath(sh.Dataset), sh.Name)
 	if sh.Protocol == ProtocolSMB {
 		mount = fmt.Sprintf(`mount -t cifs //%s/%s /mnt/%s -o username=%s`, s.Host, smbName(projectID, sh.Name), sh.Name, sh.Username)
 	}
 	return map[string]any{"share": map[string]any{
-		"name": sh.Name, "protocol": sh.Protocol, "dataset": sh.Dataset, "status": "available",
+		"name": sh.Name, "protocol": sh.Protocol, "dataset": sh.Dataset, "status": status,
 		"sizeBytes": sh.SizeBytes, "usedBytes": sh.UsedBytes, "networks": sh.Networks,
 		"username": sh.Username, "server": s.Host, "mount": mount, "sharedNat": s.SNATSources,
 	}}
@@ -529,4 +607,18 @@ func (p *ShareSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, er
 		})
 	}
 	return out, nil
+}
+
+// VerifyInventory keeps the project's rows while the NAS still has the dataset of a share that the list leaves out.
+func (p *ShareSyncProvider) VerifyInventory(ctx context.Context, cached, listed []cloud.CloudResource) error {
+	for i := range cached {
+		id := cached[i].ExternalID
+		if slices.ContainsFunc(listed, func(r cloud.CloudResource) bool { return r.ExternalID == id }) {
+			continue
+		}
+		if err := p.svc.Gone(ctx, id); err != nil {
+			return fmt.Errorf("share %s: %w", id, err)
+		}
+	}
+	return nil
 }

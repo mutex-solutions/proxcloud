@@ -1126,7 +1126,11 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   that fails. Such a retry skips the volume and NIC checks, and its quota check counts the server by its rows. Backups go with their
   server, on delete and on project teardown, and a failure stops either: PVE lets the token delete an archive only through
   `VM.Backup` on its VM, so on a server delete they go after protection is off, the volumes have moved and a hard stop has
-  worked, just before the destroy. A running restore refuses the delete, and so does a store that cannot list them, before anything changes. Keeping a server's state past its life is what an image is for. An archive of a VM destroyed outside the portal
+  worked, just before the destroy. A running restore refuses the delete, and so does a store that cannot list them, before anything changes.
+  A project's deletion lists them on an online node where Proxmox reports the store active. While no node does, or the answer
+  holds no list, or the pool answers without its members, the project's pool and its VMs stay and a later pass tries again. They also stay while the token lacks
+  `Datastore.AllocateSpace` on the store or `VM.Backup` on a VM of the pool: Proxmox then leaves backups out of the list
+  without an error. The project shows the reason, and the deletion goes on once the right is granted. Keeping a server's state past its life is what an image is for. An archive of a VM destroyed outside the portal
   disappears from the token's listing (PVE filters by the same check), so it stays on the store until an operator
   removes it; its notes name the project. Backups are not billed yet.
 - **Image import** (`POST /project/{id}/cloud` `IMAGE {name, url, format?, checksum?, checksumAlgorithm?, profile?}`, offered
@@ -2595,6 +2599,25 @@ Each share is a dataset `<parent>/<projectId>-<name>` with a `refquota`, the `pr
 ownership, plus one NFS or SMB share. SMB gets a generated user and password: the password appears once, in the
 create or reset response, and is never stored.
 
+A create that is cut off between the dataset and the export removes the dataset again. If the API itself stopped there,
+the next sync lists the dataset as a share with the status `error`: no server can mount it, it is not billed, it holds
+back no address or subnet, and it can be deleted and created again under the same name.
+
+An empty answer of the NAS counts as "no shares" only while it also shows `parentDataset`. When the pool is not
+imported, a delete of a share, the release of an address that exports list, the sync and the deletion of a project fail
+and change nothing; a project that is being deleted keeps its share rows and goes on once the pool is back. If the pool is
+gone for good, create an empty dataset with the same name or set `parentDataset` to one on another pool, and the next pass
+finds no shares and finishes. Do this only for a pool that does not come back: a dataset on it counts as gone from then on.
+
+A share that the list leaves out is gone only when the NAS has no dataset with its id. If the dataset is there but has lost its
+`proxcloud:project` property, the sync keeps the share's row, the delete of the share answers 409, and the release of an
+address that exports list and a project's deletion wait: set the property to the project's id again, or remove the dataset
+and its export by hand. The same holds for a share under an earlier `parentDataset` whose dataset is still there, except that
+the property does not help: set `parentDataset` back, or remove the old dataset and its export by hand. An export that the NAS
+lists without an id stops the sync, the release of addresses, every change or delete of the project's shares and the project's
+deletion. So does one without a path while a share of the project has no other export, since it may be that share's: repair
+or remove that export on the NAS. While a project's deletion waits for its shares, the project shows the reason.
+
 **Access.** An export lists the project's public NIC addresses, the addresses of its clusters on a shared worker pool,
 and its subnets, computed at create, by the `REFRESH_ACCESS` action and by every sync. A cluster on a project network is
 covered by the subnet and is not listed on its own (TrueNAS also refuses a /32 inside a listed subnet). An address leaving
@@ -2819,7 +2842,7 @@ bounded to 45 seconds. A failed one leaves the others provisioned, and it is rec
 project, retried when the project is next opened and no more than once in 5 minutes, and in `provisionError` on the
 provider's row, which the provider's page shows. A project on no provider at all gets an error on every open until one attaches, also inside
 the 5 minutes when nothing is tried. An operator can also attach the provider by hand.
-On a project that is being deleted, `provisionFailures` says why an object store still holds its buckets or a Proxmox provider its VMs.
+On a project that is being deleted, `provisionFailures` says why an object store still holds its buckets, a Proxmox provider its VMs or a NAS its shares.
 
 Accessors: `IsCephS3`, `S3Endpoint`, `AdminAPIURL`, `S3WebsiteEndpoint`,
 `CephRegion`, `UIDPrefix`, `RGWUIDFor(projectID)`, `DefaultQuotaGiB`, and

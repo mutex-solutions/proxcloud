@@ -111,7 +111,11 @@ type fakeNAS struct {
 	calls map[string][]string
 	users []map[string]any
 	nfs   []map[string]any // sharing.nfs.query rows; a share listed here is NFS
+	// hook answers a call in place of the routes below when handled; errNoAnswer leaves the call without one.
+	hook func(method, params string) (result any, handled bool)
 }
+
+var errNoAnswer = errors.New("no answer")
 
 func (f *fakeNAS) got(method string) []string {
 	f.mu.Lock()
@@ -171,6 +175,14 @@ func (f *fakeNAS) serve(t *testing.T) *Client {
 				}
 			case "user.query":
 				result = users
+			}
+			if f.hook != nil {
+				if own, handled := f.hook(req.Method, string(req.Params)); handled {
+					result = own
+				}
+			}
+			if result == errNoAnswer {
+				continue
 			}
 			if err := wsjson.Write(r.Context(), conn, map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result}); err != nil {
 				return
@@ -269,5 +281,132 @@ func TestDeleteLeavesAnotherSharesUser(t *testing.T) {
 	}
 	if n := len(f.got("user.delete")); n != 1 {
 		t.Fatalf("own user: user.delete called %d times", n)
+	}
+}
+
+// A NAS whose pool is not imported answers, and shows neither the parent dataset nor a share: that is no empty project.
+func TestListNeedsTheParentDataset(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range map[string]struct {
+		parent, shares any
+		fails          bool
+	}{
+		"pool away":          {[]any{}, []any{}, true},
+		"no list of parents": {nil, []any{}, true},
+		"no list of shares":  {[]any{map[string]any{"id": "tank/shares"}}, nil, true},
+		"no shares":          {[]any{map[string]any{"id": "tank/shares"}}, []any{}, false},
+	} {
+		f := &fakeNAS{hook: func(method, params string) (any, bool) {
+			if strings.Contains(params, "tank/shares/p-") {
+				return c.shares, method == "pool.dataset.query"
+			}
+			return c.parent, method == "pool.dataset.query"
+		}}
+		s := &Service{C: f.serve(t), Parent: "tank/shares"}
+		if list, err := s.List(ctx, "p"); (err != nil) != c.fails || len(list) != 0 {
+			t.Errorf("%s: list %v, %v", name, list, err)
+		}
+		if err := s.Delete(ctx, "p", "tank/shares/p-long"); (err != nil) != c.fails {
+			t.Errorf("%s: delete %v", name, err)
+		}
+	}
+	// The pool can go away after the first look at the parent.
+	looks := 0
+	f := &fakeNAS{hook: func(method, params string) (any, bool) {
+		if strings.Contains(params, `"="`) {
+			looks++
+		}
+		return []any{}, strings.Contains(params, "tank/shares/p-") || strings.Contains(params, `"="`) && looks > 1
+	}}
+	if list, err := (&Service{C: f.serve(t), Parent: "tank/shares"}).List(ctx, "p"); err == nil || looks != 2 {
+		t.Errorf("the pool went away between two reads: %v after %d looks at the parent", list, looks)
+	}
+	// A share that the list leaves out while its dataset is there is not gone, and its data is not touched.
+	f = &fakeNAS{hook: func(method, params string) (any, bool) { return []any{}, strings.Contains(params, `"^"`) }}
+	if err := (&Service{C: f.serve(t), Parent: "tank/shares"}).Delete(ctx, "p", "tank/shares/p-long"); !errors.Is(err, ErrShare) || len(f.got("pool.dataset.delete")) != 0 {
+		t.Errorf("a share that the list left out: %v", err)
+	}
+	// An export without its id is there all the same, and lists addresses.
+	for _, protocol := range []string{"nfs", "smb"} {
+		f = &fakeNAS{hook: func(method, _ string) (any, bool) {
+			return []any{map[string]any{"id": nil, "path": "/mnt/tank/shares/p-long", "networks": []string{"10.0.0.1/32"}}}, method == "sharing."+protocol+".query"
+		}}
+		if list, err := (&Service{C: f.serve(t), Parent: "tank/shares"}).List(ctx, "p"); err == nil {
+			t.Errorf("%s export without an id: %+v", protocol, list)
+		}
+	}
+	// One without its path may be the share's, and stands in the way only while the share has no other.
+	for _, protocol := range []string{"nfs", "smb"} {
+		for _, own := range []bool{false, true} {
+			f = &fakeNAS{hook: func(method, _ string) (any, bool) {
+				rows := []any{}
+				if method == "sharing."+protocol+".query" {
+					rows = append(rows, map[string]any{"id": 12, "path": nil})
+					if own {
+						rows = append(rows, map[string]any{"id": 11, "path": "/mnt/tank/shares/p-long"})
+					}
+				}
+				return rows, strings.HasPrefix(method, "sharing.")
+			}}
+			list, err := (&Service{C: f.serve(t), Parent: "tank/shares"}).List(ctx, "p")
+			if own && (err != nil || len(list) != 1 || list[0].ShareID != 11) || !own && err == nil {
+				t.Errorf("%s export without a path, the share's own listed %v: %+v, %v", protocol, own, list, err)
+			}
+		}
+	}
+	// The same for the exports: a share is not one without an export because the NAS did not list them.
+	f = &fakeNAS{hook: func(method, _ string) (any, bool) { return nil, method == "sharing.smb.query" }}
+	if list, err := (&Service{C: f.serve(t), Parent: "tank/shares"}).List(ctx, "p"); err == nil {
+		t.Errorf("no list of exports: %+v", list)
+	}
+}
+
+// A create that stops between the dataset and its export leaves nothing when it can still act, and a share that says so
+// when it cannot. That one can be deleted, and its name used again.
+func TestCreateCutBeforeTheExport(t *testing.T) {
+	ctx, leave := context.WithCancel(context.Background())
+	const id = "tank/shares/p-long"
+	var mu sync.Mutex
+	exists, cut := false, true
+	f := &fakeNAS{nfs: []map[string]any{}, hook: func(method, params string) (any, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch method {
+		case "pool.dataset.create":
+			exists = true
+		case "pool.dataset.delete":
+			exists = false
+		case "pool.dataset.query":
+			return []any{}, strings.Contains(params, "tank/shares/p-") && !exists
+		case "sharing.nfs.create":
+			if cut {
+				leave() // the browser is gone
+				return errNoAnswer, true
+			}
+		}
+		return nil, false
+	}}
+	s := &Service{C: f.serve(t), Parent: "tank/shares"}
+	if _, err := s.Create(ctx, "p", "long", ProtocolNFS, 1, []string{"10.0.0.0/24"}); err == nil {
+		t.Fatal("the create was cut")
+	}
+	mu.Lock()
+	left := exists
+	exists, cut = true, false // and now as an API that stopped there leaves it
+	mu.Unlock()
+	if left {
+		t.Fatal("the dataset of a cut create stayed on the NAS")
+	}
+	ctx = context.Background()
+	list, err := s.List(ctx, "p")
+	if err != nil || len(list) != 1 || s.ShareData("p", &list[0])["share"].(map[string]any)["status"] != StatusError {
+		t.Fatalf("a dataset without an export: %+v, %v", list, err)
+	}
+	if err := s.Delete(ctx, "p", id); err != nil {
+		t.Fatal(err)
+	}
+	sh, err := s.Create(ctx, "p", "long", ProtocolNFS, 1, []string{"10.0.0.0/24"})
+	if err != nil || s.ShareData("p", sh)["share"].(map[string]any)["status"] != "available" {
+		t.Fatalf("the same name again: %+v, %v", sh, err)
 	}
 }
