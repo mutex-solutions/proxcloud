@@ -268,7 +268,12 @@ func TestProviderPeering(t *testing.T) {
 	if row, err := repo.Get(ctx, p.ID); err != nil || row.State != peering.Removing {
 		t.Fatalf("state: %s, %v", row.State, err)
 	}
-	call("POST", peeringPath+"/drain", peeringDrain, 202, `"livePeerings":1`)
+	const detail = "location east: datacenter firewall rule at position 7 still connects the networks"
+	if err := repo.SetHealth(ctx, p.ID, peering.Unconfirmed, detail); err != nil {
+		t.Fatal(err)
+	}
+	call("GET", peeringPath, "", 200, `"removalErrors":["`+detail+`"]`)
+	call("POST", peeringPath+"/drain", peeringDrain, 202, detail)
 	wantChange("peeringsEnded", "0")
 	call("PUT", "/service/east", `{"config":{"network":null}}`, 409, "drain")
 	if read().Drained {
@@ -277,7 +282,7 @@ func TestProviderPeering(t *testing.T) {
 	if err := repo.Withdrawn(ctx, p.ID); err != nil {
 		t.Fatal(err)
 	}
-	if v := read(); !v.Drained || v.LivePeerings != 0 {
+	if v := read(); !v.Drained || v.LivePeerings != 0 || len(v.RemovalErrors) != 0 {
 		t.Fatalf("withdrawn: %+v", v)
 	}
 	call("DELETE", "/service/east", "", 400, "projects")

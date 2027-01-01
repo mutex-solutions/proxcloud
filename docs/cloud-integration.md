@@ -1437,6 +1437,21 @@ To check a node: `systemctl list-timers proxcloud-snat-cleanup.timer`, and `jour
 deleted and ended. To remove it, run `systemctl disable --now proxcloud-snat-cleanup.timer`, then delete the script and the two
 `proxcloud-snat-cleanup` files in `/etc/systemd/system`.
 
+#### Network peering and the datacenter firewall
+
+Before accepting a peering, the portal checks that it can later close the connection. At each location it looks for
+an enabled `FORWARD ACCEPT` between the two networks in either direction, including rules in firewall groups.
+Even a rule for ICMP alone counts, regardless of earlier `DROP` rules. The portal resolves datacenter aliases and
+IP sets. If it cannot read an address, it still rules out a match when the other address is outside both networks.
+Otherwise a matching or unreadable rule prevents acceptance (`409`). This check is separate from the node script above.
+
+The same check runs after the portal removes its own rule. If a connection stays **Closing**, look under
+**Network connections between projects and locations** on the provider page. The message identifies the location
+and, when known, the zero-based rule position in **Datacenter → Firewall** at the last check. For a group, inspect
+its rules too. Positions can change, so verify the rule before editing it. Repair unreadable aliases or IP sets,
+restore read access, or narrow your rule so it no longer covers the pair. The portal retries every minute.
+Wait for **Drained** at every location before rolling back.
+
 #### Networks with the customer's own gateway
 
 With `config.network.customerGateway`, a customer can make a private network whose router and firewall is a server of their

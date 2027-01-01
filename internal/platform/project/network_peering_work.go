@@ -199,6 +199,14 @@ func (h *Handler) peeringPath(ctx context.Context, a, b peering.Side) (peeringPl
 			return plan, peeringConflict("These locations are not connected")
 		}
 	}
+	// Check the rules without our ACCEPT, only once both sides are authorized.
+	if len(sides) == 2 {
+		for _, ps := range clients {
+			if ps.CheckPeerSeparation(ctx, a.CIDRs, b.CIDRs) != nil {
+				return plan, peeringConflict("Cannot confirm that the firewall can end the connection. Ask your provider to check the firewall rules")
+			}
+		}
+	}
 	plan.accepter = b
 	return plan, nil
 }
@@ -305,14 +313,15 @@ func (l peeringLocation) settle(ctx context.Context, p peering.Peering, projectI
 	if err := l.reconcile(ctx, projectID); err != nil {
 		return err
 	}
-	joined, err := l.ps.Joined(ctx, a, b)
-	if err != nil {
-		return errors.New("could not read back the cluster firewall rules")
-	}
-	if removing && joined {
-		return errors.New("an enabled cluster firewall rule still connects the networks")
-	}
-	if !removing {
+	if removing {
+		if err := l.ps.CheckPeerSeparation(ctx, a, b); err != nil {
+			return err
+		}
+	} else {
+		joined, err := l.ps.Joined(ctx, a, b)
+		if err != nil {
+			return err
+		}
 		rules, err := l.ps.C.ListClusterFirewallRules(ctx)
 		if err != nil || !joined || !l.ps.PeeringRulesPresent(rules, projectID, a, b) {
 			return errors.New("the cluster firewall does not connect the networks as agreed")

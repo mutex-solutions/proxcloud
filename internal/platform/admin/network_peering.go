@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 
@@ -28,12 +29,13 @@ type peeringCheck struct {
 }
 
 type peeringView struct {
-	Enabled      bool                               `json:"enabled"`
-	Gateway      *externalservice.PVEPeeringGateway `json:"gateway"`
-	SameLocation peeringCheck                       `json:"sameLocation"`
-	Enforced     peeringCheck                       `json:"enforced"`
-	LivePeerings int                                `json:"livePeerings"`
-	Drained      bool                               `json:"drained"`
+	Enabled       bool                               `json:"enabled"`
+	Gateway       *externalservice.PVEPeeringGateway `json:"gateway"`
+	SameLocation  peeringCheck                       `json:"sameLocation"`
+	Enforced      peeringCheck                       `json:"enforced"`
+	LivePeerings  int                                `json:"livePeerings"`
+	RemovalErrors []string                           `json:"removalErrors,omitempty"`
+	Drained       bool                               `json:"drained"`
 	*peertunnel.View
 }
 
@@ -242,8 +244,7 @@ func (h *Handler) providerPeering(w http.ResponseWriter, r *http.Request) {
 			}
 			now := es.PVENetworkConfig().Peering
 			v.Enabled, v.Gateway = now.Enabled, now.Gateway
-			v.LivePeerings, err = h.livePeeringCount(ctx, id)
-			return err
+			return v.readLive(ctx, h.repo.db, id)
 		})
 		if errors.Is(err, externalservice.ErrNotFound) {
 			err = serviceNotFoundErr(id)
@@ -298,25 +299,35 @@ func (h *Handler) peeringTunnel(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handler) livePeeringCount(ctx context.Context, id string) (int, error) {
-	live, err := peering.NewRepo(h.repo.db).Live(ctx, id, "")
-	return len(live), err
+func (v *peeringView) readLive(ctx context.Context, db *pgdoc.DB, id string) error {
+	live, err := peering.NewRepo(db).Live(ctx, id, "")
+	if err != nil {
+		return err
+	}
+	v.LivePeerings = len(live)
+	v.RemovalErrors = nil
+	for _, p := range live {
+		if p.State == peering.Removing && p.LastError != "" {
+			v.RemovalErrors = append(v.RemovalErrors, p.LastError)
+		}
+	}
+	slices.Sort(v.RemovalErrors)
+	v.RemovalErrors = slices.Compact(v.RemovalErrors)
+	return nil
 }
 
 // Both locks are held. EndAll changes ACTIVE to REMOVING, which still counts
 // until the rules have been read back as gone.
 func (h *Handler) savePeering(ctx context.Context, row *externalservice.ExternalService, v *peeringView, c peeringChange) error {
-	live, err := h.livePeeringCount(ctx, row.ID)
-	if err != nil {
+	if err := v.readLive(ctx, h.repo.db, row.ID); err != nil {
 		return err
 	}
-	v.LivePeerings = live
 	was := row.PVENetworkConfig().Peering
 	now := was
 	if c.enabled != nil {
 		now.Enabled = *c.enabled
-		if !now.Enabled && live > 0 {
-			return livePeeringConflict(live)
+		if !now.Enabled && v.LivePeerings > 0 {
+			return livePeeringConflict(v.LivePeerings)
 		}
 	}
 	if c.setGateway {
@@ -403,9 +414,9 @@ func (h *Handler) checkPeeringProvider(ctx context.Context, id string, before, a
 	if settings["gateway"] != nil {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "Drain the location and remove its peering gateway first.")
 	}
-	live, err := h.livePeeringCount(ctx, id)
-	if err == nil && live > 0 {
-		return livePeeringConflict(live)
+	live, err := peering.NewRepo(h.repo.db).Live(ctx, id, "")
+	if err == nil && len(live) > 0 {
+		return livePeeringConflict(len(live))
 	}
 	return err
 }

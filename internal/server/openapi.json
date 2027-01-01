@@ -129,6 +129,7 @@
       "sameLocation": {"$ref": "#/components/schemas/ProviderPeeringCheck"},
       "enforced": {"$ref": "#/components/schemas/ProviderPeeringCheck"},
       "livePeerings": {"type": "integer", "minimum": 0, "description": "Active peerings and those whose rules have not yet been confirmed removed."},
+      "removalErrors": {"type": "array", "items": {"type": "string"}, "uniqueItems": true, "description": "Reasons for unfinished withdrawals, including the datacenter firewall rule position at the last check when known. Omitted when there are no errors."},
       "drained": {"type": "boolean", "description": "Peering is disabled and livePeerings is zero."}
      }
     }}
@@ -16157,6 +16158,7 @@
     "responses": {
      "200": {"description": "Accepted immediately, or the existing pair. An incoming request is not accepted by asking in reverse.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NetworkPeeringResult"}}}},
      "202": {"description": "Waiting for up to seven days. This does not confirm whether the other project or network exists.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NetworkPeeringResult"}}}},
+     "409": {"$ref": "#/components/responses/Error", "description": "The pair is closing, a limit was reached, or a check failed. Immediate acceptance requires confirmation that no existing firewall rule connects the networks."},
      "401": {"$ref": "#/components/responses/Unauthorized"}, "default": {"$ref": "#/components/responses/Error"}
     }
    }
@@ -16193,6 +16195,7 @@
     }}}},
     "responses": {
      "200": {"description": "Accepted. The status remains connecting until the rules are confirmed.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NetworkPeeringResult"}}}},
+     "409": {"$ref": "#/components/responses/Error", "description": "The request expired, the networks changed, or a check failed. Each location must confirm that no existing firewall rule connects the networks."},
      "401": {"$ref": "#/components/responses/Unauthorized"}, "default": {"$ref": "#/components/responses/Error"}
     }
    }

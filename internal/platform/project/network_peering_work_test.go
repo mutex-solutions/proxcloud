@@ -397,6 +397,43 @@ func TestPeeringLifecycleAndRepair(t *testing.T) {
 	}
 }
 
+func TestPeeringWithdrawalWithOperatorRule(t *testing.T) {
+	f := newPeeringFixture(t, false)
+	ctx := t.Context()
+	c := f.clusters[f.a.ServiceID]
+	// The alias list is unavailable, but the destination rules out both networks.
+	rule := pve.FirewallRule{Type: "forward", Action: "ACCEPT", Enable: 1, Source: "dc/office", Dest: "192.0.2.10"}
+	c.rules = append(c.rules, rule)
+	p := f.activate(f.a, f.b)
+	f.must(f.SettlePeering(ctx, p.ID))
+	_, err := f.peerings.End(ctx, p.ID)
+	f.must(err)
+
+	// Changes after acceptance still block withdrawal. Report the current position, not the rule contents.
+	for _, source := range []string{"dc/office", ""} {
+		c.mu.Lock()
+		last := &c.rules[len(c.rules)-1]
+		last.Source, last.Dest = source, ""
+		c.mu.Unlock()
+		f.SweepPeerings(ctx)
+		row := f.get(p.ID)
+		c.mu.Lock()
+		position := len(c.rules) - 1
+		c.mu.Unlock()
+		if row.WithdrawnAt != nil || !strings.Contains(row.LastError, "position "+strconv.Itoa(position)) || strings.Contains(row.LastError, "office") {
+			t.Fatalf("withdrawal not safely held: %+v", row)
+		}
+	}
+	c.mu.Lock()
+	c.rules[len(c.rules)-1] = rule
+	c.mu.Unlock()
+	f.SweepPeerings(ctx)
+	if row := f.get(p.ID); row.WithdrawnAt == nil || row.LastError != "" {
+		t.Fatalf("withdrawal did not recover with an unrelated rule: %+v", row)
+	}
+	f.must(f.checkPeeredNetwork(ctx, f.a.ServiceID, f.a.NetworkID))
+}
+
 func TestPeeringSettlesAtLargeLocation(t *testing.T) {
 	f := newPeeringFixture(t, false)
 	ctx := t.Context()
@@ -545,6 +582,14 @@ func TestPeeringPathRefusals(t *testing.T) {
 			f.set("externalService", "site-a", pgdoc.M{"config.network.isolation": pve.IsolationEVPN})
 		}},
 		{"isolation rules missing", "confirm its network isolation", false, func(f *peeringFixture) { f.clusters["site-a"].rules = []pve.FirewallRule{} }},
+		{"broad ICMP rule", "end the connection", false, func(f *peeringFixture) {
+			c := f.clusters["site-a"]
+			c.rules = append(c.rules, pve.FirewallRule{Type: "forward", Action: "ACCEPT", Enable: 1, Proto: "icmp"})
+		}},
+		{"unknown alias at other location", "end the connection", true, func(f *peeringFixture) {
+			c := f.clusters["site-b"]
+			c.rules = append(c.rules, pve.FirewallRule{Type: "forward", Action: "ACCEPT", Enable: 1, Source: "dc/office"})
+		}},
 		{"legacy firewall", "firewall rules are enforced", false, func(f *peeringFixture) { f.clusters["site-a"].legacy = true }},
 		{"missing security group", "firewall rules are enforced", false, func(f *peeringFixture) { f.clusters["site-a"].frozen = true }},
 		{"pending network", "waiting for an apply", false, func(f *peeringFixture) { f.clusters["site-a"].vnets[1].State = "changed" }},
