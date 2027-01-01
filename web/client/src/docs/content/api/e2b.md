@@ -64,7 +64,15 @@ Where warming is enabled, `POST /templates/{id-or-name}/prepare` requests tempor
 
 Status/log responses can include the current `step`, `buildResources`, bounded phase diagnostics and stable `logsOffset` / `nextLogsOffset` cursors. Offsets are non-negative. Termination reasons, exit codes, signals, truncated output, unavailable logs and a separately retained final failure tail explain failures after the worker is cleaned up. Older records and import-only operations need not have a detailed worker archive. There is **no API to cancel a build**; closing a dialog is not cancelling work and deleting an active template returns a retryable conflict.
 
+If the parent template changes before the build starts, the build request returns `409`. Start a new build instead of replaying the same request.
+
+**Tiếng Việt:** Nếu mẫu gốc thay đổi trước khi bắt đầu dựng, yêu cầu trả về `409`. Hãy tạo bản dựng mới thay vì gửi lại cùng yêu cầu.
+
 ## Startup and runtime boundaries
+
+A timeout change or a refresh that extends the lifetime can return `409` if the project is suspended or being deleted, or if the sandbox is still starting or busy.
+
+**Tiếng Việt:** Thay đổi thời hạn hoặc gửi yêu cầu gia hạn có thể trả về `409` nếu dự án bị tạm ngưng hoặc đang bị xóa, hoặc nếu sandbox vẫn đang khởi động hay đang bận.
 
 Create waits for a usable sandbox; it is not a promise that any image will start inside the SDK's short default HTTP timeout. Prepare large images or use a client timeout that covers the location's bounded startup budget (for example, Python `request_timeout=930` when the operator's budget is 900 seconds). Runtime `timeout` is separate and starts at Ready.
 

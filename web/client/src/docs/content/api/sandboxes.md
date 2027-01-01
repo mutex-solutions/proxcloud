@@ -96,6 +96,10 @@ Registry credentials are used for this request only. They are not stored and do 
 
 Managed builds use fixed `buildCpu: 1`, `buildMemoryGiB: 2`, `buildDiskGiB: 10`; omit these fields to use the defaults. Other installations can accept different builder sizes within their advertised limits. The server creates a **new template** with a distinct primary name. Runtime size and builder CPU/memory/disk are independent. It returns **202** `{templateID,buildID,status:"building"}`. Closing the dialog does not cancel accepted work.
 
+If the parent changes after the server reserves the new template, the build returns `409` and the failed child keeps its name. Repeating the same POST returns a name conflict. Use a different name, or check and delete the failed child before retrying.
+
+**Tiếng Việt:** Nếu mẫu gốc thay đổi sau khi máy chủ giữ chỗ cho mẫu mới, yêu cầu tạo bản dựng trả về `409`. Mẫu con bị lỗi vẫn giữ tên đã đặt. Gửi lại cùng yêu cầu POST sẽ báo trùng tên. Hãy dùng tên khác hoặc kiểm tra và xóa mẫu con bị lỗi trước khi thử lại.
+
 ## Build diagnostics and logs
 
 **GET `/{templateID}/builds/{buildID}/logs?logsOffset=0`** returns `status`, optional `reason` and `step`, `logs`, optional `buildResources`, `diagnostics` and `nextLogsOffset`. The offset must be non-negative. Use the returned cursor for incremental API consumers; the console refreshes the bounded retained output from offset zero.

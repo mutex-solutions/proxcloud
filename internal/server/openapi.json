@@ -18997,6 +18997,10 @@
      "401": {
       "$ref": "#/components/responses/Unauthorized"
      },
+     "409": {
+      "$ref": "#/components/responses/Error",
+      "description": "The project is suspended or being deleted, or the requested template name or alias is already in use."
+     },
      "default": {
       "$ref": "#/components/responses/Error"
      }
@@ -19415,6 +19419,10 @@
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
+     },
+     "409": {
+      "$ref": "#/components/responses/Error",
+      "description": "The project is suspended or being deleted, the requested name or alias is in use, or the parent template changed before launch. A parent conflict after reservation leaves the failed child under its name. Use a different name or remove the failed child before retrying."
      },
      "default": {
       "$ref": "#/components/responses/Error"

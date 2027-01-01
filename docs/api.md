@@ -1341,6 +1341,11 @@ and `$(NAME)` do not need to be escaped for Kubernetes. E2B template build `WORK
 variables. A first relative path without variables requires a known parent template directory (otherwise `400`); see
 [Working directory rules](e2b-compat.md#templates).
 
+`POST /e2b/sandboxes/{sandboxID}/timeout` and an extending `POST /e2b/sandboxes/{sandboxID}/refreshes`
+can return `409` if the project is suspended or being deleted, or the sandbox is still starting or busy.
+`POST /e2b/v2/templates/{templateID}/builds/{buildID}` can return `409` if the build has already started or its parent
+changed before launch. If the parent changed, start a new build.
+
 From v0.17.0 there is one more answer where the operator lets the sandbox machines autoscale. A CPU or memory request
 that would fit one machine more is not refused at once: the platform adds a machine, the create waits up to 120 s, and
 then answers `503 sandbox startup scheduling: no sandbox machine has room yet; one more was asked for and can take up to
@@ -3025,7 +3030,7 @@ or that names no Proxmox service, stays in both. The lists of keys and of functi
 **Sandbox template aliases.** `POST` and `DELETE /project/{id}/sandbox-templates/{templateId}/aliases` take at most
 19 entries in `aliases`, including duplicates. More entries return `400`. These operations do not change the primary name.
 
-**Managed sandbox builds.** `POST /project/{id}/sandbox-templates/builds` requires an explicit sandbox service (`x-service-id` or `?serviceId=`) and uses its pinned built-in `base`, including in an empty project. `POST /project/{id}/sandbox-templates/{templateId}/builds` uses a ready template in this project. Both take `{"name":"my-tools","steps":[{"type":"RUN","args":["echo ready > /opt/build-marker"]}]}` and return `202` with `data.{templateID,buildID,status}`. A name or alias already in use returns `409`. Read `GET /project/{id}/sandbox-templates/{templateId}/builds/{buildId}/logs?logsOffset=0` for progress. `capabilities` reports `buildEnabled`, `buildReason` and, when the collection route lacks a usable base, `baseBuildReason`. Managed builds use 1 CPU, 2 GiB memory and 10 GiB disk for at most 30 minutes. COPY and uploads are refused.
+**Managed sandbox builds.** `POST /project/{id}/sandbox-templates/builds` requires an explicit sandbox service (`x-service-id` or `?serviceId=`) and uses its pinned built-in `base`, including in an empty project. `POST /project/{id}/sandbox-templates/{templateId}/builds` uses a ready template in this project. Both take `{"name":"my-tools","steps":[{"type":"RUN","args":["echo ready > /opt/build-marker"]}]}` and return `202` with `data.{templateID,buildID,status}`. A name or alias already in use returns `409`. If the parent changes after the server reserves the new template, the request returns `409` and leaves the failed child under its name. Repeating the same POST then returns a name conflict. Use a different name, or check and remove the failed child before retrying. Read `GET /project/{id}/sandbox-templates/{templateId}/builds/{buildId}/logs?logsOffset=0` for progress. `capabilities` reports `buildEnabled`, `buildReason` and, when the collection route lacks a usable base, `baseBuildReason`. Managed builds use 1 CPU, 2 GiB memory and 10 GiB disk for at most 30 minutes. COPY and uploads are refused.
 
 Functions: `/api/v1/project/{id}/functions` (list, create), `/functions/{fn}` (get, `PATCH`, `DELETE`),
 `/functions/{fn}/deployments`, `/functions/{fn}/rollback` (`{deploymentId, registryAuth?}`),

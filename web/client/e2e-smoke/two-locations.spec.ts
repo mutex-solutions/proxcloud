@@ -240,6 +240,8 @@ test("Back asks before a location change discards a server draft", async ({ page
   await expect(page).toHaveURL(/location=b$/)
   const name = page.getByLabel("Server name", { exact: true })
   await name.fill("draft")
+  // The value attribute changes on React's commit, when the form registers its guard.
+  await expect(name).toHaveAttribute("value", "draft")
   const prompts: string[] = []
   page.on("dialog", (dialog) => {
     prompts.push(dialog.message())
@@ -256,6 +258,7 @@ test("Back asks before a location change discards a server draft", async ({ page
   await expect(placeButton(page)).toHaveAccessibleName("Location: City a")
   expect(prompts).toHaveLength(2)
   await name.fill("another-draft")
+  await expect(name).toHaveAttribute("value", "another-draft")
   await page.goForward()
   await expect.poll(() => prompts).toHaveLength(3)
   await expect(page).toHaveURL(/servers\/new\?location=a$/)

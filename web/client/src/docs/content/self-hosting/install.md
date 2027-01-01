@@ -200,6 +200,10 @@ For the datastore, either give the CloudNativePG cluster replicas (`cnpg.instanc
 
 Scale the consoles manually with `ui.replicas` / `admin.replicas`; the chart ships no HorizontalPodAutoscaler.
 
+In tests of the three-host management HA preview, new sign-ins failed for up to about 90 seconds while one management host was frozen, and again for up to a minute after it resumed. Existing signed-in sessions kept working. These times are not guarantees.
+
+**Tiếng Việt:** Khi thử nghiệm chế độ HA quản lý ba máy, đăng nhập mới có thể thất bại trong khoảng 90 giây khi một máy quản lý bị treo và tối đa một phút nữa sau khi máy hoạt động trở lại. Các phiên đã đăng nhập vẫn hoạt động. Đây là thời gian quan sát được, không phải cam kết.
+
 ## Once it's installed
 
 1. Save the `<release>-api` encryption key offline (as above).

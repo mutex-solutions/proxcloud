@@ -207,6 +207,8 @@ func TestE2BDocumentNamesTheRefusals(t *testing.T) {
 	more := map[string][]string{
 		"post /sandboxes":                                  {"409"},
 		"post /v2/sandboxes":                               {"409"},
+		"post /sandboxes/{sandboxID}/timeout":              {"409"},
+		"post /sandboxes/{sandboxID}/refreshes":            {"409"},
 		"delete /templates/{templateID}":                   {"200", "204", "404", "409"},
 		"post /v2/templates/{templateID}/builds/{buildID}": {"404", "409"},
 		"post /templates/import":                           {"202", "409", "429"},
@@ -261,6 +263,15 @@ func TestE2BDocumentPromisesOnlyWhatIsServed(t *testing.T) {
 	if !strings.Contains(older.Description, "second sandbox") || !reflect.DeepEqual(older.Responses, create.Responses) ||
 		!strings.Contains(create.Responses["409"].Description, "room") {
 		t.Errorf("the creates: %+v, %+v", older, create)
+	}
+	for path, reason := range map[string]string{
+		"/sandboxes/{sandboxID}/timeout":              "still starting",
+		"/sandboxes/{sandboxID}/refreshes":            "still starting",
+		"/v2/templates/{templateID}/builds/{buildID}": "parent template changed",
+	} {
+		if got := doc.Paths[path]["post"].Responses["409"].Description; !strings.Contains(got, reason) {
+			t.Errorf("%s: 409 description %q does not explain %q", path, got, reason)
+		}
 	}
 	if sandbox.SavedLifecycleAvailable(sandbox.Config{}) {
 		t.Fatal("pause, resume and fork are available: describe them again in e2b_openapi_gen.py")
