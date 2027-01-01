@@ -115,6 +115,7 @@ func TestUpdateRoomProblem(t *testing.T) {
 	}
 	sandboxes, one := row(FeatureSandbox, "0.3.2", "0.3.3"), []map[string]any{node("a")}
 	full := []map[string]any{busyPod("a", "2", "1Gi")}
+	in, _ := nativeFixture(t)
 	for name, c := range map[string]struct {
 		row         PlanChange
 		nodes, pods []map[string]any
@@ -128,14 +129,20 @@ func TestUpdateRoomProblem(t *testing.T) {
 		"the gateway needs 110m":     {row(servicesGateway, "0.5.4", "0.5.5"), one, []map[string]any{busyPod("a", "1900m", "1Gi")}, "(10m and 0 MiB missing)"},
 		"a move that rolls no proxy": {row(FeatureSandbox, "0.3.0", "0.3.2"), one, full, ""},
 		"the voters alone":           {row(FeatureVault, "0.5.0", "0.5.1"), one, full, ""},
+		"new voters and native edge": {row(FeatureVault, "0.5.0", "0.5.2"), one, full, "(100m and 0 MiB missing)"},
+		"native edge fits":           {row(FeatureVault, "0.5.1", "0.5.2"), one, []map[string]any{busyPod("a", "1900m", "3968Mi")}, ""},
 		"the stores stop first":      {row("registry", "0.3.1", "0.3.2"), one, full, ""},
 		"CAPMOX":                     {PlanChange{Name: "images.capmox", From: "a", To: "b", Class: ClassProviderImage}, one, full, "(10m and 0 MiB missing)"},
 		"no machine to measure":      {sandboxes, nil, full, ""},
 	} {
-		got := updateRoomProblem([]PlanChange{c.row}, c.nodes, c.pods)
+		got := in.updateRoomProblem([]PlanChange{c.row}, c.nodes, c.pods)
 		if c.want == "" && got != "" || !strings.Contains(got, c.want) || got != "" && !strings.Contains(got, "Add a system machine or give them more, press Apply this release") {
 			t.Errorf("%s: %q", name, got)
 		}
+	}
+	in.Status.Vault.Native = VaultNativeRecord{} // configured, not yet enrolled
+	if got := in.updateRoomProblem([]PlanChange{row(FeatureVault, "0.5.0", "0.5.2")}, one, full); got != "" {
+		t.Errorf("upgrade without an enrolled edge needs no extra room: %s", got)
 	}
 }
 

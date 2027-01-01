@@ -1,7 +1,7 @@
 # Current support boundaries and first-release readiness
 
 Status snapshot: **2026-12-31**. `v0.20.0-rc.1` was tagged at `167b100c4` on `release/v0.20`. The branch keeps the
-candidate BOM and is at `0.20.0-dev`, whose BOM has since moved to services gateway 0.5.5, platform chart 0.1.12, database chart 0.8.2, registry chart 0.3.2, sandbox chart 0.3.3, Vault chart 0.5.1 and a newer source helper of function builds. `main` is at `0.21.0-dev`.
+candidate BOM and is at `0.20.0-dev`, whose BOM has since moved to services gateway 0.5.5, platform chart 0.1.12, database chart 0.8.2, registry chart 0.3.2, sandbox chart 0.3.3, Vault chart 0.5.2 and a newer source helper of function builds. `main` is at `0.21.0-dev`.
 The current stable release is `v0.19.1` (tag 2026-12-29, `9ca37b2db` on `release/v0.19`). The `release/v0.19` branch keeps its BOM and
 carries `0.19.2-dev` with the same pins.
 The previous stable release, `v0.19.0` (`8572dc073`), had the same product code as `v0.19.0-rc.2` (`68c97cf8d`).

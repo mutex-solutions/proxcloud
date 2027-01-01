@@ -8,11 +8,13 @@ import (
 	"time"
 )
 
+const vaultChart051Digest = "sha256:1be41c85cb390c315f68f617f0eca0e8541111c1a1bb98021c5f1139f4d15d11"
+
 // vaultBOM is this build's BOM, which pins the Vault chart.
 func vaultBOM(t *testing.T) *BOM {
 	t.Helper()
 	b := embedded(t)
-	if c := b.Feature(FeatureVault); c == nil || c.Chart.Version != "0.5.1" || !slices.Equal(c.UpgradeFrom, []string{"0.5.0"}) {
+	if c := b.Feature(FeatureVault); c == nil || c.Chart.Version != "0.5.2" || !slices.Equal(c.UpgradeFrom, []string{"0.5.0", "0.5.1"}) {
 		t.Fatalf("the Vault component: %+v", c)
 	}
 	return b
@@ -111,20 +113,22 @@ func TestVaultApplicationPreview(t *testing.T) {
 	}
 }
 
-// A move from each version of upgradeFrom to this build's chart gives the voters another configuration and nothing else:
-// the edges and the portal's listener stay as they are, with one voter and with three.
-func TestVaultChartMoveChangesOnlyTheVoters(t *testing.T) {
+// Both moves replace only the optional public edge automatically. Only 0.5.0
+// also changes the voter templates, and those take effect on a manual restart.
+func TestVaultChartMoveRenders(t *testing.T) {
 	helm := helmBin(t)
 	b := vaultBOM(t).forFeatures(FeatureObjectStore, FeatureVault)
 	c := *b.Feature(FeatureVault)
-	charts := map[string]Chart{}
+	charts := map[string]Chart{
+		"0.5.1": {Name: c.Chart.Name, Repo: c.Chart.Repo, Version: "0.5.1", Digest: vaultChart051Digest},
+	}
 	for _, old := range must(Previous()) {
 		if o := old.Feature(FeatureVault); o != nil {
 			charts[o.Chart.Version] = o.Chart
 		}
 	}
 	one, three := vaultInput(t), vaultInput(t)
-	one.Vault.Native = vaultNativeSpecFixture()
+	one.Vault.Native, three.Vault.Native = vaultNativeSpecFixture(), vaultNativeSpecFixture()
 	g := &three.Cluster.NodeGroups[0]
 	g.Nodes, g.Count = []string{"pve1", "pve2", "pve3"}, 3
 	three.Vault.Replicas, three.Vault.HAStage = 3, vaultStageThree
@@ -139,17 +143,26 @@ func TestVaultChartMoveChangesOnlyTheVoters(t *testing.T) {
 				t.Fatal(err)
 			}
 			was, is := byKindName(t, helm, pinnedChart(t, old), c.Name, c.Namespace, values), byKindName(t, helm, pinnedChart(t, c.Chart), c.Name, c.Namespace, values)
-			if in.Vault.Native != nil {
-				recorded, _ := nativeFixture(t)
-				recorded.Spec.Vault.Host, recorded.Status.Vault.Workload.Host = in.Vault.Host, in.Vault.Host
-				for version, objects := range map[string]map[string]map[string]any{from: was, c.Chart.Version: is} {
-					recorded.Status.Components[0].Version = version
-					cfg, ok := nativeConfig(recorded)
-					name := nativeConfigName("bao-"+in.ID+"-native", cfg)
-					if !ok || str(objects["ConfigMap/"+name], "data", "haproxy.cfg") != cfg {
-						t.Errorf("the portal does not recognize the edge of chart %s", version)
-					}
+			recorded, _ := nativeFixture(t)
+			recorded.Spec.Vault.Host, recorded.Status.Vault.Workload.Host = in.Vault.Host, in.Vault.Host
+			edge := "bao-" + in.ID + "-native"
+			for version, objects := range map[string]map[string]map[string]any{from: was, c.Chart.Version: is} {
+				recorded.Status.Components[0].Version = version
+				cfg, ok := nativeConfig(recorded)
+				name := nativeConfigName(edge, cfg)
+				cm := objects["ConfigMap/"+name]
+				if !ok || str(cm, "data", "haproxy.cfg") != cfg || cm["immutable"] != true ||
+					!strings.Contains(cfg, "maxconn 256") || strings.Contains(cfg, "reject if { sc_conn_cur(0) gt 64 }") != (version == c.Chart.Version) {
+					t.Fatalf("wrong workload edge configuration for chart %s", version)
 				}
+				volumes, _ := podSpec(objects["Deployment/"+edge])["volumes"].([]any)
+				i := slices.IndexFunc(volumes, func(v any) bool { return dig(v, "name") == "config" })
+				if i < 0 || dig(volumes[i], "configMap", "name") != name {
+					t.Fatalf("workload edge of chart %s does not mount its new configuration", version)
+				}
+				// Account for the replaced immutable ConfigMap and the single mount changed by it.
+				delete(objects, "ConfigMap/"+name)
+				delete(volumes[i].(map[string]any), "configMap")
 			}
 			sets := 0
 			for _, name := range differing(was, is) {
@@ -165,13 +178,17 @@ func TestVaultChartMoveChangesOnlyTheVoters(t *testing.T) {
 					if !sameJSON(was[name], is[name]) {
 						t.Errorf("%s to %s, %s changes in more than the checksum of its configuration", from, c.Chart.Version, name)
 					}
-				case strings.HasPrefix(name, "ConfigMap/") && dig(is[name], "data", "server.json") != nil:
+				case from == "0.5.0" && strings.HasPrefix(name, "ConfigMap/") && dig(is[name], "data", "server.json") != nil:
 				default:
 					t.Errorf("%s to %s with %d voters changes %s", from, c.Chart.Version, voters, name)
 				}
 			}
-			if sets != voters || len(was) != len(is) {
-				t.Errorf("%s to %s: %d voters change, want %d (%d and %d objects)", from, c.Chart.Version, sets, voters, len(was), len(is))
+			wantSets := 0
+			if from == "0.5.0" {
+				wantSets = voters
+			}
+			if sets != wantSets || len(was) != len(is) {
+				t.Errorf("%s to %s: %d voters change, want %d (%d and %d objects)", from, c.Chart.Version, sets, wantSets, len(was), len(is))
 			}
 		}
 	}
@@ -216,11 +233,32 @@ func TestVaultMoveFromTheLastCandidate(t *testing.T) {
 		if !slices.Equal(rows, append(want, FeatureVault)) || i < 0 {
 			t.Fatalf("%d voters: rows %q, effects %+v", tc.voters, rows, up.Effects)
 		}
-		if row := up.Changes[len(want)]; row.From != "0.5.0" || row.To != "0.5.1" || row.Class != ClassChart || !strings.Contains(row.Impact, tc.impact) {
+		if row := up.Changes[len(want)]; row.From != "0.5.0" || row.To != "0.5.2" || row.Class != ClassChart || !strings.Contains(row.Impact, tc.impact) {
 			t.Errorf("%d voters: %+v", tc.voters, row)
 		}
 		if e := up.Effects[i]; !e.Interrupts || !strings.Contains(e.What, tc.effect) {
 			t.Errorf("%d voters: %+v", tc.voters, e)
+		}
+	}
+}
+
+func TestVaultMoveFrom051(t *testing.T) {
+	to := vaultBOM(t)
+	from := copyBOM(to)
+	chart := &from.Feature(FeatureVault).Chart
+	chart.Version, chart.Digest = "0.5.1", vaultChart051Digest
+	in, _ := nativeFixture(t)
+	for _, enrolled := range []bool{true, false} {
+		if !enrolled {
+			in.Status.Vault.Native = VaultNativeRecord{}
+		}
+		rows := in.featureRows(Classify(from, to), to)
+		if len(rows) != 1 || rows[0].Class != ClassChart || rows[0].Blocking != "" ||
+			!strings.Contains(rows[0].Impact, "The voters and private edge do not restart") || strings.Contains(rows[0].Impact, "new bundle") != enrolled {
+			t.Fatalf("enrolled edge %t: unexpected plan %+v", enrolled, rows)
+		}
+		if i := slices.IndexFunc(in.effects(rows), func(e Effect) bool { return e.Service == "Vault" && e.Interrupts == enrolled }); i < 0 {
+			t.Errorf("enrolled edge %t: unexpected effects %+v", enrolled, in.effects(rows))
 		}
 	}
 }
@@ -298,7 +336,6 @@ func TestVaultNativeApplication(t *testing.T) {
 			recorded, _ := nativeFixture(t)
 			recorded.Spec.Vault.Host, recorded.Status.Vault.Workload.Host = in.Vault.Host, in.Vault.Host
 			recorded.Status.Vault.Native.UI = in.Vault.UI
-			recorded.Status.Components[0].Version = "0.5.2" // The chart in this tree, not the last published one.
 			liveConfig, ok := nativeConfig(recorded)
 			if !ok || !strings.HasSuffix(liveConfig, "\n") || strings.HasSuffix(liveConfig, "\n\n") {
 				t.Fatal("live verification must expect a single trailing newline")

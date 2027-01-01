@@ -139,7 +139,7 @@ func thirdPartyRefused(c PlanChange) bool {
 // both provider images, the tenant cluster chart, the platform cluster's own chart, the three platform chart rows, evictAfterSeconds, the gateway, registry and sandbox charts change, and workload/vault is added (rendered only with spec.vault).
 // From either 0.19.0 candidate, 0.19.0 or 0.19.1 the release record, images.clusterctl, images.capmox, the records of the two tenant charts, the
 // platform cluster's own chart, the platform chart's three rows, the Kamaji chart pair and the gateway, registry and sandbox charts change, and workload/vault is added.
-// From 0.20.0-rc.1 the release record, the record of the database chart, workload/services-gateway (0.5.4 to 0.5.5), workload/registry (0.3.0 to 0.3.2), workload/vault (0.5.0 to 0.5.1) and workload/sandbox (0.3.2 to 0.3.3) change.
+// From 0.20.0-rc.1 the release record, the record of the database chart, workload/services-gateway (0.5.4 to 0.5.5), workload/registry (0.3.0 to 0.3.2), workload/vault (0.5.0 to 0.5.2) and workload/sandbox (0.3.2 to 0.3.3) change.
 // From every BOM since 0.18.0-rc.1 objectstore.countIops restarts both stores. None of these upgrades replaces a machine.
 // The plan of the three before 0.17.0-rc.1 is
 // the release, images.clusterctl and images.capmox (from -pc.1), the rows of the cluster and database charts, the eight rows as class chart, the platform chart's three, the services gateway, the sandbox chart, workload/registry, workload/vault and workload/mariadb-operator, which 0.17.0 added (class added from every
@@ -250,10 +250,10 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 			if row == engine && (c.Class != ClassAdded || c.Blocking != "" || c.From != "" || c.Stage != stageWorkloadPlatform || !strings.Contains(c.Impact, "feature db-mariadb, spec.databases")) {
 				t.Errorf("%s: %s is class %s from %q (%q, %q), want added, only for settings that ask for it", b.Release, row, c.Class, c.From, c.Blocking, c.Impact)
 			}
-			if had := b.Feature(FeatureVault); row == vault && (c.To != "0.5.1" || c.Blocking != "" || c.Stage != stageWorkloadPlatform ||
+			if had := b.Feature(FeatureVault); row == vault && (c.To != "0.5.2" || c.Blocking != "" || c.Stage != stageWorkloadPlatform ||
 				(had == nil && (c.Class != ClassAdded || c.From != "" || !strings.Contains(c.Impact, "feature vault, spec.vault): nothing is synced for it"))) ||
 				(had != nil && (c.Class != ClassChart || c.From != had.Chart.Version))) {
-				t.Errorf("%s: want vault 0.5.1 added or upgraded: %+v", b.Release, c)
+				t.Errorf("%s: want vault 0.5.2 added or upgraded: %+v", b.Release, c)
 			}
 			if had := b.Feature(FeatureRegistry); row == registry && (c.To != "0.3.2" || c.Blocking != "" || c.Stage != stageWorkloadPlatform ||
 				(had == nil && (c.Class != ClassAdded || c.From != "" || !strings.Contains(c.Impact, "spec.registry): nothing is synced for it"))) ||

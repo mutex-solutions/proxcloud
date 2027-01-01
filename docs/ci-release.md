@@ -896,8 +896,8 @@ only added, and rendered only with `spec.vault`.
 After `0.20.0-rc.1` the BOM moves seven pins: `database-cluster` to `0.8.2` (digest
 `sha256:d1260bc1eb677ef0dd07cf12344f592ee2f7449323b3c048bbf24d2dcf933669`), still record only;
 `proxcloud-services-gateway` to `0.5.5`, with `0.5.4` added to `upgradeFrom` (digest
-`sha256:ec9a0769f3b2bca8c4e3dd34b8f33137ec9d975c701118320d8125a2069c89d7`), which changes the configuration alone (`TestServicesGatewayMoveChangesOnlyTheConfig`); `proxcloud-vault` to `0.5.1`, with `upgradeFrom` `0.5.0`
-(digest `sha256:1be41c85cb390c315f68f617f0eca0e8541111c1a1bb98021c5f1139f4d15d11`), which `TestVaultChartMoveChangesOnlyTheVoters` compared;
+`sha256:ec9a0769f3b2bca8c4e3dd34b8f33137ec9d975c701118320d8125a2069c89d7`), which changes the configuration alone (`TestServicesGatewayMoveChangesOnlyTheConfig`); `proxcloud-vault` to `0.5.2` (tag `proxcloud-vault-v0.5.2`,
+digest `sha256:a375be5759daad3c9fa23b71ad7cda4cd5b3826f4366988344f3c6540eaea4a6`), with `upgradeFrom` `0.5.0` and `0.5.1`. `TestVaultChartMoveRenders` compares both: only the enrolled public edge rolls during the run; a move from `0.5.0` also requires a voter restart afterward. See [workload edge renewal](managed-vault.md#three-voters);
 `proxcloud-registry` to `0.3.2`, with `0.3.0` and `0.3.1` added to `upgradeFrom` (digest `sha256:f876b5f76a426b771b5e7cde2eae2c5366dca09993cd3b4997cd6d83ceaea887`), which has a newer front
 image alone (`TestRegistryChartMoveChangesOnlyTheFront`);
 `proxcloud-sandbox` to `0.3.3`, with `0.3.2` added to `upgradeFrom` (digest `sha256:141c0b754fb1ed7f7d475f53c086ee297520d7dfcdf59de090a0e57936c6c235`), which has newer runtime and proxy

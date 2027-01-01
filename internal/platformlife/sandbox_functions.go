@@ -638,7 +638,15 @@ func (in *Installation) featureRows(changes []PlanChange, to *BOM) []PlanChange 
 					"Vault does not answer while the pod restarts, about a minute. Take a verified backup first and do all of it in one maintenance window: this upgrade, the pod, and one more apply."
 				if v.threeVoters() {
 					row.Impact = "This run restarts no voter. The three voters keep the old chart until you use Restart the voters after the run, which restarts them one at a time. " + old +
-						"Do both in one maintenance window."
+						"Vault does not answer for a few seconds during handover. Do both in one maintenance window."
+				}
+				if vaultNativeChartMove(row) {
+					if row.From == "0.5.1" {
+						row.Impact = "The voters and private edge do not restart."
+					}
+					if in.hasVaultNativeEdge() {
+						row.Impact += " The upgrade replaces the enrolled workload edge pod and applies the 64-connection limit per source IPv4 address. Renew enrollment with a new bundle after the upgrade and any voter restarts to restore workload access."
+					}
 				}
 				out = append(out, row)
 			}

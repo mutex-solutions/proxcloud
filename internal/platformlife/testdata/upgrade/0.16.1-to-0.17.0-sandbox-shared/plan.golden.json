@@ -107,7 +107,7 @@
     {
       "cluster": "workload",
       "name": "vault",
-      "to": "0.5.1",
+      "to": "0.5.2",
       "class": "added",
       "stage": "workload-platform",
       "wave": 4,

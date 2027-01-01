@@ -275,8 +275,8 @@ components:
     cluster: workload
     wave: 4                        # after cert-manager, proxmox-csi, metallb, platform and services-gateway (BOM.Validate)
     namespace: vault
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-vault, version: 0.5.1, digest: sha256:1be41c85cb390c315f68f617f0eca0e8541111c1a1bb98021c5f1139f4d15d11}
-    upgradeFrom: ["0.5.0"]         # TestVaultChartMoveChangesOnlyTheVoters (vault_test.go) compared it
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-vault, version: 0.5.2, digest: sha256:a375be5759daad3c9fa23b71ad7cda4cd5b3826f4366988344f3c6540eaea4a6}
+    upgradeFrom: ["0.5.0", "0.5.1"]   # TestVaultChartMoveRenders (vault_test.go) compared both moves
     group: system
     stateful: true
     feature: vault

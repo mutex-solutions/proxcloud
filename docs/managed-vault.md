@@ -2,7 +2,7 @@
 
 Managed Vault is off by default. The operator prepares a regional OpenBao service, publishes a **private** provider, and attaches it explicitly to each project. The customer then enables a namespace in that location. These are separate actions; attaching a provider does not create data or start billing.
 
-**Availability:** The platform BOM pins the Vault chart from 0.20.0 on (chart 0.5.1). A platform that an earlier release installed has no Vault until you [upgrade it](managed-services.md#how-to-upgrade); until then the first action below answers `409`. After that the actions below lead from the preparation to the publication, and [the status](#vault-status) tells where a site stands. A rendered chart, a Pending PVC or a successful Bao health check is not a ready Vault. Three voters are only for a new installation on three Proxmox hosts, never an upgrade path from one ([details](managed-vault-raft-claim.md#three-voters)). A one-voter deployment has no failover: restarting the voter interrupts service. New secret reads also stop if the portal is unavailable, even if Bao is healthy.
+**Availability:** The platform BOM pins the Vault chart from 0.20.0 on (chart 0.5.2). A platform that an earlier release installed has no Vault until you [upgrade it](managed-services.md#how-to-upgrade); until then the first action below answers `409`. After that the actions below lead from the preparation to the publication, and [the status](#vault-status) tells where a site stands. A rendered chart, a Pending PVC or a successful Bao health check is not a ready Vault. Three voters are only for a new installation on three Proxmox hosts, never an upgrade path from one ([details](managed-vault-raft-claim.md#three-voters)). A one-voter deployment has no failover: restarting the voter interrupts service. New secret reads also stop if the portal is unavailable, even if Bao is healthy.
 
 | Action | Stays unavailable while |
 | --- | --- |
@@ -146,21 +146,23 @@ Three voters protect against the loss of a voter, not of everything that a reque
 
 **A lost voter cannot be replaced.** If one voter's disk is gone for good, for example with its Proxmox host, the other two keep serving, but this release has no action that gives the site a new third voter. From then on the loss of one more voter closes Vault, and a restart of the voters does not go on either. Do not delete the claim or the recorded disk to force a new voter: the site then no longer matches its record. Keep the snapshots and the exports current. The way back to three voters is [a restore on new disks](managed-vault-recovery-fence.md#three-voters): it closes Vault for every project, goes back to the chosen snapshot, and needs three working system hosts. Plan a maintenance window for it and take a new snapshot right before.
 
-After an Apply with a new Vault chart the voters keep the old one until they are restarted; the last stage of the run says so. `POST …/vault/voters/restart` does it, and in the console **Restart the voters**, which repeats the request and shows what it waits for. It needs an interactive operator. Each request makes at most one change and answers `{"phase": "restarting_voters", "waiting": ...}`. Send it again until the phase is `voters_current`:
+If an Apply changes the voter pod template, the voters keep the old one until they are restarted. The last stage of the run reports any voter still on the old template. `POST …/vault/voters/restart` does it, and in the console **Restart the voters**, which repeats the request and shows what it waits for. It needs an interactive operator. Each request makes at most one change and answers `{"phase": "restarting_voters", "waiting": ...}`. Send it again until the phase is `voters_current`:
 
 1. If the last verified snapshot is older than an hour, or the object store no longer has that copy, it takes a new one first. Without it no voter is restarted.
 2. It evicts one standby, which starts again on the new chart. If a drain takes another voter at the same moment, the disruption budget refuses this and the request waits. The next change waits until all three voters are healthy again.
 3. When only the active voter is left, it hands over its role. It is restarted once another voter is active. During the handover Vault does not answer for a few seconds.
-4. When all three run the new chart, it records the chart version, and applications can log in through the workload edge again.
+4. When all three run the new chart, it records the chart version. If the workload edge changed as well, renew its enrollment before applications can log in again.
 
 If the first restarted voter does not come back, the other two go on serving and nothing more is restarted. Look at its pod and log. After an Apply that repairs the cause, delete only the pod of that voter, then go on with the requests.
 
-**From 0.20.0-rc.1.** That candidate has chart 0.5.0, and the upgrade to a later release brings 0.5.1, with one setting more for the voters: without it OpenBao ends an application login with a SecretID after 32 days, whatever was asked for. The upgrade itself restarts nothing of Vault, and the edges do not change. Take a verified snapshot, upgrade, then in the same maintenance window:
+**From chart 0.5.0 (0.20.0-rc.1) to 0.5.2.** The upgrade updates the voter configuration, but does not restart voters or the private edge. Until the voters take that configuration, OpenBao caps application logins with a SecretID at 32 days. Take a verified snapshot, upgrade, then in the same maintenance window:
 
 - **Three voters:** use **Restart the voters** as above.
 - **One voter:** delete the pod that the last stage of the run names, wait until it is ready, and start one more Apply. Vault does not answer for about a minute.
 
-Applications cannot log in through the workload edge until this is done.
+**From chart 0.5.1 to 0.5.2.** The voter configuration is unchanged, so neither the voters nor the private edge need a restart.
+
+**On either path**, the upgrade replaces the public workload edge pod if it was enrolled. Its new configuration enforces the connection limit as soon as the new pod serves traffic. To restore workload access, [renew the enrollment](../deploy/charts/proxcloud-vault/README.md#enroll-or-renew-the-native-edge) with a fresh bundle name after the upgrade and any required voter restarts. The portal refuses workload requests until it verifies the new configuration and pod template.
 
 ### Private certificates
 
@@ -189,9 +191,7 @@ Publication requires the recorded workload and seal, the applied chart matching 
 
 From chart `0.5.2`, the public workload edge accepts up to 64 simultaneous connections per source
 IPv4 address out of 256 total. Clients behind the same NAT share those 64 connections. The private
-edge is unchanged. When upgrading an enrolled edge from an earlier chart, [renew its enrollment](../deploy/charts/proxcloud-vault/README.md#enroll-or-renew-the-native-edge)
-with a new bundle name after the chart upgrade and voter restart. The new configuration changes the
-immutable ConfigMap and pod template; the portal refuses native traffic until it verifies both.
+edge is unchanged. For an existing enrollment, see the [upgrade and renewal steps](#three-voters).
 
 ### Make the edge identity
 

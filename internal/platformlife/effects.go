@@ -90,14 +90,8 @@ func (in *Installation) effects(changes []PlanChange) []Effect {
 	if registry, ok := row(FeatureRegistry); ok {
 		out = append(out, Effect{Service: "Container registry", Interrupts: true, What: registry.Impact})
 	}
-	if moves(FeatureVault) {
-		what := "Applications cannot log in through the workload edge until the voters run the new chart, which the operator starts after the upgrade. "
-		if in.Spec.Vault.threeVoters() {
-			what += "The voters then restart one at a time, and Vault does not answer for a few seconds."
-		} else {
-			what += "The one voter then restarts, and Vault does not answer for about a minute."
-		}
-		out = append(out, Effect{Service: "Vault", Interrupts: true, What: what})
+	if vault, ok := row(FeatureVault); ok {
+		out = append(out, Effect{Service: "Vault", Interrupts: !vaultNativeChartMove(vault) || vault.From == "0.5.0" || in.hasVaultNativeEdge(), What: vault.Impact})
 	}
 	if st := in.Status.Sandbox; st != nil && in.Spec.sandboxMode() == st.Placement {
 		e := Effect{Service: "Sandboxes and functions", What: "Running sandboxes stay."}
