@@ -279,14 +279,22 @@ func (j *SuspensionJob) executeBillingProfile(ctx context.Context, global *prici
 	if err != nil {
 		return false, err
 	}
-	if profile.Status != StatusActive || !suspensionEligible(profile, cfg, *limit, balance, dueAts, now) {
+	if profile.Status != StatusActive {
 		return false, nil
 	}
-	// A process already SUSPENDED on this ACTIVE profile is a suspend whose profile save failed: it carries on from here.
 	proc, err := j.repo.FindFirstSuspensionByStatusIn(ctx, profile.ID, SuspensionInProgress, SuspensionSuspended)
 	if err != nil {
 		return false, err
 	}
+	if !suspensionEligible(profile, cfg, *limit, balance, dueAts, now) {
+		// An older or interrupted resume can leave a SUSPENDED process on an ACTIVE profile.
+		// Give a live resume an hour to finish its cloud walk and mail before closing it.
+		if proc != nil && (proc.Status == SuspensionInProgress || proc.UpdatedAt == nil || now.Sub(*proc.UpdatedAt) > time.Hour) {
+			_, err = j.repo.endWarning(ctx, proc)
+		}
+		return false, err
+	}
+	// A process already SUSPENDED on this ACTIVE profile is a suspend whose profile save failed: it carries on from here.
 	if proc == nil {
 		proc = j.createProcess(cfg, profile, baseCurrency, now)
 		if ok, err := j.repo.openSuspension(ctx, proc); err != nil || !ok {
@@ -365,8 +373,8 @@ func (j *SuspensionJob) ReviewBillingProfile(ctx context.Context, profile *Billi
 	if limit == nil {
 		return nil
 	}
-	exists, err := j.repo.ExistsSuspensionByStatusIn(ctx, profile.ID, SuspensionInProgress, SuspensionSuspended)
-	if err != nil || !exists {
+	proc, err := j.repo.FindFirstSuspensionByStatusIn(ctx, profile.ID, SuspensionInProgress, SuspensionSuspended)
+	if err != nil || proc == nil {
 		return err
 	}
 	balance, err := j.balance.CurrentBalance(ctx, profile.ID, now)
@@ -379,10 +387,6 @@ func (j *SuspensionJob) ReviewBillingProfile(ctx context.Context, profile *Billi
 	}
 	if suspensionEligible(profile, cfg, *limit, balance, dueAts, now) {
 		return nil // still eligible — leave suspended
-	}
-	proc, err := j.repo.FindFirstSuspensionByStatusIn(ctx, profile.ID, SuspensionInProgress, SuspensionSuspended)
-	if err != nil || proc == nil {
-		return err
 	}
 	// A suspended profile whose process is still a warning was suspended through the Admin API before v0.20.0, which left
 	// no mark on the process.

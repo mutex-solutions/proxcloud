@@ -27,7 +27,9 @@ type Leases struct{ Pool *pgxpool.Pool }
 func NewLeases(pool *pgxpool.Pool) *Leases { return &Leases{Pool: pool} }
 
 func (l *Leases) Ensure(ctx context.Context) error {
-	_, err := l.Pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS "operationLease" (
+	// One query batch holds the lock through the implicit commit of the DDL.
+	_, err := l.Pool.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('schema:operationLease'));
+		CREATE TABLE IF NOT EXISTS "operationLease" (
 		name text PRIMARY KEY, owner uuid NOT NULL, epoch bigint NOT NULL,
 		until_at timestamptz NOT NULL)`)
 	return err

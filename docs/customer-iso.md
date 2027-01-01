@@ -166,7 +166,7 @@ The API records each copy before sending its multipart POST to Proxmox. An uncer
 
 One upload runs at a time on a provider. A URL or catalog import whose download has ended keeps its staged file and waits up to 61 minutes for its turn; the row stays `uploading`. Only after that, or when the API stops, it becomes `failed`. After a lost response, list the rows instead of resubmitting the URL.
 
-At startup and every ten minutes, the API checks a bounded batch of interrupted operations, even when the offer is closed. A stopped copy with an exact file becomes `ready`; confirmed absence becomes `failed`. Only an existing `deleting` row resumes removal. Recovery never repeats an upload or clears a copy by age.
+The API checks a bounded batch of interrupted operations at startup and every ten minutes, even when the offer is closed. The first pass starts after the API sets up Metal lease checks. A stopped copy with an exact file becomes `ready`; confirmed absence becomes `failed`. Only an existing `deleting` row resumes removal. Recovery never repeats an upload or clears a copy by age.
 
 An interrupted URL download is not resumable. Cleanup uses the original volume marker, the row's private filename and its locked inode. If the API never dispatched a copy, cleanup marks the row `failed` and releases its byte reservations. Remove the failed row to free its file-count slot. If a copy may have started, only the local staging hold is released. Restore the original mount if unavailable. Older reservations without a recorded volume and inode require manual investigation.
 

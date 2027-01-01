@@ -498,6 +498,10 @@ the error an install shows are in
 and an older API then exits at startup (`mail outbox schema unavailable`). Putting the old chart or image back is
 not enough: see [Going back from 0.20.0](#going-back-from-0200).
 
+Wait for all native rating workers and admin API replicas to finish upgrading before changing
+[price plan assignments](../../../docs/billing.md#price-plans-and-price-plan-rules). Older versions can drop
+the start time of an assignment and charge for usage before it began.
+
 **If portal backups are enabled, do not switch to the published chart 0.19.1.**
 Keep a chart that supports backups and your `cnpg.backup` values. Before upgrading,
 [check the target render](../../../docs/portal-database-backup.md#enable-backups).

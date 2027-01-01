@@ -36,15 +36,7 @@ func (s *Store) Ensure(ctx context.Context) error {
 	if _, inTx := ctx.Value(txKey{}).(pgx.Tx); inTx {
 		_, err = s.db.q(ctx).Exec(ctx, create)
 	} else {
-		// Serialise concurrent first writers on an advisory lock: a loser that merely tolerated
-		// the race error could retry before the winner's CREATE committed and hit 42P01 again.
-		err = pgx.BeginFunc(ctx, s.db.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext($1))", "pgdoc-create:"+s.table); err != nil {
-				return err
-			}
-			_, err := tx.Exec(ctx, create)
-			return err
-		})
+		err = s.create(ctx, create)
 	}
 	// Concurrent first writers race the CREATE: PostgreSQL reports the loser as 23505 (pg_type
 	// unique key) or 42P07 (already exists) even with IF NOT EXISTS — the table exists, so succeed.
@@ -146,9 +138,20 @@ func (s *Store) EnsureIndex(ctx context.Context, name string, unique bool, field
 		u = "UNIQUE "
 	}
 	idx := `"` + strings.ReplaceAll(s.table+"_"+name, `"`, `""`) + `"`
-	_, err := s.db.q(ctx).Exec(ctx, "CREATE "+u+"INDEX IF NOT EXISTS "+idx+
+	return s.create(ctx, "CREATE "+u+"INDEX IF NOT EXISTS "+idx+
 		" ON "+s.ident()+" ("+strings.Join(exprs, ", ")+")")
-	return err
+}
+
+// IF NOT EXISTS alone can race on an uncommitted catalog entry. Wait for the
+// other replica to commit; a 23505 building a unique index can be real data.
+func (s *Store) create(ctx context.Context, ddl string) error {
+	return s.db.WithTx(ctx, func(tc context.Context) error {
+		if err := s.db.LockXact(tc, "pgdoc-create:"+s.table); err != nil {
+			return err
+		}
+		_, err := s.db.q(tc).Exec(tc, ddl)
+		return err
+	})
 }
 
 // --- writes ---

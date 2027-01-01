@@ -39,7 +39,8 @@ func (r *Repo) FindFirstSuspensionByStatusIn(ctx context.Context, bpID string, s
 
 func (r *Repo) findFirstSuspension(ctx context.Context, filter pgdoc.M) (*SuspensionProcess, error) {
 	var sp SuspensionProcess
-	found, err := r.suspensions.FindOne(ctx, filter, &sp)
+	// SUSPENDED before IN_PROGRESS, operator marks before missing marks: a duplicate must not hide either.
+	found, err := r.suspensions.FindOne(ctx, filter, &sp, pgdoc.Sort(pgdoc.Desc("status"), pgdoc.Asc("suspendedBy"), pgdoc.Asc("_id")))
 	if err != nil || !found {
 		return nil, err
 	}
@@ -114,6 +115,11 @@ func (r *Repo) openSuspension(ctx context.Context, sp *SuspensionProcess) (opene
 		if err != nil || status != StatusActive {
 			return err
 		}
+		// Another pass may have opened one while we waited for the profile.
+		exists, err := r.ExistsSuspensionByStatusIn(tc, sp.BillingProfileID, SuspensionInProgress, SuspensionSuspended)
+		if err != nil || exists {
+			return err
+		}
 		opened = true
 		return r.SaveSuspensionProcess(tc, sp)
 	})
@@ -134,6 +140,11 @@ func (r *Repo) applySuspension(ctx context.Context, sp *SuspensionProcess, bp *B
 		if err != nil || !ok {
 			return err
 		}
+		if status == StatusActive {
+			if err := r.resolveDuplicates(tc, sp); err != nil {
+				return err
+			}
+		}
 		claimed = true
 		return r.setFields(tc, bp, pgdoc.M{"status": status})
 	})
@@ -146,13 +157,31 @@ func (r *Repo) applySuspension(ctx context.Context, sp *SuspensionProcess, bp *B
 // endWarning resolves a warning as it was reviewed. It takes its turn with a suspension of the profile.
 func (r *Repo) endWarning(ctx context.Context, sp *SuspensionProcess) (ok bool, err error) {
 	err = r.profiles.DB().WithTx(ctx, func(tc context.Context) error {
-		if _, err := r.lockStatus(tc, sp.BillingProfileID); err != nil {
+		status, err := r.lockStatus(tc, sp.BillingProfileID)
+		if err != nil || status == StatusSuspended {
 			return err
 		}
 		ok, err = r.setSuspension(tc, sp, pgdoc.M{"status": SuspensionResolved})
-		return err
+		if err != nil || !ok {
+			return err
+		}
+		return r.resolveDuplicates(tc, sp)
 	})
 	return ok, err
+}
+
+// Older releases could open several warnings for one debt. Close the others
+// under the profile lock only after claiming the process we reviewed.
+func (r *Repo) resolveDuplicates(ctx context.Context, sp *SuspensionProcess) error {
+	filter := pgdoc.M{"billingProfileId": sp.BillingProfileID, "status": SuspensionInProgress}
+	if sp.Status == SuspensionSuspended {
+		// Older passes could each suspend the profile. Only the claimed process
+		// needs to stay open during a resume in case an operator suspends again.
+		filter["status"] = pgdoc.M{"$in": []string{SuspensionInProgress, SuspensionSuspended}}
+		filter["_id"] = pgdoc.M{"$ne": sp.ID}
+	}
+	_, err := r.suspensions.SetFields(ctx, filter, pgdoc.M{"status": SuspensionResolved, "updatedAt": time.Now().UTC()}, nil)
+	return err
 }
 
 // setSuspension updates only the process the job reviewed. During a warning or resume an operator can suspend
