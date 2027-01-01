@@ -15,9 +15,10 @@ import (
 )
 
 func TestRunnerProjectNetworkRead(t *testing.T) {
-	for _, name := range []string{"static", "dhcp", "foreign owner", "no owner", "missing", "pending vnet", "pending zone", "node without the zone", "dhcp without a range", "no gateway", "public range", "pending subnet"} {
+	for _, name := range []string{"static", "dhcp", "foreign owner", "no owner", "missing", "pending vnet", "pending zone", "node without the zone", "dhcp without a range", "no gateway", "customer gateway", "public range", "pending subnet"} {
 		t.Run(name, func(t *testing.T) {
-			v := SDNVnet{Vnet: "v1", Alias: OwnershipAlias("p", "app"), Zone: "z"}
+			network := "v1"
+			v := SDNVnet{Vnet: network, Alias: OwnershipAlias("p", "app"), Zone: "z"}
 			z := SDNZone{Zone: "z", Type: "simple", Nodes: "n1,n2"}
 			sub := map[string]any{"cidr": "10.2.3.0/24", "gateway": "10.2.3.1"}
 			rng := []map[string]string{{"start-address": "10.2.3.10", "end-address": "10.2.3.99"}}
@@ -40,6 +41,9 @@ func TestRunnerProjectNetworkRead(t *testing.T) {
 				z.DHCP = "dnsmasq"
 			case "no gateway":
 				delete(sub, "gateway")
+			case "customer gateway": // the first host is filled in for servers, not for runners
+				network, v.Vnet = "xfw12345", "xfw12345"
+				delete(sub, "gateway")
 			case "public range":
 				sub["cidr"], sub["gateway"] = "8.8.4.0/24", "8.8.4.1"
 			case "pending subnet":
@@ -54,12 +58,12 @@ func TestRunnerProjectNetworkRead(t *testing.T) {
 				}
 			}
 			_, c := fakePVE(t, fakeRoutes{
-				"GET /api2/json/cluster/sdn/vnets":            answer([]SDNVnet{v, {Vnet: "v2", Alias: OwnershipAlias("p", "db"), Zone: "z"}, {Vnet: "v3", Alias: OwnershipAlias("other", "x"), Zone: "z"}}),
-				"GET /api2/json/cluster/sdn/zones":            answer([]SDNZone{z}),
-				"GET /api2/json/cluster/sdn/vnets/v1/subnets": answer([]map[string]any{sub}),
-				"GET /api2/json/cluster/sdn/vnets/v2/subnets": answer([]map[string]any{{"cidr": "10.2.1.0/24"}}),
+				"GET /api2/json/cluster/sdn/vnets":                         answer([]SDNVnet{v, {Vnet: "v2", Alias: OwnershipAlias("p", "db"), Zone: "z"}, {Vnet: "v3", Alias: OwnershipAlias("other", "x"), Zone: "z"}}),
+				"GET /api2/json/cluster/sdn/zones":                         answer([]SDNZone{z}),
+				"GET /api2/json/cluster/sdn/vnets/" + network + "/subnets": answer([]map[string]any{sub}),
+				"GET /api2/json/cluster/sdn/vnets/v2/subnets":              answer([]map[string]any{{"cidr": "10.2.1.0/24"}}),
 			})
-			n, err := c.RunnerNetwork(t.Context(), "p", "v1", "", "n1", "n2")
+			n, err := c.RunnerNetwork(t.Context(), "p", network, "", "n1", "n2")
 			if name != "static" && name != "dhcp" {
 				if err == nil {
 					t.Fatalf("accepted %+v", n)

@@ -194,10 +194,11 @@ func (p *ServerSyncProvider) Superseded(cached, fresh *cloud.CloudResource) bool
 }
 
 // MergeCached carries over what a fresh list of the project's servers does not know: a power task's fault
-// (CarryServerFault), written on the row by the power job runner until a new power action replaces it. A sample does not
-// read snapshots and protection either: it leaves those of the row.
+// (CarryServerFault), written on the row by the power job runner until a new power action replaces it, and the role of a
+// gateway whose tag a restore took away. A sample does not read snapshots and protection either: it leaves those of the row.
 func (p *ServerSyncProvider) MergeCached(cached, fresh map[string]any) {
 	CarryServerFault(cached, fresh)
+	carryGateway(cached, fresh)
 	if p.isSampled {
 		cloud.CopyServerAddons(cached, fresh)
 	}

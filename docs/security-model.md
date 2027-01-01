@@ -54,7 +54,8 @@ on tenant operations; a passing check does not test packet delivery. Verify the 
 endpoints and firewall behavior before opening access or after changing those controls.
 
 Before starting a customer's gateway server, including after a restore or rollback, the portal checks and repairs
-its firewall rules and private address filter and refuses the start if it cannot verify them.
+its firewall rules, its private address filter and that the firewall is on for each of its network cards. It refuses the
+start if it cannot verify them.
 
 Tenant Kubernetes workers are an exception to per-VM protection: they have no Proxmox VM
 firewall or address filter unless the operator protects the cluster or turns on the provider's

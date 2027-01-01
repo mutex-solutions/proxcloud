@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
 
 const testGatewayVNet = "xfw12345"
@@ -89,7 +91,23 @@ func TestGatewayGroupAndEgressActions(t *testing.T) {
 	if !slices.Equal(vm.rules, testGatewayRules) {
 		t.Fatalf("detach touched non-group rules: %+v", vm.rules)
 	}
+	// The status of the VM does not show the tag yet: the config says that it is a gateway.
+	vm.tags = ""
+	if err := s.AttachSecurityGroup(t.Context(), "p1", "101", "gexample"); err != nil || vm.rules[0].Type != "group" || vm.rules[0].Iface != "net1" {
+		t.Fatalf("role in the config only: %v, rules %+v", err, vm.rules)
+	}
+	// The number of a deleted gateway belongs to another server now.
 	f.writes = nil
+	stale := WithGatewayRow(t.Context(), &cloud.CloudResource{ExternalID: "101", Data: map[string]any{vmUUIDKey: "old-uuid", "server": map[string]any{"gateway": true}}})
+	for _, tags := range []string{"", TagGateway} {
+		vm.tags, vm.cfg["tags"] = tags, tags
+		for _, write := range []func(context.Context, string, string, string) error{s.AttachSecurityGroup, s.DetachSecurityGroup} {
+			wantConflict(t, write(stale, "p1", "101", "gexample"), "The server identity changed; reload the page")
+		}
+	}
+	if len(f.writes) != 0 {
+		t.Fatalf("writes to the next server of the number: %v", f.writes)
+	}
 	if _, err := s.EgressTarget(t.Context(), "other", "101"); err == nil || !strings.Contains(err.Error(), "not in this project") {
 		t.Fatalf("other project's egress target: %v", err)
 	}

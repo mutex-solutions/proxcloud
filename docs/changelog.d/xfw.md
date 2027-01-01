@@ -1,4 +1,0 @@
-### Added
-
-- A guide and an API reference for networks behind a customer's own OPNsense or pfSense server. Before you offer them, complete the upgrade until all old API pods have ended, install the rules for these networks on every Proxmox node, and give the provider a public network with a working IPv4 gateway. Then tick **Customers may run their own gateway** on the provider. Accepted risk: such a gateway can fill its node's shared table of connections, as any other server can.
-- The API level is 10. A client that sends `data.gatewayMode` or `data.gateway` checks `X-Proxcloud-Api-Level` first and waits until all API replicas are upgraded: an older one ignores the fields and makes an ordinary network or server. The header does not cover an old pod that answers no more requests but still builds servers, so the client also checks that the finished server has `data.server.gateway: true`.

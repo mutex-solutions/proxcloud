@@ -933,10 +933,21 @@ func (s *Service) RestoreServerBackup(ctx context.Context, projectID, externalID
 	if settleErr == nil {
 		settleErr = sameVM(after, vm, restored)
 	}
-	var tagErr error
+	var tagErr, roleErr error
 	if settleErr == nil {
-		tagErr = s.putProtectionTags(after, vm, restored, before.Str("tags"))
-		settleErr = settle(cloud.RestoreDone, restored, unset != nil || tagErr != nil)
+		if HasTag(vm.Tags, TagGateway) && !HasTag(restored.Str("tags"), TagGateway) {
+			var tagged VMConfig
+			if tagged, roleErr = s.putBackGatewayTag(after, vm, restored); roleErr == nil {
+				restored = tagged
+			}
+		}
+		if roleErr == nil {
+			tagErr = s.putProtectionTags(after, vm, restored, before.Str("tags"))
+		}
+		settleErr = settle(cloud.RestoreDone, restored, unset != nil || tagErr != nil || roleErr != nil)
+	}
+	if roleErr != nil { // the record of the restore stays and holds every start until the sync has put the role back
+		return archivedAt, roleErr
 	}
 	if err := s.beforeMediaStart(ctx, projectID, vm, true); err != nil {
 		return archivedAt, err

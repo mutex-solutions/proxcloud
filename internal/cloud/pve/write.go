@@ -940,6 +940,9 @@ func (s *Service) ResolveVM(ctx context.Context, projectID, externalID string) (
 					return nil, err
 				}
 				rememberGateway(r, cfg)
+				if gateway { // the row keeps the role that a restore or a rollback took from the tags
+					r.Tags = addTag(r.Tags, TagGateway)
+				}
 			}
 			return r, nil
 		}
@@ -1127,7 +1130,11 @@ func (s *Service) PowerAction(ctx context.Context, projectID, externalID, verb s
 	running := vm.Status == "running"
 	var up UPID
 	if verb != "STOP" && verb != "SHUTDOWN" && verb != "SHUTOFF" && !(verb == "START" && running) {
-		if err := s.beforeMediaStart(ctx, projectID, vm, false); err != nil {
+		check := ctx
+		if verb == "REBOOT_HARD" || verb == "HARDREBOOT" {
+			check = context.WithValue(ctx, gatewayResetKey{}, true)
+		}
+		if err := s.beforeMediaStart(check, projectID, vm, false); err != nil {
 			return "", err
 		}
 	}

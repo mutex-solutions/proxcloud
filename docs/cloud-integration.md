@@ -1415,8 +1415,11 @@ done
 
 Each node must answer `ok, the gateway rules are loaded`. The script writes `/etc/proxcloud/gateway-nodes.nft`, a copy of
 itself in `/usr/local/sbin`, and the systemd unit `proxcloud-gateway-nodes.service`, which loads the rules at every boot
-before the guests start. It changes no other rule and no file of Proxmox. Running it again is safe. The installer does not
-run it for you.
+before the guests start. It changes no other rule and no file of Proxmox. Running it again is safe. When a file or an nftables
+table of these names is on the node and the script did not write it, it stops and changes nothing. It also stops when the
+loaded table has chains, sets or maps of another name, even if the script is installed: move those to a table of your own,
+remove this table and install again. A change inside the script's own three chains is put back. The installer does not run it
+for you.
 
 **Check** a node at any time. The exit code is 0 only when the rules are loaded and the unit is enabled and active; each
 problem has a line of its own:

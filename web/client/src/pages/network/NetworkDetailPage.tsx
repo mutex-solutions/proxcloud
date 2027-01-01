@@ -131,6 +131,7 @@ export default function NetworkDetailPage() {
                 ) : (
                   <>
                     <DetailItem label="Outbound internet">{net.snat ? "Yes, through the gateway (SNAT)" : "No"}</DetailItem>
+                    {/* The router is the project's own; the name its operator gave the zone behind it is not the customer's to read. */}
                     <DetailItem label="Routing">Project router</DetailItem>
                   </>
                 )}

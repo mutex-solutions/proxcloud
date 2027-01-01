@@ -51,6 +51,7 @@ import { PeerFences } from "./PeerFences"
 import { ProxmoxProviderForm } from "./proxmoxProvider"
 import {
   proxmoxFormFromService,
+  proxmoxConnectionEdits,
   proxmoxFormToBody,
   proxmoxFormValid,
   saveProvider,
@@ -415,7 +416,7 @@ function CapacityProfileNotes({ cfg }: { cfg: Record<string, any> }) {
 }
 
 // ProxmoxConnectionTab edits a Proxmox VE provider in place. The update route overlays
-// top-level config keys, so only the connection-owned keys are sent — the storageProfiles /
+// top-level config keys, so only the edited connection keys are sent — the storageProfiles /
 // templates / gpus blocks (their own tabs, later phases) survive a Save. config.network is
 // sent whole: the stored block with the form's isolation keys merged in.
 function ProxmoxConnectionTab({ id, provider }: TabProps) {
@@ -426,9 +427,9 @@ function ProxmoxConnectionTab({ id, provider }: TabProps) {
   const qc = useQueryClient()
   const submit = () => {
     const newGatewayToken = replacesGatewayToken(form)
-    // The connection keys come from the same mapping as Add provider, so a field of the form is never left out.
+    const connection = proxmoxConnectionEdits(form)
     const current = { ...form, storedConfig: asObj(provider.config) }
-    const { apiUrl, tokenId, fingerprint, apiUrls, caCert, insecureTls, poolPrefix, regions, network, guestDns } = proxmoxFormToBody(current).config
+    const { regions, network, guestDns } = proxmoxFormToBody(current).config
     const savedDNS = form.storedConfig.guestDns
     const dnsChanged = form.guestDns !== (Array.isArray(savedDNS) ? savedDNS.join("\n") : "")
     const stored = form.storedConfig.regions?.[form.region]
@@ -439,7 +440,7 @@ function ProxmoxConnectionTab({ id, provider }: TabProps) {
         name: form.name.trim(),
         expectedCustomerGateway,
         config: {
-          apiUrl, tokenId, fingerprint, apiUrls, caCert, insecureTls, poolPrefix,
+          ...connection,
           network,
           ...(dnsChanged ? { guestDns: guestDns ?? [] } : {}),
           ...(locationChanged ? { regions } : {}),
@@ -453,7 +454,7 @@ function ProxmoxConnectionTab({ id, provider }: TabProps) {
         setForm((f) => ({
           ...f,
           ...(dnsChanged && f.guestDns === form.guestDns ? { guestDns: (guestDns ?? []).join("\n") } : {}),
-          storedConfig: { ...f.storedConfig, apiUrl, apiUrls, ...(newGatewayToken ? { csiGatewayTokenId: "" } : {}), ...(locationChanged ? { regions } : {}), ...(dnsChanged ? { guestDns: guestDns ?? [] } : {}) },
+          storedConfig: { ...f.storedConfig, ...connection, ...(newGatewayToken ? { csiGatewayTokenId: "" } : {}), ...(locationChanged ? { regions } : {}), ...(dnsChanged ? { guestDns: guestDns ?? [] } : {}) },
         }))
         if (newGatewayToken) {
           apiFetch(`/admin/service/${id}/block-volumes`, { method: "POST", body: { rotate: false } })

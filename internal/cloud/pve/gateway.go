@@ -50,6 +50,17 @@ func rememberGateway(vm *ClusterResource, cfg VMConfig) {
 	}
 }
 
+// carryGateway keeps the role on the row of the same VM when a restore or a rollback
+// took its tag away: each start then puts the tag back, also after a failed repair.
+func carryGateway(stored, fresh map[string]any) {
+	old, _ := stored["server"].(map[string]any)
+	cur, _ := fresh["server"].(map[string]any)
+	now, _ := fresh[vmUUIDKey].(string)
+	if cur != nil && old["gateway"] == true && (now == "" || now == stored[vmUUIDKey]) {
+		cur["gateway"] = true
+	}
+}
+
 // The recovery records of an older version can still name both cards.
 func scopeGatewayGroups(vm *ClusterResource, groups []FirewallRule) {
 	if HasTag(vm.Tags, TagGateway) {
@@ -79,27 +90,47 @@ func (s *Service) ResumeSuspendedVM(ctx context.Context, vm *ClusterResource) (U
 	return s.C.ResumeVM(ctx, vm.Node, vm.VMID)
 }
 
+// gatewayResetKey marks the checks before a hard reboot, which keeps the running VM's cards.
+type gatewayResetKey struct{}
+
+// putBackGatewayTag restores the role that an archive or a snapshot did not have.
+// The caller has checked the VM's identity. It answers the config with the tag.
+func (s *Service) putBackGatewayTag(ctx context.Context, vm *ClusterResource, cfg VMConfig) (VMConfig, error) {
+	if cfg.Str("digest") == "" || !IsCustomerGatewayVNet(nicBridge(cfg.Str("net0"))) {
+		return nil, gatewayStartError(ctx, nil)
+	}
+	if err := s.putVMTags(ctx, vm, cfg, addTag(cfg.Str("tags"), TagGateway)); err != nil {
+		return nil, gatewayStartError(ctx, err)
+	}
+	after, err := s.C.GetVMConfigCurrent(ctx, vm.Node, vm.VMID)
+	if err != nil || vmConfigUUID(after) != vmConfigUUID(cfg) || !HasTag(after.Str("tags"), TagGateway) {
+		return nil, gatewayStartError(ctx, err)
+	}
+	return after, nil
+}
+
 // A restore can replace both the tags and the firewall file. Never rebuild the
 // public filter here: only the public NIC action knows its assigned address.
 func (s *Service) beforeGatewayStart(ctx context.Context, vm *ClusterResource, cfg VMConfig, recovery bool) error {
 	if !HasTag(vm.Tags, TagGateway) && !HasTag(cfg.Str("tags"), TagGateway) {
 		return nil
 	}
+	// A start applies the pending changes of the config, a resume and a reset do not.
+	live := vm.Status == "paused" || ctx.Value(gatewayResetKey{}) != nil
+	if live {
+		var err error
+		if cfg, err = s.C.GetVMConfigCurrent(ctx, vm.Node, vm.VMID); err != nil || len(cfg) == 0 {
+			return gatewayStartError(ctx, err)
+		}
+	}
 	if err := sameVM(ctx, vm, cfg); err != nil {
 		return err
 	}
-	if recovery && !HasTag(cfg.Str("tags"), TagGateway) {
-		if cfg.Str("digest") == "" || !IsCustomerGatewayVNet(nicBridge(cfg.Str("net0"))) {
-			return gatewayStartError(ctx, nil)
+	if !HasTag(cfg.Str("tags"), TagGateway) && (recovery || gatewayRow(ctx, vm, cfg) != nil) {
+		var err error
+		if cfg, err = s.putBackGatewayTag(ctx, vm, cfg); err != nil {
+			return err
 		}
-		if err := s.putVMTags(ctx, vm, cfg, addTag(cfg.Str("tags"), TagGateway)); err != nil {
-			return gatewayStartError(ctx, err)
-		}
-		after, err := s.C.GetVMConfigCurrent(ctx, vm.Node, vm.VMID)
-		if err != nil || vmConfigUUID(after) != vmConfigUUID(cfg) {
-			return gatewayStartError(ctx, err)
-		}
-		cfg = after
 	}
 	if err := s.secureGateway(ctx, vm.Node, vm.VMID, cfg); err != nil {
 		return gatewayStartError(ctx, err)
@@ -107,7 +138,51 @@ func (s *Service) beforeGatewayStart(ctx context.Context, vm *ClusterResource, c
 	if err := s.C.SetVMFirewallOptions(ctx, vm.Node, vm.VMID, vmFirewallOptions); err != nil {
 		return gatewayStartError(ctx, err)
 	}
+	if err := s.filterGatewayCards(ctx, vm, vmConfigUUID(cfg), live); err != nil {
+		return gatewayStartError(ctx, err)
+	}
 	return nil
+}
+
+// filterGatewayCards puts firewall=1 back on each card that lost it, and reads
+// again that it is there: without it Proxmox applies no rule to the card. live = the
+// VM goes on with the cards it has now, so a pending change does not count.
+func (s *Service) filterGatewayCards(ctx context.Context, vm *ClusterResource, uuid string, live bool) error {
+	for repaired := false; ; repaired = true {
+		cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
+		if err != nil {
+			return err
+		}
+		used := cfg
+		if live {
+			if used, err = s.C.GetVMConfigCurrent(ctx, vm.Node, vm.VMID); err != nil {
+				return err
+			}
+		}
+		if len(used) == 0 || vmConfigUUID(used) != uuid {
+			return fmt.Errorf("pve: the gateway server changed during the firewall check")
+		}
+		params := nicFirewallParams(used)
+		if len(params) == 0 {
+			return nil
+		}
+		for card := range params {
+			if cfg.Str(card) != used.Str(card) { // the write would drop somebody's change or deletion
+				return fmt.Errorf("pve: gateway card %s has no firewall and a pending change", card)
+			}
+		}
+		if repaired || cfg.Str("digest") == "" {
+			return fmt.Errorf("pve: a gateway card has no firewall")
+		}
+		params["digest"] = cfg.Str("digest") // the whole card is written: never over another change
+		up, err := s.C.SetVMConfig(ctx, vm.Node, vm.VMID, params)
+		if err != nil {
+			return err
+		}
+		if err := s.C.WaitTask(ctx, up); err != nil {
+			return err
+		}
+	}
 }
 
 // secureGateway installs the private-card rules and confines group rules to the

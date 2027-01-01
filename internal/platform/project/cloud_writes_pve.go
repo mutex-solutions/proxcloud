@@ -1957,7 +1957,8 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 		}
 	}
 	switch action {
-	case "START", "REBOOT", "SOFTREBOOT", "REBOOT_SOFT", "HARDREBOOT", "REBOOT_HARD", "RESIZE", "ROLLBACK_SNAPSHOT", "RESTORE_BACKUP", "ATTACH_PUBLIC_NETWORK", "DETACH_PUBLIC_NETWORK":
+	case "START", "REBOOT", "SOFTREBOOT", "REBOOT_SOFT", "HARDREBOOT", "REBOOT_HARD", "RESIZE", "ROLLBACK_SNAPSHOT", "RESTORE_BACKUP", "ATTACH_PUBLIC_NETWORK", "DETACH_PUBLIC_NETWORK",
+		"ADD_SECURITY_GROUP", "REMOVE_SECURITY_GROUP":
 		if cr.Type == cloud.TypeServer {
 			ctx = pve.WithGatewayRow(ctx, cr)
 			r = r.WithContext(ctx)

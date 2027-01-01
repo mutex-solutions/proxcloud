@@ -158,6 +158,16 @@ export function proxmoxFormToBody(f: ProxmoxFormState) {
   }
 }
 
+const CONNECTION_KEYS = ["apiUrl", "tokenId", "fingerprint", "apiUrls", "caCert", "insecureTls", "poolPrefix"] as const
+
+// The connection keys that were edited. The form shows an unset key as an empty one and trims a certificate: sent back,
+// that is a new connection to the API, which then closes ISO installs until the next check.
+export function proxmoxConnectionEdits(f: ProxmoxFormState) {
+  const now = proxmoxFormToBody(f).config
+  const was = proxmoxFormToBody(proxmoxFormFromService({ config: f.storedConfig })).config
+  return Object.fromEntries(CONNECTION_KEYS.filter((k) => JSON.stringify(now[k]) !== JSON.stringify(was[k])).map((k) => [k, now[k]]))
+}
+
 // The connection-test body for the form's unsaved values: the same mapping as the provider it would save.
 export function authBody(f: ProxmoxFormState) {
   const c = proxmoxFormToBody(f).config

@@ -607,6 +607,29 @@ func TestCustomerGatewaySwitchStaysBesideAnotherSave(t *testing.T) {
 			t.Errorf("%s: the quota is lost: %v", tc.name, cfg)
 		}
 	}
+
+	// A provider as the installer registers it. The console's save of the box alone keeps ISO installs, which the offer
+	// needs; a new connection closes them until the next check.
+	if err := h.repo.InsertDocKeepID(ctx, externalServiceCollection, pgdoc.M{"_id": "iso", "name": "old", "config": map[string]any{
+		"provider": "proxmox", "apiUrl": "https://pve1.example:8006", "tokenId": "a@pve!b", "fingerprint": strings.Repeat("ab", 32),
+		"media": map[string]any{"storage": "media", "offered": true},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		body  string
+		media bool
+	}{{named(saw(false, on)), true}, {`{"config":{"caCert":"pem"}}`, false}} {
+		put("iso", tc.body)
+		doc, err := h.repo.FindDoc(ctx, externalServiceCollection, "iso")
+		if err != nil {
+			t.Fatal(err)
+		}
+		es := externalservice.ExternalService{Config: doc["config"].(map[string]any)}
+		if es.Offered(externalservice.OfferServerMedia) != tc.media || !es.PVENetworkConfig().CustomerGateway {
+			t.Errorf("after %s: ISO installs %v, want %v; own gateways %v", tc.body, !tc.media, tc.media, es.PVENetworkConfig().CustomerGateway)
+		}
+	}
 }
 
 // The GeForce switch and a save of the provider, from two consoles or two API replicas: what each changed stays, whichever is
