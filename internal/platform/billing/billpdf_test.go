@@ -472,3 +472,14 @@ func TestToBillDto_TaxIsThePDFs(t *testing.T) {
 		checkBillCells(t, out, c.cells...)
 	}
 }
+
+func TestManualCollectReceiptPDF(t *testing.T) {
+	pdfCompress = false
+	t.Cleanup(func() { pdfCompress = true })
+	amt := decimal.RequireFromString("12.3456")
+	txn := &pricing.CollectTransaction{Currency: "CLF", GrossAmount: &amt, Metadata: map[string]any{"manual": true}}
+	data, _, err := CollectReceiptPDF(txn, &BillingProfile{}, sgIssuer())
+	if err != nil || !strings.Contains(string(data), "12.3456 CLF") {
+		t.Fatalf("manual receipt did not preserve gross precision: %v", err)
+	}
+}

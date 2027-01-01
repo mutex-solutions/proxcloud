@@ -429,7 +429,7 @@ func SetOf(zone string, live []RRSet, name, typ string, ttl int, contents []stri
 	for _, c := range contents {
 		c = strings.TrimSpace(c)
 		if set.Type == "TXT" && !strings.HasPrefix(c, `"`) {
-			c = `"` + strings.ReplaceAll(c, `"`, `\"`) + `"`
+			c = Content(set.Type, c)
 		}
 		off := slices.ContainsFunc(was.Records, func(r Record) bool {
 			return r.Disabled && Canonical(set.Type, r.Content) == Canonical(set.Type, c)
@@ -492,6 +492,9 @@ func (s *Service) Change(ctx context.Context, projectID, zone string, changes []
 // patch writes whole sets; one without records is deleted.
 func (s *Service) patch(ctx context.Context, zone string, sets ...RRSet) error {
 	for i := range sets {
+		if err := sets[i].CheckNullMX(); err != nil {
+			return err
+		}
 		sets[i].ChangeType = "REPLACE"
 		if len(sets[i].Records) == 0 {
 			sets[i].ChangeType = "DELETE"

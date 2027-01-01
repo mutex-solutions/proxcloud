@@ -1443,10 +1443,18 @@ installer stage 60 sets both when `sandbox.domain` is set), every sandbox mounts
 and runs `/.proxcloud/sandbox-init` as PID 1: it creates the template's user if the image has none, starts envd
 (`-isnotfc`, port 49983), posts envd's `/init` over localhost with the sandbox's env, user, workdir and access token,
 runs the template's start command (as root with `startAsRoot`), marks the pod ready once the ready command exits 0,
-restarts envd if it dies, and relays ports bound to localhost to the pod address. The sandbox's env (envd's own and
+restarts envd if it dies, and relays ports bound to localhost to the pod address. If the ready check cannot start, the
+sandbox fails startup rather than reporting ready. Sandbox startup uses the image's starting directory when the build
+needs the base image's environment to resolve `WORKDIR`, or when an older template has a stored relative `WORKDIR`.
+The same applies when the stored absolute directory does not exist, for example `/srv/$APP` from an older template that
+kept the variable unexpanded. Paused sandboxes with such a value can be resumed without a rebuild.
+The sandbox's env (envd's own and
 the defaults it gives every process) is the image's ENV plus the tenant's `envVars`, without the `PROXCLOUD_*` control
 variables and without the `KUBERNETES_*` ones the kubelet puts into every container even with service links off (the
-SB8 drill found `KUBERNETES_SERVICE_*` in every process); the API refuses `envVars` with either prefix. sandbox-init's
+SB8 drill found `KUBERNETES_SERVICE_*` in every process); the API refuses `envVars` with either prefix. Dollar signs in
+caller environment values, native command arguments and template startup and readiness commands reach the process unchanged
+by Kubernetes. Shell commands still follow shell expansion rules. Recreate existing sandboxes to apply this change to their
+environment values; resuming an existing sandbox reuses its saved configuration. sandbox-init's
 own `/proc/1/environ` still holds both sets as the kubelet passed them (a process cannot rewrite its start
 environment); it is readable by root in the sandbox, which with sudo includes `user`, and holds nothing that root there
 does not already have: envd's access token, which root can use anyway, and the API server's cluster address, which the

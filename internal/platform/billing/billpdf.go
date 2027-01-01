@@ -428,7 +428,11 @@ func CollectReceiptPDF(txn *pricing.CollectTransaction, bp *BillingProfile, iss 
 	row("Receipt / Transaction no.", txn.ID)
 	row("Created At", created)
 	row("Status", string(txn.Status))
-	row("Invoice Amount", money(amt, cur))
+	places := int32(pdfPlaces)
+	if txn.Metadata["manual"] == true {
+		places = max(places, pricing.MinorUnitExponent(cur))
+	}
+	row("Invoice Amount", amt.StringFixed(places)+" "+cur)
 	if txn.PaymentGatewayID != "" {
 		row("Payment Gateway", txn.PaymentGatewayID)
 	}

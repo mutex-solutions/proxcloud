@@ -71,7 +71,7 @@ func main() {
 	}
 	startCmd := os.Getenv("PROXCLOUD_START_CMD")
 	readyCmd := os.Getenv("PROXCLOUD_READY_CMD")
-	workdir := os.Getenv("PROXCLOUD_DEFAULT_WORKDIR")
+	configuredWorkdir := os.Getenv("PROXCLOUD_DEFAULT_WORKDIR")
 	startAsRoot := os.Getenv("PROXCLOUD_START_AS_ROOT") == "1"
 	_ = os.Remove(readyPath)
 	go forwardLocalhost(time.Second) // services bound to localhost become reachable on the pod IP
@@ -98,10 +98,11 @@ func main() {
 		}
 		return c
 	}
-	envd := startEnvd()
-	if workdir == "" {
-		workdir = home
+	workdir, err := sandboxWorkdir(configuredWorkdir, home)
+	if err != nil {
+		log.Fatalf("working directory: %v", err)
 	}
+	envd := startEnvd()
 
 	// readyPID is the ready-check loop (PROXCLOUD_READY_CMD), reaped below like every child: its
 	// exit 0 is what marks the sandbox ready. The lock spans Start+store so a loop that exits at
@@ -125,21 +126,19 @@ func main() {
 				log.Printf("start cmd: %v", err)
 			}
 		}
-		if readyCmd == "" {
-			markReady()
-			return
+		var loop *exec.Cmd
+		if readyCmd != "" {
+			// Retry the template's ready command every second until it succeeds.
+			loop = userCmd("sh", []string{"-c", `until sh -c "$PROXCLOUD_READY_CMD"; do sleep 1; done`},
+				mergeEnv(userEnv, "PROXCLOUD_READY_CMD", readyCmd), user, home, workdir, uid, gid)
 		}
-		// Retry the template's ready command every second until it succeeds.
-		loop := userCmd("sh", []string{"-c", `until sh -c "$PROXCLOUD_READY_CMD"; do sleep 1; done`},
-			mergeEnv(userEnv, "PROXCLOUD_READY_CMD", readyCmd), user, home, workdir, uid, gid)
 		readyMu.Lock()
-		if err := loop.Start(); err != nil {
-			log.Printf("start ready check: %v", err)
-			markReady()
-		} else {
-			readyPID = loop.Process.Pid
+		defer readyMu.Unlock()
+		pid, err := startReadyCheck(loop)
+		if err != nil {
+			log.Fatalf("start ready check: %v", err)
 		}
-		readyMu.Unlock()
+		readyPID = pid
 	}()
 
 	// PID 1 loop. Children are never Wait()ed through os/exec, so this is the only reaper.
@@ -215,6 +214,29 @@ func initEnvd(env map[string]string, token, user, home string, t time.Time) erro
 		return fmt.Errorf("POST /init: status %d", res.StatusCode)
 	}
 	return nil
+}
+
+func sandboxWorkdir(configured, home string) (string, error) {
+	if configured == "" {
+		return home, nil
+	}
+	if st, err := os.Stat(configured); filepath.IsAbs(configured) && err == nil && st.IsDir() {
+		return configured, nil
+	}
+	// "." means the builder resolved the path. Older builds also saved relative steps and
+	// unexpanded variables such as /srv/$APP. The container starts in the image's directory.
+	return os.Getwd()
+}
+
+func startReadyCheck(loop *exec.Cmd) (int, error) {
+	if loop == nil {
+		markReady() // no ready check configured
+		return 0, nil
+	}
+	if err := loop.Start(); err != nil {
+		return 0, err
+	}
+	return loop.Process.Pid, nil
 }
 
 // userCmd builds a background command run as the default user in workdir (HOME = its home);

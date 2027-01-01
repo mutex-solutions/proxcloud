@@ -315,6 +315,8 @@ func (s *Server) add(zone string, r Record) (Record, *Fault) {
 		r.Content = fmt.Sprintf(`%v %v "%v"`, r.Data["flags"], r.Data["tag"], r.Data["value"])
 	case r.Type == "TXT" && !strings.HasPrefix(r.Content, `"`):
 		return r, &Fault{400, 9005}
+	case r.Type == "MX" && r.Content == "." && *r.Priority == 0:
+		// A null MX keeps its root target on Cloudflare's wire.
 	case r.Content == "" || strings.HasSuffix(r.Content, "."):
 		return r, &Fault{400, 9005}
 	}

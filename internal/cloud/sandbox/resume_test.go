@@ -13,7 +13,7 @@ import (
 // and no request requests the limit, and a 30Gi request schedules on no 30 GB worker (seen on the lab: Pending,
 // "Insufficient ephemeral-storage").
 func TestBuildPodsRequestLessDiskThanTheLimit(t *testing.T) {
-	res, _ := RenderDockerfile("python:3.12", nil)
+	res, _ := RenderDockerfile("python:3.12", "", nil)
 	_, build := BuildObjects(Config{}, BuildRequest{ProjectID: "p1", TemplateID: "t1", BuildID: "b1", Image: testRegistry + "/p1/t1:b1",
 		Result: res, CPU: 1, MemoryGiB: 1, FetchURL: func(h string) string { return h }})
 	snap := SnapshotObjects(Config{}, SnapshotRequest{ProjectID: "p1", TemplateID: "t1", BuildID: "b2", Base: "b", Image: "i", LayerURL: "u"})
@@ -41,7 +41,7 @@ func TestBuildPodsRequestLessDiskThanTheLimit(t *testing.T) {
 // The fetch steps give up a connect after 10 s: an unreachable bucket (lab: a cluster DROP the VM firewall did not
 // show) cost 127 s per attempt, four attempts per pod start, until the 30-minute deadline.
 func TestFetchStepsBoundTheConnect(t *testing.T) {
-	res, _ := RenderDockerfile("python:3.12", nil)
+	res, _ := RenderDockerfile("python:3.12", "", nil)
 	_, build := BuildObjects(Config{}, BuildRequest{ProjectID: "p1", TemplateID: "t1", BuildID: "b1", Image: testRegistry + "/p1/t1:b1",
 		Result: res, CPU: 1, MemoryGiB: 1, FetchURL: func(h string) string { return h }})
 	snap := SnapshotObjects(Config{}, SnapshotRequest{ProjectID: "p1", TemplateID: "t1", BuildID: "b2", Base: "b", Image: "i", LayerURL: "u"})

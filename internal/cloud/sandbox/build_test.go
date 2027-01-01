@@ -24,7 +24,7 @@ func TestRenderDockerfile(t *testing.T) {
 		{Type: "RUN", Args: []string{"pip install -r requirements.txt", "user"}},
 		{Type: "USER", Args: []string{"user"}},
 	}
-	res, err := RenderDockerfile("python:3.12-slim", steps)
+	res, err := RenderDockerfile("python:3.12-slim", "", steps)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +33,7 @@ RUN ["/bin/sh", "-c", "apt-get update && apt-get install -y curl"]
 ENV A="1" B="has \"quotes\" and spaces"
 COPY --chown=user:user --chmod=0755 ["files/abc12345/app", "/home/user/app"]
 COPY ["files/abc12345/app/main.py", "/srv/"]
-WORKDIR /home/user/app
+WORKDIR "/home/user/app"
 USER user
 RUN ["/bin/sh", "-c", "pip install -r requirements.txt"]
 USER root
@@ -60,17 +60,63 @@ USER root
 		"unknown":            {Type: "ADD", Args: []string{"x"}},
 		"empty run":          {Type: "RUN", Args: []string{" "}},
 	} {
-		if _, err := RenderDockerfile("python:3.12", []BuildStep{st}); !errors.Is(err, ErrBadBuild) {
+		if _, err := RenderDockerfile("python:3.12", "", []BuildStep{st}); !errors.Is(err, ErrBadBuild) {
 			t.Errorf("%s: err = %v, want ErrBadBuild", name, err)
 		}
 	}
-	if _, err := RenderDockerfile("python:3.12\nRUN evil", nil); !errors.Is(err, ErrBadBuild) {
+	if _, err := RenderDockerfile("python:3.12\nRUN evil", "", nil); !errors.Is(err, ErrBadBuild) {
 		t.Error("base image with a newline must be rejected")
 	}
 }
 
+func TestRenderDockerfileResolvesWorkdir(t *testing.T) {
+	for _, tc := range []struct {
+		base string
+		env  [][]string
+		dirs []string
+		want string
+		line string
+	}{
+		{"", nil, []string{"/srv", "api"}, "/srv/api", `"api"`},
+		{"/srv", nil, []string{"api"}, "/srv/api", `"/srv/api"`},
+		{"/srv", nil, []string{`a "quote" 'and' \slash`}, `/srv/a "quote" 'and' \slash`, `"/srv/a \"quote\" 'and' \\slash"`},
+		{"/srv/$APP", nil, []string{"api"}, ".", `"api"`}, // parent saved by an older build
+		{`/srv/my\ app`, nil, []string{"api"}, ".", `"api"`},
+		{"/srv", nil, []string{"api", "/opt", "web"}, "/opt/web", `"web"`},
+		{"", nil, []string{"api"}, "", ""},
+		{"old-relative", nil, []string{"api"}, "", ""},
+		{"", [][]string{{"APP", "app"}}, []string{"/srv/$APP"}, "/srv/app", `"/srv/$APP"`},
+		{"", [][]string{{"APP_HOME", "/app"}}, []string{"$APP_HOME"}, "/app", `"$APP_HOME"`},
+		{"/parent", [][]string{{"APP_HOME", "/app"}}, []string{"${APP_HOME}/api"}, "/app/api", `"${APP_HOME}/api"`},
+		{"", [][]string{{"APP", "one/two"}, {"APP", "other", "DIR", "$APP"}}, []string{"/srv/$DIR/../api"}, "/srv/one/api", `"/srv/$DIR/../api"`},
+		{"/parent", nil, []string{"$IMAGE_HOME"}, ".", `"$IMAGE_HOME"`},
+		{"", nil, []string{"/srv/$BASE_APP", "api"}, ".", `"api"`},
+		{".", nil, []string{"api"}, ".", `"api"`},
+		{"", nil, []string{"$IMAGE_HOME", "/new"}, "/new", `"/new"`},
+		{"", [][]string{{"APP", strings.Repeat("a", 3000)}, {"APP", "$APP$APP"}}, []string{"/srv/$APP"}, ".", `"/srv/$APP"`},
+	} {
+		var steps []BuildStep
+		for _, assignments := range tc.env {
+			steps = append(steps, BuildStep{Type: "ENV", Args: assignments})
+		}
+		for _, dir := range tc.dirs {
+			steps = append(steps, BuildStep{Type: "WORKDIR", Args: []string{dir}})
+		}
+		res, err := RenderDockerfile("example.org/app", tc.base, steps)
+		if tc.want == "" {
+			if !errors.Is(err, ErrBadBuild) || !strings.Contains(err.Error(), "use an absolute path") {
+				t.Errorf("base %q, dirs %q: want an absolute-path error, got %v", tc.base, tc.dirs, err)
+			}
+			continue
+		}
+		if err != nil || res.Workdir != tc.want || !strings.HasSuffix(res.Dockerfile, "WORKDIR "+tc.line+"\n") {
+			t.Errorf("base %q, dirs %q: got %+v, %v; want %q and %s", tc.base, tc.dirs, res, err, tc.want, tc.line)
+		}
+	}
+}
+
 func TestBuildObjects(t *testing.T) {
-	res, _ := RenderDockerfile("python:3.12", []BuildStep{{Type: "COPY", Args: []string{"a", "/a"}, FilesHash: "abc12345"}})
+	res, _ := RenderDockerfile("python:3.12", "", []BuildStep{{Type: "COPY", Args: []string{"a", "/a"}, FilesHash: "abc12345"}})
 	cm, pod := BuildObjects(Config{}, BuildRequest{
 		ProjectID: "p1", TemplateID: "t1", BuildID: "b1", Image: testRegistry + "/p1/t1:b1",
 		Result: res, CPU: 2, MemoryGiB: 4, FetchURL: func(h string) string { return "https://api/fetch/" + h },
@@ -100,7 +146,7 @@ func TestBuildObjects(t *testing.T) {
 func TestBuildObjectsOCIOutput(t *testing.T) {
 	for _, base := range []string{"scratch", "python:3.12", "registry.example.org/base@sha256:" + strings.Repeat("a", 64)} {
 		t.Run(base, func(t *testing.T) {
-			res, err := RenderDockerfile(base, nil)
+			res, err := RenderDockerfile(base, "", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -363,7 +409,7 @@ func TestRegistryImagesGetTheProjectPullSecret(t *testing.T) {
 // TestBuildBaseCredentials: only the `base` init container ever mounts a registry credential, and
 // only when the build needs one; kaniko (user RUN steps) builds offline from base's cache.
 func TestBuildBaseCredentials(t *testing.T) {
-	res, _ := RenderDockerfile("python:3.12", []BuildStep{{Type: "RUN", Args: []string{"echo hi"}}})
+	res, _ := RenderDockerfile("python:3.12", "", []BuildStep{{Type: "RUN", Args: []string{"echo hi"}}})
 	containers := func(pod map[string]any) map[string]map[string]any {
 		out := map[string]map[string]any{}
 		for _, k := range []string{"initContainers", "containers"} {
@@ -412,7 +458,7 @@ func TestBuildBaseCredentials(t *testing.T) {
 func TestStartBuildUserSecretOwnedByPod(t *testing.T) {
 	f := newFake()
 	s := NewWithAPI(f, Config{}, "svc")
-	res, _ := RenderDockerfile("ghcr.io/acme/app:1", nil)
+	res, _ := RenderDockerfile("ghcr.io/acme/app:1", "", nil)
 	err := s.StartBuild(context.Background(), BuildRequest{ProjectID: "p1", TemplateID: "t1", BuildID: "b1", Image: testRegistry + "/p1/t1:b1",
 		Result: res, Base: "ghcr.io/acme/app:1", BaseAuth: BaseAuthUser, BaseDockerConfig: []byte(`{"auths":{}}`), FetchURL: func(string) string { return "" }})
 	if err != nil {
@@ -436,7 +482,7 @@ func TestStartBuildUsesTheProjectBuildAccount(t *testing.T) {
 	f.secrets["sandbox-system/"+TemplatePullSecret] = map[string][]byte{".dockerconfigjson": []byte(`{"auths":{}}`)}
 	s := NewWithAPI(f, Config{}, "svc")
 	base := testRegistry + "/p1/t0@sha256:" + strings.Repeat("a", 64)
-	res, _ := RenderDockerfile(base, nil)
+	res, _ := RenderDockerfile(base, "", nil)
 	if err := s.StartBuild(context.Background(), BuildRequest{ProjectID: "p1", TemplateID: "t1", BuildID: "b1", Image: testRegistry + "/p1/t1:b1",
 		Result: res, Base: base, BaseAuth: BaseAuthRegistry, FetchURL: func(string) string { return "" }}); err != nil {
 		t.Fatal(err)
@@ -481,6 +527,55 @@ func TestTemplateOfSavedKeepsStartAsRoot(t *testing.T) {
 	}
 	if got := (Template{Command: []string{"sleep", "infinity"}}).Start(); got != "'sleep' 'infinity'" && got != "sleep infinity" {
 		t.Errorf("Start() from Command = %q", got)
+	}
+}
+
+func TestSandboxCRKeepsLiteralDollars(t *testing.T) {
+	const text, escaped = `$$ $(NAME) $(NONE)`, `$$$$ $$(NAME) $$(NONE)`
+	tm := Template{Image: "image", Command: []string{"echo", text}, StartCmd: text, ReadyCmd: text, User: text, Workdir: "/" + text}
+	spec := Spec{ID: "sbx-00000001", ProjectID: "p1", Custom: &tm, Env: map[string]string{"NAME": "value", "TEXT": text}}
+	for _, envd := range []bool{false, true} {
+		cfg := Config{Envd: envd}
+		if err := spec.Validate(cfg); err != nil {
+			t.Fatal(err)
+		}
+		saved := BuildCR(cfg, "svc", spec, time.Unix(0, 0))
+		container := firstContainer(saved)
+		env := map[string]string{}
+		for _, e := range container["env"].([]any) {
+			m := e.(map[string]any)
+			env[str(m["name"])] = str(m["value"])
+		}
+		if env["TEXT"] != escaped || spec.Env["TEXT"] != text {
+			t.Errorf("envd=%t: CR or spec did not preserve literal env", envd)
+		}
+		if !envd {
+			if got := container["command"].([]any); !slices.Equal(got, []any{RuntimeMountPath + "/sandbox-init", "-native", "echo", escaped}) {
+				t.Errorf("native command = %v", got)
+			}
+			continue
+		}
+		for _, key := range []string{"PROXCLOUD_START_CMD", "PROXCLOUD_READY_CMD", "PROXCLOUD_DEFAULT_USER"} {
+			if env[key] != escaped {
+				t.Errorf("%s = %q, want %q", key, env[key], escaped)
+			}
+		}
+		if env["PROXCLOUD_DEFAULT_WORKDIR"] != "/"+escaped {
+			t.Errorf("CR workdir = %q", env["PROXCLOUD_DEFAULT_WORKDIR"])
+		}
+		snapshot := TemplateOfSaved(saved)
+		if snapshot.StartCmd != tm.StartCmd || snapshot.ReadyCmd != tm.ReadyCmd || snapshot.User != tm.User || snapshot.Workdir != tm.Workdir {
+			t.Errorf("snapshot changed runtime settings: %+v", snapshot)
+		}
+		for _, e := range container["env"].([]any) {
+			m := e.(map[string]any)
+			if m["name"] == "PROXCLOUD_START_CMD" {
+				m["value"] = "echo $$" // Older CRs had unescaped values.
+			}
+		}
+		if got := TemplateOfSaved(saved).StartCmd; got != "echo $" {
+			t.Errorf("legacy snapshot start command = %q, want the command kubelet delivered", got)
+		}
 	}
 }
 

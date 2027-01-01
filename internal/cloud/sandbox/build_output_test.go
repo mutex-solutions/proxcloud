@@ -11,7 +11,7 @@ import (
 )
 
 func TestBuildOutputHandoff(t *testing.T) {
-	res, _ := RenderDockerfile("python:3.12", nil)
+	res, _ := RenderDockerfile("python:3.12", "", nil)
 	_, pod := BuildObjects(Config{}, BuildRequest{Result: res})
 	prepare := firstInitContainer(pod, "prepare-output")
 	if prepare["image"] != craneDebugImage || !reflect.DeepEqual(prepare["command"], []any{"/busybox/sh", "-c", buildOutputScript}) {

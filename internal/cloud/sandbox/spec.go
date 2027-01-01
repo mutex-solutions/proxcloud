@@ -253,13 +253,12 @@ func BuildCR(cfg Config, serviceID string, s Spec, shutdown time.Time) map[strin
 	container := map[string]any{
 		"name":      "main",
 		"image":     t.Image,
-		"command":   toAnySlice(cmd),
 		"resources": map[string]any{"requests": maps.Clone(res), "limits": res},
 	}
 	boundDisk(container)
 	var env []any
 	for _, k := range sortedKeys(s.Env) {
-		env = append(env, map[string]any{"name": k, "value": s.Env[k]})
+		env = append(env, map[string]any{"name": k, "value": kubeLiteral(s.Env[k])})
 	}
 	// Native sandboxes need the same read-only helper for filesystem pause/resume,
 	// independently of envd. -native marks boot then execs the original argv unchanged.
@@ -267,7 +266,11 @@ func BuildCR(cfg Config, serviceID string, s Spec, shutdown time.Time) map[strin
 	podSpec["volumes"] = []any{map[string]any{
 		"name": "proxcloud-runtime", "hostPath": map[string]any{"path": RuntimeHostDir, "type": "Directory"},
 	}}
-	container["command"] = append([]any{RuntimeMountPath + "/sandbox-init", "-native"}, toAnySlice(cmd)...)
+	argv := []any{RuntimeMountPath + "/sandbox-init", "-native"}
+	for _, arg := range cmd {
+		argv = append(argv, kubeLiteral(arg))
+	}
+	container["command"] = argv
 	// Explicit args also suppress the image CMD in native mode.
 	container["args"] = []any{}
 	if cfg.Envd {
@@ -283,7 +286,7 @@ func BuildCR(cfg Config, serviceID string, s Spec, shutdown time.Time) map[strin
 			{"PROXCLOUD_DEFAULT_USER", t.User}, {"PROXCLOUD_DEFAULT_WORKDIR", t.Workdir},
 		} {
 			if kv[1] != "" {
-				env = append(env, map[string]any{"name": kv[0], "value": kv[1]})
+				env = append(env, map[string]any{"name": kv[0], "value": kubeLiteral(kv[1])})
 			}
 		}
 		if t.StartAsRoot {
@@ -407,6 +410,9 @@ func startupBudget(t Template) int {
 	return 120
 }
 
+// kubeLiteral escapes kubelet interpolation in container environment and argv.
+func kubeLiteral(s string) string { return strings.ReplaceAll(s, "$", "$$") }
+
 // shellJoin quotes argv for `sh -c`.
 func shellJoin(argv []string) string {
 	q := make([]string, len(argv))
@@ -414,12 +420,4 @@ func shellJoin(argv []string) string {
 		q[i] = "'" + strings.ReplaceAll(a, "'", `'"'"'`) + "'"
 	}
 	return strings.Join(q, " ")
-}
-
-func toAnySlice(ss []string) []any {
-	out := make([]any, len(ss))
-	for i, s := range ss {
-		out[i] = s
-	}
-	return out
 }

@@ -47,7 +47,7 @@ OPS = {
     ("delete", "/templates/tags"): None,
     ("post", "/v3/templates"): "ProxCloud: 503 where the location has no template registry or build bucket.",
     ("get", "/templates/{templateID}/files/{hash}"): "ProxCloud: the upload URL points at this API (PUT …/upload, authenticated by the token in it), up to 2 GiB.",
-    ("post", "/v2/templates/{templateID}/builds/{buildID}"): "ProxCloud: steps RUN, COPY, ENV, WORKDIR, USER; `fromImageRegistry` types registry, gcp and aws (explicit caller keys exchanged for a region-matching ECR token); independent buildCpu/buildMemoryGiB/buildDiskGiB, not runtime size; stable stage-prefix paged diagnostics; no layer cache between builds; 30 min per build, provider-configured concurrency (default 2) per project; passes the usage checks of the sandbox create.",
+    ("post", "/v2/templates/{templateID}/builds/{buildID}"): "ProxCloud: steps RUN, COPY, ENV, WORKDIR, USER; `fromImageRegistry` types registry, gcp and aws (explicit caller keys exchanged for a region-matching ECR token); independent buildCpu/buildMemoryGiB/buildDiskGiB, not runtime size; stable stage-prefix paged diagnostics; no layer cache between builds; 30 min per build, provider-configured concurrency (default 2) per project; passes the usage checks of the sandbox create. WORKDIR expands build environment variables. A first relative path without variables requires a known parent template directory; otherwise the request returns 400.",
     ("get", "/templates/{templateID}/builds/{buildID}/status"): None,
 }
 
@@ -118,6 +118,9 @@ def main():
     }}
     for kind, name in sorted(keep):
         components.setdefault(kind, {})[name] = comps[kind][name]
+    env_vars = components.get("schemas", {}).get("EnvVars")
+    if env_vars:
+        env_vars["additionalProperties"]["description"] = "Sandbox environment values are literal, including dollar signs."
     # ProxCloud create extensions.
     nsb = components.get("schemas", {}).get("NewSandbox")
     if nsb:

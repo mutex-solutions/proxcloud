@@ -159,6 +159,32 @@ func TestRecords(t *testing.T) {
 	}
 }
 
+func TestEditorTXTBackslashes(t *testing.T) {
+	s, ctx := fake(t), t.Context()
+	const zone = "example.org."
+	if _, err := s.Create(ctx, "p1", zone); err != nil {
+		t.Fatal(err)
+	}
+	for input, want := range map[string]string{
+		`path=C:\Data\Reports`: `"path=C:\\Data\\Reports"`,
+		`ends\`:                `"ends\\"`,
+		`v=DKIM1\; k=rsa`:      `"v=DKIM1\\; k=rsa"`,
+		`"v=DKIM1\; k=rsa"`:    `"v=DKIM1\; k=rsa"`,
+	} {
+		if err := s.SetRecord(ctx, "p1", zone, "@", "TXT", 60, []string{input}, nil); err != nil {
+			t.Fatal(err)
+		}
+		sets, err := s.Records(ctx, "p1", zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		txt, _ := Find(sets, zone, "TXT")
+		if len(txt.Records) != 1 || txt.Records[0].Content != want {
+			t.Errorf("SetRecord(%q) stored %+v, want %s", input, txt.Records, want)
+		}
+	}
+}
+
 type transport func(*http.Request) (*http.Response, error)
 
 func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

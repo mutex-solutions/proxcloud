@@ -139,6 +139,12 @@ The table describes a site from the installer. On a managed platform (the platfo
 | `POST/GET /templates/{id}/prepare` | extension | Finite eligible-node N/M image-cache coverage, default-off; not workload readiness. `POST` passes the sandbox create's checks (409, 403, 503) |
 | `/v2/templates`, `PATCH /templates/{id}`, v1 builds, `/unstable/builds*` | no | Older build APIs; the SDKs from 2.x use v3 |
 
+`WORKDIR` expands build environment variables such as `$APP` and `${APP_HOME}`. After expansion, an absolute path
+replaces the working directory and a relative path uses the preceding image directory. A first relative path without
+variables requires a known parent template directory; otherwise the build request returns `400`. When expansion
+requires the base image's environment, startup, readiness and default command execution use the built image's working
+directory directly.
+
 ### Not served
 
 Volumes (`/volumes`, `/volumecontent/*`), secrets (`/secrets`), events and webhooks (`/events/*`), team endpoints
@@ -155,7 +161,7 @@ dashboard APIs. They answer 404 with E2B's error body.
 | `trafficAccessToken` (`network.allowPublicTraffic: false`) | yes | Header `e2b-traffic-access-token` on every application port; port 49983 is exempt only when the pod actually runs envd (which checks its own token). Native private services require the traffic token there too. |
 | envd control routes (`/init`, `/freeze`, …) | blocked | Refused by the proxy, as in E2B |
 | Default user | yes | `user` with home `/home/user`; created at boot if the image has none |
-| Environment | partial | Image `ENV` + `envVars` reach every command; `HOME`/`USER` are per user |
+| Environment | partial | Image `ENV` + `envVars` reach every command; `HOME`/`USER` are per user. Supply `envVars` literally; do not add escaping for `$$` or `$(NAME)`. |
 
 ## Built-in templates
 

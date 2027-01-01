@@ -8,7 +8,16 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 )
 
-// Over many bills, taxes and payments, in currencies with 0, 2 and 3 decimals: the amount the bill shows closes it without
+func TestManualReceiptPrecision(t *testing.T) {
+	received := decimal.RequireFromString("12.3456")
+	for _, currency := range []string{"CLF", "UYW"} {
+		if got := received.Round(pricing.MinorUnitExponent(currency)); !got.Equal(received) {
+			t.Errorf("recorded %s %s, want %s", currency, got, received)
+		}
+	}
+}
+
+// Over many bills, taxes and payments, in currencies with 0, 2, 3 and 4 decimals: the amount the bill shows closes it without
 // credit, anything above it closes the bill too, and the credit is never more than the money received above what the bill
 // owes. With cents the split is the plain proportion of what the bill owes, as it was before the shown amount was used.
 func TestSplitReceived(t *testing.T) {
@@ -17,6 +26,7 @@ func TestSplitReceived(t *testing.T) {
 	taxes := map[string][]pricing.TaxRate{
 		"no tax":     nil,
 		"9%":         {{RateLevels: []pricing.TaxLevel{level(1, 9)}}},
+		"19%":        {{RateLevels: []pricing.TaxLevel{level(1, 19)}}},
 		"20%":        {{RateLevels: []pricing.TaxLevel{level(1, 20)}}},
 		"5% then 8%": {{RateLevels: []pricing.TaxLevel{level(1, 5), level(2, 8)}}},
 		"100%":       {{RateLevels: []pricing.TaxLevel{level(1, 100)}}},
@@ -28,7 +38,7 @@ func TestSplitReceived(t *testing.T) {
 	for _, cents := range []int64{10005, 10049, 10050, 99999, 12345678, 999999999949} {
 		nets = append(nets, decimal.New(cents, -2))
 	}
-	for _, currency := range []string{"JPY", "USD", "KWD"} {
+	for _, currency := range []string{"JPY", "USD", "KWD", "CLF"} {
 		exp := pricing.MinorUnitExponent(currency)
 		unit := decimal.New(1, -exp)
 		for name, rates := range taxes {

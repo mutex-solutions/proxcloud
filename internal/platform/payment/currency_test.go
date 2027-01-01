@@ -23,6 +23,8 @@ func TestStripeAmountPerCurrency(t *testing.T) {
 		{"3000", "MGA", 3000},
 		{"5.120", "KWD", 5120},
 		{"5.12", "BHD", 5120},
+		{"12.3456", "CLF", 1235}, // manual receipts get four decimals, not card charges
+		{"12.3456", "UYW", 1235},
 		{"5.126", "KWD", 5130}, // the last digit must be 0
 		{"5", "ISK", 500},      // zero-decimal, sent as two decimals ending in 00
 		{"5", "UGX", 500},

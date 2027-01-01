@@ -29,12 +29,13 @@ func MinorUnitExponent(currency string) int32 {
 		return 0
 	case threeDecimal[c]:
 		return 3
+	case c == "CLF" || c == "UYW":
+		return 4
 	}
 	return 2
 }
 
-// ChargeExponent is the number of decimals a card charge in the currency can carry: the minor-unit
-// exponent, and 2 for a three-decimal currency, whose last digit a gateway refuses.
+// ChargeExponent is the minor-unit exponent capped at two decimals for card charges.
 func ChargeExponent(currency string) int32 {
 	if e := MinorUnitExponent(currency); e < 2 {
 		return e

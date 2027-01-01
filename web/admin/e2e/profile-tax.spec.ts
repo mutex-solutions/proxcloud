@@ -104,3 +104,18 @@ test("a payment sent again after a lost answer carries the same operation id", a
   expect(ids[1]).toBe(ids[0])
   expect(ids[2]).not.toBe(ids[0])
 })
+
+test("a four-decimal receipt submits the amount unchanged", async ({ page }) => {
+  await open(page, "/clients/billing-profiles/bp-0002?tab=bills", {
+    "GET /admin/bill/bp-0002/billing-profile": [{ id: "bill-clf", status: "SENT", currency: "CLF", totalInvoiceAmount: 15, unpaidAmount: 15 }],
+    "POST /admin/bill/bill-clf/record-payment": { id: "bill-clf", status: "SENT" },
+  })
+  await page.getByRole("button", { name: "Record payment" }).click()
+  const dialog = page.getByRole("dialog")
+  await dialog.getByLabel("Amount received (CLF)").fill("12.3456")
+  await dialog.getByRole("button", { name: "Record payment" }).click()
+  await expect(page.getByText("Partial payment recorded")).toBeVisible()
+  const sent = await calls(page, "POST", "/admin/bill/bill-clf/record-payment")
+  expect(sent).toHaveLength(1)
+  expect(sent[0].body).toMatchObject({ amount: "12.3456" })
+})

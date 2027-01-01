@@ -218,7 +218,7 @@ func (h *Handler) consoleTemplateBuild(w http.ResponseWriter, r *http.Request) {
 	// The launch handler re-resolves the base to preserve its scope/admission rules.
 	base, err := h.resolveBase(r.Context(), c, "", from, nil)
 	if err == nil {
-		_, err = sandbox.RenderDockerfile(base.Ref, b.Steps)
+		_, err = base.render(b.Steps)
 	}
 	if err != nil {
 		status, msg := e2bError(err)

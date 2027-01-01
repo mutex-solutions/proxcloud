@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"path"
 	"regexp"
@@ -69,10 +70,12 @@ type BuildResult struct {
 	Dockerfile string
 	Hashes     []string // COPY contexts to fetch, in order, deduplicated
 	User       string   // last USER ("" = image default)
-	Workdir    string   // last WORKDIR ("" = image default)
+	Workdir    string   // effective absolute WORKDIR ("" = no step; "." = use image working directory)
 }
 
 var (
+	workdirQuote   = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+	buildEnvRef    = regexp.MustCompile(`^(?:\{[\pL_][\pL\p{Nd}_]*\}|[\pL_][\pL\p{Nd}_]*)`)
 	ErrBadBuild    = errors.New("invalid template build")
 	ErrBadTemplate = errors.New("template not usable")
 	imageRefRe     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,254}$`)
@@ -104,10 +107,37 @@ func jsonString(s string) string {
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
-// RenderDockerfile turns E2B steps into a Dockerfile on top of from. Every customer string is
-// either JSON-encoded (exec-form RUN, COPY sources) or validated against a strict pattern, so no
-// step can smuggle in another instruction.
-func RenderDockerfile(from string, steps []BuildStep) (*BuildResult, error) {
+// knownBuildWord tracks simple variable references to earlier ENV values. Leave
+// base-image variables and other Dockerfile expansion syntax to the builder.
+func knownBuildWord(s string, env map[string]string) (string, bool) {
+	if !strings.Contains(s, "$") {
+		return s, true
+	}
+	// Only infer paths small enough to use. Chained ENV steps can expand exponentially.
+	const maxExpansion = 4096
+	var b strings.Builder
+	for {
+		literal, suffix, found := strings.Cut(s, "$")
+		if b.Len()+len(literal) > maxExpansion {
+			return "", false
+		}
+		b.WriteString(literal)
+		if !found {
+			return b.String(), true
+		}
+		ref := buildEnvRef.FindString(suffix)
+		value, ok := env[strings.Trim(ref, "{}")]
+		if !ok || b.Len()+len(value) > maxExpansion {
+			return "", false
+		}
+		b.WriteString(value)
+		s = suffix[len(ref):]
+	}
+}
+
+// RenderDockerfile turns E2B steps into a Dockerfile on top of from. baseWorkdir is the
+// parent's known default, if any. Values are quoted or validated before they reach the Dockerfile.
+func RenderDockerfile(from, baseWorkdir string, steps []BuildStep) (*BuildResult, error) {
 	if !imageRefRe.MatchString(from) {
 		return nil, badBuild("invalid base image %q", from)
 	}
@@ -117,6 +147,9 @@ func RenderDockerfile(from string, steps []BuildStep) (*BuildResult, error) {
 	var b strings.Builder
 	res := &BuildResult{}
 	seen := map[string]bool{}
+	env := map[string]string{}
+	// Older builds saved WORKDIR as typed, so the image directory of such a parent is not known here.
+	rawBase := path.IsAbs(baseWorkdir) && strings.ContainsAny(baseWorkdir, `$\"'`)
 	fmt.Fprintf(&b, "FROM %s\n", from)
 	user := "" // current USER for RUN steps that switch temporarily
 	for i, st := range steps {
@@ -188,6 +221,7 @@ func RenderDockerfile(from string, steps []BuildStep) (*BuildResult, error) {
 				return nil, badBuild("%s: expects key/value pairs", where)
 			}
 			var kv []string
+			nextEnv := maps.Clone(env) // All assignments in one ENV step see the previous environment.
 			for j := 0; j < len(st.Args); j += 2 {
 				k, v := st.Args[j], st.Args[j+1]
 				if !envKeyRe.MatchString(k) {
@@ -196,18 +230,45 @@ func RenderDockerfile(from string, steps []BuildStep) (*BuildResult, error) {
 				if err := noControl(where+" "+k, v); err != nil {
 					return nil, err
 				}
-				kv = append(kv, k+"="+jsonString(v))
+				quoted := jsonString(v)
+				kv = append(kv, k+"="+quoted)
+				// JSON-only escapes are not decoded as JSON by the builder's ENV lexer.
+				if expanded, known := knownBuildWord(v, env); known && quoted == `"`+workdirQuote.Replace(v)+`"` {
+					nextEnv[k] = expanded
+				} else {
+					delete(nextEnv, k)
+				}
 			}
+			env = nextEnv
 			fmt.Fprintf(&b, "ENV %s\n", strings.Join(kv, " "))
 		case "WORKDIR":
 			if len(st.Args) != 1 || st.Args[0] == "" {
 				return nil, badBuild("%s: one path is required", where)
 			}
-			if err := noControl(where, st.Args[0]); err != nil {
+			dir := st.Args[0]
+			if err := noControl(where, dir); err != nil {
 				return nil, err
 			}
-			fmt.Fprintf(&b, "WORKDIR %s\n", st.Args[0])
-			res.Workdir = st.Args[0]
+			expanded, known := knownBuildWord(dir, env)
+			quoted := workdirQuote.Replace(dir)
+			switch {
+			case known && path.IsAbs(expanded):
+				res.Workdir = path.Clean(expanded)
+			case known && path.IsAbs(res.Workdir):
+				res.Workdir = path.Join(res.Workdir, expanded)
+			case res.Workdir == "" && path.IsAbs(baseWorkdir) && !rawBase && !strings.Contains(dir, "$"):
+				// A parent's runtime default can differ from its image WORKDIR.
+				res.Workdir = path.Join(baseWorkdir, dir)
+				if err := noControl(where, res.Workdir); err != nil {
+					return nil, err
+				}
+				quoted = workdirQuote.Replace(res.Workdir)
+			case res.Workdir == "." || baseWorkdir == "." || rawBase || strings.Contains(dir, "$"):
+				res.Workdir = "." // sandbox-init uses the image's starting directory.
+			default:
+				return nil, badBuild("%s: use an absolute path before a relative WORKDIR when the base working directory is unknown", where)
+			}
+			fmt.Fprintf(&b, "WORKDIR \"%s\"\n", quoted)
 		case "USER":
 			if len(st.Args) != 1 || !userRe.MatchString(st.Args[0]) {
 				return nil, badBuild("%s: invalid user", where)
@@ -1138,17 +1199,20 @@ func TemplateOfSaved(saved map[string]any) Template {
 	if env, ok := c["env"].([]any); ok {
 		for _, e := range env {
 			m, _ := e.(map[string]any)
+			// Undo CR escaping before building a new CR. For old CRs kubelet also
+			// collapsed $$, so retain the literal dollar signs the sandbox saw.
+			v := strings.ReplaceAll(str(m["value"]), "$$", "$")
 			switch str(m["name"]) {
 			case "PROXCLOUD_START_CMD":
-				t.StartCmd = str(m["value"])
+				t.StartCmd = v
 			case "PROXCLOUD_READY_CMD":
-				t.ReadyCmd = str(m["value"])
+				t.ReadyCmd = v
 			case "PROXCLOUD_DEFAULT_USER":
-				t.User = str(m["value"])
+				t.User = v
 			case "PROXCLOUD_DEFAULT_WORKDIR":
-				t.Workdir = str(m["value"])
+				t.Workdir = v
 			case "PROXCLOUD_START_AS_ROOT":
-				t.StartAsRoot = str(m["value"]) == "1"
+				t.StartAsRoot = v == "1"
 			}
 		}
 	}

@@ -1113,13 +1113,14 @@ An operator's recorded payment (`RecordManualPayment`) settles the bill at the u
 that the bill page shows and the bill mail asks for (`UnpaidGross`), the one a card is charged.
 In a currency without cents that is a whole amount: a JPY bill of net 100.05 with 9% tax asks
 for 109, and recording 109, or no amount, closes it. A received amount is taken at the currency's
-own decimals (109.05 JPY is recorded as 109). A rest of less than half a unit shows as 0: a
+own decimals (109.05 JPY is recorded as 109). The payment form accepts CLF and UYW amounts such as 12.3456,
+and the receipt PDF preserves all four decimals. This does not change invoice or card-charge precision. A rest of less than half a unit shows as 0: a
 payment without an amount closes the bill, is recorded as 0 received and gives no credit. A
 payment above that amount pays the bill and the rest becomes spendable account credit, net of tax
 (`metadata.overpaymentCredited` on the transaction). The rest is counted from what the bill owes before it is
 rounded to whole units: 1000 JPY for a bill of net 1.49 without tax, which shows 1, gives 998.51, and 100 and then 2 JPY for
-one of net 100.50 give 1.50. A third decimal
-received above the shown amount (KWD) is not credited.
+one of net 100.50 give 1.50. Receipt
+precision beyond two decimals, received above the shown amount, is not credited.
 
 The request can name the receipt with an `operationId` (up to 100 characters, kept as `metadata.operationId`; the operator
 console makes one for each opened form). The same id on the same bill again, also while the first request still runs, answers

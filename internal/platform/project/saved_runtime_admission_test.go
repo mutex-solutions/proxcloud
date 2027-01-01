@@ -75,3 +75,10 @@ func TestSavedStartRefusesBeforeArmingOrChangingSavedTokens(t *testing.T) {
 		t.Fatal("invalid timeout must be rejected")
 	}
 }
+
+func TestABadTemplateStepIsACallersError(t *testing.T) {
+	_, err := sandbox.RenderDockerfile("base:1", "", []sandbox.BuildStep{{Type: "RUN", Args: []string{"id", "a b"}}})
+	if status, msg := e2bError(err); status != http.StatusBadRequest || msg != `step 1 (RUN): invalid user "a b"` {
+		t.Fatalf("got %d %q", status, msg)
+	}
+}

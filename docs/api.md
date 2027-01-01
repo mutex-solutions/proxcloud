@@ -813,7 +813,10 @@ most free on one sandbox node is 4 CPU and 8 GiB`, or `not enough free GPUs: …
 creates may all pass; the scheduler stays the authority) and is skipped when the cluster's Nodes or Pods cannot be
 read, in which case the sandbox waits as `Pending` and the create answers `503` if it does not start in time. The
 E2B-compatible create (`POST /e2b/sandboxes`) answers the same `409`; the node eligibility rules and details are in
-[managed-sandbox.md](managed-sandbox.md#31-the-native-api).
+[managed-sandbox.md](managed-sandbox.md#31-the-native-api). Sandbox `env` (E2B `envVars`) values are literal; `$$`
+and `$(NAME)` do not need to be escaped for Kubernetes. E2B template build `WORKDIR` steps expand build environment
+variables. A first relative path without variables requires a known parent template directory (otherwise `400`); see
+[Working directory rules](e2b-compat.md#templates).
 
 From v0.17.0 there is one more answer where the operator lets the sandbox machines autoscale. A CPU or memory request
 that would fit one machine more is not refused at once: the platform adds a machine, the create waits up to 120 s, and
@@ -1450,7 +1453,9 @@ same actions as any other. It goes to the project's provider of the kind `dns-ho
   an NS record above it.
 
 **Changing a record of a DNS zone.** The actions `SET_RECORD` and `DELETE_RECORD` replace or delete what the caller has at one
-name and type. From v0.18.0 they keep what the portal wrote there, and what it found there and relies on:
+name and type. For `SET_RECORD`, unquoted TXT text is literal, including backslashes. Quote zone-file strings if they
+contain escapes that should be decoded. To publish an RFC 7505 null MX, send `0 .` as the only MX value at that name.
+From v0.18.0 these actions keep what the portal wrote there, and what it found there and relies on:
 
 - TXT, CAA and SRV: the portal's values stay beside the ones sent, and `result.kept` names those that were not in the list. In
   an SPF line of the caller's the portal's senders stay. Deleting a set in which everything is needed by something in the project
