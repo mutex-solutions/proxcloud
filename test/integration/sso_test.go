@@ -493,6 +493,24 @@ func TestSSORoleGrantsWithinOwn(t *testing.T) {
 	f.want("editor", http.MethodPut, path, base+`"groupsClaim":"other",`+byGroup, 403)
 	f.want("editor", http.MethodPut, path, base+byDefault, 403)
 
+	// Turning on provisioning, or a provider that provisions, puts the unchanged mapping into effect.
+	noProvision := strings.Replace(base, `"autoProvision":true`, `"autoProvision":false`, 1)
+	disabled := strings.Replace(base, `"enabled":true`, `"enabled":false`, 1)
+	bothOff := strings.Replace(noProvision, `"enabled":true`, `"enabled":false`, 1)
+	for _, off := range []string{noProvision, disabled, bothOff} {
+		f.want("owner", http.MethodPut, path, base+byGroup, 200)
+		f.want("editor", http.MethodPut, path, off+byGroup, 200)
+		f.want("editor", http.MethodPut, path, off+`"providerName":"Work",`+byGroup, 200)
+		f.want("editor", http.MethodPut, path, base+byGroup, 403)
+		if p, err := e.repo.ProviderForOrg(t.Context(), id); err != nil || p.Enabled && p.AutoProvision {
+			t.Fatalf("a refused save put the mapping into effect: %+v %v", p, err)
+		}
+	}
+	f.want("editor", http.MethodPut, path, disabled+byGroup, 403) // provisioning on, for whoever enables it next
+	f.want("editor", http.MethodPut, path, noProvision+byGroup, 200)
+	f.want("owner", http.MethodPut, path, base+byGroup, 200)
+	f.want("editor", http.MethodPut, path, base+`"providerName":"Work",`+byGroup, 200)
+
 	// A new domain would extend the owner's mapping to new people.
 	d, err := e.svc.ClaimDomain(t.Context(), &user.User{Sub: "editor"}, id, "b.test")
 	if err != nil {

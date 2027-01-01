@@ -202,8 +202,8 @@ func (s *Service) roleGrantable(ctx context.Context, orgID, role string) error {
 	return nil
 }
 
-// checkRoleMapping checks the SSO limits on every save. A new mapping or a new domain also
-// grants these roles to new people; resubmitting the same mapping on a provider edit does not.
+// checkRoleMapping checks the SSO limits on every save. A new mapping, a new domain and the start of provisioning
+// also grant these roles to new people; resubmitting the same mapping on a provider edit does not.
 func (s *Service) checkRoleMapping(ctx context.Context, sub string, p *Provider, grant bool) error {
 	roles := append(slices.Collect(maps.Values(p.GroupRoleMap)), p.DefaultRole)
 	slices.Sort(roles)
@@ -320,10 +320,11 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 	req.DefaultRole = cmp.Or(req.DefaultRole, rbac.RoleMember)
 	req.GroupsClaim = cmp.Or(strings.TrimSpace(req.GroupsClaim), defaultGroupsClaim)
 	// Compare the whole rule: dropping a group can make another group or the default win.
-	changed := p.DefaultRole != req.DefaultRole || !maps.Equal(p.GroupRoleMap, req.GroupRoleMap) ||
-		len(req.GroupRoleMap) > 0 && p.GroupsClaim != req.GroupsClaim
+	grant := p.DefaultRole != req.DefaultRole || !maps.Equal(p.GroupRoleMap, req.GroupRoleMap) ||
+		len(req.GroupRoleMap) > 0 && p.GroupsClaim != req.GroupsClaim ||
+		req.AutoProvision && (!p.AutoProvision || req.Enabled && !p.Enabled) // a saved mapping takes effect
 	p.DefaultRole, p.GroupsClaim, p.GroupRoleMap = req.DefaultRole, req.GroupsClaim, req.GroupRoleMap
-	if err := s.checkRoleMapping(ctx, actor.Sub, p, changed); err != nil {
+	if err := s.checkRoleMapping(ctx, actor.Sub, p, grant); err != nil {
 		return nil, err
 	}
 	if req.DefaultProjectIDs != nil && len(*req.DefaultProjectIDs) > 0 {
