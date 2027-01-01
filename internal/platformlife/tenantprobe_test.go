@@ -256,7 +256,7 @@ func TestTenantProbeFindsTheClosedPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.State != ProbeFailed || !strings.Contains(p.Message, "The path is closed") || !strings.Contains(p.Message, "never join") || !strings.Contains(p.Message, tenantPathGuide) {
+	if p.State != ProbeFailed || !strings.Contains(p.Message, "No connection opened") || !strings.Contains(p.Message, "never join") || !strings.Contains(p.Message, tenantPathGuide) {
 		t.Errorf("probe %+v", p)
 	}
 	e.nothingLeft("closed")
@@ -462,8 +462,7 @@ func TestTenantProbeCutOffView(t *testing.T) {
 	}
 }
 
-// A tenant cluster's API is the target when one answers: a managed database may drop the test network by its
-// allow-list. When only a database answers and the VM cannot open it, the verdict says what else that can mean.
+// A tenant cluster's API is preferred when one answers. Either kind of target can drop the probe by its allow-list.
 func TestTenantProbePrefersClusterAPIs(t *testing.T) {
 	e := newProbeEnv(t)
 	e.listen = append(e.listen, "10.200.200.201:5432")
@@ -477,10 +476,9 @@ func TestTenantProbePrefersClusterAPIs(t *testing.T) {
 	if err != nil || p.State != ProbeFailed || !strings.Contains(p.Message, "allowedCidrs") || !strings.Contains(p.Message, "does not prove the path closed") {
 		t.Fatalf("a database only: %+v %v", p, err)
 	}
-	// A cluster API that does not open is the closed path, without that caveat.
 	e = newProbeEnv(t)
 	e.guest["10.200.200.200:6443"] = "none"
-	if p, _ = e.run("pve1"); strings.Contains(p.Message, "allowedCidrs") {
+	if p, _ = e.run("pve1"); p.State != ProbeFailed || !strings.Contains(p.Message, "Allowed API CIDRs") || !strings.Contains(p.Message, "does not prove the path closed") {
 		t.Errorf("a closed cluster API: %s", p.Message)
 	}
 }

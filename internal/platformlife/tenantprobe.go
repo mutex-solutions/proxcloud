@@ -328,9 +328,8 @@ func (x *TenantProber) listeners(ctx context.Context, in *Installation) []ProbeT
 	slices.SortFunc(out, func(a, b ProbeTarget) int {
 		return strings.Compare(a.Address+strconv.Itoa(a.Port), b.Address+strconv.Itoa(b.Port))
 	})
-	// A tenant cluster's API has no allow-list in front of it; a managed database may have one (allowedCidrs) that admits
-	// the ProxCloud host and not the test network, and would then read as a closed path. So databases are targets only
-	// when no cluster API answers.
+	// Prefer cluster APIs: they are the endpoints the workers need. Either a cluster or a database can allow
+	// the ProxCloud host but not the test network, so a timeout alone does not prove a routing fault.
 	if slices.ContainsFunc(out, func(t ProbeTarget) bool { return t.Port == 6443 }) {
 		out = slices.DeleteFunc(out, func(t ProbeTarget) bool { return t.Port != 6443 })
 	}
@@ -385,7 +384,7 @@ func (x *TenantProber) guarded(ctx context.Context, p *TenantProbe) (err error) 
 // address must not answer.
 func verdict(p *TenantProbe) (state, msg string) {
 	var closed, leaked, opened []string
-	var closedAPI bool // a tenant cluster's API (6443) did not open: no allow-list is in front of it
+	var closedAPI bool // a tenant cluster's API (6443) did not open
 	for _, t := range p.Targets {
 		at := net.JoinHostPort(t.Address, strconv.Itoa(t.Port))
 		switch {
@@ -401,16 +400,16 @@ func verdict(p *TenantProbe) (state, msg string) {
 	from := fmt.Sprintf("a tenant network on %s (address %s, translated by the node as a tenant's is)", p.Node, p.Source)
 	switch {
 	case len(closed) > 0:
-		msg = fmt.Sprintf("The path is closed: from %s no connection opened to %s, which the ProxCloud host opens.", from, strings.Join(closed, ", "))
+		msg = fmt.Sprintf("No connection opened from %s to %s, which the ProxCloud host opens.", from, strings.Join(closed, ", "))
 		if len(opened) > 0 {
-			msg += " It did open " + strings.Join(opened, ", ") + ": the result depends on which node holds each address."
+			msg += " It did open " + strings.Join(opened, ", ") + ": check each target separately."
 		}
-		if !closedAPI {
-			// Only databases did not answer, and a database drops what its allow-list does not admit.
-			return ProbeFailed, msg + " Only port 5432 was tried and did not answer. A managed database with allowedCidrs that admit the ProxCloud host but not " + p.Source +
-				" drops the connection in the same way, so this result alone does not prove the path closed: check the database's allowedCidrs, or test again when a tenant cluster exists (port 6443 has no allow-list). If the path is closed, tenant Kubernetes workers on this node never join and tenants cannot reach managed databases: " + tenantPathGuide + "."
+		if closedAPI {
+			msg += " Check the cluster's Allowed API CIDRs for the source address seen after translation."
+		} else {
+			msg += " Check the database's allowedCidrs for the source address seen after translation."
 		}
-		return ProbeFailed, msg + " Tenant Kubernetes workers on this node never join and tenants cannot reach managed databases: " + tenantPathGuide + "."
+		return ProbeFailed, msg + " An allow-list can drop the connection, so this result alone does not prove the path closed. If the path is closed, tenant Kubernetes workers on this node never join and tenants cannot reach managed databases: " + tenantPathGuide + "."
 	case len(leaked) > 0:
 		return ProbeFailed, fmt.Sprintf("The path to the load balancer range is open (%s), but %s also reached the platform's own API address %s, which tenants must not: check the Check row isolation and run a provider sync.",
 			strings.Join(opened, ", "), from, strings.Join(leaked, ", "))

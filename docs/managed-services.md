@@ -297,9 +297,10 @@ remove the leg that it tests. What it does, with the portal token:
 1. From the ProxCloud host it tries port 6443 and 5432 on the first 32 addresses of the load
    balancer range: a tenant cluster's API, a managed database. What opens is a target. With no
    target it stops (`409 no_target`) and creates nothing: make one database or cluster first.
-   When a cluster API (6443) answers, only cluster APIs are targets: a managed database with
-   `allowedCidrs` that admit the ProxCloud host and not the test network drops the test's
-   connection, which looks like a closed path. With databases only, a `failed` says so.
+   When a cluster API (6443) answers, only cluster APIs are targets because workers need that
+   endpoint. A cluster's Allowed API CIDRs or a database's `allowedCidrs` can admit the ProxCloud
+   host but drop the test connection. Check the source address seen after translation before treating
+   a timeout as a routing fault.
 2. It makes a network `tenant-path-probe` in the provider's default tenant zone, a free /28 from
    the end of `cidrPool`, with SNAT, as a tenant's network with outbound internet has it (in a
    VLAN zone Proxmox writes no SNAT, as for tenants).
@@ -350,7 +351,7 @@ The result, read with `GET` on the same path:
 | State | Meaning |
 |---|---|
 | `passed` | Every target opened from the tenant network (a refused connection counts: the address answered), and the platform's own API address did not answer, as the isolation rules want |
-| `failed` | A target the ProxCloud host opens did not answer from the tenant network: the path is closed on that node (when only port 5432 was tried, a database's `allowedCidrs` can give the same result, and the message says so). Or the platform's own API address answered: tenants reach what the isolation rules should keep from them (see the Check row `isolation`) |
+| `failed` | A target the ProxCloud host opens did not answer from the tenant network: check the target's source ranges and the node's route. Or the platform's own API address answered: tenants reach what the isolation rules should keep from them (see the Check row `isolation`) |
 | `error` | The test could not be done (the clone failed, the guest agent never answered, the limit passed): nothing is known about the path |
 
 One test covers one node. The path depends on the pair of nodes (where the tenant's VM runs,

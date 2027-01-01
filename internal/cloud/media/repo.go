@@ -354,16 +354,27 @@ func (r *Repo) ServerGone(ctx context.Context, service, project, server string) 
 	return r.releaseClaims(ctx, service, project, server, nil, true)
 }
 
-func (r *Repo) releaseClaims(ctx context.Context, service, project, server string, keep []string, settled bool) error {
+// ServerHasClaim includes catalog claims even when the provider's offer is closed.
+func (r *Repo) ServerHasClaim(ctx context.Context, service, project, server string) (bool, error) {
+	rows, err := r.serverClaims(ctx, service, project, server)
+	return len(rows) > 0, err
+}
+
+func (r *Repo) serverClaims(ctx context.Context, service, project, server string) ([]Row, error) {
 	if service == "" || project == "" || server == "" {
-		return ErrState
+		return nil, ErrState
 	}
 	rows, err := r.List(ctx, pgdoc.M{"serviceId": service, "usedBy": pgdoc.M{"$contains": server}})
+	return slices.DeleteFunc(rows, func(row Row) bool { return row.ProjectID != "" && row.ProjectID != project }), err
+}
+
+func (r *Repo) releaseClaims(ctx context.Context, service, project, server string, keep []string, settled bool) error {
+	rows, err := r.serverClaims(ctx, service, project, server)
 	if err != nil {
 		return err
 	}
 	for _, row := range rows {
-		if row.ProjectID != "" && row.ProjectID != project || slices.Contains(keep, row.ID) {
+		if slices.Contains(keep, row.ID) {
 			continue
 		}
 		_, err := r.Edit(ctx, service, row.ProjectID, row.ID, func(current *Row) error {
@@ -383,6 +394,20 @@ func (r *Repo) releaseClaims(ctx context.Context, service, project, server strin
 
 func (r *Repo) Delete(ctx context.Context, serviceID, owner, id string) error {
 	return r.deleteProject(ctx, serviceID, owner, id, "", time.Time{})
+}
+
+// ForgetCheckingCopy drops only an unbilled journal after an operator confirmed storage loss and the copy stopped.
+func (r *Repo) ForgetCheckingCopy(ctx context.Context, original Row) error {
+	return r.delete(ctx, original.ServiceID, original.ProjectID, original.ID, time.Time{}, func(row *Row) error {
+		if row.HasClaims() || len(row.StagedFor) != 0 {
+			return ErrInUse
+		}
+		if row.State != Checking || row.StagingBytes != 0 || row.Volume != "" || row.ClusterKey != original.ClusterKey ||
+			!slices.Equal(row.Attempts, original.Attempts) {
+			return ErrState
+		}
+		return nil
+	})
 }
 
 // DeleteStored is only called after the provider confirmed this exact volume

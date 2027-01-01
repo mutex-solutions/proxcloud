@@ -157,7 +157,7 @@ func (h *Handler) resolveMediaAttempt(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, media.ErrNotFound):
 		err = httpx.NotFound("ISO attempt not found")
 	case in.Outcome == "gone" && (errors.Is(err, media.ErrState) || errors.Is(err, media.ErrInUse)):
-		err = httpx.NewError(409, 409, "The removal is busy or has changed, or the original storage still shows the file")
+		err = httpx.NewError(409, 409, "The ISO operation is busy or has changed, or the original storage could not be confirmed lost")
 	case errors.Is(err, media.ErrState):
 		err = httpx.NewError(409, 409, "The copy is busy, has changed or could not be verified against the original site")
 	}

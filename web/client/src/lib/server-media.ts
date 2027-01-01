@@ -82,11 +82,14 @@ export function mediaActionReason(server: ServerMediaView, action: MediaAction) 
   return cap?.available === true ? undefined : cap?.reason || "This action is unavailable for this server."
 }
 
-// Also without an attached ISO: an attach that was never confirmed keeps its ISO reserved until the server ejects.
+// The detail response advertises eject for a confirmed attachment or a remaining claim.
+export const mediaNeedsEject = (server: ServerMediaView) => mediaIsAttached(server) || !!server.capabilities?.ejectMedia
+
 export function mediaEjectReason(server: ServerMediaView, status: string | undefined, scoped: boolean) {
   if (!scoped) return "The server’s provider could not be verified."
   if (status !== "SHUTOFF") return "Stop the server before ejecting the ISO."
-  return mediaActionReason(server, "ejectMedia")
+  const cap = server.capabilities?.ejectMedia
+  return cap?.available === true ? undefined : cap?.reason || "Eject is unavailable for this server."
 }
 
 export function mediaChangeReason(status: string | undefined, scoped: boolean) {

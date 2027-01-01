@@ -1,0 +1,3 @@
+## 2026-12-31: Recover ISO journals after storage loss
+
+The existing operator resolution route can write off an unconfirmed copy as well as a removal. For an unconfirmed copy, the API holds the row and provider upload locks, verifies the original cluster through a current member, and checks storage loss and writer inactivity. Complete cluster membership distinguishes removed nodes from offline ones. If the destination node was removed, the storage definition must also be gone. Once the staging hold is gone, the journal and audit outcome commit together. The write-off never deletes a provider file.

@@ -152,7 +152,8 @@ func TestSyncControllerAccessErrors(t *testing.T) {
 
 func TestControllerAccessNote(t *testing.T) {
 	api, s := controllerAccessAPI(t, "pc-c-a")
-	if note := s.ControllerAccessNote(t.Context()); !strings.Contains(note, " 1 cluster(s)") || !strings.Contains(note, "deploy/mgmt-cluster/rbac.yaml") {
+	if note := s.ControllerAccessNote(t.Context()); !strings.Contains(note, " 1 cluster(s)") || !strings.Contains(note, "deploy/mgmt-cluster/rbac.yaml") ||
+		!strings.Contains(note, "Cluster API provider for Kamaji is v0.20.0 or later") || !strings.Contains(note, "clusterAPIAccess") {
 		t.Errorf("not repaired yet: %q", note)
 	}
 	api.listErr = errors.New("away")

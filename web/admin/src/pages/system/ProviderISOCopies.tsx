@@ -15,8 +15,7 @@ type ISOCopy = {
   node: string; storage: string; startedAt: string; sizeBytes: number; sha256: string; taskNodes: string; taskDigest: string
 }
 
-// Copies and removals that Proxmox has not confirmed. The API settles most of them by itself; the operator settles a copy
-// whose reply was lost, and a removal whose original storage no longer exists. The card shows only while there is one.
+// Copies and removals that Proxmox has not confirmed. The operator can settle a lost reply or write off lost storage.
 export function ProviderISOCopies({ id }: { id: string }) {
   const path = `/admin/service/${id}/media-attempts`
   const qc = useQueryClient()
@@ -59,6 +58,7 @@ export function ProviderISOCopies({ id }: { id: string }) {
 
 function CopyRow({ copy, disabled, submit }: { copy: ISOCopy; disabled: boolean; submit: (outcome: Outcome) => void }) {
   const [checked, setChecked] = useState(false)
+  const [gone, setGone] = useState(false)
   const field = `iso-copy-${copy.id}`
   const removing = copy.state === "deleting"
   const facts: [string, string][] = [
@@ -66,7 +66,7 @@ function CopyRow({ copy, disabled, submit }: { copy: ISOCopy; disabled: boolean;
     ["Size", fmtBytes(copy.sizeBytes)], ["SHA-256", copy.sha256], ["Cluster fingerprint", copy.clusterKey], ["Storage fingerprint", copy.backing],
     ...(copy.taskNodes ? [["Possible upload nodes", copy.taskNodes.replaceAll(",", ", ")] as [string, string]] : []),
   ]
-  const outcomes: [Outcome, string][] = removing ? [["gone", "The copy is gone"]] : [["present", "The file is complete"], ["absent", "There is no file"]]
+  const outcomes: [Outcome, string][] = [["present", "The file is complete"], ["absent", "There is no file"]]
   return (
     <li className="grid justify-items-start gap-2 py-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -76,19 +76,24 @@ function CopyRow({ copy, disabled, submit }: { copy: ISOCopy; disabled: boolean;
       <dl className="grid gap-x-4 gap-y-1 sm:grid-cols-[auto_1fr]">
         {facts.map(([name, value]) => <div key={name} className="contents"><dt className="text-muted-foreground">{name}</dt><dd className="break-all">{value}</dd></div>)}
       </dl>
-      {!removing && copy.taskDigest ? <p className="text-muted-foreground">Proxmox named the task of this copy, so the API settles it when that task can be read.</p> : <>
+      {!removing && (copy.taskDigest ? <p className="text-muted-foreground">Proxmox named the task of this copy, so the API settles it when that task and the storage can be read.</p> : <>
         <div className="flex items-start gap-2">
           <Checkbox id={field} checked={checked} onCheckedChange={(value) => setChecked(value === true)} disabled={disabled} />
-          <Label htmlFor={field}>{removing
-            ? "The original storage is lost or was replaced. This ends the charge and removes the entry; it deletes no file."
-            : "I inspected the storage and every possible upload node: no upload is running, and a file that exists has this SHA-256."}</Label>
+          <Label htmlFor={field}>I inspected the storage and every possible upload node: no upload is running, and a file that exists has this SHA-256.</Label>
         </div>
         <div className="flex flex-wrap gap-2">
           {outcomes.map(([outcome, label]) => (
             <Button key={outcome} size="sm" variant="outline" disabled={disabled || !checked} aria-label={`${label}: ${copy.attempt}`} onClick={() => submit(outcome)}>{label}</Button>
           ))}
         </div>
-      </>}
+      </>)}
+      <div className="flex items-start gap-2">
+        <Checkbox id={`${field}-gone`} checked={gone} onCheckedChange={(value) => setGone(value === true)} disabled={disabled} />
+        <Label htmlFor={`${field}-gone`}>{removing
+          ? "The original storage is permanently lost or was replaced. This ends the charge and removes the entry; it deletes no file."
+          : "The original storage is permanently lost or was replaced. This removes the entry and releases its quota; it deletes no file."}</Label>
+      </div>
+      <Button size="sm" variant="outline" disabled={disabled || !gone} aria-label={`The copy is gone: ${copy.attempt}`} onClick={() => submit("gone")}>The copy is gone</Button>
     </li>
   )
 }

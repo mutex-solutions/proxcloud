@@ -643,6 +643,25 @@ func TestValidateStage(t *testing.T) {
 	}
 }
 
+func TestPreflightFailureAfterRemoveLeavesStoreSettingsFree(t *testing.T) {
+	e := newEnv(t, RunApply)
+	e.mutate(func(run *Run, in *Installation, _ *Secrets) {
+		run.FromPhase = PhaseRemoved
+		in.Status = Status{Phase: PhaseApplying, Providers: &ProviderIDs{ObjectStorage: "svc-s3"}}
+		in.Spec.ObjectStore = storeRunInstallation(t).Spec.ObjectStore
+	})
+	e.r.Preflight = func(context.Context, *Installation) ([]Check, error) {
+		return []Check{{ID: "object-store-address", Status: CheckFail}}, nil
+	}
+	if end := e.once(); end != "fail:"+CodePreflightFailed {
+		t.Fatalf("end %s", end)
+	}
+	_, in, sec := e.state.snapshot()
+	if held := in.StoreHeldBy(sec); in.Status.Phase != PhaseFailed || len(held) != 0 {
+		t.Fatalf("phase %s, store held by %v", in.Status.Phase, held)
+	}
+}
+
 // A Proxmox error that echoes a secret reaches the stage message redacted.
 func TestStageMessagesAreRedacted(t *testing.T) {
 	e := newEnv(t, RunApply)

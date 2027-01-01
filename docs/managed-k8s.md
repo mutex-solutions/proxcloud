@@ -205,6 +205,15 @@ restricted cluster:
 kubectl get tenantcontrolplanes -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,ENDPOINT:.status.controlPlaneEndpoint,ADVERTISED:.spec.networkProfile.advertiseAddress,RANGES:.spec.networkProfile.loadBalancerSourceRanges'
 ```
 
+Rolling the portal back to v0.19.1 or stopping the `clusterAPIAccess` maintenance job does not clear an address it already set. To undo it, first stop that job and confirm that Cluster API can reach the tenant load balancer address under the intended source ranges. Otherwise clearing the field can stall worker creation, scaling and replacement. On the **management** cluster, take the `KamajiControlPlane` name from the affected `TenantControlPlane`'s owner reference and clear the field on that one object:
+
+```sh
+kubectl -n "$namespace" patch kamajicontrolplanes.controlplane.cluster.x-k8s.io "$control_plane" \
+  --type=merge -p '{"spec":{"network":{"advertiseAddress":null}}}'
+```
+
+Let the Kamaji provider reconcile, then verify the `TenantControlPlane` no longer has `spec.networkProfile.advertiseAddress` and Cluster API can still reach the tenant API. Prefer clearing it before downgrading the provider. Do not edit the `TenantControlPlane` or kubeconfig Secret directly; they are controller-managed. Restarting the job will set the field again on restricted clusters.
+
 Do not set the annotation `kamaji.clastix.io/kubeconfig-secret-key` for this. Kamaji reads it too and then writes the name of
 the Service into `cluster-info`. Workers cannot resolve it, so no new one joins.
 

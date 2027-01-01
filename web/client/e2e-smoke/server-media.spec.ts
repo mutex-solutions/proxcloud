@@ -67,6 +67,7 @@ test("a stopped template server attaches a ready ISO of its own provider, as boo
   const attach = panel.getByRole("button", { name: "Attach ISO" })
   await expect(attach).toBeDisabled()
   await expect(panel.getByRole("button", { name: "Boot from ISO" })).toHaveCount(0)
+  await expect(panel.getByRole("button", { name: "Eject ISO" })).toHaveCount(0)
   await expect(panel.getByRole("switch")).toHaveCount(0) // the agent setting is of ISO-installed servers only
   await page.getByRole("combobox", { name: "ISO", exact: true }).click()
   await expect(page.getByRole("option")).toHaveText(["rescue-of-b", "drivers-of-b (catalog)"])
@@ -96,8 +97,8 @@ test("a stopped template server boots from its rescue disc and ejects it", async
 })
 
 test("an attach that was not confirmed can be ejected although no ISO shows as attached", async ({ page }) => {
-  const { sent, panel } = await open(page, { status: "SHUTOFF" })
-  await expect(panel).toContainText("its ISO stays reserved for this server")
+  const { sent, panel } = await open(page, { status: "SHUTOFF", capabilities: { ejectMedia: yes } }, { offered: false })
+  await expect(panel).toContainText("An ISO stays reserved for this server")
   await panel.getByRole("button", { name: "Eject ISO" }).click()
   await page.getByRole("dialog").getByRole("button", { name: "Eject ISO" }).click()
   await expect.poll(() => sent.map((s) => s.body)).toEqual([{ action: "EJECT_MEDIA", data: {} }])
@@ -115,10 +116,11 @@ test("a closed offer leaves only the eject of a rescue disc, and shows nothing o
 
 test("the agent switch of an ISO-installed server sends its new state once and shows a refusal", async ({ page }) => {
   const refusal = "The server has an active or unverified task"
-  const installed = (agent: object) => ({ status: "SHUTOFF", mediaAttached: false, source: { type: "media", attached: false }, addressMode: "reserved", capabilities: { ...attached.capabilities, resetPassword: agent } })
+  const installed = (agent: object) => ({ status: "SHUTOFF", mediaAttached: false, source: { type: "media", attached: false }, addressMode: "reserved", capabilities: { resetPassword: agent } })
   const { sent, panel } = await open(page, installed(no("Install and enable the guest agent or use the console")), { refusal })
   const agent = panel.getByRole("switch", { name: "Guest agent installed" })
   await expect(agent).not.toBeChecked()
+  await expect(panel.getByRole("button", { name: "Eject ISO" })).toHaveCount(0)
   await agent.click()
   await expect(page.getByText(refusal)).toBeVisible()
   await expect(page.getByText("The state on this page updates with the next check of the server.")).toBeVisible()

@@ -291,9 +291,9 @@ func (in *Installation) StoreHeldBy(sec *Secrets) []string {
 	if st.ObjectStore != nil {
 		out = append(out, "the store gateway's certificate state (status.objectStore)")
 	}
-	// A finished Remove of a site with stores had the approval and deleted them; the provider stays, disabled, for the
-	// next install. Until that starts it holds nothing.
-	if p := st.Providers; p != nil && p.ObjectStorage != "" && st.Phase != PhaseRemoved {
+	// Remove clears the installed BOM but deliberately keeps the disabled provider for reuse. A later apply can fail
+	// before reaching the stores, so its phase is not evidence of a store. Roots and journals cover partial installs.
+	if p := st.Providers; p != nil && p.ObjectStorage != "" && in.Installed() && st.Phase != PhaseRemoved {
 		out = append(out, "the object storage provider "+p.ObjectStorage)
 	}
 	if sec != nil && sec.StoreRoots != nil {

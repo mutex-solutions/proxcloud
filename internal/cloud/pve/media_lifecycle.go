@@ -54,12 +54,23 @@ func mediaServerData(server map[string]any, r ClusterResource) {
 	if installed {
 		rebuild = capability(false, "Use installation media to reinstall this server")
 	}
-	server["capabilities"] = map[string]any{
-		"ejectMedia":    capability(r.Status == "stopped" && r.Lock == "", "Stop the server before ejecting installation media"), // also frees an unconfirmed attach
+	capabilities := map[string]any{
 		"resetPassword": capability(!installed || HasTag(r.Tags, mediaAgentTag), "Install and enable the guest agent or use the console"),
 		"rebuild":       rebuild,
 		"protect":       eject, "migrate": eject, "createImage": image, // StampMedia: also with an ISO on shared storage
 	}
+	if attached {
+		capabilities["ejectMedia"] = MediaEjectCapability(r)
+	}
+	server["capabilities"] = capabilities
+}
+
+// MediaEjectCapability reports whether the VM can eject an attached or reserved disc.
+func MediaEjectCapability(r ClusterResource) map[string]any {
+	if r.Status == "stopped" && r.Lock == "" {
+		return map[string]any{"available": true}
+	}
+	return map[string]any{"available": false, "reason": "Stop the server and wait for its tasks before ejecting installation media"}
 }
 
 func hasGuestAddresses(addresses map[string]any) bool {

@@ -43,7 +43,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import { mediaListKey, useCustomerMedia, useMediaCapabilities } from "@/lib/customer-media"
 import {
-  canInstallFromMedia, isMediaAction, MEDIA_ACTIONS, mediaActionReason, mediaChangeReason, mediaEjectReason, mediaIsAttached, readyInstallMedia,
+  canInstallFromMedia, isMediaAction, MEDIA_ACTIONS, mediaActionReason, mediaChangeReason, mediaEjectReason, mediaIsAttached, mediaNeedsEject, readyInstallMedia,
   type ServerMediaView,
 } from "@/lib/server-media"
 import { isValidServerName, SERVER_NAME_RULE } from "@/lib/server-name"
@@ -249,6 +249,7 @@ export function ServerDetailPage() {
   const media = s as ServerMediaView
   const fromISO = media.source?.type === "media"
   const attachedISO = mediaIsAttached(media)
+  const showEject = mediaNeedsEject(media)
   const scoped = !!scope && !!server.serviceId && scope.serviceId === server.serviceId
   // Unknown while the answer is missing: the API then decides.
   const manageReason = mediaCaps.data?.canManage === false ? "You need permission to manage this project’s cloud resources to change the installation media or the guest agent." : undefined
@@ -421,7 +422,7 @@ export function ServerDetailPage() {
 
       <FirewallNotEnforcingBanner pid={pid} />
 
-      {(fromISO || attachedISO || canUseISO) && <section aria-label="Installation media" className="mb-4 grid gap-3 rounded-md border p-3 text-sm">
+      {(fromISO || showEject || canUseISO) && <section aria-label="Installation media" className="mb-4 grid gap-3 rounded-md border p-3 text-sm">
         <h2 className="font-semibold">Installation media</h2>
         <p>{attachedISO ? fromISO ? "Open the graphical console to install the operating system. After installing, stop the server, eject the ISO, then start it from disk."
             : "An ISO is attached. When you are done with it, stop the server, eject the ISO, then start it from disk."
@@ -433,8 +434,8 @@ export function ServerDetailPage() {
           disabled={!!mediaReason || act.isPending} describedBy={mediaReason ? "iso-change-reason" : undefined}
           onAttach={(data) => act.mutate({ action: "ATTACH_MEDIA", data })} />}
         {attachedISO && canUseISO && <p className="text-muted-foreground">To start from an ISO attached as boot disc, choose Boot from ISO, start the server and open the console.</p>}
-        {!attachedISO && !ejectReason && <p className="text-muted-foreground">If an attach could not be confirmed, its ISO stays reserved for this server. Eject it to free the ISO.</p>}
-        {(attachedISO || !ejectReason) && <div className="flex flex-wrap items-center gap-2">
+        {showEject && !attachedISO && <p className="text-muted-foreground">An ISO stays reserved for this server. Eject it to free the ISO.</p>}
+        {showEject && <div className="flex flex-wrap items-center gap-2">
           {attachedISO && canUseISO && <Button variant="outline" size="sm" disabled={!!mediaReason || act.isPending}
             aria-describedby={mediaReason ? "iso-change-reason" : undefined}
             onClick={() => act.mutate({ action: "BOOT_FROM_MEDIA", data: {} })}>Boot from ISO</Button>}

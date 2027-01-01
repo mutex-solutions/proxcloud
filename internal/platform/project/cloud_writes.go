@@ -383,6 +383,7 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 			if ps, perr := h.pveFor(es); perr == nil {
 				vm := h.pveRefreshServerRow(r.Context(), ps, proj, cr)
 				networkIDs, securityGroupIDs = ps.ReadServerAttachments(r.Context(), cr, vm)
+				h.stampReservedMediaEject(r.Context(), cr, vm)
 			}
 		default:
 			cr = h.readListedResource(r.Context(), proj, es, cr, h.cloud.FindByID)

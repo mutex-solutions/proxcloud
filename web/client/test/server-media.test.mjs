@@ -76,8 +76,12 @@ test("eject remains independent of the offer and of an attached ISO, but require
   assert.equal(media.mediaEjectReason(server, "SHUTOFF", true), undefined)
   assert.match(media.mediaEjectReason(server, "ACTIVE", true), /Stop/)
   assert.match(media.mediaEjectReason(server, "SHUTOFF", false), /provider/)
-  assert.equal(media.mediaEjectReason({ ...server, source: { ...server.source, attached: false } }, "SHUTOFF", true), undefined)
-  assert.equal(media.mediaEjectReason({}, "SHUTOFF", true), undefined) // an unconfirmed attach shows no ISO
+  const reserved = { capabilities: server.capabilities }
+  assert.equal(media.mediaNeedsEject(reserved), true)
+  assert.equal(media.mediaEjectReason(reserved, "SHUTOFF", true), undefined)
+  assert.equal(media.mediaNeedsEject({}), false)
+  assert.equal(media.mediaNeedsEject({ source: { type: "media", attached: false } }), false)
+  assert.match(media.mediaEjectReason({}, "SHUTOFF", true), /unavailable/)
   assert.match(media.mediaEjectReason({ ...server, capabilities: undefined }, "SHUTOFF", true), /unavailable/)
   assert.equal(media.mediaActionReason({ source: { type: "image" } }, "rebuild"), undefined)
 })
