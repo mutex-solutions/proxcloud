@@ -305,6 +305,22 @@ Since Keycloak sits in front of everything, these are realm configuration, not P
 
 The `keycloakConfigCli` job runs at every install and upgrade and applies a realm file only when it changed since its last import: keycloak-config-cli skips a file it has already imported unchanged. It never deletes identity providers (`IMPORT_MANAGED_IDENTITY_PROVIDER=no-delete`), so organization providers survive upgrades, nor authentication flows (`IMPORT_MANAGED_AUTHENTICATION_FLOW=no-delete`), so a flow made by hand stays. Set `keycloakConfigCli.enabled: false` once you own the rest of the realm configuration by hand.
 
+### Run the realm job again
+
+Because of that skip, a plain second run with an unchanged file repairs nothing, for example a flow or a role removed by hand. Run the job once with `IMPORT_CACHE_ENABLED=false`. It then writes what the realm file names again, so settings you changed by hand there (registration, the login theme) go back to the file's. With the chart (needs `jq`):
+
+```sh
+NS=proxcloud; JOB=proxcloud-keycloak-config-cli # your namespace and release
+RUN=$(kubectl -n $NS get job $JOB -o json \
+  | jq '.metadata={generateName:"realm-repair-"} | .spec.ttlSecondsAfterFinished=86400 | del(.status, .spec.selector, .spec.template.metadata.labels["controller-uid","job-name","batch.kubernetes.io/controller-uid","batch.kubernetes.io/job-name"]) | .spec.template.spec.containers[0].env += [{name:"IMPORT_CACHE_ENABLED",value:"false"}]' \
+  | kubectl -n $NS create -f - -o name) &&
+  kubectl -n $NS wait --for=condition=complete "$RUN" --timeout=10m
+```
+
+Kubernetes removes the finished Job after a day.
+
+With Docker Compose, in the installation's `deploy/compose` directory: `docker compose run --rm -e IMPORT_CACHE_ENABLED=false keycloak-config`.
+
 ## The look of Keycloak's pages
 
 Some sign-in steps stay on Keycloak's pages: typing a password, the one-time code, "this address already has an account", errors and expired links. They use the `proxcloud` login theme: Keycloak's own `keycloak.v2` pages with the console's colours, logo and title on top. The theme copies no page template, so a Keycloak upgrade brings its pages, and the fixes in them, unchanged.

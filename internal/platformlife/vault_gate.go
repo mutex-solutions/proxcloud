@@ -93,6 +93,20 @@ func vaultRefused(id, gate string, read any) error {
 	return ErrVaultAccessClosed
 }
 
+// serving is false, and says why in the log, while this process takes no Vault
+// request for the installation.
+func (j *VaultJobs) serving(id string) bool {
+	switch {
+	case !j.Enabled:
+		logVaultGate(id, "maintenance", "Vault maintenance is off")
+	case j.anchor() == nil:
+		logVaultGate(id, "continuity", "this process has not opened the continuity storage")
+	default:
+		return true
+	}
+	return false
+}
+
 func logVaultGate(id, gate string, read any) {
 	slog.Warn("vault: request refused", "installation", id, "gate", gate, "read", read)
 }

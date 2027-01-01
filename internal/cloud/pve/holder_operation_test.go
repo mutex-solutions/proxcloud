@@ -130,6 +130,13 @@ func smallHolderBudgets() HolderBudgets {
 	return HolderBudgets{Config: 400 * time.Millisecond, Migration: 500 * time.Millisecond, Settlement: 400 * time.Millisecond, Acquire: 10 * time.Millisecond, DB: time.Second, Renew: time.Hour}
 }
 
+// roomyHolderBudgets is for a test in which no budget is meant to run out: a busy host takes longer than the short ones.
+func roomyHolderBudgets() HolderBudgets {
+	b := smallHolderBudgets()
+	b.Config, b.Migration, b.Settlement, b.DB = 30*time.Second, 30*time.Second, 30*time.Second, 30*time.Second
+	return b
+}
+
 func TestBoundedTaskObservation(t *testing.T) {
 	for _, tt := range []struct {
 		name, body string

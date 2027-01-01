@@ -311,6 +311,7 @@ func (v *vaultProvider) run(ctx context.Context, t vaultTarget, q vaultRequest, 
 			id := t.project + ":" + t.service
 			row, found, err := v.bindings.load(locked, id)
 			if err != nil || found && !row.owned(t, owner) {
+				logVaultGate(t, q.action, "binding", "the project's record cannot be read or belongs to another Vault")
 				return vault.ErrUnavailable
 			}
 			if q.action == vaultRemove || found && row.removing() {
@@ -352,6 +353,7 @@ func (v *vaultProvider) run(ctx context.Context, t vaultTarget, q vaultRequest, 
 					return vault.ErrUnavailable
 				}
 				if exists, err := v.hasInventory(locked, id); err != nil || exists {
+					logVaultGate(t, q.action, "inventory", "the project's inventory cannot be read or is not empty before setup")
 					return vault.ErrUnavailable
 				}
 			}
@@ -391,6 +393,7 @@ func (v *vaultProvider) run(ctx context.Context, t vaultTarget, q vaultRequest, 
 					return e
 				}
 				if row, _, e = v.bindings.load(locked, id); e != nil { // enabling has just saved it
+					logVaultGate(t, q.action, "binding", "the project's record cannot be read")
 					return vault.ErrUnavailable
 				}
 				summary := answer().(vaultSummary)

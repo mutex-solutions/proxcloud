@@ -22,6 +22,9 @@ const (
 	stockFirstLogin = "first broker login"
 
 	actionPlatformPinned = "sso.platform_provider_pinned"
+
+	// The realm job skips a realm file it has imported before, so a plain second run repairs nothing.
+	repairRealm = "Run the realm job once with IMPORT_CACHE_ENABLED=false (Self-hosting, Single Sign-On)"
 )
 
 // pinnedKinds are the kinds whose fields are pinned, each with its Trust Email: Google proves the address
@@ -249,11 +252,11 @@ func (s *Service) PlatformList(ctx context.Context) (*PlatformView, error) {
 	realm, realmErr := s.kc.Realm(ctx)
 	if _, readable := realm["verifyEmail"]; flowErr != nil || realmErr != nil || !readable {
 		v.Warnings = append(v.Warnings, "The service account proxcloud-idp-admin cannot read the realm's flows or settings (view-realm): "+
-			"no flow is set on the providers and Verify email is not checked. Run the realm job.")
+			"no flow is set on the providers and Verify email is not checked. "+repairRealm+".")
 	} else {
 		for _, f := range []string{flowFirstLogin, flowPostLogin} {
 			if !flows[f] {
-				v.Warnings = append(v.Warnings, fmt.Sprintf("The realm has no flow %q: the providers keep the flow they have. Run the realm job.", f))
+				v.Warnings = append(v.Warnings, fmt.Sprintf("The realm has no flow %q: the providers keep the flow they have. %s.", f, repairRealm))
 			}
 		}
 	}

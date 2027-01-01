@@ -248,7 +248,7 @@ func (j *VaultJobs) newVaultEvidence(ctx context.Context, in *Installation, m Va
 // admission through the callback and the final check, not a transfer lock.
 // It checks the live site every time; WithVaultRead is the way for reads.
 func (j *VaultJobs) WithVaultAccess(ctx context.Context, id, service, location, region string, use func(context.Context, *Installation, bool) error) error {
-	if j == nil || !j.Enabled || j.anchor() == nil || use == nil {
+	if j == nil || use == nil || !j.serving(id) {
 		return ErrVaultAccessClosed
 	}
 	return j.withVerifiedVaultSite(ctx, id, location, region, vaultAdmission, func(ctx context.Context, in *Installation, growth bool) error {

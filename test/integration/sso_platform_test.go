@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -358,6 +359,11 @@ func TestSSOPlatformListAndPublicProviders(t *testing.T) {
 		if !slices.ContainsFunc(v.Warnings, func(s string) bool { return len(s) >= len(w) && s[:len(w)] == w }) {
 			t.Errorf("no warning %q in %v", w, v.Warnings)
 		}
+	}
+
+	// A plain second run of the realm job skips an unchanged file, so the warning says how to run it.
+	if !slices.ContainsFunc(v.Warnings, func(s string) bool { return strings.Contains(s, "IMPORT_CACHE_ENABLED=false") }) {
+		t.Errorf("the missing flow's warning does not say how the realm job repairs it: %v", v.Warnings)
 	}
 
 	// A mail server while an organization's provider is on the stock flow.
