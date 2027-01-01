@@ -66,10 +66,16 @@ export function CheckRows({ checks }: { checks?: PVECheck[] }) {
   )
 }
 
-export function CopyBlock({ text, label }: { text: string; label: string }) {
+// onCopy is told when the whole text went to the clipboard, by the button or by hand. A copied part does not count.
+export function CopyBlock({ text, label, onCopy }: { text: string; label: string; onCopy?: () => void }) {
   return (
     <div className="relative min-w-0">
-      <pre className="max-h-96 overflow-auto border bg-muted/40 p-3 pr-12 font-mono text-xs whitespace-pre" aria-label={label} tabIndex={0}>
+      <pre
+        className="max-h-96 overflow-auto border bg-muted/40 p-3 pr-12 font-mono text-xs whitespace-pre"
+        aria-label={label}
+        tabIndex={0}
+        onCopy={() => { if (window.getSelection()?.toString().includes(text.trim())) onCopy?.() }}
+      >
         {text}
       </pre>
       <Button
@@ -78,7 +84,7 @@ export function CopyBlock({ text, label }: { text: string; label: string }) {
         className="absolute top-1 right-1"
         aria-label={`Copy ${label}`}
         onClick={() => {
-          void navigator.clipboard?.writeText(text)
+          void navigator.clipboard?.writeText(text).then(onCopy)
           toast.success("Copied")
         }}
       >

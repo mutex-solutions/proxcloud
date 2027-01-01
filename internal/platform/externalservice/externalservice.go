@@ -144,7 +144,11 @@ const SiteDomainKey = "siteDomain"
 
 // PowerDNSService builds the zone service: config apiUrl, serverId, nameservers; secret apiKey.
 func (e *ExternalService) PowerDNSService() (*powerdns.Service, error) {
-	return powerdns.New(str(e.Config["apiUrl"]), str(e.Config["serverId"]), str(e.secretMap()["apiKey"]), strList(e.Config["nameservers"]))
+	s, err := powerdns.New(str(e.Config["apiUrl"]), str(e.Config["serverId"]), str(e.secretMap()["apiKey"]), strList(e.Config["nameservers"]))
+	if err == nil {
+		s.ProviderID = e.ID
+	}
+	return s, err
 }
 
 // TrueNASService builds the share service. The caller closes its client.

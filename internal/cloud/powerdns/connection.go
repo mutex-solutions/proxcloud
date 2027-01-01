@@ -28,11 +28,11 @@ type Check struct {
 func (s *Service) Test(ctx context.Context) (version string, checks []Check, err error) {
 	var server struct{ Version string }
 	err = s.do(ctx, http.MethodGet, "", nil, &server)
-	var ae *apiError
+	status := apiError(err)
 	switch {
-	case errors.As(err, &ae) && (ae.Status == http.StatusUnauthorized || ae.Status == http.StatusForbidden):
-		return "", nil, fmt.Errorf("the server refuses the API key (HTTP %d)", ae.Status)
-	case errors.As(err, &ae) && ae.Status == http.StatusNotFound:
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return "", nil, fmt.Errorf("the server refuses the API key (HTTP %d)", status)
+	case status == http.StatusNotFound:
 		return "", nil, fmt.Errorf("the API has no server with the id %q", s.ServerID)
 	case err != nil:
 		return "", nil, err
@@ -156,19 +156,15 @@ var errNotServed = errors.New("the name server does not serve the zone")
 // soaSerial asks one address for a zone's SOA. Only an authoritative answer counts: a resolver would repeat another
 // server's.
 func soaSerial(ctx context.Context, endpoint, zone string) (uint32, error) {
-	wire, id, err := exchange(ctx, endpoint, zone, dnsmessage.TypeSOA)
+	m, err := QueryFull(ctx, endpoint, zone, dnsmessage.TypeSOA, false)
+	if _, refused := errors.AsType[rcodeError](err); refused {
+		return 0, errNotServed
+	}
 	if err != nil {
 		return 0, err
 	}
-	var m dnsmessage.Message
-	if err := m.Unpack(wire); err != nil {
-		return 0, err
-	}
-	if !m.Response || m.ID != id {
-		return 0, errors.New("not an answer to the question")
-	}
 	i := slices.IndexFunc(m.Answers, func(rr dnsmessage.Resource) bool {
-		return rr.Header.Type == dnsmessage.TypeSOA && strings.EqualFold(rr.Header.Name.String(), zone)
+		return rr.Header.Class == dnsmessage.ClassINET && rr.Header.Type == dnsmessage.TypeSOA && strings.EqualFold(rr.Header.Name.String(), zone)
 	})
 	if !m.Authoritative || m.RCode != dnsmessage.RCodeSuccess || i < 0 {
 		return 0, errNotServed

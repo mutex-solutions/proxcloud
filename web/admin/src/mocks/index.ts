@@ -12,6 +12,7 @@ import "./handlers/metal"
 import "./handlers/setup"
 import "./handlers/platform"
 import "./handlers/blockVolumes"
+import "./handlers/reverseDns"
 import "./handlers/audit"
 
 export function enableMocks() {

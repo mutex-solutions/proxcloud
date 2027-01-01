@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/miekg/dns"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
@@ -77,7 +78,7 @@ func LookupProofTXT(ctx context.Context, resolvers []string, name string) ([]str
 }
 
 func queryProofTXT(ctx context.Context, endpoint, name string) ([]string, error) {
-	wire, id, err := exchange(ctx, endpoint, name, dnsmessage.TypeTXT)
+	wire, id, err := exchange(ctx, endpoint, name, dnsmessage.TypeTXT, true)
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +90,7 @@ func queryProofTXT(ctx context.Context, endpoint, name string) ([]string, error)
 func Query(ctx context.Context, endpoint, name string, typ dnsmessage.Type) ([]dnsmessage.Resource, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	wire, id, err := exchange(ctx, endpoint, name, typ)
+	wire, id, err := exchange(ctx, endpoint, name, typ, true)
 	if err != nil {
 		return nil, err
 	}
@@ -97,8 +98,47 @@ func Query(ctx context.Context, endpoint, name string, typ dnsmessage.Type) ([]d
 	return m.Answers, err
 }
 
+// ErrResolverUnavailable means no connection was made, not that a resolver gave an incomplete answer.
+var ErrResolverUnavailable = errors.New("DNS resolver unavailable")
+
+// QueryFull keeps the reply code and authority section for negative answers. With recursion off it asks a name server directly.
+func QueryFull(ctx context.Context, endpoint, name string, typ dnsmessage.Type, recursive bool) (dnsmessage.Message, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	wire, id, err := exchange(ctx, endpoint, name, typ, recursive)
+	if err != nil {
+		if op, ok := errors.AsType[*net.OpError](err); ok && op.Op == "dial" && !op.Timeout() && ctx.Err() == nil {
+			return dnsmessage.Message{}, ErrResolverUnavailable
+		}
+		return dnsmessage.Message{}, Failure{Op: "query"}
+	}
+	m, err := parseAnswer(wire, id, name, typ)
+	if err == nil {
+		return m, nil
+	}
+	// dnsmessage rejects a literal dot inside a label. Render such dots in an SOA mailbox
+	// as \. for the contact parser, then apply exactly the same response checks.
+	var reply dns.Msg
+	if reply.Unpack(wire) != nil {
+		return m, err
+	}
+	changed := false
+	for _, rr := range append(reply.Answer, reply.Ns...) {
+		if soa, ok := rr.(*dns.SOA); ok && strings.Contains(soa.Mbox, `\.`) {
+			soa.Mbox = strings.ReplaceAll(soa.Mbox, `\.`, `\\.`)
+			changed = true
+		}
+	}
+	if changed {
+		if fixed, packErr := reply.Pack(); packErr == nil {
+			return parseAnswer(fixed, id, name, typ)
+		}
+	}
+	return m, err
+}
+
 // exchange sends one question over TCP and returns the raw answer with the id it must carry. ctx needs a deadline.
-func exchange(ctx context.Context, endpoint, name string, typ dnsmessage.Type) ([]byte, uint16, error) {
+func exchange(ctx context.Context, endpoint, name string, typ dnsmessage.Type, recursive bool) ([]byte, uint16, error) {
 	n, err := dnsmessage.NewName(name)
 	if err != nil {
 		return nil, 0, err
@@ -107,7 +147,7 @@ func exchange(ctx context.Context, endpoint, name string, typ dnsmessage.Type) (
 	if _, err := rand.Read(id[:]); err != nil {
 		return nil, 0, err
 	}
-	q := dnsmessage.Message{Header: dnsmessage.Header{ID: binary.BigEndian.Uint16(id[:]), RecursionDesired: true},
+	q := dnsmessage.Message{Header: dnsmessage.Header{ID: binary.BigEndian.Uint16(id[:]), RecursionDesired: recursive},
 		Questions: []dnsmessage.Question{{Name: n, Type: typ, Class: dnsmessage.ClassINET}}}
 	wire, err := q.Pack()
 	if err != nil {

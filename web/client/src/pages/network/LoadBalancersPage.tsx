@@ -27,6 +27,8 @@ import { isCustomerGatewayNetwork } from "./networkFields"
 import { sameService, useCloudList, useCloudScope, useProjectId, useCanCreate, useLocationForm } from "@/lib/hooks"
 import { ExpiryNote } from "./CertificatesPage"
 import { CertificateDialog } from "./CertificateDialog"
+import { ReverseNames } from "./ReverseName"
+import { useReverseNames } from "./reverse-names"
 import { type LBCertificate, MAX_LISTENER_CERTIFICATES, certificateNames, certificatesKey, fetchCertificates } from "./certificates"
 import type { CloudResource } from "@/lib/types"
 import { useOnChange } from "@/lib/use-on-change"
@@ -427,6 +429,9 @@ export function LoadBalancerDetailPage() {
     refetchInterval: 10000,
     retry: false,
   })
+  // A cluster's balancer has an address for each Service, and those it keeps for one.
+  const reverse = useReverseNames(pid, row.data,
+    [lb?.publicIp, ...(lb?.cluster?.services ?? []).map((s) => s.vip), ...(lb?.cluster?.kept ?? [])].filter((ip) => !!ip) as string[])
   const servers = useCloudList(pid, "SERVER")
   // Only what can be a member: the balancer's own VM never can, nor can another balancer's, nor a server of another
   // location (a member is a VM number of the balancer's own).
@@ -566,6 +571,13 @@ export function LoadBalancerDetailPage() {
             {lb?.statusMessage && <span className="text-muted-foreground" data-testid="lb-status-message">{lb.statusMessage}</span>}
           </CardContent>
         </Card>
+
+        {reverse.addresses.length > 0 && (
+          <Card data-testid="lb-reverse-names">
+            <CardHeader><CardTitle className="text-base">Reverse {reverse.addresses.length > 1 ? "names" : "name"}</CardTitle></CardHeader>
+            <CardContent><ReverseNames pid={pid} reverse={reverse} /></CardContent>
+          </Card>
+        )}
 
         {lb?.ha && (
           <Card data-testid="lb-appliances">

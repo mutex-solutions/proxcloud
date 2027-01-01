@@ -44,6 +44,7 @@ var zoneNameRe = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-
 // Service is one PowerDNS server.
 type Service struct {
 	URL, ServerID, APIKey string
+	ProviderID            string   // the external service, not the server id in the URL
 	Nameservers           []string // the NS records of a new zone, fully qualified
 	HTTP                  *http.Client
 	DNSPort               string // where Test asks the name servers; "" is 53
@@ -112,57 +113,42 @@ type Record struct {
 	ID string `json:"-"`
 }
 
-type apiError struct {
-	Status int
-	Msg    string
-}
-
-func (e *apiError) Error() string { return fmt.Sprintf("powerdns: %d: %s", e.Status, e.Msg) }
-
 // do makes one call. With out it wants a JSON document: an answer that has none, or null, or that breaks off, is an error
 // and never an empty result, because the sync removes rows on the word of an empty list.
 func (s *Service) do(ctx context.Context, method, path string, in, out any) error {
+	failure := Failure{Op: method, ProviderID: s.ProviderID}
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
-			return err
+			return failure
 		}
 		body = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, s.URL+"/api/v1/servers/"+s.ServerID+path, body)
 	if err != nil {
-		return err
+		return failure
 	}
 	req.Header.Set("X-API-Key", s.APIKey)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.HTTP.Do(req)
 	if err != nil {
-		return err
+		if op, ok := errors.AsType[*net.OpError](err); ok && op.Op == "dial" && method == http.MethodPatch {
+			return fmt.Errorf("%w: %w", ErrNotSent, failure)
+		}
+		return failure
 	}
 	defer resp.Body.Close()
-	data, readErr := io.ReadAll(resp.Body)
+	failure.Status = resp.StatusCode
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		var e struct {
-			Error string `json:"error"`
-		}
-		_ = json.Unmarshal(data, &e)
-		if e.Error == "" {
-			e.Error = strings.TrimSpace(string(data))
-		}
-		return &apiError{Status: resp.StatusCode, Msg: e.Error}
+		return failure
 	}
 	if out == nil {
 		return nil
 	}
-	if readErr != nil {
-		return fmt.Errorf("powerdns: the answer broke off: %w", readErr)
-	}
-	if d := bytes.TrimSpace(data); len(d) == 0 || string(d) == "null" {
-		return fmt.Errorf("powerdns: HTTP %d without the data that was asked for", resp.StatusCode)
-	}
-	if err := json.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("powerdns: HTTP %d with an answer that is not from its API: %w", resp.StatusCode, err)
+	data, err := io.ReadAll(resp.Body)
+	if err != nil || bytes.Equal(bytes.TrimSpace(data), []byte("null")) || json.Unmarshal(data, out) != nil {
+		return failure
 	}
 	return nil
 }
@@ -206,6 +192,10 @@ func (s *Service) checkOverlap(ctx context.Context, projectID, name string) erro
 	if err != nil {
 		return err
 	}
+	return s.overlap(all, projectID, name)
+}
+
+func (s *Service) overlap(all []Zone, projectID, name string) error {
 	foreign := slices.Clone(s.Nameservers)
 	for _, z := range all {
 		if z.Account != accountPrefix+projectID {
@@ -249,14 +239,21 @@ func (s *Service) create(ctx context.Context, projectID, name string, authorize 
 	if err := s.CheckAvailable(ctx, projectID, name); err != nil {
 		return nil, err
 	}
+	return s.postZone(ctx, projectID, name, nil, authorize)
+}
+
+func (s *Service) postZone(ctx context.Context, projectID, name string, sets []RRSet, authorize func() error) (*Zone, error) {
 	body := map[string]any{"name": name, "kind": "Native", "account": accountPrefix + projectID, "nameservers": s.Nameservers}
 	soa, err := s.defaultSOA(ctx)
 	if err != nil && !settingsHidden(err) { // before the proof is spent: a later try gets the operator's own SOA
 		return nil, err
 	}
 	if placeholderSOA(soa) {
-		body["rrsets"] = []RRSet{{Name: name, Type: "SOA", TTL: 3600, Records: []Record{
-			{Content: s.Nameservers[0] + " hostmaster." + name + " 0 10800 3600 604800 3600"}}}}
+		sets = append(sets, RRSet{Name: name, Type: "SOA", TTL: 3600, Records: []Record{
+			{Content: s.Nameservers[0] + " hostmaster." + name + " 0 10800 3600 604800 3600"}}})
+	}
+	if len(sets) != 0 {
+		body["rrsets"] = sets
 	}
 	if authorize != nil {
 		if err := authorize(); err != nil {
@@ -265,12 +262,11 @@ func (s *Service) create(ctx context.Context, projectID, name string, authorize 
 	}
 	var z Zone
 	err = s.do(ctx, http.MethodPost, "/zones", body, &z)
-	var ae *apiError
-	if errors.As(err, &ae) && ae.Status == http.StatusConflict {
+	switch apiError(err) {
+	case http.StatusConflict:
 		return nil, zonef("zone %s is already taken", name)
-	}
-	if errors.As(err, &ae) && ae.Status == http.StatusUnprocessableEntity {
-		return nil, zonef("%s", ae.Msg)
+	case http.StatusUnprocessableEntity:
+		return nil, zonef("the DNS server refused the zone or its records")
 	}
 	if err != nil {
 		return nil, err
@@ -278,7 +274,7 @@ func (s *Service) create(ctx context.Context, projectID, name string, authorize 
 	// Two creates can pass the check together and the server takes both. Each one looks again, so an overlap never stays;
 	// when both see it both lose, and a retry settles it.
 	if err := s.checkOverlap(ctx, projectID, name); err != nil {
-		if derr := s.do(ctx, http.MethodDelete, "/zones/"+name, nil, nil); derr != nil {
+		if derr := s.Delete(ctx, projectID, name); derr != nil {
 			return nil, derr
 		}
 		return nil, err
@@ -303,8 +299,7 @@ func (s *Service) defaultSOA(ctx context.Context) (string, error) {
 // settingsHidden reports that the server, or a proxy before it, does not give out its settings: asking again changes
 // nothing. A create then goes on without them. Any other error may be over in a minute.
 func settingsHidden(err error) bool {
-	var ae *apiError
-	return errors.As(err, &ae) && slices.Contains([]int{http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented}, ae.Status)
+	return slices.Contains([]int{http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented}, apiError(err))
 }
 
 // placeholderSOA reports a default that must not reach a zone: PowerDNS ships one that names a server
@@ -314,16 +309,23 @@ func placeholderSOA(content string) bool {
 	return content == "" || strings.HasPrefix(content, "a.misconfigured.")
 }
 
+// PowerDNS encodes a slash in a zone id as =2F, not as a path separator.
+func zonePath(name string) string {
+	return "/zones/" + strings.ReplaceAll(url.PathEscape(NormalizeZone(name)), "%2F", "=2F")
+}
+
 // get reads a zone and proves the project owns it. A zone of another project looks absent.
 func (s *Service) get(ctx context.Context, projectID, name string) (*Zone, error) {
 	var z Zone
-	err := s.do(ctx, http.MethodGet, "/zones/"+NormalizeZone(name), nil, &z)
-	var ae *apiError
-	if errors.As(err, &ae) && ae.Status == http.StatusNotFound {
+	err := s.do(ctx, http.MethodGet, zonePath(name), nil, &z)
+	if apiError(err) == http.StatusNotFound {
 		return nil, zonef("zone not found")
 	}
 	if err != nil {
 		return nil, err
+	}
+	if NormalizeZone(z.Name) != NormalizeZone(name) {
+		return nil, Failure{Op: http.MethodGet, ProviderID: s.ProviderID}
 	}
 	if z.Account != accountPrefix+projectID {
 		return nil, zonef("zone not found")
@@ -500,12 +502,12 @@ func (s *Service) patch(ctx context.Context, zone string, sets ...RRSet) error {
 			sets[i].ChangeType = "DELETE"
 		}
 	}
-	err := s.do(ctx, http.MethodPatch, "/zones/"+zone, map[string]any{"rrsets": sets}, nil)
-	var ae *apiError
-	if errors.As(err, &ae) && ae.Status == http.StatusUnprocessableEntity {
-		return zonef("%s", ae.Msg) // what the server says about bad content is what the user must fix
+	err := s.do(ctx, http.MethodPatch, zonePath(zone), map[string]any{"rrsets": sets}, nil)
+	status := apiError(err)
+	if status == http.StatusUnprocessableEntity || status == http.StatusConflict {
+		return zonef("the DNS server refused the record change; check the record values and any conflicting records")
 	}
-	if op := (*net.OpError)(nil); errors.As(err, &op) && op.Op == "dial" || ae != nil && ae.Status/100 == 4 {
+	if status/100 == 4 {
 		return fmt.Errorf("%w: %w", ErrNotSent, err)
 	}
 	return err
@@ -520,7 +522,7 @@ func (s *Service) Delete(ctx context.Context, projectID, name string) error {
 	if err != nil {
 		return err
 	}
-	return s.do(ctx, http.MethodDelete, "/zones/"+z.Name, nil, nil)
+	return s.do(ctx, http.MethodDelete, zonePath(z.Name), nil, nil)
 }
 
 // ZoneData is the cache row payload.

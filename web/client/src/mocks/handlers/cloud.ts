@@ -1,5 +1,6 @@
 // Cloud resource endpoints: generic list/create/delete + the action verbs.
 import { ApiError } from "@/lib/api"
+import type { PublicAddress } from "@/pages/network/reverse-names"
 import { on } from "../router"
 import { db } from "../db"
 import {
@@ -22,6 +23,33 @@ on("GET /project/:pid/resource-types", () => ({
 }))
 // prj-staging is a site that serves less (handlers/platform.ts): its operator gave the project no public network.
 on("GET /project/:pid/public-networks", ({ params }) => ({ data: params.pid === "prj-staging" ? [] : publicNetworks }))
+// Reverse names: no address takes one, as on a site whose operator has not switched them on. __mockPublicAddresses: a spec's
+// rows, which it may change while its page is open. __mockReverseNames: what the page sent.
+const reverseHooks = globalThis as { __mockPublicAddresses?: PublicAddress[]; __mockReverseNames?: unknown[] }
+function reverseRow({ serviceId, ip }: Record<string, string>, body?: unknown) {
+  ;(reverseHooks.__mockReverseNames ??= []).push(body ?? null)
+  const row = reverseHooks.__mockPublicAddresses?.find((a) => a.serviceId === serviceId && a.ip === ip)
+  if (!row?.reverse) throw new ApiError(404, 404, "Address not found")
+  return row as PublicAddress & { reverse: NonNullable<PublicAddress["reverse"]> }
+}
+on("GET /project/:pid/public-addresses", () => ({ data: structuredClone(reverseHooks.__mockPublicAddresses ?? []) }))
+on("PUT /project/:pid/public-addresses/:serviceId/:ip/reverse", ({ params, opts }) => {
+  const row = reverseRow(params, opts.body)
+  const name = String((opts.body as { name?: string })?.name ?? "").replace(/\.$/, "").toLowerCase()
+  if (!row.reverse.offered) throw new ApiError(409, 409, "Reverse names are not offered on this network")
+  if (!/^([a-z0-9-]+\.)+[a-z][a-z0-9-]+$/.test(name)) throw new ApiError(400, 400, "Enter a full host name, such as mail.example.org")
+  Object.assign(row.reverse, {
+    name, state: "WAITING_FORWARD", kept: false, message: "",
+    todo: [{ id: "forward", kind: "dns", required: true, state: "WAITING", title: `Point ${name} at ${row.ip}`, checkedAt: null,
+      values: [{ label: "Name", value: name }, { label: "Type", value: "A" }, { label: "Value", value: row.ip }] }],
+  })
+  return { data: structuredClone(row) }
+})
+on("DELETE /project/:pid/public-addresses/:serviceId/:ip/reverse", ({ params }) => {
+  const row = reverseRow(params)
+  Object.assign(row.reverse, { name: "", state: "REMOVING", todo: null })
+  return { data: structuredClone(row) }
+})
 on("GET /project/:pid/quota-usage", ({ params, opts }) => {
   const projectQuota = params.pid === "prj-staging"
     ? {
