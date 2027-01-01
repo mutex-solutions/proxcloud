@@ -31,6 +31,7 @@ import (
 	"maps"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -112,6 +113,15 @@ type templateBuild struct {
 	FinishedAt  *time.Time              `json:"finishedAt,omitempty"`
 	SizeBytes   int64                   `json:"sizeBytes,omitempty"` // a snapshot's layer as captured (billed while ready)
 	Registry    *buildRegistryOperation `json:"registryOperation,omitempty"`
+	// Size is that of the sandbox a snapshot was taken from: the template takes it once this build is ready, so a
+	// failed one leaves the snapshot before it as it was.
+	Size *snapshotSize `json:"size,omitempty"`
+}
+
+type snapshotSize struct {
+	CPU       int                 `json:"cpu"`
+	MemoryGiB int                 `json:"memoryGiB"`
+	GPU       *sandbox.GPURequest `json:"gpu,omitempty"`
 }
 
 type sandboxTemplateDoc struct {
@@ -323,6 +333,21 @@ func mergeConcurrent(t, cur *sandboxTemplateDoc) {
 	if t.Tags == nil {
 		t.Tags = map[string]string{}
 	}
+	// A snapshot has the size of its newest ready build (finishSnapshot), so a copy read before that build finished has the
+	// old one. Only a request that adds a build brings a size of its own, and never a GPU.
+	if cur.Kind == "snapshot" {
+		t.GPU = cur.GPU
+		if !slices.ContainsFunc(t.Builds, func(b templateBuild) bool { return cur.build(b.BuildID) == nil }) {
+			t.CPU, t.MemoryGiB = cur.CPU, cur.MemoryGiB
+		}
+	}
+	takeTags := func(cb *templateBuild) {
+		for tg, id := range cur.Tags {
+			if id == cb.BuildID {
+				t.Tags[tg] = id
+			}
+		}
+	}
 	finished := func(b *templateBuild) bool { return b.Status == sandbox.BuildReady || b.Status == sandbox.BuildError }
 	for i := range t.Builds {
 		b := &t.Builds[i]
@@ -348,11 +373,7 @@ func mergeConcurrent(t, cur *sandboxTemplateDoc) {
 				b.Diagnostics, b.Logs = diagnostics, logs
 			}
 			if !wasFinished && cb.Status == sandbox.BuildReady {
-				for tg, id := range cur.Tags {
-					if id == cb.BuildID {
-						t.Tags[tg] = id
-					}
-				}
+				takeTags(cb)
 			}
 			continue
 		}
@@ -362,17 +383,14 @@ func mergeConcurrent(t, cur *sandboxTemplateDoc) {
 		if cb := cur.build(b.BuildID); cb != nil && finished(cb) {
 			*b = *cb
 			if cb.Status == sandbox.BuildReady {
-				for tg, id := range cur.Tags {
-					if id == cb.BuildID {
-						t.Tags[tg] = id
-					}
-				}
+				takeTags(cb)
 			}
 		}
 	}
 	for _, cb := range cur.Builds {
 		if t.build(cb.BuildID) == nil {
 			t.Builds = append(t.Builds, cb)
+			takeTags(&cb)
 		}
 	}
 	sort.SliceStable(t.Builds, func(i, j int) bool {

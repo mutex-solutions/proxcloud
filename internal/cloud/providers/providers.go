@@ -218,6 +218,13 @@ func reconcileListed(ctx context.Context, p Provider, repo *cloud.Repo, serviceI
 			verified[cr.ID] = cr
 		}
 	}
+	// A sandbox is archived as of now, after the list that showed it gone, not as of the sync's start: a sync that started
+	// in between may have listed it while it was there, and only a later archive stops that one from writing a second row
+	// of the same run (WasUserDeletedAfter). The charge does not move: it stops at the row's own end.
+	archivedAt := now
+	if p.Type() == cloud.TypeSandbox {
+		archivedAt = time.Now().UTC()
+	}
 	archive := func(cr *cloud.CloudResource) (bool, error) {
 		if verified != nil {
 			proof, ok := verified[cr.ID]
@@ -226,7 +233,7 @@ func reconcileListed(ctx context.Context, p Provider, repo *cloud.Repo, serviceI
 			}
 			return repo.DeleteAndArchiveIfUnchanged(ctx, &proof, now)
 		}
-		if err := repo.DeleteAndArchive(ctx, cr, now); errors.Is(err, cloud.ErrDatabaseRegistration) || errors.Is(err, cloud.ErrDatabaseDeleting) || errors.Is(err, cloud.ErrClusterLifecycle) {
+		if err := repo.DeleteAndArchive(ctx, cr, archivedAt); errors.Is(err, cloud.ErrDatabaseRegistration) || errors.Is(err, cloud.ErrDatabaseDeleting) || errors.Is(err, cloud.ErrClusterLifecycle) {
 			return false, nil // a missing Application is not a registered database deletion
 		} else if err != nil {
 			return false, err

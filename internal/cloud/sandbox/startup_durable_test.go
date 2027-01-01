@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
 )
 
@@ -35,7 +37,7 @@ func (f *readyCASAPI) GetCR(ctx context.Context, g, v, p, ns, name string) (map[
 func (f *readyCASAPI) MergePatchCR(ctx context.Context, g, v, p, ns, name string, patch map[string]any) (map[string]any, error) {
 	obj := f.crs[ns+"/"+name]
 	if digStr(patch, "metadata", "uid") != digStr(obj, "metadata", "uid") || digStr(patch, "metadata", "resourceVersion") != digStr(obj, "metadata", "resourceVersion") {
-		return nil, errors.New("conflict")
+		return nil, &kamajik8s.APIError{Status: http.StatusConflict, Message: "conflict"}
 	}
 	if f.failFinal && digStr(patch, "metadata", "annotations", AnnotationRunningSince) != "" {
 		return nil, errors.New("temporary lifetime patch failure")

@@ -158,10 +158,10 @@ func (c *sbxCluster) MergePatchCR(_ context.Context, _, _, _, ns, name string, p
 	if meta, ok := patch["metadata"].(map[string]any); ok {
 		current := obj["metadata"].(map[string]any)
 		if uid, ok := meta["uid"]; ok && uid != current["uid"] {
-			return nil, fmt.Errorf("UID precondition")
+			return nil, &kamajik8s.APIError{Status: http.StatusConflict, Message: "UID precondition"}
 		}
 		if rv, ok := meta["resourceVersion"]; ok && rv != current["resourceVersion"] {
-			return nil, fmt.Errorf("resourceVersion precondition")
+			return nil, &kamajik8s.APIError{Status: http.StatusConflict, Message: "resourceVersion precondition"}
 		}
 	}
 	for _, top := range []string{"spec", "metadata"} {

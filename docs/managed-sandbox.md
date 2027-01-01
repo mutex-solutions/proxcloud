@@ -891,6 +891,29 @@ Projects → Quota). Each absent key falls back to the provider's `config.sandbo
 project (not the cache), and the namespace ResourceQuota carries the same numbers as the backstop for two creates at
 once. The provider's per-sandbox limits (`config.sandbox.limits`: 8 vCPU, 32 GiB, 1 GPU by default) apply first.
 
+**Disk.** Every sandbox pod requests 1 GiB of `ephemeral-storage` and is limited to 10 GiB (`sandbox.DiskLimitGiB`), the
+same for CPU and GPU sandboxes, built-in and custom templates, and sandboxes started again from a saved record. It is
+a constant, not a setting. The limit counts what the sandbox writes to its own filesystem and its logs, not its image.
+Past it the kubelet evicts the pod, so one tenant cannot fill a disk that others share. The requests are small on
+purpose: limits may add up to more than a machine's disk. Plan for 1 GiB of disk per sandbox beside the images, and
+more where tenants write a lot. The ResourceQuota does not name the disk. A sandbox created before this limit runs on
+without it until it ends; nothing is restarted.
+
+The limit works only where the kubelet sees what a gVisor sandbox writes. runsc keeps the writes of the root filesystem
+in a file inside the container's own directory by default (`overlay2 = "root:self"`), which the kubelet counts. Do not
+point that overlay at memory or at another directory in `runsc.toml`.
+
+An evicted sandbox ends. The sandbox controller sets the condition `Finished`; the next call that reads the sandbox
+(the minutely sync, a list, a get, an action) records the end on its custom resource: when its container stopped, as
+the pod says (else when the controller saw it), and the reason. The same patch sets `operatingMode: Suspended`, which
+removes the failed pod and keeps the controller from starting a new one. The row is `DELETED` with that `endedAt` and an
+`endReason`, billing stops there, and the sandbox is removed 10 minutes later so the reason can be read. A delete that
+is the first to see the end saves it on the row before it removes the sandbox. Until the sandbox is removed it
+still counts against the project's number of sandboxes, unless it is deleted. The actions (`EXEC`, `SET_TIMEOUT`,
+`SET_NETWORK`, `GET_LOGS`, `GET_ACCESS`) and the E2B API answer 404 with the reason. A pod that fails for another reason
+(the machine is short of disk or memory, or shuts down) ends the same way with a general reason; the kubelet's own words
+are in the portal's log line `sandbox: ended before its time`.
+
 ### 3.4 Suspension (D9)
 
 Create, `EXEC` and `SET_TIMEOUT` pass `refuseNewUsage` (`cloudAction`'s allow-list from #84 refuses `EXEC`,
@@ -1677,6 +1700,7 @@ Managed Services sets up digest imports and RUN builds by itself, from two switc
 - **Registry.** Both use the installation's own [container registry](managed-services.md#container-registry), which the Apply pairs with the sandbox provider. Turning on the registry alone enables neither. You enter no registry password.
 - **Projects.** A project needs both services attached in the same location.
 - **RUN builds need no bucket.** They start from the location's pinned `base` or a ready project template. COPY and named snapshots stay off.
+- **The size of an import** is limited to 30 GiB as compressed layers. What they unpack to is not checked: an import copies or only verifies the layers and never unpacks them, and counting would mean reading every layer once more, decompressed on the worker's one CPU. Allow only source repositories whose images you trust not to fill a sandbox machine's disk.
 - **Turning a switch off** stops new imports or builds. Accepted builds finish, and existing templates and their image pulls stay available.
 
 On either kind of site, **Sandboxes → Templates** gives a reason for each action that is unavailable. API clients read `buildReason`, `importReason` and `snapshotCaptureReason` from `GET /api/v1/project/{id}/sandbox-templates/capabilities` for the selected provider (`x-service-id`). These settings checks are not proof that a build will pass its quota and runtime checks. The rest of this section describes the installer's setup.
@@ -1892,7 +1916,9 @@ the 20-template limit). Taking one:
    after a resume.
 2. The portal streams it into the provider's build bucket (one PUT up to 16 MiB, else multipart, `UNSIGNED-PAYLOAD`)
    and reads it as a gzip tar while it uploads. A capture that is not a whole archive fails the call while the sandbox
-   still runs.
+   still runs. So does one that unpacks to more than 20 GiB (`maxSnapshotBytes`, twice a sandbox's disk; a sparse file
+   counts with its full size), with 400: a layer is unpacked on the machine that starts a sandbox from it, outside every
+   pod's disk limit, and its archive can be a thousand times smaller.
 3. A pod in `sbx-build` fetches it with a presigned GET and `crane append`s it as one layer onto the image the sandbox
    ran, pushing `<templateRegistry>/<project>/<template>:<build>` with the project's build account (section 7.2). No
    customer code runs in that pod. It requests 2 GiB of disk and may use 30 GiB: a 30 GiB request schedules on no
@@ -1903,7 +1929,8 @@ The capture (exec and upload, seconds) happens in the request; for a named snaps
 background, and whoever sees its pod finish first records it (the request's follower, a waiting resume or create, the
 build status read, or job `sandboxBuildSync` after an API restart). The layer in the bucket goes with the pod. The size
 billed is the size of the archive as uploaded, counted while it is checked. A named snapshot taken again keeps only its
-newest ready build: the previous one leaves the record, and the registry prune deletes its image (section 7.4).
+newest ready build: the previous one leaves the record, and the registry prune deletes its image (section 7.4). Its
+CPU, memory and GPU change with that build too, so a capture that fails leaves the snapshot as it was.
 
 ### 8.2 Pause, resume, fork
 

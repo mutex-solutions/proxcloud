@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strconv"
@@ -45,7 +46,7 @@ type K8sAPI interface {
 
 // Logs returns the newest lines of the sandbox's output (envd + start command), timestamped.
 func (s *Service) Logs(ctx context.Context, projectID, id string, tailLines int) (string, error) {
-	if _, err := s.get(ctx, projectID, id); err != nil {
+	if _, err := s.notEnded(ctx, projectID, id); err != nil {
 		return "", err
 	}
 	return s.api.PodLogs(ctx, NamespaceFor(projectID), id, "main", tailLines)
@@ -412,6 +413,9 @@ func (s *Service) SetNetwork(ctx context.Context, projectID, id string, n *Netwo
 	if err := n.Validate(); err != nil {
 		return err
 	}
+	if _, err := s.notEnded(ctx, projectID, id); err != nil {
+		return err
+	}
 	if err := s.applyEgress(ctx, projectID, id, n); err != nil {
 		return err
 	}
@@ -435,7 +439,7 @@ type Access struct {
 
 // AccessFor returns the sandbox's tokens and network policy.
 func (s *Service) AccessFor(ctx context.Context, projectID, id string) (*Access, error) {
-	obj, err := s.get(ctx, projectID, id)
+	obj, err := s.notEnded(ctx, projectID, id)
 	if err != nil {
 		return nil, err
 	}
@@ -523,8 +527,11 @@ func (s *Service) GetSandbox(ctx context.Context, projectID, id string) (map[str
 	if err := s.pinRunningSince(ctx, obj); err != nil {
 		return nil, err
 	}
+	if err := s.recordEnd(ctx, obj); err != nil {
+		return nil, err
+	}
 	data := s.observed(sandboxData(obj))
-	if data["ready"] != true {
+	if data["ready"] != true && data["status"] != StatusDeleted {
 		pod, err := s.api.GetCore(ctx, "pods", NamespaceFor(projectID), id)
 		if err != nil {
 			return nil, err
@@ -641,6 +648,143 @@ func (s *Service) pinRunningSince(ctx context.Context, obj map[string]any) error
 	return ctx.Err()
 }
 
+// AnnotationEndReason is why a sandbox ended before its time, in public words; AnnotationEndedAt is when (recordEnd).
+const (
+	AnnotationEndReason = "proxcloud.io/end-reason"
+	AnnotationEndedAt   = "proxcloud.io/ended-at"
+)
+
+// endedKeep is how long a sandbox that ended before its time stays readable with its reason; then the cluster removes it.
+const endedKeep = 10 * time.Minute
+
+// patchTries is how often a patch is made again from a new read, when the sandbox changed since the last one.
+const patchTries = 5
+
+// failedAt is when the pod of a sandbox that had started ended for good ("" while it has not). An eviction over the
+// disk limit is the usual case. The recorded end stands whatever the controller says later.
+func failedAt(obj map[string]any) string {
+	if at := digStr(obj, "metadata", "annotations", AnnotationEndedAt); at != "" {
+		return at
+	}
+	if digStr(obj, "metadata", "annotations", AnnotationRunningSince) == "" || !conditionTrue(obj, "Finished") {
+		return ""
+	}
+	return conditionTransition(obj, "Finished")
+}
+
+// exitedAt is when the sandbox's main container stopped. The condition Finished carries the time the controller saw
+// it, which can be minutes later; it is taken only when the pod has no time that fits.
+func exitedAt(obj, pod map[string]any) string {
+	seen := conditionTransition(obj, "Finished")
+	since, err := time.Parse(time.RFC3339, digStr(obj, "metadata", "annotations", AnnotationRunningSince))
+	until, err2 := time.Parse(time.RFC3339, seen)
+	if err != nil || err2 != nil {
+		return seen
+	}
+	cs, _ := dig(pod, "status", "containerStatuses").([]any)
+	for _, c := range cs {
+		m, _ := c.(map[string]any)
+		at, err := time.Parse(time.RFC3339, digStr(m, "state", "terminated", "finishedAt"))
+		if str(m["name"]) == "main" && err == nil && !at.Before(since) && !at.After(until) {
+			return at.UTC().Format(time.RFC3339)
+		}
+	}
+	return seen
+}
+
+// recordEnd writes once when and why a sandbox's pod ended, and moves the sandbox's removal up to endedKeep from now, so
+// a dead one does not hold the project's quota until its timeout. The controller would start a new pod once the failed
+// one is gone: the same patch suspends the sandbox, which removes the pod and starts none.
+func (s *Service) recordEnd(ctx context.Context, obj map[string]any) error {
+	ns, name, uid := digStr(obj, "metadata", "namespace"), digStr(obj, "metadata", "name"), digStr(obj, "metadata", "uid")
+	for try := 1; failedAt(obj) != "" && digStr(obj, "metadata", "annotations", AnnotationEndReason) == ""; try++ {
+		pod, err := s.api.GetCore(ctx, "pods", ns, name)
+		if err != nil {
+			return err
+		}
+		spec := map[string]any{"operatingMode": "Suspended"}
+		remove := s.now().Add(endedKeep)
+		if cur, err := time.Parse(time.RFC3339, digStr(obj, "spec", "shutdownTime")); err != nil || remove.Before(cur) {
+			spec["shutdownTime"] = remove.UTC().Format(time.RFC3339)
+		}
+		// Against the state just read: another replica may have recorded the end and the pod may be gone since.
+		now, err := s.api.MergePatchCR(ctx, CRGroup, CRVersion, CRPlural, ns, name, map[string]any{"spec": spec, "metadata": map[string]any{
+			"uid": uid, "resourceVersion": digStr(obj, "metadata", "resourceVersion"),
+			"annotations": map[string]any{AnnotationEndReason: failureReason(pod), AnnotationEndedAt: exitedAt(obj, pod)}}})
+		if err == nil { // the pod goes now, and with it the kubelet's own words
+			slog.Warn("sandbox: ended before its time", "namespace", ns, "sandbox", name, "reason", digStr(pod, "status", "reason"), "message", digStr(pod, "status", "message"))
+		} else if kamajik8s.Conflict(err) && try < patchTries {
+			if now, err = s.api.GetCR(ctx, CRGroup, CRVersion, CRPlural, ns, name); err == nil && digStr(now, "metadata", "uid") != uid {
+				err = ErrNotFound
+			}
+		}
+		if err != nil {
+			return err
+		}
+		for k, v := range now {
+			obj[k] = v
+		}
+	}
+	return nil
+}
+
+// notEnded is get for what needs a sandbox that has not ended: the first call that finds it ended records the end, and
+// every one answers EndedError.
+func (s *Service) notEnded(ctx context.Context, projectID, id string) (map[string]any, error) {
+	obj, err := s.get(ctx, projectID, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.recordEnd(ctx, obj); err != nil {
+		return nil, err
+	}
+	if err := Ended(sandboxData(obj)); err != nil {
+		return nil, err
+	}
+	return obj, nil
+}
+
+// patchNotEnded patches a sandbox that has not ended with what change makes of its state, and only that state: when it
+// changed meanwhile, it is read again, so a patch never gives a sandbox that just ended a new end.
+func (s *Service) patchNotEnded(ctx context.Context, projectID, id string, change func(cur map[string]any) (map[string]any, error)) (map[string]any, error) {
+	once := func() (map[string]any, error) {
+		cur, err := s.notEnded(ctx, projectID, id)
+		if err != nil {
+			return nil, err
+		}
+		patch, err := change(cur)
+		if err != nil {
+			return nil, err
+		}
+		meta, _ := patch["metadata"].(map[string]any)
+		if meta == nil {
+			meta = map[string]any{}
+			patch["metadata"] = meta
+		}
+		meta["uid"], meta["resourceVersion"] = digStr(cur, "metadata", "uid"), digStr(cur, "metadata", "resourceVersion")
+		return s.api.MergePatchCR(ctx, CRGroup, CRVersion, CRPlural, NamespaceFor(projectID), id, patch)
+	}
+	obj, err := once()
+	for try := 1; kamajik8s.Conflict(err) && try < patchTries; try++ {
+		obj, err = once()
+	}
+	return obj, err
+}
+
+// EndedError: the sandbox ended before its time and is only kept to say why. It reads as ErrNotFound.
+type EndedError struct{ Reason string }
+
+func (e *EndedError) Error() string { return "the sandbox ended: " + e.Reason }
+func (e *EndedError) Unwrap() error { return ErrNotFound }
+
+// Ended is the EndedError of a payload whose sandbox ended before its time, else nil.
+func Ended(d map[string]any) error {
+	if d["status"] != StatusDeleted {
+		return nil
+	}
+	return &EndedError{Reason: str(d["endReason"])}
+}
+
 // DeleteSandbox deletes one sandbox. Already gone = success.
 func (s *Service) DeleteSandbox(ctx context.Context, projectID, id string) error {
 	if _, err := s.get(ctx, projectID, id); err != nil {
@@ -655,26 +799,24 @@ func (s *Service) DeleteSandbox(ctx context.Context, projectID, id string) error
 // SetTimeout moves the sandbox's end to now+timeoutSeconds (keepalive / shorten). An auto-pause
 // sandbox moves its end-at, and its shutdownTime to end-at + AutoPauseGrace.
 func (s *Service) SetTimeout(ctx context.Context, projectID, id string, timeoutSeconds int) (map[string]any, error) {
-	cur, err := s.get(ctx, projectID, id)
-	if err != nil {
-		return nil, err
-	}
-	if !conditionTrue(cur, "Ready") && digStr(cur, "metadata", "annotations", AnnotationStartupPending) == "true" {
-		return nil, ErrNotRunning
-	}
-	if err := s.pinRunningSince(ctx, cur); err != nil {
-		return nil, err
-	}
-	shutdown, err := ShutdownTimeFor(s.cfg, s.now(), timeoutSeconds)
-	if err != nil {
-		return nil, err
-	}
-	patch := map[string]any{"spec": map[string]any{"shutdownTime": shutdown.Format(time.RFC3339)}}
-	if digStr(cur, "metadata", "annotations", AnnotationAutoPause) == "true" {
-		patch["metadata"] = map[string]any{"annotations": map[string]any{AnnotationEndAt: shutdown.Format(time.RFC3339)}}
-		patch["spec"] = map[string]any{"shutdownTime": shutdown.Add(AutoPauseGrace).Format(time.RFC3339)}
-	}
-	obj, err := s.api.MergePatchCR(ctx, CRGroup, CRVersion, CRPlural, NamespaceFor(projectID), id, patch)
+	obj, err := s.patchNotEnded(ctx, projectID, id, func(cur map[string]any) (map[string]any, error) {
+		if !conditionTrue(cur, "Ready") && digStr(cur, "metadata", "annotations", AnnotationStartupPending) == "true" {
+			return nil, ErrNotRunning
+		}
+		if err := s.pinRunningSince(ctx, cur); err != nil {
+			return nil, err
+		}
+		shutdown, err := ShutdownTimeFor(s.cfg, s.now(), timeoutSeconds)
+		if err != nil {
+			return nil, err
+		}
+		patch := map[string]any{"spec": map[string]any{"shutdownTime": shutdown.Format(time.RFC3339)}}
+		if digStr(cur, "metadata", "annotations", AnnotationAutoPause) == "true" {
+			patch["metadata"] = map[string]any{"annotations": map[string]any{AnnotationEndAt: shutdown.Format(time.RFC3339)}}
+			patch["spec"] = map[string]any{"shutdownTime": shutdown.Add(AutoPauseGrace).Format(time.RFC3339)}
+		}
+		return patch, nil
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -683,13 +825,14 @@ func (s *Service) SetTimeout(ctx context.Context, projectID, id string, timeoutS
 
 // ShutdownAt sets the time the cluster removes the sandbox (spec.shutdownTime), outside the timeout limits: a pause
 // holds a sandbox past its end until its image is ready, and puts the old time back if the pause fails. Its end-at
-// (autoPause) stays as it is.
+// (autoPause) stays as it is. One that ended keeps its removal (recordEnd): there is nothing left to hold.
 func (s *Service) ShutdownAt(ctx context.Context, projectID, id string, t time.Time) error {
-	if _, err := s.get(ctx, projectID, id); err != nil {
-		return err
+	_, err := s.patchNotEnded(ctx, projectID, id, func(map[string]any) (map[string]any, error) {
+		return map[string]any{"spec": map[string]any{"shutdownTime": t.UTC().Format(time.RFC3339)}}, nil
+	})
+	if ended := (*EndedError)(nil); errors.As(err, &ended) {
+		return nil
 	}
-	_, err := s.api.MergePatchCR(ctx, CRGroup, CRVersion, CRPlural, NamespaceFor(projectID), id,
-		map[string]any{"spec": map[string]any{"shutdownTime": t.UTC().Format(time.RFC3339)}})
 	return err
 }
 
@@ -736,7 +879,7 @@ func (s *Service) Exec(ctx context.Context, projectID, id string, cmd []string, 
 	if timeout > MaxExecTimeout {
 		return nil, fmt.Errorf("%w: timeoutSeconds must be at most %d", ErrBadExec, int(MaxExecTimeout.Seconds()))
 	}
-	obj, err := s.get(ctx, projectID, id)
+	obj, err := s.notEnded(ctx, projectID, id)
 	if err != nil {
 		return nil, err
 	}
@@ -826,6 +969,9 @@ func (s *Service) ListSandboxes(ctx context.Context, projectID string) (map[stri
 			if err := s.pinRunningSince(ctx, it); err != nil {
 				return nil, err
 			}
+			if err := s.recordEnd(ctx, it); err != nil {
+				return nil, err
+			}
 			out[id] = s.observed(sandboxData(it))
 		}
 	}
@@ -885,6 +1031,13 @@ func sandboxData(obj map[string]any) map[string]any {
 	}
 	if digStr(obj, "metadata", "annotations", AnnotationRuntimeSeconds) != "" {
 		d["runtimeClock"] = "ready"
+	}
+	if at := failedAt(obj); at != "" { // billed up to here; the row stays until the cluster removes the sandbox (recordEnd)
+		reason := digStr(obj, "metadata", "annotations", AnnotationEndReason)
+		if reason == "" {
+			reason = failureReason(nil)
+		}
+		d["status"], d["endedAt"], d["shutdownTime"], d["endReason"] = StatusDeleted, at, at, reason
 	}
 	if created := digStr(obj, "metadata", "creationTimestamp"); created != "" {
 		d["startedAt"] = created

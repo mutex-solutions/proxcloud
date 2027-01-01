@@ -107,7 +107,7 @@ tags and aliases, and the delete of a template. Lists, logs and metrics are not 
 | `GET /health` | yes | |
 | `POST /sandboxes`, `POST /v2/sandboxes` | partial | `templateID` (a built-in template), `timeout` (1 s up to the provider's maximum, 24 h by default; 300 s when not sent), `metadata`, `envVars`, `network`, `allow_internet_access`. Returns once the sandbox is ready (envd up, the template's ready command passed); all templates use phased startup (default total/scheduling/pull/runtime 900/120/720/600 s, hard total 1800 s), bounded by caller cancellation. Runtime TTL starts once at the first committed Ready, not at create. A finite provisional startup+runtime deadline protects a crashed request; late cache/access reads cannot return usable success. Failure removes the sandbox and answers 503. `secure` is ignored (envd always requires its token). `autoPause`/`autoResume` promises are currently held with 403; invalid memory/configuration requests retain 400 precedence. `volumeMounts` → 400; `mcp` must be an object (the SDK starts the gateway in an `mcp-gateway` sandbox; the API never stores or logs it). `iam` and `Idempotency-Key` are ignored. ProxCloud extensions: `cpuCount`, `memoryMB` (rounded up to whole GiB), `gpu {model, count}` (no GPU nodes before SB9) |
 | `GET /sandboxes`, `GET /v2/sandboxes` | partial | `metadata` and `state` filters; running and paused sandboxes; one page holds everything, so `nextToken` is never set |
-| `GET /sandboxes/{id}` | yes | `diskSizeMB` is 0 |
+| `GET /sandboxes/{id}` | yes | `diskSizeMB` is 0; a sandbox may write 10 GiB. One that wrote more has ended: 404 with the reason for 10 minutes, and it is in no list |
 | `DELETE /sandboxes/{id}` | yes | |
 | `POST /sandboxes/{id}/timeout` | yes | |
 | `POST /sandboxes/{id}/refreshes` | yes | |
@@ -115,7 +115,7 @@ tags and aliases, and the delete of a template. Lists, logs and metrics are not 
 | `PUT /sandboxes/{id}/network` | partial | `allowOut` / `denyOut` / `dnsServers`. `egressProxy`, `rules`, `maskRequestHost`, `httpsPorts` → 400. `allowPublicTraffic` only at create |
 | `GET /sandboxes/{id}/logs`, `/v2/…/logs` | partial | The sandbox's stdout/stderr (envd and the template's start command), newest 1000 lines; no `start`/`limit` or cursor |
 | `GET /sandboxes/{id}/metrics`, `GET /sandboxes/metrics` | partial | Always empty |
-| `POST /sandboxes/{id}/pause`, `/resume`, `/snapshots`, `/fork`, `GET /snapshots` | partial | Named filesystem snapshots remain templates of the project, billed per GB-hour until deleted; named-snapshot CREATE may answer 503 while assembly is pending. Managed pause/resume/fork are currently held with 403; invalid memory/count/timeout checks still precede admission |
+| `POST /sandboxes/{id}/pause`, `/resume`, `/snapshots`, `/fork`, `GET /snapshots` | partial | Named filesystem snapshots remain templates of the project, billed per GB-hour until deleted; changed files of more than 20 GiB unpacked → 400; named-snapshot CREATE may answer 503 while assembly is pending. Managed pause/resume/fork are currently held with 403; invalid memory/count/timeout checks still precede admission |
 
 ### Templates
 

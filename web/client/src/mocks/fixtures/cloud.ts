@@ -322,6 +322,14 @@ export function seedCloudResources(): CloudResource[] {
       node_groups: [group("workers", 1, 0, { code: "waiting_control_plane", since: minutesAgo(25), machines: 1, attention: false })],
     }),
 
+    // A sandbox that went over its disk limit, as the list shows it for its last minutes.
+    ...((globalThis as { __mockEndedSandbox?: boolean }).__mockEndedSandbox
+      ? [res("SANDBOX", "filled-up", {
+          name: "filled-up", template: "base", cpu: 1, memoryGiB: 2, egressBandwidth: "100M", status: "DELETED", ready: false,
+          startedAt: minutesAgo(20), endedAt: minutesAgo(2), shutdownTime: minutesAgo(2), endReason: "it wrote more than the 10 GiB of disk a sandbox may use",
+        }, { serviceId: "svc-sandbox-1" })]
+      : []),
+
     res("SERVER_GROUP", "web-anti-affinity", {
       serverGroup: { name: "web-anti-affinity", policy: "anti-affinity", policies: ["anti-affinity"], members: [] },
     }),
