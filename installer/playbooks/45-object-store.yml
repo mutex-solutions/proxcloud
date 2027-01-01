@@ -108,7 +108,7 @@
       failed_when: false
       register: pc_rustfs_have
     - name: Install the pinned binary
-      when: version not in pc_rustfs_have.stdout | default('')
+      when: (pc_rustfs_have.stdout | default('')).split()[:2] != ['rustfs', version]
       ansible.builtin.shell: |
         set -eu
         curl -fsSLo /tmp/rustfs.zip https://github.com/rustfs/rustfs/releases/download/{{ version }}/rustfs-linux-x86_64-musl-v{{ version }}.zip

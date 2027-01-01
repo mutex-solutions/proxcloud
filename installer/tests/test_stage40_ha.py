@@ -294,7 +294,8 @@ class Templates(unittest.TestCase):
         self.assertIs(self.templar(True, pc_ver={"proxcloud": "v0.19.1"}).template("{{ " + expression + " }}"), False)
         self.assertIs(self.templar("off").template("{{ " + tasks[before]["when"] + " }}"), False)
         consoles = tasks[names.index("Wait for the consoles and Keycloak")]["ansible.builtin.shell"]
-        self.assertTrue(templar.template(consoles).startswith("set -eu\nk3s kubectl"))
+        for mode in (True, "off"):  # without it only the last rollout of the script counts
+            self.assertTrue(self.templar(mode).template(consoles).startswith("set -eu\nk3s kubectl"), mode)
 
     def test_rollback_paths(self):
         transition = yaml.safe_load((BOOKS / "tasks/stage40-transition.yml").read_text())

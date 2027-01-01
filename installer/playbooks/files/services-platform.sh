@@ -72,22 +72,16 @@ up proxmox-csi oci://ghcr.io/sergelogvinov/charts/proxmox-csi-plugin --version "
   --set 'node.tolerations[0].operator=Exists'
 
 log cluster api
-# Empty on purpose: a manager-level credential silently wins over every ProxmoxCluster.credentialsRef,
-# which is what makes CAPMOX answer "not authorized to access endpoint" with the wrong token.
-export PROXMOX_URL="" PROXMOX_TOKEN="" PROXMOX_SECRET=""
 export EXP_CLUSTER_RESOURCE_SET=true
-if ! kubectl get deploy -n capi-system capi-controller-manager >/dev/null 2>&1; then
-  clusterctl init --core "cluster-api:$CAPI_VERSION" --bootstrap "kubeadm:$CAPI_VERSION" \
-    --control-plane "kamaji:$KAMAJI_CP_VERSION" --infrastructure "proxmox:$CAPMOX_VERSION" \
-    --ipam "in-cluster:$IPAM_VERSION" --addon "helm:$CAAPH_VERSION" --wait-providers
-fi
+sh "$BUNDLE/capi-init.sh" --core "cluster-api:$CAPI_VERSION" --bootstrap "kubeadm:$CAPI_VERSION" \
+  --control-plane "kamaji:$KAMAJI_CP_VERSION" --infrastructure "proxmox:$CAPMOX_VERSION" \
+  --ipam "in-cluster:$IPAM_VERSION" --addon "helm:$CAAPH_VERSION"
 # The same provider version at this release's image (versions.yml, capmox_image): the upstream v0.9.2 image deletes no
 # machine on pve-manager 9.2.30 and later. Outside the install above, so an older cluster gets it too; an equal image
 # changes nothing. A pending pin (no tag has published the build yet) leaves the upstream image.
 case "$CAPMOX_IMAGE" in
   *@sha256:*)
-    kubectl -n capmox-system set image deploy/capmox-controller-manager "manager=$CAPMOX_IMAGE"
-    kubectl -n capmox-system rollout status deploy/capmox-controller-manager --timeout=300s ;;
+    kubectl -n capmox-system set image deploy/capmox-controller-manager "manager=$CAPMOX_IMAGE" ;;
 esac
 # Upstream's 128Mi kills these two when the cluster holds many Secrets, which both keep in memory (#1094; the value is
 # providerMemory of internal/platformlife/capmox.go). Only upstream's own limit is replaced.
@@ -118,6 +112,17 @@ up kamaji kamaji --repo https://clastix.github.io/charts --version 0.0.0+latest 
   --set image.tag="$KAMAJI_IMAGE_TAG" --set image.pullPolicy=IfNotPresent --set kamaji-etcd.deploy=false --set defaultDatastoreName=default \
   --set-string resources.limits.cpu=1 --set resources.limits.memory=1Gi \
   --set resources.requests.cpu=100m --set resources.requests.memory=128Mi --set telemetry.disabled=true
+
+log cluster api providers
+# Here and not above: the kamaji provider watches the kinds that the kamaji charts bring, and the image and the memory above
+# may be what a provider that is down needs. A Deployment scaled to zero counts as rolled out, so its replicas are counted too.
+for d in capi-system/capi-controller-manager capi-kubeadm-bootstrap-system/capi-kubeadm-bootstrap-controller-manager \
+  kamaji-system/capi-kamaji-controller-manager capmox-system/capmox-controller-manager \
+  capi-ipam-in-cluster-system/capi-ipam-in-cluster-controller-manager caaph-system/caaph-controller-manager; do
+  kubectl -n "${d%/*}" rollout status "deploy/${d#*/}" --timeout=300s
+  n=$(kubectl -n "${d%/*}" get deploy "${d#*/}" -o jsonpath='{.status.availableReplicas}')
+  [ "${n:-0}" -gt 0 ] || { echo "$d has no running replica: scale it up, then run this stage again" >&2; exit 1; }
+done
 
 log argocd
 up argocd oci://ghcr.io/argoproj/argo-helm/argo-cd --version "$ARGOCD_VERSION" -n argocd --create-namespace \

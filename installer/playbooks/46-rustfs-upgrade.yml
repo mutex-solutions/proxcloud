@@ -1,5 +1,5 @@
 # make rustfs-upgrade VERSION=x.y.z (plan S20): read the release notes and the GHSA feed first, add the
-# release digest to versions.yml, then: stop -> VM snapshot -> install -> verify. `make rustfs-rollback`
+# release digest to versions.yml, then: download and check -> stop -> VM snapshot -> install -> verify. `make rustfs-rollback`
 # restores the snapshot, binary and data together. Mode vm only; on truenas-app the catalog moves the
 # version. The data disk snapshots on any store: qcow2 on NFS, native on ZFS and Ceph.
 - name: Prepare
@@ -26,14 +26,71 @@
         ansible_ssh_common_args: "{{ pc.mgmt.ssh_common_args }}"
       changed_when: false
 
-- name: Stop RustFS for a consistent snapshot
+# Nothing stops before the new binary is here and checked. A repeated VERSION that is installed already only starts and
+# verifies: a new snapshot would replace the way back with the version the operator may want to leave.
+- name: Fetch the new version, then stop RustFS for a consistent snapshot
   hosts: rustfs
   become: true
   gather_facts: false
+  vars:
+    version: "{{ pc_rustfs_version | default(pc_ver.rustfs) }}"
+    owner: "{{ lookup('ansible.builtin.pipe', 'uname -n') }}:{{ pc_site_dir }}"
   tasks:
-    - name: Stop RustFS
+    # One upgrade or rollback of this VM at a time, until the new binary is in place: a second one would put a snapshot of
+    # the new version over the way back. The Makefile lets the runs of one site directory wait for each other, so a lock
+    # of this directory is left from a run that was cut off. A restart of the VM, as in a rollback, drops the lock.
+    # A VM that does not answer can still be rolled back.
+    - name: Take the lock of the VM
+      ansible.builtin.shell: |
+        ln -sT {{ owner | quote }} /run/pc-rustfs-upgrade 2>/dev/null && exit 0
+        have=$(readlink /run/pc-rustfs-upgrade)
+        [ "$have" = {{ owner | quote }} ] && exit 0
+        echo "An upgrade or rollback of this VM was started from $have and has not ended. Let it end, or repeat it there. Only if it is dead: remove /run/pc-rustfs-upgrade on the VM." >&2
+        exit 1
+      changed_when: false
+      ignore_unreachable: true
+      register: pc_lock
+    - name: Prepare the upgrade
       when: not pc_rustfs_rollback | default(false) | bool
-      ansible.builtin.systemd_service: {name: rustfs, state: stopped}
+      block:
+        - name: Read the installed version
+          ansible.builtin.command: /usr/local/bin/rustfs --version
+          changed_when: false
+          failed_when: pc_lock.unreachable | default(false) or pc_have.rc != 0
+          register: pc_have
+        - name: Compare it with the wanted one
+          ansible.builtin.set_fact:
+            pc_rustfs_new: "{{ pc_have.stdout.split()[:2] != ['rustfs', version] }}"
+        # On the filesystem of the binary, so that the install is one rename.
+        - name: Create a directory of this run
+          when: pc_rustfs_new | bool
+          ansible.builtin.tempfile: {state: directory, path: /usr/local/bin/, prefix: .rustfs-}
+          register: pc_rustfs_dir
+        - name: Fetch the new version
+          when: pc_rustfs_new | bool
+          block:
+            - name: Download, check and unpack the new version
+              ansible.builtin.shell: |
+                set -eu
+                curl -fsSLo rustfs.zip https://github.com/rustfs/rustfs/releases/download/{{ version }}/rustfs-linux-x86_64-musl-v{{ version }}.zip
+                echo '{{ pc_ver.rustfs_sha256[version] }}  rustfs.zip' | sha256sum -c -
+                unzip -q rustfs.zip rustfs
+                rm rustfs.zip
+                chmod 0755 rustfs
+                set -- $(./rustfs --version)
+                [ "$1 $2" = 'rustfs {{ version }}' ] || { echo "the archive holds $1 $2" >&2; exit 1; }
+              args: {chdir: "{{ pc_rustfs_dir.path }}"}
+              changed_when: true
+          rescue:
+            - name: Remove the directory and the lock of this run
+              ansible.builtin.file: {path: "{{ item }}", state: absent}
+              loop: ["{{ pc_rustfs_dir.path }}", /run/pc-rustfs-upgrade]
+            - name: Stop here
+              ansible.builtin.fail:
+                msg: RustFS {{ version }} could not be fetched and checked (the error is above). Nothing was stopped or changed.
+        - name: Stop RustFS
+          when: pc_rustfs_new | bool
+          ansible.builtin.systemd_service: {name: rustfs, state: stopped}
 
 - name: Snapshot or roll back
   hosts: localhost
@@ -70,7 +127,9 @@
           vars: {wait_upid: "{{ pc_rb.json.data }}"}
 
     - name: Snapshot
-      when: not rollback
+      when:
+        - not rollback
+        - hostvars['pc-rustfs'].pc_rustfs_new | bool
       block:
         - name: Drop the previous snapshot
           when: pc_has_snap | bool
@@ -103,20 +162,19 @@
   tasks:
     - name: Wait for the VM
       ansible.builtin.wait_for_connection: {timeout: 300}
-    - name: Read the installed version
-      ansible.builtin.command: /usr/local/bin/rustfs --version
-      changed_when: false
-      register: pc_have
+    # In one step, so that a run cut off here leaves the old binary or the new one.
     - name: Install the binary
-      when: not rollback and ('rustfs ' ~ version) not in pc_have.stdout
+      when:
+        - not rollback
+        - pc_rustfs_new | bool
       ansible.builtin.shell: |
         set -eu
-        curl -fsSLo /tmp/rustfs.zip https://github.com/rustfs/rustfs/releases/download/{{ version }}/rustfs-linux-x86_64-musl-v{{ version }}.zip
-        echo '{{ pc_ver.rustfs_sha256[version] }}  /tmp/rustfs.zip' | sha256sum -c -
-        unzip -o -q /tmp/rustfs.zip rustfs -d /usr/local/bin
-        chmod 0755 /usr/local/bin/rustfs
-        rm -f /tmp/rustfs.zip
+        mv -f '{{ pc_rustfs_dir.path }}/rustfs' /usr/local/bin/rustfs
+        rmdir '{{ pc_rustfs_dir.path }}'
       changed_when: true
+    - name: Release the lock of the VM
+      when: not rollback
+      ansible.builtin.file: {path: /run/pc-rustfs-upgrade, state: absent}
     - name: Start RustFS
       ansible.builtin.systemd_service: {name: rustfs, state: started}
     - name: Wait for the S3 port
@@ -135,5 +193,8 @@
       ansible.builtin.command: /usr/local/bin/rustfs --version
       changed_when: false
       register: pc_now
-    - name: Show the version
-      ansible.builtin.debug: {msg: "{{ pc_now.stdout_lines[0] }}"}
+    - name: Check and show the version
+      ansible.builtin.assert:
+        that: rollback | bool or pc_now.stdout.split()[:2] == ['rustfs', version]
+        success_msg: "{{ pc_now.stdout_lines[0] }}"
+        fail_msg: "{{ pc_now.stdout_lines[0] }} is installed, not {{ version }}."
