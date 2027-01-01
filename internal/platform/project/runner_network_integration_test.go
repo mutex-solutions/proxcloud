@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,6 +34,8 @@ type runnerNetPVE struct {
 	mu    sync.Mutex
 	rules []map[string]any
 	dhcp  bool // "fixed" became a DHCP network
+	// guest is the address of VM 900, which nothing in the database knows, on the runners' own network.
+	guest string
 }
 
 func (f *runnerNetPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -62,6 +65,10 @@ func (f *runnerNetPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(f.rules)
 	case p == "/cluster/firewall/options":
 		reply(map[string]any{"enable": 1})
+	case p == "/cluster/resources":
+		reply([]any{map[string]any{"id": "qemu/900", "type": "qemu", "vmid": 900, "node": "pve1", "name": "left"}})
+	case p == "/nodes/pve1/qemu/900/config":
+		reply(map[string]any{"net0": "virtio=BC:24:11:00:00:09,bridge=" + pve.RunnerVNet, "ipconfig0": "ip=" + f.guest + "/24"})
 	case p == "/cluster/status":
 		reply([]any{map[string]any{"type": "node", "name": "pve1", "ip": "203.0.113.8", "online": 1}})
 	case p == "/nodes/pve1/network":
@@ -344,6 +351,14 @@ func TestRunnerProjectNetwork(t *testing.T) {
 	// A default pool keeps the site's own network.
 	if a, err := leases.Resolve(ctx, runners.Pool{ID: "pool-default", ProjectID: "p", Config: config("")}, slot(runners.Pool{ID: "pool-default"}, "plain", 500)); err != nil || a.VNet != "" || a.Open != "" || a.CIDR != site.Network.CIDR || a.IP == "" {
 		t.Fatal(a, err)
+	} else {
+		// It skips an address that a VM has and no lease names, as after a restore of an older database.
+		free, _ := netip.ParseAddr(a.IP)
+		f.guest = free.Next().String()
+		b, err := leases.Resolve(ctx, runners.Pool{ID: "pool-default", ProjectID: "p", Config: config("")}, slot(runners.Pool{ID: "pool-default"}, "plain2", 501))
+		if err != nil || b.IP != free.Next().Next().String() {
+			t.Fatal(b, f.guest, err)
+		}
 	}
 
 	// Work ends, and only that, while the network is not what the pool chose or its mode is not qualified.

@@ -240,6 +240,12 @@ func (f *lbBuildWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := strings.Split(strings.TrimPrefix(path, "/nodes/"), "/") // n, qemu, vmid, ...
+	for i, node := range f.workers {
+		if path == fmt.Sprintf("/nodes/%s/qemu/%d/config", node, 201+i) {
+			say(map[string]any{"name": fmt.Sprintf("c1-w%d", i), "tags": "proxcloud;pc-k8s-c1", "net0": "virtio=BC:24:11:00:00:01,bridge=v1", "ipconfig0": fmt.Sprintf("ip=10.0.0.%d/24,gw=10.0.0.1", 201+i)})
+			return
+		}
+	}
 	if len(p) < 3 || p[1] != "qemu" || f.vms[p[2]] == nil {
 		f.pairWire.ServeHTTP(w, r)
 		return

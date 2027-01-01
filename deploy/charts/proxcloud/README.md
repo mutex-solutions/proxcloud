@@ -542,7 +542,13 @@ kubectl -n proxcloud exec -i "$pg" -c postgres -- pg_restore -f /dev/null < port
 
 To go back, stop the API, replace the database with the dump, then deploy the old version. **This deletes the
 database of now**: what was made or changed after the dump is missing from the restored portal, while servers,
-volumes and other resources stay on Proxmox. Dump it first under another name if you may need it.
+volumes and other resources stay on Proxmox. Dump it first under another name if you may need it. Start the API with
+`api.jobs.schedulerEnabled: false` and `api.jobs.maintenanceEnabled: false`, keep customers out, and run the first
+services sync by hand before you turn the jobs on and let them in:
+[after a restore of an older database](../../../docs/portal-database-backup.md#after-a-restore-of-an-older-database)
+says what it brings back and what it cannot. A release before 0.20.0 does not claim the addresses of the servers it
+finds, and can give one of them to another customer: before you let customers in, compare the public addresses in
+Proxmox with those the portal lists.
 
 ```sh
 kubectl -n proxcloud scale deploy/proxcloud-api --replicas=0

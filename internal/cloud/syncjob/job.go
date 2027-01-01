@@ -84,6 +84,7 @@ type Job struct {
 	// projectTimeout bounds one project's pass in Run, and syncPlatformAccess in all (0 = none); runs counts Run calls, for the rotating start.
 	projectTimeout time.Duration
 	runs           atomic.Int64
+	conflicts      sync.Map // the address conflicts already told (claim)
 	// platformVolumes reads the volumes of an installation's platform cluster (databasedisks.go).
 	platformVolumes func(ctx context.Context, installationID string) (dbaas.Volumes, error)
 	// kamajiRows reads the cached Kubernetes cluster rows of one project and provider (nil = the cloud repo).
@@ -816,6 +817,9 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 		if inventoryFailed(ctx, "", p.ID) {
 			break
 		}
+		if prov.Type() == cloud.TypeFloatingIP { // made of the addresses in the table; the servers and networks are read
+			j.claimAddresses(ctx, ps, p, es, serverProvider)
+		}
 		st, err := providers.Reconcile(ctx, prov, j.cloud, es.ID, now)
 		if err != nil {
 			var untrusted *cloud.InventoryUntrustedError
@@ -1174,6 +1178,8 @@ func (j *Job) syncKamajiService(ctx context.Context, p *project.Project, es *ext
 	st, err := providers.Reconcile(ctx, ks.SyncProvider(region, p.ID), j.cloud, es.ID, j.now())
 	if err != nil {
 		j.log.Error("syncjob: reconcile kamaji clusters", "project", p.ID, "serviceId", es.ID, "region", region, "err", err)
+	} else {
+		j.claimClusterAddresses(ctx, p, es, ks)
 	}
 	return st.Created + st.Updated
 }

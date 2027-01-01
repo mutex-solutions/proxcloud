@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -57,6 +58,9 @@ type PublicIPRepo struct {
 	// security groups (pve/memberset.go). An error keeps the rows, so the address is not handed to another server
 	// while a rule would still let it in as the old one.
 	leave func(ctx context.Context, serviceID, projectID string, ips []string) error
+	// shown is what the VMs of the provider have on the network by Proxmox's own word. A free row is not enough to give
+	// an address out: after a restore of the portal's database the table can be older than the VMs. nil: rows alone.
+	shown func(ctx context.Context, serviceID, networkID string) ([]pve.GuestAddress, error)
 }
 
 func NewPublicIPRepo(db *pgdoc.DB) *PublicIPRepo { return &PublicIPRepo{col: db.C("pvePublicIp")} }
@@ -67,7 +71,60 @@ func (h *Handler) SetPublicIPs(r *PublicIPRepo) {
 	if r != nil {
 		r.guard = h.guardAddressRelease
 		r.leave = h.leaveMemberSets
+		r.shown = h.shownAddresses
 	}
+}
+
+// shownAddresses is PublicIPRepo.shown over the provider's Proxmox cluster. A provider that is gone shows none.
+func (h *Handler) shownAddresses(ctx context.Context, serviceID, networkID string) ([]pve.GuestAddress, error) {
+	if h.pveFor == nil {
+		return nil, nil
+	}
+	es, err := h.esSvc.Get(ctx, serviceID)
+	if errors.Is(err, externalservice.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	ps, err := h.pveFor(es)
+	if err != nil {
+		return nil, err
+	}
+	out, err := ps.GuestAddresses(ctx, networkID)
+	if err != nil {
+		return nil, upstreamErr(computeBackend, err)
+	}
+	return out, nil
+}
+
+// seenAddresses is the context key of lookFirst.
+type seenAddresses struct{ serviceID, networkID string }
+
+// lookFirst reads what the VMs have on a network for an allocation that runs inside a transaction: reading every VM
+// there would keep the transaction and its locks open.
+func (r *PublicIPRepo) lookFirst(ctx context.Context, serviceID, networkID string) (context.Context, error) {
+	if r.shown == nil {
+		return ctx, nil
+	}
+	shown, err := r.shown(ctx, serviceID, networkID)
+	return context.WithValue(ctx, seenAddresses{serviceID, networkID}, shown), err
+}
+
+// inUse are the addresses that VMs other than server have on the network, whatever the table says.
+func (r *PublicIPRepo) inUse(ctx context.Context, serviceID, networkID, server string) ([]string, error) {
+	shown, seen := ctx.Value(seenAddresses{serviceID, networkID}).([]pve.GuestAddress)
+	var err error
+	if !seen && r.shown != nil {
+		shown, err = r.shown(ctx, serviceID, networkID)
+	}
+	var ips []string
+	for _, a := range shown {
+		if strconv.Itoa(a.VMID) != server {
+			ips = append(ips, a.IP)
+		}
+	}
+	return ips, err
 }
 
 // leaveMemberSets is PublicIPRepo.leave over the project's Proxmox provider. A provider that is gone has no sets.
@@ -167,7 +224,7 @@ func LBAddressOwner(lbID string) string { return lbOwnerPrefix + lbID }
 const lbOwnerPrefix = "lb:"
 
 // OwnedByLB: the address is a load balancer pair's VIP. No VM holds it, so no VM inventory can prove it orphaned:
-// it goes with the balancer's delete or the project's teardown.
+// it goes with the balancer's delete or the project's teardown, or alone when no balancer is left (lbReleaseLeftAddress).
 func (p PublicIP) OwnedByLB() bool { return strings.HasPrefix(p.ServerID, lbOwnerPrefix) }
 
 // OwnedByMetal is never a VM or cluster allocation. Only Metal retirement can release it.
@@ -329,9 +386,13 @@ func (r *PublicIPRepo) AllocateBeforeRow(ctx context.Context, serviceID, project
 }
 
 func (r *PublicIPRepo) allocate(ctx context.Context, serviceID, projectID, serverID, nic string, pn externalservice.PVEPublicNetwork, beforeRow bool) (*PublicIP, error) {
+	inUse, err := r.inUse(ctx, serviceID, pn.ID, serverID)
+	if err != nil {
+		return nil, err
+	}
 	used := func() ([]string, error) {
 		rows, err := r.find(ctx, pgdoc.M{"serviceId": serviceID, "networkId": pn.ID})
-		ips := make([]string, 0, len(rows))
+		ips := slices.Clone(inUse)
 		for _, row := range rows {
 			ips = append(ips, row.IP)
 		}
@@ -369,11 +430,14 @@ func (r *PublicIPRepo) allocate(ctx context.Context, serviceID, projectID, serve
 // servers, which take the lowest free one, reach them last. A range address, unlike pickPublicIP's
 // result, is not tied to a NIC. Release is ReleaseServer(serviceID, owner).
 func (r *PublicIPRepo) Reserve(ctx context.Context, serviceID, projectID, owner string, pn externalservice.PVEPublicNetwork, n int) ([]string, error) {
+	taken, err := r.inUse(ctx, serviceID, pn.ID, owner)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := r.find(ctx, pgdoc.M{"serviceId": serviceID, "networkId": pn.ID})
 	if err != nil {
 		return nil, err
 	}
-	taken := make([]string, 0, len(rows))
 	for _, row := range rows {
 		taken = append(taken, row.IP)
 	}
@@ -396,6 +460,61 @@ func (r *PublicIPRepo) Reserve(ctx context.Context, serviceID, projectID, owner 
 		}
 	}
 	return free, nil
+}
+
+// staleAddress is how old another address of the same NIC must be before Claim gives it back: an attach writes its row
+// first and the VM's NIC within the minute.
+const staleAddress = time.Hour
+
+// Claim writes the allocation a for what already has the address: the services sync found it on a VM or a cluster, and
+// the table does not know it, as after a restore of an older database. The address is a fact and not a choice, so no
+// quota is asked. One that somebody else holds is answered as holder, and nothing is written.
+//
+// still reads the owner once more, after the row is written: a detach or delete that ended meanwhile has released its
+// rows already and will not come back for this one. A server has one address per NIC, so an old row that names another
+// is from before the restore and goes.
+func (r *PublicIPRepo) Claim(ctx context.Context, a PublicIP, still func(context.Context) (bool, error)) (claimed bool, holder *PublicIP, err error) {
+	a.ID = a.ServiceID + "/" + a.NetworkID + "/" + a.IP
+	held := func() (bool, *PublicIP, error) {
+		var cur PublicIP
+		found, err := r.col.Get(ctx, a.ID, &cur)
+		if err != nil || !found || cur.ServerID == a.ServerID && cur.ProjectID == a.ProjectID {
+			return found, nil, err
+		}
+		return true, &cur, nil
+	}
+	if found, holder, err := held(); err != nil || found {
+		return false, holder, err
+	}
+	now := time.Now().UTC()
+	a.CreatedAt = &now
+	if _, err := r.col.InsertOne(ctx, &a); pgdoc.IsDup(err) {
+		_, holder, err := held()
+		return false, holder, err
+	} else if err != nil {
+		return false, nil, err
+	}
+	if ok, err := still(ctx); err != nil || !ok {
+		return false, nil, errors.Join(err, r.release(context.WithoutCancel(ctx), pgdoc.M{"_id": a.ID, "projectId": a.ProjectID,
+			"serverId": a.ServerID, "createdAt": now.Format(time.RFC3339Nano)}))
+	}
+	if _, err := strconv.Atoi(a.ServerID); err != nil {
+		return true, nil, nil // a balancer or a cluster: it has several
+	}
+	return true, nil, r.release(ctx, pgdoc.M{"_id": pgdoc.M{"$ne": a.ID}, "serviceId": a.ServiceID, "projectId": a.ProjectID,
+		"serverId": a.ServerID, "nic": a.NIC, "createdAt": pgdoc.M{"$lt": now.Add(-staleAddress)}})
+}
+
+// ClusterReserved reports whether the table holds every address a cluster gets at its create.
+func (r *PublicIPRepo) ClusterReserved(ctx context.Context, projectID, clusterID string) (bool, error) {
+	n, err := r.col.Count(ctx, pgdoc.M{"projectId": projectID, "serverId": kamajiReservation(clusterID)})
+	return n >= kamajiWorkerAddrs+kamajiLBAddrs, err
+}
+
+// ClusterAddress is the allocation of one address of a cluster, as Reserve writes it.
+func ClusterAddress(serviceID, networkID, projectID, clusterID, ip string, prefix int) PublicIP {
+	return PublicIP{ServiceID: serviceID, NetworkID: networkID, IP: ip, Prefix: prefix, ProjectID: projectID,
+		ServerID: kamajiReservation(clusterID), NIC: ReservedNIC}
 }
 
 // ReservedNIC marks an address held for a cluster: no NIC of any server, so no VM can orphan it.

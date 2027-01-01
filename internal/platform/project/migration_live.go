@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
 	"time"
 
@@ -157,8 +158,14 @@ func (h *Handler) GoLiveMigration(ctx context.Context, req GoLiveRequest) (*Migr
 	if _, err := h.pveQuotaUsage(ctx, proj.ID, es.ID); err != nil {
 		return nil, errQuotaUsageUnavailable()
 	}
+	look := ctx
+	if m.Address == nil {
+		if look, err = h.publicIPs.lookFirst(ctx, es.ID, pool.ID); err != nil {
+			return nil, err
+		}
+	}
 	db := h.migrations.DB()
-	err = db.WithTx(ctx, func(tc context.Context) error {
+	err = db.WithTx(look, func(tc context.Context) error {
 		if err := db.LockXact(tc, pveQuotaLock(es.ID, proj.ID)); err != nil {
 			return err
 		}
@@ -208,12 +215,18 @@ func (h *Handler) GoLiveMigration(ctx context.Context, req GoLiveRequest) (*Migr
 			if n := m.Repair.Network; n != nil {
 				// Claim only the address written to disk. The same key as Allocate
 				// fences concurrent builds, without retrying on another address.
+				errTaken := httpx.NewError(409, 409, "The repaired guest's address is already in use on this network")
+				if inUse, err := h.publicIPs.inUse(tc, es.ID, pool.ID, server); err != nil {
+					return err
+				} else if slices.Contains(inUse, n.Address) {
+					return errTaken
+				}
 				now := time.Now().UTC()
 				m.Address = &PublicIP{ID: es.ID + "/" + pool.ID + "/" + n.Address, ServiceID: es.ID, NetworkID: pool.ID,
 					IP: n.Address, Prefix: n.Prefix, ProjectID: proj.ID, ServerID: server, NIC: privateNIC, CreatedAt: &now}
 				_, err = h.publicIPs.col.InsertOne(tc, m.Address)
 				if pgdoc.IsDup(err) {
-					return httpx.NewError(409, 409, "The repaired guest's address is already in use on this network")
+					return errTaken
 				}
 			} else {
 				m.Address, err = h.publicIPs.Allocate(tc, es.ID, proj.ID, server, privateNIC, *pool)

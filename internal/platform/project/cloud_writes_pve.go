@@ -1385,6 +1385,9 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 		}
 		fip, _ := cr.Data["floatingIp"].(map[string]any)
 		serverID := strAny(fip["server_id"])
+		if lbID, ok := strings.CutPrefix(serverID, lbOwnerPrefix); ok {
+			return h.lbReleaseLeftAddress(ctx, ps, es, proj, lbID, strAny(fip["floating_network_id"]), strAny(fip["floating_ip_address"]))
+		}
 		vm, err := ps.ResolveVM(ctx, proj.ID, serverID)
 		if err != nil {
 			return err

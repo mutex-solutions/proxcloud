@@ -620,7 +620,11 @@ func (h *Handler) reserveFileNetwork(ctx context.Context, j *durablejobs.Job, m 
 		return err != nil || !ip.Is4() || !ip.IsGlobalUnicast() || ip.As4()[0] >= 240
 	})
 	server := strconv.Itoa(m.VM.VMID)
-	err = h.serverJobs.Checkpoint(ctx, j, func(tc context.Context) error {
+	look, err := h.publicIPs.lookFirst(ctx, es.ID, pool.ID)
+	if err != nil {
+		return err
+	}
+	err = h.serverJobs.Checkpoint(look, j, func(tc context.Context) error {
 		if err := h.migrations.DB().LockXact(tc, allocationLock(es.ID, server, privateNIC)); err != nil {
 			return err
 		}

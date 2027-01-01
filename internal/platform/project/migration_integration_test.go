@@ -266,7 +266,11 @@ func (f *migrationFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(nodes)
 	case p == "/nodes/other/qemu/102/config" && f.peer != nil:
-		reply(pve.VMConfig{"name": f.peer.Name, "tags": f.peer.Tags, "smbios1": "uuid=" + migrationPoolID, "digest": "d"})
+		cfg := pve.VMConfig{"name": f.peer.Name, "tags": f.peer.Tags, "smbios1": "uuid=" + migrationPoolID, "digest": "d"}
+		if f.fault == "peer" {
+			cfg["net0"], cfg["ipconfig0"] = "virtio=02:ab:cd:00:00:66,bridge=private", "ip=192.0.2.20/24,gw=192.0.2.1"
+		}
+		reply(cfg)
 	case p == "/nodes/other/qemu/102/pending":
 		reply([]any{})
 	case p == "/cluster/firewall/groups":
@@ -642,6 +646,7 @@ func TestMigrationJob(t *testing.T) {
 		ps.FirewallLock = lock.New(db).HoldWork
 		h.SetSDNLock(lock.New(db))
 		h.SetPVEFlavors(pveflavor.New(db))
+		h.publicIPs.shown = h.shownAddresses
 		return h
 	}
 	req := MigrationRequest{ServiceID: "svc", ProjectID: "p", Node: "n", Storage: "data", Disks: []string{"files:import/a.raw"}}
@@ -2324,7 +2329,7 @@ func TestMigrationJob(t *testing.T) {
 			t.Fatal(m, f.cfg, f.filter)
 		}
 	})
-	for _, fault := range []string{"other subnet", "no subnet", "dhcp", "prefix", "no usable hosts", "gateway", "reserved", "taken", "missing plan"} {
+	for _, fault := range []string{"other subnet", "no subnet", "dhcp", "prefix", "no usable hosts", "gateway", "reserved", "taken", "peer", "missing plan"} {
 		t.Run("go live repair conflict "+fault, func(t *testing.T) {
 			if fault == "reserved" {
 				req.Network.Address = "192.0.2.5"
@@ -2337,6 +2342,8 @@ func TestMigrationJob(t *testing.T) {
 				sql(t, `UPDATE "pveMigration" SET doc=doc #- '{repair,network}'`)
 			case "dhcp":
 				f.dhcp = true
+			case "peer": // a VM has the address and the table does not know it, as after a restore of an older database
+				f.peer = &pve.ClusterResource{VMID: 102, ID: "qemu/102", Type: "qemu", Node: "other", Pool: "pc-p", Name: "peer", Status: "running", MaxCPU: 1, MaxMem: 1024 << 20, MaxDisk: 4 << 30, Tags: pve.TagManaged}
 			case "taken":
 				ps, _ := h.pveFor(nil)
 				pool, err := h.serverIPPool(ctx, ps, "private", "")

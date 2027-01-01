@@ -145,8 +145,9 @@ type ServerSyncProvider struct {
 	unread    map[int]bool
 	inventory *vmInventory
 	skipped   []SkippedVM
-	unsynced  map[int]bool // the VMs whose replication job had no completed sync when List read it
-	cards     GPUCards     // the provider's cards, read for the first VM that has one (stampGPU)
+	listed    []ClusterResource // the VMs List answered as servers (Addresses)
+	unsynced  map[int]bool      // the VMs whose replication job had no completed sync when List read it
+	cards     GPUCards          // the provider's cards, read for the first VM that has one (stampGPU)
 	cardsRead bool
 }
 
@@ -210,7 +211,7 @@ func (p *ServerSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, e
 	}
 	vms, _ := splitVMs(p.inventory.page, p.svc.PoolFor(p.projectID))
 	p.unread = map[int]bool{}
-	p.skipped = nil
+	p.skipped, p.listed = nil, nil
 	p.unsynced = map[int]bool{}
 	p.cards, p.cardsRead = nil, false
 	var known map[string]bool
@@ -286,6 +287,7 @@ func (p *ServerSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, e
 				data[dataIdentity] = id
 			}
 		}
+		p.listed = append(p.listed, r)
 		out = append(out, cloud.CloudResource{
 			ExternalID: itoa0(r.VMID),
 			ProjectID:  p.projectID,

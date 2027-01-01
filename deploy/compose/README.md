@@ -486,6 +486,13 @@ the API's job worker when it starts, and a backup taken while the scheduler was 
 restored database before the last `install`
 (`docker compose exec postgres psql -U proxcloud -d proxcloud`).
 
+**What was made after the backup** is not in the restored portal, and is still on Proxmox and on the clusters. End
+with `--no-scheduler --no-maintenance`, keep customers out (close the portal's address to all but the operators), and
+start the first services sync by hand. It lists servers, volumes, networks, clusters and databases again, and allocates
+the addresses they have. It does not bring back bills, payments, keys, users, projects or load balancers. Turn the jobs
+on and let customers in after that. The steps and the full list:
+[after a restore of an older database](../../docs/portal-database-backup.md#after-a-restore-of-an-older-database).
+
 `<project>` is `COMPOSE_PROJECT_NAME` in `.env`. Four errors are expected: roles `keycloak` and
 `proxcloud` and databases `keycloak` and `proxcloud` "already exist" (the empty database starts
 with them). Any other error is a real one.
@@ -555,7 +562,10 @@ or wait: Ctrl-C during the backup or the pull leaves the running release as it i
 **After the first start of v0.20.0, an older API does not start on the database**: it exits with `mail outbox schema
 unavailable`. To go back, restore the backup taken before that upgrade; changing only the version is not enough, and
 `upgrade` refuses a release older than v0.20.0 on such a database. What was made or changed after the backup is
-missing from the restored portal, while the servers and other resources stay on Proxmox. If `upgrade` to the older
+missing from the restored portal, while the servers and other resources stay on Proxmox
+([what the first sync brings back](../../docs/portal-database-backup.md#after-a-restore-of-an-older-database)). A
+release before v0.20.0 does not claim their addresses, and can give one to another customer: compare the public
+addresses in Proxmox with those the portal lists before you let customers in. If `upgrade` to the older
 release was already forced and the API does not start, run `upgrade` to v0.20.0 again.
 
 To go back to the previous release, first verify that it is compatible with every recorded Vault

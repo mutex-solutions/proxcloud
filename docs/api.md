@@ -1444,6 +1444,11 @@ or `DNS_ZONE`) it deletes only a row of that type: a row of another type answers
 before anything is deleted. A `type` that is empty or not a type name in capitals
 answers `400`. Without the parameter the route is unchanged.
 
+The `FLOATING_IP` row of a load balancer pair is deleted with its load balancer, and
+answers `409` on its own. Only when the portal has no such load balancer any more, as
+after a restore of an older database, does the delete give the address back, and it
+answers `409` until the servers of the pair are deleted.
+
 **Outbound filter of a server (`egressPolicy`).** A server is `allow` (outbound
 traffic open, what every server is unless set otherwise) or `deny`: only what
 the outbound rules of its security groups name leaves it, plus DNS.
