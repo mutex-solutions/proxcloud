@@ -301,6 +301,49 @@ func TestFunctionDomainStaleProof(t *testing.T) {
 	}
 }
 
+// A site without the table can still delete a function and a project, and save a provider, also while the transaction
+// of another first delete is open.
+func TestFunctionDomainTableMissing(t *testing.T) {
+	e := newFnEnv(t)
+	first, second := e.domainFunction("p", "svc"), e.domainFunction("p", "svc")
+	if _, err := e.db.Pool.Exec(e.ctx, "DROP TABLE function_domains"); err != nil {
+		t.Fatal(err)
+	}
+	drop := func(ctx context.Context, fn *functionDoc) error {
+		return e.h.dropFunctionRecords(ctx, pgdoc.M{"_id": fn.ID}, time.Now().UTC())
+	}
+	if err := e.db.WithTx(e.ctx, func(held context.Context) error {
+		if err := drop(held, first); err != nil {
+			return err
+		}
+		for name, call := range map[string]func(context.Context) error{
+			"function delete":  func(ctx context.Context) error { return drop(ctx, second) },
+			"project teardown": func(ctx context.Context) error { return e.h.retireProjectFunctionDomains(ctx, "p") },
+			"provider save": func(ctx context.Context) error {
+				return e.db.WithTx(ctx, func(tc context.Context) error {
+					left, err := e.h.FunctionDomainsExist(tc, "svc")
+					if left {
+						return errors.New("a domain in a table that is not there")
+					}
+					return err
+				})
+			},
+		} {
+			ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second) // a transaction of its own, which must not wait for the held one
+			if err := call(ctx); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			cancel()
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if e.row(first.ID) != nil || e.row(second.ID) != nil {
+		t.Error("a function's record is still there")
+	}
+}
+
 func TestFunctionDomainProjectTeardown(t *testing.T) {
 	e := newFnEnv(t)
 	ctx, s := e.ctx, e.h.functionDomains()

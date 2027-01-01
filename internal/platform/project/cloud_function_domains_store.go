@@ -81,7 +81,29 @@ func (h *Handler) FunctionDomainsExist(ctx context.Context, serviceID string) (b
 	if h.fns == nil {
 		return false, nil
 	}
-	return h.functionDomains().Exists(ctx, pgdoc.M{"serviceId": serviceID})
+	s := h.functionDomains()
+	var left bool
+	err := s.DB().WithTx(ctx, func(tc context.Context) error {
+		made, err := h.functionDomainTable(tc)
+		if err != nil || !made {
+			return err
+		}
+		left, err = s.Exists(tc, pgdoc.M{"serviceId": serviceID})
+		return err
+	})
+	return left, err
+}
+
+// functionDomainTable reports whether the table of domains is there. Without it there is no domain, but a read in a
+// transaction would end the transaction. Creating it there instead would make simultaneous first callers collide.
+// The caller holds the lock on the function, project or provider that admission takes too, so no domain appears meanwhile.
+func (h *Handler) functionDomainTable(tc context.Context) (made bool, err error) {
+	tx, err := h.fns.DB().Tx(tc)
+	if err != nil {
+		return false, err
+	}
+	err = tx.QueryRow(tc, "SELECT to_regclass('function_domains') IS NOT NULL").Scan(&made)
+	return made, err
 }
 
 func (h *Handler) functionDomainOf(ctx context.Context, projectID, functionID string) (functionDomain, bool, error) {
@@ -344,6 +366,9 @@ func (h *Handler) retireProjectFunctionDomains(ctx context.Context, projectID st
 		if err := s.DB().LockXact(tc, "function-domain-project-"+projectID); err != nil {
 			return err
 		}
+		if made, err := h.functionDomainTable(tc); err != nil || !made {
+			return err
+		}
 		of := pgdoc.M{"projectId": projectID}
 		if any, err := s.Exists(tc, of); err != nil || !any {
 			return err
@@ -367,6 +392,9 @@ func (h *Handler) markFunctionDomainsRemoving(ctx context.Context, filter pgdoc.
 	active := maps.Clone(filter)
 	active["deletingAt"] = nil
 	return s.DB().WithTx(ctx, func(tc context.Context) error {
+		if made, err := h.functionDomainTable(tc); err != nil || !made {
+			return err
+		}
 		// Take the time after any wait for a proof writer, not before it:
 		// the whole retirement interval must still be available.
 		for {
