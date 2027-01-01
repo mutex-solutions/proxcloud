@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
@@ -231,15 +233,38 @@ func TestVaultReviewPostgres(t *testing.T) {
 	// The restored namespace can be metered again, and nobody pays for a quarantined name.
 	must(db.C("organization").InsertOne(ctx, pgdoc.M{"id": f.member.OrganizationID, "billingProfileId": "payer"}))
 	must(db.C("billingProfile").InsertOne(ctx, billing.BillingProfile{ID: "payer", Status: billing.StatusActive}))
-	usage := cloud.NewVaultUsageRepo(db)
-	if err := usage.Ensure(ctx); err != nil {
-		t.Fatal(err)
+	const slowInstallation = "pi-4321dcba"
+	var slowService externalservice.ExternalService
+	if ok, err := db.C("externalService").Get(ctx, ready.Namespace.ServiceID, &slowService); err != nil || !ok {
+		t.Fatal("load Vault provider", err)
 	}
-	if err := h.reconcileVaultBinding(ctx, ready, usage); err != nil {
-		t.Fatal("not metered after the review", err)
+	slowService.ID = "slow-vault"
+	slowService.Config["platformInstallationId"] = slowInstallation
+	must(db.C("externalService").InsertOne(ctx, slowService))
+	for i := range 3 {
+		// These bindings all sort before the healthy project's binding.
+		project := fmt.Sprintf("%024x", i+1)
+		intent, err := vault.NewIntent(project, slowService.ID)
+		must(nil, err)
+		row := ready
+		row.ID, row.Namespace, row.Owner.Installation = project+":"+slowService.ID, vault.Binding{Intent: intent, ID: "child"}, slowInstallation
+		must(db.C("vault_bindings").InsertOne(ctx, row))
+		must(db.C("project").InsertOne(ctx, Project{ID: project, OrganizationID: row.Owner.Organization, Status: StatusEnabled, Services: []any{
+			pgdoc.M{"serviceId": slowService.ID, "provider": "vault", "region": row.Owner.Region},
+			pgdoc.M{"serviceId": row.Owner.Location, "provider": "proxmox", "region": row.Owner.Region},
+		}}))
+	}
+	slow := &slowMeteringSite{cutoverSite: site, installation: slowInstallation}
+	f.v.access = slow
+	pass, stop := context.WithTimeout(ctx, 5*time.Second)
+	h.ReconcileVaultUsage(pass)
+	stop()
+	f.v.access = site
+	if slow.visits != 1 {
+		t.Fatalf("expected sampling to leave the installation after one timed-out visit, got %d visits", slow.visits)
 	}
 	var seen []cloud.VaultUsageObservation
-	if err := db.C("vault_usage_observations").Find(ctx, pgdoc.M{}, &seen); err != nil || len(seen) != 1 || seen[0].Secrets != 1 || seen[0].Keys != 1 {
+	if err := db.C("vault_usage_observations").Find(ctx, pgdoc.M{}, &seen); err != nil || len(seen) != 1 || seen[0].Scope.Installation != ready.Owner.Installation || seen[0].Secrets != 1 || seen[0].Keys != 1 {
 		t.Fatalf("metered %+v %v", seen, err)
 	}
 
@@ -272,6 +297,38 @@ func TestVaultReviewPostgres(t *testing.T) {
 	if body := expect("logins", 200, "customer", "GET", "/approles", ""); !strings.Contains(body, `"logins":[]`) {
 		t.Error("the name of the earlier login is not free", body)
 	}
+
+	// An intact wide tree stays usable when the recovery still requires review.
+	for i := range 70 {
+		path, id := fmt.Sprintf("app%d/db/prod/password", i), vaultRandomID()
+		site.rows[ns+" secret/metadata/"+path] = item(id)
+		l.Secrets[path] = vaultSlot{ID: id, CreatedAt: created, Version: 1}
+	}
+	must(nil, db.C("vault_inventory").Upsert(ctx, closed.ID, l.vaultLedger))
+	must(db.C("vault_bindings").Replace(ctx, closed.ID, closed))
+	if view := show(); !view.Usable || !view.vaultDifference.empty() {
+		t.Fatalf("wide inventory should be usable with no differences: %+v", view.vaultDifference)
+	} else {
+		expect("wide inventory confirmed", 200, "customer", "POST", "/review", confirm(view.Digest))
+	}
+	still(ready)
+}
+
+type slowMeteringSite struct {
+	*cutoverSite
+	installation string
+	visits       int
+}
+
+func (s *slowMeteringSite) WithVaultAccess(ctx context.Context, installation, service, location, region string, use func(context.Context, *platformlife.Installation, bool) error) error {
+	if installation == s.installation {
+		s.visits++ // This installation must always be visited sequentially.
+		check, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+		defer cancel()
+		<-check.Done()
+		return errors.Join(platformlife.ErrVaultAccessClosed, check.Err())
+	}
+	return s.cutoverSite.WithVaultAccess(ctx, installation, service, location, region, use)
 }
 
 func (s *cutoverSite) WithVaultMetadata(_ context.Context, _, _, _, _ string, read func(string, string) error) error {

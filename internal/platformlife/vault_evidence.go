@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -338,6 +339,10 @@ func (j *VaultJobs) withVaultSiteOperation(ctx context.Context, id, location, re
 		defer cancel()
 		rt, current, err := j.checkVaultSite(check, in, r, location, region, VaultJournalHead{})
 		if err != nil {
+			// Keep the refusal, but let the sampler distinguish an expired site check.
+			if check.Err() == context.DeadlineExceeded {
+				return errors.Join(err, context.DeadlineExceeded)
+			}
 			return err
 		}
 		defer rt.close()
@@ -358,8 +363,8 @@ func (j *VaultJobs) withVaultSiteOperation(ctx context.Context, id, location, re
 				gate = &VaultGate{vaultGateWithdrawn, "withdrawn at " + withdrawn.Format(time.RFC3339), now}
 			}
 		}
-		if check.Err() != nil {
-			return vaultRefused(id, "check_time", "the checks of the site took longer than 30 seconds, or the request ended")
+		if err := check.Err(); err != nil {
+			return errors.Join(vaultRefused(id, "check_time", "the checks of the site took longer than 30 seconds, or the request ended"), err)
 		}
 		if err := use(context.WithValue(locked, vaultGateKey{}, gate), in, r, rt, gate == nil); err != nil {
 			return err

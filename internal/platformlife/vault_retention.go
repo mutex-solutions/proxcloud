@@ -177,10 +177,9 @@ func (r *vaultJobRecord) keepVerifiedCapture(m VaultSnapshot) {
 	r.Captures[i].Verified = true
 }
 
-// Only protected exact versions are eligible. An interrupted transfer owns
-// its reserved key, not any completed version whose response was lost. An
-// unverified version goes as soon as its attempt is over: kept for the whole
-// window, repeated failures would fill the records and the budget.
+// Only recorded versions and versions under an interrupted transfer's exact
+// reserved key are eligible. Unverified versions go after the attempt times
+// out: kept for the whole window, failures would fill the records and budget.
 func (r *vaultJobRecord) captureExpired(m vaultCapture, now time.Time) bool {
 	if r.closed() || r.RetentionDays < 1 || r.RetentionDays > 7 || m.InstallationID != r.ID || m.ClusterID != r.ClusterID || m.SealID != r.SealID ||
 		m.TakenAt.IsZero() || m.Object == r.LastGood.Object || !vaultSnapshotKeyMatches(m.VaultSnapshot, r.SealID) {
@@ -256,7 +255,7 @@ func (j *VaultJobs) expireVaultCaptures(ctx context.Context, in *Installation, r
 			if _, err := store.DeleteObject(storeCtx, &s3.DeleteObjectInput{Bucket: &bucket, Key: &m.Object, VersionId: &m.Version}); err != nil {
 				return ErrVaultRetention
 			}
-		} else if err := abortVaultOrphans(storeCtx, store, bucket, m.Object, ownsAttempt); err != nil {
+		} else if err := expireVaultOrphans(storeCtx, store, bucket, m.Object, ownsAttempt); err != nil {
 			return err
 		}
 		r.Captures = slices.Delete(r.Captures, i, i+1)
@@ -267,7 +266,7 @@ func (j *VaultJobs) expireVaultCaptures(ctx context.Context, in *Installation, r
 	return lag
 }
 
-func abortVaultOrphans(ctx context.Context, store *s3.Client, bucket, key string, ownsAttempt func() bool) error {
+func expireVaultOrphans(ctx context.Context, store *s3.Client, bucket, key string, ownsAttempt func() bool) error {
 	out, err := store.ListMultipartUploads(ctx, &s3.ListMultipartUploadsInput{Bucket: &bucket, Prefix: &key, MaxUploads: aws.Int32(4)})
 	if err != nil || len(out.Uploads) > 4 {
 		return ErrVaultRetention
@@ -289,6 +288,26 @@ func abortVaultOrphans(ctx context.Context, store *s3.Client, bucket, key string
 	}
 	if aws.ToBool(out.IsTruncated) {
 		return ErrVaultRetention
+	}
+	// Completion can reach the store before its version reaches the record.
+	// The attempt reserved this random key before upload, not any longer key.
+	versions, err := store.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: &bucket, Prefix: &key, MaxKeys: aws.Int32(4)})
+	if err != nil || aws.ToBool(versions.IsTruncated) || len(versions.Versions)+len(versions.DeleteMarkers) > 4 {
+		return ErrVaultRetention
+	}
+	for _, v := range versions.Versions {
+		if aws.ToString(v.Key) != key {
+			continue
+		}
+		if id := aws.ToString(v.VersionId); id == "" || id == "null" || len(id) > 1024 {
+			return ErrVaultRetention
+		}
+		if !ownsAttempt() {
+			return ErrVaultJobsState
+		}
+		if _, err := store.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &bucket, Key: &key, VersionId: v.VersionId}); err != nil {
+			return ErrVaultRetention
+		}
 	}
 	return nil
 }

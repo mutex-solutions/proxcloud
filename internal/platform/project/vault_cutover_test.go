@@ -247,6 +247,16 @@ func TestVaultCutoverPostgres(t *testing.T) {
 		return row
 	}
 	same := bind("same", vaultReady, true)
+	paths := map[string]vaultSlot{"shop/db": slot}
+	for i := range 70 {
+		path := fmt.Sprintf("app%d/db/prod/password", i)
+		s := vaultSlot{ID: vaultRandomID(), CreatedAt: created, Version: 1}
+		paths[path] = s
+		site.rows[same.Namespace.Path+" secret/metadata/"+path] = item(s.ID, 1)
+	}
+	if err := db.C("vault_inventory").Upsert(ctx, same.ID, vaultLedger{Binding: same.Namespace, Secrets: paths, Keys: map[string]vaultSlot{}}); err != nil {
+		t.Fatal(err)
+	}
 	written := bind("written since", vaultReady, true)
 	if err := db.C("vault_inventory").Upsert(ctx, written.ID, vaultLedger{Binding: written.Namespace, Secrets: map[string]vaultSlot{"shop/db": slot, "shop/new": {ID: vaultRandomID(), CreatedAt: created, Version: 1}}, Keys: map[string]vaultSlot{}}); err != nil {
 		t.Fatal(err)

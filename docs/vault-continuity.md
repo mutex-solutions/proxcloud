@@ -136,6 +136,10 @@ data growth. Publication also waits for any active transfer. Reads still need
 current custody, workload and audit checks, the exact journal and independent
 head, and the recorded snapshot version. A recovery case closes admission.
 
+If a capture times out before its version is recorded, expiry aborts uploads
+and removes unverified object versions at that capture's exact reserved key.
+The last verified copy and objects at any other key stay untouched.
+
 Reads of the same or of different projects run side by side. The workload, audit
 device, bucket and native edge are checked once for all reads and again every 15
 to 30 seconds while there are reads. A fault of one of these can therefore take

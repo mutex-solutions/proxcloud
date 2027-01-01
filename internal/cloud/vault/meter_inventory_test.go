@@ -65,10 +65,29 @@ func TestVaultRestoredInventoryWalk(t *testing.T) {
 	if err != nil || strings.Join(paths, " ") != "shop/db shop/eu/db top" || strings.Join(keys, " ") != "a b" {
 		t.Fatal(paths, keys, err)
 	}
+	t.Run("wide tree", func(t *testing.T) {
+		tree := map[string][]string{}
+		var want []string
+		for i := range 70 {
+			app := fmt.Sprintf("app%02d", i)
+			tree["secret/metadata"] = append(tree["secret/metadata"], app+"/")
+			tree["secret/metadata/"+app] = []string{"db/"}
+			tree["secret/metadata/"+app+"/db"] = []string{"prod/"}
+			tree["secret/metadata/"+app+"/db/prod"] = []string{"password"}
+			want = append(want, app+"/db/prod/password")
+		}
+		paths, _, err := walkInventory(func(route string) ([]string, error) { return tree[route], nil })
+		if err != nil || strings.Join(paths, " ") != strings.Join(want, " ") {
+			t.Fatalf("restored %d of %d paths: %v", len(paths), len(want), err)
+		}
+	})
+
+	if _, _, err := walkInventory(func(string) ([]string, error) { return []string{"a/", "b/", "c/"}, nil }); err != ErrUnavailable {
+		t.Errorf("directory budget exhaustion should not report a mismatch: %v", err)
+	}
 	for name, change := range map[string]func(string) ([]string, error){
-		"endless folders": func(route string) ([]string, error) { return []string{"a/", "b/", "c/"}, nil },
-		"foreign name":    func(string) ([]string, error) { return []string{"a b"}, nil },
-		"no answer":       func(string) ([]string, error) { return nil, ErrUnavailable },
+		"foreign name": func(string) ([]string, error) { return []string{"a b"}, nil },
+		"no answer":    func(string) ([]string, error) { return nil, ErrUnavailable },
 	} {
 		if _, _, err := walkInventory(change); err == nil {
 			t.Error("accepted", name)

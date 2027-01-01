@@ -135,6 +135,9 @@ func TestVaultAdmissionDuringSnapshotAndRecovery(t *testing.T) {
 				case req.Method == "GET" && root && q.Has("uploads") && q.Get("prefix") == orphan.Object:
 					resp.StatusCode = 200
 					resp.Body = io.NopCloser(strings.NewReader(`<ListMultipartUploadsResult><Upload><Key>` + orphan.Object + `</Key><UploadId>u1</UploadId></Upload><Upload><Key>` + orphan.Object + `x</Key><UploadId>u2</UploadId></Upload></ListMultipartUploadsResult>`))
+				case req.Method == "GET" && root && q.Has("versions") && q.Get("prefix") == orphan.Object:
+					resp.StatusCode = 200
+					resp.Body = io.NopCloser(strings.NewReader(`<ListVersionsResult><Version><Key>` + orphan.Object + `</Key><VersionId>lost-response</VersionId></Version><Version><Key>` + orphan.Object + `x</Key><VersionId>foreign</VersionId></Version></ListVersionsResult>`))
 				case req.Method == "DELETE" && root:
 					writes = append(writes, key+" "+q.Get("versionId")+q.Get("uploadId"))
 				default:
@@ -147,14 +150,14 @@ func TestVaultAdmissionDuringSnapshotAndRecovery(t *testing.T) {
 			t.Fatal("no warning while the last verified copy is missing", err)
 		}
 		// Leftovers of failed attempts must not wait for a good copy.
-		if want := []string{orphan.Object + " u1", failed.Object + " failed"}; !slices.Equal(writes, want) {
+		if want := []string{orphan.Object + " u1", orphan.Object + " lost-response", failed.Object + " failed"}; !slices.Equal(writes, want) {
 			t.Fatal("wrong deletes while the last verified copy is missing", writes)
 		}
 		goodStatus = 200
 		if err := jobs.expireVaultCaptures(ctx, in, &job, b); err != nil {
 			t.Fatal(err)
 		}
-		if want := []string{orphan.Object + " u1", failed.Object + " failed", old.Object + " old"}; !slices.Equal(writes, want) {
+		if want := []string{orphan.Object + " u1", orphan.Object + " lost-response", failed.Object + " failed", old.Object + " old"}; !slices.Equal(writes, want) {
 			t.Fatal("wrong deletes", writes)
 		}
 		saved, err := s.vaultJob(ctx, in.ID)

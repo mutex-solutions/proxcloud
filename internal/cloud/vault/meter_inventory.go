@@ -35,13 +35,15 @@ func (n Namespace) list(ctx context.Context, provisioner, path string) ([]string
 }
 
 // Inventory reads the names in a restored namespace, which can differ from the
-// ledger: metadata only, and no more than a project can have made plus what it
-// had forgotten. Anything else is ErrIdentity.
+// ledger: metadata only, with room for a project's paths plus forgotten paths.
+// An exhausted directory walk does not prove an inventory mismatch.
 func (n Namespace) Inventory(ctx context.Context, provisioner string) (paths, keys []string, err error) {
 	return walkInventory(func(path string) ([]string, error) { return n.list(ctx, provisioner, path) })
 }
 
 func walkInventory(list func(string) ([]string, error)) (paths, keys []string, err error) {
+	const maxPaths = 200
+	const maxDirs = 1 + maxPaths*(maxPathComponents-1)
 	dirs := []string{""}
 	for i := 0; i < len(dirs); i++ {
 		names, err := list(strings.TrimSuffix("secret/metadata/"+dirs[i], "/"))
@@ -58,8 +60,11 @@ func walkInventory(list func(string) ([]string, error)) (paths, keys []string, e
 				return nil, nil, ErrIdentity
 			}
 		}
-		if len(dirs) > 201 || len(paths) > 200 {
+		if len(paths) > maxPaths {
 			return nil, nil, ErrIdentity
+		}
+		if len(dirs) > maxDirs {
+			return nil, nil, ErrUnavailable
 		}
 	}
 	if keys, err = list("transit/keys"); err != nil {

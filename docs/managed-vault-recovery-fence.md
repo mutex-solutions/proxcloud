@@ -127,6 +127,9 @@ A project opens at once only if all of this is true:
 Every other project stays closed in the state `review`, with its data. If Vault
 or the portal database does not answer while a project is checked, the project is
 not put into review: `continue` stops there, and the next one checks it again.
+An unfinished inventory walk likewise does not prove that data is missing.
+Recovery allows nested folders up to the secret path depth limit, independently
+of the lower folder limit used for billing.
 
 A Vault administrator of the project ends the review in the console, in an
 interactive session. The page shows the names that are lost, that are back at
