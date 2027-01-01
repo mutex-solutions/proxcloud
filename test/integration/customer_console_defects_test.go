@@ -68,7 +68,10 @@ func (f *consolePVE) service(t *testing.T) *pve.Service {
 		}
 		switch {
 		case path == "/cluster/resources" && r.URL.Query().Get("type") == "storage":
-			data(w, []map[string]any{{"type": "storage", "storage": "nas-backup", "node": "pve1", "status": "available", "maxdisk": 1 << 40, "disk": 0}})
+			data(w, []map[string]any{
+				{"type": "storage", "storage": "nas-backup", "node": "pve1", "status": "available", "maxdisk": 1 << 40, "disk": 0},
+				{"type": "storage", "storage": "z", "node": "pve1", "status": "available", "maxdisk": 1 << 40, "disk": 0},
+			})
 		case path == "/cluster/resources":
 			data(w, []map[string]any{
 				{"id": "qemu/101", "type": "qemu", "vmid": 101, "name": cmp.Or(f.listName, "web"), "node": "pve1", "pool": "pc-p1", "status": "running"},

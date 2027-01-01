@@ -11771,6 +11771,9 @@
         "not": {"required":["securityGroupIds"], "anyOf":[{"required":["securityGroupNames"]},{"required":["import"]}]}
        }}}
       }, {
+       "if": {"properties": {"type": {"const": "KUBERNETES_CLUSTER"}}},
+       "then": {"description": "Each node group's rootVolumeGiB must resolve to a positive integer. Total worker root disks including autoscale maxima must not exceed 8589934591 GiB (400)."}
+      }, {
        "if": {"properties": {"type": {"const": "APP"}}},
        "then": {"required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/AppOrder"}}}
       }, {
@@ -12065,6 +12068,8 @@
      "content": {"application/json": {"schema": {
       "type": "object", "required": ["action"],
       "allOf": [
+       {"if": {"properties": {"action": {"const": "CREATE_SNAPSHOT"}}},
+        "then": {"description": "Proxmox: 32 customer snapshots per server. Each counts against diskGb at the provisioned disk size. Returns 409 at the limit, over quota or without room for the attached disks plus headroom on each store. Existing snapshots remain readable and deletable."}},
        {"if": {"properties": {"action": {"const": "REBUILD"}}},
         "then": {"description": "On Proxmox, cloning from another node requires shared storage for the image and the server's boot disk. If either uses local storage and no copy of the image is on the server's node, returns 409 without queuing the rebuild.", "required": ["data"], "properties": {"data": {"required": ["imageId"], "properties": {"imageId": {"type": "string"}}}}}},
        {"if": {"properties": {"action": {"const": "SET_LIFECYCLE"}}},
@@ -12081,7 +12086,7 @@
        {"if": {"properties": {"action": {"const": "SET_GUEST_AGENT"}}},
         "then": {"description": "Stopped ISO-installed server only.", "required": ["data"], "properties": {"data": {"required": ["installed"], "additionalProperties": false, "properties": {"installed": {"type": "boolean"}}}}}},
        {"if": {"properties": {"action": {"const": "SET_NODE_GROUPS"}}},
-        "then": {"properties": {"data": {"properties": {"expected": {"required": ["nodeGroups"], "maxProperties": 1}}}}}},
+        "then": {"description": "Effective rootVolumeGiB sizes must be positive and total at most 8589934591 GiB across workers including autoscale maxima (400). Disk growth requires storage headroom even at unchanged count (409).", "properties": {"data": {"properties": {"expected": {"required": ["nodeGroups"], "maxProperties": 1}}}}}},
        {"if": {"properties": {"action": {"const": "UPDATE_CONFIG"}}},
         "then": {"description": "Replaces all listeners and pools of a project's own load balancer; what the body leaves out is removed. expected is required when the new configuration has HTTP rules or a cookie session, and also when only the saved one has, as in a removal.", "properties": {"data": {"properties": {
          "listeners": {"type": ["array", "null"], "maxItems": 20, "items": {"$ref": "#/components/schemas/LoadBalancerListener"}},
@@ -20784,6 +20789,38 @@
      "type": "object", "required": ["acceptedLicence"], "additionalProperties": false, "properties": {"acceptedLicence": {"const": true}}
     }}}},
     "responses": {"200": {"$ref": "#/components/responses/Success"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/csi-gateway": {
+   "post": {
+    "summary": "Migrate a cluster to the CSI gateway (admin:service:manage)",
+    "parameters": [
+     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "clusterId", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "dryRun", "in": "query", "description": "Report without registering disks or switching controllers.", "schema": {"type": "boolean"}},
+     {"name": "adoptDetached", "in": "query", "description": "Comma-separated pv=volid pairs verified by the operator. Required for each unregistered disk, attached or not. Use the full Proxmox volume ID from the report, including any directory.", "schema": {"type": "string"}},
+     {"name": "force", "in": "query", "description": "Continue without adopting refused volumes. Their pods cannot attach them afterwards.", "schema": {"type": "boolean"}}
+    ],
+    "responses": {
+     "200": {"description": "Migration report with adopted, refused, orphans, switch and cleanup status. Refused entries include pv, volid and reason."},
+     "400": {"description": "Missing PV or volume ID, or repeated PV in adoptDetached"},
+     "409": {"description": "Migration blocked, including refused disks without force"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/worker-firewall": {
+   "post": {
+    "summary": "Protect a cluster's workers (admin:service:manage)",
+    "parameters": [
+     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "clusterId", "in": "path", "required": true, "schema": {"type": "string"}}
+    ],
+    "responses": {
+     "200": {"description": "Worker firewall state. Optional unmatchedNodes lists Node names excluded from the watch. verified is true only after a change when at least one matched Ready worker was watched and all watched Leases renewed."},
+     "409": {"description": "Protection refused or verification failed. A failed watch rolls back new protection only."},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
    }
   },
   "/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/bump-chart": {

@@ -156,13 +156,17 @@ func (f *bvProxmox) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"/cluster/sdn/vnets/v1/subnets": `[{"cidr":"10.100.0.0/24","gateway":"10.100.0.1"}]`,
 		"/storage":                      `[{"storage":"local","type":"dir","content":"iso,import"},{"storage":"nvme","type":"zfspool","content":"images"},{"storage":"sata","type":"zfspool","content":"images"}]`,
 		"/cluster/resources": `[{"type":"storage","storage":"local","node":"pve1","status":"available"},
-			{"type":"storage","storage":"nvme","node":"pve1","status":"available"},{"type":"storage","storage":"sata","node":"pve1","status":"available"}]`,
+			{"type":"storage","storage":"nvme","node":"pve1","status":"available","maxdisk":1099511627776},
+			{"type":"storage","storage":"sata","node":"pve1","status":"available","maxdisk":1099511627776},
+			{"type":"storage","storage":"sata","node":"pve2","status":"available","maxdisk":1099511627776}]`,
+		"/cluster/replication":     `[]`,
 		"/access/users/capmox@pve": `{"groups":["proxcloud-kube"]}`,
 		"/access/roles":            `[{"roleid":"PVEDatastoreAdmin","privs":"Datastore.Allocate,Datastore.AllocateSpace,Datastore.AllocateTemplate,Datastore.Audit"}]`,
 		"/cluster/status":          `[{"type":"node","name":"pve1","online":1}]`,
 		"/nodes":                   `[{"node":"pve1","status":"online"}]`,
 
-		"/nodes/pve1/storage/sata/content": `[]`,
+		"/nodes/pve1/storage/sata/content": `[{"volid":"sata:` + bvDisk + `","size":1073741824}]`,
+		"/nodes/pve2/storage/sata/content": `[]`,
 	}
 	switch body, ok := fixed[path]; {
 	case r.Method == http.MethodGet && ok:
@@ -365,6 +369,7 @@ type bvRig struct {
 	gateway *project.CSIGateway
 	tenant  struct { // the storage API of every tenant cluster
 		classes []map[string]any
+		pvs     []map[string]any
 		endless func(http.ResponseWriter) // answers the list of classes instead
 		driver  bool
 		secret  bool        // the older controller's config Secret is there
@@ -428,7 +433,7 @@ func newBVRig(t *testing.T, endpoint csigw.Endpoint) *bvRig {
 		case strings.HasSuffix(r.URL.Path, "/storageclasses"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": b.tenant.classes})
 		case strings.HasSuffix(r.URL.Path, "/persistentvolumes"):
-			fmt.Fprint(w, `{"items":[]}`)
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": b.tenant.pvs})
 		case strings.HasSuffix(r.URL.Path, "/csidrivers/csi.proxmox.sinextra.dev") && b.tenant.driver:
 			fmt.Fprint(w, `{"metadata":{"name":"csi.proxmox.sinextra.dev"}}`)
 		case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/namespaces/csi-proxmox/secrets/proxmox-csi-plugin"):
@@ -1548,6 +1553,36 @@ func TestBlockVolumesOnTheSecondProviderAlone(t *testing.T) {
 	if code, msg, _ := b.call(t, http.MethodPost, "/project/p1/cloud/row-pc-c-second/action", `{"action":"ENABLE_BLOCK_VOLUMES"}`); code != 200 {
 		t.Fatalf("the customer: %d %s", code, msg)
 	}
+}
+
+const bvDisk = "vm-9999-pvc-11111111-1111-1111-1111-111111111111"
+
+func TestBlockVolumesMigrationApproval(t *testing.T) {
+	b := newBVRig(t, csigw.Endpoint{URL: bvURL, CA: "CA"})
+	b.existing(t, "pc-c-1", "0.1.9", "pve2", map[string]any{"csi": map[string]any{"storageClasses": []any{map[string]any{"name": "old", "storage": "sata"}}}})
+	b.tenant.pvs = []map[string]any{{"metadata": map[string]any{"name": "pv1"}, "spec": map[string]any{"csi": map[string]any{
+		"driver": "csi.proxmox.sinextra.dev", "volumeHandle": "r1/pve1/sata/" + bvDisk}}}}
+	if code, msg, _ := b.call(t, http.MethodPost, "/admin/service/pve2/block-volumes", ""); code != 200 {
+		t.Fatalf("turn on: %d %s", code, msg)
+	}
+	const path = "/admin/service/k8s/k8s-clusters/pc-c-1/csi-gateway"
+	const approval = "&adoptDetached=pv1=sata:" + bvDisk
+	if code, msg, _ := b.call(t, http.MethodPost, path+"?adoptDetached=pv1", ""); code != 400 {
+		t.Fatalf("PV name alone: %d %s", code, msg)
+	}
+	check := func(query, want string) {
+		t.Helper()
+		code, msg, _ := b.call(t, http.MethodPost, path+"?dryRun=true"+query, "")
+		if code != 200 || !strings.Contains(msg, want) || !strings.Contains(msg, `"volid":"sata:`+bvDisk+`"`) {
+			t.Fatalf("expected %s: %d %s", want, code, msg)
+		}
+	}
+	check("", "adoptDetached")
+	check(approval, `"refused":[]`)
+	// The second provider lists a cluster of the same name on the same storage.
+	mustInsert(t, b.db, "externalService", pgdoc.M{"_id": "other", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
+		"config": pgdoc.M{"provider": "kamaji", "cluster": pgdoc.M{"proxmoxServiceId": "pve2"}}})
+	check(approval, "other/pc-c-1")
 }
 
 // The move from the older controller: refused while no controller could trust the gateway, and the old Secret and token

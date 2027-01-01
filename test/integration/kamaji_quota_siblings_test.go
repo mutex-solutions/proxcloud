@@ -192,7 +192,8 @@ func newQuotaRig(t *testing.T, quota pgdoc.M) *quotaRig {
 			"/cluster/sdn/vnets/v1/subnets": `[{"cidr":"10.100.0.0/24","gateway":"10.100.0.1"}]`,
 			"/storage":                      `[{"storage":"local","type":"dir","content":"iso,import"},{"storage":"nvme-u2","type":"zfspool","content":"images"}]`,
 			"/cluster/resources": `[{"type":"storage","storage":"local","node":"pve1","status":"available"},
-				{"type":"storage","storage":"nvme-u2","node":"pve1","status":"available"}]`,
+				{"type":"storage","storage":"nvme-u2","node":"pve1","status":"available","maxdisk":1099511627776}]`,
+			"/cluster/replication":     `[]`,
 			"/access/acl":              `[{"path":"/storage/local","type":"user","ugid":"capmox@pve","roleid":"PVEDatastoreAdmin","propagate":0}]`,
 			"/access/users/capmox@pve": `{"groups":["proxcloud-kube"]}`,
 			"/access/roles":            `[{"roleid":"PVEDatastoreAdmin","privs":"Datastore.Allocate,Datastore.AllocateSpace,Datastore.AllocateTemplate,Datastore.Audit"}]`,
@@ -244,7 +245,6 @@ func newQuotaRig(t *testing.T, quota pgdoc.M) *quotaRig {
 				"provider": "proxmox", "regions": pgdoc.M{"r1": pgdoc.M{}},
 				"storageProfiles": pgdoc.M{"fast": pgdoc.M{"storages": pgdoc.M{"*": "nvme-u2"}}}, "defaultStorageProfile": "fast",
 				"network": pgdoc.M{"zones": pgdoc.M{"pc": pgdoc.M{}}}}},
-			// A chart from before placement: the create goes straight to the grants.
 			{"_id": "k8s", "name": "k8s", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic, "config": pgdoc.M{
 				"provider": "kamaji", "region": "r1", "argocd": pgdoc.M{"chartVersion": "0.1.0"},
 				"cluster": pgdoc.M{"versions": pgdoc.M{"1.35.10": "pve1=9200"}}}},
@@ -307,6 +307,15 @@ func (r *quotaRig) resetClusters(t *testing.T) {
 	r.kube.mu.Lock()
 	r.kube.apps = map[string]map[string]any{}
 	r.kube.mu.Unlock()
+}
+
+func TestKubernetesCreateOnOldChartChecksWorkerStorage(t *testing.T) {
+	r := newQuotaRig(t, nil)
+	code, body := r.call(http.MethodPost, "/project/p1/cloud", `{"type":"KUBERNETES_CLUSTER","data":{"name":"large","version":"1.35.10","networkId":"v1",
+		"nodeGroups":[{"name":"workers","flavorId":"s2-medium","count":1,"rootVolumeGiB":1025}]}}`)
+	if code != http.StatusConflict || !strings.Contains(body, "not enough storage") || len(r.kube.apps) != 0 {
+		t.Fatalf("oversized root disk on an older chart: status %d, %d applications", code, len(r.kube.apps))
+	}
 }
 
 // A cluster create counts the workers a sibling cluster of the project asked for and no row holds yet (#1043).

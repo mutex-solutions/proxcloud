@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"net/http"
 	"reflect"
 	"slices"
@@ -106,7 +107,13 @@ func kamajiPendingWorkers(clusters []kamaji.ClusterValues, vms []pve.ClusterReso
 		live := c.LiveSize[g.Name]
 		out = append(out, pve.ClusterResource{Type: "qemu", Node: node, Name: c.ID + "-pending", MaxCPU: float64(max(g.Cores, live.Cores)), MaxMem: int64(max(g.MemoryMiB, live.MemoryMiB)) << 20})
 		if digAnyStr(c.Values, "proxmox", "storage") == storage {
-			disk[node] += int64(max(g.DiskGiB, live.DiskGiB)) << 30
+			// A removed fixed group's MachineDeployment has no size annotations. Zero means unknown, not overflow.
+			size := int64(max(g.DiskGiB, live.DiskGiB))
+			if g.DiskGiB < 0 || live.DiskGiB < 0 || size > (math.MaxInt64-disk[node])>>30 {
+				disk[node] = math.MaxInt64
+			} else {
+				disk[node] += size << 30
+			}
 		}
 	})
 	return out, disk
@@ -195,14 +202,24 @@ func kamajiHeld(g kamaji.GroupPlacement, live map[string]int) map[string]int {
 // it.
 func kamajiDebitPendingDisk(st map[string]pve.StorageNodeState, disk map[string]int64, shared bool) {
 	var all int64
-	for _, b := range disk {
-		all += b
+	if shared {
+		for _, b := range disk {
+			if b < 0 || b > math.MaxInt64-all {
+				all = math.MaxInt64
+				break
+			}
+			all += b
+		}
 	}
 	for node, state := range st {
+		used := disk[node]
 		if shared {
-			state.Avail -= all
+			used = all
+		}
+		if used < 0 || used >= state.Avail {
+			state.Avail = 0
 		} else {
-			state.Avail -= disk[node]
+			state.Avail -= used
 		}
 		st[node] = state
 	}
@@ -217,6 +234,9 @@ func (c *kamajiCapacity) holdsTemplate(node string, vmid int) bool {
 // place puts add more replicas of g next to have, on the nodes of its image that have the cluster's storage and still
 // hold the template. fit is how many found room; withStorage and allowed count the nodes that passed each condition.
 func (c *kamajiCapacity) place(g kamaji.GroupPlacement, have map[string]int, add int) (out map[string]int, fit, withStorage, allowed int) {
+	if g.DiskGiB <= 0 || g.DiskGiB > kamaji.MaxRootVolumeGiB {
+		return nil, 0, 0, 0
+	}
 	nodes, templates := map[string]bool{}, kamaji.ImageTemplates(g.Image)
 	for _, node := range g.Nodes() {
 		if !c.storage[node].Active || (c.only != "" && node != c.only) {
@@ -326,24 +346,75 @@ func kamajiTakeHeld(have, held map[string]int, nodes []string, add int) (map[str
 	return out, add
 }
 
+// reserveRootDisks charges disks whose node is already decided, including the extra space for a resize.
+func (c *kamajiCapacity) reserveRootDisks(group, node string, sizeGiB, count int) *httpx.HTTPError {
+	if sizeGiB <= 0 || count > kamaji.MaxRootVolumeGiB/sizeGiB || !pve.StorageHasRoom(c.storage[node], int64(sizeGiB*count)<<30, c.headroom) {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("Node group %q: not enough storage for worker root disks. Reduce rootVolumeGiB or contact the operator.", group))
+	}
+	kamajiDebitPendingDisk(c.storage, map[string]int64{node: int64(sizeGiB*count) << 30}, c.shared)
+	return nil
+}
+
+// A retained worker already holds its old root disk, but a larger disk needs room even when the count is unchanged.
+func kamajiGrowRootDisks(old, next kamaji.GroupPlacement, placement map[string]int, read func() (*kamajiCapacity, *httpx.HTTPError)) *httpx.HTTPError {
+	if old.Name == "" || next.DiskGiB <= old.DiskGiB {
+		return nil
+	}
+	before := kamajiHeld(old, nil)
+	if next.Autoscale && len(old.PlacementMax) > 0 {
+		placement = kamaji.LowerMax(old.PlacementMax, nil, placement, next.Max, next.Nodes())
+	}
+	extra := next.DiskGiB - max(0, old.DiskGiB)
+	for node, n := range placement {
+		kept := min(n, before[node])
+		if kept <= 0 {
+			continue
+		}
+		c, herr := read()
+		if herr != nil {
+			return herr
+		}
+		if herr := c.reserveRootDisks(next.Name, node, extra, kept); herr != nil {
+			return herr
+		}
+	}
+	return nil
+}
+
 // kamajiPlaceGroups decides the placement of every group of next, in order. prev is what the cluster runs (nil at
-// create). snapshot is asked for only when a group has replicas to place; the groups of one call share it and what
+// create). Only new replicas and larger root disks need a snapshot; the groups of one call share it and what
 // they take from it. unready is per group and node (nil when unknown). freeMem is each node's free memory for the
 // scale-down order, asked for at most once and only when a group shrinks and no snapshot was taken; it may be nil or
 // return nil, and that criterion is then skipped. New replicas go first where the group holds room already (PlacementMax
 // of prev). All or nothing: the first group that does not fit refuses the request.
 func kamajiPlaceGroups(prev, next []kamaji.GroupPlacement, snapshot func() (*kamajiCapacity, *httpx.HTTPError), unready map[string]map[string]int, freeMem func() map[string]int64) ([]map[string]int, *httpx.HTTPError) {
 	var snap *kamajiCapacity
+	read := func() (*kamajiCapacity, *httpx.HTTPError) {
+		var herr *httpx.HTTPError
+		if snap == nil && snapshot != nil {
+			snap, herr = snapshot()
+		}
+		if snap == nil && herr == nil {
+			return nil, errPVEUnavailable
+		}
+		return snap, herr
+	}
 	var free map[string]int64
 	freeRead := false
 	out := make([]map[string]int, 0, len(next))
+	remaining := kamaji.MaxRootVolumeGiB
 	for _, g := range next {
+		if herr := kamajiCountRootDisk(&remaining, g.Name, g.DiskGiB, g.Most()); herr != nil {
+			return nil, herr
+		}
 		nodes := g.Nodes()
 		// Where its machines are now. Replicas on a node the image string no longer names are placed again as new.
 		have, held, total := map[string]int{}, map[string]int(nil), 0
+		var old kamaji.GroupPlacement
 		if i := slices.IndexFunc(prev, func(p kamaji.GroupPlacement) bool { return p.Name == g.Name }); i >= 0 {
-			held = prev[i].PlacementMax
-			for node, n := range prev[i].Baseline() {
+			old = prev[i]
+			held = old.PlacementMax
+			for node, n := range old.Baseline() {
 				if slices.Contains(nodes, node) && n > 0 {
 					have[node] = n
 					total += n
@@ -364,15 +435,16 @@ func kamajiPlaceGroups(prev, next []kamaji.GroupPlacement, snapshot func() (*kam
 			if have, delta = kamajiTakeHeld(have, held, nodes, delta); delta == 0 {
 				break
 			}
-			var herr *httpx.HTTPError
-			if snap == nil {
-				if snap, herr = snapshot(); herr != nil {
-					return nil, herr
-				}
-			}
-			if have, herr = snap.placeNew(g, have, delta, false); herr != nil {
+			c, herr := read()
+			if herr != nil {
 				return nil, herr
 			}
+			if have, herr = c.placeNew(g, have, delta, false); herr != nil {
+				return nil, herr
+			}
+		}
+		if herr := kamajiGrowRootDisks(old, g, have, read); herr != nil {
+			return nil, herr
 		}
 		out = append(out, have)
 	}
@@ -425,7 +497,7 @@ func kamajiApplyPlacement(prev []kamaji.GroupPlacement, rendered []any, snapshot
 	// nothing: its room was counted at the smaller size. That goes for its minimum too: what runs is its baseline then, and
 	// what is asked for and not Ready yet must fit where it is (kamajiPlaceUnbuilt).
 	// ponytail: until the edit is written the snapshot counts the old room next to the new one, so such an edit can be
-	// refused where it would just fit, and the machines that run are not checked at their new size, as in a fixed group.
+	// refused where it would just fit. Running machines are checked for disk growth, not for more CPU or memory.
 	grown := map[string]bool{}
 	more := kamajiMore(prev, asked, running)
 	home, spread := "", false // the node with a worker or a share of the cluster, and whether there are more of them
@@ -648,11 +720,8 @@ func kamajiReturnedBaseline(prev, next []kamaji.GroupPlacement, running map[stri
 	return out
 }
 
-// kamajiCheckOldChartMove checks room for the workers a moved node group takes to newly used nodes on a cluster chart
-// before 0.1.13. Such a chart renders the even split of the group's count over the image's nodes and ignores
-// machinePlacement, so only the extra workers the new split puts on a node beyond the old split are checked, on that
-// node, against the same capacity snapshot as a placement. A group whose image names the same nodes keeps its rolling
-// replacement unchecked as before; a new group is not a move.
+// Charts before 0.1.13 ignore machinePlacement. Check new and larger disks on the chart's even split.
+// When a group moves, placeNew checks the whole worker, including its disk, on the receiving node.
 func kamajiCheckOldChartMove(prev, next []kamaji.GroupPlacement, snapshot func() (*kamajiCapacity, *httpx.HTTPError)) *httpx.HTTPError {
 	var snap *kamajiCapacity
 	read := func() (*kamajiCapacity, *httpx.HTTPError) {
@@ -672,21 +741,19 @@ func kamajiCheckOldChartMove(prev, next []kamaji.GroupPlacement, snapshot func()
 		return snap, nil
 	}
 	for _, g := range next {
-		i := slices.IndexFunc(prev, func(p kamaji.GroupPlacement) bool { return p.Name == g.Name })
-		if i < 0 {
-			continue
+		var old kamaji.GroupPlacement
+		if i := slices.IndexFunc(prev, func(p kamaji.GroupPlacement) bool { return p.Name == g.Name }); i >= 0 {
+			old = prev[i]
 		}
-		old := prev[i]
 		oldNodes, newNodes := old.Nodes(), g.Nodes()
-		if slices.Equal(oldNodes, newNodes) {
-			continue
+		moving := old.Name != "" && !slices.Equal(oldNodes, newNodes)
+		old.Placement = kamaji.EvenSplit(old.Count, oldNodes)
+		newSplit := kamaji.EvenSplit(g.Count, newNodes)
+		if herr := kamajiGrowRootDisks(old, g, newSplit, read); herr != nil {
+			return herr
 		}
-		oldSplit, newSplit := kamaji.EvenSplit(old.Count, oldNodes), kamaji.EvenSplit(g.Count, newNodes)
 		for _, node := range newNodes {
-			need := newSplit[node]
-			if slices.Contains(oldNodes, node) {
-				need -= oldSplit[node]
-			}
+			need := newSplit[node] - old.Placement[node]
 			if need <= 0 {
 				continue
 			}
@@ -694,9 +761,14 @@ func kamajiCheckOldChartMove(prev, next []kamaji.GroupPlacement, snapshot func()
 			if herr != nil {
 				return herr
 			}
-			there := g
-			there.Image = fmt.Sprintf("%s=%d", node, kamaji.ImageTemplates(g.Image)[node])
-			if _, herr := c.placeNew(there, nil, need, false); herr != nil {
+			if moving {
+				there := g
+				there.Image = fmt.Sprintf("%s=%d", node, kamaji.ImageTemplates(g.Image)[node])
+				_, herr = c.placeNew(there, nil, need, false)
+			} else {
+				herr = c.reserveRootDisks(g.Name, node, g.DiskGiB, need)
+			}
+			if herr != nil {
 				return herr
 			}
 		}
@@ -1245,8 +1317,7 @@ func kamajiGroupLabels(clusterID string, rendered []any) error {
 
 // edit runs inside a values patch, after the node groups are rendered and their images settled: on a cluster whose
 // own chart reads machinePlacement it places rendered against prev, the groups the live values held. On an older
-// chart it writes no machinePlacement and reads nothing unless a group moves to newly used nodes, which is checked for
-// room before the edit is written (kamajiCheckOldChartMove).
+// chart it writes no machinePlacement and checks new and larger disks and moves on the even split (kamajiCheckOldChartMove).
 //
 // The shares of a maximum are never below what runs, so a group may be written larger than the request asked for: after
 // a lower maximum, and after a fixed size that ArgoCD has not applied yet. Only here is that number known, so the cap on

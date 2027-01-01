@@ -7,8 +7,10 @@
 package kamaji
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -620,6 +622,22 @@ func kubeletRefuses(key string) bool {
 		!below("kubelet.kubernetes.io") && !below("node.kubernetes.io") && !slices.Contains(kubeletLabels, key)
 }
 
+// MaxRootVolumeGiB is the largest whole GiB size that fits in the signed byte count used by storage placement.
+const MaxRootVolumeGiB = math.MaxInt64 >> 30
+
+// ValidateRootVolume checks the effective size, including a provider or flavor default.
+func ValidateRootVolume(name string, sizeGiB int) error {
+	switch {
+	case sizeGiB < 0:
+		return fmt.Errorf("cluster: node group %q: rootVolumeGiB must not be negative", name)
+	case sizeGiB == 0:
+		return fmt.Errorf("cluster: node group %q: rootVolumeGiB is required (no provider default configured)", name)
+	case sizeGiB > MaxRootVolumeGiB:
+		return fmt.Errorf("cluster: node group %q: rootVolumeGiB must be at most %d", name, MaxRootVolumeGiB)
+	}
+	return nil
+}
+
 // Validate rejects an unbuildable spec.
 func (s ClusterSpec) Validate(d ClusterDefaults) error {
 	switch {
@@ -688,11 +706,8 @@ func (s ClusterSpec) Validate(d ClusterDefaults) error {
 		}
 		// Every node gets an explicitly sized root disk (the images are bigger than most
 		// flavors' disk), so a size has to come from somewhere.
-		if ng.RootVolumeGiB < 0 {
-			return fmt.Errorf("cluster: node group %q: rootVolumeGiB must not be negative", ng.Name)
-		}
-		if ng.RootVolumeGiB == 0 && d.RootVolumeGiB == 0 {
-			return fmt.Errorf("cluster: node group %q: rootVolumeGiB is required (no provider default configured)", ng.Name)
+		if err := ValidateRootVolume(ng.Name, cmp.Or(ng.RootVolumeGiB, d.RootVolumeGiB)); err != nil {
+			return err
 		}
 		// Kubernetes checks labels and taints only on the worker: with a wrong one it is made and never joins.
 		for _, k := range slices.Sorted(maps.Keys(ng.Labels)) {

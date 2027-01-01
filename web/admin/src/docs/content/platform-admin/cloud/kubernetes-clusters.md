@@ -70,7 +70,9 @@ A worker VM is cloned by the Proxmox provider of Cluster API, which cannot switc
 
 **Protect this cluster's workers** puts every running worker behind the Proxmox VM firewall: inbound traffic is dropped except what the cluster's security group allows, outbound stays open, and a worker may only send from the cluster's own worker and load balancer addresses. The security group is an ordinary group of the tenant's project named `k8s-<cluster id>`. It opens, between the cluster's workers, the pod network (UDP 8472), Cilium health (TCP 4240, ICMP), the kubelet (TCP 10250) and MetalLB (7946); from anywhere, the cluster's LoadBalancer addresses; from the project's networks, NodePorts (30000 to 32767). The tenant may change its rules.
 
-The action refuses, and changes nothing, when the datacenter firewall is off or when a node's address is not one of the addresses reserved for the cluster. After writing, it watches for up to a minute that every node that was Ready still reports to its API server. If one does not, it takes the firewall off again and says so. The request answers only then.
+Protect changes nothing if the datacenter firewall is off, the cluster has no reserved worker addresses or a MetalLB address is not reserved for the cluster. After a change, Protect watches for up to a minute for Ready Nodes to renew their Leases. It watches only Nodes that match a running worker VM by name and have a reserved worker address, or that match the bound physical worker. If a watched Node stops reporting, Protect removes a newly applied firewall but leaves existing protection in place.
+
+The dialog lists unmatched Nodes and warns if no worker Lease was verified on first protection. Unmatched Nodes do not stop protection or trigger rollback. Check their addresses and connectivity to the API server: the firewall can block traffic from a worker using an unreserved address.
 
 What it does not check: traffic between pods on different nodes, and LoadBalancer Services. Look at a workload afterwards.
 

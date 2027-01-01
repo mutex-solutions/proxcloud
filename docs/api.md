@@ -1748,7 +1748,10 @@ bill and gets the `externalId` of the disk that has its data, with `formerExtern
 answers `409` when its server was moved and the disks were matched only now: read the volume again and repeat. It also answers
 `409` while the server moves, and while the portal cannot tell which disk holds which volume.
 
-A snapshot cannot be named `current` or `pending` (`Pending` neither): Proxmox keeps both for itself. The answer is `400`.
+`CREATE_SNAPSHOT` allows up to 32 customer snapshots per server. Each counts against `diskGb` at the provisioned
+size of the server's disks. Each storage must have room for its attached disks again while keeping `storageHeadroomPct`
+free. A count, quota or space refusal returns `409`. Platform snapshots do not count. Existing snapshots can still be
+listed or deleted above the limit. Proxmox reserves `current` and `pending` (including `Pending`); these names return `400`.
 
 **Naming a server, with one Proxmox location or several.** Every Proxmox cluster numbers its VMs from 100, so
 one project can have a server 101 in each of its locations. Where a request names a server in `serverId` (a volume
@@ -3127,7 +3130,9 @@ workers do not fit or the cluster's storage is on no node that holds the image, 
 A node group of `SET_NODE_GROUPS` has the shape of a node group at create: `rootVolumeGiB` may be left out when the
 Kubernetes provider has a default root disk size (`config.cluster.rootVolumeGiB`), and a new group then gets the
 larger of that default and the flavor's disk. A group that already runs keeps the root disk size it has when the
-field is left out. Without a provider default a group without it answers `400`, at create too.
+field is left out. Without a provider default a group without it answers `400`, at create too. The effective size
+must be positive and worker root disks must total at most 8,589,934,591 GiB per cluster, counting autoscaled groups
+at their maxima. A larger root disk needs storage headroom even if the worker count stays the same.
 From v0.20.0 create and `SET_NODE_GROUPS` return `400` for an invalid label or taint, or if every group has a
 `NoSchedule` or `NoExecute` taint. The group name and every `<cluster ID>-<group>-<image host>` label must fit in
 63 characters. `UPGRADE` checks this limit against the new images too (`400`). See [labels and taints](managed-k8s.md#labels-and-taints-of-a-node-group).
@@ -3668,8 +3673,10 @@ and writes nothing; `POST` protects the workers and answers after it has watched
 with the reason when it refused or took the firewall off again; `DELETE` removes the firewall and the cluster's
 security group, or answers `409` and changes nothing when a worker is on a node that is down or another server uses
 the group (both need the provider manage permission). A `POST` cut short by a proxy timeout goes on to its end: read
-the state with `GET`. `verified` is true only in the answer of the `POST` that put the firewall on and watched the
-nodes; it is false on every `GET` and on a `POST` to a cluster that was already protected.
+the state with `GET`. `POST` reports Nodes that match neither a running cluster VM with a reserved worker address nor
+the bound physical worker in `unmatchedNodes`. They do not enter the Lease watch or stop protection. `verified` is
+true only after a change when at least one matched Ready worker was watched and all watched Leases renewed. A failed
+watch rolls back first-time protection only.
 
 ```json
 {"clusterId": "pc-c-0a1b2c3d", "protected": true, "group": "g1a2b3c4", "groupName": "k8s-pc-c-0a1b2c3d", "enforced": true,
@@ -3700,6 +3707,13 @@ the portal did not make, or whose user's tokens it may not list, and left on Pro
 a node, then try again.` A datacenter `token-policy` that prevents non-expiring API tokens also returns `409` and names
 that policy without returning the raw Proxmox error. `502` when Proxmox or the database does not answer; when the save's
 outcome is not known, the text names the new token and both stay on Proxmox.
+
+`POST /api/v1/admin/service/{id}/k8s-clusters/{clusterId}/csi-gateway` (`admin:service:manage`) migrates a cluster
+with a tenant-side CSI controller. Start with `?dryRun=true`. Independently verify ownership of each unregistered
+disk, attached or not. Pass the exact `pv` and `volid` from `refused` as `?adoptDetached=<pv>=<volid>,<pv>=<volid>`.
+A PV name alone or repeated PV returns `400`. Approval cannot override conflicting claims, foreign attachments or
+unread inventories. A refusal stops the migration with `409`; `?force=true` continues **without** adopting refused
+disks, so pods cannot attach them. See [Moving a cluster onto the CSI gateway](managed-k8s.md#9-how-a-cluster-lands-on-proxmox).
 
 `POST /api/v1/admin/service/{id}/k8s-clusters/{clusterId}/block-volumes` (`admin:service:manage`, from v0.17.0; not verified
 on a lab) gives one existing cluster without block volumes its StorageClasses, one per storage profile

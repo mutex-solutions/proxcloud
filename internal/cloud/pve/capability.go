@@ -213,7 +213,7 @@ func rowState(r ClusterResource) StorageNodeState {
 // headroomPct % of its capacity free. An inactive storage never has room. Thin storages are
 // checked against the full requested size: the disk may fill up to it.
 func StorageHasRoom(st StorageNodeState, diskBytes int64, headroomPct float64) bool {
-	return st.Active && float64(st.Avail-diskBytes) >= float64(st.Total)*headroomPct/100
+	return st.Active && diskBytes >= 0 && diskBytes <= st.Avail && float64(st.Avail-diskBytes) >= float64(st.Total)*headroomPct/100
 }
 
 // TemplateShared reports whether every volume of a template sits on shared storage, the first

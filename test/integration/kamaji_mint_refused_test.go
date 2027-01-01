@@ -44,6 +44,9 @@ func (noKube) DeleteSecret(context.Context, string, string) error { return nil }
 func (noKube) GetApplication(context.Context, string, string) (map[string]any, error) {
 	return nil, nil
 }
+func (noKube) ListApplications(context.Context, string, string) ([]map[string]any, error) {
+	return nil, nil
+}
 
 // Production, 2026-11-17 (v0.8.0): every tenant Kubernetes create answered 502 "The compute backend is unavailable.
 // Try again later." and left no audit event. PVE had refused the cluster token's ACL row on the boot store, where an
@@ -71,7 +74,8 @@ func TestKubernetesCreateRefusedMint(t *testing.T) {
 			"/cluster/sdn/vnets/v1/subnets": `[{"cidr":"10.100.0.0/24","gateway":"10.100.0.1"}]`,
 			"/storage":                      `[{"storage":"local","type":"dir","content":"iso,import"},{"storage":"nvme-u2","type":"zfspool","content":"images"}]`,
 			"/cluster/resources": `[{"type":"storage","storage":"local","node":"pve1","status":"available"},
-				{"type":"storage","storage":"nvme-u2","node":"pve1","status":"available"}]`,
+				{"type":"storage","storage":"nvme-u2","node":"pve1","status":"available","maxdisk":1099511627776}]`,
+			"/cluster/replication":     `[]`,
 			"/access/acl":              `[{"path":"/storage/local","type":"user","ugid":"capmox@pve","roleid":"PVEDatastoreAdmin","propagate":0}]`,
 			"/access/users/capmox@pve": `{"groups":["proxcloud-kube"]}`,
 			"/access/roles":            `[{"roleid":"PVEDatastoreAdmin","privs":"Datastore.Allocate,Datastore.AllocateSpace,Datastore.AllocateTemplate,Datastore.Audit"}]`,
@@ -133,7 +137,6 @@ func TestKubernetesCreateRefusedMint(t *testing.T) {
 				"provider": "proxmox", "regions": pgdoc.M{"r1": pgdoc.M{}},
 				"storageProfiles": pgdoc.M{"fast": pgdoc.M{"storages": pgdoc.M{"*": "nvme-u2"}}}, "defaultStorageProfile": "fast",
 				"network": pgdoc.M{"zones": pgdoc.M{"pc": pgdoc.M{}}}}},
-			// A chart from before placement: the create goes straight to the grants.
 			{"_id": "k8s", "name": "k8s", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic, "config": pgdoc.M{
 				"provider": "kamaji", "region": "r1", "argocd": pgdoc.M{"chartVersion": "0.1.0"},
 				"cluster": pgdoc.M{"versions": pgdoc.M{"1.35.10": "pve1=9200"}}}},

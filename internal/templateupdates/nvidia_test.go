@@ -764,6 +764,20 @@ func TestNvidiaSaysWhatATemplateLeft(t *testing.T) {
 	}
 }
 
+func TestNvidiaCleanupStopsWhenTheVMIDIsReused(t *testing.T) {
+	x, pv, _, _ := nvidiaSetup(t, "os")
+	const vol = "local-zfs:base-9501-disk-0"
+	cfg := pve.VMConfig{"pool": pve.TemplatePool, "scsi0": vol + ",size=10G"}
+	pv.vms[9501] = &smokeVM{node: "pve1", template: true, cfg: cfg}
+	pv.destroyWarns, pv.busy = true, 1
+	replacement := &smokeVM{node: "pve1", cfg: pve.VMConfig{"name": "other", "pool": pve.TemplatePool}}
+	pv.freeHook = func() { pv.vms[9501] = replacement }
+	warn, err := x.destroy(t.Context(), x.engine(nil, nil), &testFence{epoch: 1, budget: -1}, "pve1", 9501, cfg)
+	if err != nil || !strings.Contains(warn, vol) || frees(pv.smokePVE) != 1 || !pv.volumes[vol] || pv.vms[9501] != replacement {
+		t.Fatalf("cleanup: %q %v, volumes %v, calls %v", warn, err, pv.volumes, pv.calls)
+	}
+}
+
 // A transport error is tried again with a new VM, and the last attempt ends the job.
 func TestNvidiaRetriesAndGivesUp(t *testing.T) {
 	x, pv, rec, p := nvidiaSetup(t, "os")

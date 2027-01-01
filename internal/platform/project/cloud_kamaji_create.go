@@ -272,6 +272,12 @@ func (h *Handler) kamajiHydrateGroups(ctx context.Context, compute *externalserv
 		}
 		return httpx.BadRequest(fmt.Sprintf("A cluster holds at most %d workers", kamajiMaxWorkers))
 	}
+	remaining := kamaji.MaxRootVolumeGiB
+	for _, ng := range groups {
+		if herr := kamajiCountRootDisk(&remaining, ng.Name, ng.RootVolumeGiB, ng.Most()); herr != nil {
+			return herr
+		}
+	}
 	if c.growsNodes(groups) {
 		// Both are asked: the operator may have switched off the Kubernetes service or the Proxmox provider of its workers.
 		k8s, err := h.esSvc.Get(ctx, c.ks.ServiceID())
@@ -714,6 +720,15 @@ func kamajiValueGroups(values map[string]any) []kamaji.NodeGroup {
 	return out
 }
 
+// Older chart values may predate the root disk limit. Count an unrepresentable
+// reservation at the storage ceiling instead of letting it subtract from usage.
+func kamajiRecordedDisk(count, sizeGiB int) int {
+	if count < 0 || sizeGiB < 0 || count > 0 && sizeGiB > kamaji.MaxRootVolumeGiB/count {
+		return kamaji.MaxRootVolumeGiB
+	}
+	return count * sizeGiB
+}
+
 // kamajiWorkerValuesDemand is what a cluster's live chart values ask Proxmox for: its node groups at the size the
 // values carry (what the chart renders machines from), one that autoscales at the most it may have.
 func kamajiWorkerValuesDemand(values map[string]any) pveQuotaDemand {
@@ -723,7 +738,7 @@ func kamajiWorkerValuesDemand(values map[string]any) pveQuotaDemand {
 		out.Servers += n
 		out.VCPUs += n * g.Cores
 		out.RAMMb += n * g.MemoryMiB
-		out.DiskGb += n * g.DiskGiB
+		out.DiskGb += kamajiRecordedDisk(n, g.DiskGiB)
 	}
 	return out
 }
@@ -753,7 +768,7 @@ func kamajiClusterDemand(c kamaji.ClusterValues) pveQuotaDemand {
 		out.Servers += max(asked, live)
 		out.VCPUs += max(asked*g.Cores, live*size.Cores)
 		out.RAMMb += max(asked*g.MemoryMiB, live*size.MemoryMiB)
-		out.DiskGb += max(asked*g.DiskGiB, live*size.DiskGiB)
+		out.DiskGb += max(kamajiRecordedDisk(asked, g.DiskGiB), kamajiRecordedDisk(live, size.DiskGiB))
 	}
 	return out
 }
@@ -773,7 +788,7 @@ func kamajiLiveSize(c kamaji.ClusterValues, g kamaji.GroupPlacement) kamaji.Mach
 // workers stay in the usage, so theirs is what they may have beyond those (workers).
 func kamajiUnapplied(c kamaji.ClusterValues, next []kamaji.NodeGroup, workers func(group, node string) pveQuotaDemand) (out pveQuotaDemand, left []string) {
 	times := func(n int, s kamaji.MachineSize) pveQuotaDemand {
-		return pveQuotaDemand{Servers: n, VCPUs: n * s.Cores, RAMMb: n * s.MemoryMiB, DiskGb: n * s.DiskGiB}
+		return pveQuotaDemand{Servers: n, VCPUs: n * s.Cores, RAMMb: n * s.MemoryMiB, DiskGb: kamajiRecordedDisk(n, s.DiskGiB)}
 	}
 	inValues := len(kamaji.GroupPlacements(c.Values)) // Groups has them first
 	for i, g := range c.Groups() {
@@ -897,12 +912,11 @@ func (h *Handler) kamajiHoldQuota(ctx context.Context, proj *Project, compute *e
 	if err != nil {
 		return release, err
 	}
-	now, err := kamajiWorkerDemand(nodeGroupsWanted(cr), nil, d.RootVolumeGiB, flavor)
-	if err != nil {
-		return release, err
-	}
+	var now pveQuotaDemand
 	if i := slices.IndexFunc(clusters, func(c kamaji.ClusterValues) bool { return c.ID == cr.ExternalID }); i >= 0 {
 		now = kamajiWorkerValuesDemand(clusters[i].Values)
+	} else if now, err = kamajiWorkerDemand(nodeGroupsWanted(cr), nil, d.RootVolumeGiB, flavor); err != nil {
+		return release, err
 	}
 	more := pveMissing(asked, now)
 	if !pveQuotaAsks(limits, more) {
@@ -925,6 +939,18 @@ func (h *Handler) kamajiHoldQuota(ctx context.Context, proj *Project, compute *e
 	return func() { held(); gpus() }, nil
 }
 
+// kamajiCountRootDisk keeps the cluster's entire disk demand representable in storage bytes, including autoscale maxima.
+func kamajiCountRootDisk(remaining *int, name string, sizeGiB, count int) *httpx.HTTPError {
+	if err := kamaji.ValidateRootVolume(name, sizeGiB); err != nil {
+		return httpx.BadRequest(err.Error())
+	}
+	if count < 0 || count > *remaining/sizeGiB {
+		return httpx.BadRequest(fmt.Sprintf("Worker root disks must total at most %d GiB", kamaji.MaxRootVolumeGiB))
+	}
+	*remaining -= count * sizeGiB
+	return nil
+}
+
 // kamajiWorkerDemand is what groups add on top of prev, one that autoscales at its maximum. A group that carries its size
 // counts at that, any other at its flavor's. A flavor deleted from the
 // catalog (nil) has no known size, so its workers count as nothing: moving off one asks for the whole new size while the
@@ -932,6 +958,7 @@ func (h *Handler) kamajiHoldQuota(ctx context.Context, proj *Project, compute *e
 func kamajiWorkerDemand(groups, prev []kamaji.NodeGroup, rootGiB int, flavor func(string) (*pveflavor.Flavor, error)) (pveQuotaDemand, error) {
 	var want pveQuotaDemand
 	add := func(gs []kamaji.NodeGroup, sign int) error {
+		remaining := kamaji.MaxRootVolumeGiB
 		for _, ng := range gs {
 			fl := &pveflavor.Flavor{VCPUs: ng.Cores, RAMMb: ng.MemoryMiB}
 			if ng.Cores == 0 || ng.MemoryMiB == 0 || ng.RootVolumeGiB == 0 {
@@ -947,11 +974,16 @@ func kamajiWorkerDemand(groups, prev []kamaji.NodeGroup, rootGiB int, flavor fun
 			if disk == 0 {
 				disk = max(rootGiB, fl.DiskGb)
 			}
+			if sign > 0 { // Validate the request, not the old sizes it can correct.
+				if herr := kamajiCountRootDisk(&remaining, ng.Name, disk, ng.Most()); herr != nil {
+					return herr
+				}
+			}
 			n := sign * ng.Most()
 			want.Servers += n
 			want.VCPUs += n * fl.VCPUs
 			want.RAMMb += n * fl.RAMMb
-			want.DiskGb += n * disk
+			want.DiskGb += sign * kamajiRecordedDisk(ng.Most(), disk)
 		}
 		return nil
 	}
@@ -1021,10 +1053,14 @@ func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, com
 	}
 	// Where each group's workers go, by what is free on the nodes that hold the image. Before anything is reserved
 	// or minted: a cluster that does not fit leaves nothing behind.
-	if kamaji.ChartHasPlacement(ks.Config().ChartVersion) {
-		if perr := kamajiPlaceCreate(d, spec, func() (*kamajiCapacity, *httpx.HTTPError) {
-			return h.kamajiSnapshot(ctx, ks, compute, storage)
-		}, func() (bool, error) {
+	snapshot := func() (*kamajiCapacity, *httpx.HTTPError) { return h.kamajiSnapshot(ctx, ks, compute, storage) }
+	if !kamaji.ChartHasPlacement(ks.Config().ChartVersion) {
+		rendered := kamaji.NodeGroupValues(d, spec.Version, spec.NodeGroups)
+		if herr := kamajiCheckOldChartMove(nil, kamaji.GroupPlacements(map[string]any{"nodeGroups": rendered}), snapshot); herr != nil {
+			return sec, herr
+		}
+	} else {
+		if perr := kamajiPlaceCreate(d, spec, snapshot, func() (bool, error) {
 			bridge := ""
 			if d.Shared != nil {
 				bridge = d.Shared.Bridge

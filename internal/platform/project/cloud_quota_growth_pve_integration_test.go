@@ -27,8 +27,9 @@ import (
 
 // growthPVE is a Proxmox with one stopped server, 101 of project p1, whose disks and size can grow.
 type growthPVE struct {
-	mu     sync.Mutex
-	config map[string]any
+	mu        sync.Mutex
+	config    map[string]any
+	snapshots []any
 	// during runs once, without the lock, while Proxmox is asked for the change; refuse answers that change with an error.
 	during func()
 	refuse bool
@@ -86,6 +87,14 @@ func (f *growthPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			f.config[key] = value
 		}
+		say(upid)
+	case p == "/nodes/n1/qemu/101/snapshot" && r.Method == http.MethodGet:
+		say(append([]any{map[string]any{"name": "current"}}, f.snapshots...))
+	case p == "/nodes/n1/qemu/101/snapshot":
+		f.snapshots = append(f.snapshots, map[string]any{"name": r.PostForm.Get("snapname"), "snaptime": 1})
+		say(upid)
+	case p == "/nodes/n1/qemu/101/snapshot/test" && r.Method == http.MethodDelete:
+		f.snapshots = nil
 		say(upid)
 	case p == "/nodes/n1/qemu/101/resize":
 		disk, _, _ := strings.Cut(f.config[r.PostForm.Get("disk")].(string), ",")
@@ -176,6 +185,20 @@ func TestPVEGrowthHoldsTheQuotaWhileProxmoxWorks(t *testing.T) {
 		return row
 	}
 
+	proj.Quota["diskGb"] = 20
+	run("snapshot", action(server, "CREATE_SNAPSHOT", map[string]any{"name": "test"}), pveQuotaDemand{DiskGb: 10, VCPUs: 6}, pveQuotaDemand{VCPUs: 6})
+	second := httptest.NewRecorder()
+	action(server, "CREATE_SNAPSHOT", map[string]any{"name": "second"})(second)
+	if second.Code != http.StatusConflict || !strings.Contains(second.Body.String(), "diskGb") {
+		t.Fatalf("second snapshot: %d %s", second.Code, second.Body)
+	}
+	proj.Quota["diskGb"] = 10 // existing snapshots can still be deleted above quota
+	removed := httptest.NewRecorder()
+	action(server, "DELETE_SNAPSHOT", map[string]any{"name": "test"})(removed)
+	if removed.Code != http.StatusOK {
+		t.Fatalf("delete snapshot: %d %s", removed.Code, removed.Body)
+	}
+	proj.Quota["diskGb"] = 110
 	run("create", create, pveQuotaDemand{DiskGb: 100, VCPUs: 6}, pveQuotaDemand{DiskGb: 50, VCPUs: 6})
 	for _, size := range []any{80.5, "80"} { // a size that is not whole is refused, not cut
 		w := httptest.NewRecorder()

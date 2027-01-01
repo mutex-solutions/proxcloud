@@ -64,8 +64,20 @@ func (h *Handler) pveSnapshotAction(w http.ResponseWriter, r *http.Request, u *u
 			h.fail(w, upstreamErr(computeBackend, cerr))
 			return true
 		}
-		err = ps.CreateServerSnapshot(ctx, proj.ID, cr.ExternalID, name, description, func(storage string) bool {
-			return caps[storage].Snapshots && es.PVEEffectiveStorageClass(storage) != pve.ClassCapacity
+		for storage := range caps {
+			if es.PVEEffectiveStorageClass(storage) == pve.ClassCapacity {
+				delete(caps, storage)
+			}
+		}
+		release := func() {}
+		defer func() { release() }()
+		err = ps.CreateServerSnapshot(ctx, proj.ID, cr.ExternalID, name, description, caps, es.PVEStorageHeadroomPct(), func(size int) error {
+			held, herr := h.holdPVEGrowth(ctx, proj, es, pveQuotaDemand{DiskGb: size})
+			if herr != nil {
+				return herr
+			}
+			release = held
+			return nil
 		})
 	case "ROLLBACK_SNAPSHOT":
 		caps, cerr := ps.C.DetectStorage(ctx)

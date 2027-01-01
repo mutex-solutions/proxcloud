@@ -86,6 +86,16 @@ func TestKamajiPlaceGroups(t *testing.T) {
 		t.Errorf("an edit with nothing to place read the provider %d times", calls)
 	}
 
+	// A larger disk at the same count needs room too. The two old 40 GiB disks already count.
+	old := placeGroup("workers", 2, "pve1=9201", nil)
+	for _, size := range []int{kamaji.MaxRootVolumeGiB + 1, 1 << 32, 441, 440} {
+		larger := old
+		larger.DiskGiB = size
+		if _, herr := one(old, larger, placeSite(64), nil); (herr == nil) != (size == 440) {
+			t.Errorf("same count, rootVolumeGiB %d: %v", size, herr)
+		}
+	}
+
 	// Scale-up places only the new replicas: the three on pve1 stay.
 	got, _ = one(placeGroup("workers", 3, three, map[string]int{"pve1": 3}), placeGroup("workers", 5, three, nil), placeSite(64, 64, 64), nil)
 	eq("scale-up", got, map[string]int{"pve1": 3, "pve2": 1, "pve3": 1})
@@ -360,6 +370,29 @@ func TestKamajiPendingWorkers(t *testing.T) {
 	if out, herr := kamajiPlaceGroups(nil, next("pve1=9201,pve2=9202"), snapshot(true), nil, nil); herr == nil {
 		t.Errorf("shared pool with 900 GiB pending: %v", out)
 	}
+	// A removed fixed group can still have a MachineDeployment, but no capacity annotations.
+	removed := kamaji.ClusterValues{ID: "pc-c-old", Values: values("az1"), Live: map[string]map[string]int{"old": {"pve1": 1}}}
+	if pending, d := kamajiPendingWorkers([]kamaji.ClusterValues{removed}, nil, "az1", "local-zfs"); len(pending) != 1 || d["pve1"] != 0 {
+		t.Errorf("removed fixed group: pending %v, disk %v, want one worker with unknown size", pending, d)
+	}
+	// Invalid old values and overflowing totals exhaust only the affected storage, never add space.
+	for _, tc := range []struct {
+		size, count int
+		shared      bool
+	}{{-1, 1, false}, {kamaji.MaxRootVolumeGiB + 1, 1, false}, {1 << 32, 2, false}, {1 << 32, 2, true}} {
+		disk = tc.size
+		image := "pve1=9201"
+		if tc.shared {
+			image += ",pve2=9202"
+		}
+		c := kamaji.ClusterValues{ID: "pc-c-old", Values: values("az1", group("workers", tc.count, 2, 4096, image, nil))}
+		_, pending := kamajiPendingWorkers([]kamaji.ClusterValues{c}, nil, "az1", "local-zfs")
+		store := placeSite(64, 64).storage
+		kamajiDebitPendingDisk(store, pending, tc.shared)
+		if store["pve1"].Avail != 0 || (store["pve2"].Avail == 0) != tc.shared {
+			t.Errorf("%+v: unexpected storage after debit: %+v", tc, store)
+		}
+	}
 }
 
 // A request names neither the image nor the placement of a node group.
@@ -382,9 +415,8 @@ func TestKamajiNodeGroupsDropsImageAndPlacement(t *testing.T) {
 	}
 }
 
-// The values patches of SET_NODE_GROUPS and UPGRADE, on a stubbed site. The gate is the chart the cluster itself is
-// pinned to: on 0.1.12 nothing is written and nothing is read; from 0.1.13 the stored placement is carried and only
-// the difference is placed.
+// The values patches of SET_NODE_GROUPS and UPGRADE, on a stubbed site. The cluster's own chart decides the split:
+// even on 0.1.12, stored from 0.1.13. Both check the storage needed for new and larger disks.
 func TestKamajiValuePatches(t *testing.T) {
 	const v135, v136 = "1.35.10", "1.36.1"
 	d := kamaji.ClusterDefaults{RootVolumeGiB: 40, Versions: map[string]string{
@@ -416,13 +448,22 @@ func TestKamajiValuePatches(t *testing.T) {
 	group := func(values map[string]any) kamaji.GroupPlacement { return kamaji.GroupPlacements(values)[0] }
 	stored := map[string]any{"pve1": float64(3)}
 
-	// A cluster on the older chart: a scale-up writes the count and no placement, and asks nobody.
-	values := live(nil)
-	if err := kamajiSetGroupsValues(values, "0.1.12", want(5), d, placer()); err != nil {
-		t.Fatal(err)
-	}
-	if g := group(values); g.Count != 5 || g.Placement != nil || len(reads) != 0 {
-		t.Errorf("0.1.12 scale-up: %+v, reads %v; want no machinePlacement and no read", g, reads)
+	// The older chart splits two more workers across pve1 and pve2. Their 80 GiB leave 720 GiB above
+	// headroom for the new group on the shared store. No machinePlacement is written.
+	for size, wantCount := range map[int]int{720: 5, 721: 3} {
+		values := live(nil)
+		p := placer()
+		p.snapshot = func(storage string) (*kamajiCapacity, *httpx.HTTPError) {
+			reads = append(reads, "snapshot "+storage)
+			c := placeSite(64, 64, 64)
+			c.shared = true
+			return c, nil
+		}
+		groups := append(want(5), kamaji.NodeGroup{Name: "batch", FlavorID: "small", Count: 1, Cores: 2, MemoryMiB: 8192, RootVolumeGiB: size})
+		err := kamajiSetGroupsValues(values, "0.1.12", groups, d, p)
+		if g := group(values); (err == nil) != (size == 720) || g.Count != wantCount || g.Placement != nil || !slices.Equal(reads, []string{"snapshot local-zfs"}) {
+			t.Errorf("0.1.12 scale-up with %d GiB batch: %v, group %+v, reads %v", size, err, g, reads)
+		}
 	}
 	// F59: want() names no rootVolumeGiB. With a provider default the shape check passes and the default is stored;
 	// without one it is refused, as at create.
@@ -441,7 +482,7 @@ func TestKamajiValuePatches(t *testing.T) {
 	}
 	// The upgrade moves the group off pve3: the old chart still writes no placement, but checks room for the worker
 	// the chart will place on pve1 in the new even split.
-	values = live(nil)
+	values := live(nil)
 	if err := kamajiUpgradeValues(values, "0.1.12", v136, d, placer()); err != nil {
 		t.Fatal(err)
 	}
@@ -479,6 +520,18 @@ func TestKamajiValuePatches(t *testing.T) {
 	}
 	if g := group(values); len(g.Placement) != 1 || g.Placement["pve1"] != 3 || slices.Contains(reads, "snapshot local-zfs") {
 		t.Errorf("0.1.13 same count: %+v, reads %v", g, reads)
+	}
+	for _, chart := range []string{"0.1.12", "0.1.13"} {
+		values := live(nil)
+		larger := want(3)
+		larger[0].RootVolumeGiB = 1000
+		if err := kamajiSetGroupsValues(values, chart, larger, d, placer()); err == nil || group(values).DiskGiB != 40 {
+			t.Errorf("%s edit larger than the store: %v, disk %d", chart, err, group(values).DiskGiB)
+		}
+		added := append(want(3), kamaji.NodeGroup{Name: "batch", FlavorID: "small", Count: 1, Cores: 2, MemoryMiB: 8192, RootVolumeGiB: 1 << 32})
+		if err := kamajiSetGroupsValues(values, chart, added, d, placer()); err == nil || len(kamaji.GroupPlacements(values)) != 1 || !slices.Contains(reads, "snapshot local-zfs") {
+			t.Errorf("%s new group larger than the store: %v, reads %v", chart, err, reads)
+		}
 	}
 	// The same write takes a group off MetalLB's announcers that may not be one any more: here nothing autoscales (#1206).
 	values = live(stored)

@@ -42,6 +42,23 @@ test("an unprotected cluster is protected by the operator and can be opened agai
   await expect(dialog.getByText("Not protected")).toBeVisible()
 })
 
+test("Protect lists unmatched Nodes even when other workers renewed their Leases", async ({ page }) => {
+  const dialog = await show(page, { [`GET ${path}`]: open, [`POST ${path}`]: { ...closed, unmatchedNodes: ["worker-extra"] } })
+  await dialog.getByRole("button", { name: "Protect this cluster's workers" }).click()
+  await expect(dialog.getByRole("alert")).toContainText("Unmatched Nodes were not watched: worker-extra")
+  await expect(dialog.getByRole("alert")).not.toContainText("No worker Lease was verified")
+  await expect(page.getByText("The workers are behind the firewall")).toHaveCount(0)
+})
+
+test("only first protection warns when no worker Lease was verified", async ({ page }) => {
+  const dialog = await show(page, { [`GET ${path}`]: open, [`POST ${path}`]: { ...closed, verified: undefined } })
+  await dialog.getByRole("button", { name: "Protect this cluster's workers" }).click()
+  await expect(dialog.getByRole("alert")).toContainText("No worker Lease was verified")
+  await dialog.getByRole("button", { name: "Apply again" }).click()
+  await expect.poll(() => calls(page, "POST", path)).toHaveLength(2)
+  await expect(dialog.getByRole("alert")).toHaveCount(0)
+})
+
 test("a refused protect shows why and that the cluster is as it was", async ({ page }) => {
   const why = "After the firewall went on, pc-c-open-workers-pve1-abcde-1 did not renew the node Lease within 55s. The firewall was taken off again; the cluster is as it was"
   const dialog = await show(page, { [`GET ${path}`]: open, [`POST ${path}`]: { apiError: { status: 409, message: why } } })

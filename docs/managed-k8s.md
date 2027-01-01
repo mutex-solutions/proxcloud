@@ -1581,6 +1581,12 @@ What the create path resolves (`internal/platform/project/cloud_kamaji_create.go
 | Credentials | `capmox@pve!<id>` (management side); no CSI token, block volumes use the CSI gateway's | minted at create, revoked after the delete cascade (with a `csi@pve!<id>` an older cluster may still hold) |
 | Bootstrap ISO store | the Proxmox provider's `config.isoStorage`, default `local` | must be node-local, see "Bootstrap ISOs" below |
 
+**Worker disks.** `rootVolumeGiB` must resolve to a positive whole number of GiB. The total for the cluster,
+including autoscale maxima, must fit in a signed byte count (at most 8,589,934,591 GiB). Increasing the disk size
+requires free space above `storageHeadroomPct` even if the worker count stays the same. A negative or overflowing
+pending disk reservation makes the affected store count as full until corrected. A removed fixed group may have no
+disk size on its remaining MachineDeployment. That unknown size adds no pending bytes.
+
 **Node images.** `config.cluster.versions` maps a version to its template per PVE node, as printed by
 `images/k8s-node-template.sh`: `{"1.35.10": "pve1=9210,pve2=9211"}`. PVE clones to local storage only on the
 template's node, so a node group has one MachineDeployment per entry. The zone label comes from that pin, so no
@@ -1603,10 +1609,10 @@ write). Create large node groups in steps where the storage is slow.
 How many replicas each node runs depends on the cluster's chart version:
 
 - **Chart 0.1.12 and older:** the chart splits `machineCount` evenly over the image string's entries, the first
-  entries taking the remainder, blind to what is free. A full node still gets its share and its machines hang
-  (`no_capacity` under "Provisioning status") on a scale-up or same-node rolling change. A group moved to other nodes
-  is checked for room before the edit is written: the workers the new even split puts on a node beyond the old split
-  must fit there, or the edit is refused (`only K of N new workers fit`). No `machinePlacement` is written.
+  entries taking the remainder. ProxCloud checks storage headroom for new and larger disks on that split, including
+  at create and when a group is added. A scale-up can still run short of memory (`no_capacity` under "Provisioning
+  status"). When a group moves to other nodes, the extra workers on each node must fit there, or the edit is refused
+  (`only K of N new workers fit`). No `machinePlacement` is written.
 - **Chart 0.1.13 and later:** ProxCloud decides and stores the split per group (`machinePlacement: {<node>:
   <replicas>}` in the Application's values; `node_groups[i].placement` in the API). The chart renders exactly that.
 
@@ -1781,9 +1787,10 @@ What it does not do:
   ([a node group keeps its image](#a-node-group-keeps-its-image)).
 - **Nodes whose storage has another name.** One storage name per cluster: a node where it is not active gets no
   replica.
-- **No capacity check** for a flavor changed in place (every worker of the group is replaced where it is) or for the
-  one surge machine of a rolling upgrade. "Provisioning status" shows the result. Run once on a test site, a new flavor and count
-  together, 1 node to 2 larger ones: the old node left after the new ones were Ready, 4 minutes in all.
+- **No CPU or memory check** for a flavor changed in place (every worker of the group is replaced where it is).
+  A larger disk still needs room. The one surge machine of a rolling upgrade has no capacity check. "Provisioning
+  status" shows the result. Run once on a test site, a new flavor and count together, 1 node to 2 larger ones:
+  the old node left after the new ones were Ready, 4 minutes in all.
 - **Existing clusters are untouched** until an operator sets the provider's `chartVersion` to 0.1.13 and bumps each
   cluster (**Bump** on the provider page, or the tenant's *Apply platform update*). A cluster on an older chart gets
   no `machinePlacement` and no placement write; a group moved to other nodes is still checked for room before the edit
@@ -2944,9 +2951,9 @@ tenant-side controller and its `csi@pve!<id>` token until an operator moves it, 
 # what it would do; changes nothing in the cluster
 curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" \
   "$API/api/v1/admin/service/<kubernetesProviderId>/k8s-clusters/<clusterId>/csi-gateway?dryRun=true"
-# do it
+# after independently checking ownership of each PV and disk in the report
 curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" \
-  "$API/api/v1/admin/service/<kubernetesProviderId>/k8s-clusters/<clusterId>/csi-gateway"
+  "$API/api/v1/admin/service/<kubernetesProviderId>/k8s-clusters/<clusterId>/csi-gateway?adoptDetached=<pv>=<volid>,<pv>=<volid>"
 ```
 
 It needs what a new cluster needs (the portal's gateway URL and CA, a listener certificate for that URL's host, the gateway token on the compute provider, the
@@ -2955,20 +2962,18 @@ the disks) and a Kubernetes provider pinned to chart 0.1.7 or later, which the c
 portal reads the tenant API through the cluster's Kamaji admin kubeconfig, at the control plane's LoadBalancer
 address. If the portal cannot reach the API, check routing and [Platform addresses](#kubernetes-api-access) before trying again.
 
-1. **Adopt.** The portal reads the cluster's PersistentVolumes of driver `csi.proxmox.sinextra.dev`, those of every
-   other cluster of the provider, and the services cluster's own (Kamaji etcd, the registry and DBaaS use the same
-   `vm-9999-pvc-` names on the same stores; this needs `list persistentvolumes` in `deploy/mgmt-cluster/rbac.yaml`, so
-   apply it again on an existing site before migrating: `make upgrade` does not). A PV's disk enters the gateway's
-   registry as the cluster's when that PV is the only one naming it, PVE lists it on one of the cluster's stores, it is
-   attached to the cluster's workers and to nothing else, and no registry row holds it. Any other PV is refused with its
-   reason: another PV names the disk too (a crafted PV, or a disk passed between clusters), the registry holds it for
-   another cluster, another VM has it attached, no worker of the cluster has it attached, it is not on PVE, its name is
-   not one proxmox-csi gives a volume, it is on another region or store, or some cluster's PVs could not be read (the
-   disk could be theirs). A disk nobody else names is not proof it is the cluster's: a disk left by a deleted cluster or
-   by another portal on the same PVE, or a services-cluster disk while its pod restarts, is named by nobody. So a PV whose
-   pod is not running (scaled to 0, or no pod at all) is refused until the operator has checked the disk and names the
-   PV in `?adoptDetached=<pv>,<pv>`; migrate while the cluster's pods run. A refusal stops the migration with 409 and the
-   report; `?force=true` goes on without adopting them, and a pod of a refused PV cannot attach afterwards. `-pvc-` disks
+1. **Adopt.** The portal reads PersistentVolumes of driver `csi.proxmox.sinextra.dev` across Kubernetes providers
+   that may use this compute provider, including their services clusters. This needs `list persistentvolumes` in
+   `deploy/mgmt-cluster/rbac.yaml`; apply it again on an existing site before migrating (`make upgrade` does not).
+   The dry run lists unregistered disks in `refused` with a reason. For each disk, check independent records such as
+   the original provisioning records against the cluster and the exact Proxmox disk. Neither a PV nor attachment to a
+   worker proves ownership. Approve only verified pairs using `adoptDetached`, even for attached disks. Copy the full
+   `volid` from the report, including `9999/` on file stores. A PV name alone is no longer accepted. Disks already
+   registered to this cluster need no approval; omit the parameter if there are no new disks.
+
+   Approval does not override a missing disk, wrong region, store or disk name, foreign attachment, another cluster's
+   claim, or an unread inventory. Resolve those first and repeat the dry run. A refusal stops migration with 409 and
+   the report; `?force=true` continues without adopting refused disks, so their pods cannot attach them. `-pvc-` disks
    on the cluster's stores that no PV names, no row holds and no VM has attached are listed as `orphans`, never deleted.
    Adopted disks bill from now on (the PVE sync never counted them before) and are not checked against the project's
    quota.
@@ -3305,21 +3310,22 @@ curl -s -X DELETE -H "$AUTH" "$API/admin/service/<kubernetesProviderId>/k8s-clus
 
 Protect does this, in order:
 
-1. Refuses, having written nothing, when the datacenter firewall is off, when the cluster has no reserved addresses in
-   the store, when a MetalLB address in the cluster's values is not one of them, or when any Node reports an
-   `InternalIP` that is not one of the reserved worker addresses (the filter would cut that node off).
+1. Refuses before writing if the datacenter firewall is off, the cluster has no reserved worker addresses or a
+   MetalLB address in the cluster's values is not reserved for it.
 2. Makes the group, then writes the firewall on every running worker.
-3. Waits 15 seconds for the nodes' firewall to load, then watches for up to 40 seconds that every Node that was Ready
-   renews its Lease in `kube-node-lease` (a kubelet does every 10 seconds; the node controller reads the same Lease to
-   call a node Ready).
-4. If a write failed or a Lease did not move, it switches the VM firewall off on every worker (`enable=0`, which
-   stops all filtering), deletes the group and answers 409 with what happened. The request takes up to a minute.
+3. Matches Nodes to running VMs in the project's pool by cluster tag, VM name and a reserved worker `InternalIP`,
+   or to the cluster's bound physical worker. Other Nodes are listed in `unmatchedNodes` and do not stop protection.
+   Check any names in that list against the worker inventory.
+4. After a change it waits 15 seconds for the firewall to load, then watches the matched Nodes that were Ready for up
+   to 40 seconds. `verified` means at least one was watched and all renewed their Leases in `kube-node-lease`.
+5. If a write fails or a watched Lease does not move, the portal answers 409. On first protection it switches the VM
+   firewall off on every worker (`enable=0`) and deletes the new group. An existing group and its protection stay in place.
 
 **A Protect that is cut short.** The request runs for 55 seconds plus the Proxmox calls. A proxy in front of the API
 with a shorter timeout (60 seconds is a common default) answers an error while the action goes on to its end: open
 the dialog again, or `GET` the state, to see how it ended. If the API process itself stops during the watch, nothing
 finishes it: the group and the firewall stay, unverified, and no later sync or Protect takes them off (a second
-Protect sees a protected cluster and never goes back). The same holds when the way back in step 4 failed; the 409
+Protect sees a protected cluster and never goes back). The same holds when the rollback in step 5 failed; the 409
 says so. In both cases look at the nodes, and use **Remove the worker firewall** if one is not Ready.
 
 Protect, Remove and the sync's pass take the same renewable PostgreSQL lease per Proxmox API address.

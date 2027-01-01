@@ -100,7 +100,7 @@ func TestSnapshotGuards(t *testing.T) {
 	if !errors.Is(err, refused) {
 		t.Fatalf("the guard's refusal must come back: %v", err)
 	}
-	if err := s.CreateServerSnapshot(ctx, "p1", "101", "s3", "", func(string) bool { return false }); !errors.As(err, &ce) || !strings.Contains(ce.Msg, "no snapshots") {
+	if err := s.CreateServerSnapshot(ctx, "p1", "101", "s3", "", nil, 10, nil); !errors.As(err, &ce) || !strings.Contains(ce.Msg, "no snapshots") {
 		t.Fatalf("a storage without snapshots must refuse, got %v", err)
 	}
 	if err := s.DeleteServerSnapshot(ctx, "p1", "101", "__replicate_x"); !errors.As(err, &ce) {
@@ -121,6 +121,43 @@ func TestSnapshotGuards(t *testing.T) {
 	}
 	if !ValidSnapshotName("before-upgrade_1") {
 		t.Fatal("a plain name must be valid")
+	}
+}
+
+func TestSnapshotSpaceAndCount(t *testing.T) {
+	store := func(free int64) StorageCapability {
+		return StorageCapability{Snapshots: true, Nodes: map[string]StorageNodeState{"pve1": {Active: true, Total: 100 << 30, Avail: free << 30}}}
+	}
+	for _, tc := range []struct {
+		count int
+		free  int64
+		want  string
+	}{
+		{maxServerSnapshots - 1, 22, "quota"}, // platform snapshots do not count
+		{maxServerSnapshots, 22, "limit"},
+		{maxServerSnapshots + 1, 22, "limit"},
+		{0, 21, "headroom"}, // room for either disk on z but not both
+	} {
+		snaps := `{"name":"current"},{"name":"__replicate_x"},{"name":"vzdump"}`
+		for i := range tc.count {
+			snaps += fmt.Sprintf(`,{"name":"s%d","snaptime":1}`, i)
+		}
+		routes := rebuildRoutes(snaps, nil, nil)
+		routes["GET /api2/json/nodes/pve1/qemu/101/config"] = func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, `{"data":{"scsi0":"z:disk0,size=8G","scsi1":"z:disk1,size=4G","scsi2":"other:disk2,size=6G"}}`)
+		}
+		_, client := fakePVE(t, routes)
+		s := &Service{C: client, PoolPrefix: "tp-"}
+		caps := map[string]StorageCapability{"z": store(tc.free), "other": store(16)}
+		err := s.CreateServerSnapshot(t.Context(), "p1", "101", "new", "", caps, 10, func(size int) error {
+			if size != 18 {
+				t.Fatalf("holding %d GiB instead of 18", size)
+			}
+			return errors.New("quota")
+		})
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%+v: %v", tc, err)
+		}
 	}
 }
 

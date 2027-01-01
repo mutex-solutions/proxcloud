@@ -870,20 +870,29 @@ function ClusterLoadBalancerDialog({ serviceId, cluster, pin, onClose, onChanged
 
 type WorkerFirewall = {
   clusterId: string; protected: boolean; group?: string; groupName: string; enforced: boolean; verified?: boolean
+  unmatchedNodes?: string[]
   workers?: { vmid: number; name: string; node: string; status: string; secured: boolean }[]
 }
 
 // WorkerFirewallDialog — the Proxmox VM firewall of one cluster's workers: whether the cluster is protected, each
-// worker VM, and the two operator actions. Protect answers only after the portal has watched the nodes.
+// worker VM, and the two operator actions. Only Protect reports which Nodes the portal could not match.
 function WorkerFirewallDialog({ serviceId, cluster, onClose }: { serviceId: string; cluster: { id: string; name?: string }; onClose: () => void }) {
   const qc = useQueryClient()
   const path = `/admin/service/${serviceId}/k8s-clusters/${cluster.id}/worker-firewall`
   const q = useAdminGet<WorkerFirewall>(path)
   const change = useMutation({
-    mutationFn: (method: "POST" | "DELETE") => apiFetch<WorkerFirewall>(path, { method }),
-    onSuccess: (d) => {
-      toast.success(d?.protected ? "The workers are behind the firewall" : "The worker firewall was removed")
-      qc.setQueryData(["admin-get", path], d)
+    mutationFn: async (method: "POST" | "DELETE") => {
+      const first = method === "POST" && !q.data?.protected
+      const report = await apiFetch<WorkerFirewall>(path, { method })
+      const warnings = []
+      if (first && !report.verified) warnings.push("No worker Lease was verified.")
+      if (report.unmatchedNodes?.length) warnings.push(`Unmatched Nodes were not watched: ${report.unmatchedNodes.join(", ")}.`)
+      return { report, warning: warnings.join(" ") }
+    },
+    onSuccess: ({ report, warning }) => {
+      if (warning) toast.warning("Worker firewall applied. Check worker connectivity.")
+      else toast.success(report.protected ? "The workers are behind the firewall" : "The worker firewall was removed")
+      qc.setQueryData(["admin-get", path], report)
     },
     onError: () => void qc.invalidateQueries({ queryKey: ["admin-get", path] }),
   })
@@ -915,6 +924,11 @@ function WorkerFirewallDialog({ serviceId, cluster, onClose }: { serviceId: stri
             {!fw.enforced && (
               <p role="alert" className="border border-warning/50 bg-warning/5 p-3 text-sm">
                 The datacenter firewall of this Proxmox cluster is off: no VM firewall is enforced.
+              </p>
+            )}
+            {change.data?.warning && (
+              <p role="alert" className="border border-warning/50 bg-warning/5 p-3 text-sm wrap-anywhere">
+                {change.data.warning} Check the workers' addresses and confirm they can reach the API server.
               </p>
             )}
             {change.isError && <p role="alert" className="text-sm text-destructive">{(change.error as Error).message}</p>}
