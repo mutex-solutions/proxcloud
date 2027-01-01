@@ -45,7 +45,7 @@ type OrgRole = { id: string; name: string; expandedPermissions: string[]; builtI
 type PendingInvite = { id: string; email: string; expiresAt?: string; mailConfigured?: boolean; inviteUrl?: string }
 type PendingInvites = { mailConfigured: boolean; invites: PendingInvite[] }
 // GET /organizations/{id}/invites → the organization's pending invitations, for whoever may manage its members.
-// projectIds null: every project (an invitation made without a pick).
+// projectIds null: every project that the sender can see when it is accepted (an invitation made without a pick).
 type OrgInvite = PendingInvite & { role?: string; projectIds?: string[] | null }
 
 const NO_MAIL =
@@ -211,7 +211,7 @@ function Members({ org, roles, members, isLoading, err, mayOwn, orgProjects, man
     retry: false,
   })
   const projectNames = (ids?: string[] | null) =>
-    ids == null ? "Every project" : ids.map((id) => orgProjects.find((p) => p.id === id)?.name ?? id).join(", ") || "None"
+    ids == null ? "Every project the sender can see" : ids.map((id) => orgProjects.find((p) => p.id === id)?.name ?? id).join(", ") || "None"
 
   const [inviteOpen, setInviteOpen] = useState(false)
   const [email, setEmail] = useState("")

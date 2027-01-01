@@ -9,7 +9,7 @@ They introduce no schema, dependency, credential or external service.
 | Actor | Required authority | Protected result |
 | --- | --- | --- |
 | Client reading an order | `billing_profile:read` on the organization owning its stored billing profile | Typed order totals, line items and metadata |
-| Organization member adding a person | `organization:manage_members`; also `organization:manage_roles` for any role other than `MEMBER`, which must hold nothing beyond the caller's own role; `OWNER` only from an `OWNER` | The new member's effective role |
+| Organization member adding a person | `organization:manage_members`; also `organization:manage_roles` for any role other than `MEMBER`, which must hold nothing beyond the caller's own role; `OWNER` only from an `OWNER`, `ADMIN` only from an `OWNER` or `ADMIN`; the projects are ones the caller can see | The new member's effective role |
 | Caller reaching a private native sandbox | That sandbox's traffic token on **every** application port, including `49983` | The owner's private application response |
 | Caller reaching envd on an envd-enabled pod | envd's own access token, checked by envd | envd commands/files; control-plane routes remain blocked by the proxy |
 
@@ -88,12 +88,16 @@ without the permission of the route gets 403.
 1. Require membership in the target org and `organization:manage_members`.
 2. Decode the request; require `organization:manage_roles` unless role is MEMBER.
 3. Resolve any custom role in that same organization; reject unknown names.
-4. Require that the role is within the caller's own: `OWNER` only from an `OWNER`, any
-   other role but `MEMBER` only when its permissions are all held by the caller
+4. Require that the role is within the caller's own: `OWNER` only from an `OWNER`, `ADMIN`
+   only from an `OWNER` or `ADMIN`, any other role but `MEMBER` only when its
+   permissions are all held by the caller
    (`org.Policy.RequireRoleWithinOwn`). A role change and a removal apply the same rule
    to the role the member holds now, and never take the last `OWNER`; they are described
    in [auth.md](auth.md#organization-roles-and-what-follows-them).
-5. Resolve an IdP-verified email, then perform existing membership and audit work.
+5. Require that the caller can see each project asked for, when the invitation is made (`400`
+   as for one that does not exist) and again when it is accepted (left out). Without a list,
+   the projects are those the caller can see.
+6. Resolve an IdP-verified email, then perform existing membership and audit work.
 
 A project has the roles `OWNER` and `MEMBER`. `project:manage_members` on a project that the
 caller can see is enough for `MEMBER`; giving, changing or removing `OWNER` requires all that a project `OWNER` holds

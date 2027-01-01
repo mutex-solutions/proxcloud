@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -53,6 +54,34 @@ func (p *Policy) UserRole(ctx context.Context, sub, orgID string) (role string, 
 func (p *Policy) IsOwner(ctx context.Context, orgID, sub string) (bool, error) {
 	m, err := p.repo.FindMember(ctx, orgID, sub)
 	return m != nil && m.Role() == rbac.RoleOwner, httpx.AccessUnchecked(err)
+}
+
+// seesEveryProject reports whether the person sees the organization's projects that they are not in (rbac.Decide).
+func seesEveryProject(f rbac.Facts) bool {
+	f.Project = &rbac.ProjectFacts{}
+	return rbac.Decide(f, "").Visible
+}
+
+// VisibleProjectIDs keeps the ids that are projects of the organization and that sub can see now: the projects somebody may
+// put other people into. ids nil asks for every project: the answer is nil, every one, for somebody who sees them all, and
+// the list of those they see, never nil, for anybody else.
+func (p *Policy) VisibleProjectIDs(ctx context.Context, sub, orgID string, ids []string) ([]string, error) {
+	f, err := p.Facts(ctx, sub, orgID)
+	if err != nil {
+		return nil, err
+	}
+	if seesEveryProject(f) {
+		return p.repo.ProjectIDsInOrg(ctx, orgID, ids)
+	}
+	if !f.OrgMember {
+		return []string{}, nil
+	}
+	match := projectsHolding(orgID, sub)
+	if ids != nil {
+		match["_id"] = pgdoc.M{"$in": ids}
+	}
+	seen, err := p.repo.projectIDs(ctx, match)
+	return seen, httpx.AccessUnchecked(err)
 }
 
 // Place names the organization for a refusal. A name that cannot be read is left out: the refusal stands without it.
@@ -105,6 +134,8 @@ func existingRolePermissions(role string, patterns []string) []string {
 //   - OWNER is the owners' own: only an OWNER grants it, changes it or removes its holder. An ADMIN
 //     holds organization:manage_roles and organization:manage_members, which without this rule is
 //     enough to become OWNER and remove the real one.
+//   - ADMIN sees every project of the organization, which no permission of a custom role gives: only
+//     somebody who sees them all grants it.
 //   - MEMBER is the ordinary role every member manager may give and take (its permissions are the
 //     baseline of belonging to the organization, not a delegation of the manager's own).
 //   - Any other role, built-in or custom, must grant nothing the actor's own role does not.
@@ -131,6 +162,9 @@ func (p *Policy) requireRoleChange(ctx context.Context, actorSub, orgID, role st
 	}
 	if missing := rbac.Missing(actor.Patterns, wanted); missing != "" {
 		return p.refuse(ctx, actor, orgID, missing, "The role '"+role+"' holds permissions your own role does not, so you cannot grant, change or remove it")
+	}
+	if role == rbac.RoleAdmin && !revoking && !seesEveryProject(actor) {
+		return httpx.Forbidden("The ADMIN role opens every project of the organization, so only an owner or admin of the organization can grant it")
 	}
 	return nil
 }

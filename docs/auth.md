@@ -448,6 +448,10 @@ These rules keep the organization and the project role in step
   role of an `OWNER`, or removes one. An organization keeps at least one `OWNER`: the
   last one can be neither removed nor demoted, on every path (`400`; the Admin API
   answers `409`).
+- **`ADMIN` comes from who sees every project.** An `ADMIN` sees every project of the
+  organization, which no permission of a custom role gives. So only an `OWNER` or `ADMIN`
+  grants the `ADMIN` role, by an invitation or a change of role, also when a custom role
+  holds the same permissions.
 - **Deleting a user leaves every organization and project.** The operator console's and
   the Admin API's user delete remove the user's memberships through the write the customer
   console's and the Admin API's member removal use, with the user row in one transaction,
@@ -541,7 +545,12 @@ Joining an organization takes the person's consent (`internal/platform/org/invit
 role and projects asked for, and answers the same whether or not an account has the address.
 It needs what giving the role needs (`organization:manage_members`, and for any role but
 `MEMBER` `organization:manage_roles` and a role within the caller's own), checked again for
-the sender when the invitation is accepted. Only an account whose address the identity
+the sender when the invitation is accepted. The sender puts people only into projects that
+they can see (`org.Policy.VisibleProjectIDs`): a listed project that they cannot see answers
+`400` as one that does not exist, and no list means the projects they see when they send it.
+An `OWNER` or `ADMIN` sees them all. At accept a project that the sender no longer sees is
+left out and the others are joined; with none left the person joins the organization alone.
+Only an account whose address the identity
 provider has verified as the invited one sees and accepts it, within 7 days. Holders of
 `organization:manage_members` list the pending ones and revoke one (`GET` and `DELETE
 /organizations/{id}/invites`); revoking an invitation takes what removing a member with its
@@ -723,7 +732,8 @@ members or roles), and adds them as project `MEMBER` to each of the provider's
 moved since is left out). This happens only at that first sign-in: someone already in the
 organization is never changed, and editing the list later neither adds members to
 projects nor removes anyone. `PUT /organizations/{id}/sso` checks the list when it is
-saved, `400` for an id that is not a project of the organization; a body without
+saved, `400` for an id that is not a project of the organization, or that the caller
+cannot see and the stored list does not hold; a body without
 `defaultProjectIds` keeps the stored list and `[]` clears it.
 
 ## The Admin API gate

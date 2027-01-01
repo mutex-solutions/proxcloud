@@ -200,7 +200,7 @@
      "projectIds": {
       "type": ["array", "null"],
       "items": {"type": "string"},
-      "description": "Project IDs the invitation grants membership in. Null or omitted on input selects every project of the organization; an empty array selects none. On a pending invitation, null means every project."
+      "description": "Project IDs the invitation grants membership in. On input the caller must be able to see each project listed, and null or omitted selects every project of the organization that the caller can see (all of them for an OWNER or ADMIN); an empty array selects none. On a pending invitation, null means every project that its sender can see when it is accepted. At accept, a project that the sender can no longer see is left out."
      },
      "invitedBy": {"type": "string"}
     }
@@ -299,7 +299,7 @@
      "defaultProjectIds": {
       "type": ["array", "null"],
       "items": {"type": "string"},
-      "description": "Omitted or null keeps the stored projects; an empty array clears them."
+      "description": "Omitted or null keeps the stored projects; an empty array clears them. A project that is not in the stored list must be one the caller can see."
      },
      "autoProvision": {"type": "boolean"},
      "trustEmail": {"type": "boolean"},
@@ -8415,7 +8415,7 @@
          "projectIds": {
           "type": ["array", "null"],
           "items": {"type": "string"},
-          "description": "Project IDs the invitation grants membership in. Null or omitted on input selects every project of the organization; an empty array selects none. On a pending invitation, null means every project."
+          "description": "Project IDs the invitation grants membership in. On input the caller must be able to see each project listed, and null or omitted selects every project of the organization that the caller can see (all of them for an OWNER or ADMIN); an empty array selects none. On a pending invitation, null means every project that its sender can see when it is accepted. At accept, a project that the sender can no longer see is left out."
          }
         }
        }

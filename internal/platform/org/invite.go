@@ -3,6 +3,7 @@ package org
 import (
 	"context"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -31,7 +32,7 @@ type Invite struct {
 	OrganizationID string    `json:"organizationId"`
 	Email          string    `json:"email"`
 	Role           string    `json:"role"`
-	ProjectIDs     []string  `json:"projectIds"` // nil: every project of the organization
+	ProjectIDs     []string  `json:"projectIds"` // nil: every project the sender sees at accept (Policy.VisibleProjectIDs)
 	Token          string    `json:"token"`
 	InvitedBy      string    `json:"invitedBy"`
 	ExpiresAt      time.Time `json:"expiresAt"`
@@ -121,10 +122,15 @@ func (r *Repo) ProjectIDsInOrg(ctx context.Context, orgID string, ids []string) 
 	if ids == nil {
 		return nil, nil
 	}
+	return r.projectIDs(ctx, pgdoc.M{"organizationId": orgID, "_id": pgdoc.M{"$in": ids}})
+}
+
+// projectIDs is the ids of the projects that match, never nil.
+func (r *Repo) projectIDs(ctx context.Context, match pgdoc.M) ([]string, error) {
 	var ps []struct {
 		ID string `json:"id"`
 	}
-	if err := r.projects.Find(ctx, pgdoc.M{"organizationId": orgID, "_id": pgdoc.M{"$in": ids}}, &ps); err != nil {
+	if err := r.projects.Find(ctx, match, &ps); err != nil {
 		return nil, err
 	}
 	out := make([]string, 0, len(ps))
@@ -196,22 +202,20 @@ func (h *Handler) invite(w http.ResponseWriter, r *http.Request, u *user.User, o
 		h.fail(w, httpx.BadRequest("email is required"))
 		return
 	}
-	if projectIDs != nil {
-		kept, err := h.repo.ProjectIDsInOrg(ctx, orgID, projectIDs)
-		if err != nil {
-			h.fail(w, err)
+	// The sender puts people only into projects they can see; another one answers as one that does not exist.
+	seen, err := h.policy.VisibleProjectIDs(ctx, u.Sub, orgID, projectIDs)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	for _, id := range projectIDs {
+		if !slices.Contains(seen, id) {
+			h.fail(w, httpx.BadRequest("Project IDs do not belong to this organization: "+id))
 			return
 		}
-		have := map[string]bool{}
-		for _, id := range kept {
-			have[id] = true
-		}
-		for _, id := range projectIDs {
-			if !have[id] {
-				h.fail(w, httpx.BadRequest("Project IDs do not belong to this organization: "+id))
-				return
-			}
-		}
+	}
+	if projectIDs == nil {
+		projectIDs = seen // what "every project" is for this sender today; nil for one who sees all
 	}
 	inv := &Invite{OrganizationID: orgID, Email: email, Role: role, ProjectIDs: projectIDs, Token: uuid.NewString(),
 		InvitedBy: u.Sub, ExpiresAt: time.Now().UTC().Add(inviteTTL)}
@@ -248,7 +252,8 @@ func (h *Handler) inviteManager(w http.ResponseWriter, r *http.Request, u *user.
 }
 
 // listInvites is GET /organizations/{id}/invites: the organization's pending invitations, each with
-// its link, since a mail that was sent has not always arrived. projectIds null: every project.
+// its link, since a mail that was sent has not always arrived. projectIds null: every project that
+// the sender can see when it is accepted.
 func (h *Handler) listInvites(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {
@@ -356,8 +361,9 @@ func (h *Handler) getInvite(w http.ResponseWriter, r *http.Request) {
 }
 
 // acceptInvite is POST /organization-invites/accept/{token}: the caller joins with the invited role
-// and, as asked, the organization's projects. Someone who is already a member keeps their role. The
-// membership records how the caller signed in, and the audit event too.
+// and, as asked, those of the organization's projects that the sender still sees. Someone who is
+// already a member keeps their role. The membership records how the caller signed in, and the audit
+// event too.
 func (h *Handler) acceptInvite(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {
@@ -389,21 +395,23 @@ func (h *Handler) acceptInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if m == nil {
+		// A project that was deleted since, or that the sender no longer sees, is left out, not an error the invitee cannot
+		// fix. Read before the membership is written: a second try would find a member and give no project.
+		ids, err := h.policy.VisibleProjectIDs(ctx, inv.InvitedBy, orgID, inv.ProjectIDs)
+		if err != nil {
+			h.fail(w, err)
+			return
+		}
 		joined := &Joined{Invitation: "organization", Method: method, InvitedBy: inv.InvitedBy, At: time.Now().UTC()}
 		if _, err := h.repo.AddMemberJoined(ctx, orgID, u.Sub, inv.Role, joined); err != nil {
 			h.fail(w, err)
 			return
 		}
 		if h.projectMembers != nil {
-			// A project asked for and deleted since is left out, not an error the invitee cannot fix.
-			ids, err := h.repo.ProjectIDsInOrg(ctx, orgID, inv.ProjectIDs)
-			if err == nil {
-				if len(ids) > 0 {
-					meta["projectIds"] = ids
-				}
-				err = h.projectMembers.AddMemberToOrgProjects(ctx, orgID, u.Sub, ids)
+			if len(ids) > 0 {
+				meta["projectIds"] = ids
 			}
-			if err != nil {
+			if err := h.projectMembers.AddMemberToOrgProjects(ctx, orgID, u.Sub, ids); err != nil {
 				h.fail(w, err)
 				return
 			}
