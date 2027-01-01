@@ -193,6 +193,10 @@ func TestRustFSOneSnapshotPerSync(t *testing.T) {
 	var pass, snapshots, starts, quotas atomic.Int32
 	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Date", now.Format(http.TimeFormat))
+		if n := pass.Load(); n == 4 || n == 7 { // the store refuses the admin key
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 		switch strings.TrimPrefix(r.URL.Path, "/rustfs/admin/v3/") {
 		case "info-canned-policy":
 			for _, name := range names {
@@ -214,7 +218,7 @@ func TestRustFSOneSnapshotPerSync(t *testing.T) {
 					}
 				}
 			}
-			if pass.Load() == 2 {
+			if pass.Load() == 2 || pass.Load() == 3 {
 				<-r.Context().Done()
 				return
 			}
@@ -236,19 +240,70 @@ func TestRustFSOneSnapshotPerSync(t *testing.T) {
 		mustInsert(t, db, "externalService", pgdoc.M{"_id": id, "name": id, "type": body["type"], "status": body["status"], "config": cfg,
 			"secret": pgdoc.M{"adminAccessKey": enc.Encrypt("root"), "adminSecretKey": enc.Encrypt("root-secret")}})
 	}
-	job := syncjob.New(project.NewRepo(db), externalservice.NewService(externalservice.NewRepo(db), enc), repo, nil)
-	for i, want := range [][3]float64{{10, 10, 10}, {10, 10, 10}, {30, 40, 50}} {
+	services := externalservice.NewService(externalservice.NewRepo(db), enc)
+	job := syncjob.New(project.NewRepo(db), services, repo, nil)
+	read, unread := [3]float64{30, 40, 50}, [3]float64{10, 10, 10}
+	const slow, refused = "did not answer in time", "it answers /info-canned-policy with HTTP 403"
+	var since time.Time // of the outage
+	for i, c := range []struct {
+		name   string
+		sizes  [3]float64
+		reads  [3]int32 // of the sizes, the start and the quotas
+		off    bool     // the providers' switch for object storage
+		alone  bool     // no project uses the store
+		reason string
+	}{
+		{name: "the rows are newer", sizes: unread, reads: [3]int32{1, 1, 3}},
+		{name: "no start", sizes: unread, reads: [3]int32{1, 1, 3}, reason: slow},
+		{name: "no start again", sizes: unread, reads: [3]int32{1, 1, 3}, reason: slow},
+		{name: "every call refused", sizes: unread, reason: refused},
+		{name: "not asked", sizes: unread, off: true, reason: refused},
+		{name: "read", sizes: read, reads: [3]int32{1, 1, 3}},
+		{name: "every call refused, from the start", sizes: read, reason: refused},
+		{name: "used by no project", sizes: read, alone: true},
+	} {
 		pass.Store(int32(i + 1))
+		for _, id := range []string{"s3", "alias"} {
+			if _, err := db.C("externalService").SetByID(ctx, id, pgdoc.M{"config.services": pgdoc.M{"object-store": pgdoc.M{"sg1": !c.off}}}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if c.alone {
+			for _, name := range names {
+				if _, err := db.C("project").SetByID(ctx, name, pgdoc.M{"services": []pgdoc.M{}}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		began := time.Now().Add(-time.Second)
 		run, cancel := context.WithTimeout(ctx, 5*time.Second)
 		_, err := job.Run(run)
 		cancel()
-		if data, info, q := snapshots.Swap(0), starts.Swap(0), quotas.Swap(0); err != nil || data != 1 || info != 1 || q != 3 {
-			t.Errorf("pass %d: %v, data reads %d, info reads %d, quota reads %d", i+1, err, data, info, q)
+		if reads := [3]int32{snapshots.Swap(0), starts.Swap(0), quotas.Swap(0)}; err != nil || reads != c.reads {
+			t.Errorf("%s: %v, reads of the sizes, the start and the quotas %v, want %v", c.name, err, reads, c.reads)
 		}
 		for j, name := range names {
 			row, err := repo.FindByID(ctx, name)
-			if err != nil || row == nil || row.Data["sizeInBytes"] != want[j] {
-				t.Errorf("pass %d: %s got %v, %v, want %v bytes", i+1, name, row, err, want[j])
+			if err != nil || row == nil || row.Data["sizeInBytes"] != c.sizes[j] {
+				t.Errorf("%s: %s got %v, %v, want %v bytes", c.name, name, row, err, c.sizes[j])
+			}
+		}
+		// The provider says that the store gives no sizes, since the first sync that missed them, until a sync has them again.
+		for _, id := range []string{"s3", "alias"} {
+			es, err := services.Get(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, has := es.BucketSizes(), es.Config["bucketSizes"] != nil
+			if c.reason == "" {
+				since = time.Time{}
+			} else if since.IsZero() {
+				if since = got.Since; since.Before(began) {
+					t.Errorf("%s: %s since %v, before the sync that found it", c.name, id, since)
+				}
+			}
+			if has != (c.reason != "") || !strings.Contains(got.Reason, c.reason) || has && (got.Since.Sub(since).Abs() > time.Second || got.At.Before(got.Since)) {
+				t.Errorf("%s: %s says %+v, want %q since %v", c.name, id, got, c.reason, since)
 			}
 		}
 	}

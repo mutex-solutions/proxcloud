@@ -53,6 +53,7 @@ func TestStoreChartValuesRenderRustFS(t *testing.T) {
 	for _, component := range []string{objectStoreTenant, objectStoreInternal} {
 		c := *comp(t, b, ClusterWorkload, component)
 		c.TmpDir = comp(t, embedded(t), ClusterWorkload, component).TmpDir // as shipped
+		c.CountIOPS = comp(t, embedded(t), ClusterWorkload, component).CountIOPS
 		values, err := storeChartValues(b, ri, c)
 		if err != nil {
 			t.Fatalf("%s: values: %v", component, err)

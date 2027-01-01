@@ -73,10 +73,13 @@ func (in *Installation) effects(changes []PlanChange) []Effect {
 			"these addresses: all of them can then fail for some seconds, and an open connection can be cut, with several replicas too."})
 	}
 	gateway, ok := row(servicesGateway)
-	if rolls := ok && rollsGateway(gateway); rolls || moves(storeTmpRow) {
+	if rolls := ok && rollsGateway(gateway); rolls || moves(storeTmpRow) || moves(storeCountRow) {
 		what := "The stores keep running."
-		if moves(storeTmpRow) {
+		switch {
+		case moves(storeTmpRow):
 			what = storeRestart
+		case moves(storeCountRow):
+			what = tenantStoreRestart
 		}
 		if rolls {
 			what += " The two pods of the gateway are replaced one after the other: an upload or a " +

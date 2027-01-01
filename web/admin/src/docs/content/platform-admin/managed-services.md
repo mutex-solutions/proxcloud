@@ -299,6 +299,8 @@ The row `evictAfterSeconds` names controllers whose pods are replaced once, beca
 
 The row `objectstore.tmpDir` is there where object storage runs. Both object stores restart once for it, and afterwards they count all their buckets again: see [Sizes of buckets that change](#sizes-of-buckets-that-change).
 
+The row `objectstore.countIops` is there where object storage runs, in an upgrade from 0.18.0 or later. The customers' object store restarts once for it and does not answer until its pod is back; earlier restarts took 28 to 54 seconds. A transfer that is open is cut and must be repeated. From then on it counts its buckets faster, so that a new bucket has its size on the bill within minutes and not hours, also beside several hundred thousand objects.
+
 ### Sizes of buckets that change
 
 On a platform release before 0.18.0 an object store stops counting once one of its buckets has several thousand folders. The consoles then show an old size for the buckets of that store, and bills use it: **far too small for a bucket that grew, too large for one from which much was deleted**, and right for one that did not change. The upgrade of the platform to 0.18.0 repairs it; an update of ProxCloud alone does not. Both stores restart once for it and then count all their buckets again.

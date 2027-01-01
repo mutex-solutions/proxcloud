@@ -66,13 +66,17 @@ func (r *rustfsBackend) lockPolicy(ctx context.Context) (context.Context, func()
 	return work, func() { release(); rustfsPolicyMu.Unlock() }, nil
 }
 
+func rustfsBase(cfg ObjectStoreConfig) string {
+	if base := strings.TrimRight(cfg.AdminURL, "/"); base != "" {
+		return base
+	}
+	return strings.TrimRight(cfg.S3Endpoint, "/")
+}
+
 // NewRustFS builds a *client.Client on RustFS. AdminURL is the private endpoint the API reaches the admin paths
 // on (the public proxy blocks them); it defaults to S3Endpoint. Empty project keys = admin-only client.
 func NewRustFS(_ context.Context, cfg ObjectStoreConfig) (*Client, error) {
-	base := strings.TrimRight(cfg.AdminURL, "/")
-	if base == "" {
-		base = strings.TrimRight(cfg.S3Endpoint, "/")
-	}
+	base := rustfsBase(cfg)
 	if base == "" {
 		return nil, fmt.Errorf("cloud: rustfs requires s3Endpoint or adminApiUrl")
 	}
@@ -928,6 +932,10 @@ type rustfsUsage struct {
 	LastCount rustfsTime `json:"last_update"`
 	// started and now are of the store's clock, as the times of its counts. started is 0 where the store does not say it.
 	started, now rustfsTime
+
+	made      map[string]rustfsTime // when each bucket of the store was made, read once a bucket has no size
+	uncounted []string              // the buckets without a size that is overdue, and since when the first one is
+	since     rustfsTime
 }
 
 type rustfsBucketUsage struct {
@@ -957,23 +965,89 @@ const rustfsInfoWait = 3 * time.Second
 
 type rustfsUsageKey struct{}
 
+// rustfsRead is what one sync has read of a store.
+type rustfsRead struct {
+	use     *rustfsUsage // nil = no project has got as far as the sizes
+	problem string       // the first read that failed, of any project
+}
+
 // WithRustFSUsage shares one store-wide snapshot across the sequential project lists of a sync.
 // Cache both answers together, including failures: the store could restart before the next project.
 func WithRustFSUsage(ctx context.Context) context.Context {
-	return context.WithValue(ctx, rustfsUsageKey{}, map[string]rustfsUsage{})
+	return context.WithValue(ctx, rustfsUsageKey{}, map[string]*rustfsRead{})
+}
+
+// read is the entry of this store in the sync that ctx belongs to, a new one outside of a sync.
+func (r *rustfsBackend) read(ctx context.Context) *rustfsRead {
+	reads, _ := ctx.Value(rustfsUsageKey{}).(map[string]*rustfsRead)
+	read := reads[r.adminURL]
+	if read == nil {
+		read = &rustfsRead{}
+		if reads != nil {
+			reads[r.adminURL] = read
+		}
+	}
+	return read
+}
+
+// RustFSUnmeasured says what the sync that ctx belongs to (WithRustFSUsage) found missing in the sizes of the store of cfg:
+// the reason, and since when by the store's clock, zero where that is not known. No reason = nothing is missing. Not asked =
+// the sync did not get to the store, which says nothing about it.
+func RustFSUnmeasured(ctx context.Context, cfg ObjectStoreConfig) (reason string, since time.Time, asked bool) {
+	reads, _ := ctx.Value(rustfsUsageKey{}).(map[string]*rustfsRead)
+	read := reads[rustfsBase(cfg)+rustfsAdminPath]
+	switch {
+	case read == nil:
+		return "", time.Time{}, false
+	case read.problem != "":
+		return read.problem, time.Time{}, true
+	case read.use == nil || len(read.use.uncounted) == 0:
+		return "", time.Time{}, true
+	}
+	names := read.use.uncounted
+	reason = "The store has not counted the bucket " + names[0] + " yet."
+	if len(names) > 1 {
+		reason = fmt.Sprintf("The store has not counted %d buckets yet, %s among them.", len(names), names[0])
+	}
+	return reason, time.Unix(int64(read.use.since), 0).UTC(), true
 }
 
 func (r *rustfsBackend) usage(ctx context.Context) rustfsUsage {
 	var use rustfsUsage
 	if err := r.adminDo(ctx, "GET", "/datausageinfo", nil, nil, &use); err != nil {
-		return rustfsUsage{}
+		return r.noUsage(ctx, err)
 	}
 	for _, b := range use.Buckets {
 		if b.State != "" {
 			return r.withStart(ctx, use)
 		}
 	}
+	if len(use.Buckets) == 0 { // it has never finished a count: how long it has run says whether that is a fault
+		return r.withStart(ctx, use)
+	}
 	return use
+}
+
+// noUsage is the answer of a store whose sizes could not be read: every bucket keeps its last one. The sync notes the first
+// such failure of a store, and logs only that.
+func (r *rustfsBackend) noUsage(ctx context.Context, err error) rustfsUsage {
+	if errors.Is(ctx.Err(), context.Canceled) { // the caller went away, which says nothing about the store
+		return rustfsUsage{}
+	}
+	why := "its answer could not be read"
+	var refused *adminError
+	if errors.As(err, &refused) {
+		why = fmt.Sprintf("it answers %s with HTTP %d", refused.Path, refused.Status)
+	} else if errors.Is(err, context.DeadlineExceeded) {
+		why = "it did not answer in time"
+	} else if unreached := (*url.Error)(nil); errors.As(err, &unreached) {
+		why = "it could not be reached"
+	}
+	if read := r.read(ctx); read.problem == "" {
+		read.problem = "The store does not say the sizes of its buckets: " + why + "."
+		slog.Warn("rustfs: the store does not say the sizes of its buckets; the last known sizes stay", "store", r.adminURL, "err", err)
+	}
+	return rustfsUsage{}
 }
 
 // Read second: a store that restarts between the two looks younger than its figures, and never older.
@@ -982,7 +1056,7 @@ func (r *rustfsBackend) withStart(ctx context.Context, use rustfsUsage) rustfsUs
 	defer cancel()
 	resp, err := r.signed(ctx, http.MethodGet, r.adminURL+"/info", "", nil)
 	if err != nil {
-		return rustfsUsage{}
+		return r.noUsage(ctx, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	unknownStart := func() rustfsUsage {
@@ -1001,8 +1075,11 @@ func (r *rustfsBackend) withStart(ctx context.Context, use rustfsUsage) rustfsUs
 			} `json:"servers"`
 		} `json:"info"`
 	}
-	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&info) != nil {
-		return rustfsUsage{}
+	if resp.StatusCode != http.StatusOK {
+		return r.noUsage(ctx, &adminError{Status: resp.StatusCode, Method: http.MethodGet, Path: "/info"})
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		return r.noUsage(ctx, fmt.Errorf("rustfs: GET /info: %w", err))
 	}
 	// Zero is the first second of an online server. Offline servers do not count.
 	var up *int64
@@ -1026,13 +1103,45 @@ func (r *rustfsBackend) withStart(ctx context.Context, use rustfsUsage) rustfsUs
 	return use
 }
 
+// rustfsCountWait is how long a new bucket, or a store that has started, may go without a count before that is called a fault.
+const rustfsCountWait = 60 * 60
+
+// notCounted notes a bucket that exists and that the store gives no size for, once that is overdue. One line per store and sync.
+func (r *rustfsBackend) notCounted(ctx context.Context, use *rustfsUsage, name string) {
+	if use.started == 0 || use.now-use.started <= rustfsCountWait {
+		return
+	}
+	if use.made == nil {
+		use.made = map[string]rustfsTime{}
+		all, err := r.adminS3.ListBuckets(ctx, &s3.ListBucketsInput{})
+		if err != nil {
+			r.noUsage(ctx, fmt.Errorf("rustfs: no size for the bucket %s, nor when it was made: %w", name, err))
+			return
+		}
+		for _, b := range all.Buckets {
+			use.made[awsv2.ToString(b.Name)] = rustfsTime(awsv2.ToTime(b.CreationDate).Unix())
+		}
+	}
+	made, listed := use.made[name]
+	since := max(made, use.started)
+	if !listed || use.now-since <= rustfsCountWait {
+		return
+	}
+	if use.uncounted = append(use.uncounted, name); len(use.uncounted) == 1 {
+		use.since = since
+		slog.Warn("rustfs: the store has not counted a bucket; its last known size stays, and others can lack theirs too",
+			"store", r.adminURL, "bucket", name, "since", time.Unix(int64(since), 0).UTC())
+	}
+	use.since = min(use.since, since)
+}
+
 // Without a finished count for a day, use the store's figures or the sizes would stand still for good.
 const rustfsCannotCount = 24 * 60 * 60
 
 // data builds a bucket's cache row. usageUnknown tells the sync to keep the last value instead of writing 0. usageIfOlder
 // is what holds instead for a row with no count since the store's start, which is `than` (KeepLastUsage): what the last
 // count found of the bucket, or the last value.
-func (r *rustfsBackend) data(name string, use rustfsUsage, quota int64) map[string]any {
+func (r *rustfsBackend) data(name string, use *rustfsUsage, quota int64) map[string]any {
 	u, known := use.Buckets[name]
 	d := bucketData(BackendRustFS, name, u.Objects, u.Size)
 	if u.Counted != nil && u.Counted.At > 0 {
@@ -1067,7 +1176,8 @@ func (r *rustfsBackend) GetBucket(ctx context.Context, name string) (map[string]
 	if err != nil {
 		return nil, err
 	}
-	return r.data(name, r.usage(ctx), quota), nil
+	use := r.usage(ctx)
+	return r.data(name, &use, quota), nil
 }
 
 // ListBuckets is the sync/billing read. A bucket whose quota cannot be read still lists, with its usage flagged
@@ -1075,18 +1185,23 @@ func (r *rustfsBackend) GetBucket(ctx context.Context, name string) (map[string]
 // written from this list would take away a bucket created since. A gone bucket's ARN stays in the policy until its name
 // is created again (stripFromOtherPolicies, CreateBucket).
 func (r *rustfsBackend) ListBuckets(ctx context.Context) ([]map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err // the time was used up before: nothing is known of the store
+	}
 	names, err := r.projectBuckets(ctx)
-	if err != nil || len(names) == 0 {
+	if err != nil {
+		r.noUsage(ctx, err) // not the snapshot: the next project asks the store again
 		return nil, err
 	}
-	reads, _ := ctx.Value(rustfsUsageKey{}).(map[string]rustfsUsage)
-	use, ok := reads[r.adminURL]
-	if !ok {
-		use = r.usage(ctx)
-		if reads != nil {
-			reads[r.adminURL] = use
-		}
+	read := r.read(ctx)
+	if len(names) == 0 {
+		return nil, nil
 	}
+	if read.use == nil {
+		use := r.usage(ctx)
+		read.use = &use
+	}
+	use := read.use
 	out := make([]map[string]any, 0, len(names))
 	for _, name := range names {
 		quota, err := r.bucketQuota(ctx, name)
@@ -1096,6 +1211,11 @@ func (r *rustfsBackend) ListBuckets(ctx context.Context) ([]map[string]any, erro
 		d := r.data(name, use, quota)
 		if err != nil {
 			d["usageUnknown"], d["quotaUnknown"] = true, true
+		}
+		if _, counted := use.Buckets[name]; !counted {
+			r.notCounted(ctx, use, name) // RustFS 1.0.4 refuses the quota of such a bucket too
+		} else if err != nil {
+			r.noUsage(ctx, err)
 		}
 		out = append(out, d)
 	}

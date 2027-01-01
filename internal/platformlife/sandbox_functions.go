@@ -644,7 +644,7 @@ func (in *Installation) featureRows(changes []PlanChange, to *BOM) []PlanChange 
 			}
 			continue // no Vault runs
 		}
-		if row.Name == storeTmpRow && !stores {
+		if restartsStores(row.Name) && !stores {
 			continue
 		}
 		if c == nil || row.Cluster != c.Cluster || row.Name != c.Name || row.Class != ClassChart {

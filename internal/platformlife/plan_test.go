@@ -139,7 +139,8 @@ func thirdPartyRefused(c PlanChange) bool {
 // both provider images, the tenant cluster chart, the platform cluster's own chart, the three platform chart rows, evictAfterSeconds, the gateway, registry and sandbox charts change, and workload/vault is added (rendered only with spec.vault).
 // From either 0.19.0 candidate, 0.19.0 or 0.19.1 the release record, images.clusterctl, images.capmox, the records of the two tenant charts, the
 // platform cluster's own chart, the platform chart's three rows, the Kamaji chart pair and the gateway, registry and sandbox charts change, and workload/vault is added.
-// From 0.20.0-rc.1 the release record, the record of the database chart, workload/services-gateway (0.5.4 to 0.5.5), workload/registry (0.3.0 to 0.3.2), workload/vault (0.5.0 to 0.5.1) and workload/sandbox (0.3.2 to 0.3.3) change. None of these upgrades replaces a machine.
+// From 0.20.0-rc.1 the release record, the record of the database chart, workload/services-gateway (0.5.4 to 0.5.5), workload/registry (0.3.0 to 0.3.2), workload/vault (0.5.0 to 0.5.1) and workload/sandbox (0.3.2 to 0.3.3) change.
+// From every BOM since 0.18.0-rc.1 objectstore.countIops restarts both stores. None of these upgrades replaces a machine.
 // The plan of the three before 0.17.0-rc.1 is
 // the release, images.clusterctl and images.capmox (from -pc.1), the rows of the cluster and database charts, the eight rows as class chart, the platform chart's three, the services gateway, the sandbox chart, workload/registry, workload/vault and workload/mariadb-operator, which 0.17.0 added (class added from every
 // earlier BOM, rendered only with mariadb in spec.databases.engines; the pair gate holds back moves, not additions). Every
@@ -171,7 +172,7 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	stores := []string{"workload/objectstore", "workload/objectstore-internal"}
 	gateway, registry, engine, vault := "workload/services-gateway", "workload/registry", "workload/mariadb-operator", "workload/vault"
 	platform, evict := "/tenantCharts.kubernetes", ClusterName+"/"+evictRow
-	stored := ClusterName + "/" + storeTmpRow // only a BOM with the stores has them restart
+	stored, paced := ClusterName+"/"+storeTmpRow, ClusterName+"/"+storeCountRow // only a BOM with the stores has them restart, and one row says it
 	own := []string{"seed/capi", "workload/capi-tenant", "workload/platform"}
 	withKamaji := []string{"seed/capi", "seed/pc-platform", "workload/capi-tenant", "workload/kamaji-crds", "workload/kamaji", "workload/platform"}
 	// The platform cluster's rows of wave 0 and 1, in the BOM's order, and Kamaji's of wave 2 before the stores'.
@@ -192,11 +193,11 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	} {
 		switch {
 		case release == "0.20.0-rc.1":
-			rows[release] = slices.Concat([]string{"/release", "/tenantCharts.database"}, own, []string{gateway, registry, vault, sandbox})
+			rows[release] = slices.Concat([]string{"/release", "/tenantCharts.database"}, own, []string{gateway, registry, vault, sandbox, paced})
 		case strings.HasPrefix(release, "0.19."):
-			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform, "/tenantCharts.database"}, withKamaji, []string{gateway, registry, vault, sandbox})
+			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform, "/tenantCharts.database"}, withKamaji, []string{gateway, registry, vault, sandbox, paced})
 		case strings.HasPrefix(release, "0.18."):
-			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform, "/tenantCharts.database"}, withKamaji, []string{gateway, registry, vault, sandbox, evict})
+			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform, "/tenantCharts.database"}, withKamaji, []string{gateway, registry, vault, sandbox, evict, paced})
 		case strings.HasPrefix(release, "0.17."):
 			// Of the images only the Cluster API provider for Proxmox moves, and with it the clusterctl image that carries its manifest. The third-party charts other than Kamaji stay. The gateway and sandbox charts move
 			// and the registry is added. etcd takes its CPU request in a row of its own, because no row of kamaji-etcd says that its members are replaced. The controllers that

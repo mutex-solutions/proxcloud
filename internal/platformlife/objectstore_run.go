@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -160,6 +161,20 @@ func imageRepository(ref string) (repository, tag string) {
 	return name[:i], name[i+1:] + "@" + digest
 }
 
+// storeCountEnv sets how fast RustFS counts its buckets, which is where their sizes come from: a new bucket has none until a
+// whole count has passed it. RustFS's own pace on a disk that says it is rotational, as the disks of virtual machines do, is
+// 100 disk operations a second, and a count takes about five per object: hours for 200,000. Here that limit alone sets the
+// pace, without the pauses RustFS makes on top of it: with them a count of 200,000 took 21 minutes at 4000 a second, and 4
+// without. It still lets requests go first. Turns per bucket (RUSTFS_SCANNER_BUCKET_QUANTUM_…) at 100 a second did not help.
+func storeCountEnv(iops int) []any {
+	return []any{
+		map[string]any{"name": "RUSTFS_SCANNER_IDLE_MODE", "value": "false"},
+		map[string]any{"name": "RUSTFS_SCANNER_DISK_IO_BUDGET_IOPS", "value": strconv.Itoa(iops)},
+		// Small objects are in the files the count reads, so RustFS's own 16 MiB a second would be the limit instead.
+		map[string]any{"name": "RUSTFS_SCANNER_DISK_IO_BUDGET_BYTES_PER_SEC", "value": "67108864"},
+	}
+}
+
 // storeChartValues are the overrides the run gives a RustFS store chart: standalone mode on one existing claim
 // (created by the run, with helm.sh/resource-policy keep and the proxcloud.io annotations), console off, no ingress, no
 // service-account token, the system-group placement, the disabled FTPS/WebDAV/FTP/SFTP listeners (the 1.0.7 default
@@ -196,6 +211,9 @@ func storeChartValues(b *BOM, in RenderInput, c Component) (map[string]any, erro
 	}
 	if tmpDir != "" { // an apply of an older BOM renders as it did
 		env = append(env, map[string]any{"name": "TMPDIR", "value": tmpDir})
+	}
+	if c.CountIOPS != 0 {
+		env = append(env, storeCountEnv(c.CountIOPS)...)
 	}
 	v := map[string]any{
 		"fullnameOverride": c.Name,

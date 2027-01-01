@@ -222,7 +222,7 @@ To stop new buckets without losing usage updates, use [New resources](cloud-inte
   (objects are not counted). An upload over the quota answers `409` in the console and the API. The store enforces a bucket quota fail-open for a few seconds after a bucket is
   created and it is never a billing guarantee; see `docs/cloud-integration.md`.
 - **Usage and billing**: the services sync runs every 15 minutes and reads the size of every bucket. A run can fail or
-  end at its time limit, and the store's usage scanner is delayed; until a size is read the last one stays. The sync
+  end at its time limit, and the store's usage scanner is delayed ([how long](#how-long-a-count-takes)); until a size is read the last one stays. The sync
   does not write to the store: the name of a bucket deleted past the portal stays in the project's policy until a bucket
   of that name is created through the portal. One made by hand with the root key before that is open to this project. A bucket
   bills on `size_gb` (used, rounded up to whole GB) at 0.0000274 per GB-hour (0.02 per GB-month), storage only.
@@ -374,8 +374,8 @@ files have no name there and are gone when they are closed, also after a crash.
   have no such line yet.
 - **The upgrade of the platform to 0.18.0 repairs it.** An update of the portal alone does not, nor does an apply on an older release. Both
   stores restart once for it ([for how long](managed-services.md#what-stops-and-for-how-long)). A minute later each begins to count again.
-- **The count takes minutes, and hours on a large store.** RustFS cuts one count after 30 minutes and goes on in a later one. On test machines,
-  with the stores' image, its default settings and a volume with this fault, the sizes of all buckets to which nothing was written meanwhile were right this long
+- **The count takes minutes, and hours on a large store** ([from the release after 0.20.0-rc.1 on much less](#how-long-a-count-takes)). RustFS cuts one count after 30 minutes and goes on in a later one. On test machines,
+  with flash disks, the stores' image, its default settings and a volume with this fault, the sizes of all buckets to which nothing was written meanwhile were right this long
   after the start:
 
   | Objects in the store | Sizes right after |
@@ -405,6 +405,44 @@ files have no name there and are gone when they are closed, also after a crash.
 - **Quotas of buckets are not affected**: the store counts for them apart. On the same volume, with the size shown too small by half,
   uploads were refused at the quota.
 - A RustFS VM of the Ansible installer does not have the fault: its root is writable.
+
+### How long a count takes
+
+A new bucket has no size until a whole count of the store has passed it. Until then the consoles show 0 and its hours are billed at size 0;
+the count does not bill them later. So the pace of the count decides how long a new bucket costs nothing for its size.
+
+Left to itself RustFS takes at most 100 disk operations a second on a disk that calls itself rotational, as many virtual disks do, and pauses
+between them. A count takes about five operations per object, and RustFS cuts it after 30 minutes and goes on a minute later. From the
+platform release after 0.20.0-rc.1 on the customers' store may use 4000 a second, which is RustFS's own figure for flash, and 64 MiB a
+second, without the pauses. The value is `countIops` in the platform BOM. Requests still go first. The internal store keeps RustFS's pace:
+nothing reads its sizes.
+
+Measured on 2027-01-01 with the stores' image, 2 CPUs, a flash disk, 5 uploads and 10 downloads a second, and small objects of 4 KiB in one
+bucket. The pace for a rotational disk was set by hand. Then a new bucket got 4 objects of 10 MiB:
+
+| | RustFS's pace, rotational disk | RustFS's pace, flash | 2000 a second, no pauses | 4000 a second, no pauses |
+|---|---|---|---|---|
+| First count of 50,000 objects | 48 minutes | not measured | not measured | 2 minutes |
+| First count of 200,000 objects | not finished after 70 minutes, about 3 hours at this pace | 22 minutes | 9 minutes | 4.5 minutes |
+| New bucket right, beside 50,000 objects | not after 20 minutes | not measured | not measured | 1 minute |
+| New bucket right, beside 200,000 objects | no count had ended | not after 45 minutes | 9 minutes, and 21 when it was made during a count | 4 to 5 minutes, and 7 when it was made during a count |
+| CPU while it counts | 5 % of one core | 10 to 20 % | 25 to 35 % | 30 to 45 % |
+
+- **On the flash disk requests were as fast as before**: at each pace half of the uploads of 16 KiB took less than 6 ms and half of the downloads
+  less than 2 ms, but for two minutes in which the test machine was busy and all four were slower alike.
+- **On a slow disk uploads take longer while the store counts.** With the disk held to 300 reads and 300 writes a second half of the uploads
+  took less than 5 ms at RustFS's pace, 17 ms at 2000 and 23 ms at 4000 a second, and nineteen of twenty less than 106, 120 and 121 ms.
+  Half of the downloads took less than 2 ms at each pace, and nineteen of twenty less than 53 ms and 90 ms. The first count of 200,000
+  objects took 18 minutes there at 2000 and at 4000: the disk sets the pace then.
+- A bucket made while a count is under way waits for the rest of that count and for the next one. RustFS also throws away a count
+  in which a bucket was made, in some cases, and counts again. Many new buckets one after the other can therefore wait longer.
+- After its first full count a store that has no new buckets counts again in seconds.
+- The services sync reads the sizes every 15 minutes, which comes on top.
+- **The restart for it**: the upgrade of the platform to that release restarts the customers' store once ([what stops](managed-services.md#what-stops-and-for-how-long)).
+  An update of the portal alone does not change the pace. Nor does an apply on an older platform release.
+- **A store that falls behind is not silent**: the log of the API and the provider's page say when a bucket older than an hour has no size
+  ([details](cloud-integration.md#when-a-rustfs-store-gives-no-sizes)).
+- This was not measured on a real rotating disk or on a store of four hosts.
 
 ### Clients
 
@@ -638,8 +676,8 @@ none.
   the two gateway pods one after the other. The `0.19.1` BOM pins 0.5.2 with HAProxy 3.2.31, so from `0.19.0` the pods are
   replaced once more. The `0.20.0-rc.1` BOM pins 0.5.4, which logs customer requests, and replaces them from every earlier release. The BOM after it pins 0.5.5, which takes object names with a percent sign and limits the connections of one source address, and replaces them from the candidate too. New requests can fail for some seconds. A pod of chart 0.3.3 or later finishes the transfers
   it holds for up to 295 seconds, one of an older chart for 30; what runs longer is cut, and the client repeats it.
-  From 0.18.x and 0.19.0 the stores keep running. From 0.17.x both [restart first](managed-services.md#what-stops-and-for-how-long)
-  for their temporary files. An update of the portal alone replaces no pod.
+  To a release up to `0.20.0-rc.1` the stores keep running from 0.18.x and later. To the BOM after it the customers' store
+  [restarts first](managed-services.md#what-stops-and-for-how-long), from every earlier release, for [the pace of its count](#how-long-a-count-takes). From 0.17.x both restart, for their temporary files too. An update of the portal alone replaces no pod.
   An upgrade never moves the certificates or re-creates the claims; a mode change is its own apply. A
   second-major RustFS on-disk change would need a step down path its release notes state; read them before moving
   the pin.
