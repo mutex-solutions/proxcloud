@@ -225,7 +225,7 @@ The database must run PostgreSQL 18 on the standard-trixie image and database ch
 Name all options in one request: every change restarts the instances one after the other and closes open connections.
 `data.database.postgresql_options` on the database says when every instance has them.
 
-The portal refuses the change without backups. At a location that has no backup store, put the options into the values of the
+The portal refuses the change without backups. At a location that has no backup store it tells the customer to ask you; put the options into the values of the
 Application yourself, with the image references that you qualified. For pgAudit set `"pgaudit":true` beside `extensions`:
 
 ```bash
@@ -981,7 +981,7 @@ set a rule. So until v0.18.0 nothing ever left the store: the retention took a b
   (rule `proxcloud-deleted:<folder>`). When the marker does not say how many, for example after an Application that was lost, it is 30 days.
   Two days later the store has removed the data, or later when a rule of your own keeps old versions longer. So with 7 days of retention all of it is gone after about 9 to 10 days. The deletion of a project does the same for each of its databases. While the store is away or refuses the rule, the database's
   marker Secret stays, and the deletion of its project waits; a database that never had backups does not ask the store. The rule goes after its day, once
-  no file is left in the folder.
+  no file is left in the folder. A run begins to look at such folders for half of its time, leaves the rest to a later one, and begins with others each time.
 - **A bucket takes 1000 rules**, so about 1000 databases with backups can be deleted in one project within their retention. The next one waits:
   its marker Secret stays, the log names the bucket, and it gets its rule, with its days counted from then, when those of earlier ones are gone.
 - **Before you put a deleted database back by hand** under its old id, remove its `proxcloud-deleted:` rule. It would

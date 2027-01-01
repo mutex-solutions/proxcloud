@@ -5,10 +5,13 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -219,6 +222,102 @@ func TestE2BKeyChecksTheMembersSignInRule(t *testing.T) {
 	if code, _ := f.e2b(keyB, http.MethodGet, "/sandboxes", ""); code != 503 {
 		t.Errorf("unavailable rules: %d, want 503", code)
 	}
+}
+
+// Two calls move the end of one sandbox at once, and the one that changed the cluster first writes its row last: the row, and
+// with it the bill, still has the end that the sandbox has.
+func TestSandboxRowKeepsTheEndOfTheCluster(t *testing.T) {
+	f, key, _ := newE2BFixture(t, gatesHold)
+	id := f.e2bCreate(key)
+	row, err := f.rows.FindByServiceIDAndExternalID(t.Context(), "sbx", id)
+	if err != nil || row == nil {
+		t.Fatal(row, err)
+	}
+	post := func(path, body string) func() {
+		return func() {
+			if code, answer := f.e2b(key, http.MethodPost, "/sandboxes/"+id+path, body); code != http.StatusNoContent {
+				t.Errorf("%s %s: %d %s", path, body, code, answer)
+			}
+		}
+	}
+	native := func(body string) func() {
+		return func() {
+			if code, answer := f.do(sbxA, http.MethodPost, "/project/pa/cloud/"+row.ID+"/action", body); code != http.StatusOK {
+				t.Errorf("%s: %d %s", body, code, answer)
+			}
+		}
+	}
+	var calls sync.WaitGroup
+	// meanwhile runs call beside a stalled one, which goes on when it has ended or had a second to end.
+	meanwhile := func(call func()) {
+		done := make(chan struct{})
+		calls.Go(func() { defer close(done); call() })
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+		}
+	}
+	after := func(call string, do func()) {
+		f.cluster.mu.Lock()
+		f.cluster.after = map[string]func(){call: do}
+		f.cluster.mu.Unlock()
+	}
+	check := func(name string, seconds int) {
+		t.Helper()
+		calls.Wait()
+		f.cluster.mu.Lock()
+		f.cluster.after, f.cluster.lostReads = nil, 0
+		want := f.cluster.crs[sandbox.NamespaceFor("pa")+"/"+id]["spec"].(map[string]any)["shutdownTime"]
+		f.cluster.mu.Unlock()
+		end, err := time.Parse(time.RFC3339, fmt.Sprint(want))
+		if off := time.Until(end) - time.Duration(seconds)*time.Second; err != nil || off > time.Minute || off < -time.Minute {
+			t.Errorf("%s: the sandbox ends at %v, want %d s from now", name, want, seconds)
+		}
+		if got := f.row(row.ID).Data["shutdownTime"]; got != want {
+			t.Errorf("%s: the row ends at %v, the sandbox at %v", name, got, want)
+		}
+	}
+	for _, c := range []struct {
+		name, stalls  string // where the first call waits for the second
+		first, second func()
+		seconds       int // the end, from now
+	}{
+		{"keepalives", "patch", post("/refreshes", `{"duration":900}`), post("/refreshes", `{"duration":1800}`), 1800},
+		{"a timeout that shortens", "patch", post("/refreshes", `{"duration":2400}`), post("/timeout", `{"timeout":600}`), 600},
+		{"native", "patch", native(`{"action":"SET_TIMEOUT","data":{"timeoutSeconds":1200}}`), native(`{"action":"SET_TIMEOUT","data":{"timeoutSeconds":3000}}`), 3000},
+		{"a read", "get", native(`{"action":"REFRESH"}`), post("/refreshes", `{"duration":3300}`), 3300},
+	} {
+		after(c.stalls, func() { meanwhile(c.second) })
+		c.first()
+		check(c.name, c.seconds)
+	}
+	// The longer keepalive begins first and changes the cluster last, and the read after its change gets no answer. The
+	// shorter one may fail by that.
+	before := f.row(row.ID).Data["shutdownTime"]
+	after("get", func() {
+		after("get", func() {
+			meanwhile(func() { f.e2b(key, http.MethodPost, "/sandboxes/"+id+"/refreshes", `{"duration":3420}`) })
+			lose := func() {
+				f.cluster.mu.Lock()
+				f.cluster.lostReads = 1
+				f.cluster.mu.Unlock()
+			}
+			if f.row(row.ID).Data["shutdownTime"] == before {
+				after("patch", lose)
+			} else { // the shorter one has ended, so the first patch is a conflict, and the one after it holds
+				after("patch", func() { after("patch", lose) })
+			}
+		})
+	})
+	post("/refreshes", `{"duration":3540}`)()
+	check("the longer keepalive ends last", 3540)
+	// A refresh on a replica whose clock is ahead wrote the row: the next call still gets its end into it.
+	ahead := time.Now().UTC().Add(time.Hour)
+	if _, err := f.db.C("cloudResource").SetByID(t.Context(), row.ID, pgdoc.M{"updatedAt": ahead}, nil); err != nil {
+		t.Fatal(err)
+	}
+	post("/timeout", `{"timeout":300}`)()
+	check("a row from a clock that is ahead", 300)
 }
 
 // A key reaches its own project only, is stored as a hash, stops at once when revoked, and stops when its creator

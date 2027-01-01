@@ -929,13 +929,19 @@ func decodeE2B(w http.ResponseWriter, r *http.Request, v any) bool {
 // e2bSetTimeout moves the sandbox's end to now+seconds. Like the native SET_TIMEOUT it passes the usage gate first:
 // a DISABLED project, a suspended profile, a DISABLED provider or a failing release gate refuses it.
 func (h *Handler) e2bSetTimeout(w http.ResponseWriter, r *http.Request, seconds int) bool {
+	return h.e2bMoveEnd(w, r, seconds, e2bFrom(r).ss.SetTimeout)
+}
+
+func (h *Handler) e2bMoveEnd(w http.ResponseWriter, r *http.Request, seconds int, move func(ctx context.Context, projectID, id string, seconds int) (map[string]any, error)) bool {
 	c := e2bFrom(r)
 	if err := h.sandboxUsageGate(r.Context(), c.proj, c.es); err != nil {
 		e2bFail(w, err)
 		return false
 	}
 	id := chi.URLParam(r, "sandboxID")
-	live, err := c.ss.SetTimeout(r.Context(), c.proj.ID, id, seconds)
+	_, err := h.moveSandboxEnd(r.Context(), c.es.ID, c.proj.ID, id, func(ctx context.Context) (map[string]any, error) {
+		return move(ctx, c.proj.ID, id, seconds)
+	})
 	if errors.Is(err, sandbox.ErrBadTimeout) {
 		e2bErr(w, http.StatusBadRequest, err.Error())
 		return false
@@ -943,14 +949,6 @@ func (h *Handler) e2bSetTimeout(w http.ResponseWriter, r *http.Request, seconds 
 	if err != nil {
 		e2bFail(w, err)
 		return false
-	}
-	if cr := h.e2bRow(r.Context(), c, id); cr != nil {
-		cr.Data = live
-		now := time.Now().UTC()
-		cr.UpdatedAt = &now
-		if _, err := h.cloud.Update(r.Context(), cr); err != nil {
-			slog.Warn("e2b: cache update after timeout", "sandbox", id, "err", err)
-		}
 	}
 	h.e2bAudit(r.Context(), c, id, "SET_TIMEOUT")
 	return true
@@ -998,7 +996,7 @@ func (h *Handler) e2bExtendTo(w http.ResponseWriter, r *http.Request, seconds in
 		!time.Now().Add(time.Duration(seconds)*time.Second).After(end) {
 		return true
 	}
-	return h.e2bSetTimeout(w, r, seconds)
+	return h.e2bMoveEnd(w, r, seconds, c.ss.ExtendTimeout)
 }
 
 // e2bConnect: POST /sandboxes/{id}/connect {timeout}: the Sandbox (with its tokens), its life extended to at least

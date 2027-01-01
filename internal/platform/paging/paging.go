@@ -130,7 +130,7 @@ func trimForward[T any](docs []T, limit int, hasAfter bool, idOf func(T) string)
 func trimBackward[T any](docs []T, limit int, idOf func(T) string) ([]T, *string, *string) {
 	hasMore := len(docs) > limit
 	if hasMore {
-		docs = docs[len(docs)-limit:] // keep the `limit` closest to the cursor
+		docs = docs[:limit] // ascending: the extra row is the last one, farthest from the cursor
 	}
 	reverse(docs)
 	var next, prev *string

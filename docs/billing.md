@@ -1698,8 +1698,11 @@ that has crossed its start limit:
 
 1. Create (or reuse) an `IN_PROGRESS` `SuspensionProcess` (table
    **`suspension`**) with a notification slot per configured limit.
-2. Mark + send each not-yet-sent notification whose limit is crossed
-   (`MarkNotificationsToSend`) — a "before suspension" dunning email + audit.
+2. Send + mark each not-yet-sent notification whose limit is crossed
+   (`MarkNotificationsToSend`) — a "before suspension" dunning email + audit. Only a mail that went out is marked and
+   audited. Without a mail server, with the template switched off, or when the relay fails, the warning stays open and
+   the next pass tries it again. The suspension itself does not wait for it: the warnings of a pass take at most half of
+   its time, and none begins that could take longer (a mail has 30 seconds). One that had to wait goes out in a later pass.
 3. If the **`suspendedAt`** limit is also crossed, **suspend**: process → `SUSPENDED`,
    profile → `SUSPENDED`, then best-effort cloud suspend, a suspend email and audit.
 

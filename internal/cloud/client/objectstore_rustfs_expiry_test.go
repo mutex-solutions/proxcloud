@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -175,7 +176,7 @@ func TestBackupRulesOfDeletedDatabases(t *testing.T) {
 		asked = append(asked, folder)
 		return folder == "pc-d-00000001/", nil // the store was away for a month and has not caught up
 	})
-	if want := strings.Replace(due, deletedXML("proxcloud/pc-d-00000002", "2026-12-26T00:00:00.000Z"), "", 1); err != nil || next != want || !slices.Equal(asked, []string{"pc-d-00000001/", "proxcloud/pc-d-00000002"}) {
+	if want := strings.Replace(due, deletedXML("proxcloud/pc-d-00000002", "2026-12-26T00:00:00.000Z"), "", 1); err != nil || next != want || !slices.Equal(slices.Sorted(slices.Values(asked)), []string{"pc-d-00000001/", "proxcloud/pc-d-00000002"}) {
 		t.Errorf("asked %q, %v\n got %s\nwant %s", asked, err, next, want)
 	}
 	if next, _, err := backupRules(due, nil, time.Time{}, now, func(string) (bool, error) { return false, errors.New("away") }); err == nil {
@@ -199,8 +200,10 @@ func TestBackupRulesOfDeletedDatabases(t *testing.T) {
 type lifecycleStore struct {
 	rules             string // the document, "" for none
 	files             string // the name of the one file there is
+	full              string // what the names of more folders with files begin with
 	read, write, list int
 	puts              int
+	slow              time.Duration // how long a listing takes
 }
 
 func (s *lifecycleStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -217,8 +220,9 @@ func (s *lifecycleStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case q.Get("list-type") == "2" && s.list != 0:
 		refuse(s.list, "Refused")
 	case q.Get("list-type") == "2":
+		time.Sleep(s.slow)
 		_, _ = w.Write([]byte("<ListBucketResult>"))
-		if s.files != "" && strings.HasPrefix(s.files, q.Get("prefix")) {
+		if s.files != "" && strings.HasPrefix(s.files, q.Get("prefix")) || s.full != "" && strings.HasPrefix(q.Get("prefix"), s.full) {
 			_, _ = w.Write([]byte("<Contents><Key>" + s.files + "</Key></Contents>"))
 		}
 		_, _ = w.Write([]byte("</ListBucketResult>"))
@@ -307,5 +311,97 @@ func TestExpireBackups(t *testing.T) {
 	}
 	if err := expire(""); err == nil {
 		t.Error("a request without a project was taken")
+	}
+}
+
+// More old rules than one call has the time to check: the rule of a newly deleted database is written all the same, and the
+// old ones go over several calls.
+func TestExpireBackupsWithManyOldRules(t *testing.T) {
+	const old = 16
+	rules := markersXML + oldXML
+	for i := range old {
+		rules += deletedXML(fmt.Sprintf("pc-d-%08x/", i+0x1000), "2026-12-01T00:00:00Z")
+	}
+	store := &lifecycleStore{rules: document(rules), slow: 100 * time.Millisecond}
+	srv := httptest.NewServer(store)
+	defer srv.Close()
+	cfg := ObjectStoreConfig{AdminURL: srv.URL + "/", AdminAccessKey: "AK", AdminSecretKey: "SK"}
+	expire := func() {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond) // the checks alone take 1.6 s
+		defer cancel()
+		if err := ExpireBackups(ctx, cfg, "cnpg-backups", "p1", []string{"pc-d-0000000c/"}, time.Now().AddDate(0, 0, 7)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left := func() int { return strings.Count(store.rules, "proxcloud-deleted:pc-d-00001") }
+	expire()
+	if n := left(); !strings.Contains(store.rules, "proxcloud-deleted:pc-d-0000000c/") || n == 0 || n == old {
+		t.Fatalf("after the first call %d of %d old rules are left: %s", n, old, store.rules)
+	}
+	for range old {
+		if left() > 0 {
+			expire()
+		}
+	}
+	if n := left(); n != 0 || !strings.Contains(store.rules, "proxcloud-deleted:pc-d-0000000c/") {
+		t.Errorf("%d old rules stay: %s", n, store.rules)
+	}
+}
+
+// A full bucket whose first old folders still have files, more of them than one call can look at: the empty folders behind
+// them get their turn, and with their room the next deleted database its rule.
+func TestExpireBackupsReachesFoldersBehindFullOnes(t *testing.T) {
+	const full, empty = 30, 4
+	rules := markersXML + oldXML
+	for i := range full {
+		rules += deletedXML(fmt.Sprintf("pc-d-%08x/", i+0x2000), "2026-12-01T00:00:00Z")
+	}
+	for i := range empty {
+		rules += deletedXML(fmt.Sprintf("pc-d-%08x/", i+0x1000), "2026-12-01T00:00:00Z")
+	}
+	for i := range maxLifecycleRules - 2 - full - empty {
+		rules += deletedXML(fmt.Sprintf("pc-d-%08x/", i+0x3000), "2999-01-01T00:00:00Z")
+	}
+	store := &lifecycleStore{rules: document(rules), full: "pc-d-00002", slow: 20 * time.Millisecond}
+	srv := httptest.NewServer(store)
+	defer srv.Close()
+	cfg := ObjectStoreConfig{AdminURL: srv.URL + "/", AdminAccessKey: "AK", AdminSecretKey: "SK"}
+	const folder = "pc-d-0000000c/"
+	count := func(what string) int { return strings.Count(store.rules, "proxcloud-deleted:"+what) }
+	for range 100 { // each looks at less than ten of the 34
+		ctx, cancel := context.WithTimeout(t.Context(), 400*time.Millisecond)
+		err := ExpireBackups(ctx, cfg, "cnpg-backups", "p1", []string{folder}, time.Now().AddDate(0, 0, 7))
+		cancel()
+		if err != nil && !strings.Contains(err.Error(), "rules would be needed") {
+			t.Fatal(err)
+		}
+		if count("pc-d-00001") == 0 {
+			break
+		}
+	}
+	if count(folder) != 1 || count("pc-d-00001") != 0 || count("pc-d-00002") != full || count("pc-d-00003") != maxLifecycleRules-2-full-empty {
+		t.Errorf("new %d, empty %d, full %d, not due %d", count(folder), count("pc-d-00001"), count("pc-d-00002"), count("pc-d-00003"))
+	}
+}
+
+// A full bucket with one empty old folder, and a store that takes more than half of the time to list it: the folder's rule
+// goes all the same, and the next deleted database gets its own.
+func TestExpireBackupsWithASlowListing(t *testing.T) {
+	rules := markersXML + oldXML + deletedXML("pc-d-00001000/", "2026-12-01T00:00:00Z")
+	for i := range maxLifecycleRules - 3 {
+		rules += deletedXML(fmt.Sprintf("pc-d-%08x/", i+0x3000), "2999-01-01T00:00:00Z")
+	}
+	store := &lifecycleStore{rules: document(rules), slow: 1200 * time.Millisecond}
+	srv := httptest.NewServer(store)
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	cfg := ObjectStoreConfig{AdminURL: srv.URL + "/", AdminAccessKey: "AK", AdminSecretKey: "SK"}
+	if err := ExpireBackups(ctx, cfg, "cnpg-backups", "p1", []string{"pc-d-0000000c/"}, time.Now().AddDate(0, 0, 7)); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(store.rules, "pc-d-00001000/") || !strings.Contains(store.rules, "proxcloud-deleted:pc-d-0000000c/") || store.puts != 1 {
+		t.Errorf("after %d writes the old rule stays or the new one is missing", store.puts)
 	}
 }

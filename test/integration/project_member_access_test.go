@@ -6,6 +6,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
@@ -72,21 +73,26 @@ func TestProjectAccess_OrgOwnerInheritsAndRoleEdit(t *testing.T) {
 	}
 
 	// Role edit: promote a MEMBER to project OWNER, then demote back.
-	if _, err := svc.UpdateMemberRole(ctx, p.ID, "pmember", project.RoleOwner, nil); err != nil {
-		t.Fatalf("promote member to owner: %v", err)
+	if _, was, err := svc.UpdateMemberRole(ctx, p.ID, "pmember", project.RoleOwner, nil); err != nil || was != project.RoleMember {
+		t.Fatalf("promote member to owner: %v, was %q", err, was)
 	}
 	if upd, _ := svc.GetProjectByID(ctx, p.ID); upd == nil || !upd.IsUserOwner("pmember") {
 		t.Error("pmember should now be a project OWNER")
 	}
-	if _, err := svc.UpdateMemberRole(ctx, p.ID, "pmember", project.RoleMember, nil); err != nil { // 2 owners, demote is fine
-		t.Fatalf("demote back to member: %v", err)
+	if _, was, err := svc.UpdateMemberRole(ctx, p.ID, "pmember", project.RoleMember, nil); err != nil || was != project.RoleOwner { // 2 owners, demote is fine
+		t.Fatalf("demote back to member: %v, was %q", err, was)
 	}
 	// An unknown role is rejected.
-	if _, err := svc.UpdateMemberRole(ctx, p.ID, "powner", "SUPERUSER", nil); err == nil {
+	if _, _, err := svc.UpdateMemberRole(ctx, p.ID, "powner", "SUPERUSER", nil); err == nil {
 		t.Error("an unknown role must be rejected")
 	}
 	// The last remaining owner cannot be demoted.
-	if _, err := svc.UpdateMemberRole(ctx, p.ID, "powner", project.RoleMember, nil); err == nil {
+	if _, _, err := svc.UpdateMemberRole(ctx, p.ID, "powner", project.RoleMember, nil); err == nil {
 		t.Error("the last remaining project owner must not be demotable")
+	}
+	// A removal names the role as it is stored, for the audit log.
+	mustInsert(t, db, "users", pgdoc.M{"sub": "pmember"})
+	if _, was, err := svc.RemoveMember(ctx, p.ID, "pmember", nil); err != nil || was != project.RoleMember {
+		t.Errorf("remove a member: %v, was %q", err, was)
 	}
 }

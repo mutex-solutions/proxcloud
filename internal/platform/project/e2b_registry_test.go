@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -327,6 +328,91 @@ func TestContextBudgetEvictsOldest(t *testing.T) {
 	deleted, objs = nil, []obj{{"p/t/a.tar", 6 << 30, time.Minute}, {"p/t/b.tar", 5 << 30, time.Minute}}
 	if n, err := bs.contextBudget(context.Background(), "p", 0, 0); err != nil || n > 0 || len(deleted) != 0 {
 		t.Fatalf("budget %d %v deleted %v", n, err, deleted)
+	}
+}
+
+// pagedS3 is a bucket that stores keys only, lists one object per page and refuses a page or a delete by its key.
+type pagedS3 struct {
+	mu     sync.Mutex
+	keys   []string
+	refuse map[string]bool // "GET <key the page begins after>" or "DELETE <key>"
+}
+
+func (f *pagedS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key, after := strings.TrimPrefix(r.URL.Path, "/b/"), r.URL.Query().Get("continuation-token")
+	if r.Method == http.MethodGet {
+		key = after
+	}
+	if f.refuse[r.Method+" "+key] {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`<Error><Code>AccessDenied</Code></Error>`))
+		return
+	}
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	if r.Method == http.MethodPut {
+		f.keys = append(f.keys, key)
+		slices.Sort(f.keys)
+		return
+	}
+	if r.Method == http.MethodDelete {
+		f.keys = slices.DeleteFunc(f.keys, func(k string) bool { return k == key })
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	var left []string
+	for _, k := range f.keys {
+		if k > after && strings.HasPrefix(k, r.URL.Query().Get("prefix")) {
+			left = append(left, k)
+		}
+	}
+	page := `<IsTruncated>false</IsTruncated>`
+	if len(left) > 1 {
+		page = `<IsTruncated>true</IsTruncated><NextContinuationToken>` + left[0] + `</NextContinuationToken>`
+	}
+	if len(left) > 0 {
+		page += `<Contents><Key>` + left[0] + `</Key></Contents>`
+	}
+	_, _ = w.Write([]byte(`<ListBucketResult>` + page + `</ListBucketResult>`))
+}
+
+// A deleted template leaves no context, also where the store lists them on several pages. What was deleted before an error
+// stays deleted, and the error is told.
+func TestDeletePrefixReadsEveryPage(t *testing.T) {
+	f := &pagedS3{keys: []string{"p/other/a.tar", "p/t/a.tar", "p/t/b.tar", "p/t/c.tar"}, refuse: map[string]bool{"GET p/t/a.tar": true}}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	bs, err := buildStorage(sandbox.Config{BuildStorage: sandbox.BuildStorage{Endpoint: srv.URL, Bucket: "b", AccessKey: "a", SecretKey: "s"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		refuse string
+		left   string
+	}{
+		{"GET p/t/a.tar", "p/other/a.tar p/t/b.tar p/t/c.tar"}, // the second page
+		{"DELETE p/t/b.tar", "p/other/a.tar p/t/b.tar"},
+		{"", "p/other/a.tar"},
+	} {
+		f.refuse = map[string]bool{step.refuse: true}
+		if err := bs.deletePrefix(t.Context(), "p/t/"); (err == nil) != (step.refuse == "") || strings.Join(f.keys, " ") != step.left {
+			t.Errorf("refused %q: %v, left %v, want %s", step.refuse, err, f.keys, step.left)
+		}
+	}
+	none := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`<Error><Code>NoSuchBucket</Code></Error>`))
+	}))
+	defer none.Close()
+	if bs, err = buildStorage(sandbox.Config{BuildStorage: sandbox.BuildStorage{Endpoint: none.URL, Bucket: "b", AccessKey: "a", SecretKey: "s"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := bs.deletePrefix(t.Context(), "p/t/"); err != nil {
+		t.Errorf("a bucket that is not there holds a template back: %v", err)
 	}
 }
 

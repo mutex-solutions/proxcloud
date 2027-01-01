@@ -21,7 +21,7 @@ import {
 import { apiFetch } from "@/lib/api"
 import { createOnce } from "@/lib/create-key"
 import { fmtBytes, timeAgo } from "@/lib/format"
-import { useCloudList, useLocations, useProjectId } from "@/lib/hooks"
+import { NO_PROVIDER_HINT, useCloudList, useLocations, useProjectId } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
 
 const share = (r: CloudResource) => (r.data?.share as Record<string, any>) ?? {}
@@ -46,8 +46,9 @@ export default function FileSharesPage() {
   const pid = useProjectId()
   const qc = useQueryClient()
   const { data, isLoading, refetch, isFetching } = useCloudList(pid, "SHARE")
-  const locations = useLocations(pid).data ?? []
-  const { scope, picker } = useProviderChoice(locations.filter((l) => l.resourceTypes?.includes("SHARE")))
+  const { data: attached, isSuccess } = useLocations(pid)
+  const locations = (attached ?? []).filter((l) => l.resourceTypes?.includes("SHARE"))
+  const { scope, picker } = useProviderChoice(locations)
   const rows = data ?? []
 
   const [createOpen, setCreateOpen] = useState(false)
@@ -191,7 +192,7 @@ export default function FileSharesPage() {
         </Alert>
       ))}
       {rows.length === 0 && !isLoading ? (
-        <EmptyState resourceType="SHARE" icon={FolderTree} title="No file shares" hint="Create a share and mount it from your servers." />
+        <EmptyState resourceType="SHARE" icon={FolderTree} title="No file shares" hint={isSuccess && !locations.length ? NO_PROVIDER_HINT : "Create a share and mount it from your servers."} />
       ) : (
         <DataTable columns={columns} data={rows} isLoading={isLoading} />
       )}

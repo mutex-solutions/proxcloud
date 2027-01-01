@@ -63,10 +63,13 @@ async function emptyPage(page: Page, locations: unknown[]) {
 }
 
 // A project that cannot connect a domain reads nothing of Cloudflare, also when it has no provider of zones at all.
-for (const [what, locations] of [["no provider of zones", [compute]], ["PowerDNS alone", [compute, served]]] as const) {
+const noProvider = "This project has no provider for this yet. Ask your platform operator to attach one."
+for (const [what, locations, hint] of [
+  ["no provider of zones", [compute], noProvider], ["PowerDNS alone", [compute, served], "Create a zone for a domain you own."],
+] as const) {
   test(`without a provider for zones at Cloudflare the page does not name it: ${what}`, async ({ page }) => {
     await emptyPage(page, [...locations])
-    await expect(page.getByText("Create a zone for a domain you own.")).toBeVisible()
+    await expect(page.getByText(hint)).toBeVisible()
     await expect(page.getByRole("main").getByText(/Cloudflare/)).toHaveCount(0)
     await expect(page.getByRole("button", { name: "Create zone" })).toBeEnabled({ enabled: locations.length > 1 })
   })

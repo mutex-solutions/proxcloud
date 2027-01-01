@@ -137,3 +137,31 @@ test("saving GitHub in Platform setup also refreshes the installed integrations 
   await expect(page.getByRole("button", { name: "Actions for GitHub" })).toBeVisible()
   expect(await calls(page, "GET", "/admin/integrations")).toHaveLength(2)
 })
+
+// What was imported and the jobs are this site's own: an outage of GitHub takes neither, nor the way to withdraw an image.
+test("an outage of GitHub leaves imported templates, Withdraw and the jobs", async ({ page }) => {
+  await start(page)
+  const error = "GitHub could not be reached"
+  await recordCalls(page, {
+    [`GET ${STATUS}`]: { configured: true, integrationId: GH_ID, error, vmUpdatesEnabled: true, sandboxMirrorEnabled: false },
+    "GET /admin/template-updates/templates": { smokes: [], vmUpdatesEnabled: true, items: [{
+      id: "t1", package: UBUNTU_PKG, tag: "ubuntu-2404-os-20261110", digest: `sha256:${"c".repeat(64)}`, os: "ubuntu-2404", variant: "os", buildVersion: "1",
+      slug: "ubuntu-2404", serviceId: "svc-proxmox-01", node: "pve1", vmid: 9201, state: "published", importedAt: "2026-11-14T10:00:00Z",
+      requestedBy: "admin@example.com", publishedOnLine: 1, actions: { smoke: false, publish: false, withdraw: true, lastPublished: false },
+    }] },
+  })
+  await navigate(page, "/system/template-updates")
+  await expect(page.getByText("GitHub could not be checked")).toBeVisible()
+  await expect(page.getByText(error)).toBeVisible()
+  const withdraw = page.getByRole("tabpanel", { name: "Imported templates" }).getByRole("button", { name: "Withdraw…" })
+  await expect(withdraw).toBeEnabled()
+  await withdraw.click()
+  await expect(page.getByRole("dialog")).toBeVisible()
+  await page.keyboard.press("Escape")
+  for (const name of ["VM templates", "Sandbox templates"]) await expect(page.getByRole("tab", { name })).toBeDisabled()
+  await page.getByRole("tab", { name: "Jobs" }).click()
+  await expect(page.getByRole("tabpanel", { name: "Jobs" })).toBeVisible()
+  await page.getByRole("button", { name: "Check now" }).click()
+  await expect.poll(() => calls(page, "GET", STATUS)).toHaveLength(2)
+  expect(await calls(page, "GET", DISCOVERY)).toHaveLength(0)
+})

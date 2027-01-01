@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"reflect"
 	"strconv"
 	"strings"
@@ -454,6 +455,61 @@ func TestOwnershipTimeoutDeleteAndSecrets(t *testing.T) {
 	}
 	if err := s.DeleteProjectNamespace(ctx, "p1"); err != nil || len(f.deletedNS) != 1 {
 		t.Errorf("namespace delete: %v %v", err, f.deletedNS)
+	}
+}
+
+// racedAPI lets another keepalive move the end between the read and the patch of the one under test, and refuses a patch of an
+// old version as Kubernetes does.
+type racedAPI struct {
+	*fakeAPI
+	between func()
+}
+
+func (f *racedAPI) MergePatchCR(ctx context.Context, g, v, p, ns, name string, patch map[string]any) (map[string]any, error) {
+	if race := f.between; race != nil {
+		f.between = nil
+		race()
+	}
+	meta := f.crs[ns+"/"+name]["metadata"].(map[string]any)
+	if rv := digStr(patch, "metadata", "resourceVersion"); rv != "" && rv != str(meta["resourceVersion"]) {
+		return nil, &kamajik8s.APIError{Status: http.StatusConflict}
+	}
+	meta["resourceVersion"] = str(meta["resourceVersion"]) + "1"
+	return f.fakeAPI.MergePatchCR(ctx, g, v, p, ns, name, patch)
+}
+
+// Two keepalives at once: the shorter one writes last, and the longer end stays. A set timeout may still shorten.
+func TestExtendTimeoutNeverShortens(t *testing.T) {
+	for _, autoPause := range []bool{false, true} {
+		f := newFake()
+		s := newTestService(f)
+		ctx := t.Context()
+		sp := Spec{ProjectID: "p1", Template: "python", AutoPause: autoPause}
+		if _, err := s.CreateSandbox(ctx, &sp); err != nil {
+			t.Fatal(err)
+		}
+		f.crs["sb-p1/"+sp.ID]["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True", "lastTransitionTime": s.now().Format(time.RFC3339)}}}
+		if _, err := s.SetTimeout(ctx, "p1", sp.ID, 600); err != nil {
+			t.Fatal(err)
+		}
+		s.api = &racedAPI{f, func() {
+			if _, err := s.SetTimeout(ctx, "p1", sp.ID, 7200); err != nil {
+				t.Error(err)
+			}
+		}}
+		const longer = "2026-11-05T12:00:00Z"
+		if d, err := s.ExtendTimeout(ctx, "p1", sp.ID, 3600); err != nil || d["shutdownTime"] != longer {
+			t.Errorf("auto-pause %v: the shorter keepalive answers %v, %v", autoPause, d["shutdownTime"], err)
+		}
+		if got := endOf(f.crs["sb-p1/"+sp.ID]); got != longer {
+			t.Errorf("auto-pause %v: the sandbox ends at %s, want %s", autoPause, got, longer)
+		}
+		if d, err := s.ExtendTimeout(ctx, "p1", sp.ID, 10800); err != nil || d["shutdownTime"] != "2026-11-05T13:00:00Z" {
+			t.Errorf("auto-pause %v: a longer keepalive: %v, %v", autoPause, d["shutdownTime"], err)
+		}
+		if d, err := s.SetTimeout(ctx, "p1", sp.ID, 600); err != nil || d["shutdownTime"] != "2026-11-05T10:10:00Z" {
+			t.Errorf("auto-pause %v: a set timeout: %v, %v", autoPause, d["shutdownTime"], err)
+		}
 	}
 }
 

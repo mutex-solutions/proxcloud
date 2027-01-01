@@ -799,6 +799,20 @@ func (s *Service) DeleteSandbox(ctx context.Context, projectID, id string) error
 // SetTimeout moves the sandbox's end to now+timeoutSeconds (keepalive / shorten). An auto-pause
 // sandbox moves its end-at, and its shutdownTime to end-at + AutoPauseGrace.
 func (s *Service) SetTimeout(ctx context.Context, projectID, id string, timeoutSeconds int) (map[string]any, error) {
+	return s.setTimeout(ctx, projectID, id, timeoutSeconds, false)
+}
+
+// errEndStays ends the patch of a keepalive whose sandbox already ends later.
+var errEndStays = errors.New("the sandbox already ends later")
+
+// ExtendTimeout is SetTimeout for a keepalive: it never moves the end to an earlier time, also not when another call
+// moves it later at the same moment. An end that is later already stays, and the live sandbox is returned.
+func (s *Service) ExtendTimeout(ctx context.Context, projectID, id string, timeoutSeconds int) (map[string]any, error) {
+	return s.setTimeout(ctx, projectID, id, timeoutSeconds, true)
+}
+
+func (s *Service) setTimeout(ctx context.Context, projectID, id string, timeoutSeconds int, extend bool) (map[string]any, error) {
+	var live map[string]any
 	obj, err := s.patchNotEnded(ctx, projectID, id, func(cur map[string]any) (map[string]any, error) {
 		if !conditionTrue(cur, "Ready") && digStr(cur, "metadata", "annotations", AnnotationStartupPending) == "true" {
 			return nil, ErrNotRunning
@@ -810,6 +824,12 @@ func (s *Service) SetTimeout(ctx context.Context, projectID, id string, timeoutS
 		if err != nil {
 			return nil, err
 		}
+		if extend {
+			if end, err := time.Parse(time.RFC3339, endOf(cur)); err == nil && !shutdown.After(end) {
+				live = cur
+				return nil, errEndStays
+			}
+		}
 		patch := map[string]any{"spec": map[string]any{"shutdownTime": shutdown.Format(time.RFC3339)}}
 		if digStr(cur, "metadata", "annotations", AnnotationAutoPause) == "true" {
 			patch["metadata"] = map[string]any{"annotations": map[string]any{AnnotationEndAt: shutdown.Format(time.RFC3339)}}
@@ -817,6 +837,9 @@ func (s *Service) SetTimeout(ctx context.Context, projectID, id string, timeoutS
 		}
 		return patch, nil
 	})
+	if errors.Is(err, errEndStays) {
+		return sandboxData(live), nil
+	}
 	if err != nil {
 		return nil, err
 	}

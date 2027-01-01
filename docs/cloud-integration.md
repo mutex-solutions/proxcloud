@@ -1444,7 +1444,8 @@ is due for its retry.
 whether a project's first bootstrap provisions onto the provider. Every provider
 stored before the setting existed keeps attaching new projects. With it `false`
 a new project is not attached to that provider; an operator attaches it per
-project or in bulk. The setting changes nothing for projects already attached
+project or in bulk. Until then the customer console still has the menu entry of what the provider offers, and the page
+says to ask the platform operator. The setting changes nothing for projects already attached
 and nothing about request routing: a request naming a service the project is
 not attached to is still refused, and a request naming none still uses the
 default (#215).

@@ -198,8 +198,10 @@ func (h *Handler) providerViews(ctx context.Context) ([]templateupdates.Provider
 			}
 			out = append(out, v)
 		case es.IsSandbox():
+			cfg := es.SandboxConfig()
 			v := templateupdates.ProviderView{ID: es.ID, Name: es.Name, SandboxImages: map[string]string{}}
-			for name, t := range es.SandboxConfig().Templates {
+			_, v.MirrorRefusal = mirrorRefusal(cfg)
+			for name, t := range cfg.Templates {
 				v.SandboxImages[name] = t.Image
 				if n, _, ok := templateupdates.SandboxNameOfImage(t.Image); ok {
 					names[n] = true

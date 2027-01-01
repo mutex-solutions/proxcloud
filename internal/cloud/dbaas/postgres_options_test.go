@@ -172,6 +172,15 @@ func TestPostgresOptionsWriteNothingWhenUnsafe(t *testing.T) {
 			delete(api.pods, key(NamespaceFor(spec.ProjectID), spec.ID+"-3"))
 		}},
 		"no backup": {data: audit, want: "no completed backup", change: func(_ *Service, api *fakeAPI, _ DatabaseSpec) { delete(api.crs, "backups") }},
+		"backups are off": {data: audit, want: "Turn backups on", change: func(_ *Service, api *fakeAPI, spec DatabaseSpec) {
+			appValues(api.apps[key("argocd", spec.ID)])["backup"] = map[string]any{"enabled": false}
+			settleOptions(t, api, spec)
+		}},
+		"no backup store": {data: audit, want: "Ask your platform operator", change: func(s *Service, api *fakeAPI, spec DatabaseSpec) {
+			s.cfg.Backup = BackupConfig{}
+			delete(appValues(api.apps[key("argocd", spec.ID)]), "backup")
+			settleOptions(t, api, spec)
+		}},
 		"a backup of the major before": {data: audit, want: "no completed backup", change: func(_ *Service, api *fakeAPI, _ DatabaseSpec) {
 			for _, b := range api.crs["backups"] {
 				b["status"].(map[string]any)["majorVersion"] = 17.0

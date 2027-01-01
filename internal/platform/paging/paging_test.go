@@ -56,9 +56,9 @@ func TestTrimForward(t *testing.T) {
 
 // trimBackward: ASC page (Before cursor) reversed to DESC.
 func TestTrimBackward(t *testing.T) {
-	// ids ascending as fetched: a,b,c,d,e ; limit 4 → keep 4 closest to cursor (b,c,d,e), reverse → e,d,c,b
+	// ids ascending as fetched: a,b,c,d,e ; limit 4 → keep 4 closest to cursor (a,b,c,d), reverse → d,c,b,a
 	got, next, prev := trimBackward([]string{"a", "b", "c", "d", "e"}, 4, idOf)
-	want := []string{"e", "d", "c", "b"}
+	want := []string{"d", "c", "b", "a"}
 	if len(got) != 4 {
 		t.Fatalf("len=%d want 4 (%v)", len(got), got)
 	}
@@ -67,11 +67,11 @@ func TestTrimBackward(t *testing.T) {
 			t.Fatalf("row %d = %q want %q", i, got[i], want[i])
 		}
 	}
-	if !eqPtr(next, ptr("b")) {
-		t.Fatalf("next=%v want b", next)
+	if !eqPtr(next, ptr("a")) {
+		t.Fatalf("next=%v want a", next)
 	}
-	if !eqPtr(prev, ptr("e")) { // hasMore → there is a page above
-		t.Fatalf("prev=%v want e", prev)
+	if !eqPtr(prev, ptr("d")) { // hasMore → there is a page above
+		t.Fatalf("prev=%v want d", prev)
 	}
 
 	// no overflow: ascending a,b,c (< limit) → reversed c,b,a ; no prev (top reached)

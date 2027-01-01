@@ -51,6 +51,18 @@ func (h *Handler) sandboxUpdatesEnabled(w http.ResponseWriter) bool {
 	return true
 }
 
+// mirrorRefusal is why the portal cannot copy an image to this sandbox provider, "" when it can. A provider that runs the
+// images of the release has no registry of its own: they move with a release.
+func mirrorRefusal(cfg sandbox.Config) (status int, text string) {
+	if cfg.RegistryHost() == "" {
+		return http.StatusBadRequest, "This sandbox provider has no template registry (config.sandbox.templateRegistry)"
+	}
+	if cfg.RegistryMirror.Password == "" {
+		return http.StatusConflict, "This sandbox provider has no registry mirror account yet (secret.registryMirror): run make upgrade (installer stages 55 and 60)"
+	}
+	return 0, ""
+}
+
 // sandboxTarget resolves an enabled sandbox provider with a template registry, and what its prepull DaemonSets pull
 // for the image now (read live: a cluster that cannot be read refuses the request).
 func (h *Handler) sandboxTarget(ctx context.Context, w http.ResponseWriter, r *http.Request, serviceID, name string) (templateupdates.SandboxTarget, bool) {
@@ -63,15 +75,11 @@ func (h *Handler) sandboxTarget(ctx context.Context, w http.ResponseWriter, r *h
 		return templateupdates.SandboxTarget{}, false
 	}
 	cfg := es.SandboxConfig()
+	if status, text := mirrorRefusal(cfg); text != "" {
+		httpx.Err(w, status, status, text)
+		return templateupdates.SandboxTarget{}, false
+	}
 	host := cfg.RegistryHost()
-	if host == "" {
-		httpx.WriteError(w, httpx.BadRequest("This sandbox provider has no template registry (config.sandbox.templateRegistry)"))
-		return templateupdates.SandboxTarget{}, false
-	}
-	if cfg.RegistryMirror.Password == "" {
-		httpx.Err(w, http.StatusConflict, http.StatusConflict, "This sandbox provider has no registry mirror account yet (secret.registryMirror): run make upgrade (installer stages 55 and 60)")
-		return templateupdates.SandboxTarget{}, false
-	}
 	if h.sandboxClusterFor == nil {
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Sandbox cluster access is not wired")
 		return templateupdates.SandboxTarget{}, false

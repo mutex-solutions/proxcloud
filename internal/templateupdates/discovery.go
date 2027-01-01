@@ -265,6 +265,8 @@ type PinnedSandbox struct {
 	Template    string `json:"template"`
 	Image       string `json:"image"`
 	Digest      string `json:"digest"`
+	// MirrorRefusal is why the portal cannot update the image at this provider, "" when it can.
+	MirrorRefusal string `json:"mirrorRefusal,omitempty"`
 }
 
 // DiscoverSandbox lists sandbox-<name> for each name and returns the newest valid image.

@@ -30,6 +30,10 @@ func (f mailHook) SendTemplate(_ context.Context, key string, to []string, vars 
 	return nil
 }
 
+func (f mailHook) TrySendTemplate(ctx context.Context, key string, to []string, vars map[string]any) (bool, error) {
+	return true, f.SendTemplate(ctx, key, to, vars)
+}
+
 // whileLocked holds the row of one document, starts the calls one after the other, each once the one before waits for a
 // lock or is done, and lets go. It returns when all calls are done.
 func whileLocked(t *testing.T, db *pgdoc.DB, table, id string, calls ...func()) {

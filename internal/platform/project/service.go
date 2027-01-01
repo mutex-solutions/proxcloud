@@ -687,8 +687,8 @@ func (s *Service) AddMemberToOrgProjects(ctx context.Context, orgID, userSub str
 }
 
 // RemoveMember removes a user from the project and ends the tokens that act as them there.
-func (s *Service) RemoveMember(ctx context.Context, projID, sub string, mayOwn OwnerCheck) (*Project, error) {
-	return s.changeMembers(ctx, projID, func(ctx context.Context, p *Project) error {
+func (s *Service) RemoveMember(ctx context.Context, projID, sub string, mayOwn OwnerCheck) (p *Project, was string, err error) {
+	p, err = s.changeMembers(ctx, projID, func(ctx context.Context, p *Project) error {
 		u, err := s.users.FindBySub(ctx, sub)
 		if err != nil {
 			return err
@@ -700,10 +700,11 @@ func (s *Service) RemoveMember(ctx context.Context, projID, sub string, mayOwn O
 		if idx < 0 {
 			return httpx.BadRequest("User is already removed from project")
 		}
-		if err := mayOwn.allow(ctx, p, p.Memberships[idx].Role); err != nil {
+		was = p.Memberships[idx].Role
+		if err := mayOwn.allow(ctx, p, was); err != nil {
 			return err
 		}
-		if p.Memberships[idx].Role == RoleOwner {
+		if was == RoleOwner {
 			// An owner who has left the project's organization is a leftover and can go: refusing would leave
 			// the organization unable to take its own project back.
 			inOrg := p.OrganizationID == ""
@@ -721,16 +722,17 @@ func (s *Service) RemoveMember(ctx context.Context, projID, sub string, mayOwn O
 		p.Memberships = slices.Delete(p.Memberships, idx, idx+1)
 		return s.orgRepo.EndProjectCredentials(ctx, u.Sub, p.ID)
 	})
+	return p, was, err
 }
 
 // UpdateMemberRole changes an existing project member's role. Project roles are only
 // OWNER (treated as project ADMIN by RBAC) or MEMBER; it refuses an unknown role and
-// won't demote the project's last remaining OWNER.
-func (s *Service) UpdateMemberRole(ctx context.Context, projID, sub, role string, mayOwn OwnerCheck) (*Project, error) {
+// won't demote the project's last remaining OWNER. was is the role before the change.
+func (s *Service) UpdateMemberRole(ctx context.Context, projID, sub, role string, mayOwn OwnerCheck) (p *Project, was string, err error) {
 	if role != RoleOwner && role != RoleMember {
-		return nil, httpx.BadRequest("Role must be OWNER or MEMBER")
+		return nil, "", httpx.BadRequest("Role must be OWNER or MEMBER")
 	}
-	return s.changeMembers(ctx, projID, func(ctx context.Context, p *Project) error {
+	p, err = s.changeMembers(ctx, projID, func(ctx context.Context, p *Project) error {
 		idx, owners := -1, 0
 		for i, m := range p.Memberships {
 			if m.Role == RoleOwner {
@@ -743,7 +745,7 @@ func (s *Service) UpdateMemberRole(ctx context.Context, projID, sub, role string
 		if idx < 0 {
 			return httpx.NotFound("User is not a member of this project")
 		}
-		was := p.Memberships[idx].Role
+		was = p.Memberships[idx].Role
 		if err := mayOwn.allow(ctx, p, was, role); err != nil {
 			return err
 		}
@@ -753,6 +755,7 @@ func (s *Service) UpdateMemberRole(ctx context.Context, projID, sub, role string
 		p.Memberships[idx].Role = role
 		return nil
 	})
+	return p, was, err
 }
 
 // Members resolves each membership to a ProjectUser profile; members without a

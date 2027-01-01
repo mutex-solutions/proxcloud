@@ -42,9 +42,10 @@ type CloudSuspender interface {
 // the owning organisation's memberships.
 type ProjectActivator func(ctx context.Context, billingProfileID string) error
 
-// Notifier sends a templated email. Satisfied by the mail service.
+// Notifier sends a templated email. Satisfied by the mail service. sent is false, without an error, where there is no mail
+// gateway and where the template is switched off or missing.
 type Notifier interface {
-	SendTemplate(ctx context.Context, key string, to []string, vars map[string]any) error
+	TrySendTemplate(ctx context.Context, key string, to []string, vars map[string]any) (sent bool, err error)
 }
 
 // Handler serves the callbacks. Any collaborator may be nil — a nil one makes its endpoint a no-op
@@ -161,9 +162,14 @@ func (h *Handler) notify(w http.ResponseWriter, r *http.Request) {
 	}
 	// Mail is best-effort by design: a notification must never break the billing state machine, so
 	// a send failure is logged and reported, not raised. The engine treats it the same way.
-	if err := h.notifier.SendTemplate(r.Context(), req.Key, req.To, req.Vars); err != nil {
+	sent, err := h.notifier.TrySendTemplate(r.Context(), req.Key, req.To, req.Vars)
+	if err != nil {
 		h.log.Error("billing callback: notify", "key", req.Key, "err", err)
 		httpx.OK(w, map[string]any{"sent": false, "reason": err.Error()})
+		return
+	}
+	if !sent {
+		httpx.OK(w, map[string]any{"sent": false, "reason": "no mail gateway configured, or the template is switched off"})
 		return
 	}
 	httpx.OK(w, map[string]any{"sent": true})

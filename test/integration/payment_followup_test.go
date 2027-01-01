@@ -58,6 +58,10 @@ func (f mailStep) SendTemplate(_ context.Context, key string, _ []string, _ map[
 	return nil
 }
 
+func (f mailStep) TrySendTemplate(ctx context.Context, key string, to []string, vars map[string]any) (bool, error) {
+	return true, f.SendTemplate(ctx, key, to, vars)
+}
+
 // followFixture is the payment services wired as the API wires them, over one profile with a saved card.
 type followFixture struct {
 	t       *testing.T

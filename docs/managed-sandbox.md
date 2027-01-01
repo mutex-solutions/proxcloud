@@ -1427,7 +1427,10 @@ there is nothing to choose and nothing to see. For a project on several:
 `connect` that move the end later call the native `sandboxUsageGate` (a deleting or DISABLED project 409, a suspended
 billing profile 403, a DISABLED provider or a release gate that does not hold 503) and the create carries the project
 quota (429), then creates the sandbox and its row the native API does, so billing, suspension, teardown and the
-cross-project checks are the same. List, get, logs and kill stay open, as on the native API. A create returns once the
+cross-project checks are the same. `refreshes` and `connect` never move the end to an earlier time, also when two calls
+with different times arrive at once; only `timeout` can shorten. Calls that move the end of one sandbox
+run one after another, on all replicas, so the row that billing reads follows the end of the sandbox; one that waits longer than 30 seconds
+answers 409. List, get, logs and kill stay open, as on the native API. A create returns once the
 sandbox is ready (envd up, the template's ready command passed), under the current phased startup budget rather than
 the old fixed 50 s wait. Runtime TTL and billing start at the first durably committed Ready, not at request creation;
 a late readiness/access read cannot extend that lifetime. `test/integration/sandbox_e2b_test.go` covers
@@ -1740,7 +1743,11 @@ Sandbox.create("<name>[:tag]") → <registry>/t/<project>/<template>@<digest>, p
   lifetime (build deadline plus 10 minutes), oldest first, and is refused with 507 if it still does not fit (an SDK
   whose cached context was deleted uploads it again). The upload URL and the upload pass the same usage gate as a
   build, so a suspended project stores nothing. A failed multipart upload is aborted. A deleted template's contexts
-  are deleted with it.
+  are deleted with it. When the store does not delete all of them in 30 seconds, the delete answers 503 and the template
+  stays, marked as being deleted; the same delete again goes on with what is left. A template that is being deleted gives
+  no upload URL and takes no upload (409). An upload that had begun before may end: until then, or until its two hours
+  are over when its replica is gone, the delete answers 503 too. The deletion of a project does so by
+  itself, and `sandboxBuildSync` does it for the snapshots of paused sandboxes.
 - **Build pods** run in `sbx-build` on the sandbox workers (`installer/playbooks/templates/sandbox-builds.yml.j2`,
   applied by stage 55 (registry)), under gVisor like a sandbox, on the same nodes as tenant sandboxes: the system node
   keeps the wake token and the wildcard key away from customer code (section 4). They fetch the contexts with presigned
