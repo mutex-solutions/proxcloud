@@ -21,7 +21,8 @@ flowchart LR
   pc["ProxCloud<br/>portal, API, metering, billing"]:::impl
 
   subgraph ext["External systems"]
-    pve["Proxmox VE cluster(s)"]:::impl
+    pve["Proxmox VE cluster"]:::impl
+    pvepeer["Second Proxmox VE cluster<br/>optional"]:::impl
     pbs["Configured shared backup store<br/>PVE / Proxmox Backup Server"]:::impl
     kc["Keycloak<br/>OIDC issuer"]:::impl
     idp["Tenant IdPs<br/>per-org SSO"]:::impl
@@ -56,6 +57,8 @@ flowchart LR
   kc -->|"identity brokering"| idp
   kc -->|"password reset mail"| smtp
   pc -->|"REST :8006, API token"| pve
+  pc -->|"REST :8006, separate API token"| pvepeer
+  pve <-->|"WireGuard over UDP, when configured"| pvepeer
   pve -->|"vzdump / restore through configured storage"| pbs
   pc -->|"deposits, cards, collect"| stripe
   pc -->|"deposits, cards, collect"| airwallex
@@ -99,6 +102,7 @@ flowchart LR
 | System | Interaction | Status |
 |---|---|---|
 | Proxmox VE cluster(s) | REST API on `:8006` with a least-privilege API token (see [proxmox-permissions.md](../../proxmox-permissions.md)). ProxCloud drives pools, full clones, VM config, SDN zones/vnets/subnets, the cluster and VM firewall, storage and PCI (GPU) mappings, and reads tasks and cluster resources. | Implemented |
+| Second Proxmox VE cluster | One portal manages each cluster separately. For [network connections between locations](../../cloud-integration.md#connections-between-networks), an operator sets up an optional WireGuard tunnel between the gateways; tenant packets do not traverse the portal. | Implemented; off by default |
 | Configured shared backup store / PBS | PVE vzdump, owned archive listing and guarded restore/delete exist for a configured supported shared backup store. This does not install a PBS appliance, promise a backup schedule by default or prove every storage/restore combination. | Implemented; site configuration and acceptance required |
 | Keycloak | OIDC issuer with one realm per audience (customer, admin, admin API). ProxCloud is a resource server: it validates bearer tokens against the realm JWKS and reads `sub`, `email`, `email_verified`, `azp`. The chart can bundle Keycloak or point at an external one. | Implemented |
 | Tenant IdPs | Per-organization OIDC/SAML IdPs brokered through Keycloak. | Implemented |

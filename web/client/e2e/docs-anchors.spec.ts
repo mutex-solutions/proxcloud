@@ -54,6 +54,7 @@ for (const width of [1280, 390]) {
     for (const [url, name] of [
       ["/docs/guides/kubernetes#tls-from-a-secret", "TLS from a Secret"],
       ["/docs/guides/networks#reaching-the-internet", "Reaching the internet"],
+      ["/docs/guides/networks#connect-two-networks", "Connect two networks"],
       ["/docs/guides/volumes#snapshots", "Snapshots"],
       ["/docs/getting-started/first-server#step-4--reach-it-from-the-internet", "Step 4 — Reach it from the internet"],
     ]) {

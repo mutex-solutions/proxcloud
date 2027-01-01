@@ -136,7 +136,7 @@ resources:
 
 Your operator can put a cluster's nodes behind the platform firewall. The cluster page then shows a line **Worker firewall** with a security group named `k8s-<cluster id>`, which you also find under **Network → Security groups**.
 
-With it, inbound traffic to a node is dropped unless a rule of that group allows it. The group starts with what the cluster needs between its own nodes (the pod network, health checks, the kubelet, MetalLB), your LoadBalancer addresses from anywhere, and NodePorts (30000 to 32767) from your project's networks. Outbound traffic is not filtered.
+With it, inbound traffic to a node is dropped unless a rule of that group allows it. The group starts with what the cluster needs between its own nodes (the pod network, health checks, the kubelet, MetalLB), your LoadBalancer addresses from anywhere, and TCP and UDP NodePorts (30000 to 32767) from the location's tenant pool. The site firewall normally limits that pool traffic to your project's networks. A [connection to another network](/docs/guides/networks#connect-two-networks) at the same location opens those node ports to the peer immediately with the unchanged worker group. At another location, add a worker group rule for the peer's range and the ports you need. Pod addresses don't route across the connection. Outbound traffic is not filtered by the worker group.
 
 - The rules are yours to change. Add one when something outside the cluster must reach a port on a node directly, for example a `hostNetwork` service. Removing one of the rules the cluster started with can break the cluster.
 - The kubelet port of a node is not reachable from your other servers.

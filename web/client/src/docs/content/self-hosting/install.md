@@ -220,3 +220,6 @@ helm -n proxcloud upgrade proxcloud oci://ghcr.io/mutex-solutions/charts/proxclo
 On v0.14.1 the chart refuses to upgrade an existing release unless you add `--set jobsMigration.mode=cutover,jobsMigration.producersStopped=true,jobsMigration.consumersStopped=true,jobsMigration.drainedOrReconciled=true,jobsMigration.retentionPrepared=true,jobsMigration.evidence=no-broker` to the command above.
 
 The scheduler flag is not an emergency queue stop: workers on the writable primary continue accepted jobs. Follow the release's migration and rollback notes rather than assuming a downgrade can undo already-committed financial work.
+
+If you use connections between private networks, enable them only after both API replicas run the new version.
+Before downgrading, [drain network connections at every location](https://github.com/mutex-solutions/proxcloud/blob/main/docs/cloud-integration.md#going-back-to-an-older-version).

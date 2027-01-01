@@ -1522,6 +1522,163 @@ systemctl daemon-reload
 **Not covered:** the number of connections. A customer's gateway can fill the node's table of connections
 (`nf_conntrack_max`), which all servers of the node share, as any server can today. Watch `nf_conntrack_count` on the nodes.
 
+### Connections between networks
+
+Network peering is off by default. Enable it only after **both API replicas** are running the new
+version. In **System → Cloud providers**, open the Proxmox provider and find **Network connections
+between projects and locations**. Turn on **Customers can connect private networks at this location**.
+Customers see **Connections** on their eligible network pages. This switch does not connect any networks.
+Leave API maintenance jobs running so the peering job can retry changes, check tunnel health and finish withdrawals.
+
+- **Supported:** `shared` isolation, with both networks in their provider's default EVPN zone or in a
+  simple default zone on a one-node cluster without a dedicated VRF. Subnets must have IPv4 gateways
+  provided by Proxmox, and the vnet must not be VLAN-aware. Apply pending edits to the networks and zone first.
+- **Not supported:** VLAN zones leave routing to an external router; zones per project and simple zones
+  with a dedicated VRF use a different routing domain; a simple zone spanning several nodes does not
+  provide a site-wide routed path. Non-default zones are not managed by the peering rules.
+  A network with the [customer's own gateway](#networks-with-the-customers-own-gateway) cannot be connected.
+
+A connection admits forwarded traffic between exactly the agreed subnets. The cluster firewall still
+blocks unrelated tenant ranges, management and sandbox networks; peering adds no access to DNS, DHCP,
+ping or other services on the node itself. There is no transit to a third network. Guest firewalls and
+security groups still apply. At the same location the unchanged default group admits the peer, and the
+unchanged Kubernetes worker group admits TCP and UDP node ports 30000–32767. At another location the
+unchanged groups need a new rule for the peer's range and the required ports.
+
+**Rules not in force.** The provider card names the failure. Turn on the datacenter firewall, enable the
+nftables firewall on every node instead of the legacy iptables backend, restore a missing firewall group or
+correct the VM's reference to it, and remove or disable node-level rules (including rules in node groups)
+that can allow forwarding before the cluster rules. Review these changes before removing an operator rule.
+Refresh the provider card and verify the loaded firewall on the affected nodes. Until enforcement can be
+confirmed, new connections and tunnel setup can be refused, existing connections can show **Cannot be
+confirmed**, and an end cannot be confirmed. Don't reuse a range while the rules that admit it are unconfirmed.
+
+Install or upgrade the [clean-up script](#leftover-snat-rules) on **every** node that carries tenant
+traffic, including new nodes. Removing an ACCEPT stops new flows. The script ends established flows for
+ended peerings; without it they can continue until they close on their own.
+
+#### Set up a tunnel between locations
+
+A tunnel needs exactly one gateway node per location: the default EVPN zone's only exit node, or the
+single node of a supported simple zone. Each gateway must run **Proxmox VE 9.3 or later**. Set up the
+[Proxmox token's inventory permissions](proxmox-permissions.md#sites-using-peering-between-locations)
+first. The portal must be able to read the complete inventory at both sites.
+
+Use disjoint private IPv4 tenant pools. A network that connects across locations must have all its subnets
+inside its own location's current pool. At each site the other pool must not overlap live subnets
+(including networks outside the current pool), management and node addresses, platform or sandbox
+ranges, public networks or addresses, manually blocked ranges, or the pool of a third location with a
+gateway. Fix the reported overlap or unreadable inventory before proceeding. For an intentional site
+fence, use the [peer fence](#several-proxmox-clusters), not a manual blocked range that overlaps the peer.
+
+1. Enable peering at both sites. Under **Other locations**, enter the IPv4 address and UDP port the
+   other gateways use to reach this node (for example, `203.0.113.10` and `51820`), then choose **Save gateway**
+   at each location. A private link also works. Allow that UDP port from the other gateway's visible
+   IPv4 address on any upstream firewall; don't open the tenant pools there. With NAT on one side,
+   forward the configured UDP port to that gateway or let it initiate toward a reachable gateway on
+   the other side. Keepalives hold the NAT mapping. If neither endpoint is reachable, there is no relay;
+   the provider shows **No answer**.
+2. At each location choose **Show command** and run it as root on the named gateway. Before showing it,
+   the portal writes and checks cluster rules that admit WireGuard UDP from the other gateway but drop
+   forwarding to and from the remote pool and node input from that pool. Those drops stay in place even
+   if another network operation applies the fabric before you do.
+3. Once both locations show a public key, get a fresh command at **each** location and run it again.
+   The first run creates the local key; the fresh command can include the other site's key. The command
+   installs `wireguard-tools` if needed, installs or updates the guard and stages the `pcwan` WireGuard
+   fabric and its peers. Proxmox holds the private key. The command does not apply SDN and refuses a
+   `pcwan` it doesn't recognize as its own; don't overwrite another fabric or interface.
+4. Choose **Apply** at both locations. This reloads the site's network configuration. Check for
+   **Connected** under **Other locations**; a successful Apply alone does not confirm a handshake.
+   The tunnel routes entire peer pools but opens no tenant path on its own. Customers must still
+   connect their networks; the two cluster firewalls must both allow the agreed ranges.
+
+The gateway command writes `/etc/proxcloud/peering.nft` and enables `proxcloud-peering.service`. The unit
+loads nftables table `inet proxcloud_peering` before networking. The guard drops forwarding to a remote
+pool unless it leaves through `pcwan`, and from a remote pool unless it enters through `pcwan`. It also
+clamps TCP MSS. The portal cannot read this table on the node. To check or repair the guard, get a fresh
+**Show command** and run it again on the gateway; it restarts the unit and reads back the table.
+
+There is **no failover**. If the gateway is down, connections between locations stop; the guard prevents
+fallback to clear-text forwarding on other interfaces of the gateway. Adding a second EVPN exit node
+makes the tunnel ineligible; the peering sweep removes the affected rules. Drain the tunnel before changing
+the exit node setup. The tunnel's MTU is 1420 bytes. TCP MSS is clamped to the route MTU; for UDP, size
+packets to the path or allow fragmentation and ICMP fragmentation-needed responses. The operator's link
+carries this traffic; ProxCloud adds no charge and changes no meter.
+
+#### Remove or change a tunnel
+
+A gateway is not edited in place. Complete these steps before changing the gateway address, port or
+node, changing the provider's tenant pool, isolation mode or default zone, or deleting a provider with
+a gateway. Use a maintenance window: Apply can reload the network for the whole location.
+
+1. On the provider's card choose **End connections between locations**. Wait until the card confirms
+   no connection between locations is left and no new one is accepted. Don't choose **Accept connections
+   again**. This does not end connections within the location; drain those too before changing the pool,
+   isolation mode or zone, or deleting the provider.
+2. On the old gateway node, as root, inspect what is saved. Proceed only if `pcwan` and the listed nodes
+   are from this portal's gateway command. Stop if anything is foreign or ownership is unclear.
+
+   ```sh
+   pvesh get /cluster/sdn/fabrics/fabric/pcwan
+   pvesh get /cluster/sdn/fabrics/node/pcwan
+   ```
+
+   Set `GATEWAY_NODE` to the internal node's `node_id`. If it has `peers` references, clear them first:
+
+   ```sh
+   pvesh set "/cluster/sdn/fabrics/node/pcwan/$GATEWAY_NODE" --protocol wireguard --delete peers
+   ```
+
+   For each external node, set `PEER_NODE` to its `node_id` and run this command. Stop on any error.
+
+   ```sh
+   pvesh delete "/cluster/sdn/fabrics/node/pcwan/$PEER_NODE"
+   ```
+
+   Then delete the internal node and the now-empty fabric:
+
+   ```sh
+   pvesh delete "/cluster/sdn/fabrics/node/pcwan/$GATEWAY_NODE" &&
+     pvesh delete /cluster/sdn/fabrics/fabric/pcwan
+   ```
+
+3. On the provider's card choose **Apply** and wait for it to finish. Then choose **Take the gateway
+   away**. The portal checks that both the saved and running fabric are gone before removing its
+   tunnel rules and clearing the gateway. If it refuses, leave the guard in place and resolve the error.
+4. Only after the gateway is gone from the portal, remove the guard that the command installed. Check
+   that the unit, file and table are the ones from this setup. If the table is already absent, skip the
+   last command; don't delete any other nftables table.
+
+   ```sh
+   systemctl disable --now proxcloud-peering.service
+   rm /etc/systemd/system/proxcloud-peering.service /etc/proxcloud/peering.nft
+   systemctl daemon-reload
+   nft delete table inet proxcloud_peering
+   ```
+
+5. At every other gateway, choose **Show command** again, run the fresh command on the node, then
+   choose **Apply** to remove the old peer and its route. The portal retains the closing rules while a
+   saved or running peer still carries that pool. To clear the former pool from a remaining node's
+   guard, get and run a fresh command after Apply; the first run still guards pools in the running fabric.
+
+To change a gateway, set up the new one once removal is complete. Customers must reconnect their networks.
+
+#### Going back to an older version
+
+If there have been no connections, no peering-specific rollback action is needed. Otherwise:
+
+1. At **every** location, turn off **Customers can connect private networks at this location**. If live
+   connections prevent that, choose **End all and switch off** (the API equivalent is the provider
+   peering drain with `scope: all`). Wait until each location reports **Drained: no connection is left**.
+   Repair firewall failures rather than proceeding without confirmed withdrawal.
+2. Stop **both** API replicas of the new version, then start the older version. The tunnel can stay:
+   the older version leaves its closing rules in place. Ended connections are not restored when you
+   return to the new version; customers must connect again.
+
+**Do not skip the drain.** An older version does not remove the peering rule for a suspended project
+before freeing or reassigning the other side's range. The suspended project's Kubernetes workloads
+can still be running and could reach the new owner's network through the stale rule.
+
 ### Project provisioning
 
 `BootstrapProxmoxOnto` (`internal/platform/project/bootstrap.go`) attaches a

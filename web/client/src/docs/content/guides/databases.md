@@ -10,6 +10,8 @@ Enter only the sources your applications connect from. Leave the field empty to 
 
 If **Update system image** says ProxCloud could not reach the database, ask your operator to check **Platform addresses** and the route to the database. You do not need to change your list.
 
+For applications on a [connected private network](/docs/guides/networks#connect-two-networks) at the same location, add the application's network range to **Allowed CIDRs**. From another location, use the database's public endpoint and allow the source address it sees.
+
 ## One instance or several
 
 - **One instance** is one copy on one machine. If that machine fails, the database is away until the instance runs again on its disk. Nothing takes over.

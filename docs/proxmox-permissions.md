@@ -395,7 +395,7 @@ Before setting up a tunnel, grant the same read-only `/access` permission shown 
 
 The state of a tunnel is read with the default grants: the SDN fabric `pcwan`, saved and applied (`GET /cluster/sdn/fabrics/fabric` and `GET /cluster/sdn/fabrics/node/pcwan`), the live peers on the gateway node (`GET /nodes/{node}/sdn/fabrics/pcwan/neighbors`) and the cluster firewall rules. This needs `SDN.Audit` on `/sdn/fabrics` and `Sys.Audit` on the gateway node. Proxmox leaves out what a token may not see, so the portal does not take a hidden gateway for a tunnel that is gone. The answers hold public keys only. The portal writes the cluster firewall rules of a tunnel and runs the SDN apply, both with rights that it has.
 
-Making the fabric is different. It needs the right to change the node, and the guard that keeps the traffic inside the tunnel is an nftables table on the node, which no API call writes. The portal gets neither right: an operator runs the command from the peering page as root on the gateway node.
+Making the fabric is different. It needs the right to change the node, and the guard that keeps the traffic inside the tunnel is an nftables table on the node, which no API call writes. The portal gets neither right: an operator runs the command from the peering page as root on the gateway node. See [Connections between networks](cloud-integration.md#connections-between-networks) for setup, verification and removal.
 
 ## Portal token script
 

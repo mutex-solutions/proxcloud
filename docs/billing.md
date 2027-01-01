@@ -500,6 +500,8 @@ each time unit against its own share in the same way.
 
 ### What is rated, and what is not
 
+[Connections between private networks](cloud-integration.md#connections-between-networks) do not add a billable resource or change existing meters. Tunnel traffic uses the operator's uplink; ProxCloud adds no charge for it.
+
 A resource is rated while its project is `ENABLED` **and** the profile that pays for it is `ACTIVE`,
 and at no other time. In particular none of these is billed, then or later:
 

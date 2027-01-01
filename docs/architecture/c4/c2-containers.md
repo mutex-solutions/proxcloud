@@ -176,6 +176,7 @@ flowchart TB
 | SDN zones and vnets | One vnet per tenant network, ownership alias `st:<projectId>:<name>` (`st:<projectId>::<name in base64url>` for a name Proxmox would not keep). Isolation mode `shared` (one zone) or `evpn-per-project` (one EVPN zone per project); the cluster firewall rule set separates tenants in both. | Implemented |
 | proxmox-firewall | Cluster isolation rules (reconciled every sync), per-VM anti-spoof (ipfilter, macfilter), security groups as cluster firewall groups, and one cluster IP set per group that a rule names as its remote (the group's members, `<group id>-m`). Test connection refuses a cluster with the datacenter firewall off or a node on the legacy iptables firewall. | Implemented |
 | Load balancers | HAProxy on platform-owned VMs in the project's pool, one NIC on a project network, one on a public network; config pushed through the guest agent, so the API talks to the guest only through PVE. A new balancer runs on two appliances with keepalived (VRRPv3, unicast over the project network) moving its public address (`lb:<id>`) between them; its UDP listeners are served by the kernel's IPVS (NAT, with a UDP masquerade on the project NIC), filled by a second keepalived in a unit of its own, present only on a pair that has a UDP listener; a balancer made before v0.11.0, or with `ha: false`, stays on one VM. A `tls` or `https` listener ends TLS on the appliance with certificates of the project: the portal keeps each chain and key sealed with its encryption key (`lb_certificates`) and writes them, over the same guest agent path and before the config that names them, into a root-only directory of each appliance. A Kubernetes cluster's balancer is a pair the portal builds from the cluster's state (load balancer gateway): one address per Service, the cluster's workers as members, an idle timeout of an hour. A Service's TCP port ends TLS with the certificates of the `kubernetes.io/tls` Secrets the Service names: the cluster's controller reads those Secrets from the tenant API and hands each one to the portal once, which checks and seals it as a project's certificate, under the cluster's balancer. | Implemented; the pair not run on a lab with a public network, the cluster's balancer not on a lab at all |
+| Site tunnel (`pcwan`) | The default EVPN zone's sole exit node, or the single node of a supported simple zone, runs Proxmox's WireGuard fabric and the local `proxcloud-peering.service` nftables guard. The operator installs the guard and stages the fabric; the portal manages cluster firewall rules and requests the SDN apply. | Implemented; optional, one gateway per site |
 | Public networks | Admin-designated bridges with an IPv4 pool; a public NIC (`net1`) gets one address, pinned by ipfilter. The management bridge is refused. | Implemented |
 | PCI mappings | GPU flavors reserve concrete mappings on the scheduled node. | Implemented |
 | HA rules and replication | Protected VMs with replication and node-affinity rules. | Implemented |
@@ -187,6 +188,34 @@ flowchart TB
 | Sandbox registry | Zot on the services cluster behind one MetalLB address, TLS from a CA of its own, its blobs in a bucket of the object store (RustFS on Standard, RGW on Full) with a service user limited to that bucket (SB6a). The sandbox nodes pull the built-in templates and `sandbox-proxy` from it (the envd runtime image of SB5 still comes from `images.registry`), each project with an account of its own that reads `library/**` and its own `t/<project>/**` only; template builds push with a per-project build account that writes only its own `t/<project>/**` (SB6b), and the portal can inspect/dry-run unreferenced candidates with its `gc` credential; both real manifest deletion paths are currently held, so the credential is not an automatic pruning authorization. An account sync next to Zot (`sandbox-proxy registry-users`) derives the accounts from the sandbox cluster's tenant namespaces. Installer stage 55 (registry) copies the digest-pinned images of `deploy/templates/images.yaml` in and pre-pulls them on every node; the workers' VM firewall admits that one address and port ([managed-sandbox.md §6](../../managed-sandbox.md#6-the-sandbox-registry-sb6a)). | Implemented |
 | Template build bucket | A bucket of the same object store as the registry's blobs, its own service user (SB6b). The portal streams E2B build contexts into it (multipart, `UNSIGNED-PAYLOAD`); build pods on the sandbox workers fetch them with presigned GETs, so the workers' VM firewall and the build namespace's policy admit its one endpoint ([managed-sandbox.md §7](../../managed-sandbox.md#7-custom-templates-sb6b)). | Implemented |
 | Shared backup storage / PBS | Owned vzdump archives, guarded tenant restore/delete and configured backup-store selection exist; automatic PBS provisioning and universal schedule/storage acceptance are not implied. | Implemented integration; site prerequisites required |
+
+### Optional tunnel between locations
+
+```mermaid
+flowchart LR
+  classDef impl fill:#e6f4ea,stroke:#1e7e34,color:#0b3d1a
+  api["proxcloud-api"]:::impl
+  op["Operator on each node as root"]:::impl
+  subgraph a["Proxmox cluster A"]
+    na["Tenant vnets"]:::impl
+    ga["Gateway: cluster firewall<br/>nftables guard and pcwan"]:::impl
+  end
+  subgraph b["Proxmox cluster B"]
+    gb["Gateway: cluster firewall<br/>nftables guard and pcwan"]:::impl
+    nb["Tenant vnets"]:::impl
+  end
+  na <-->|"Agreed ranges only across clusters"| ga
+  ga <-->|"WireGuard UDP"| gb
+  gb <-->|"Agreed ranges only across clusters"| nb
+  api -->|"PVE API: rules, apply and readback"| ga
+  api -->|"PVE API: rules, apply and readback"| gb
+  op -->|"Stage fabric and verify guard"| ga
+  op -->|"Stage fabric and verify guard"| gb
+```
+
+The gateway guard prevents forwarding remote pool traffic on other interfaces. WireGuard uses the peer
+pool as its allowed IPs; the two sites' cluster rules narrow forwarding to the connected ranges.
+The private key stays in Proxmox, and the API token never receives node shell or fabric-write access.
 
 ### Storage tiers
 
