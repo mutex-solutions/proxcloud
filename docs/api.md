@@ -238,6 +238,8 @@ A body is JSON of at most 64 KiB, with `Content-Type: application/json` or none;
 
 ### ISO server networking
 
+For a Proxmox server detail, `data.server.capabilities.ejectMedia` is present when a disc is attached or a disc is still reserved for that server, regardless of whether the media offer is open. Its `available` flag and optional `reason` describe whether the server can eject it now.
+
 An ISO server's `data.server.guestInstallNetwork`, when available, lists its adapters by slot (`net0`, `net1`, …). Each item has `slot`, `role` (`private` or `public`) and `mode` (`dhcp`, `static` or `unknown`), plus `mac` when known. Static settings include `address` and the integer `prefix`, and may include `gateway` and a `dns` array. `mtu` is present only when known. A missing gateway is not a default route. These are manual settings, not a report of guest state.
 
 The entries in `data.server.addresses` on an ISO server have `source: "reserved"` for configuration fallback or `source: "guest"` for an address reported by the guest agent. Both can appear on the same server. A guest report replaces a reservation only when the address and the adapter's MAC both match. `addressMode: "reserved"` means no guest-reported addresses are shown, even if the agent device has been enabled. `ATTACH_PUBLIC_NETWORK` and `DETACH_PUBLIC_NETWORK` return `data.result.rebootRequired: false` for ISO servers; apply the network change in the guest manually.
@@ -310,7 +312,7 @@ Wait until every API replica is upgraded before using these logins. Older replic
 Both routes require a signed-in operator with `admin:service:manage`. See [Recover an interrupted ISO copy](customer-iso.md#recover-an-interrupted-iso-copy) before resolving a lost reply.
 
 - `GET /api/v1/admin/service/{id}/media-attempts` lists pending copies and removals in `data`, including the original file, destination, task scope and storage fingerprints. It does not return source URLs or raw task IDs.
-- `POST /api/v1/admin/service/{id}/media-attempts/{mediaId}/resolve` takes `{projectId, attempt, clusterKey, backing, outcome}`. Use the exact diagnostic fields and the inspected `outcome`: `present` or `absent` for a `checking` row, `gone` for a `deleting` row whose original storage is lost. `gone` ends the charge and removes the row (`state` is `deleted`). `200` returns `{id, state}` in `data` and records the decision. Wrong scope returns `404`; busy, changed or unverified operations return `409`. No copy or deletion is submitted.
+- `POST /api/v1/admin/service/{id}/media-attempts/{mediaId}/resolve` takes `{projectId, attempt, clusterKey, backing, outcome}`. Use the exact diagnostic fields and the inspected `outcome`: `present` or `absent` for a `checking` row, or `gone` for a `checking` or `deleting` row whose original storage is permanently lost. Writing off a `checking` row requires confirming the loss on the original cluster and clearing the local staging hold. If a node hosting a local store was lost, it must be removed from the cluster and the storage definition deleted. The API skips tasks only on nodes confirmed removed; a known task on a current node must be stopped, or if the task ID is unknown, all current nodes must be online and idle. `gone` removes the row (`state` is `deleted`), releases its quota, and ends any storage charge. `200` returns `{id, state}` in `data` and records the decision. Wrong scope returns `404`; busy, changed or unverified operations return `409`. No copy or file deletion is submitted.
 
 ### Operator disk migrations
 
@@ -4067,7 +4069,8 @@ are several, `errors.details.problems`.
   without `deleteData`, and it can be changed and enabled again. Once anything shows that a run built one, or may have,
   the answer of `GET /installations/{id}` lists it in `objectStoreHeldBy` (strings; absent otherwise): the claim journal,
   a store component or volume in the status, `status.storeBootstrapDone`, `status.objectStore`, the object storage
-  provider, or the root credentials a run seals in stage `workload-platform`. From then on a PUT without the block,
+  provider of an installed platform, or the root credentials a run seals in stage `workload-platform`. The provider kept
+  after Remove is not evidence of a store, even if the next apply fails before reaching that stage. From then on a PUT without the block,
   one that enables or disables it and any diff but `tls` and `pagesWithoutCookies` is refused with `409 object_store_preserved`, whose message
   names what holds the block; it is never a `200` that keeps the block. Send the block as you read it. A disabled block
   keeps the stored settings while disabled; if none exist only `enabled: false` is saved. A TLS reference is a Secret name, not its contents. Never send keys here.
@@ -4323,7 +4326,9 @@ are several, `errors.details.problems`.
   `invalid_node`, `probe_running`, `run_active`, `tenant_leg` (network changes are paused, `config.networkChanges`: the
   test applies SDN twice and could cut the path it tests, or activate an edit nobody applied; the message has the reason),
   `no_os_template` (no such image on that node; the message names the published templates that are not this portal's), `no_target` (from the ProxCloud host nothing answers on port 6443 or 5432 of
-  the first 32 addresses of the load balancer range; when a 6443 answers, 5432 listeners are not targets). The probe: `{id, state, node, image, template, storage, requestedBy,
+  the first 32 addresses of the load balancer range; when a 6443 answers, 5432 listeners are not targets). A timeout from the
+  test VM can mean that the cluster's Allowed API CIDRs or the database's `allowedCidrs` drop its translated source address.
+  The probe: `{id, state, node, image, template, storage, requestedBy,
   startedAt, finishedAt, step, vmid, vnet, source, targets[], message, left[], notes[]}`. `image` is the catalog
   image the VM is cloned from, `template` its template on `node`, `storage` the store the clone's disk goes to
   (absent: the template's own); the `202` answer carries them already. `notes[]` is what Proxmox may keep by itself

@@ -16,7 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 )
@@ -25,6 +27,7 @@ func TestMediaRecovery(t *testing.T) {
 	ctx := t.Context()
 	db, jobs := serverJobDB(ctx, t, nil)
 	const up = "UPID:entry:1:2:3:imgcopy::portal@pve!media:"
+	const lostUP = "UPID:dest:1:2:3:imgcopy::portal@pve!media:"
 	cluster := strings.Repeat("b", 64)
 	file := ""
 	fault := ""
@@ -32,29 +35,62 @@ func TestMediaRecovery(t *testing.T) {
 		if r.Method != http.MethodGet {
 			t.Errorf("recovery repeated a provider mutation: %s %s", r.Method, r.URL.Path)
 		}
+		path := strings.TrimPrefix(r.URL.Path, "/api2/json")
+		removed := strings.HasPrefix(fault, "node-lost")
+		offline := fault == "node-offline"
+		if (removed || offline) && strings.HasPrefix(path, "/nodes/dest/") {
+			w.WriteHeader(595)
+			return
+		}
 		var data any
-		switch strings.TrimPrefix(r.URL.Path, "/api2/json") {
+		switch path {
 		case "/nodes":
-			data = []pgdoc.M{{"node": "dest", "status": "online"}, {"node": "entry", "status": "online"}}
-		case "/cluster/status":
-			data = []pgdoc.M{{"name": "dest", "type": "node"}, {"name": "entry", "type": "node"}}
-		case "/access/permissions":
-			data = pgdoc.M{r.URL.Query().Get("path"): pgdoc.M{"Sys.Audit": 1, "Datastore.Audit": 1}}
-		case "/nodes/dest/certificates/info":
-			data = []pgdoc.M{{"filename": "pve-root-ca.pem", "fingerprint": cluster}}
-		case "/storage":
-			data = []pgdoc.M{{"storage": "iso", "type": "dir", "path": "/media"}}
-			if fault == "backing" {
-				data = []pgdoc.M{{"storage": "iso", "type": "dir", "path": "/other"}}
+			nodes := []pgdoc.M{{"node": "entry", "status": "online"}}
+			if !removed {
+				status := "online"
+				if offline {
+					status = "offline"
+				}
+				nodes = append(nodes, pgdoc.M{"node": "dest", "status": status})
 			}
+			data = nodes
+		case "/cluster/status":
+			members := []pgdoc.M{{"name": "entry", "type": "node"}}
+			if !removed || fault == "node-lost-inconsistent" {
+				members = append(members, pgdoc.M{"name": "dest", "type": "node"})
+			}
+			data = members
+		case "/access/permissions":
+			path := r.URL.Query().Get("path")
+			data = pgdoc.M{path: pgdoc.M{"Sys.Audit": 1, "Datastore.Audit": 1}}
+			if fault == "storage-forbidden" && path == "/storage/iso" || fault == "node-lost-forbidden" && path == "/nodes/entry" {
+				data = pgdoc.M{path: pgdoc.M{}}
+			}
+		case "/nodes/dest/certificates/info", "/nodes/entry/certificates/info":
+			fp := cluster
+			if fault == "node-lost-other-ca" {
+				fp = strings.Repeat("c", 64)
+			}
+			data = []pgdoc.M{{"filename": "pve-root-ca.pem", "fingerprint": fp}}
+		case "/storage":
+			data = []pgdoc.M{{"storage": "iso", "type": "dir", "path": "/media", "nodes": "dest"}}
+			if strings.HasPrefix(fault, "storage-") || offline || removed {
+				data = []pgdoc.M{}
+			}
+			if fault == "backing" || fault == "backing-running" || fault == "node-lost-repointed" {
+				data = []pgdoc.M{{"storage": "iso", "type": "dir", "path": "/other", "nodes": "dest"}}
+			}
+		case "/storage/iso": // the portal has Datastore.Audit, not Datastore.Allocate
+			w.WriteHeader(http.StatusForbidden)
+			return
 		case "/nodes/entry/tasks", "/nodes/dest/tasks":
 			data = []pgdoc.M{}
-			if fault == "tasks" && strings.Contains(r.URL.Path, "entry") {
+			if (fault == "tasks" || fault == "node-lost-tasks") && path == "/nodes/entry/tasks" {
 				data = nil
 			}
 		case "/nodes/entry/tasks/" + up + "/status":
 			data = pgdoc.M{"status": "stopped", "exitstatus": "OK", "type": "imgcopy"}
-			if fault == "running" {
+			if fault == "running" || fault == "backing-running" || fault == "node-lost-running" {
 				data = pgdoc.M{"status": "running"}
 			}
 		case "/nodes/dest/storage":
@@ -140,6 +176,23 @@ func TestMediaRecovery(t *testing.T) {
 		}
 		return got
 	}
+	t.Run("eject requires attached or reserved media", func(t *testing.T) {
+		caps := map[string]any{"ejectMedia": map[string]any{"available": true}}
+		srv := map[string]any{"capabilities": caps}
+		cr := &cloud.CloudResource{ID: pgdoc.NewID(), ServiceID: es.ID, ProjectID: "project", Data: map[string]any{"server": srv}}
+		vm := &pve.ClusterResource{Status: "stopped"}
+		for _, owner := range []string{"other-project", ""} {
+			row := &media.Row{ID: pgdoc.NewID(), ServiceID: es.ID, ProjectID: owner, State: media.Ready,
+				UsedBy: []string{cr.ID}, PendingAttach: map[string]string{cr.ID: "attempt"}}
+			if err := repo.Insert(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+			h.stampReservedMediaEject(ctx, cr, vm)
+			if _, got := caps["ejectMedia"]; got != (owner == "") {
+				t.Fatalf("eject capability = %t for owner %q", got, owner)
+			}
+		}
+	})
 	recover := func() { h.recoverMedia(ctx, slog.Default(), "") }
 	orphan := newStage(media.URLSource, media.Fetching, "")
 	known := newStage(media.URLSource, media.Checking, up)
@@ -325,6 +378,49 @@ func TestMediaRecovery(t *testing.T) {
 		}
 		if n, err := db.C("cloudResourceHistory").Count(ctx, pgdoc.M{"cloudResourceId": "media-" + stuck.ID}); err != nil || n != charges {
 			t.Fatalf("%s: final storage charge recorded %d times: %v", source, n, err)
+		}
+	}
+	for _, tc := range []struct {
+		source, task, gone string
+		refuse             []string
+	}{
+		{media.URLSource, up, "storage-removed", []string{"backing-running"}},
+		{media.CatalogSource, "", "backing", nil},
+		{media.URLSource, up, "node-lost", []string{"node-offline", "node-lost-running", "node-lost-other-ca", "node-lost-repointed"}},
+		{media.URLSource, lostUP, "node-lost", []string{"node-offline", "node-lost-inconsistent"}},
+		{media.CatalogSource, "", "node-lost", []string{"node-offline", "node-lost-forbidden", "node-lost-tasks"}},
+	} {
+		stuck := newStage(tc.source, media.Checking, tc.task)
+		a := stuck.Attempts[0]
+		gone := MediaResolution{ProjectID: stuck.ProjectID, Attempt: a.Name, ClusterKey: cluster, Backing: backing, Outcome: "gone", Actor: "manager"}
+		fault, file = tc.gone, ""
+		if _, err := h.ResolveMedia(ctx, es, stuck.ID, gone); !errors.Is(err, media.ErrState) {
+			t.Fatalf("wrote off a row while its staging hold remained: %v", err)
+		}
+		if err := h.cleanURLStage(ctx, stuck); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range []string{"", "inactive", "storage-forbidden"} {
+			fault = f
+			if _, err := h.ResolveMedia(ctx, es, stuck.ID, gone); !errors.Is(err, media.ErrState) {
+				t.Fatalf("wrote off a row without confirmed storage loss (%q): %v", f, err)
+			}
+		}
+		for _, f := range tc.refuse {
+			fault = f
+			if _, err := h.ResolveMedia(ctx, es, stuck.ID, gone); !errors.Is(err, media.ErrState) || !errors.Is(repo.UploadHold(ctx, es.ID), media.ErrUploadHold) {
+				t.Fatalf("%s released upload hold: %v", f, err)
+			}
+		}
+		fault = tc.gone
+		if state, err := h.ResolveMedia(ctx, es, stuck.ID, gone); err != nil || state != "deleted" {
+			t.Fatalf("%s (%s): %s, %v", tc.source, tc.gone, state, err)
+		}
+		if _, err := repo.Get(ctx, es.ID, stuck.ProjectID, stuck.ID); !errors.Is(err, media.ErrNotFound) || repo.UploadHold(ctx, es.ID) != nil {
+			t.Fatalf("checking row or upload hold remains: %v", err)
+		}
+		if n, err := h.audit.Count(ctx, audit.Filter{ActorID: gone.Actor, Action: "RESOLVE_ISO_COPY", ResourceID: stuck.ID}); err != nil || n != 1 {
+			t.Fatalf("%s: audit count %d: %v", tc.source, n, err)
 		}
 	}
 	fault, file = "", ""

@@ -157,6 +157,29 @@ func (h *Handler) claimInstall(ctx context.Context, service string, m *pve.Media
 	return nil
 }
 
+// stampReservedMediaEject adds the detach action for an unconfirmed attach, even with the offer closed.
+// It is a detail-only projection; do not persist claims with the cached VM data.
+func (h *Handler) stampReservedMediaEject(ctx context.Context, cr *cloud.CloudResource, vm *pve.ClusterResource) {
+	srv, _ := cr.Data["server"].(map[string]any)
+	if srv == nil || srv["mediaAttached"] == true {
+		return
+	}
+	caps, _ := srv["capabilities"].(map[string]any)
+	delete(caps, "ejectMedia") // an older cached row can report it without media
+	if h.mediaRepo == nil || vm == nil {
+		return
+	}
+	held, err := h.mediaRepo.ServerHasClaim(ctx, cr.ServiceID, cr.ProjectID, cr.ID)
+	if err != nil || !held {
+		return
+	}
+	if caps == nil {
+		caps = map[string]any{}
+		srv["capabilities"] = caps
+	}
+	caps["ejectMedia"] = pve.MediaEjectCapability(*vm)
+}
+
 func needsMediaAdmission(es *externalservice.ExternalService, cr *cloud.CloudResource, action string) bool {
 	srv, _ := cr.Data["server"].(map[string]any)
 	switch action {

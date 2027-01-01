@@ -47,9 +47,10 @@ when editing TLS on such a block. New applies stop at validation ([Upgrade](#upg
 `{"enabled": false}`, or take it back by leaving `spec.objectStore` out, without an approval, and enable it again
 later. It counts as built once anything shows that a run built a store, or may have: a claim journal (even an empty
 one), a store component or volume in the status, `status.storeBootstrapDone`, `status.objectStore`, the object storage
-provider, or the stores' root credentials, which a run seals when it reaches the stage that creates the stores
-(`workload-platform`). The installation then answers what holds the block in `objectStoreHeldBy`. Only a Remove takes
-the root credentials away, so a run that was refused at the claims also keeps the block: repair the cause and apply.
+provider of an installed platform, or the stores' root credentials, which a run seals when it reaches the stage that creates
+the stores (`workload-platform`). The installation then answers what holds the block in `objectStoreHeldBy`. Only a Remove
+takes the root credentials away, so a run that was refused at the claims also keeps the block: repair the cause and apply.
+After a completed Remove, the retained provider alone does not lock the settings, even if the next apply fails before it begins the stores.
 
 **A built block keeps its settings**: a save may change only `tls`, `pagesWithoutCookies` and `meterEventHeader`, and every other diff answers `409
 object_store_preserved` with what holds it. So does a save that leaves the block out: send the block as you read it.

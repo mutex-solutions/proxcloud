@@ -151,10 +151,9 @@ func (h *Handler) ResolveMedia(ctx context.Context, es *externalservice.External
 	return state, err
 }
 
-// writeOffMediaLocked ends a removal whose original storage can no longer be read: the operator declares the copy gone.
-// It ends the charge and drops the row. It deletes no file, and refuses while the original storage still shows the file.
+// writeOffMediaLocked drops the journal of a copy or removal whose original storage is lost. It never deletes a file.
 func (h *Handler) writeOffMediaLocked(ctx context.Context, es *externalservice.ExternalService, row media.Row, in *MediaResolution) error {
-	if row.State != media.Deleting || len(row.Attempts) != 1 || in.Actor == "" || h.audit == nil ||
+	if (row.State != media.Deleting && row.State != media.Checking) || len(row.Attempts) != 1 || in.Actor == "" || h.audit == nil ||
 		in.Attempt != row.Attempts[0].Name || in.ClusterKey != row.ClusterKey || in.Backing != row.Attempts[0].Backing {
 		return media.ErrState
 	}
@@ -163,11 +162,21 @@ func (h *Handler) writeOffMediaLocked(ctx context.Context, es *externalservice.E
 		return err
 	}
 	defer unlock()
-	if file, err := mediaOnOriginalBacking(ctx, ps.C, row, row.Attempts[0]); err == nil && file != nil {
+	a := row.Attempts[0]
+	if row.State == media.Checking {
+		// Unlike a removal, a checking copy still fences uploads to this site. Do not release it for a transient
+		// outage, an unreadable inventory, or a writer that might still occupy the provider spool.
+		if a.Settled || a.Name != "pc-"+row.ID+"-1.iso" || a.Node == "" || a.Storage == "" || a.Backing == "" ||
+			!ps.C.CanWriteOffMediaCopy(ctx, row.ClusterKey, a) {
+			return media.ErrState
+		}
+	} else if file, err := mediaOnOriginalBacking(ctx, ps.C, row, a); err == nil && file != nil {
 		return media.ErrState
 	}
 	return h.cloud.DB().WithTx(ctx, func(ctx context.Context) error {
-		if row.ProjectID != "" {
+		if row.State == media.Checking {
+			err = h.mediaRepo.ForgetCheckingCopy(ctx, row)
+		} else if row.ProjectID != "" {
 			err = h.mediaRepo.DeleteStored(ctx, row, time.Now().UTC())
 		} else if _, err = h.mediaRepo.Edit(ctx, es.ID, "", row.ID, func(r *media.Row) error { r.Volume = ""; return nil }); err == nil {
 			err = h.mediaRepo.DeleteCatalog(ctx, es.ID, row.ID)

@@ -125,6 +125,7 @@ func (s *Service) ControllerAccessNote(ctx context.Context) string {
 		return ""
 	}
 	return fmt.Sprintf("Cluster API may not reach the API of %d cluster(s) with Allowed API CIDRs, and then no worker is made, scaled or replaced there. "+
-		"ProxCloud repairs it within a minute. If this note stays, its service account may not patch KamajiControlPlanes: "+
+		"The clusterAPIAccess maintenance job repairs it within a minute. If this note stays, check that the job is running, "+
+		"the Cluster API provider for Kamaji is v0.20.0 or later, and the service account can patch KamajiControlPlanes: "+
 		"apply deploy/mgmt-cluster/rbac.yaml (the installer: make services), or upgrade the managed-services platform", len(planes))
 }

@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 )
 
 // LockMediaRecovery takes the upload serializer, not admission: the checking
@@ -29,18 +31,26 @@ func (c *Client) mediaTaskNodes(ctx context.Context, target string, requireOnlin
 	if err != nil {
 		return "", err
 	}
-	var names []string
-	for _, n := range nodes {
-		if !observationID(n.Node) || strings.Contains(n.Node, ",") || slices.Contains(names, n.Node) || requireOnline && n.Status != "online" {
-			return "", fmt.Errorf("invalid ISO task node inventory")
-		}
-		names = append(names, n.Node)
+	names, err := mediaTaskNodeNames(nodes, requireOnline)
+	if err != nil {
+		return "", err
 	}
 	if !slices.Contains(names, target) {
 		return "", fmt.Errorf("missing ISO destination node")
 	}
-	slices.Sort(names)
 	return strings.Join(names, ","), nil
+}
+
+func mediaTaskNodeNames(nodes []Node, requireOnline bool) ([]string, error) {
+	var names []string
+	for _, n := range nodes {
+		if !observationID(n.Node) || strings.Contains(n.Node, ",") || slices.Contains(names, n.Node) || requireOnline && n.Status != "online" {
+			return nil, fmt.Errorf("invalid ISO task node inventory")
+		}
+		names = append(names, n.Node)
+	}
+	slices.Sort(names)
+	return names, nil
 }
 
 // MediaCopyStopped checks the authenticated upload reply, following the
@@ -67,9 +77,14 @@ func (c *Client) MediaCopiesIdle(ctx context.Context, target, original string) b
 		return false
 	}
 	authority, err := c.nodeAuthority(ctx)
-	if err != nil || authority != nodes {
+	if err != nil || authority != nodes || !c.mediaCopiesIdle(ctx, nodes) {
 		return false
 	}
+	after, err := c.nodeAuthority(ctx)
+	return err == nil && after == nodes
+}
+
+func (c *Client) mediaCopiesIdle(ctx context.Context, nodes string) bool {
 	const limit = 500
 	for _, node := range strings.Split(nodes, ",") {
 		tasks, err := c.nodeTasks(ctx, node, formVals{"source": "active", "typefilter": "imgcopy", "limit": itoa(limit)})
@@ -86,8 +101,7 @@ func (c *Client) MediaCopiesIdle(ctx context.Context, target, original string) b
 			}
 		}
 	}
-	after, err := c.nodeAuthority(ctx)
-	return err == nil && after == nodes
+	return true
 }
 
 // MediaUploadRoom conservatively assumes a directory store shares /var/tmp's
@@ -225,6 +239,70 @@ func (c *Client) MediaBacking(ctx context.Context, node, storage string) (string
 func (c *Client) SameMediaBacking(ctx context.Context, node, storage, recorded string) (bool, error) {
 	_, same, err := c.sameBacking(ctx, node, storage, recorded)
 	return same, err
+}
+
+// CanWriteOffMediaCopy checks storage loss and writer inactivity on the original cluster.
+// A node missing from the verified membership cannot still write there; an offline member can.
+func (c *Client) CanWriteOffMediaCopy(ctx context.Context, cluster string, a media.Attempt) bool {
+	members, err := c.nodeAuthority(ctx)
+	if err != nil || cluster == "" {
+		return false
+	}
+	nodes, err := completeList[Node](ctx, c, "/nodes", nil)
+	if err != nil {
+		return false
+	}
+	current, err := mediaTaskNodeNames(nodes, false)
+	if err != nil || strings.Join(current, ",") != members {
+		return false
+	}
+	up := UPID(a.UPID)
+	worker := up.Node()
+	if up != "" && (seedUploadTaskID(up) != nil || a.TaskNodes != "" && !slices.Contains(strings.Split(a.TaskNodes, ","), worker)) {
+		return false
+	}
+	var fingerprint string
+	for _, n := range nodes {
+		if n.Status != "online" {
+			if up == "" || n.Node == a.Node || n.Node == worker {
+				return false
+			}
+			continue
+		}
+		if fingerprint == "" {
+			fingerprint = c.MediaClusterKey(ctx, n.Node)
+		}
+	}
+	if fingerprint != cluster || !c.mediaBackingGone(ctx, a, slices.Contains(current, a.Node)) {
+		return false
+	}
+	if up == "" {
+		// Include newly joined nodes too: without a UPID there is no known worker.
+		if !c.mediaCopiesIdle(ctx, members) {
+			return false
+		}
+	} else if slices.Contains(current, worker) {
+		if _, err := c.MediaCopyStopped(ctx, up); err != nil {
+			return false
+		}
+	}
+	after, err := c.nodeAuthority(ctx)
+	return err == nil && after == members
+}
+
+func (c *Client) mediaBackingGone(ctx context.Context, a media.Attempt, targetPresent bool) bool {
+	if targetPresent {
+		if same, err := c.SameMediaBacking(ctx, a.Node, a.Storage, a.Backing); err == nil {
+			return !same
+		}
+	}
+	// When the destination is gone, require the definition to be removed. GET /storage/<id>
+	// requires Datastore.Allocate, so use the list with the audit right that makes the store visible.
+	if c.seedPermission(ctx, "/storage/"+a.Storage, "Datastore.Audit", false) != nil {
+		return false
+	}
+	defs, err := completeList[StorageDef](ctx, c, "/storage", nil)
+	return err == nil && !slices.ContainsFunc(defs, func(d StorageDef) bool { return d.Storage == "" || d.Storage == a.Storage })
 }
 
 // MediaClusterKey identifies the cluster across provider credential rotation.

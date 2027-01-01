@@ -676,6 +676,24 @@ func mediaOnOriginalBacking(ctx context.Context, c *pve.Client, row media.Row, a
 	return c.MediaFile(ctx, a.Node, a.Storage, a.Name)
 }
 
+func stoppedMediaCopy(ctx context.Context, c *pve.Client, a media.Attempt, inspected bool) (bool, error) {
+	if a.UPID == "" {
+		if inspected && c.MediaCopiesIdle(ctx, a.Node, a.TaskNodes) {
+			return true, nil
+		}
+		return false, media.ErrState
+	}
+	up := pve.UPID(a.UPID)
+	if a.TaskNodes != "" && !slices.Contains(strings.Split(a.TaskNodes, ","), up.Node()) {
+		return false, media.ErrState
+	}
+	ok, err := c.MediaCopyStopped(ctx, up)
+	if err != nil {
+		return false, media.ErrState
+	}
+	return ok, nil
+}
+
 func (h *Handler) settleMedia(ctx context.Context, c *pve.Client, row media.Row, resolution *MediaResolution) (media.Row, error) {
 	if row.State != media.Checking || len(row.Attempts) != 1 || row.Volume != "" || row.HasClaims() {
 		return row, media.ErrState
@@ -690,19 +708,9 @@ func (h *Handler) settleMedia(ctx context.Context, c *pve.Client, row media.Row,
 		resolution.ClusterKey != row.ClusterKey || resolution.Backing != a.Backing) {
 		return row, media.ErrState
 	}
-	copyOK := true
-	if a.UPID != "" {
-		up := pve.UPID(a.UPID)
-		if a.TaskNodes != "" && !slices.Contains(strings.Split(a.TaskNodes, ","), up.Node()) {
-			return row, media.ErrState
-		}
-		var err error
-		copyOK, err = c.MediaCopyStopped(ctx, up)
-		if err != nil {
-			return row, media.ErrState
-		}
-	} else if resolution == nil || !c.MediaCopiesIdle(ctx, a.Node, a.TaskNodes) {
-		return row, media.ErrState
+	copyOK, err := stoppedMediaCopy(ctx, c, a, resolution != nil)
+	if err != nil {
+		return row, err
 	}
 	if same, err := c.SameMediaBacking(ctx, a.Node, a.Storage, a.Backing); err != nil || !same {
 		return row, media.ErrState
