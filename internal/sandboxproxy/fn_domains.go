@@ -160,12 +160,18 @@ func (d *FnDomains) sameServer(c *tls.ConnectionState, host string) bool {
 	return name == host || (d.native(name) && d.native(host))
 }
 
-// only is lookup for a custom domain: it finds the function b names, in its project's namespace, and no other that has
-// its label.
-func (b fnBinding) only(lookup FnLookup) FnLookup {
+// serves reports whether host is still served as b.
+func (d *FnDomains) serves(host string, b fnBinding) bool {
+	now, ok := d.find(host)
+	return ok && now.fnBinding == b
+}
+
+// only is lookup for the custom domain host: while it is served as b it finds the function b names, in its project's
+// namespace, and no other that has its label.
+func (d *FnDomains) only(lookup FnLookup, host string, b fnBinding) FnLookup {
 	return func(ctx context.Context, label string) (Fn, error) {
 		f, err := lookup(ctx, label)
-		if err == nil && (f.ID != b.function || f.Namespace != b.namespace) {
+		if err == nil && (f.ID != b.function || f.Namespace != b.namespace || !d.serves(host, b)) {
 			return Fn{}, ErrNotFound
 		}
 		return f, err
@@ -175,8 +181,5 @@ func (b fnBinding) only(lookup FnLookup) FnLookup {
 // watch returns a child of ctx that ends once host is no longer served as b. It asks nothing of the cluster, so a list
 // call that hangs does not delay it.
 func (d *FnDomains) watch(ctx context.Context, host string, b fnBinding) (context.Context, context.CancelFunc) {
-	return watch(ctx, func(context.Context) bool {
-		now, ok := d.find(host)
-		return !ok || now.fnBinding != b
-	})
+	return watch(ctx, func(context.Context) bool { return !d.serves(host, b) })
 }

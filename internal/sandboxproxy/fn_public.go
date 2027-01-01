@@ -18,8 +18,10 @@ package sandboxproxy
 //     so that callers without the token cannot keep a function's callers at 429.
 //
 // Then a body cap (413), a bound on how long an instance may take to start its answer (504), and the end of a served
-// request (a stream or a WebSocket too) within seconds of its function losing the mark. The listener's bounds (the
-// header read, idle connections, connections per replica) are set in cmd/sandbox-proxy.
+// request (a stream or a WebSocket too) within seconds of its function losing the mark. The
+// checks of the host, the mark and the token are made again right before an instance gets the request, which may have
+// waited for one. The listener's bounds (the header read, idle connections, connections per replica) are set in
+// cmd/sandbox-proxy.
 
 import (
 	"context"
@@ -47,6 +49,7 @@ const (
 	fnAnnotationAuth      = "proxcloud.io/function-auth-sha256"
 	fnAuthNone            = "none"
 	fnTokenHeader         = "Proxcloud-Function-Token"
+	fnNeedsToken          = "The function needs a valid " + fnTokenHeader + " header" // the message of a 401
 )
 
 // fnMarkEvery is how often a served request looks whether its function still has the mark. With a list at most
@@ -101,13 +104,12 @@ func (p *FnPublic) limit(f Fn) (rps, burst int) {
 	return rps, burst
 }
 
-// authorized checks the caller token of r against f's hash: "none" takes every caller; a hash that is missing (a token
-// function whose token was not minted yet) or is no SHA-256 in hex matches no token.
-func authorized(f Fn, r *http.Request) bool {
+// authorized checks got, a request's caller token, against f's hash: "none" takes every caller; a hash that is missing
+// (a token function whose token was not minted yet) or is no SHA-256 in hex matches no token.
+func authorized(f Fn, got string) bool {
 	if f.Auth == fnAuthNone {
 		return true
 	}
-	got := r.Header.Get(fnTokenHeader)
 	if got == "" {
 		return false
 	}
@@ -122,14 +124,14 @@ func (p *FnPublic) admit(w http.ResponseWriter, r *http.Request, f Fn, limits, r
 	if !f.Public { // a function without the mark is, here, a host nobody has
 		return http.StatusNotFound, "", "The function was not found"
 	}
-	ok := authorized(f, r)
+	ok := authorized(f, r.Header.Get(fnTokenHeader))
 	r.Header.Del(fnTokenHeader)
 	rps, burst := p.limit(f)
 	switch now := time.Now(); {
 	case !ok && !refused.allow(f.ID, rps, burst, now):
 		return http.StatusTooManyRequests, "1", "Too many requests"
 	case !ok:
-		return http.StatusUnauthorized, "", "The function needs a valid " + fnTokenHeader + " header"
+		return http.StatusUnauthorized, "", fnNeedsToken
 	case !limits.allow(f.ID, rps, burst, now):
 		return http.StatusTooManyRequests, "1", "Too many requests"
 	case r.ContentLength > p.MaxBodyBytes:
