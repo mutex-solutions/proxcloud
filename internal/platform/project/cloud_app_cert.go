@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/acme"
 	"github.com/mutex-solutions/proxcloud/internal/apps"
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
@@ -20,8 +21,23 @@ func (h *Handler) appCloudNameOn(ctx context.Context, row *cloud.CloudResource, 
 	if err != nil {
 		return false, err
 	}
-	items, err := h.DNSNames().Ensure(ctx, dnsnames.Site, "app/"+row.ID, []dnsnames.Want{{FQDN: a.CloudName, Type: "A", Values: []string{ip}}})
-	return len(items) == 1 && items[0].State == dnsnames.Ready, err
+	owner := "app/" + row.ID
+	wants := []dnsnames.Want{{FQDN: a.CloudName, Type: "A", Values: []string{ip}}}
+	if a.Installed {
+		// Ensure takes a complete list. Keep the old site name until the
+		// replacement has both a certificate and a healthy server.
+		held, err := h.DNSNames().Held(ctx, dnsnames.Site, owner)
+		if err != nil {
+			return false, err
+		}
+		for _, n := range held {
+			if n.Name != a.CloudName && n.Type == "A" && len(n.Values) != 0 {
+				wants = append(wants, dnsnames.Want{FQDN: n.Name, Type: n.Type, Values: n.Values})
+			}
+		}
+	}
+	items, err := h.DNSNames().Ensure(ctx, dnsnames.Site, owner, wants)
+	return len(items) > 0 && items[0].State == dnsnames.Ready, err
 }
 
 func (h *Handler) appCloudNameOff(ctx context.Context, row *cloud.CloudResource) error {
@@ -75,6 +91,28 @@ func (h *Handler) appDeliverCertificate(ctx context.Context, p CertificatePlace,
 	if i < 0 {
 		return none, "", errNoApp
 	}
+	// An order can change the place's hosts before its apply succeeds. A
+	// certificate reload must not put that change into service. Use only the
+	// last working inputs here; the requested inputs stay in storage for retry.
+	const retry = "The last app change failed. Retry it or restore the previous settings before applying this certificate."
+	if a.Status == "FAILED" {
+		last := in.Applied
+		if last == nil || last.Bundle == "" {
+			return none, retry, nil
+		}
+		in.Bundle, a.Values = last.Bundle, last.Values
+		in.KeyID, in.Form, in.Generated = last.KeyID, last.Form, last.Generated
+	}
+	b, err := h.appBundle(ctx, &in)
+	if err != nil {
+		return none, "", err
+	}
+	if a.Status == "FAILED" {
+		names, _, err := acme.CleanNames(b.Manifest.CertificateNames(name, a.Values))
+		if err != nil || !slices.Equal(names, p.Hosts) {
+			return none, retry, nil
+		}
+	}
 	role := a.Roles[i]
 	server, err := h.cloud.FindByID(ctx, role.ServerRowID)
 	if err != nil {
@@ -92,7 +130,7 @@ func (h *Handler) appDeliverCertificate(ctx context.Context, p CertificatePlace,
 		return none, "", err
 	}
 	guest := pve.AppGuest{ProjectID: proj.ID, ServerID: role.ServerID, UUID: role.UUID}
-	why, err := h.appRenewTLS(ctx, ps, guest, a, &in, name, p.Owner, want)
+	why, err := h.appRenewTLS(ctx, ps, guest, a, &in, b, name, p.Owner, want)
 	switch {
 	case errors.Is(err, pve.ErrAppGuestAway):
 		return none, "The app's server is off, busy or not answering. The portal will try again.", nil
@@ -106,7 +144,7 @@ func (h *Handler) appDeliverCertificate(ctx context.Context, p CertificatePlace,
 
 // File is the digest of the entire chain. It names both the applied files and
 // the unit, so that a result for another chain can never acknowledge this one.
-func (h *Handler) appRenewTLS(ctx context.Context, ps *pve.Service, guest pve.AppGuest, a *appRow, in *appInstance, name, owner string, want CertificateVersion) (string, error) {
+func (h *Handler) appRenewTLS(ctx context.Context, ps *pve.Service, guest pve.AppGuest, a *appRow, in *appInstance, b *apps.Bundle, name, owner string, want CertificateVersion) (string, error) {
 	has, err := ps.AppTLSVersion(ctx, guest)
 	if err != nil {
 		return "", err
@@ -160,7 +198,7 @@ func (h *Handler) appRenewTLS(ctx context.Context, ps *pve.Service, guest pve.Ap
 		if err := save(step.Attempt); err != nil {
 			return "", err
 		}
-		if err := h.appPushRenewal(ctx, ps, guest, a, in, &step, owner, want); err != nil {
+		if err := h.appPushRenewal(ctx, ps, guest, a, in, b, &step, owner, want); err != nil {
 			return "", err
 		}
 		if err := ps.StartApp(ctx, guest, step); err != nil {
@@ -210,11 +248,7 @@ func (h *Handler) appEndRenewal(ctx context.Context, ps *pve.Service, guest pve.
 	return err
 }
 
-func (h *Handler) appPushRenewal(ctx context.Context, ps *pve.Service, guest pve.AppGuest, a *appRow, in *appInstance, step *pve.AppStep, owner string, want CertificateVersion) error {
-	b, err := h.appBundle(ctx, in)
-	if err != nil {
-		return err
-	}
+func (h *Handler) appPushRenewal(ctx context.Context, ps *pve.Service, guest pve.AppGuest, a *appRow, in *appInstance, b *apps.Bundle, step *pve.AppStep, owner string, want CertificateVersion) error {
 	i := slices.IndexFunc(b.Manifest.Roles, func(r apps.Role) bool { return r.Name == step.Role && r.Certificate })
 	if i < 0 {
 		return errNoApp

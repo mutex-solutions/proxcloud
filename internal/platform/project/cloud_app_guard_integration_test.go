@@ -244,7 +244,7 @@ func TestAppAttachPublic(t *testing.T) {
 	}
 	cfg["net1"] = strings.Replace(cfg.Str("net1"), "virtio,", "virtio=BC:24:11:00:00:02,", 1)
 	ip, err := attach()
-	if err != nil || ip == nil || ip.CreatedAt == nil || !publicNICPlugged(cfg, "vmbr1", ip.IP) || writes != before {
+	if err != nil || ip == nil || ip.CreatedAt == nil || ip.RowID != server.ID || !publicNICPlugged(cfg, "vmbr1", ip.IP) || writes != before {
 		t.Fatalf("resume: %v %v, %d new writes", ip, err, writes-before)
 	}
 	seed, err := h.seeds.ForServer(ctx, "svc", "p1", role.ServerID)

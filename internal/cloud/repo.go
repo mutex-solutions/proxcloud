@@ -546,6 +546,27 @@ func (r *Repo) SetPendingData(ctx context.Context, res *CloudResource, data map[
 	return r.resources.SetFieldsOne(ctx, pgdoc.M{"_id": res.ID, "externalId": res.ExternalID}, pgdoc.M{"data": data, "updatedAt": t}, nil)
 }
 
+// SetArchivedPending is SetPendingData for a create that ended after its row was let go: what it left is looked up in the
+// row's archive (FindArchived). Without one nothing changes.
+func (r *Repo) SetArchivedPending(ctx context.Context, rowID string, data map[string]any) error {
+	if err := r.ensure(ctx); err != nil {
+		return err
+	}
+	_, err := r.history.SetFieldsOne(ctx, pgdoc.M{"cloudResourceId": rowID, "externalId": pgdoc.M{"$regex": "^" + BuildNamePrefix}}, pgdoc.M{"data": data}, nil)
+	return err
+}
+
+// FindArchived is the row with this id as it was archived, nil when it was not.
+func (r *Repo) FindArchived(ctx context.Context, rowID, projectID, serviceID, kind string) (*CloudResource, error) {
+	var h History
+	found, err := r.history.FindOne(ctx, pgdoc.M{"cloudResourceId": rowID, "projectId": projectID, "serviceId": serviceID, "type": kind}, &h)
+	if err != nil || !found {
+		return nil, err
+	}
+	return &CloudResource{ID: rowID, UID: h.UID, ProjectID: h.ProjectID, ServiceID: h.ServiceID, ExternalID: h.ExternalID,
+		Type: h.Type, Region: h.Region, Data: h.Data, CreatedAt: h.CreatedAt}, nil
+}
+
 // BackupRestoreProof is internal state on the server row, not part of the CloudResource response.
 func (r *Repo) BackupRestoreProof(ctx context.Context, res *CloudResource) (string, error) {
 	var stored struct {

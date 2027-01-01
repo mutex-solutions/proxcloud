@@ -2556,7 +2556,7 @@
       "todo": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectDNSTodoItem"}},
       "links": {"type": "array", "items": {"type": "object", "properties": {"label": {"type": "string"}, "url": {"type": "string"}}}},
       "logins": {"type": "array", "items": {"type": "object", "additionalProperties": false, "properties": {"label": {"type": "string"}, "user": {"type": "string"}}}},
-      "notes": {"type": "array", "items": {"type": "string"}}, "onceNeeded": {"type": "array", "items": {"type": "string"}},
+      "notes": {"type": "array", "items": {"type": "string"}}, "onceNeeded": {"type": "array", "items": {"type": "string"}, "description": "Required one-time fields consumed by an unfinished installation. Empty after the first successful run."},
       "elsewhere": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "type": {"type": "string"}, "values": {"type": "array", "items": {"type": "string"}}, "elsewhere": {"type": "boolean"}}}}
      }
     },
@@ -12386,7 +12386,7 @@
   },
   "/api/v1/project/{id}/cloud/{resourceId}": {
    "delete": {
-     "description": "Delete a resource by its row ID, not its provider ID. The row must belong to this project, except that an account caller may delete its own account SSH key. For a hosted Cloudflare zone, this disconnects the zone; it does not delete the zone from Cloudflare. Direct deletion of an app's server, disk or public address returns 409, including server deletion with ifNoBackups. Ordinary Proxmox server deletion removes backups. Before using ifNoBackups, verify support on all API replicas: older servers can ignore the parameter and the API level alone does not indicate support.",
+     "description": "Delete a resource by its row ID, not its provider ID. The row must belong to this project, except that an account caller may delete its own account SSH key. For a hosted Cloudflare zone, this disconnects the zone; it does not delete the zone from Cloudflare. Direct deletion of an app's server, disk or public address returns 409, including server deletion with ifNoBackups. For an APP row, this deletes the app with its servers and the DNS records the portal wrote; 409 means that the app is still there, and the request can be sent again. Ordinary Proxmox server deletion removes backups. Before using ifNoBackups, verify support on all API replicas: older servers can ignore the parameter and the API level alone does not indicate support.",
     "operationId": "deleteProjectByIdCloudByResourceId",
     "parameters": [
      {
@@ -12547,6 +12547,16 @@
       "allOf": [
        {"if": {"properties": {"action": {"const": "CREATE_SNAPSHOT"}}},
         "then": {"description": "Proxmox: 32 customer snapshots per server. Each counts against diskGb at the provisioned disk size. Returns 409 at the limit, over quota or without room for the attached disks plus headroom on each store. Existing snapshots remain readable and deletable."}},
+       {"if": {"properties": {"action": {"const": "RETRY"}}},
+        "then": {"description": "APP: retry an install or repair an installed app. Supply only one-time secrets, including any keys in onceNeeded.", "properties": {"data": {"additionalProperties": false, "properties": {"values": {"type": "object", "additionalProperties": {"type": "string", "writeOnly": true}}}}}}},
+       {"if": {"properties": {"action": {"const": "SET_VALUES"}}},
+        "then": {"description": "APP: change settings. Keep omitted secrets and fixed fields. To leave a cloud name, set cloudName to false and provide a host name. To get a new cloud name, set it to true and omit the host name.", "required": ["data"], "properties": {"data": {"required": ["values"], "additionalProperties": false, "properties": {
+         "values": {"type": "object"}, "cloudName": {"type": "boolean"},
+         "regenerate": {"type": "array", "items": {"type": "string"}, "description": "Generated keys to rotate."},
+         "replace": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}}, "description": "Item ID to exact DNS values approved for replacement."}
+        }}}}},
+       {"if": {"properties": {"action": {"const": "UPDATE"}}},
+        "then": {"description": "APP: install the newer version shipped with the release on the same roles. A stale version, different roles or settings that no longer fit return 409. Send corrections for errors.details.problems in values.", "required": ["data"], "properties": {"data": {"required": ["version"], "additionalProperties": false, "properties": {"version": {"type": "string"}, "values": {"type": "object"}}}}}},
        {"if": {"properties": {"action": {"const": "REBUILD"}}},
         "then": {"description": "On Proxmox, cloning from another node requires shared storage for the image and the server's boot disk. If either uses local storage and no copy of the image is on the server's node, returns 409 without queuing the rebuild.", "required": ["data"], "properties": {"data": {"required": ["imageId"], "properties": {"imageId": {"type": "string"}}}}}},
        {"if": {"properties": {"action": {"const": "SET_LIFECYCLE"}}},
@@ -12615,6 +12625,11 @@
        "description": "This action runs against the owned row's provider. Most handlers return data.result (including scalar, list, resource or action-specific results); load balancer UPDATE_CONFIG and REPLACE_APPLIANCES return the updated row directly in data. The bucket actions IS_BUCKET_PUBLIC, MAKE_BUCKET_PUBLIC and MAKE_BUCKET_PRIVATE also return data.access; data.result is then false only for a bucket that is proven closed to callers without a key. A successful action does not always mean its backend operation has finished.",
        "headers": {"X-Proxcloud-Api-Level": {"$ref":"#/components/headers/ApiLevel"}},
        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/CloudResourceActionResponse"}}}
+     },
+     "202": {
+      "description": "APP: RETRY, SET_VALUES or UPDATE queued. Returns the updated app row. Requires cloud resource manage and, for roles with certificates, api_access. A suspended project, deletion or an active run returns 409, except that a run WAITING for a certificate can be replaced.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref":"#/components/headers/ApiLevel"}},
+      "content": {"application/json":{"schema":{"allOf":[{"$ref":"#/components/schemas/CloudResourceResponse"}, {"properties":{"data":{"required":["id", "type"], "properties":{"type":{"const":"APP"}}}}}]}}}
      },
      "400": {
       "$ref": "#/components/responses/Error"

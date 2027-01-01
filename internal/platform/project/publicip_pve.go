@@ -43,7 +43,10 @@ type PublicIP struct {
 	NIC       string `json:"nic"`
 	// BeforeRow: taken while its VM was still being built (a load balancer's), so a row younger than this
 	// allocation says nothing about the vmid being reused.
-	BeforeRow bool       `json:"beforeRow,omitempty"`
+	BeforeRow bool `json:"beforeRow,omitempty"`
+	// RowID is the SERVER row the address was taken for (allocateFor), which stays true when the number is another VM's.
+	// Empty: the caller named none, or an earlier release took the address.
+	RowID     string     `json:"rowId,omitempty"`
 	CreatedAt *time.Time `json:"createdAt,omitempty"`
 }
 
@@ -207,6 +210,42 @@ func (r *PublicIPRepo) ForServer(ctx context.Context, serviceID, serverID string
 	return r.find(ctx, pgdoc.M{"serviceId": serviceID, "serverId": serverID})
 }
 
+// ForRow lists the allocations that were made for the server with this row, whatever VM has its number now.
+func (r *PublicIPRepo) ForRow(ctx context.Context, projectID, rowID string) ([]PublicIP, error) {
+	return r.find(ctx, pgdoc.M{"projectId": projectID, "rowId": rowID})
+}
+
+type allocationRowKey struct{}
+
+// allocateFor makes the allocations under the ctx it answers carry the SERVER row they are for (PublicIP.RowID).
+func allocateFor(ctx context.Context, rowID string) context.Context {
+	return context.WithValue(ctx, allocationRowKey{}, rowID)
+}
+
+// appHolds are the allocations on record of the project's apps (appRole.Addresses). A DNS record can point at one after
+// its VM is gone and the number is another server's, so only the app's own delete and the project's teardown free it.
+func (r *PublicIPRepo) appHolds(ctx context.Context, projectID string) (held []appAddress, err error) {
+	var rows []cloud.CloudResource
+	if err := r.col.DB().C("cloudResource").Find(ctx, pgdoc.M{"type": cloud.TypeApp, "projectId": projectID}, &rows); err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		a, err := appOfRow(&rows[i])
+		if err != nil {
+			return nil, err
+		}
+		for _, role := range a.Roles {
+			held = append(held, role.Addresses...)
+		}
+	}
+	return held, nil
+}
+
+// in says whether held names this very allocation: its address and the time it was made.
+func (p PublicIP) in(held []appAddress) bool {
+	return p.CreatedAt != nil && slices.ContainsFunc(held, func(a appAddress) bool { return a.ID == p.ID && a.CreatedAt.Equal(*p.CreatedAt) })
+}
+
 // InNetwork lists the allocations on one network (a vnet or a public network).
 func (r *PublicIPRepo) InNetwork(ctx context.Context, serviceID, networkID string) ([]PublicIP, error) {
 	return r.find(ctx, pgdoc.M{"serviceId": serviceID, "networkId": networkID})
@@ -336,6 +375,21 @@ func (r *PublicIPRepo) ReleaseServerBefore(ctx context.Context, serviceID, proje
 	return r.release(ctx, pgdoc.M{"serviceId": serviceID, "projectId": projectID, "serverId": serverID, "createdAt": pgdoc.M{"$lt": t}})
 }
 
+// ReleaseExact frees the allocations in held that this project still has, those of an app too (appHolds). serverID, unless
+// empty, is the number they must be under. An allocation is its address and the time it was made: the same address given
+// out again, to the next VM of the number too, is another one and stays.
+func (r *PublicIPRepo) ReleaseExact(ctx context.Context, projectID, serverID string, held []appAddress) error {
+	var errs []error
+	for _, a := range held {
+		filter := pgdoc.M{"_id": a.ID, "projectId": projectID, "createdAt": a.CreatedAt.Format(time.RFC3339Nano)}
+		if serverID != "" {
+			filter["serverId"] = serverID
+		}
+		errs = append(errs, r.releaseAny(ctx, filter))
+	}
+	return errors.Join(errs...)
+}
+
 // purgeClusterRows drops the cluster addresses left on a vnet being deleted. The caller holds the share-access guard:
 // going through release here would wait on that same lock.
 func (r *PublicIPRepo) purgeClusterRows(ctx context.Context, serviceID, networkID string) error {
@@ -345,25 +399,58 @@ func (r *PublicIPRepo) purgeClusterRows(ctx context.Context, serviceID, networkI
 
 // ReleaseProject frees every address the project holds on the service (teardown).
 func (r *PublicIPRepo) ReleaseProject(ctx context.Context, serviceID, projectID string) error {
-	return r.release(ctx, pgdoc.M{"serviceId": serviceID, "projectId": projectID})
+	return r.releaseAny(ctx, pgdoc.M{"serviceId": serviceID, "projectId": projectID})
 }
 
-// release frees the matching rows, the one way an address gets back to the pool (ReleaseIfUnchanged is the sampler's,
+// release frees the matching rows but those that an app has on record (appHolds).
+func (r *PublicIPRepo) release(ctx context.Context, filter pgdoc.M) error {
+	rows, err := r.find(ctx, filter)
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	holds := map[string][]appAddress{}
+	var kept []string
+	for _, row := range rows {
+		held, read := holds[row.ProjectID]
+		if !read {
+			if held, err = r.appHolds(ctx, row.ProjectID); err != nil {
+				return err
+			}
+			holds[row.ProjectID] = held
+		}
+		if row.in(held) {
+			kept = append(kept, row.ID)
+		}
+	}
+	if len(kept) > 0 {
+		filter = pgdoc.M{"$and": []pgdoc.M{filter, {"_id": pgdoc.M{"$nin": kept}}}}
+	}
+	return r.releaseAny(ctx, filter)
+}
+
+// releaseAny frees the matching rows, the one way an address gets back to the pool (ReleaseIfUnchanged is the sampler's,
 // for one row). A private address leaves the member sets of its project first (leave). A public or cluster address goes
 // through the guard of each project holding one first; a failed guard keeps the row, so the address cannot be
 // reallocated. A net0 row has nothing to guard: the export lists the subnet, which network delete guards. Whether a
 // cluster address can be on an export takes the project's providers to tell, so the guard decides that.
-func (r *PublicIPRepo) release(ctx context.Context, filter pgdoc.M) error {
+//
+// Only the allocations that were found first are deleted, not what matches filter by then: leave and the guard wait for
+// other systems, and meanwhile the number of a VM that is gone can be a new server's, with addresses of its own.
+func (r *PublicIPRepo) releaseAny(ctx context.Context, filter pgdoc.M) error {
 	filter = pgdoc.M{"$and": []pgdoc.M{filter, {"nic": pgdoc.M{"$nin": []string{metal.AddressNIC, RunnerNIC}}}}}
-	del := func() error {
-		_, err := r.col.DeleteMany(ctx, filter)
+	rows, err := r.find(ctx, filter)
+	if err != nil || len(rows) == 0 {
 		return err
 	}
-	if r.guard == nil && r.leave == nil {
-		return del()
+	exact := make([]pgdoc.M, len(rows))
+	for i, row := range rows {
+		exact[i] = pgdoc.M{"_id": row.ID, "projectId": row.ProjectID, "serverId": row.ServerID, "createdAt": nil}
+		if row.CreatedAt != nil { // as text, which keeps the nanoseconds
+			exact[i]["createdAt"] = row.CreatedAt.Format(time.RFC3339Nano)
+		}
 	}
-	rows, err := r.find(ctx, filter)
-	if err != nil {
+	del := func() error {
+		_, err := r.col.DeleteMany(ctx, pgdoc.M{"$or": exact})
 		return err
 	}
 	if err := r.leaveSets(ctx, rows); err != nil {
@@ -409,10 +496,11 @@ func (r *PublicIPRepo) allocate(ctx context.Context, serviceID, projectID, serve
 		return ips, err
 	}
 	now := time.Now().UTC()
+	rowID, _ := ctx.Value(allocationRowKey{}).(string)
 	insert := func(ip string, prefix int) (*PublicIP, error) {
 		a := &PublicIP{
 			ID: serviceID + "/" + pn.ID + "/" + ip, ServiceID: serviceID, NetworkID: pn.ID,
-			IP: ip, Prefix: prefix, ProjectID: projectID, ServerID: serverID, NIC: nic, BeforeRow: beforeRow, CreatedAt: &now,
+			IP: ip, Prefix: prefix, ProjectID: projectID, ServerID: serverID, NIC: nic, BeforeRow: beforeRow, RowID: rowID, CreatedAt: &now,
 		}
 		err := r.col.DB().WithTx(ctx, func(tc context.Context) error {
 			if err := r.col.DB().LockXact(tc, allocationLock(serviceID, serverID, nic)); err != nil {

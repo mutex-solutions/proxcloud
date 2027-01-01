@@ -109,8 +109,12 @@ the same release.
 
 `app.run/v1` is an external-effect job for one app run. Its key is `<app id>/<run id>` and its payload
 is `{}`. The app instance names its job, sealed inputs and exact bundle. The create queues it in the same
-transaction as the app row, instance, server builds and idempotency binding. The database-only worker does
-not claim it. Without the app runner the API offers no apps and accepts no app creates.
+transaction as the app row, instance, server builds and idempotency binding. Four `project.AppRunner`
+workers per API process claim it, independent of the maintenance scheduler. The database-only worker does
+not claim it. Each claim takes the app lock before reading state, checks the project status, and advances
+one step. Waiting defers the job without consuming an attempt. Suspension and scheduled deletion pause the
+phase deadline. The worker checkpoints the app row and instance together, and resumes an existing VM,
+address or guest attempt rather than starting a duplicate. A periodic pass marks exhausted runs failed.
 
 `pve.server.create/v1` builds one Proxmox server whose create answered `202`
 ([api.md](api.md#a-server-create-answers-202-proxmox), `cloud_server_job_pve.go`). The

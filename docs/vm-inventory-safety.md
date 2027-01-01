@@ -207,6 +207,8 @@ unknown durable operations, or **any other guest NIC** veto automatic release:
 static in-guest addressing cannot be disproved from an IP configuration page.
 UUID reuse, BeforeRow allocations and allocations without an original cached
 server snapshot remain held for manual reconciliation.
+An address that an app has on record is never released here: a DNS record can still point at it. It goes with the
+app's delete.
 
 A short primary PostgreSQL transaction then takes the same allocation lock as
 allocation, checks that no new cache generation appeared, checks the exact full-row

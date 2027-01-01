@@ -150,6 +150,29 @@ func TestSetAppRules(t *testing.T) {
 	}
 }
 
+func TestRefreshAppRulesKeepsExistingIngress(t *testing.T) {
+	ctx := t.Context()
+	f, s := newSandboxFake(t)
+	vm := f.addVM(101, "app", "pc-p1", "virtio=BC:24:11:00:00:01,bridge=vtenant")
+	vm.cfg["smbios1"] = "uuid=" + appUUID
+	public := AppRule("in", "tcp", "443", "")
+	project := AppRule("in", "tcp", "80", "100.100.0.0/16")
+	oldPeer := AppRule("in", "tcp", "5432", "10.100.0.8")
+	newPeer := AppRule("in", "tcp", "5432", "10.100.0.9")
+	vm.rules = []FirewallRule{public, project, oldPeer}
+	if err := s.RefreshAppRules(ctx, theApp, []string{"192.0.2.0/24"}, []FirewallRule{newPeer}); err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []FirewallRule{public, project, newPeer} {
+		if !slices.ContainsFunc(vm.rules, func(r FirewallRule) bool { return vmRuleKey(r) == vmRuleKey(rule) }) {
+			t.Errorf("rule was dropped: %+v", rule)
+		}
+	}
+	if slices.ContainsFunc(vm.rules, func(r FirewallRule) bool { return vmRuleKey(r) == vmRuleKey(oldPeer) }) {
+		t.Fatal("previous peer rule was not removed")
+	}
+}
+
 // A set that was changed by hand under the platform's own rules is made anew, those rules away first. Under somebody
 // else's rule it stays, with an error.
 func TestSetAppRulesMendsItsSet(t *testing.T) {

@@ -93,6 +93,7 @@ waits for the next sweep, which is an INFO line and no error.
 
 `TeardownProject` (`teardown.go`) removes, in this order: the namespaces of its
 Managed Vaults (`removeProjectVaults`; the other legs wait until they are gone);
+the runs of its apps and the DNS records of these (`settleApps`: each app is `DELETING` from then on);
 the project's functions (`DeleteProjectFunctions`); sandboxes and their namespace, custom
 sandbox templates and paused-sandbox rows (`teardownSandboxes`); Kamaji and
 DBaaS clusters (ArgoCD delete, orphan finalization, project namespace, the
@@ -257,11 +258,18 @@ existing routes.
    snapshots, volumes, shares, subnets, networks, routers, then leaves),
    up to three sweeps;
 6. file shares (they wait while the NAS does not show the parent
-   dataset, or still has the dataset of a share that its list leaves out), DNS zones;
+   dataset, or still has the dataset of a share that its list leaves out), DNS zones.
+   Then the DNS records of the project's apps are looked at again (`appNamesLeft`): while one
+   may still point at an address of the project, the Proxmox part of step 7 waits and the project stays
+   `DELETE_IN_PROGRESS`. A customer's zone whose token no longer works is given up and does not hold it back. A
+   zone of the site with such a token does, until an operator enters a working one;
 7. provider anchors: Ceph RGW user and child keys and stored credentials,
    Proxmox backups/pool/networks/seeds/public IPs (the pool waits while the
    backup store is active on no online node, or while the token may not see
-   the backups of a VM in the pool);
+   the backups of a VM in the pool). The Proxmox part starts only when every VM on record is in the
+   project's pool or proved gone, also one that a failed create of an app's server may have left
+   (`data.createBuild`, `appLeftVMs`). After a good Proxmox part the stored settings of the project's
+   apps (`app_instance`) go; a failure there keeps the project `DELETE_IN_PROGRESS`;
 8. project invitations (`projectinvite.DeleteForProject`, under the invite
    decision lock, cancelling persisted outbox rows in the same transaction): a
    failure joins the retry decision, so the project stays `DELETE_IN_PROGRESS`.

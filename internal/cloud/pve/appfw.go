@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -88,6 +89,16 @@ func appInternet(deny []string) (name string, entries []IPSet, err error) {
 // are added before others go, and a set is read back whole before a rule names it. Each write is sent only after one more
 // look that the VM is still the record's.
 func (s *Service) SetAppRules(ctx context.Context, g AppGuest, deny []string, want []FirewallRule) error {
+	return s.setAppRules(ctx, g, deny, want, false)
+}
+
+// RefreshAppRules updates egress and peers but keeps existing public and project
+// ingress until the new version has passed health. It does not open new ports.
+func (s *Service) RefreshAppRules(ctx context.Context, g AppGuest, deny []string, want []FirewallRule) error {
+	return s.setAppRules(ctx, g, deny, want, true)
+}
+
+func (s *Service) setAppRules(ctx context.Context, g AppGuest, deny []string, want []FirewallRule, keepIngress bool) error {
 	ctx, cancel := context.WithTimeout(ctx, appCallTimeout)
 	defer cancel()
 	set, entries, err := appInternet(deny)
@@ -108,6 +119,19 @@ func (s *Service) SetAppRules(ctx context.Context, g AppGuest, deny []string, wa
 	rules := append([]FirewallRule{
 		AppRule("out", "tcp", sandboxInternetTCP, AppInternet), AppRule("out", "udp", "", AppInternet), AppRule("out", "icmp", "", AppInternet),
 	}, want...)
+	if keepIngress {
+		live, err := s.C.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
+		if err != nil {
+			return err
+		}
+		for _, r := range live {
+			// A peer is a single IP; project ingress is a network prefix.
+			prefix, err := netip.ParsePrefix(r.Source)
+			if r.Comment == appRuleComment && r.Type == "in" && r.Action == "ACCEPT" && r.Enable == 1 && (r.Source == "" || err == nil && prefix.Bits() < 32) {
+				rules = append(rules, r)
+			}
+		}
+	}
 	for i := range rules {
 		r := &rules[i]
 		r.Comment = appRuleComment

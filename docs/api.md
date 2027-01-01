@@ -1154,6 +1154,26 @@ of the version in `update`. An installed app keeps its settings and updates when
 `data.logins` with passwords or `{"what":"log"}` to get `data.log`. The response is `no-store` and the
 audit event records the caller and the selection, not the contents. Form secrets are never returned.
 
+**Actions on the app.** Send `{"action":"SET_VALUES","data":{"values":{"hostname":"new.example.org"}}}`
+to `POST /cloud/{rid}/action` using the app row ID. All three actions require the same rights as creation
+and return `202` with the app row. Follow progress with `GET /apps/{rid}`. A suspended project, deletion
+or another run returns `409`, except that you can replace a run `WAITING` for a certificate to correct a name.
+
+- `RETRY` repeats the requested installation or repairs an installed app. Only one-time secrets are accepted in
+  `data.values`. Supply the keys in `onceNeeded` again after a failed install. An installed app needs none.
+- `SET_VALUES` takes `data.values` with the fields to change. Omitted secrets stay unchanged. Fixed fields
+  cannot change. Pass generated keys in `data.regenerate` to rotate just those values, or `data.replace` as
+  for creation to approve DNS replacements. Set `data.cloudName` to `true` and omit the host name to get a
+  new cloud name, or to `false` and supply your own host name to leave it. Invalid settings return `400`.
+- `UPDATE` takes `data.version` equal to the newer release version in `update`. Make a backup first.
+  If the stored form no longer fits, `409` includes `errors.details.problems`. Send the corrections in
+  `data.values` with the same update. Adding or removing a role requires a new installation (`409`).
+
+A failed change keeps the requested settings and version for `RETRY`. The old links remain available, but the
+app may still be using its old settings. Certificate renewals continue for unchanged names. If a host name
+change fails, the portal withholds the new certificate. Retry the change or restore the previous settings
+with `SET_VALUES`.
+
 **Actions on an app's resources.** The server, its disks and its public address appear as ordinary
 resources and are billed separately. The usual permissions and project status checks still apply.
 Read actions (`GET_`, `LIST_`, `SHOW_`, `IS_`) are allowed. On the server you can also use:
@@ -1166,6 +1186,18 @@ On a disk you can also use `EXTEND`. Other changes return `409`, including `REST
 `SET_EGRESS_POLICY`, creating an image from the server and creating or attaching a disk on it.
 `INVOKEACTION` follows the same rules as the action it wraps. Direct deletion also returns `409`,
 even with `ifNoBackups=true` on the server. Change or delete the app instead.
+
+`DELETE /cloud/{rid}` of an `APP` row requires `project:cloud_resource:manage` and also works in a suspended
+project. It removes the DNS records the portal wrote for the app, its certificates' use, its servers with their
+disks, backups and addresses, and its stored settings, then answers `202`. Your own records, security groups and
+networks stay. It can be sent again after any error. `409` means that the app is still there:
+
+- "The server is still being created": nothing was changed. Try again when the server is built.
+- "This app is being changed": a step of the app is at work. Try again in a moment.
+- "The DNS record could not be removed yet": the app is `DELETING` and keeps its servers and addresses, because
+  the record may still point at them. Delete it again when the DNS answers.
+- An unfinished server of the app is locked, or it is not known yet whether one is left: the app is `DELETING`.
+  Delete it again later. If this does not end, an operator has to look at the server.
 
 ### A server create answers `202` (Proxmox)
 
@@ -1192,6 +1224,8 @@ The row answered with keeps its `id`. Until the server exists:
   If `data.createUncertain` is true, keep the key and ask the operator to reconcile, even if the fault text suggests retrying.
   A refusal the build itself meets arrives this way, not as the create's status: a privilege the provider's token lacks (the
   seed's `Datastore.AllocateTemplate`), an image deleted while the create waited ("Image … is no longer available").
+  `data.createFailure` is the reason as a code, such as `image_gone` or `project_refused`. Beside `createUncertain`,
+  `data.createBuild` (`name`, `vmid`, `uuid`, `started`) names the unfinished VM an operator has to look for.
   Such a row may only be deleted (`DELETE` removes the row; there is no VM); an action on it answers `409` "The create
   of this server failed. Delete it and create it again". It is kept for 24 hours. One reason leaves a server that may
   be this create's: "The platform was updated while this server was created and cannot tell whether it was made. Look for

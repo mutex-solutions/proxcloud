@@ -31,7 +31,7 @@ import (
 // minimizes "resource still in use" failures. Unknown/leaf types sort last.
 func deletionOrder(t string) int {
 	switch t {
-	case cloud.TypeKubernetesCluster, cloud.TypeDatabaseCluster, cloud.TypeStack, cloud.TypeLoadBalancer:
+	case cloud.TypeKubernetesCluster, cloud.TypeDatabaseCluster, cloud.TypeStack, cloud.TypeLoadBalancer, cloud.TypeApp:
 		return 0 // composites that own many children
 	case cloud.TypeTrilioRestore, cloud.TypeTrilioSnapshot, cloud.TypeTrilioWorkload, cloud.TypeTrilioBackupTarget:
 		return 1
@@ -112,6 +112,9 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	// Runner VMs are not in this project's PVE pool. Its destruction cannot
 	// prove them gone or release their maximum-capacity reservation.
 	if err := h.settleRunnerPools(ctx, projectID); err != nil {
+		return err
+	}
+	if err := h.settleApps(ctx, projectID); err != nil {
 		return err
 	}
 	// Functions first, as a whole (their namespace on every sandbox location, their records, their rows): they run
@@ -503,6 +506,12 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 		zonesLeft = true
 	}
 
+	// A name of an app may still point at its address, which goes to somebody else with the Proxmox teardown below.
+	appsLeft, err := h.appNamesLeft(ctx, p.ID)
+	if appsLeft {
+		slog.Error("teardown: the DNS records of an app are not known to be gone", "project", p.ID, "err", err)
+	}
+
 	// Delete the per-service anchor the project is bootstrapped on (admin-scoped client, not
 	// project-scoped — a project user cannot delete itself). Best-effort per provider kind.
 	for _, svcID := range p.ServiceIDs() {
@@ -599,7 +608,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 			// project's vnets / EVPN zone / security groups. The cache rows
 			// of this service are archived here (their VMs are verifiably gone); a failure keeps
 			// them so a re-run retries.
-			if h.pveFor == nil || sharesLeft {
+			if h.pveFor == nil || sharesLeft || appsLeft {
 				pveTeardownFailed = true
 				continue
 			}
@@ -615,7 +624,11 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 			}
 			// Before anything goes: the rows, the addresses and the networks below are given back on the pool's word, and
 			// neither the pool nor the list says anything of a VM that was moved away or hidden from the token.
-			if gerr := pveRowsGone(ctx, ps, svcID, pool, remaining); gerr != nil {
+			left, gerr := h.appLeftVMs(ctx, p, svcID, remaining)
+			if gerr == nil {
+				gerr = pveRowsGone(ctx, ps, svcID, pool, slices.Concat(remaining, left))
+			}
+			if gerr != nil {
 				slog.Error("teardown: a VM of the project is not known to be gone", "project", p.ID, "serviceId", svcID, "err", gerr)
 				pveTeardownFailed = true
 				h.noteNotDeleted(ctx, p, svcID, gerr)
@@ -743,9 +756,16 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 			pveTeardownFailed = true
 		}
 	}
+	// The sealed settings of its apps go with their servers, and before DELETED, after which no pass comes back for them.
+	if h.appInstances != nil && !appsLeft && !pveTeardownFailed && !networksWait {
+		if _, err := h.appInstances.DeleteMany(ctx, pgdoc.M{"projectId": p.ID}); err != nil {
+			slog.Error("teardown: app instances", "project", p.ID, "err", err)
+			appsLeft = true
+		}
+	}
 	p = stored
 	expect := p.Status
-	teardownOutcome(p, retryRemaining || invitesLeft || registryErr != nil || certsLeft || dnsTokensLeft || cephRevokeFailed || dbaasCredFailed || pveTeardownFailed || networksWait || zonesLeft || sandboxesLeft || functionsLeft || dbaasPending > 0)
+	teardownOutcome(p, retryRemaining || invitesLeft || registryErr != nil || certsLeft || dnsTokensLeft || cephRevokeFailed || dbaasCredFailed || pveTeardownFailed || networksWait || zonesLeft || appsLeft || sandboxesLeft || functionsLeft || dbaasPending > 0)
 	if _, err := h.svc.SaveIfStatus(ctx, p, expect); err != nil {
 		return err
 	}
@@ -772,6 +792,9 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	}
 	if zonesLeft {
 		return fmt.Errorf("teardown could not remove the project's DNS zones; the deletion job retries")
+	}
+	if appsLeft {
+		return fmt.Errorf("teardown could not remove the DNS records or the settings of the project's apps; the deletion job retries")
 	}
 	if cephRevokeFailed {
 		return fmt.Errorf("teardown could not revoke some ceph-s3 credentials; their local records were kept for retry")

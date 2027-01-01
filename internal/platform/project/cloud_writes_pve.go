@@ -1509,6 +1509,8 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 		return nil
 	case cloud.TypeLoadBalancer:
 		return h.pveDeleteLoadBalancer(ctx, es, proj, cr)
+	case cloud.TypeApp:
+		return h.pveDeleteApp(ctx, es, proj, cr)
 	case cloud.TypeKeypair:
 		return nil // platform-only row; the archive below is the whole delete
 	case cloud.TypeNetwork:
@@ -1915,7 +1917,7 @@ func (h *Handler) pveAdmit(ctx context.Context, proj *Project, es *externalservi
 	if cr.PendingCreate() {
 		return ctx, release, pendingServerErr(cr, false)
 	}
-	if cr.Type == cloud.TypeLoadBalancer {
+	if cr.Type == cloud.TypeLoadBalancer || cr.Type == cloud.TypeApp {
 		return ctx, release, nil
 	}
 	if !lbStopWhileDisabled(proj, cr, action, data) {
@@ -2025,6 +2027,15 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 	r = r.WithContext(ctx)
 	if cr.Type == cloud.TypeLoadBalancer {
 		return h.pveLoadBalancerAction(w, r, u, proj, es, cr, action, data)
+	}
+	if cr.Type == cloud.TypeApp {
+		row, err := h.pveAppAction(ctx, u, proj, cr, action, data)
+		if err != nil {
+			h.fail(w, err)
+		} else {
+			httpx.Raw(w, http.StatusAccepted, httpx.Response[cloud.CloudResource]{Data: row})
+		}
+		return true
 	}
 	if cr.Type == cloud.TypeServer && h.pveProtectionAction(w, r, u, proj, es, cr, action) {
 		return true

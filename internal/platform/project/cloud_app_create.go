@@ -3,7 +3,6 @@ package project
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -43,8 +42,18 @@ func (h *Handler) appAccess(ctx context.Context, u *user.User, p *Project, data 
 	if !allowsUnscopedAccess(ctx) && strAny(data["keyName"]) != "" {
 		return httpx.Forbidden("SSH keys belong to the account.")
 	}
-	if slices.ContainsFunc(b.Manifest.Roles, func(r apps.Role) bool { return r.Certificate }) {
-		return h.policy.RequireProjectPermission(ctx, u.Sub, p, rbac.ProjectCloudResourceAPIAcc)
+	return h.appCertificateAccess(ctx, u, p, b)
+}
+
+func appUsesCertificates(b *apps.Bundle) bool {
+	return slices.ContainsFunc(b.Manifest.Roles, func(r apps.Role) bool { return r.Certificate })
+}
+
+func (h *Handler) appCertificateAccess(ctx context.Context, u *user.User, p *Project, bundles ...*apps.Bundle) error {
+	for _, b := range bundles {
+		if appUsesCertificates(b) {
+			return h.policy.RequireProjectPermission(ctx, u.Sub, p, rbac.ProjectCloudResourceAPIAcc)
+		}
 	}
 	return nil
 }
@@ -137,30 +146,16 @@ func (h *Handler) appCheck(ctx context.Context, u *user.User, p *Project, es *ex
 		Replace   map[string][]string `json:"replace"`
 		CloudName bool                `json:"cloudName"`
 	}
-	raw, err := json.Marshal(data)
-	if err != nil || json.Unmarshal(raw, &input) != nil {
+	if decodeInto(data, &input) != nil {
 		o.problem("data", "Check the format of the app settings.")
 		return o, nil
 	}
 	if input.CloudName {
-		field := m.CloudNameField()
-		_, endings, err := h.siteZones(ctx)
-		if err != nil {
-			return nil, httpx.NewError(503, 503, "Cloud names are unavailable.")
+		if input.Values == nil {
+			input.Values = map[string]any{}
 		}
-		if _, sent := input.Values[field]; sent || field == "" || len(endings) == 0 {
-			o.problem("cloudName", "Choose a cloud name only where offered and leave out the host name.")
-		} else {
-			suffix, err := randomHex(3)
-			if err != nil {
-				return nil, err
-			}
-			label := seedHostname(a.Name)
-			a.CloudName = strings.TrimRight(label[:min(len(label), 56)], "-") + "-" + suffix + "." + endings[0]
-			if input.Values == nil {
-				input.Values = map[string]any{}
-			}
-			input.Values[field] = a.CloudName
+		if err := h.appChooseName(ctx, o, input.Values); err != nil {
+			return nil, err
 		}
 	}
 	var problems []apps.Problem
@@ -263,13 +258,33 @@ func (h *Handler) appCheck(ctx context.Context, u *user.User, p *Project, es *ex
 	return o, nil
 }
 
+func (h *Handler) appChooseName(ctx context.Context, o *appOrder, values map[string]any) error {
+	field := o.bundle.Manifest.CloudNameField()
+	_, endings, err := h.siteZones(ctx)
+	if err != nil {
+		return httpx.NewError(503, 503, "Cloud names are unavailable.")
+	}
+	if _, sent := values[field]; sent || field == "" || len(endings) == 0 {
+		o.problem("cloudName", "Choose a cloud name only where offered and leave out the host name.")
+		return nil
+	}
+	suffix, err := randomHex(3)
+	if err != nil {
+		return err
+	}
+	label := seedHostname(o.app.Name)
+	o.app.CloudName = strings.TrimRight(label[:min(len(label), 56)], "-") + "-" + suffix + "." + endings[0]
+	values[field] = o.app.CloudName
+	return nil
+}
+
 func (h *Handler) appPreview(ctx context.Context, projectID string, o *appOrder, replace map[string][]string) {
 	a, m := &o.app, &o.bundle.Manifest
 	owner := "app/" + a.ID
 	facts := a.facts(o.generated)
 	labels := map[string]string{}
 	for _, role := range m.Roles {
-		if role.Public {
+		if role.Public && facts.Roles[role.Name].PublicIP == "" {
 			ip := fmt.Sprintf("192.0.2.%d", len(labels)+1)
 			labels[ip] = "the public address of " + role.Name
 			facts.Roles[role.Name] = apps.RoleFacts{PublicIP: ip}
@@ -409,6 +424,7 @@ func (h *Handler) pveCreateApp(w http.ResponseWriter, r *http.Request, u *user.U
 		// A child must neither bind the app's key nor mark its attempt queued.
 		child := context.WithValue(tc, createAttemptKey{}, (*createAttempt)(nil))
 		for i, plan := range plans {
+			in.SSHKey = plan.Req.SSHKeys
 			server, err := h.pveEnqueueServer(child, p, es, plan)
 			if err != nil {
 				return err

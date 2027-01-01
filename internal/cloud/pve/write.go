@@ -482,7 +482,7 @@ func (s *Service) ResumedServer(ctx context.Context, req CreateServerReq, vmid i
 		if r.NodeDown || r.Lock != "" {
 			return nil, ErrBuildBusy
 		}
-		cfg, err := s.C.GetVMConfig(ctx, r.Node, vmid)
+		cfg, err := s.C.GetVMConfigCurrent(ctx, r.Node, vmid)
 		if err != nil {
 			return nil, err
 		}
@@ -613,7 +613,7 @@ func (s *Service) undoBuild(ctx context.Context, node string, vmid int, buildNam
 		if errors.Is(cause, durablejobs.ErrLeaseLost) || durablejobs.LeaseLost(create) {
 			return false, &VMLeftError{VMID: vmid, Err: cause}
 		}
-		cfg, err := s.C.GetVMConfig(ctx, node, vmid)
+		cfg, err := s.C.GetVMConfigCurrent(ctx, node, vmid) // the uuid in effect: one that waits for a start proves nothing
 		switch {
 		case err != nil: // gone, or on another node, or not to be read: whose it is cannot be told, so it is not touched
 			return false, s.leftUnlessGone(ctx, vmid, cause)

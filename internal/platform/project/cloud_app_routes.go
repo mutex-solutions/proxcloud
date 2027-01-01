@@ -220,8 +220,16 @@ func (h *Handler) appView(w http.ResponseWriter, r *http.Request, reveal bool) {
 	}
 	elsewhere := slices.DeleteFunc(held, func(n dnsnames.HeldName) bool { return !n.Elsewhere })
 	links, logins, notes := b.Manifest.Finish(a.facts(nil))
+	once := []string{}
 	if !a.Installed {
 		links = nil
+		for _, f := range b.Manifest.Form {
+			if f.Once && f.Required && slices.Contains(in.OnceGone, f.Key) {
+				once = append(once, f.Key)
+			}
+		}
+	} else if in.Applied != nil {
+		links = in.Applied.Links
 	}
 	for i := range logins {
 		logins[i].Password = ""
@@ -239,7 +247,7 @@ func (h *Handler) appView(w http.ResponseWriter, r *http.Request, reveal bool) {
 		}
 	}
 	httpx.OK(w, map[string]any{"resource": row, "todo": append([]dnsnames.Item{}, a.Todo...), "links": append([]apps.Link{}, links...),
-		"notes": append([]string{}, notes...), "logins": append([]apps.Login{}, logins...), "update": update, "elsewhere": elsewhere, "onceNeeded": append([]string{}, in.OnceGone...),
+		"notes": append([]string{}, notes...), "logins": append([]apps.Login{}, logins...), "update": update, "elsewhere": elsewhere, "onceNeeded": once,
 		"form": append([]apps.Field{}, b.Manifest.Form...), "updateForm": updateForm, "cloudNameField": b.Manifest.CloudNameField(), "cloudEnding": h.appCloudEnding(ctx)})
 }
 

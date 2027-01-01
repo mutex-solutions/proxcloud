@@ -572,6 +572,13 @@ Defaults per API pod are concurrency 2 (`1..16`), poll 1s (`100ms..1m`) and leas
 workers always start to finish existing work. Queue, leases, finance and worker
 inputs never use the optional status/history/metrics replica.
 
+The one-click app runner uses the same queue. Under the app lock, it records the
+server identities from the ordinary Proxmox create jobs, sets the firewall,
+waits for boot, attaches public addresses, and obtains any cloud name and
+certificate. It applies and checks each role in order. Only then does it open
+inbound ports, reconcile customer DNS and publish the app's links. Runs wait
+without using a worker when a project is suspended or an external step is pending.
+
 **Why replace the broker:** billing already requires PostgreSQL. Keeping durable
 work alongside its authoritative finance state removes a separate broker/operator,
 its credentials and readiness coupling without discarding failed work at process
