@@ -486,7 +486,8 @@ func TestHostTestDiedWithItsProcess(t *testing.T) {
 	j.exec(`UPDATE metal_fence SET closed_at=NULL`)
 	h, err := j.svc.Host(j.ctx, j.m.ID)
 	if err != nil || h.State != metal.HostStopped || !h.Closed || h.Test.State != "error" || !strings.Contains(h.Reason, "restarted while it ran") ||
-		len(h.Test.Left) != 1 || !strings.Contains(h.Test.Left[0], "pc-probe-host-"+j.m.ID[:12]) {
+		len(h.Test.Left) != 1 || !strings.Contains(h.Test.Left[0], "pc-probe-host-"+j.m.ID[:12]) ||
+		!strings.Contains(h.Test.Left[0], "Verify ownership before manually removing an untagged VM or a zone") {
 		t.Fatalf("dead test: %+v %+v, %v", h, h.Test, err)
 	}
 	if err := second(metal.HostTest{State: "passed"}); !errors.Is(err, metal.ErrConflict) {

@@ -53,7 +53,8 @@ func TestHostProbeZoneIsItsOwn(t *testing.T) {
 	e, h := newHostEnv(t)
 	e.pve.zones = []pve.SDNZone{{Zone: zone, Type: "evpn"}}
 	RunHostProbe(context.Background(), *h)
-	if p := e.saved; p.State != ProbeError || !strings.Contains(p.Message, zone+", which the test would make and remove, is there already") || len(e.pve.zones) != 1 || e.pve.writeCount("") != 0 {
+	if p := e.saved; p.State != ProbeError || !strings.Contains(p.Message, zone+", which the test would make and remove, is there already") ||
+		!strings.Contains(p.Message, "If you confirm it was left by the test and contains no vnet") || len(e.pve.zones) != 1 || e.pve.writeCount("") != 0 {
 		t.Errorf("there before: %+v, zones %+v, writes %v", p, e.pve.zones, e.pve.writes)
 	}
 

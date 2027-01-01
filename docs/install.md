@@ -490,7 +490,10 @@ of an assignment and charge for usage before it began.
 | `make gateway-move TO=vip` | Split mode with `mgmt.ha: "on"`: [moves the managed clusters to the gateway VIP](../installer/ha-inventory.md#move-the-managed-clusters), and with `TO=first` back to the first management server. |
 
 `add-node` needs SSH from the node to an existing member (`pvecm add --use_ssh`). On a 2-node cluster it does not set up the QDevice for you: it needs a machine outside the cluster.
-It also tries the [gateway MAC workaround](cloud-integration.md#gateway-mac-changes-on-simple-zones) on the new node when
+If `add-node` reports that it removed a QDevice but the join did not finish, wait for the join to settle and check `pvecm status`
+on an existing member. A lost connection does not mean the node failed to join. If the cluster still has an even member
+count and no QDevice and you abandon the join, restore the tie-breaker with `pvecm qdevice setup HOST`.
+`add-node` also tries the [gateway MAC workaround](cloud-integration.md#gateway-mac-changes-on-simple-zones) on the new node when
 applicable, including on retries; if it cannot verify the setting, it warns and continues.
 
 ### Add a portal-installed Proxmox server
@@ -558,9 +561,20 @@ the next run consults the portal and resumes, including after opening. If the po
 in the output of `make servers` or `journalctl -u proxcloud-servers.service`. For a stopped server, read the reason, correct
 it and choose **Try again** in the console. You cannot cancel a server while it is joining: the command may be adding it to the
 cluster. Let `make servers` finish first. If it loses the connection to the new server during the join, it waits up to two
-minutes for the command there to end, removes the server's temporary access to the cluster, and reports the failure only when
-the existing member is not adding a node any more. If it cannot check that, the server stays in **joining** and the next run
-tries again. To abandon a half join, follow [Remove a node](#remove-a-node) with
+minutes for the command there to end. Even if the command is still running after that wait, the installer removes the
+server's temporary access to the cluster. It reports the failure only once it can verify that the original member is no
+longer adding a node or has left the cluster. Otherwise, the server stays in **joining** and the next run tries again. A
+failed join can leave an even cluster without a QDevice. The installer reports this if it sees it after the join settles;
+if you abandon the join, follow the QDevice recovery instructions above.
+
+If the portal restarts during a test, check the leftovers before choosing **Retry**. The next test cleans up test VMs with the
+`pc-probe` tag and networks it can identify. It does not remove an untagged VM or a zone left without its network. Check
+Proxmox task history and SDN settings; remove those leftovers by hand only if you confirm they belong to the test.
+
+Cancellation skips cleanup if the installer already confirmed it. If cleanup was interrupted, a resumed or cancelled join
+can use a different inventory member only if that member has quorum and confirms the original member has left the cluster.
+The installer removes the old temporary key through the remaining member before resuming the join or finishing cleanup.
+To abandon a half join, follow [Remove a node](#remove-a-node) with
 `make remove-node NODE=pve4 INVENTORY=inventory/mysite`, then cancel in the console. The timer never removes a member,
 reinstalls a server or controls its power.
 

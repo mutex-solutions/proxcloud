@@ -87,11 +87,11 @@ func (s *HostService) EndDeadTests(ctx context.Context) error {
 	}
 	_, err := s.Runner.Store.db.Pool.Exec(ctx, `UPDATE metal_hosts SET state='stopped',reason=$1,updated_at=clock_timestamp(),
 test=(test-'step')||jsonb_build_object('state',$2::text,'message',$1::text,
-'left',jsonb_build_array('Possibly the VM pc-probe-host-'||left(machine_id,12)||' in pool '||$3::text||' and its network. The next test removes both.'))
+'left',jsonb_build_array('Check for VM pc-probe-host-'||left(machine_id,12)||' in pool '||$3::text||' and its SDN network or zone. The next test removes tagged test VMs and networks it can identify. Verify ownership before manually removing an untagged VM or a zone left without its network.'))
 WHERE state='testing' AND (test->>'started_at')::timestamptz <= clock_timestamp()-$4::interval
 AND service_id=$5 AND EXISTS(SELECT 1 FROM metal_machines WHERE id=metal_hosts.machine_id AND identity->>'site'=$6)
 AND EXISTS(SELECT 1 FROM metal_fence WHERE closed_at IS NULL AND server=`+databaseServer+`)`,
-		"The test did not end: the portal was restarted while it ran. Retry, then test again", hostTestError, pve.TemplatePool, HostTestEnds,
+		"The test did not end: the portal was restarted while it ran. Check what it left before retrying", hostTestError, pve.TemplatePool, HostTestEnds,
 		s.Runner.Wiring.ServiceID, s.Runner.Wiring.Site)
 	return err
 }

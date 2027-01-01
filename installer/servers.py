@@ -46,7 +46,7 @@ def play(site, step, server=None, pc_reason='', **extra):
             lines = output.splitlines(keepends=True)
 
         # Only assertions and the playbook's sanitized portal message may go back to the portal.
-        detail = ''
+        detail = advice = ''
         for line in lines:
             print(line, end='', flush=True)
             if line.startswith('TASK ['):
@@ -58,24 +58,28 @@ def play(site, step, server=None, pc_reason='', **extra):
                     continue
                 if 'assertion' in result or detail == 'Report the portal failure':
                     detail = result.get('msg', detail)
+            elif step == 'cleanup' and detail == 'Report the missing QDevice' and line.startswith('ok: [localhost] => {'):
+                advice = json.loads(line.partition(' => ')[2])['msg']
         if proc.wait():
             reason = step + ' failed' + (': ' + ' '.join(detail.split()) if detail else '')
             raise RuntimeError(reason[:500])
+        return advice
 
 
 def run(site):
     generated = site / 'generated'
     pending = generated / 'server-next.json'
     inventory = generated / 'server-next.yml'
+    previous = json.loads(pending.read_text()) if pending.exists() else {}
+    # A power loss can bypass finally between preparing the key and joining.
+    interrupted = previous.get('state') in ('installed', 'joining') and not previous.get('join_settled')
     with tempfile.TemporaryDirectory() as tmp:
         status = Path(tmp) / 'state'
         play(site, 'next', pc_server_status=str(status))
         state = status.read_text() if status.exists() else ''
     if state in ('cancelled', 'gone'):
-        # A power loss can bypass finally between preparing the key and joining.
-        previous = json.loads(pending.read_text())
-        if previous['state'] in ('installed', 'joining'):
-            play(site, 'cleanup', previous)
+        if interrupted:
+            play(site, 'cleanup', previous, pc_cancelled=True)
         inventory.unlink(missing_ok=True)
         pending.unlink(missing_ok=True)
     if state not in ('joining', 'testing', 'tested', 'open'):
@@ -85,13 +89,19 @@ def run(site):
     server = json.loads(pending.read_text())
     node = server['node']
     settled = state != 'joining'
+    advice = ''
     try:
         if state == 'joining':
+            if interrupted:
+                play(site, 'cleanup', server, pc_recovering=True)
+                server = json.loads(pending.read_text())
+            joined = False
             try:
                 play(site, 'prepare', server)
                 play(site, 'add-node', server)
+                joined = True
             finally:
-                play(site, 'cleanup', server)
+                advice = play(site, 'cleanup', server, pc_check_qdevice=not joined) or ''
                 settled = True
             play(site, 'test', server)
         if state in ('joining', 'testing'):
@@ -102,7 +112,8 @@ def run(site):
         inventory.unlink(missing_ok=True)
         pending.unlink()
     except (RuntimeError, OSError) as exc:
-        reason = f"{node}: {exc if isinstance(exc, RuntimeError) else 'installer file or program error'}"[:500]
+        reason = f"{node}: {exc if isinstance(exc, RuntimeError) else 'installer file or program error'}"
+        reason = reason[:499 - len(advice)] + ' ' + advice if advice else reason[:500]
         print(reason)
         if not settled:
             # After a stop the portal may forget the server, so no command may still be adding it to the cluster.
