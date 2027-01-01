@@ -37,9 +37,18 @@ const (
 	updateMiB      = 256
 )
 
-// rollsVaultEdge: the chart 0.5.1 has the edges of 0.5.0 (TestVaultChartMoveChangesOnlyTheVoters), and a later one counts
-// as one that replaces them until a test has compared it. The voters start only when the old pod is gone.
+// rollsVaultEdge: 0.5.1 leaves both edges alone and 0.5.2 changes only the public edge
+// (TestVaultChartMoveRenders). Assume later moves can also replace the private edge.
 func rollsVaultEdge(row PlanChange) bool { return row.From != "0.5.0" || row.To != "0.5.1" }
+
+func vaultNativeChartMove(row PlanChange) bool {
+	return row.To == "0.5.2" && (row.From == "0.5.0" || row.From == "0.5.1")
+}
+
+func (in *Installation) hasVaultNativeEdge() bool {
+	v := in.recordedVault()
+	return v != nil && v.Native != nil
+}
 
 // roomLeft is what a machine has left (systemRoom), and how much of the need is missing.
 func roomLeft(n map[string]any, cpu, memory, needCPU, needMiB int64) string {
@@ -49,12 +58,19 @@ func roomLeft(n map[string]any, cpu, memory, needCPU, needMiB int64) string {
 
 // updateRoomProblem says why an upgrade with these rows would stop at a new pod that no system machine has room for, else
 // empty. Without a system machine that is Ready and takes pods there is nothing to measure, and it says nothing.
-func updateRoomProblem(changes []PlanChange, nodes, pods []map[string]any) string {
+func (in *Installation) updateRoomProblem(changes []PlanChange, nodes, pods []map[string]any) string {
 	for _, p := range surgePods {
-		if !slices.ContainsFunc(changes, func(c PlanChange) bool {
+		i := slices.IndexFunc(changes, func(c PlanChange) bool {
 			return c.Name == p.row && c.Cluster != ClusterSeed && (c.Class == ClassChart || c.Class == ClassProviderImage) && (p.rolls == nil || p.rolls(c))
-		}) {
+		})
+		if i < 0 {
 			continue
+		}
+		if p.row == FeatureVault && vaultNativeChartMove(changes[i]) {
+			if !in.hasVaultNativeEdge() {
+				continue
+			}
+			p.miB = vaultNativeMiB
 		}
 		var left []string
 		fits := false
@@ -86,7 +102,7 @@ func (in *Installation) readUpdateRoom(ctx context.Context, wl *kamajik8s.Client
 	if err != nil {
 		return "", err
 	}
-	return updateRoomProblem(changes, nodes, pods), nil
+	return in.updateRoomProblem(changes, nodes, pods), nil
 }
 
 // roomForUpdates ends the run that begins an upgrade, in stage 1, when a pod of it would find no room: the upgrade has not

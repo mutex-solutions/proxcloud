@@ -507,7 +507,7 @@ own cadence). The OCI repository is `oci://ghcr.io/mutex-solutions/charts`.
 The [`release-tags` ruleset](../../docs/ci-release.md#intended-controls-and-the-current-settings) covers every prefix above,
 so no published tag can be moved or deleted.
 Use the chart's `version`, not `appVersion`, on a commit merged into `main` or `release/vX.Y`.
-Publishing either chart enables it at no site. The platform BOM pins Vault `0.5.1`. Ironic `0.1.1`
+Publishing either chart enables it at no site. The platform BOM pins Vault `0.5.2`. Ironic `0.1.1`
 (`sha256:e27b43964dd38e61f361f59dddccf2261dd15cdb9d1f64ef691c1719e25a3e72`) is in no BOM: the operator installs it.
 
 The app chart/BOM selects the stable release `v0.19.1` (after the first stable

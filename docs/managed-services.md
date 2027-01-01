@@ -4763,13 +4763,13 @@ record, the record of database chart 0.8.2, which new databases get, the three r
   and a mirror copy ends when its source is silent or too slow.
 - **Sandboxes and functions:** [sandbox 0.3.3](managed-sandbox.md) replaces the `node-setup` pods, one sandbox machine at a time, and the replicas of the proxy, one at a time. A
   connection to a sandbox or a function that is still open about two minutes later is cut once: the client must connect again. Running sandboxes and function instances stay.
-- **Vault:** chart 0.5.1. The run restarts no voter. Applications cannot log in through the workload edge until the voters run the new chart: with three voters use
-  **Restart the voters**, with one voter delete its pod and apply once more ([the steps](managed-vault.md#three-voters)).
+- **Vault:** chart 0.5.2. The run leaves the private edge and voters running, and replaces the public workload edge pod if enrolled. From 0.5.0, restart the voters after the upgrade: with three voters use
+  **Restart the voters**; with one voter delete its pod and apply again. From 0.5.1, no voter restart is needed. On either path, [renew an enrolled workload edge with a fresh bundle](managed-vault.md#three-voters) to restore access after the upgrade. The new pod limits each source IPv4 address to 64 connections.
 - **Customer Kubernetes clusters:** platform chart 0.1.12 gives the Kubernetes provider the right to patch KamajiControlPlanes. Within a minute the portal then
   lets Cluster API into the clusters with [Allowed API CIDRs](managed-k8s.md#kubernetes-api-access), and they get, scale and repair their workers again. Nothing restarts for it.
 - **Function builds** use a newer source helper, without a row in the plan. The helper of the candidate refuses every source archive that GitHub sends. Nothing restarts for it.
 
-From 0.19.x everything above for the candidate applies, with gateway 0.5.5, platform chart 0.1.12, database chart 0.8.2, registry chart 0.3.2, sandbox chart 0.3.3 and Vault chart 0.5.1 in place of 0.5.4, 0.1.11, 0.8.0, 0.3.0, 0.3.2 and 0.5.0. The customers' object store restarts once too.
+From 0.19.x everything above for the candidate applies, with gateway 0.5.5, platform chart 0.1.12, database chart 0.8.2, registry chart 0.3.2, sandbox chart 0.3.3 and Vault chart 0.5.2 in place of 0.5.4, 0.1.11, 0.8.0, 0.3.0, 0.3.2 and 0.5.0. The customers' object store restarts once too.
 The proxy of the sandboxes then does not keep its connections: they are cut once, as above.
 
 **To 0.19.1, with services gateway 0.5.2.** Upgrading the portal alone leaves the platform on its own charts. From 0.19.0 or
@@ -4983,7 +4983,7 @@ lists every difference. The upgrade is allowed when every difference is one of t
 | platform cluster `etcd.cpu` | chart | No component moves: from the BOM that first names a cluster chart whose control planes request CPU (that of 0.18.0) the customers' etcd requests it too, and its members are replaced for it ([Three members of etcd](#three-members-of-etcd)). A BOM that moves the chart of `kamaji-etcd` as well has only that row |
 | platform cluster `services-gateway` | chart | Only where a run has begun to install object storage. To 0.5.1, 0.5.2, 0.5.4 or 0.5.5 the gateway replaces its two pods one at a time ([what stops](#what-stops-and-for-how-long)). The address and certificate stay |
 | platform cluster `registry` | chart | Only where a run has begun to install the registry. To 0.2.0, 0.3.0, 0.3.1 or 0.3.2 its single pod restarts, and from 0.3.0 the mirror worker too, where mirrors are on. Retry pushes and pulls once it is back. The volume stays |
-| platform cluster `vault` | chart | Only on a platform with a [Vault](managed-vault.md). From 0.5.0 to 0.5.1 the run restarts nothing: the voters take the new chart when [the operator restarts them](managed-vault.md#three-voters), and applications cannot log in through the workload edge until then |
+| platform cluster `vault` | chart | Only on a platform with a [Vault](managed-vault.md). To 0.5.2 the run replaces only the public workload edge pod, if enrolled. From 0.5.0 the operator restarts the voters afterward; from 0.5.1 no voter restart is needed. [Renew the enrolled edge](managed-vault.md#three-voters) before applications can log in again |
 | `sandbox` on the platform or a separate cluster | chart | Only where sandboxes are built. From 0.2.7 to 0.3.0 the node setup, telemetry and template prepull pods restart. From 0.3.0 to 0.3.2 the node setup pods and the agent-sandbox controller restart. The proxy stays up in both. To 0.3.3 the node setup pods restart and the proxy's replicas are replaced one at a time: a connection still open about two minutes later is cut once |
 | platform cluster `objectstore.tmpDir` | chart | No component moves: from the BOM that first gives the two object stores a place for temporary files (that of 0.18.0) their pods have the variable `TMPDIR`, and both are replaced once for it ([The size of a large bucket](managed-object-storage.md#the-size-of-a-large-bucket)). In the plan only where a run has begun to install the stores, not where this apply is the first to ask for them |
 | platform cluster `objectstore.countIops` | chart | No component moves: from the BOM that first sets how many disk operations a second the customers' object store may use to count its buckets (the one after 0.20.0-rc.1) its pod has three more variables `RUSTFS_SCANNER_…` and is replaced once for them ([How long a count takes](managed-object-storage.md#how-long-a-count-takes)). Shown where `objectstore.tmpDir` would be. A move that brings both has only that row, because it is one restart |
@@ -5571,7 +5571,7 @@ cluster's own chart (`pc-platform`, 0.2.1 to 0.3.5, which renders the same objec
 After the tag, `release/v0.20` keeps `0.20.0-rc.1` as a previous BOM and returns to `0.20.0-dev`. Platforms installed
 by the candidate or upgraded to it can still apply settings with their own pins. With unchanged settings, upgrading
 from the candidate to a release with the same pins changes only the release record. `0.20.0-dev` is not an upgrade target.
-The branch BOM has since moved to services gateway 0.5.5, platform chart 0.1.12, database chart 0.8.2, registry chart 0.3.2, sandbox chart 0.3.3, Vault chart 0.5.1 and a newer source helper of function builds.
+The branch BOM has since moved to services gateway 0.5.5, platform chart 0.1.12, database chart 0.8.2, registry chart 0.3.2, sandbox chart 0.3.3, Vault chart 0.5.2 and a newer source helper of function builds.
 [What an upgrade from the candidate to a release with these pins does](#what-stops-and-for-how-long).
 
 With `0.19.0` as the target, from all three 0.18 BOMs the gateway moves to 0.5.1, the registry to 0.2.0 and the sandbox chart to 0.3.0

@@ -62,6 +62,12 @@ func TestApplyWithARunningVault(t *testing.T) {
 	slices.SortStableFunc(b.Components, func(x, y Component) int { return cmp.Or(cmp.Compare(x.Cluster, y.Cluster), x.Wave-y.Wave) })
 	b.Components = append(b.Components, *vaultBOM(t).Feature(FeatureVault))
 	chart := &b.Components[len(b.Components)-1].Chart
+	targetChart := *chart
+	candidate, ok := Lookup(previousSHA256["0.20.0-rc.1"])
+	if !ok {
+		t.Fatal("missing 0.20.0-rc.1 BOM")
+	}
+	*chart = candidate.Feature(FeatureVault).Chart
 	p := storeTLSPlatform(t, b, &StoreTLS{Mode: StoreTLSInternal}, nil, "")
 	p.upTo(stageWorkloadPlatform)
 	if end := p.until(30); end != "complete" {
@@ -110,7 +116,7 @@ func TestApplyWithARunningVault(t *testing.T) {
 	// The second one is the Retry of an Apply that failed.
 	for _, phase := range []string{PhaseReady, PhaseFailed} {
 		in := apply(phase, "complete")
-		if got := row(in); got.Version != "0.5.1" || !got.AppliedAt.After(*row(was).AppliedAt) || in.Status.Phase != PhaseReady || !in.vaultRuntimeMatches() {
+		if got := row(in); got.Version != "0.5.0" || !got.AppliedAt.After(*row(was).AppliedAt) || in.Status.Phase != PhaseReady || !in.vaultRuntimeMatches() {
 			t.Fatalf("after an apply from %s: %+v, %s", phase, got, in.Status.Phase)
 		}
 	}
@@ -119,8 +125,8 @@ func TestApplyWithARunningVault(t *testing.T) {
 		t.Fatalf("the Vault application: %v", values)
 	}
 
-	// A new chart is synced, but the voter goes on with the old one until its pod is made again.
-	chart.Version, chart.Digest = "0.5.2", "sha256:"+strings.Repeat("2", 64)
+	// From 0.5.0, the synced chart changes the voter template but not the running pod.
+	*chart = targetChart
 	name := "bao-" + was.ID
 	set := map[string]any{"metadata": map[string]any{"generation": 2}, "status": map[string]any{"observedGeneration": 2, "updateRevision": "new"}}
 	pod := func(revision string) map[string]any {
@@ -129,12 +135,24 @@ func TestApplyWithARunningVault(t *testing.T) {
 	}
 	p.wl.put("/apis/apps/v1/namespaces/vault/statefulsets/"+name, set)
 	p.wl.put("/api/v1/namespaces/vault/pods/"+name+"-0", pod("old"))
-	if in := apply(PhaseReady, "complete"); row(in).Version != "0.5.1" || in.vaultRuntimeMatches() || !strings.Contains(p.stage(stageDone).Message, "still runs chart 0.5.1") {
+	if in := apply(PhaseReady, "complete"); row(in).Version != "0.5.0" || in.vaultRuntimeMatches() || !strings.Contains(p.stage(stageDone).Message, "still runs chart 0.5.0") {
 		t.Fatalf("a sync counted as a rollout: %+v %q", row(in), p.stage(stageDone).Message)
 	}
 	p.wl.put("/api/v1/namespaces/vault/pods/"+name+"-0", pod("new"))
 	if in := apply(PhaseReady, "complete"); row(in).Version != "0.5.2" || !in.vaultRuntimeMatches() {
 		t.Fatalf("the rollout is not recorded: %+v", row(in))
+	}
+
+	// From 0.5.1 the pod still matches the voter template; no restart is needed.
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) {
+		for i := range in.Status.Components {
+			if c := &in.Status.Components[i]; c.Name == FeatureVault {
+				c.Version, c.Digest = "0.5.1", vaultChart051Digest
+			}
+		}
+	})
+	if in := apply(PhaseReady, "complete"); row(in).Version != "0.5.2" || !in.vaultRuntimeMatches() {
+		t.Fatalf("a current voter needs no restart: %+v", row(in))
 	}
 
 	// Another disk in the namespace, or the recorded one replaced or gone, stops the run before it writes.
