@@ -136,7 +136,7 @@ func (s *ghStep) grant(ctx context.Context, policy *Policy) (githubapp.Selection
 	if !ok || row.Generation != s.scope.Generation {
 		return githubapp.Selection{Installations: []githubapp.Installation{}}, nil
 	}
-	allowed, err := policy.StillManages(ctx, row.LinkedBy, s.project)
+	allowed, err := policy.HasProjectPermission(ctx, row.LinkedBy, s.project, rbac.ProjectCloudResourceManage)
 	if err != nil {
 		return githubapp.Selection{}, err
 	}

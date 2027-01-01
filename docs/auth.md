@@ -408,6 +408,8 @@ These rules keep the organization and the project role in step
   (`project.Service.CanAccess`) and every project permission (`project.Policy`) require
   a current membership of the project's organization, for an explicit project member
   and a project `OWNER` too. A project with no organization is reached by its members.
+  A project permission in a custom role counts only in the projects that its holder can
+  see: those they are in. Only an `OWNER` or `ADMIN` of the organization sees them all.
   So a project membership is given to members of the organization only:
   `POST /project/{id}/members`, the operator's `POST /admin/projects/manage` and the
   `userIds` of the operator's project create (`POST /admin/project`) answer `400` for
@@ -567,7 +569,7 @@ bounded by the SSO rule below.
   which the member list answers: the alias of the provider (`google`, `org-…`), `local` for the
   account's own password, `token` for a personal access token.
 - A project invitation is checked again for its sender at accept, as an organization one is:
-  `project:manage_members` on the project, and in an organization that requires SSO
+  `project:manage_members` on a project that the sender can see, and in an organization that requires SSO
   (`enforceSso`) `organization:manage_members` for an address outside its verified domains,
   the rule that also applies when it is sent. Without that right a project owner cannot bring
   an employee's private address into such an organization. An invitation from the operator

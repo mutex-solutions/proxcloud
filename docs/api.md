@@ -1795,14 +1795,16 @@ Project invitations (`/api/v1/project-invites`, customer realm):
 
 | Call | Who | Answer |
 |---|---|---|
-| `POST /invite` `{email, projectId}` | `project:manage_members` on the project; in an organization that requires SSO, also `organization:manage_members` for an address outside its verified domains (`403` otherwise) | `202` with the invitation: `id`, `email` (trimmed, ASCII letters in lower case), `projectId`, `expiresAt` (24 hours), `mailConfigured`, `inviteUrl` |
-| `GET /project/{projectId}` | a project admin sees every pending invitation of the project; another member of the project sees the ones they sent | `{mailConfigured, invites: [...]}`, each invitation as above |
+| `POST /invite` `{email, projectId}` | `project:manage_members` on a project that the caller can see; in an organization that requires SSO, also `organization:manage_members` for an address outside its verified domains (`403` otherwise) | `202` with the invitation: `id`, `email` (trimmed, ASCII letters in lower case), `projectId`, `expiresAt` (24 hours), `mailConfigured`, `inviteUrl` |
+| `GET /project/{projectId}` | a project admin (`project:manage_members` on a project that they can see) sees every pending invitation of the project; another member of the project sees the ones they sent | `{mailConfigured, invites: [...]}`, each invitation as above |
 | `DELETE /project/{projectId}/{inviteId}` | the same rule as the list | `200`; the link stops working and a queued mail is cancelled. An id the caller may not see is a `404`, as an id that does not exist |
 | `GET /mine` | the invitee | the pending invitations of the caller's verified email |
 | `GET /{token}`, `POST /accept/{token}`, `POST /decline/{token}` | the invitee | an account whose email the identity provider has verified as the invited one; otherwise `403` (the invited address masked, `k***@example.com`, when the account holds another one). No such pending invitation: `GET` `{}`, accept `404`, decline `202`. 30 lookups a minute per account, then `429`. Accept is `403` when the sender can no longer send it (the rule of `POST /invite`; not for an invitation of the operator console), and adds the organization and the project membership together or neither |
 
-A caller who is neither a project admin nor a member of the project gets the
-`404` of a project that does not exist on the list and the revoke.
+The people of a project see it, and so does an `OWNER` or `ADMIN` of its
+organization. Anybody else gets the `404` of a project that does not exist on the
+invite, the list and the revoke, also when their custom role holds
+`project:manage_members` or `project:*`: a role opens the projects its holder is in.
 `mailConfigured` is true when the invitation mail is handed to a mail gateway: a
 gateway is set (the SMTP integration or `PROXCLOUD_MAIL_SMTP_HOST` with
 `PROXCLOUD_MAIL_FROM`) and the durable invite outbox is off (it queues, and no
@@ -4960,15 +4962,15 @@ A `403` for a missing permission keeps its message and carries in `errors.detail
 
 | Field | Meaning |
 |---|---|
-| `code` | `permission_missing`: the caller's role does not hold the permission. `not_a_member`: the caller does not see the place, be it as a stranger or as a member of the organization who is not in the project. |
+| `code` | `permission_missing`: the caller's role does not hold the permission. `not_a_member`: the caller is not a member of the organization. |
 | `permission`, `description` | The missing key, and the key in words. Where a role would hold more than the caller's own (writing, giving, changing or removing it, the project role `OWNER` included), the first key the caller lacks. |
 | `project`, `organization` | Where it is missing. `project` is absent for an action on the organization itself. |
 | `role`, `roleIn` | The caller's own role, and where they have it: `organization`, `project` (a project `OWNER`) or `platform` (an operator, on `/api/v1/admin/**`). |
 | `grantedBy` | The built-in roles of the organization whose holders can give the caller a role with the permission. `ADMIN` is left out when it does not hold the permission, or does not hold all that the caller's role does: only an `OWNER` changes that role. |
 
 The details say which roles can help and never who holds them. The name of a project or an organization is the one its
-members read everywhere, whatever its owner called it. A caller who may not see the project gets the same `404` as for one that does not exist; on
-the few routes that answer such a caller `403`, only `code`, `permission` and `description` are there. MCP tools return
+members read everywhere, whatever its owner called it. A caller who may not see the project gets the same `404` as for one that does not exist. Where an
+organization answers somebody who is not in it `403`, only `code`, `permission` and `description` are there. MCP tools return
 the same body as their error text. An SSO refusal (`sso_*`), the E2B API and a caller of
 `/api/v1/admin/**` who is no operator get no such details.
 

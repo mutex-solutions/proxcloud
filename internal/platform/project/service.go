@@ -176,6 +176,11 @@ func (s *Service) ShowVersion(ctx context.Context) bool {
 // Save persists a project's fields other than its status (services from cloud bootstrap).
 func (s *Service) Save(ctx context.Context, p *Project) error { return s.repo.Save(ctx, p) }
 
+// errNoProject answers for a project that does not exist, and in the same words for one that the caller cannot see.
+func errNoProject(id string) error {
+	return httpx.NotFound(fmt.Sprintf("The project with id %s was not found. ", id))
+}
+
 // GetProject loads a project the user can access (CanAccess). Else 404.
 func (s *Service) GetProject(ctx context.Context, sub, id string) (*Project, error) {
 	return s.getProject(ctx, sub, id, "")
@@ -192,7 +197,7 @@ func (s *Service) getProject(ctx context.Context, sub, id, key string) (*Project
 		return nil, err
 	}
 	if !visible {
-		return nil, httpx.NotFound(fmt.Sprintf("The project with id %s was not found. ", id))
+		return nil, errNoProject(id)
 	}
 	return p, nil
 }
@@ -250,7 +255,7 @@ func (s *Service) GetProjectByID(ctx context.Context, id string) (*Project, erro
 		return nil, err
 	}
 	if p == nil {
-		return nil, httpx.NotFound(fmt.Sprintf("The project with id %s was not found. ", id))
+		return nil, errNoProject(id)
 	}
 	return p, nil
 }

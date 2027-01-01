@@ -154,7 +154,7 @@ func (h *Handler) runnerGrant(ctx context.Context, project *Project, gen string)
 	if row.Method != runnerProofMethod || row.LinkedBy == "" || row.GrantedAt.IsZero() || row.Revision == "" {
 		return row, proof, ghUnavailable
 	}
-	allowed, err := h.policy.StillManages(ctx, row.LinkedBy, project)
+	allowed, err := h.policy.HasProjectPermission(ctx, row.LinkedBy, project, rbac.ProjectCloudResourceManage)
 	if err != nil {
 		return row, proof, err
 	}
