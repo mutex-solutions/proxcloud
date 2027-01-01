@@ -956,11 +956,11 @@ func TestSSODefaultProjectsKeptClearedAndChecked(t *testing.T) {
 	}
 	r := chi.NewRouter()
 	sso.NewHandler(e.svc, org.NewPolicy(e.orgs), e.users, ssoIssuer, nil).Routes(r)
-	put := func(extra string) (int, []string) {
+	putAs := func(sub, extra string) (int, []string) {
 		t.Helper()
 		body := `{"protocol":"oidc","discoveryUrl":"` + e.kc.URL + `/x/.well-known/openid-configuration","clientId":"c","clientSecret":"s","enabled":true` + extra + `}`
 		req := httptest.NewRequest(http.MethodPut, "/organizations/"+a+"/sso", strings.NewReader(body))
-		req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "owner-a", Email: "owner@a.test", EmailVerified: true}))
+		req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: sub, Email: sub + "@a.test", EmailVerified: true}))
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		var out struct {
@@ -971,6 +971,7 @@ func TestSSODefaultProjectsKeptClearedAndChecked(t *testing.T) {
 		_ = json.Unmarshal(w.Body.Bytes(), &out)
 		return w.Code, out.Data.DefaultProjectIDs
 	}
+	put := func(extra string) (int, []string) { t.Helper(); return putAs("owner-a", extra) }
 	stored := func() []string {
 		t.Helper()
 		p, err := e.repo.ProviderForOrg(ctx, a)
@@ -998,6 +999,29 @@ func TestSSODefaultProjectsKeptClearedAndChecked(t *testing.T) {
 	if code, got := put(`,"defaultProjectIds":[]`); code != http.StatusOK || len(got) != 0 || len(stored()) != 0 {
 		t.Fatalf("[] must clear the list: %d %v stored %v", code, got, stored())
 	}
+
+	// Somebody who manages the roles and is in one project adds that one only. One that an owner chose stays in their save.
+	if _, err := e.orgs.InsertRole(ctx, &org.Role{OrganizationID: a, Name: "ROLES", Permissions: []string{rbac.OrganizationManageRoles}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.orgs.AddMember(ctx, a, "rolf", "ROLES"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.C("project").SetFieldsOne(ctx, pgdoc.M{"_id": "pa1"}, pgdoc.M{"memberships": []pgdoc.M{{"sub": "rolf", "role": "MEMBER"}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := putAs("rolf", `,"defaultProjectIds":["pa1","pa2"]`); code != http.StatusBadRequest || len(stored()) != 0 {
+		t.Fatalf("a project the caller cannot see: want 400, got %d, stored %v", code, stored())
+	}
+	if code, got := putAs("rolf", `,"defaultProjectIds":["pa1"]`); code != http.StatusOK || len(got) != 1 {
+		t.Fatalf("the caller's own project: %d %v", code, got)
+	}
+	if code, _ := put(`,"defaultProjectIds":["pa2"]`); code != http.StatusOK {
+		t.Fatalf("an owner sets a project they are not in: %d", code)
+	}
+	if code, got := putAs("rolf", `,"defaultProjectIds":["pa2","pa1"]`); code != http.StatusOK || len(got) != 2 || len(stored()) != 2 {
+		t.Fatalf("a save that keeps the owner's project: %d %v stored %v", code, got, stored())
+	}
 }
 
 // First sign-in joins the default projects that are still the organization's: one moved or deleted
@@ -1011,6 +1035,9 @@ func TestSSOProvisionDefaultProjectsStillInOrg(t *testing.T) {
 		if _, err := e.db.C("project").InsertOne(ctx, pgdoc.M{"_id": id, "organizationId": a, "name": id}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := e.orgs.AddMember(ctx, a, "actor", rbac.RoleAdmin); err != nil { // who configure saves as
+		t.Fatal(err)
 	}
 	ids := []string{"p1", "p2"}
 	p := e.configure(t, a, func(r *sso.PutRequest) { r.DefaultProjectIDs = &ids })

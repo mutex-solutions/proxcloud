@@ -301,21 +301,26 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 			return nil, httpx.BadRequest("Break-glass accounts must be owners of this organization")
 		}
 	}
+
+	p, err := s.Draft(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
 	if req.DefaultProjectIDs != nil && len(*req.DefaultProjectIDs) > 0 {
 		kept, err := s.orgs.ProjectIDsInOrg(ctx, orgID, *req.DefaultProjectIDs)
 		if err != nil {
 			return nil, err
 		}
+		seen, err := s.policy.VisibleProjectIDs(ctx, actor.Sub, orgID, *req.DefaultProjectIDs)
+		if err != nil {
+			return nil, err
+		}
+		// Nobody adds a project they cannot see. One that is in the list already stays: a save sends the whole list.
 		for _, id := range *req.DefaultProjectIDs {
-			if !slices.Contains(kept, id) {
+			if !slices.Contains(seen, id) && !(slices.Contains(kept, id) && slices.Contains(p.DefaultProjectIDs, id)) {
 				return nil, httpx.BadRequest("Project IDs do not belong to this organization: " + id)
 			}
 		}
-	}
-
-	p, err := s.Draft(ctx, orgID)
-	if err != nil {
-		return nil, err
 	}
 	if p.OperatorDisabled && req.Enabled {
 		return nil, httpx.Forbidden("This identity provider was disabled by the platform operator")

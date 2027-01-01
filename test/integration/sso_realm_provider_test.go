@@ -163,6 +163,9 @@ func TestSSORealmLevelSessionJoinsNothing(t *testing.T) {
 	if _, err := e.db.C("project").InsertOne(ctx, pgdoc.M{"_id": "p1", "organizationId": id, "name": "p1"}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := e.orgs.AddMember(ctx, id, "actor", rbac.RoleAdmin); err != nil { // who configure saves as
+		t.Fatal(err)
+	}
 	ids := []string{"p1"}
 	p := e.configure(t, id, func(r *sso.PutRequest) { r.DefaultProjectIDs = &ids })
 	if !p.AutoProvision {
