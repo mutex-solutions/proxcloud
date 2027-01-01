@@ -3395,6 +3395,8 @@ While the status of a provider is `DISABLED`, a request that makes or enlarges s
 
 - every `POST /api/v1/project/{id}/cloud` except a `KEYPAIR`, which belongs to the account. Restores and clones into a new server or database, imports of a server, images, networks and security groups are included;
 - an order of a physical server;
+- `POST /api/v1/project/{id}/s3-keys` for a new key. Listing, rotating and deleting existing keys still work;
+- `SET_QUOTA` on a bucket if it raises or removes either the byte limit or the object count limit, even if it lowers the other. Adding a limit to an unlimited bucket is allowed;
 - the actions `CREATE_SNAPSHOT`, `CREATE_BACKUP`, `ATTACH_PUBLIC_NETWORK`, `ADD_SUBNET`, `RETYPE`, `EXTEND` and `RESIZE_STORAGE`, and `SET_HA` on a cluster;
 - `RESIZE`, `SCALE_REPLICAS`, `SET_NODE_GROUPS`, `RESTORE_BACKUP` and `ROLLBACK_SNAPSHOT` when they ask for more than there is now, `SET_AUTOSCALE` of a database that turns it on or raises a maximum, and `SET_READ_ENDPOINT` with `enabled` `true`. Node groups are refused while the Kubernetes provider or the Proxmox provider of the workers is `DISABLED`.
 

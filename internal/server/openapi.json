@@ -10978,7 +10978,7 @@
       "$ref": "#/components/responses/Error"
      },
       "501": {"$ref": "#/components/responses/Error"},
-      "503": {"$ref": "#/components/responses/Error"},
+      "503": {"$ref": "#/components/responses/Error", "description": "Service unavailable. On a disabled object store, SET_QUOTA cannot raise or remove a bucket's byte or object count limit."},
      "default": {
       "$ref": "#/components/responses/Error"
      }
@@ -15012,7 +15012,7 @@
      "403": {"description": "Missing project:cloud_resource:api_access."},
      "404": {"description": "Project not found."},
      "409": {"description": "A key with this name exists (rotate it for a new secret), the project is deleting or suspended, or the object store reported a quota conflict."},
-     "503": {"description": "Cloud client or S3 keys not ready, or the object store is busy."},
+     "503": {"description": "Cloud client or S3 keys not ready, or the object store is busy or disabled. Disabling a store blocks new keys, not listing, rotation or deletion."},
      "default": {"$ref": "#/components/responses/Error"}
     }
    }

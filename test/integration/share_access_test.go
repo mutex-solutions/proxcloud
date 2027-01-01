@@ -18,6 +18,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
@@ -122,6 +123,52 @@ func (n *exportNAS) serve(t *testing.T, projectID string) string {
 	}))
 	t.Cleanup(srv.Close)
 	return srv.URL
+}
+
+// Queue two creates and a resize at the same project lock. Each fits alone, no two fit together.
+func TestShareQuotaSerializesCreatesAndResizes(t *testing.T) {
+	f := newSbxFixture(t, nil)
+	f.h.SetSDNLock(lock.New(f.db))
+	nas := &exportNAS{}
+	mustInsert(t, f.db, "externalService", pgdoc.M{"_id": "nas", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
+		"config": pgdoc.M{"provider": "truenas", "apiUrl": nas.serve(t, "pa"), "username": "u", "insecureTls": true, "parentDataset": "tank/shares", "defaultQuotaGiB": 10},
+		"secret": pgdoc.M{"apiKey": "k"}})
+	if _, err := f.db.C("project").SetByID(t.Context(), "pa", pgdoc.M{"services": []pgdoc.M{{"serviceId": "nas", "provider": "truenas"}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	mustInsert(t, f.db, "cloudResource", pgdoc.M{"_id": "network", "projectId": "pa", "type": cloud.TypeNetwork, "data": pgdoc.M{"network": pgdoc.M{"cidr": "192.0.2.0/24"}}})
+	mustInsert(t, f.db, "cloudResource", pgdoc.M{"_id": "data", "projectId": "pa", "serviceId": "nas", "type": cloud.TypeShare,
+		"externalId": "tank/shares/pa-data", "data": pgdoc.M{"share": pgdoc.M{"sizeBytes": 1 << 30}}})
+	mustInsert(t, f.db, "shedLock", pgdoc.M{"_id": "share-access-pa", "lockUntil": "2000-01-01T00:00:00Z"})
+	answers := make(chan int, 3)
+	order := func(path, body string) func() {
+		return func() {
+			code, out := f.do(sbxA, "POST", "/project/pa/cloud"+path, body)
+			if code != http.StatusOK && (code != http.StatusConflict || !strings.Contains(out, "Quota exceeded for file shares")) {
+				t.Errorf("%s: %d %s", body, code, out)
+			}
+			answers <- code
+		}
+	}
+	whileLocked(t, f.db, "shedLock", "share-access-pa",
+		order("/data/action", `{"action":"EXTEND","data":{"sizeGb":6}}`),
+		order("", `{"type":"SHARE","data":{"name":"one","protocol":"NFS","sizeGb":6}}`),
+		order("", `{"type":"SHARE","data":{"name":"two","protocol":"NFS","sizeGb":6}}`),
+		func() {
+			if len(answers) != 0 {
+				t.Error("a share order did not wait for the project lock")
+			}
+		})
+	close(answers)
+	accepted := 0
+	for code := range answers {
+		if code == http.StatusOK {
+			accepted++
+		}
+	}
+	if accepted != 1 {
+		t.Fatalf("accepted %d orders of 6 GiB under a 10 GiB quota, want 1", accepted)
+	}
 }
 
 type shareAccessFixture struct {

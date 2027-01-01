@@ -110,6 +110,16 @@ func TestS3KeyChangesOneAtATime(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Disabling the provider stops new users, not replacement or removal of an existing key.
+	if _, err := f.db.C("externalService").SetByID(ctx, "s3", pgdoc.M{"status": externalservice.StatusDisabled}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := f.do(sbxA, "POST", "/project/pa/s3-keys", `{"name":"backup"}`); code != http.StatusServiceUnavailable || !strings.Contains(body, locationOff) {
+		t.Fatalf("new key on disabled store: %d", code)
+	}
+	if code, body := f.do(sbxA, "GET", "/project/pa/s3-keys?serviceId=&secrets=false", ""); code != http.StatusOK || !strings.Contains(body, app.ID) {
+		t.Fatalf("list keys on disabled store: %d", code)
+	}
 	type call struct{ method, path string }
 	own, one := call{"POST", "/project/pa/s3-credentials/rotate"}, call{"POST", "/project/pa/s3-keys/" + app.ID + "/rotate"}
 	for _, c := range []struct {

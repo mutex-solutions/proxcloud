@@ -11,6 +11,7 @@ package project
 // to a principal — so they get their own REST endpoints.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -84,6 +85,10 @@ func decodeInto(data map[string]any, out any) error {
 func (h *Handler) failBucketFeature(w http.ResponseWriter, err error) {
 	if errors.Is(err, client.ErrBucketFeatureUnsupported) {
 		h.fail(w, httpx.BadRequest("This object storage does not offer this setting"))
+		return
+	}
+	if errors.Is(err, client.ErrBucketQuotaIncrease) {
+		h.fail(w, errLocationOff)
 		return
 	}
 	if errors.Is(err, client.ErrProjectQuotaExceeded) {
@@ -386,15 +391,9 @@ type s3KeyDTO struct {
 // x-service-id when it names a ceph service the project is attached to, otherwise pick the project's
 // ceph-s3 service. An x-service-id the project is not attached to is refused (#215): with two object
 // stores, falling back would hand out the keys of the other one.
-func (h *Handler) cephServiceOfProject(ctx context.Context, w http.ResponseWriter, p *Project, r *http.Request) (*client.Client, string, bool) {
-	isCeph := func(id string) bool {
-		es, err := h.esSvc.Get(ctx, id)
-		return err == nil && es != nil && es.IsObjectStore()
-	}
-	svcID := ""
+func (h *Handler) cephServiceOfProject(w http.ResponseWriter, r *http.Request, p *Project, newKey bool) (*client.Client, string, bool) {
+	// Unlike namedService, the S3 routes treat an empty serviceId as no choice.
 	explicit := ""
-	// Same explicit-choice rule as resolveServiceID: the header, else `?serviceId=`; an id the
-	// project is not attached to is refused before any client is built.
 	for _, id := range []string{r.Header.Get("x-service-id"), r.URL.Query().Get("serviceId")} {
 		if id == "" {
 			continue
@@ -407,27 +406,29 @@ func (h *Handler) cephServiceOfProject(ctx context.Context, w http.ResponseWrite
 			explicit = id
 		}
 	}
-	if explicit != "" && isCeph(explicit) {
-		svcID = explicit
-	}
-	if svcID == "" {
-		for _, id := range p.ServiceIDs() {
-			if isCeph(id) {
-				svcID = id
-				break
+	for _, id := range append([]string{explicit}, p.ServiceIDs()...) {
+		if id == "" {
+			continue
+		}
+		es, err := h.esSvc.Get(r.Context(), id)
+		if err != nil || !es.IsObjectStore() {
+			continue
+		}
+		if newKey {
+			if err := requireOffer(es, ""); err != nil {
+				h.fail(w, err)
+				return nil, "", false
 			}
 		}
+		cc, err := h.cephClientForProject(r.Context(), es, p, cmp.Or(p.ServiceRegion(id), h.defaultRegion))
+		if err != nil {
+			httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "cloud client not ready")
+			return nil, "", false
+		}
+		return cc, id, true
 	}
-	if svcID == "" {
-		h.fail(w, httpx.BadRequest("Project has no object storage service"))
-		return nil, "", false
-	}
-	cc, ok := h.tryTenantClient(ctx, p, svcID)
-	if !ok {
-		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "cloud client not ready")
-		return nil, "", false
-	}
-	return cc, svcID, true
+	h.fail(w, httpx.BadRequest("Project has no object storage service"))
+	return nil, "", false
 }
 
 // s3Credentials handles GET /project/{id}/s3-credentials → the project's OWN S3 keys + endpoints, i.e. the
@@ -447,7 +448,7 @@ func (h *Handler) s3Credentials(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, ErrProjectDeleting)
 		return
 	}
-	cc, svcID, ok := h.cephServiceOfProject(r.Context(), w, proj, r)
+	cc, svcID, ok := h.cephServiceOfProject(w, r, proj, false)
 	if !ok {
 		return
 	}
@@ -481,7 +482,7 @@ func (h *Handler) s3KeyList(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	_, svcID, ok := h.cephServiceOfProject(r.Context(), w, proj, r)
+	_, svcID, ok := h.cephServiceOfProject(w, r, proj, false)
 	if !ok {
 		return
 	}
@@ -553,7 +554,7 @@ func (h *Handler) s3KeyCreate(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, httpx.BadRequest(err.Error()))
 		return
 	}
-	cc, svcID, ok := h.cephServiceOfProject(r.Context(), w, proj, r)
+	cc, svcID, ok := h.cephServiceOfProject(w, r, proj, true)
 	if !ok {
 		return
 	}
@@ -618,7 +619,7 @@ func (h *Handler) s3CredentialsRotate(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	cc, svcID, ok := h.cephServiceOfProject(r.Context(), w, proj, r)
+	cc, svcID, ok := h.cephServiceOfProject(w, r, proj, false)
 	if !ok {
 		return
 	}
@@ -681,7 +682,7 @@ func (h *Handler) s3KeyRotate(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	cc, svcID, ok := h.cephServiceOfProject(r.Context(), w, proj, r)
+	cc, svcID, ok := h.cephServiceOfProject(w, r, proj, false)
 	if !ok {
 		return
 	}
@@ -732,7 +733,7 @@ func (h *Handler) s3KeyDelete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cc, svcID, ok := h.cephServiceOfProject(r.Context(), w, proj, r)
+	cc, svcID, ok := h.cephServiceOfProject(w, r, proj, false)
 	if !ok {
 		return
 	}

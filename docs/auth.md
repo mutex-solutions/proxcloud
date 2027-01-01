@@ -465,6 +465,8 @@ These rules keep the organization and the project role in step
   granting a role other than `MEMBER`, changing or removing a member who holds one, and
   creating, editing or deleting a custom role require that the role's permissions are
   all within the caller's own (`rbac.Covers`, compared on what the patterns expand to).
+  Custom role writes check the caller's current rights against both the existing and requested
+  permissions under the same lock as membership changes. A demotion that finishes first counts.
   `MEMBER` stays the role every member manager (`organization:manage_members`) may give
   and take. `ADMIN` and `*` gained `iam:manage`, and `ADMIN` `organization:audit` and the Vault permissions. A
   manager who covers their previous permissions can still revoke them, including pending

@@ -2604,8 +2604,10 @@ the setting off. The customer console tells a share's owner when the setting app
 **Actions:** `EXTEND {sizeGb}` (either direction, not below usage), `REFRESH_ACCESS`, `RESET_PASSWORD`. Delete removes
 the export, the SMB user and the dataset with its data. Project teardown does the same.
 
-**Quota and billing.** `defaultQuotaGiB` caps the sum of a project's allocated sizes, and one share is at most 1 PiB. The `share` billing resource has
-`size_gb` (used), `quota_gb` (allocated) and `protocol`; the seed bills `size_gb`.
+**Quota and billing.** `defaultQuotaGiB` caps the sum of a project's allocated sizes on this provider, and one share is at most 1 PiB.
+Creates (including shares for Kubernetes clusters) and resizes check and update that total one at a time. A request that
+would exceed the limit returns `409`. The `share` billing resource has `size_gb` (used), `quota_gb` (allocated) and `protocol`;
+the seed bills `size_gb`.
 
 ## RustFS S3 object storage
 
@@ -2855,6 +2857,10 @@ all funnel through it. Cached `ProjectID` is **not** proof of live ownership.
   to revoke.
 
 ### Customer surface
+
+While the object store is **Disabled**, customers can list, rotate and delete existing S3 keys, but cannot create
+new ones. They can add or lower a bucket limit, but cannot raise or remove either limit. A refusal returns
+[`503`](api.md#a-provider-that-is-disabled).
 
 Beyond bucket + object CRUD, buckets expose an S3 feature surface:
 

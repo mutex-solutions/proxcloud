@@ -32,6 +32,7 @@ To refuse every new order on a provider at once, open its **Configuration** tab,
 | New servers, volumes, networks, security groups, images, load balancers, clusters, databases, buckets, shares, DNS zones and sandboxes | Everything that runs. Customers can still see, stop and delete it. |
 | Restores and clones into a new server or database, and server imports | Work that was accepted before you disabled the provider. |
 | Snapshots, backups on request and public IPs | Deleting a snapshot, detaching a volume or a public IP. |
+| New S3 keys and changes that raise or remove a bucket's byte or object count limit | Listing, rotating and deleting existing keys, and setting or lowering limits. |
 | Larger servers, volumes and databases, more replicas, more or larger cluster nodes | Changes to a smaller size. Running clusters still replace nodes and scale within their maximum. |
 
 Running functions are the exception: they [stop when the sandbox provider is disabled](sandboxes.md).

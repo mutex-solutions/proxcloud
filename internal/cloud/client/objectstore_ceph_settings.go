@@ -169,10 +169,23 @@ func (b *cephBackend) SetBucketQuota(ctx context.Context, bucket string, maxSize
 	if err := checkBucketQuota(maxSizeBytes, maxObjects, enabled); err != nil {
 		return err
 	}
-	// Admin-by-name mutation → prove ownership first (finding F3): a stale/recycled name must not let this
-	// project set a quota on another project's bucket.
-	if _, err := b.adminBucketInfo(ctx, bucket); err != nil {
+	// Two reductions must not race and let the second one raise the first limit again.
+	if b.disabled && b.policyLock != nil {
+		work, release, err := b.policyLock(ctx, "ceph-quota:"+b.adminURL+"/"+bucket)
+		if err != nil {
+			return err
+		}
+		defer release()
+		ctx = work
+	}
+	// The same admin read proves ownership and gives both live limits.
+	st, err := b.adminBucketInfo(ctx, bucket)
+	if err != nil {
 		return err
+	}
+	old := st.BucketQuota
+	if b.disabled && old.Enabled && (raisesLimit(old.MaxSize, maxSizeBytes, enabled) || raisesLimit(old.MaxObjects, maxObjects, enabled)) {
+		return ErrBucketQuotaIncrease
 	}
 	size, objs := "-1", "-1"
 	if maxSizeBytes > 0 {

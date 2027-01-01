@@ -337,6 +337,54 @@ func TestLegacyRoleCanRevokeButNotGrantAdmin(t *testing.T) {
 	f.want("all", "DELETE", base+"/roles/"+root.ID, "", 200)
 }
 
+// The request passes the route check, then waits behind another change to the caller or the role.
+func TestRoleWritesUseCurrentPermissions(t *testing.T) {
+	for _, tc := range []struct{ name, method, body, manager, target string }{
+		{"create after losing grant", "POST", `{"name":"NEW","permissions":["project:create"]}`, rbac.OrganizationManageRoles, rbac.OrganizationRead},
+		{"edit after losing grant", "PUT", `{"permissions":["project:create"]}`, rbac.OrganizationManageRoles, rbac.OrganizationRead},
+		{"lost role management", "POST", `{"name":"NEW","permissions":["organization:read"]}`, rbac.OrganizationRead, rbac.OrganizationRead},
+		{"role now exceeds caller", "PUT", `{"description":"changed"}`, rbac.OrganizationManageRoles, rbac.ProjectCreate},
+		{"delete after losing grant", "DELETE", "", rbac.OrganizationManageRoles, rbac.ProjectCreate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAuthzFixture(t)
+			o := f.org("roles", map[string]string{"owner": rbac.RoleOwner, "manager": "MANAGER"})
+			manager, err := f.orgs.InsertRole(t.Context(), &org.Role{OrganizationID: o, Name: "MANAGER", Permissions: []string{rbac.OrganizationManageRoles, rbac.OrganizationRead, rbac.ProjectCreate}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			target, err := f.orgs.InsertRole(t.Context(), &org.Role{OrganizationID: o, Name: "TARGET", Permissions: []string{rbac.OrganizationRead}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := "/organizations/" + o + "/roles"
+			if tc.method != "POST" {
+				path += "/" + target.ID
+			}
+			done := make(chan int, 1)
+			err = f.orgs.InOrganization(t.Context(), o, func(ctx context.Context) error {
+				go func() {
+					code, _ := f.do("manager", tc.method, path, tc.body)
+					done <- code
+				}()
+				lockWaits(t, f.db, "role write", 1)
+				manager.Permissions = []string{rbac.OrganizationRead, tc.manager}
+				if err := f.orgs.SaveRole(ctx, manager); err != nil {
+					return err
+				}
+				target.Permissions = []string{tc.target}
+				return f.orgs.SaveRole(ctx, target)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if code := <-done; code != http.StatusForbidden {
+				t.Fatalf("role write: got %d, want 403", code)
+			}
+		})
+	}
+}
+
 // Let the description edit read the old wildcard, then commit the narrower permissions before its write.
 func TestRoleDescriptionDoesNotRestorePermissions(t *testing.T) {
 	f := newAuthzFixture(t)

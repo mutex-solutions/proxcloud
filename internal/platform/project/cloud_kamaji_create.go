@@ -1201,14 +1201,14 @@ func (h *Handler) kamajiNAS(ctx context.Context, proj *Project, d kamaji.Cluster
 // kamajiRWX gives a cluster its dataset on es: one ordinary share of the project, so it bills, counts against the
 // share quota and follows the project's addresses like any other.
 func (h *Handler) kamajiRWX(ctx context.Context, proj *Project, es *externalservice.ExternalService, clusterID string, sizeGiB int, in *kamaji.ClusterInfra) error {
-	if err := h.shareQuotaCheck(ctx, proj, es, "", sizeGiB); err != nil {
-		return err
-	}
 	unlock, err := h.lockShareAccess(ctx, proj.ID)
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	if err := h.shareQuotaCheck(ctx, proj, es, "", sizeGiB); err != nil {
+		return err
+	}
 	networks, err := h.shareNetworks(ctx, proj)
 	if err != nil {
 		return err
