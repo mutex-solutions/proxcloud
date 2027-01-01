@@ -123,6 +123,21 @@ func TestSpecValidate(t *testing.T) {
 	if err := good.ValidateCreate(d); err != nil {
 		t.Errorf("good labels and taints: %v", err)
 	}
+	for _, effect := range []string{"NoSchedule", "NoExecute", "PreferNoSchedule"} {
+		good.NodeGroups[1].Taints = []string{"dedicated=batch:" + effect}
+		if err := good.Validate(d); (err == nil) != (effect == "PreferNoSchedule") {
+			t.Errorf("last system group with %s: %v", effect, err)
+		}
+	}
+	good.NodeGroups[1].GPUs = &MachineGPUs{Taint: true}
+	if err := good.Validate(d); err == nil {
+		t.Error("a platform GPU taint also keeps system pods off the last group")
+	}
+	good = testSpec()
+	good.NodeGroups[0].Name = strings.Repeat("a", 64)
+	if err := good.Validate(d); err == nil {
+		t.Error("a node group name must fit in a Kubernetes label")
+	}
 	// The platform's own labels are refused for a new cluster only: one that has them already stays editable.
 	for _, k := range []string{"proxcloud.io/node-group", "topology.kubernetes.io/region", "topology.kubernetes.io/zone"} {
 		bad = testSpec()

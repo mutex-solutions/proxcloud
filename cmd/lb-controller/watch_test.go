@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/elliptic"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
@@ -10,15 +12,18 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/lbgw"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve/lbcerttest"
 )
 
 // apiServer is a tenant API server over HTTPS for the controller with its watches: the real client (kamajik8s) talks
@@ -55,7 +60,7 @@ type apiEvent struct {
 	objectDoc []byte
 }
 
-func newAPIServer(t *testing.T) *apiServer {
+func tenantHandler(t *testing.T) (*apiServer, http.Handler) {
 	a := &apiServer{t: t, objects: map[string]map[string]any{}, streams: map[chan struct{}]string{}, lists: map[string]int{}, watches: map[string]int{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/services", func(w http.ResponseWriter, r *http.Request) { a.collection(w, r, "services", "services/") })
@@ -132,6 +137,11 @@ func newAPIServer(t *testing.T) *apiServer {
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprint(w, `{}`)
 	})
+	return a, mux
+}
+
+func newAPIServer(t *testing.T) *apiServer {
+	a, mux := tenantHandler(t)
 	ts := httptest.NewTLSServer(mux)
 	t.Cleanup(ts.Close)
 	kc, err := kamajik8s.BuildKubeconfig("tenant", ts.URL, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ts.Certificate().Raw}), "admin-token")
@@ -391,6 +401,67 @@ func start(t *testing.T, a *apiServer, p *portal, c *controller) {
 }
 
 func readyNode(name, ip string) map[string]any { return node(name, ip, map[string]any{}) }
+
+func TestTenantKubeconfigRenewal(t *testing.T) {
+	a, mux := tenantHandler(t)
+	var renewed, watched atomic.Bool
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if renewed.Load() {
+			if r.TLS.PeerCertificates[0].Subject.CommonName != "new.example.org" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if r.URL.Path == "/api/v1/services" && r.URL.Query().Get("watch") == "1" {
+				watched.Store(true)
+			}
+		}
+		mux.ServeHTTP(w, r)
+	}))
+	ts.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert}
+	ts.StartTLS()
+	t.Cleanup(ts.Close)
+	path := t.TempDir() + "/kubeconfig"
+	mount := func(name string) []byte {
+		cert := lbcerttest.New(t, lbcerttest.EC(t, elliptic.P256()), time.Now().Add(time.Hour), name+".example.org")
+		encode := base64.StdEncoding.EncodeToString
+		ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ts.Certificate().Raw})
+		kc := fmt.Appendf(nil, `current-context: tenant
+contexts: [{name: tenant, context: {cluster: t, user: admin}}]
+clusters: [{name: t, cluster: {server: %q, certificate-authority-data: %q}}]
+users: [{name: admin, user: {client-certificate-data: %q, client-key-data: %q}}]`, ts.URL, encode(ca), encode([]byte(cert.Chain)), encode([]byte(cert.Key)))
+		if err := os.WriteFile(path+".next", kc, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path+".next", path); err != nil {
+			t.Fatal(err)
+		}
+		return kc
+	}
+	kc := mount("old")
+	var err error
+	if a.client, err = kamajik8s.New(string(kc)); err != nil {
+		t.Fatal(err)
+	}
+	const key = "services/shop/web"
+	a.set(key, map[string]any{"spec": lbSpec(Class, tcp(80, 30080))})
+	p := &portal{}
+	start(t, a, p, &controller{watching: true, kubeconfig: path, loaded: kc, interval: 50 * time.Millisecond, resync: 100 * time.Millisecond})
+	within(t, 3*time.Second, "old certificate and watch", func() bool {
+		return a.open("services") == 1 && slices.Contains(finalizers(a.get(key)), Finalizer)
+	})
+	renewed.Store(true)
+	mount("new")
+	ts.CloseClientConnections()
+	svc := a.get(key)
+	svc["spec"] = lbSpec(Class, tcp(8080, 30080))
+	a.set(key, svc)
+	within(t, 3*time.Second, "new certificate, watch and port", func() bool {
+		s := p.last().Services
+		return watched.Load() && len(s) == 1 && s[0].Ports[0].Port == 8080
+	})
+	a.remove(key)
+	within(t, 3*time.Second, "finalizer removed after renewal", func() bool { return a.get(key) == nil })
+}
 
 // The plan's figure for the controller's part of "a change is live within 15 s": with the times it ships with (a
 // turn a second after a change, the unchanged state every 30 s, 10 s while the portal builds), a new Service, a

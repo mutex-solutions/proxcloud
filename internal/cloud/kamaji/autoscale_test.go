@@ -353,6 +353,7 @@ func TestSettleUnpauses(t *testing.T) {
 		{"enabled and ready", long, 2, yes, time.Time{}, false},
 		{"a machine is not ready", long, 1, yes, time.Time{}, true},
 		{"not ready for half an hour", long, 1, yes, time.Now().Add(-31 * time.Minute), false},
+		{"first look before a newer pause", long, 1, yes, long.Add(-time.Hour), true},
 		{"disabled", long, 2, no, time.Time{}, true},
 		{"disabled for longer than the wait", long, 1, no, time.Now().Add(-31 * time.Minute), true},
 		{"the project cannot be read", long, 2, func(context.Context, string) (bool, error) { return true, errors.New("down") }, time.Time{}, true},
@@ -368,8 +369,9 @@ func TestSettleUnpauses(t *testing.T) {
 			t.Errorf("%s: %d writes, autoscaler %v", c.name, api.writes, dig(api.values(), "autoscaler"))
 		}
 		// A disabled project starts its clock again when it is enabled.
-		if _, kept := pausedSeen.Load(svc.pausedKey(asID)); kept != (c.name == "a machine is not ready") {
-			t.Errorf("%s: the first look is kept: %v", c.name, kept)
+		first, kept := pausedSeen.Load(svc.pausedKey(asID))
+		if kept != (c.name == "a machine is not ready" || c.name == "first look before a newer pause") || kept && first.(time.Time).Before(c.at) {
+			t.Errorf("%s: first look %v, kept: %v", c.name, first, kept)
 		}
 	}
 	api, svc := asService(asApp(paused(), long, asGroup("pve1=1", 1, 3, map[string]int{"pve1": 1}, map[string]int{"pve1": 3})), asMD("pve1", 2, 2))
@@ -382,6 +384,15 @@ func TestSettleUnpauses(t *testing.T) {
 		t.Errorf("%d writes beside a change that runs: %v", api.writes, err)
 	}
 	release()
+	// The list saw the old pause, but another replica started a new one before the lock was acquired.
+	listed := jsonCopy(api.apps["argocd/"+asID])
+	annotations := dig(api.apps["argocd/"+asID], "metadata", "annotations").(map[string]any)
+	annotations[AnnotationChangedAt] = time.Now().UTC().Format(time.RFC3339)
+	svc.settleAutoscale(ctx, asProject, asID, listed, api.mds)
+	if api.writes != 0 {
+		t.Fatal("a stale list ended a new pause during the suspension")
+	}
+	annotations[AnnotationChangedAt] = long.UTC().Format(time.RFC3339)
 	if _, err := svc.SyncProvider("r1", asProject).List(ctx); err != nil || api.writes != 1 {
 		t.Errorf("%d writes once the change is over: %v", api.writes, err)
 	}

@@ -2574,8 +2574,15 @@ A node group of `SET_NODE_GROUPS` has the shape of a node group at create: `root
 Kubernetes provider has a default root disk size (`config.cluster.rootVolumeGiB`), and a new group then gets the
 larger of that default and the flavor's disk. A group that already runs keeps the root disk size it has when the
 field is left out. Without a provider default a group without it answers `400`, at create too.
-From v0.20.0 a label or a taint that Kubernetes does not take answers `400`, at create and in `SET_NODE_GROUPS`
-([managed-k8s.md](managed-k8s.md#labels-and-taints-of-a-node-group)).
+From v0.20.0 create and `SET_NODE_GROUPS` return `400` for an invalid label or taint, or if every group has a
+`NoSchedule` or `NoExecute` taint. The group name and every `<cluster ID>-<group>-<image host>` label must fit in
+63 characters. `UPGRADE` checks this limit against the new images too (`400`). See [labels and taints](managed-k8s.md#labels-and-taints-of-a-node-group).
+
+`data.cluster.version` is the desired Kubernetes version. `data.cluster.cp_version`, when reported, is the live
+control plane version without a leading `v`. `UPGRADE` returns `409` until the control plane has observed the
+current generation and reports `Ready` on the desired version, or `503` if the portal cannot read it. Wait for
+that version before requesting the next minor.
+
 At API level 6, optionally send `data.expected.nodeGroups` as a copy of the resource row's
 `data.cluster.node_groups` from the last read. The baseline uses the **read** keys (`flavor_id`,
 `root_volume_gib`, `image_variant`); the requested replacement in `data.nodeGroups` still uses the

@@ -46,6 +46,18 @@ func TestKamajiWorkerPart(t *testing.T) {
 	}
 }
 
+func TestLBPassDueChecksSharedRow(t *testing.T) {
+	h := &Handler{}
+	h.lbPasses.Store("c1", lbPass{at: time.Now(), settled: true, digest: "original"})
+	// A pre-upgrade row, a pass by another replica, and a genuinely unchanged state.
+	for _, digest := range []string{"", "changed", "original"} {
+		lb := &loadBalancer{Cluster: &lbCluster{ID: "c1", SettledDigest: digest}}
+		if due := h.lbPassDue("c1", "original", lb); due != (digest != "original") {
+			t.Errorf("shared digest %q: due = %v", digest, due)
+		}
+	}
+}
+
 // A Machine can be deleting while its Node is still Ready and serving. Check the
 // actual pool, including selectors and the addresses the gateway will not admit.
 func TestLBClusterWorkerDrain(t *testing.T) {

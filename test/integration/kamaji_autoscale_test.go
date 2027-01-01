@@ -37,6 +37,16 @@ type scaleKube struct {
 	asked atomic.Int32
 }
 
+// This site applies control plane upgrades immediately.
+func (k *scaleKube) GetTenantControlPlane(ctx context.Context, ns, name string) (map[string]any, error) {
+	app, err := k.GetApplication(ctx, ns, strings.TrimSuffix(name, kamaji.ControlPlaneName("")))
+	if err != nil || app == nil {
+		return nil, err
+	}
+	values := app["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)["valuesObject"].(map[string]any)
+	return tenantPlane(values["kubernetesVersion"].(string), "Ready", 1), nil
+}
+
 func (k *scaleKube) ListApplications(ctx context.Context, ns, selector string) ([]map[string]any, error) {
 	k.asked.Add(1)
 	if k.hang.Load() {
@@ -277,6 +287,35 @@ func (r *scaleRig) overQuota() string {
 		r.t.Fatalf("the server create stopped before the quota: %s", body)
 	}
 	return ""
+}
+
+func TestClusterNodeGroupLabelsAndTaints(t *testing.T) {
+	r := newScaleRig(t, pgdoc.M{"servers": 10})
+	group := func(n int) string {
+		return fmt.Sprintf(`{"name":%q,"flavorId":"s2-medium","count":1,"rootVolumeGiB":30}`, strings.Repeat("a", n))
+	}
+	// pc-c-xxxxxxxx-<group>-pve1 is a label, including the host on a zero-replica pin.
+	if _, _, code, body := r.make("too-long", group(45)); code != 400 || !strings.Contains(body, "44 characters") || len(r.kube.apps) != 0 {
+		t.Fatalf("64-character label on create: %d %s", code, body)
+	}
+	row, id, code, body := r.make("fits", group(44))
+	if code != 200 {
+		t.Fatalf("63-character label on create: %d %s", code, body)
+	}
+	before, _ := json.Marshal(r.values(id))
+	for _, change := range []string{group(45), strings.TrimSuffix(group(44), "}") + `,"taints":["dedicated=batch:NoSchedule"]}`} {
+		if code, body := r.edit(row, change); code != 400 {
+			t.Fatalf("invalid group edit: %d %s", code, body)
+		}
+	}
+	r.set("externalService", "k8s", pgdoc.M{"config.cluster.versions": pgdoc.M{"1.35.10": "pve1=9200", "1.36.1": "pve1=9200,pve22=9201"}})
+	code, body = r.call(http.MethodPost, "/project/p1/cloud/"+row+"/action", `{"action":"UPGRADE","data":{"version":"1.36.1"}}`)
+	if code != 400 || !strings.Contains(body, "43 characters") {
+		t.Fatalf("upgrade with a longer host: %d %s", code, body)
+	}
+	if after, _ := json.Marshal(r.values(id)); string(before) != string(after) {
+		t.Fatal("a refused request changed the Application values")
+	}
 }
 
 func TestAutoscaledClusterQuota(t *testing.T) {

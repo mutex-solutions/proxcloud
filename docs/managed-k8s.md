@@ -440,6 +440,9 @@ sequenceDiagram
   **Bump** / **Bump all** on the provider page. The admin Bump was run on Proxmox
   (0.1.5 to 0.1.6 on the lab: ArgoCD synced the new pin, the workers stayed); the
   customer's *Apply platform update* has not been.
+- **Kubernetes upgrades** move one minor at a time, or to a newer patch of the same minor. Accepting a request
+  changes the desired version before the control plane runs it. The portal now waits for Kamaji to report that
+  version Ready before offering another target. An early `UPGRADE` returns `409` without changing the Application.
 - **A cluster behind the provider's chart** is shown where the move is offered, and nowhere else. The tenant
   console compares the cluster's `chart_version` with the provider's `kubernetesPlatformVersion` (the project's
   services list, `GET /api/v1/project/{id}/service`) and shows "Platform update available" with both versions on the cluster's
@@ -1068,6 +1071,17 @@ to 79 seconds while the platform's network agent was replaced beside it.
 
 ### Labels and taints of a node group
 
+Keep at least one group without `NoSchedule` or `NoExecute` taints, including the automatic GPU taint. Otherwise DNS
+and networking pods may never start and the workers may never become Ready. `PreferNoSchedule` is fine. Existing
+clusters are not changed automatically. If all groups have hard taints, remove those taints from one group or add
+an eligible group in your next node group edit. Create and edits that leave no eligible group return `400`.
+
+Group names must have 3 to 63 lowercase letters, digits or dashes, start with a letter and end with a letter or digit.
+The chart also uses `<cluster ID>-<group>-<image host>` as a label for every host that has the image, even with zero
+replicas. It must fit in 63 characters. For a new cluster that leaves 48 characters for the group and the longest host
+name together. Create, node group edits and Kubernetes upgrades check the resolved images and return `400` with the
+name limit if a label would be too long.
+
 Kubernetes checks the labels and taints of a node only when the worker starts, and a worker with a wrong one never joins. So from
 v0.20.0 the portal answers `400` at create and in `SET_NODE_GROUPS`, and names the label or taint, when
 
@@ -1239,7 +1253,8 @@ disable does the same a second time once the project is `DISABLED`, for what a m
 with an autoscaled group cannot be moved to a cluster chart below 0.2.0 (409): that chart renders nothing for it, so its
 autoscaler could not be stopped. After a resume the services sync, or a read of the
 cluster, starts the autoscaler again: at the earliest 10 minutes after the pause, when the project is enabled and every
-machine is ready, or 30 minutes after it was first found enabled.
+machine is ready, or 30 minutes after the project was first found enabled for this pause. Each API replica ignores
+observations from before the latest change to the Application values, including a new pause by another replica.
 
 **To look at it:** `kubectl -n pc-<projectId> logs deploy/<clusterId>-autoscaler`, and the
 `cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size` and `...-max-size` annotations of the cluster's
@@ -2152,7 +2167,9 @@ and the [optional read-only drain wait](#optional-worker-drain-wait) for its own
   it changed or not), and a pass over the pair costs about 16 Proxmox
   calls, so a PUT starts one only when the state is not the one the last pass applied, when that pass left the
   balancer unsettled (building, `DEGRADED`, an address still to give back), or when the last look at a settled
-  balancer is a minute old (`lbPassDue`; kept per API process, so the first PUT after a restart always starts one).
+  balancer is a minute old. The timer is local to each API process, but the digest of the last settled state is on
+  the shared balancer row. A rollback after another replica changed a Service starts a pass without waiting a minute.
+  Rows from older releases get a digest on their next settled pass.
   That look is what finds an appliance someone stopped: the other appliance takes the address within seconds, and the
   stopped one is started again within about 70 s (the provider sync starts it too). A quota raised for a Service
   refused `QuotaExceeded` is seen by the same look.
@@ -2284,6 +2301,10 @@ of its namespace on 6443 and the gateway's address and port (any address when th
 else: it reads objects the tenant writes from inside the cluster that also holds kamaji-etcd. The binary is the
 second one of the `proxcloud-api` image: no image, tag or workflow of its own.
 
+- Before each turn the controller checks the mounted tenant kubeconfig. Once the kubelet projects a renewal, the
+  controller replaces its API client and opens fresh watches without a pod restart. If it cannot read or parse the
+  file, it keeps the previous client and retries next turn. On an older cluster, **Update controller** installs
+  the new controller image.
 - A turn lists every Service and Node and PUTs the whole state, so a PUT never comes from a half-filled cache. When a
   turn comes depends on the cluster's chart.
   - **From chart 0.1.19 (`--watch`)** the controller watches the Services, the Nodes and the TLS Secrets its Services

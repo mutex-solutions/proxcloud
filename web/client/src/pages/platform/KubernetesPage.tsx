@@ -225,11 +225,14 @@ function AttentionBadge() {
 // The control plane replicas asked for do not all exist yet: until they do, it still stops with one machine. A row from
 // before the live count says nothing about it.
 const replicasMissing = (c: Cluster) => Number(c.cp_replicas_live) < Number(c.cp_replicas)
+// The desired version changes before Kamaji has rolled the control plane.
+const upgradePending = (c: Cluster) => c.cp_status === "Upgrading" ||
+  (!!c.cp_version && (c.cp_status !== "Ready" || c.cp_version !== String(c.version).replace(/^v/, "")))
 // Poll while the platform works on a cluster. One that needs attention is waiting for a person,
 // so it is read once a minute instead of every 15 s (see clusterBusy).
 // An autoscaled group changes its size on its own, so its cluster is read once a minute as well.
 function clusterPollMs(clusters: Cluster[]): number | false {
-  if (clusters.some((c) => clusterBusy(c) && !clusterAttention(c))) return 15000
+  if (clusters.some((c) => (clusterBusy(c) || upgradePending(c)) && !clusterAttention(c))) return 15000
   // So is one whose control plane replicas do not all exist: ArgoCD can call it healthy before the change is on it.
   const autoscaled = (c: Cluster) => ((c.node_groups as Cluster[]) ?? []).some((g) => g.autoscale === true)
   return clusters.some((c) => clusterAttention(c) || autoscaled(c) || replicasMissing(c)) ? 60000 : false
@@ -357,7 +360,7 @@ function limitsProblem(g: NodeGroupRow): string {
 function groupValid(g: NodeGroupRow): boolean {
   if (!g.name.trim() || !g.flavorId) return false
   // Mirrors the backend/chart rule: the group name becomes a Kubernetes object name.
-  if (!/^[a-z][a-z0-9-]+[a-z0-9]$/.test(g.name.trim())) return false
+  if (!/^[a-z][a-z0-9-]{1,61}[a-z0-9]$/.test(g.name.trim())) return false
   if (Number(g.rootDisk) < 1) return false
   if (g.autoscale) return !limitsProblem(g)
   return Number(g.count) >= 1
@@ -666,7 +669,7 @@ export default function KubernetesPage() {
         cell: ({ row, getValue }) => {
           const current = (getValue() as string) || ""
           const upgradable =
-            !!current && versionsFor(rowServiceId(row.original)).some((v) => isUpgradeTarget(current, v))
+            !!current && !upgradePending(cluster(row.original)) && versionsFor(rowServiceId(row.original)).some((v) => isUpgradeTarget(current, v))
           return (
             <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="font-mono text-sm">{current || "—"}</span>
@@ -1494,7 +1497,8 @@ function NodeGroupsEditor({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="grid gap-2">
               <Label htmlFor={`ng-name-${i}`}>Name</Label>
-              <Input id={`ng-name-${i}`} value={g.name} onChange={(e) => set(i, { name: e.target.value })} placeholder="workers" />
+              <Input id={`ng-name-${i}`} value={g.name} maxLength={63} onChange={(e) => set(i, { name: e.target.value })} placeholder="workers" />
+              <p className="text-xs text-muted-foreground">3–63 characters. The cluster ID, group and image host, joined with dashes, must also fit in 63.</p>
             </div>
             <div className="grid min-w-0 gap-2">
               <Label>Flavor</Label>
@@ -1594,6 +1598,7 @@ function NodeGroupsEditor({
             <div className="grid gap-2">
               <Label htmlFor={`ng-taints-${i}`}>Taints (key=val:Effect, comma-separated)</Label>
               <Input id={`ng-taints-${i}`} className="font-mono text-xs" value={g.taints} onChange={(e) => set(i, { taints: e.target.value })} placeholder="dedicated=batch:NoSchedule" />
+              <p className="text-xs text-muted-foreground">Keep one group without NoSchedule or NoExecute taints for DNS and networking.</p>
             </div>
           </div>
         </div>
@@ -1764,7 +1769,8 @@ function ClusterDetail({
   // every image variant the cluster's pools use, or the upgrade would 400 on the variant check. The image of a pool with
   // GPUs is looked up when it is needed and is in no list here: the server refuses the upgrade while there is none.
   const usedVariants = [...new Set(groups.filter((g) => !groupGpu(g)).map((g) => String(g.image_variant ?? "")).filter(Boolean))]
-  const upgradeTargets = versions.filter(
+  const upgrading = upgradePending(c)
+  const upgradeTargets = upgrading ? [] : versions.filter(
     (v) => isUpgradeTarget(current, v) && usedVariants.every((va) => variantsForVersion(v).includes(va)),
   )
   const [target, setTarget] = useState("")
@@ -1840,7 +1846,7 @@ function ClusterDetail({
     onSuccess: () => {
       toast.success(`Upgrade to ${target} started — control plane first, then node groups roll`)
       setUpgradeOpen(false)
-      onPatch({ version: target })
+      onPatch({ version: target, cp_status: "Upgrading" })
     },
     onError: (e: Error) => toast.error(e.message),
   })
@@ -1902,8 +1908,8 @@ function ClusterDetail({
             <Button size="sm" variant="outline" onClick={() => setRotateOpen(true)}>
               Rotate kubeconfig
             </Button>
-            <Button size="sm" variant="outline" onClick={() => setUpgradeOpen(true)}>
-              Upgrade
+            <Button size="sm" variant="outline" onClick={() => setUpgradeOpen(true)} disabled={upgrading}>
+              {upgrading ? "Waiting for control plane" : "Upgrade"}
             </Button>
             <Button size="sm" variant="outline" onClick={() => void openEdit()} disabled={reading}>
               Edit node groups
@@ -2345,7 +2351,9 @@ function ClusterDetail({
                 cluster stays as it is.
               </GpuNodesReplaced>
             ) : null}
-            {upgradeTargets.length === 0 ? (
+            {upgrading ? (
+              <p>Wait for the control plane to reach {current} and report Ready before starting another upgrade.</p>
+            ) : upgradeTargets.length === 0 ? (
               <p className="py-2 text-sm text-muted-foreground">
                 This cluster is up to date — none of the offered versions is a valid upgrade
                 from <span className="font-mono">{current || "the current version"}</span>. Upgrades go one minor

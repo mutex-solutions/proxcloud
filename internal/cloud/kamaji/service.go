@@ -1516,7 +1516,13 @@ func (s *Service) settleAutoscale(ctx context.Context, projectID, clusterID stri
 	unpaused, held := false, false
 	// The objects before the values, as in pruneMachineDeployments.
 	if mds, err = s.api.ListMachineDeployments(ctx, NamespaceFor(projectID), labelClusterName+"="+clusterID); err == nil {
-		err = s.patchClusterValuesGuarded(ctx, clusterID, s.pauseGuard(&held), func(_ context.Context, values map[string]any, _ string) error {
+		// Another replica may have paused the cluster again since the list. Use the locked read's timestamp.
+		var changedAt time.Time
+		guard := func(ctx context.Context, id string, app map[string]any) error {
+			changedAt = parseTime(digStr(app, "metadata", "annotations", AnnotationChangedAt))
+			return s.pauseGuard(&held)(ctx, id, app)
+		}
+		err = s.patchClusterValuesGuarded(ctx, clusterID, guard, func(_ context.Context, values map[string]any, _ string) error {
 			changed := false
 			if !held { // of a cluster with a physical worker only the pause may end
 				var groups []any
@@ -1525,7 +1531,7 @@ func (s *Service) settleAutoscale(ctx context.Context, projectID, clusterID stri
 				}
 				changed = SettleAnnouncers(values, readyNodes(clusterID, mds)) || changed
 			}
-			if paused && dig(values, "autoscaler", "paused") == true && s.unpausable(ctx, projectID, clusterID, mds) {
+			if dig(values, "autoscaler", "paused") == true && time.Since(changedAt) >= pauseHolds && s.unpausable(ctx, projectID, clusterID, mds, changedAt) {
 				autoscalerBlock(values)["paused"] = false
 				changed, unpaused = true, true
 			}
@@ -1636,7 +1642,7 @@ var pausedSeen sync.Map
 // unpausable reports whether the paused autoscaler of a cluster may start again: the project is enabled, on a fresh
 // read, and every machine asked for is ready, or unpauseAfter has passed since the first look. Nodes that come back from
 // a suspension are not ready at first, and an autoscaler would take them for broken or add machines for their pods.
-func (s *Service) unpausable(ctx context.Context, projectID, clusterID string, mds []map[string]any) bool {
+func (s *Service) unpausable(ctx context.Context, projectID, clusterID string, mds []map[string]any, changedAt time.Time) bool {
 	if s.ProjectEnabled == nil {
 		return false
 	}
@@ -1649,7 +1655,13 @@ func (s *Service) unpausable(ctx context.Context, projectID, clusterID string, m
 		pausedSeen.Delete(s.pausedKey(clusterID))
 		return false
 	}
-	first, _ := pausedSeen.LoadOrStore(s.pausedKey(clusterID), time.Now())
+	key := s.pausedKey(clusterID)
+	first, ok := pausedSeen.Load(key)
+	if !ok || first.(time.Time).Before(changedAt) {
+		// A pause is a values write. An older mark can belong to another suspension.
+		first = time.Now()
+		pausedSeen.Store(key, first)
+	}
 	unready := slices.ContainsFunc(mds, func(md map[string]any) bool {
 		want, _ := intAt(md, "spec", "replicas")
 		ready, _ := intAt(md, "status", "readyReplicas")

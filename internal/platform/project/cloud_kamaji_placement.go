@@ -1203,6 +1203,7 @@ type kamajiLive func() (now, most, unready map[string]map[string]int, err error)
 // kamajiPlacer is what a values patch of an existing cluster reads to place its node groups. Every read is a func, so
 // a patch that places nothing reads nothing, and the tests put a site in their place.
 type kamajiPlacer struct {
+	clusterID string
 	// unready counts, per group and node, the replicas that are asked for and not ready (nil when unknown).
 	unready func() map[string]map[string]int
 	// built is kamaji.Service.BuiltTemplates, nil when it could not be read. Read when a group's image may have to change.
@@ -1225,6 +1226,23 @@ type kamajiPlacer struct {
 	driverImage func(d kamaji.ClusterDefaults, version string) (string, error)
 }
 
+// The chart labels a MachineDeployment <cluster>-<group>-<node> for every image pin, even one with zero replicas.
+func kamajiGroupLabels(clusterID string, rendered []any) error {
+	for _, g := range kamaji.GroupPlacements(map[string]any{"nodeGroups": rendered}) {
+		limit := 63
+		for _, node := range g.Nodes() {
+			limit = min(limit, 63-len(clusterID)-len(node)-2)
+		}
+		if limit < 3 {
+			return httpx.BadRequest(fmt.Sprintf("node group %q: an image host name is too long for a Kubernetes label. Contact the operator", g.Name))
+		}
+		if len(g.Name) > limit {
+			return httpx.BadRequest(fmt.Sprintf("node group %q: use at most %d characters so the cluster, group and image host fit in a Kubernetes label", g.Name, limit))
+		}
+	}
+	return nil
+}
+
 // edit runs inside a values patch, after the node groups are rendered and their images settled: on a cluster whose
 // own chart reads machinePlacement it places rendered against prev, the groups the live values held. On an older
 // chart it writes no machinePlacement and reads nothing unless a group moves to newly used nodes, which is checked for
@@ -1235,6 +1253,9 @@ type kamajiPlacer struct {
 // the workers of a cluster and the quota are asked for it again. An edit that adds nothing to what the values held
 // passes the cap.
 func (p kamajiPlacer) edit(chartVersion, version string, prev []kamaji.GroupPlacement, values map[string]any, rendered []any) error {
+	if err := kamajiGroupLabels(p.clusterID, rendered); err != nil {
+		return err
+	}
 	if !kamaji.ChartHasPlacement(chartVersion) {
 		storage := digAnyStr(values, "proxmox", "storage")
 		next := kamaji.GroupPlacements(map[string]any{"nodeGroups": rendered})
@@ -1353,6 +1374,7 @@ func (p kamajiPlacer) checkClone(values map[string]any, rendered []any, chartVer
 func (h *Handler) kamajiPlacer(ctx context.Context, ks *kamaji.Service, compute *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource) kamajiPlacer {
 	clusterID := cr.ExternalID
 	return kamajiPlacer{
+		clusterID: clusterID,
 		quota: func(groups []kamaji.NodeGroup) error {
 			clusters, err := kamajiQuotaClusters(ctx, ks, pveQuotaLimits(proj, compute))
 			if err != nil {

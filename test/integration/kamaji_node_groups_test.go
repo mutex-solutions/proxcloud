@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/md5"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -684,6 +685,7 @@ type pruneKube struct {
 	kamaji.K8sAPI
 	mu      sync.Mutex
 	app     map[string]any
+	tcp     map[string]any
 	mds     []map[string]any
 	crs     map[string][]map[string]any // plural → objects (ListCRs)
 	deleted []string
@@ -712,8 +714,17 @@ func (k *pruneKube) ApplyApplication(_ context.Context, app map[string]any) erro
 func (k *pruneKube) SecretAnnotations(context.Context, string, string) (map[string]string, error) {
 	return nil, nil // made before the Proxmox provider was recorded
 }
+func tenantPlane(version, status string, observed int) map[string]any {
+	return map[string]any{
+		"metadata": map[string]any{"generation": 1},
+		"status": map[string]any{"observedGeneration": observed, "kubernetesResources": map[string]any{
+			"version": map[string]any{"version": version, "status": status},
+		}},
+	}
+}
+
 func (k *pruneKube) GetTenantControlPlane(context.Context, string, string) (map[string]any, error) {
-	return nil, nil
+	return k.tcp, nil
 }
 func (k *pruneKube) ListTenantControlPlanes(context.Context, string, string) ([]map[string]any, error) {
 	return nil, nil
@@ -925,8 +936,19 @@ func TestNodeGroupEditDeletesTheMachineDeploymentsItNoLongerRenders(t *testing.T
 	gone("a pin the version matrix has dropped", p+"pc-c-a-batch-pve1")
 
 	// An upgrade to a version whose image is on pve2 only, which has room. The group's MachineDeployment on pve1 stays, with its worker: the answer is the same.
+	kube.tcp = tenantPlane("v1.35.10", "Ready", 1)
 	code, body = act(`{"action":"UPGRADE","data":{"version":"1.36.6"}}`)
 	want("an upgrade that moves a group to another node", code, body, "UPGRADING", p+"pc-c-a-batch-pve1")
+	// A second request must not overwrite the intermediate minor before Kamaji has applied it.
+	before, _ := json.Marshal(kube.app)
+	for _, plane := range []map[string]any{kube.tcp, tenantPlane("1.36.6", "Upgrading", 1), tenantPlane("1.36.6", "Ready", 0)} {
+		kube.tcp = plane
+		code, body = act(`{"action":"UPGRADE","data":{"version":"1.37.2"}}`)
+		if after, _ := json.Marshal(kube.app); code != 409 || !strings.Contains(body, "1.36.6") || string(after) != string(before) {
+			t.Fatalf("overlapping upgrade with %v: %d %s", plane, code, body)
+		}
+	}
+	kube.tcp = tenantPlane("1.36.6", "Ready", 1)
 	// The sync controller asks for the second worker on pve2; both are replaced there and join one after the other.
 	for _, ready := range []int{0, 1} {
 		kube.set(md("pc-c-a-workers-pve2", of("pc-c-a", "workers")), 2, ready)

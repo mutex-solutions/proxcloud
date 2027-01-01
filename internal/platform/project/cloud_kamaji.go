@@ -365,11 +365,13 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 		defer release()
 		ctx, releaseImages := kamajiHoldImages(r.Context())
 		defer releaseImages()
-		placer := h.kamajiPlacer(ctx, ks, compute, proj, cr)
 		var hasGPUs bool
-		err = ks.PatchClusterChartValues(r.Context(), cr.ExternalID, func(values map[string]any, chartVersion string) error {
+		err = ks.PatchClusterChartValuesWithWork(ctx, cr.ExternalID, func(work context.Context, values map[string]any, chartVersion string) error {
+			if err := ks.CheckUpgradeReady(work, proj.ID, cr.ExternalID, digAnyStr(values, "kubernetesVersion")); err != nil {
+				return err
+			}
 			hasGPUs = len(kamaji.GPUNodeGroups(values)) > 0
-			return kamajiUpgradeValues(values, chartVersion, version, d, placer)
+			return kamajiUpgradeValues(values, chartVersion, version, d, h.kamajiPlacer(work, ks, compute, proj, cr))
 		})
 		if err != nil {
 			h.fail(w, err)

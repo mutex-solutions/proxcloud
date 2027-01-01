@@ -104,7 +104,7 @@ func main() {
 		log.Error("lb-controller: kubeconfig", "err", err)
 		os.Exit(1)
 	}
-	c := &controller{api: api, put: gw.put, defaultClass: *defaultClass, log: log,
+	c := &controller{api: api, kubeconfig: *kubeconfig, loaded: kc, put: gw.put, defaultClass: *defaultClass, log: log,
 		watching: *watch, interval: *interval, resync: resyncEvery, debounce: debounce, authGrace: authGrace}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
@@ -130,12 +130,18 @@ func main() {
 // lists every Node. With hundreds of nodes the heartbeats alone are a turn a second, which the debounce caps there.
 // If a cluster of that size shows it, wake only for what readNodes reads of a Node.
 func (c *controller) run(ctx context.Context) {
+	var stop context.CancelFunc
 	if c.watching {
-		c.wake, c.ctx = make(chan struct{}, 1), ctx
-		go c.api.WatchServices(ctx, c.changed("services"))
-		go c.api.WatchNodes(ctx, c.changed("nodes"))
+		c.wake = make(chan struct{}, 1)
 	}
 	for {
+		reloaded := c.kubeconfig != "" && c.reloadTenant()
+		if c.watching && (stop == nil || reloaded) {
+			if stop != nil {
+				stop()
+			}
+			stop = c.startWatches(ctx)
+		}
 		err := c.turn(ctx)
 		if err != nil && ctx.Err() == nil {
 			c.log.Warn("lb-controller: turn", "err", err)
@@ -160,6 +166,35 @@ func (c *controller) run(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// The kubelet updates the mounted Secret, not the client certificate in an existing transport.
+func (c *controller) reloadTenant() bool {
+	kc, err := os.ReadFile(c.kubeconfig)
+	if err != nil {
+		c.log.Warn("lb-controller: cannot read tenant kubeconfig, keeping previous client")
+		return false
+	}
+	if bytes.Equal(kc, c.loaded) {
+		return false
+	}
+	api, err := kamajik8s.New(string(kc))
+	if err != nil {
+		c.log.Warn("lb-controller: invalid tenant kubeconfig, keeping previous client")
+		return false
+	}
+	c.api, c.loaded = api, kc
+	c.log.Info("lb-controller: reloaded tenant kubeconfig")
+	return true
+}
+
+func (c *controller) startWatches(ctx context.Context) context.CancelFunc {
+	ctx, stop := context.WithCancel(ctx)
+	// The next turn starts the Secret and EndpointSlice watches it still needs under the same context.
+	c.ctx, c.secrets, c.endpoints = ctx, nil, nil
+	go c.api.WatchServices(ctx, c.changed("services"))
+	go c.api.WatchNodes(ctx, c.changed("nodes"))
+	return stop
 }
 
 // changed is what one watch calls: it asks for a turn. A watch that fails is said once per failure, not at each of
@@ -389,6 +424,8 @@ type tenantAPI interface {
 
 type controller struct {
 	api          tenantAPI
+	kubeconfig   string
+	loaded       []byte
 	put          func(context.Context, *lbgw.Request) (*lbgw.Answer, error)
 	defaultClass bool
 	log          *slog.Logger
