@@ -15,7 +15,7 @@ import {
   useCloudRight, useProjects, useProjectInit, useProjectServices, useSharedServers, useUIMenu, type CloudFeature,
 } from "@/lib/hooks"
 import { EmptyState } from "@/components/empty-state"
-import { holds, useOrg } from "@/pages/org/useOrg"
+import { holds, useAccess, useOrg } from "@/pages/org/useOrg"
 import { vaultBindings } from "@/pages/vault/bindings"
 import { useTheme, type ThemePref } from "@/lib/theme"
 import { Button } from "@/components/ui/button"
@@ -279,6 +279,26 @@ function NotForBasic({ pid, children }: { pid: string; children: ReactNode }) {
   return useOrg(pid).org?.currentUserRole === "Basic" ? null : children
 }
 
+// A component of its own, as Permitted. Somebody in the project without the right to read it has no menu (/init), and may
+// still have a server: the organization then says whether access is given here.
+function SharedServerItems({ pid }: { pid: string }) {
+  const navigate = useNavigate()
+  const { org } = useOrg(pid)
+  const servers = useSharedServers(!!useAccess(pid, org)).data
+  if (!servers?.length) return null
+  return (
+    <>
+      <DropdownMenuSeparator />
+      <DropdownMenuLabel className="text-eyebrow py-1">Servers shared with you</DropdownMenuLabel>
+      {servers.map((s) => (
+        <DropdownMenuItem key={s.id} onClick={() => navigate(`/shared-servers/${s.id}`)}>
+          <span className="truncate">{s.name}</span>
+        </DropdownMenuItem>
+      ))}
+    </>
+  )
+}
+
 export function AppShell() {
   const params = useParams()
   const { pid = "" } = params
@@ -314,7 +334,6 @@ export function AppShell() {
   // why, instead of the pages carrying on as if it worked (#216).
   const { data: init } = useProjectInit(pid)
   const menu = useUIMenu(pid)
-  const sharedServers = useSharedServers(!!menu.data?.access).data ?? []
 
   const email = auth.user?.profile.email
   const initial = (email ?? "?").slice(0, 1).toUpperCase()
@@ -357,17 +376,7 @@ export function AppShell() {
                       {p.id === pid && <Check className="ml-auto size-4" />}
                     </DropdownMenuItem>
                   ))}
-                  {sharedServers.length > 0 && (
-                    <>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuLabel className="text-eyebrow py-1">Servers shared with you</DropdownMenuLabel>
-                      {sharedServers.map((s) => (
-                        <DropdownMenuItem key={s.id} onClick={() => navigate(`/shared-servers/${s.id}`)}>
-                          <span className="truncate">{s.name}</span>
-                        </DropdownMenuItem>
-                      ))}
-                    </>
-                  )}
+                  <SharedServerItems pid={pid} />
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onClick={() => navigate(`/p/${pid}/org/projects`)}>
                     <FolderKanban className="mr-2 size-4" /> All projects

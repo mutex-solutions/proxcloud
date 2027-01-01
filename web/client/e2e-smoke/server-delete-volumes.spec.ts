@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
+import { MAY_ALL } from "./may-all"
 
 // Only the local preview may receive traffic. The session and API are synthetic Playwright responses;
 // DELETE only records the intended request and answers from this test's in-memory fixture.
@@ -74,7 +75,7 @@ async function serve(page: Page, baseURL: string, expected: string[], reply = as
     for (const project of projects) {
       const pid = project.id, projectPath = `/project/${pid}`
       if (path === projectPath) return ok(project)
-      if (path === `/init/${pid}`) return ok({ id: pid, menu: { items: { compute: { enabled: true } } }, features: { svc: ["serverRebuild"] } })
+      if (path === `/init/${pid}`) return ok({ ...MAY_ALL, id: pid, menu: { items: { compute: { enabled: true } } }, features: { svc: ["serverRebuild"] } })
       if (path === `/search/${pid}`) return ok(rows.filter((r) => r.projectId === pid).map((data) => ({ type: "SERVER", data })))
       if (path === `${projectPath}/cloud/action` && request.postDataJSON().action === "PUBLIC_IMAGES") return ok({ result: [{ id: "os", name: "Linux" }] })
       if (path === `${projectPath}/resource-types`) return ok([{ ...LOCATION, provider: "proxmox", resourceTypes: ["SERVER"] }])

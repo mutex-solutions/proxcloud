@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
+import { MAY_ALL } from "./may-all"
 
 // The Autoscale switch of a node group, on the production build: the create form and the editor of an existing cluster.
 // The session and the API are answered here; `cluster` is what the API returns at the next read.
@@ -27,6 +28,7 @@ async function open(page: Page, group: object, path: string, refuse?: { status: 
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: CORS })
     if (url === "/user") return ok({ id: "u-1", sub: "u-1", email: "pat@example.com" })
     if (url === "/project") return ok([{ id: "p1", name: "p1", status: "ENABLED", services: [at, compute] }])
+    if (url === "/init/p1") return ok(MAY_ALL)
     if (url === "/project/p1") return ok({ id: "p1", name: "p1", status: "ENABLED", services: [at, compute] })
     if (url === "/project/p1/service") return ok([{ id: "svc", type: "CLOUD", provider: "kamaji", status: "PUBLIC", kubernetesVersions: ["1.35.10"], kubernetesPlatformVersion: "0.2.0" }, { id: "pve", type: "CLOUD", provider: "proxmox", status: "PUBLIC" }])
     if (url === "/project/p1/resource-types") return ok([{ ...at, provider: "kamaji", resourceTypes: ["KUBERNETES_CLUSTER"] }, { ...compute, provider: "proxmox", resourceTypes: ["SERVER", "NETWORK"] }])

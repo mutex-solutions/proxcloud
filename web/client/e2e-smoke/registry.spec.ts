@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
+import { MAY_ALL } from "./may-all"
 
 // The registry page and retained access tokens on the production build. The session and the API are answered here.
 const ISSUER = "http://localhost:8090/realms/proxcloud"
@@ -42,7 +43,7 @@ async function open(page: Page, registry: object | undefined, path = "/p/p1/regi
     asked.push(call)
     const status = await failing(call)
     if (status) return route.fulfill({ status, headers: CORS, json: { errors: { code: status, message: "try again" } } })
-    const data = answers[call]
+    const data = call === "GET /init/p1" ? { ...MAY_ALL, ...(answers[call] as object) } : answers[call]
     return data ? route.fulfill({ headers: CORS, json: { data } }) : route.fulfill({ status: 404, headers: CORS, json: { errors: { code: 404, message: "not found" } } })
   })
   await page.goto(path)

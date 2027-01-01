@@ -204,7 +204,9 @@ function Members({ org, roles, grants, members, isLoading, err, mayOwn, orgProje
   const pid = useProjectId()
   const qc = useQueryClient()
   const viewer = useAuth().user?.profile.sub
-  const roleNames = useMemo(() => roles ? offeredRoles(roles, grants).map((r) => r.name) : ["OWNER", "ADMIN", "MEMBER"], [roles, grants])
+  // Who manages the members without organization:read may not list the roles: the built-in ones then.
+  const roleNames = useMemo(() => roles ? offeredRoles(roles, grants).map((r) => r.name)
+    : ["OWNER", "ADMIN", "MEMBER", ...(grants ? [BASIC] : [])], [roles, grants])
 
   // Project members for THIS project.
   const projectMembers = useQuery(projectMembersQuery(pid))

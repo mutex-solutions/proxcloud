@@ -81,7 +81,7 @@ if ((globalThis as { __mockAccessEmpty?: boolean }).__mockAccessEmpty) {
   db.accessGroups = []
 }
 function needAccessSwitch() {
-  if (!accessSwitches()?.grants) throw new ApiError(403, 403, "Access grants are not switched on.")
+  if (!accessSwitches()?.grants) throw new ApiError(403, 403, "The operator has not switched on access grants and groups.")
 }
 const personOf = (sub: string) => {
   const m = db.orgMembers.find((x) => x.sub === sub)

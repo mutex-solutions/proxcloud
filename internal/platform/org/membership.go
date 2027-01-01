@@ -266,12 +266,22 @@ func (r *Repo) SetAccessSwitches(read func(context.Context) (platformconfig.Acce
 	r.accessSwitches = read
 }
 
-func (r *Repo) accessGrantsEnabled(ctx context.Context) (bool, error) {
+// AccessSwitches is what the operator has switched on: nothing until SetAccessSwitches has wired the reader.
+func (r *Repo) AccessSwitches(ctx context.Context) (platformconfig.Access, error) {
 	if r.accessSwitches == nil {
-		return false, nil
+		return platformconfig.Access{}, nil
 	}
 	access, err := r.accessSwitches(ctx)
-	return access.Grants, httpx.AccessUnchecked(err)
+	return access, httpx.AccessUnchecked(err)
+}
+
+// RequireAccessGrants refuses while the operator's switch is off.
+func (r *Repo) RequireAccessGrants(ctx context.Context) error {
+	access, err := r.AccessSwitches(ctx)
+	if err == nil && !access.Grants {
+		return httpx.Forbidden("The operator has not switched on access grants and groups.")
+	}
+	return err
 }
 
 // RequireRoleEnabled checks new assignments. Existing memberships and SSO mappings can still use Basic.
@@ -279,11 +289,7 @@ func (r *Repo) RequireRoleEnabled(ctx context.Context, role string) error {
 	if role != rbac.RoleBasic {
 		return nil
 	}
-	on, err := r.accessGrantsEnabled(ctx)
-	if err == nil && !on {
-		return httpx.Forbidden("Access grants and groups are not switched on")
-	}
-	return err
+	return r.RequireAccessGrants(ctx)
 }
 
 // RequireKnownRole refuses a role that is neither built in nor a custom role of the organization with a 400

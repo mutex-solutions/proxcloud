@@ -17,8 +17,9 @@ function AccessLink({ org }: { org: Organization }) {
 
 // The way to access and groups of the organizations in which the person sees no project: the pages of those are under one.
 export function ManagedOrganizations() {
-  const orgs = useOrganizations()
-  const projects = useProjects()
+  // The start page shows this beside its own error: asking again on mount would put that page back to loading, for ever.
+  const orgs = useOrganizations({ retryOnMount: false })
+  const projects = useProjects({ retryOnMount: false })
   if (!projects.data || projects.error || orgs.error) return null
   return orgs.data?.filter((o) => o.access && !projects.data.some((p) => p.organizationId === o.id)).map((o) => <AccessLink key={o.id} org={o} />)
 }

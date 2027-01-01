@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
+import { MAY_ALL } from "./may-all"
 
 // What the console says about a bucket that somebody can use without a key, on the production build. The session and the
 // API are answered here.
@@ -21,7 +22,7 @@ async function openBucket(page: Page, access: typeof closed | null, refusal?: st
     "/user": { id: "u-1", sub: "u-1", email: "pat@example.com" },
     "/project": [project],
     "/project/p1": project,
-    "/init/p1": { id: "p1", menu: { items: { "object-store": { enabled: true } } } },
+    "/init/p1": { ...MAY_ALL, id: "p1", menu: { items: { "object-store": { enabled: true } } } },
     "/project/p1/resource-types": [{ provider: "rustfs", resourceTypes: ["BUCKET"], serviceId: "s3", serviceName: "Store", region: "sg1" }],
     "/project/p1/resource": [bucket],
     "/project/p1/cloud/b1": bucket,

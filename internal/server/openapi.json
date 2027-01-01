@@ -216,7 +216,7 @@
    },
    "Organization": {
     "type": "object",
-    "required": ["name", "customInfo", "projectCount", "memberCount", "currentUserPermissions"],
+    "required": ["name", "customInfo", "projectCount", "memberCount", "currentUserPermissions", "access"],
     "properties": {
      "id": {"type": "string"},
      "name": {"type": "string"},
@@ -229,7 +229,12 @@
      "projectCount": {"type": "integer", "minimum": 0},
      "memberCount": {"type": "integer", "minimum": 0},
      "currentUserPermissions": {"type": "array", "items": {"type": "string"}},
-     "ssoConfigured": {"type": "boolean", "description": "True when the organization has set up an identity provider and the caller holds organization:manage_members, otherwise absent."}
+     "ssoConfigured": {"type": "boolean", "description": "True when the organization has set up an identity provider and the caller holds organization:manage_members, otherwise absent."},
+     "access": {
+      "$ref": "#/components/schemas/AccessSwitches",
+      "required": ["grants", "workloadIdentity"],
+      "description": "What the operator has switched on, as in the project initializer. Both values are false when the configuration is absent or unreadable."
+     }
     }
    },
    "OrganizationMember": {

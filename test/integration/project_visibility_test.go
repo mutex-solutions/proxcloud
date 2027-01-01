@@ -206,6 +206,7 @@ func (f *authzFixture) everyProjectRoute(projects ...string) (routes []projectRo
 	t.Helper()
 	f.session = httpx.RequestContext{Issuer: "customer", Azp: "console", SSOScope: true, SignInExpiry: time.Now().Add(time.Hour)}
 	f.projH.SetProjectTokens(f.db.C("project_tokens"), 90)
+	f.projH.SetProjectMetrics(true)
 	f.projH.SetRegistryTokens(f.db.C("registry_tokens"))
 	f.projH.SetSandboxKeys(f.db.C("sandbox_api_keys"))
 	f.projH.SetSandboxTemplates(f.db.C("sandbox_templates"))

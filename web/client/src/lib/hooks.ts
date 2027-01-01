@@ -11,8 +11,9 @@ import type {
 } from "./types"
 import { isObjectProvider } from "./types"
 
-export function useProjects() {
+export function useProjects(options: { retryOnMount?: boolean } = {}) {
   return useQuery({
+    ...options,
     queryKey: ["projects"],
     queryFn: () => apiFetch<Project[]>("/project"),
   })

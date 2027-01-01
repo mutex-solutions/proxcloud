@@ -2497,7 +2497,8 @@ a guest bound to a provider. `GET /organizations/{id}/members` shows only
 
 `GET /organizations` and `GET /organizations/{id}` carry `ssoConfigured: true` when the organization has set up its own
 identity provider and the caller holds `organization:manage_members`. Otherwise the field is absent. The settings of the
-provider stay with `organization:manage_roles`.
+provider stay with `organization:manage_roles`. Both calls also carry `access: {grants, workloadIdentity}`, what the
+operator has switched on, for a caller who sees no project and so cannot read it from `GET /init/{projectId}`.
 
 Organization invitations (customer realm):
 

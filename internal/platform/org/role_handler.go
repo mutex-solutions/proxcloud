@@ -92,7 +92,8 @@ func (h *RoleHandler) listRoles(w http.ResponseWriter, r *http.Request) {
 		roleDtoFromStatic(rbac.RoleAdmin),
 		roleDtoFromStatic(rbac.RoleMember),
 	}
-	on, _ := h.roleSvc.repo.accessGrantsEnabled(r.Context())
+	access, _ := h.roleSvc.repo.AccessSwitches(r.Context())
+	on := access.Grants
 	if !on {
 		var err error
 		on, err = h.roleSvc.repo.members.Exists(r.Context(), pgdoc.M{"organizationId": orgID, "roles.0": rbac.RoleBasic})

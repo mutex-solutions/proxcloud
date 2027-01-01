@@ -1,5 +1,6 @@
 import { AxeBuilder } from "@axe-core/playwright"
 import { expect, test, type Page } from "@playwright/test"
+import { MAY_ALL } from "./may-all"
 
 // A project on two Proxmox clusters, on the production build. Both number their VMs from 100, so the server 101 of one
 // and the server 101 of the other are two servers: no page may join their rows by the number, or send it alone. The
@@ -51,13 +52,13 @@ async function open(page: Page, path: string, answers: Record<string, unknown> =
       const repos = answers[url.replace("&limit=1", "&limit=50")] as string[]
       return route.fulfill({ headers: CORS, json: { data: repos.slice(0, 1), paging: { total: repos.length } } })
     }
-    if (url in answers) return ok(answers[url])
+    if (url in answers) return ok(url === "/init/p1" ? { ...MAY_ALL, ...(answers[url] as object) } : answers[url])
     if (url === "/user") return ok({ id: "u-1", sub: "u-1", email: "pat@example.com" })
     if (url === "/project") return ok([project])
     if (url === "/project/p1") return ok(project)
     if (url === "/project/p1/service") return ok(["a", "b"].map((id) => ({ id, type: "CLOUD", status: "PUBLIC", provider: "proxmox" })))
     if (url === "/project/p1/resource-types") return ok(services.map((s) => ({ ...s, provider: "proxmox", displayName: `City ${s.serviceId}`, resourceTypes: ["SERVER", "VOLUME"] })))
-    if (url === "/init/p1") return ok({ features: { a: ["serverRebuild", "serverSnapshots"], b: ["serverRebuild", "serverSnapshots"] } })
+    if (url === "/init/p1") return ok({ ...MAY_ALL, features: { a: ["serverRebuild", "serverSnapshots"], b: ["serverRebuild", "serverSnapshots"] } })
     if (url.startsWith("/project/p1/quota-usage")) return ok({ serviceId: service, storage: {}, gpu: { limits: {}, usage: {} }, warnings: [] })
     if (url.startsWith("/project/p1/resource?")) {
       const params = new URL(request.url()).searchParams

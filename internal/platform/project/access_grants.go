@@ -36,17 +36,6 @@ func (h *Handler) accessGrants(w http.ResponseWriter, r *http.Request, atProject
 		return
 	}
 	ctx := r.Context()
-	if r.Method == http.MethodPost {
-		switches, err := h.svc.AccessSwitches(ctx)
-		if err != nil {
-			h.fail(w, httpx.AccessUnchecked(err))
-			return
-		}
-		if !switches.Grants {
-			h.fail(w, httpx.Forbidden("The operator has disabled new access grants."))
-			return
-		}
-	}
 	var g access.Grant
 	if atProject {
 		p, ok := h.project(w, r, u, rbac.ProjectManageMembers)
@@ -126,7 +115,7 @@ func decodeAccessGrant(r *http.Request, g *access.Grant) error {
 			(in.Level != "read" && in.Level != "operate") {
 			return httpx.BadRequest("A server grant requires a project, a resourceId and a level of read or operate.")
 		}
-	} else if len(rbac.TokenPermissions(in.Level)) == 0 {
+	} else if in.Level == "operate" || len(rbac.GrantPermissions(in.Level)) == 0 {
 		return httpx.BadRequest("Expected a level of read, manage or full.")
 	}
 	if in.ExpiresAt != nil {
@@ -234,6 +223,9 @@ func (h *Handler) writeAccessGrant(ctx context.Context, u *user.User, g access.G
 			return err
 		}
 		if !remove {
+			if err := h.svc.orgRepo.RequireAccessGrants(ctx); err != nil {
+				return err
+			}
 			if err := h.bindGrantPrincipal(ctx, u.Sub, &g); err != nil {
 				return err
 			}

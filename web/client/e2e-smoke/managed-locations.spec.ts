@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
+import { MAY_ALL } from "./may-all"
 
 const issuer = "http://localhost:8090/realms/proxcloud"
 const api = "http://localhost:8080/api/v1"
@@ -52,7 +53,7 @@ async function serve(page: Page, sites = ["west", "east"], extra = false) {
     if (path === "/user") return ok({ id: "u1", sub: "u1", email: "pat@example.com" })
     if (path === "/project") return ok([project])
     if (path === "/project/p1") return ok(project)
-    if (path === "/init/p1") return ok({ menu: { items: { kubernetes: { enabled: true }, database: { enabled: true } } } })
+    if (path === "/init/p1") return ok({ ...MAY_ALL, menu: { items: { kubernetes: { enabled: true }, database: { enabled: true } } } })
     if (path === "/project/p1/resource-types") return ok(locations.filter((l) => !omitted.has(l.serviceId)).map((entry) => ({
       ...entry, displayName: `City ${entry.location}`, serviceName: entry.serviceId,
       counts: Object.fromEntries([kube, db].map((type) => [type, rows.filter((r) => r.type === type &&

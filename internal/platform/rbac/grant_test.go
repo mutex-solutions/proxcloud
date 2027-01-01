@@ -105,6 +105,7 @@ func TestGrantsAddOnlyTheirKeys(t *testing.T) {
 		"read": {ProjectCloudResourceRead}, "manage": {ProjectCloudResourceRead, ProjectCloudResourceManage},
 		"full":    {ProjectCloudResourceRead, ProjectCloudResourceManage, ProjectCloudResourceAPIAcc},
 		"operate": {ProjectCloudResourceRead, ServerPower},
+		"metrics": nil, // a level of tokens alone
 	} {
 		if got := GrantPermissions(level); !slices.Equal(got, want) {
 			t.Fatalf("%s: %v, want %v", level, got, want)
@@ -123,7 +124,7 @@ func TestGrantsAddOnlyTheirKeys(t *testing.T) {
 					before, got := Decide(f, key), Decide(with, key)
 					grantable := key == ServerPower || slices.Contains(TokenPermissions("full"), key)
 					if GrantKey(key) != grantable || got.Allowed != (before.Allowed || slices.Contains(want, key)) ||
-						got.Visible != (before.Visible || grantable) || (!grantable || before.Allowed) && !reflect.DeepEqual(before, got) {
+						got.Visible != (before.Visible || grantable && want != nil) || (!grantable || before.Allowed) && !reflect.DeepEqual(before, got) {
 						t.Fatalf("%+v, grant %s, %q: before %+v, got %+v", who, level, key, before, got)
 					}
 				}

@@ -156,10 +156,8 @@ func (h *Handler) writeAccessGroup(ctx context.Context, u *user.User, orgID, act
 			return err
 		}
 		if action != audit.ActionDelete {
-			if on, err := h.svc.AccessSwitches(ctx); err != nil {
-				return httpx.AccessUnchecked(err)
-			} else if !on.Grants {
-				return httpx.Forbidden("Access grants and groups are not switched on")
+			if err := h.svc.orgRepo.RequireAccessGrants(ctx); err != nil {
+				return err
 			}
 		}
 		ev := projectEvent(u)

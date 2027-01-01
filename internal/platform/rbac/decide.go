@@ -88,9 +88,13 @@ func TokenPermissions(level string) []string {
 // ServerPower is internal to single-server grants, not a permission offered to roles.
 const ServerPower = "project:cloud_resource:power"
 
+// GrantPermissions has no keys for "metrics": only a token can be limited to the scrape.
 func GrantPermissions(level string) []string {
-	if level == "operate" {
+	switch level {
+	case "operate":
 		return []string{ProjectCloudResourceRead, ServerPower}
+	case "metrics":
+		return nil
 	}
 	return TokenPermissions(level)
 }

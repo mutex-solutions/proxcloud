@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
+import { MAY_ALL } from "./may-all"
 
 // Servers and node groups with a GPU, on the production build: which sizes and images the forms offer, what they say and
 // what they send. The session and the API are answered here.
@@ -69,7 +70,7 @@ async function open(page: Page, path: string, change: Partial<Site> = {}) {
     if (url === "/user") return ok({ id: "u-1", sub: "u-1", email: "pat@example.com" })
     if (url === "/project") return ok([project])
     if (url === "/project/p1") return ok(project)
-    if (url === "/init/p1") return ok({ features: { pve: ["serverRebuild"] } })
+    if (url === "/init/p1") return ok({ ...MAY_ALL, features: { pve: ["serverRebuild"] } })
     if (url === "/project/p1/service") {
       return ok([
         // The provider names a variant of its own for the version that runs and none for the next one, so the image of a GPU group is in no list.

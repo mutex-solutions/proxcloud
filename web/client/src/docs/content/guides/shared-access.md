@@ -4,7 +4,7 @@ Somebody can give you access to a project or to one server without making you a 
 
 ## Somebody gave you access
 
-Sign in with your own account. There is no invitation to accept.
+Sign in with your own account. If you are new to the organization, accept its invitation first. The access itself needs no acceptance.
 
 - **To a project:** it is in the project switcher like any other project.
 - **To one server:** it is in the project switcher under **Servers shared with you**. If you have no project, the start page lists it after you sign in.

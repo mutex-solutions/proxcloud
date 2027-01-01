@@ -37,7 +37,6 @@ type serverShare struct {
 func newServerShare(t *testing.T) *serverShare {
 	t.Helper()
 	f, o, p := grantAPI(t)
-	f.orgs.SetAccessSwitches(f.projSvc.AccessSwitches)
 	s := &serverShare{authzFixture: f, orgID: o, projectID: p, grants: "/project/" + p + "/grants", cloud: cloud.NewRepo(f.db)}
 	mustInsert(t, f.db, "externalService", pgdoc.M{"_id": "pve", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic, "config": pgdoc.M{"provider": "proxmox"}})
 	s.set("project", p, pgdoc.M{"name": "private-project", "services": []pgdoc.M{{"serviceId": "pve"}}})

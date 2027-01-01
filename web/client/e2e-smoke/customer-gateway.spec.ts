@@ -1,5 +1,6 @@
 import { AxeBuilder } from "@axe-core/playwright"
 import { expect, test, type Page } from "@playwright/test"
+import { MAY_ALL } from "./may-all"
 
 const issuer = "http://localhost:8090/realms/proxcloud"
 const api = "http://localhost:8080/api/v1"
@@ -42,7 +43,7 @@ async function serve(page: Page, { enabled = true, existing = false } = {}) {
     if (path === "/user") return ok({ id: "u1", sub: "u1", email: "user@example.com" })
     if (path === "/project") return ok([project])
     if (path === "/project/p1") return ok(project)
-    if (path === "/init/p1") return ok({ id: "p1", menu: {
+    if (path === "/init/p1") return ok({ ...MAY_ALL, id: "p1", menu: {
       items: { compute: { enabled: true }, network: { enabled: true }, kubernetes: { enabled: true } },
     }, features: { svc: ["publicIp", "serverImport", "runnerPreview", "subnets", ...(enabled ? ["customerGateway"] : [])] } })
     if (path === "/project/p1/service") return ok([
