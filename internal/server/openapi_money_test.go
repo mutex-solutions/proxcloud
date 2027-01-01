@@ -249,13 +249,12 @@ func TestOpenAPIMoneySavingsPromotionPricingShapes(t *testing.T) {
 			NoUpfrontTiers: []billing.SavingsPlanTierDto{{StartAmount: json.Number("100"), Discount: json.Number("10")}},
 			UpfrontTiers:   []billing.SavingsPlanTierDto{{StartAmount: json.Number("100"), Discount: json.Number("15")}},
 		}},
-		{"SavingsPlanBillingProfile", billing.SavingsPlanBillingProfile{}, billing.SavingsPlanBillingProfile{BillingProfileID: "bp1"}},
 		{"SavingsPlan", billing.SavingsPlanDto{}, billing.SavingsPlanDto{
 			ID: "sp1", Name: "Compute", Available: true, Description: "desc",
 			Targets:        []billing.SavingsPlanTarget{savingsTargetFilled},
 			SavingSchedule: []billing.SavingsPlanScheduleDto{{DurationMonths: 12, MaxAmount: json.Number("5000")}},
-			AccessMode:     "PUBLIC", BillingProfiles: []billing.SavingsPlanBillingProfile{{BillingProfileID: "bp1"}},
-			CreatedAt: &now, UpdatedAt: &now,
+			AccessMode:     "PUBLIC",
+			CreatedAt:      &now, UpdatedAt: &now,
 		}},
 		{"SavingsContract", billing.SavingsContractDto{}, billing.SavingsContractDto{
 			ID: "sc1", BillingProfileID: "bp1", Status: billing.SavingsStatusActive, SavingsPlanID: "sp1",

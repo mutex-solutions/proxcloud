@@ -642,7 +642,7 @@ export const savingsPlans: Doc[] = [
     name: "Storage savings 24m",
     available: false,
     description: "Long-term object storage commitment.",
-    accessMode: "PRIVATE",
+    accessMode: "SCOPED",
     targets: [{ resourceType: "OBJECT_STORAGE" }],
     savingSchedule: [
       {

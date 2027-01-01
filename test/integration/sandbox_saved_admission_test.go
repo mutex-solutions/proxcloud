@@ -213,3 +213,20 @@ func TestSavedAdmissionOrdinaryLiveAccessRemainsSupported(t *testing.T) {
 		t.Fatal("new autopause promise", c, b)
 	}
 }
+
+// A location without snapshots refuses for good: 403 to pause and fork (the fixed hold) and to a snapshot, never a 503,
+// which a client retries.
+func TestLocationWithoutSnapshotsRefusesFor403(t *testing.T) {
+	f, _, key, _ := newPauseFixture(t)
+	id := f.e2bCreate(key)
+	if _, err := f.db.C("externalService").SetByID(context.Background(), "sbx", pgdoc.M{"config.sandbox.buildStorage": pgdoc.M{}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/pause", "/fork"} {
+		code, body := f.e2b(key, http.MethodPost, "/sandboxes/"+id+path, `{}`)
+		requireHeld(t, code, body)
+	}
+	if code, body := f.e2b(key, http.MethodPost, "/sandboxes/"+id+"/snapshots", `{"name":"s"}`); code != 403 || !strings.Contains(body, "Build storage is not configured") {
+		t.Fatal(code, body)
+	}
+}

@@ -142,7 +142,12 @@ func (h *Handler) snapshotReason(c *e2bCaller) *templateReason {
 
 func (h *Handler) snapshotsOn(c *e2bCaller) error {
 	if reason := h.snapshotReason(c); reason != nil {
-		return e2bStatusErr{http.StatusServiceUnavailable, reason.Message}
+		// A location without snapshots stays one: 403, since a client retries a 503. Only a switched off provider may return.
+		status := http.StatusForbidden
+		if reason.Code == "provider_disabled" {
+			status = http.StatusServiceUnavailable
+		}
+		return e2bStatusErr{status, reason.Message}
 	}
 	return nil
 }
@@ -651,10 +656,10 @@ func (h *Handler) pauseSandbox(ctx context.Context, c *e2bCaller, id string) err
 	if err := h.savedLifecycleSourceScope(ctx, c, id); err != nil {
 		return err
 	}
-	if err := h.snapshotsOn(c); err != nil {
+	if err := savedLifecycleAdmission(c.ss.Config()); err != nil {
 		return err
 	}
-	if err := savedLifecycleAdmission(c.ss.Config()); err != nil {
+	if err := h.snapshotsOn(c); err != nil {
 		return err
 	}
 	if h.sbSafety != nil && ctx.Value(captureLockKey{}) != id {
@@ -1449,11 +1454,11 @@ func (h *Handler) e2bFork(w http.ResponseWriter, r *http.Request) {
 		e2bFail(w, err)
 		return
 	}
-	if err := h.snapshotsOn(c); err != nil {
+	if err := savedLifecycleAdmission(c.ss.Config()); err != nil {
 		e2bFail(w, err)
 		return
 	}
-	if err := savedLifecycleAdmission(c.ss.Config()); err != nil {
+	if err := h.snapshotsOn(c); err != nil {
 		e2bFail(w, err)
 		return
 	}

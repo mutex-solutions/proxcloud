@@ -43,6 +43,8 @@ accepted at a current site. Read the current boundaries below before following h
 
 **Managed pause/resume/fork is currently unavailable.** A fixed provider-wide saved-lifecycle capability is false: manual/native-abuse/automatic pause, paused CONNECT/wake, fork, and new AutoPause/AutoResume create promises fail closed before their lifecycle effects. There is no enable flag or test exception. The historical SB7 descriptions below document the earlier algorithm, not currently reachable restore-success behavior.
 
+On the E2B API pause and fork answer this `403` at every location, also at one without snapshot storage. Taking a named snapshot at a location that offers none answers `403` with the reason (`snapshotCaptureReason`). Neither is a `503`, which clients retry. Only a provider that is switched off answers `503`.
+
 Named snapshot capture/export and ordinary sandbox CREATE—including a pinned CREATE from a ready named snapshot—remain separate capabilities. Running CONNECT/GET/exec/timeout and explicitly authorized discard/teardown retain their existing authorization and uncertainty fences. Retained historical pause and expired internal-fork copies are not automatically discarded by a capability refusal. Existing source shutdownTime may still expire independently; retention does not extend TTL or guarantee that a source runs forever.
 
 See [saved-runtime admission and C4 safety guide](saved-runtime-admission.md) for exact ordering, truthful capability fields, compatibility limits, test transitions and the still-unimplemented source-lineage/old-Apply exclusion prerequisites. Dormant SnapshotProof correlations do not enable a restore or authorize registry GC.

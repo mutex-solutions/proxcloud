@@ -515,7 +515,8 @@ with their profile" listing is served by a hand-written `LEFT JOIN` from
 | `name`, `description`, `available` | string/bool | |
 | `targets` | array | `{resourceType, filters}` covered resources |
 | `savingSchedule` | array | duration/amount tiers (`durationMonths`, upfront/no-upfront tiers) |
-| `billingProfiles` | array | scoping `{billingProfileId}` |
+| `accessMode` | string | `PUBLIC` (default) / `SCOPED` |
+| `billingProfiles` | array | who a `SCOPED` plan is offered to, `{billingProfileId}`; none = nobody |
 
 **savingsContract**
 

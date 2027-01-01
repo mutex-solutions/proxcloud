@@ -308,8 +308,12 @@ func TestTemplateActionReasons(t *testing.T) {
 				response := httptest.NewRecorder()
 				handler(response, req.WithContext(context.WithValue(ctx, e2bCtxKey{}, caller)))
 				var refusal struct{ Message string }
-				if response.Code != 503 || json.Unmarshal(response.Body.Bytes(), &refusal) != nil || refusal.Message != reason.Message {
-					t.Errorf("%s: want 503 %q, got %d %s", action, reason.Message, response.Code, response.Body)
+				want := 503
+				if action == "snapshotCapture" && code != "provider_disabled" {
+					want = 403 // a lasting refusal: a client retries a 503
+				}
+				if response.Code != want || json.Unmarshal(response.Body.Bytes(), &refusal) != nil || refusal.Message != reason.Message {
+					t.Errorf("%s: want %d %q, got %d %s", action, want, reason.Message, response.Code, response.Body)
 				}
 			}
 			check("build", tc.build, `{"name":"app"}`, h.e2bTemplateRequestLocked)

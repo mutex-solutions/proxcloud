@@ -644,6 +644,10 @@ on("DELETE /admin/tax/:id", ({ params }) => {
 
 on("GET /admin/savings-plans", () => ({ data: db.savingsPlans }))
 
+on("GET /admin/savings-plans/:id", ({ params }) => ({
+  data: db.savingsPlans.find((p) => p.id === params.id) ?? notFound("Savings plan"),
+}))
+
 on("POST /admin/savings-plans", ({ opts }) => {
   const item = { id: db.nextId("sp"), available: true, ...((opts.body ?? {}) as Doc) }
   db.savingsPlans.push(item)

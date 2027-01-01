@@ -50,13 +50,3 @@ func (r *Repo) DeleteSavingsPlan(ctx context.Context, collection, id string) (in
 	}
 	return 0, nil
 }
-
-// AvailableSavingsPlans loads the plans marked available: the typed plans
-// (never nil). The caller applies isEligibleForBillingProfile.
-func (r *Repo) AvailableSavingsPlans(ctx context.Context, collection string) ([]billing.SavingsPlan, error) {
-	out := []billing.SavingsPlan{}
-	if err := r.c(collection).Find(ctx, pgdoc.M{"available": true}, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}

@@ -4,13 +4,22 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"reflect"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
+	"github.com/mutex-solutions/proxcloud/internal/platform/org"
+	"github.com/mutex-solutions/proxcloud/internal/platform/payment"
+	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
+	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -134,4 +143,109 @@ func TestSavingsContractsCreatedTogetherAreOne(t *testing.T) {
 		`{"savingsPlanId":"`+planID+`","durationMonths":12,"monthlyCommittedAmount":100,"startDate":"CURRENT_MONTH"}`); w.Code != http.StatusBadRequest {
 		t.Fatalf("operator's second contract: %d %s", w.Code, w.Body)
 	}
+}
+
+// A plan for some billing profiles is listed and sold to those only. To another organization it answers like a plan that
+// does not exist. An operator may give it to anybody by hand, and a contract goes on when its plan is withdrawn.
+func TestScopedSavingsPlanIsOfferedToItsProfilesOnly(t *testing.T) {
+	f := newAuthzFixture(t)
+	prices := pricing.NewRepo(f.db)
+	gw := func(*billing.Gateway) payment.Gateway { return &fakeGW{} }
+	org.NewBillingHandler(f.orgSvc, f.orgPolicy, f.billing, prices, billing.NewPayService(f.billing, prices),
+		payment.NewAddFundsService(f.billing, prices, gw), payment.NewRegisterCardService(f.billing, gw), nil, "", user.NewRepo(f.db), nil).Routes(f.router)
+	const iss, cid = "https://kc/realms/master", "admin"
+	admin := newAdminRouter(f.db, iss, cid, nil)
+	op := &httpx.RequestContext{Sub: "op-1", Issuer: iss, Azp: cid}
+
+	for _, c := range []struct{ owner, bp string }{{"ann", "bp-a"}, {"bob", "bp-b"}} {
+		orgID := f.org(c.owner, map[string]string{c.owner: rbac.RoleOwner})
+		mustInsert(t, f.db, "billingProfile", pgdoc.M{"_id": c.bp, "organizationId": orgID, "currency": "USD", "status": "ACTIVE"})
+	}
+	plan := func(name string, set pgdoc.M) string {
+		doc := savingsPlanDoc(t)
+		doc["name"] = name
+		for k, v := range set {
+			doc[k] = v
+		}
+		return mustInsertID(t, f.db, "savingsPlan", doc)
+	}
+	forA := []any{pgdoc.M{"billingProfileId": "bp-a"}}
+	public := plan("public", nil)
+	scoped := plan("scoped", pgdoc.M{"accessMode": "SCOPED", "billingProfiles": forA})
+	nobody := plan("nobody", pgdoc.M{"accessMode": "SCOPED"})
+	withdrawn := plan("withdrawn", pgdoc.M{"available": false, "accessMode": "SCOPED", "billingProfiles": forA})
+
+	names := func(body string) []string {
+		t.Helper()
+		var list struct{ Data []struct{ Name string } }
+		if err := json.Unmarshal([]byte(body), &list); err != nil {
+			t.Fatal(err, body)
+		}
+		out := []string{}
+		for _, p := range list.Data {
+			out = append(out, p.Name)
+		}
+		slices.Sort(out)
+		return out
+	}
+	for _, c := range []struct {
+		owner, bp string
+		want      []string
+	}{{"ann", "bp-a", []string{"public", "scoped"}}, {"bob", "bp-b", []string{"public"}}} {
+		code, body := f.do(c.owner, http.MethodGet, "/savings-plans?billingProfileId="+c.bp, "")
+		if code != 200 || !slices.Equal(names(body), c.want) || strings.Contains(body, "billingProfiles") {
+			t.Errorf("plans of %s: %d %s, want %v and no billing profiles", c.owner, code, body, c.want)
+		}
+		w := doAdmin(admin, op, http.MethodGet, "/admin/savings-plans/available/"+c.bp, "")
+		if w.Code != 200 || !slices.Equal(names(w.Body.String()), c.want) || strings.Contains(w.Body.String(), "billingProfiles") != (c.owner == "ann") {
+			t.Errorf("the operator's list for %s: %d %s, want %v", c.owner, w.Code, w.Body, c.want)
+		}
+	}
+
+	buy := func(planID string) string {
+		return `{"savingsPlanId":"` + planID + `","durationMonths":12,"monthlyCommittedAmount":100,"startDate":"CURRENT_MONTH"}`
+	}
+	missing, answer := f.do("bob", http.MethodPost, "/savings-contracts/bp-b", buy("no-such-plan"))
+	if missing != http.StatusNotFound {
+		t.Fatal(missing, answer)
+	}
+	for _, id := range []string{scoped, nobody, withdrawn} {
+		if code, body := f.do("bob", http.MethodPost, "/savings-contracts/bp-b", buy(id)); code != missing || body != answer {
+			t.Errorf("bob buys %s: %d %s, want the answer of a missing plan %d %s", id, code, body, missing, answer)
+		}
+		f.want("bob", http.MethodGet, "/savings-contracts/bp-b/"+id+"/eligible", "", http.StatusNotFound)
+	}
+	f.want("ann", http.MethodPost, "/savings-contracts/bp-a", buy(nobody), http.StatusNotFound)
+	f.want("ann", http.MethodPost, "/savings-contracts/bp-a", buy(withdrawn), http.StatusNotFound)
+	f.want("ann", http.MethodGet, "/savings-contracts/bp-a/"+scoped+"/eligible", "", http.StatusOK)
+	f.want("ann", http.MethodPost, "/savings-contracts/bp-a", buy(scoped), http.StatusOK)
+	f.want("bob", http.MethodPost, "/savings-contracts/bp-b", buy(public), http.StatusOK)
+
+	// By hand.
+	w := doAdmin(admin, op, http.MethodPost, "/admin/savings-contracts/bp-b", buy(scoped))
+	if w.Code != 200 {
+		t.Fatalf("the operator gives the plan to bob: %d %s", w.Code, w.Body)
+	}
+	if w := doAdmin(admin, op, http.MethodPost, "/admin/savings-contracts/bp-b", buy(withdrawn)); w.Code != 404 {
+		t.Errorf("the operator sells a withdrawn plan: %d %s", w.Code, w.Body)
+	}
+	// Bob's contract is his, whoever the plan is offered to.
+	id, _ := dataOf(t, w)["id"].(string)
+	f.want("bob", http.MethodPost, "/savings-contracts/bp-b/"+id+"/extend", "", http.StatusOK)
+
+	// The console changes the access of a plan: it reads the plan and sends it back whole, with its billing profiles.
+	path := "/admin/savings-plans/" + nobody
+	before := dataOf(t, doAdmin(admin, op, http.MethodGet, path, ""))
+	before["billingProfiles"] = []any{map[string]any{"billingProfileId": "bp-b"}}
+	body, err := json.Marshal(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := doAdmin(admin, op, http.MethodPut, path, string(body)); w.Code != 200 {
+		t.Fatalf("change the access: %d %s", w.Code, w.Body)
+	}
+	if after := dataOf(t, doAdmin(admin, op, http.MethodGet, path, "")); !reflect.DeepEqual(after, before) {
+		t.Errorf("the plan after the change: %v, want %v", after, before)
+	}
+	f.want("bob", http.MethodPost, "/savings-contracts/bp-b", buy(nobody), http.StatusOK)
 }

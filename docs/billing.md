@@ -1474,12 +1474,23 @@ same id for longer than that names a row its project's sync cannot retire: the l
 A **savings plan** (`billing.SavingsPlan`, table **`savingsPlan`**) is an
 admin-authored commitment offer: `savingSchedule[]` keyed by `durationMonths`,
 each with **upfront** and **no-upfront** discount **tiers** (`startAmount` →
-`discount`). `available` + `accessMode`/`billingProfiles` gate eligibility.
+`discount`). Who it is offered to (`SavingsPlan.OfferedTo`):
+
+| `accessMode` | Offered to |
+| --- | --- |
+| `PUBLIC`, or none | Every billing profile. |
+| `SCOPED` | The profiles in `billingProfiles` (`[{"billingProfileId": "..."}]`). Without a list, or with an empty one, nobody. |
+
+A plan with `available: false` is offered to nobody. The customer's list (`GET /savings-plans`) and the operator's
+`GET /admin/savings-plans/available/{billingProfileId}` show the same plans. The customer's list leaves
+`billingProfiles` out. Buying a plan that is not offered to the profile answers `404`, as for a plan that does not
+exist. An operator can still give any available plan to any profile by hand with
+`POST /admin/savings-contracts/{billingProfileId}`. Changing or withdrawing a plan leaves existing contracts as they are.
 
 A **savings contract** (`billing.SavingsContract`, table **`savingsContract`**)
 is a profile's accepted commitment. `CreateSavingsContract`:
 
-1. Resolve the available plan; reject a duplicate contract for the same plan,
+1. Resolve the plan, available and offered to the profile (else `404`); reject a duplicate contract for the same plan,
    **`ACTIVE`** or **`PENDING_PAYMENT`**. The commitment must be positive. The check and the
    insert run under one lock (`WithNewSavingsContract`), for the operator's create too, so
    requests that arrive together make one contract.
@@ -1858,7 +1869,8 @@ consume. Permissions are noted per area.
   rule.
 - **Savings plan / contract** (`savingsplan.go`, `savingscontract.go`, perms
   `admin:savings_plan:*`) — CRUD; contract create mirrors the client validation
-  (available plan, no duplicate ACTIVE, schedule/discount-tier resolution).
+  (available plan, no duplicate ACTIVE, schedule/discount-tier resolution), but may
+  give a `SCOPED` plan to a profile that is not on its list.
 - **Tax** (`tax.go`, perm `admin:tax:manage`) — create/update/delete; delete
   guards a rate that any profile is pinned to (`taxConfiguration`); update keeps the
   window fields and `rateLevels` that the body leaves out.

@@ -43,6 +43,9 @@ func TestSavingsPlanToDto(t *testing.T) {
 	raw, _ := json.Marshal(dto)
 	var top map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &top)
+	if _, shown := top["billingProfiles"]; shown {
+		t.Errorf("the customer's view names the billing profiles of the plan: %s", raw)
+	}
 	if string(top["available"]) != "true" {
 		t.Fatalf("available = %s", top["available"])
 	}
@@ -56,5 +59,32 @@ func TestSavingsPlanToDto(t *testing.T) {
 	_ = json.Unmarshal(sched[0]["upfrontTiers"], &tiers)
 	if string(tiers[0]["discount"]) != "0.1" || string(tiers[1]["startAmount"]) != "500" {
 		t.Fatalf("nested tier money must be unquoted: %v", tiers)
+	}
+}
+
+func TestSavingsPlanOfferedTo(t *testing.T) {
+	list := func(ids ...string) []SavingsPlanBillingProfile {
+		out := []SavingsPlanBillingProfile{}
+		for _, id := range ids {
+			out = append(out, SavingsPlanBillingProfile{BillingProfileID: id})
+		}
+		return out
+	}
+	for _, c := range []struct {
+		name string
+		plan SavingsPlan
+		want bool
+	}{
+		{"no access mode", SavingsPlan{}, true},
+		{"public", SavingsPlan{AccessMode: "PUBLIC"}, true},
+		{"public with a list", SavingsPlan{AccessMode: "PUBLIC", BillingProfiles: list("bp-2")}, true},
+		{"scoped, on the list", SavingsPlan{AccessMode: "SCOPED", BillingProfiles: list("bp-2", "bp-1")}, true},
+		{"scoped, not on the list", SavingsPlan{AccessMode: "SCOPED", BillingProfiles: list("bp-2")}, false},
+		{"scoped, empty list", SavingsPlan{AccessMode: "SCOPED", BillingProfiles: list()}, false},
+		{"scoped, no list", SavingsPlan{AccessMode: "SCOPED"}, false},
+	} {
+		if got := c.plan.OfferedTo("bp-1"); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
 	}
 }

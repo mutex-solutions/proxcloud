@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -334,11 +335,10 @@ func (r *Repo) SuspensionConfiguration(ctx context.Context) (*pricing.BillingAut
 	return cfg.SuspensionConfiguration, nil
 }
 
-// AvailableSavingsPlans — the savings plans available to a billing profile.
-// The full access-mode SELECTION (public + scoped-to-profile) is a refinement; {available:true}
-// matches the seed reality (empty). Returns the typed plans for SavingsPlanToDto.
-func (r *Repo) AvailableSavingsPlans(ctx context.Context) ([]SavingsPlan, error) {
-	return findTyped[SavingsPlan](ctx, r.savingPlans, pgdoc.M{"available": true})
+// AvailableSavingsPlans loads the available savings plans that are offered to the billing profile (SavingsPlan.OfferedTo).
+func (r *Repo) AvailableSavingsPlans(ctx context.Context, bpID string) ([]SavingsPlan, error) {
+	plans, err := findTyped[SavingsPlan](ctx, r.savingPlans, pgdoc.M{"available": true})
+	return slices.DeleteFunc(plans, func(p SavingsPlan) bool { return !p.OfferedTo(bpID) }), err
 }
 
 // SavingsContractByID loads one savings contract by id → 404. nil if absent / bad id.
@@ -360,12 +360,12 @@ func (r *Repo) ExistsActiveSavingsContract(ctx context.Context, planID, bpID str
 	})
 }
 
-// AvailableSavingsPlanByID loads a savings plan by id, only when it's marked available.
-// nil if absent or not available (the handler maps to 404).
-func (r *Repo) AvailableSavingsPlanByID(ctx context.Context, id string) (*SavingsPlan, error) {
+// AvailableSavingsPlanByID loads a savings plan by id, only when it's available and offered to the billing profile.
+// nil otherwise: the handler answers 404 for each, so a customer cannot tell that a plan exists for somebody else.
+func (r *Repo) AvailableSavingsPlanByID(ctx context.Context, id, bpID string) (*SavingsPlan, error) {
 	var p SavingsPlan
 	found, err := r.savingPlans.FindOne(ctx, pgdoc.M{"_id": id, "available": true}, &p)
-	if err != nil || !found {
+	if err != nil || !found || !p.OfferedTo(bpID) {
 		return nil, err
 	}
 	return &p, nil
