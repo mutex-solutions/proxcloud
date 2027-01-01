@@ -33,6 +33,7 @@ type syncVM struct {
 	extra           []string // what its running guest reports on top of own: a pair's address on the master, a container bridge
 	role            string   // an appliance's keepalived state while it runs
 	starts          int
+	rules           []map[string]any // its firewall rules: the load balancer pass reads back what it wrote
 }
 
 // syncWire is one Proxmox cluster with two project pools, as far as a services sync and the load balancer pass reach:
@@ -99,7 +100,21 @@ func (f *syncWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				cfg["net1"] = "virtio=" + mac(1) + ",bridge=vmbr1"
 			}
 			write(cfg)
-		case "GET pending", "GET snapshot", "GET firewall/rules", "GET firewall/ipset/ipfilter-net1":
+		case "GET firewall/rules":
+			out := []any{}
+			for i, rule := range vm.rules {
+				rule["pos"] = i
+				out = append(out, rule)
+			}
+			write(out)
+		case "POST firewall/rules": // Proxmox puts a new rule on top
+			rule := map[string]any{"enable": 1}
+			for _, k := range []string{"type", "action", "proto", "source", "dest", "dport", "sport", "comment"} {
+				rule[k] = r.Form.Get(k)
+			}
+			vm.rules = slices.Insert(vm.rules, 0, rule)
+			write(nil)
+		case "GET pending", "GET snapshot", "GET firewall/ipset/ipfilter-net1":
 			write([]any{})
 		case "GET firewall/ipset":
 			write([]any{map[string]any{"name": "ipfilter-net1"}})
@@ -136,7 +151,7 @@ func (f *syncWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				holds = 1
 			}
 			write(map[string]any{"exited": 1, "exitcode": 0, "out-data": fmt.Sprintf("%s 1 %d 1", vm.role, holds)})
-		case "POST agent/file-write", "POST firewall/rules", "POST firewall/ipset/ipfilter-net1", "PUT firewall/options", "PUT config":
+		case "POST agent/file-write", "POST firewall/ipset/ipfilter-net1", "PUT firewall/options", "PUT config":
 			write(nil)
 		default:
 			if r.Method != http.MethodGet {

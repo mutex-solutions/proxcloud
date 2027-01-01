@@ -185,7 +185,8 @@ func TestPeerFences(t *testing.T) {
 		t.Fatal(err)
 	}
 	moved := cluster("west", "203.0.113.9")
-	if msg := check(fmt.Sprintf(`{"apiUrl":%q}`, moved)); !strings.Contains(msg, "203.0.113.0/24") {
+	// The stored token does not go to another address (TestProxmoxTokenStaysWithItsAddresses): the preview enters it again.
+	if msg := check(fmt.Sprintf(`{"apiUrl":%q,"tokenId":"t@pve!t","tokenSecret":"s"}`, moved)); !strings.Contains(msg, "203.0.113.0/24") {
 		t.Errorf("did not preview the edited connection: %s", msg)
 	}
 	rig.peerCall(t, "DELETE", "service/"+second, "")

@@ -489,7 +489,7 @@ func TestCertificatesThroughTheNamesEngine(t *testing.T) {
 			code, out := f.connect(sbxA, "pa", "example.org", f.token(sbxA, "pa", "second", cfGood))
 			hostedData[cloud.CloudResource](t, code, out)
 		}},
-		{given.ID, certGiven + " is not the name of a server or load balancer of this project", func() {
+		{given.ID, certGiven + " is not the name of a server, load balancer or app of this project", func() {
 			if err := f.rows.DeleteAndArchive(ctx, row, time.Now()); err != nil {
 				t.Fatal(err)
 			}
