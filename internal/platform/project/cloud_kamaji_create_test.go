@@ -90,6 +90,24 @@ func TestKamajiWorkerDemand(t *testing.T) {
 	if got.Servers >= 0 || got.VCPUs >= 0 {
 		t.Errorf("scale down must ask for nothing: %+v", got)
 	}
+	for _, groups := range [][]kamaji.NodeGroup{
+		{{Count: 2, RootVolumeGiB: 1 << 62}},
+		{{Autoscale: true, Max: 2, RootVolumeGiB: 1 << 32}},
+		{{Count: 1, RootVolumeGiB: kamaji.MaxRootVolumeGiB}, {Count: 1, RootVolumeGiB: 1}},
+	} {
+		if got, err := kamajiWorkerDemand(groups, nil, 30, flavor); err == nil {
+			t.Errorf("unrepresentable worker disks counted as %+v", got)
+		}
+		if got, err := kamajiWorkerDemand([]kamaji.NodeGroup{{Count: 1, RootVolumeGiB: 30}}, groups, 30, flavor); err != nil || got.DiskGb >= 0 {
+			t.Errorf("reducing an old reservation: %+v %v", got, err)
+		}
+	}
+	huge := func(string) (*pveflavor.Flavor, error) {
+		return &pveflavor.Flavor{DiskGb: kamaji.MaxRootVolumeGiB + 1}, nil
+	}
+	if _, err := kamajiWorkerDemand([]kamaji.NodeGroup{{Count: 1}}, nil, 30, huge); err == nil {
+		t.Error("accepted an oversized flavor disk")
+	}
 }
 
 // What a sibling cluster's live values ask Proxmox for, read as the chart renders it: machineCount at the size the
@@ -123,6 +141,14 @@ func TestKamajiWorkerValuesDemand(t *testing.T) {
 	}
 	if g := kamajiWorkerValuesDemand(map[string]any{}); g != (pveQuotaDemand{}) {
 		t.Errorf("no node groups: %+v", g)
+	}
+	legacy := map[string]any{"nodeGroups": []any{map[string]any{"name": "w", "machineCount": 2,
+		"machineRootVolume": map[string]any{"diskSize": 1 << 62}}}}
+	if got := kamajiWorkerValuesDemand(legacy); got.DiskGb != kamaji.MaxRootVolumeGiB {
+		t.Errorf("oversized recorded worker disks: %+v", got)
+	}
+	if got := kamajiClusterDemand(kamaji.ClusterValues{Values: legacy}); got.DiskGb != kamaji.MaxRootVolumeGiB {
+		t.Errorf("oversized cluster reservation: %+v", got)
 	}
 }
 

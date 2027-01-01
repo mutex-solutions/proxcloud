@@ -156,6 +156,20 @@ func TestSpecValidate(t *testing.T) {
 	if err := testSpec().Validate(noDisk); err == nil {
 		t.Error("no root volume size anywhere: want error")
 	}
+	large := d
+	large.RootVolumeGiB = MaxRootVolumeGiB + 1
+	if err := testSpec().Validate(large); err == nil || !strings.Contains(err.Error(), "rootVolumeGiB") {
+		t.Errorf("oversized default root volume: %v", err)
+	}
+	bad = testSpec()
+	bad.NodeGroups[0].RootVolumeGiB = MaxRootVolumeGiB
+	if err := bad.Validate(large); err != nil {
+		t.Errorf("explicit size at the byte limit: %v", err)
+	}
+	bad.NodeGroups[0].RootVolumeGiB++
+	if err := bad.Validate(d); err == nil || !strings.Contains(err.Error(), "rootVolumeGiB") {
+		t.Errorf("oversized explicit root volume: %v", err)
+	}
 	// A negative size would cancel another group's in the disk quota check.
 	bad = testSpec()
 	bad.NodeGroups[0].RootVolumeGiB = -100000

@@ -798,8 +798,8 @@ func TestNodeGroupEditDeletesTheMachineDeploymentsItNoLongerRenders(t *testing.T
 			"machineRootVolume": map[string]any{"diskSize": 30}}
 	}
 	kube := &pruneKube{
-		// Chart 0.1.12 reads no machinePlacement, so an edit asks Proxmox only when it moves a group to another node. The group "workers" still has the
-		// pin on pve2 that the provider's version matrix has dropped since, and an edit keeps it: only an upgrade moves
+		// Chart 0.1.12 reads no machinePlacement. The group "workers" still has the pin on pve2 that the
+		// provider's version matrix has dropped since, and an edit keeps it: only an upgrade moves
 		// a group to another image. "batch" is the group the edit removes.
 		app: map[string]any{
 			"metadata": map[string]any{"name": "pc-c-a", "labels": map[string]any{

@@ -195,4 +195,8 @@ func TestPVEUsageCountsAServersDiskOnce(t *testing.T) {
 	if u := pveUsageOf(rows, "s"); u.Servers != 2 || u.DiskGb != 12+5+10 {
 		t.Fatalf("usage %+v: want 17 GB of 301's rows and 10 of 302", u)
 	}
+	rows[0].Data["server"].(map[string]any)["snapshots"] = map[string]any{"diskGb": float64(17), "items": []any{map[string]any{"name": "s1"}, map[string]any{"name": "s2"}}}
+	if u := pveUsageOf(rows, "s"); u.DiskGb != 17+10+2*17 {
+		t.Fatalf("usage %+v: add 17 GiB per snapshot even with volume rows", u)
+	}
 }

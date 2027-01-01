@@ -211,9 +211,6 @@ func TestProtectClusterWorkers(t *testing.T) {
 		t.Fatalf("datacenter firewall off: %v", err)
 	}
 	fake.dcOn = true
-	if _, err := protectClusterWorkers(ctx, ps, &tenantNodes{address: "10.100.0.9", alive: true}, f, addrs, metal.WorkerIntent{}); !conflict(err, "not one of the cluster's reserved worker addresses") {
-		t.Fatalf("a node outside the reserved addresses: %v", err)
-	}
 	if _, err := protectClusterWorkers(ctx, ps, &tenantNodes{address: "10.100.0.232", alive: true}, f, nil, metal.WorkerIntent{}); !conflict(err, "no reserved addresses") {
 		t.Fatalf("no reserved addresses: %v", err)
 	}
@@ -230,12 +227,23 @@ func TestProtectClusterWorkers(t *testing.T) {
 		t.Fatalf("after the way back: options %v, rules %v, groups %v", fake.opts, fake.rules, fake.groups)
 	}
 
-	// The node keeps renewing: protected, verified, and from now on the sync's to keep.
-	rep, err := protectClusterWorkers(ctx, ps, &tenantNodes{address: "10.100.0.232", alive: true}, f, addrs, metal.WorkerIntent{})
+	// No matched Ready worker: apply protection without claiming verification.
+	for _, address := range []string{"", "10.100.0.9"} {
+		_, svc := newWorkerPVE(t)
+		rep, err := protectClusterWorkers(ctx, svc, &tenantNodes{address: address}, f, addrs, metal.WorkerIntent{})
+		if err != nil || !rep.Protected || rep.Verified || !slices.Equal(rep.UnmatchedNodes, []string{"pc-c-a-default-pve1-x"}) {
+			t.Fatalf("unmatched address %q: %+v %v", address, rep, err)
+		}
+	}
+
+	// Only the actual worker renews. Another Ready Node reporting a reserved address has no VM or Lease.
+	extra, _ := (&tenantNodes{address: "10.100.0.233"}).ListNodes(ctx)
+	extra[0]["metadata"] = map[string]any{"name": "other"}
+	rep, err := protectClusterWorkers(ctx, ps, &tenantNodes{address: "10.100.0.232", alive: true, more: extra}, f, addrs, metal.WorkerIntent{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !rep.Protected || !rep.Verified || !rep.Enforced || rep.GroupName != "k8s-pc-c-a" || len(rep.Workers) != 1 || !rep.Workers[0].Secured {
+	if !rep.Protected || !rep.Verified || !rep.Enforced || rep.GroupName != "k8s-pc-c-a" || len(rep.Workers) != 1 || !rep.Workers[0].Secured || !slices.Equal(rep.UnmatchedNodes, []string{"other"}) {
 		t.Fatalf("report %+v", rep)
 	}
 	if fake.opts["enable"] != "1" || fake.opts["policy_in"] != "DROP" || !strings.HasSuffix(fake.net0, ",firewall=1") || len(fake.rules) != 1 {
@@ -248,10 +256,16 @@ func TestProtectClusterWorkers(t *testing.T) {
 	if err != nil || rep.Verified || !rep.Protected || len(fake.writes) != 0 {
 		t.Fatalf("second protect: %+v %v, wrote %v", rep, err, fake.writes)
 	}
+
+	// A repair does watch the worker, but even a failed watch keeps the existing protection.
+	fake.opts["enable"] = "0"
+	_, err = protectClusterWorkers(ctx, ps, &tenantNodes{address: "10.100.0.232"}, f, addrs, metal.WorkerIntent{})
+	if !conflict(err, "keeps its firewall") || fake.opts["enable"] != "1" || len(fake.groups) != 1 {
+		t.Fatalf("protect after drift: %v, options %v, groups %v", err, fake.opts, fake.groups)
+	}
 }
 
-// The physical worker of the cluster's binding has the leased address, which is not one of the reserved ones. Any other
-// node with such an address still stops the action.
+// Only the physical worker matching the binding can join the watch with its leased address.
 func TestProtectAcceptsTheBoundMetalNode(t *testing.T) {
 	workerFirewallSettle, workerFirewallWatch, workerFirewallPoll = time.Millisecond, 20*time.Millisecond, time.Millisecond
 	f := pve.WorkerFirewall{ProjectID: "p1", ClusterID: "pc-c-a", CIDRPool: "10.100.0.0/16", Workers: []string{"10.100.0.232"}, LoadBalancers: []string{"10.100.0.248"}}
@@ -274,11 +288,19 @@ func TestProtectAcceptsTheBoundMetalNode(t *testing.T) {
 			meta, spec := map[string]any{"name": "metal-1", "uid": "uid", "labels": labels}, map[string]any{}
 			tt.edit(meta, labels, spec)
 			node := map[string]any{"metadata": meta, "spec": spec, "status": map[string]any{"addresses": []any{map[string]any{"type": "InternalIP", "address": "10.100.0.9"}}}}
-			fake, ps := newWorkerPVE(t)
-			fake.dcOn = true
-			_, err := protectClusterWorkers(t.Context(), ps, &tenantNodes{address: "10.100.0.232", alive: true, more: []map[string]any{node}}, f, addrs, tt.bound)
-			if (err == nil) != tt.ok || !tt.ok && len(fake.writes) != 0 {
-				t.Fatalf("%v, wrote %v", err, fake.writes)
+			_, ps := newWorkerPVE(t)
+			tenant := &tenantNodes{address: "10.100.0.232", alive: true, more: []map[string]any{node}}
+			rep, err := protectClusterWorkers(t.Context(), ps, tenant, f, addrs, tt.bound)
+			if err != nil || !rep.Protected || !rep.Verified || (len(rep.UnmatchedNodes) == 0) != tt.ok {
+				t.Fatalf("physical worker: %+v %v", rep, err)
+			}
+			if tt.ok {
+				node["status"].(map[string]any)["conditions"] = []any{map[string]any{"type": "Ready", "status": "True"}}
+				_, ps = newWorkerPVE(t)
+				_, err := protectClusterWorkers(t.Context(), ps, tenant, f, addrs, tt.bound)
+				if err == nil || !strings.Contains(err.Error(), "metal-1 did not renew") {
+					t.Fatalf("silent bound worker: %v", err)
+				}
 			}
 		})
 	}

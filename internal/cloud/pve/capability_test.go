@@ -173,6 +173,8 @@ func TestStorageHasRoom(t *testing.T) {
 		{"eats into headroom", on, 21 * g, 10, false},
 		{"zero headroom fills to the brim", on, 30 * g, 0, true},
 		{"bigger than avail", on, 31 * g, 0, false},
+		{"negative request", on, -g, 0, false},
+		{"overdrawn store", StorageNodeState{Active: true, Total: 100 * g, Avail: -1 << 63}, g, 0, false},
 		{"inactive storage", StorageNodeState{Total: 100 * g, Avail: 100 * g}, g, 0, false},
 		{"unknown node (zero state)", StorageNodeState{}, 0, 0, false},
 	}

@@ -1224,6 +1224,9 @@ func (x *SmokeExecutor) owned(ctx context.Context, jobID string, p SmokePayload,
 	if err != nil {
 		return false, false, nil, err
 	}
+	if jobID == "" { // Template cleanup checks only whether the VMID is in use again.
+		return true, false, cfg, nil
+	}
 	inPool, err := x.inTemplatePool(ctx, p.Node, vmid)
 	if err != nil {
 		return true, false, cfg, err

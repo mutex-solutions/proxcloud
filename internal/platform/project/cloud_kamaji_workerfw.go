@@ -73,7 +73,9 @@ type WorkerFirewallReport struct {
 	// Enforced: the datacenter firewall is on. Off, Proxmox applies no VM firewall at all.
 	Enforced bool              `json:"enforced"`
 	Workers  []pve.WorkerState `json:"workers"`
-	// Verified: this call put the firewall on and every node that was Ready renewed its Lease afterwards.
+	// UnmatchedNodes lists tenant Nodes not matched to a running worker VM or the bound physical worker.
+	UnmatchedNodes []string `json:"unmatchedNodes,omitempty"`
+	// Verified: this call changed the firewall and watched at least one Ready worker, and all watched Leases renewed.
 	Verified bool `json:"verified,omitempty"`
 }
 
@@ -180,10 +182,9 @@ type workerNodes interface {
 }
 
 // ProtectClusterWorkers puts the workers of an existing cluster behind the VM firewall: the operator's action
-// "Protect this cluster's workers". It refuses before it writes when the datacenter firewall is off or a Node's
-// address is not one of the cluster's reserved addresses (the IP filter would cut that node off). After the write it
-// watches every node that was Ready renew its Lease; when one does not, the firewall is taken off again and the
-// answer says so. Running it on a protected cluster brings stragglers in and reports.
+// "Protect this cluster's workers". It checks the datacenter firewall and address reservations before writing.
+// If a confirmed Ready worker fails to renew its Lease afterwards, a newly applied firewall is taken off again.
+// Running it on a protected cluster brings stragglers in and reports.
 func (h *Handler) ProtectClusterWorkers(ctx context.Context, ks *kamaji.Service, clusterID string) (*WorkerFirewallReport, error) {
 	ctx = context.WithoutCancel(ctx) // a browser leaving must not stop the watch, and with it the way back
 	ps, f, addrs, err := h.workerFirewallTarget(ctx, ks, clusterID)
@@ -250,16 +251,6 @@ func protectClusterWorkers(ctx context.Context, ps *pve.Service, tenant workerNo
 	if err != nil {
 		return nil, upstreamErr("Kubernetes backend", err)
 	}
-	var ready []string
-	for _, n := range nodes {
-		name := nodeStr(n, "metadata", "name")
-		if ip := nodeInternalIP(n); !slices.Contains(f.Workers, ip) && !isBoundMetalNode(bound, n, ip) {
-			return nil, conflict("Node %s reports address %q, which is not one of the cluster's reserved worker addresses: the IP filter would cut it off. Nothing was changed", name, ip)
-		}
-		if nodeReady(n) {
-			ready = append(ready, name)
-		}
-	}
 	before, err := ps.WorkerGroup(ctx, f.ProjectID, f.ClusterID)
 	if err != nil {
 		return nil, upstreamErr(computeBackend, err)
@@ -287,6 +278,23 @@ func protectClusterWorkers(ctx context.Context, ps *pve.Service, tenant workerNo
 	if err != nil {
 		return nil, back("The firewall could not be written on every worker (" + err.Error() + ")")
 	}
+	// Match the pre-write Nodes against the project pool and cluster tag used for this write.
+	// The chart registers a worker under its VM name. A tenant-reported address alone is not a match.
+	running := make(map[string]bool, len(states))
+	for _, s := range states {
+		if s.Status == "running" && s.Name != "" {
+			running[s.Name] = true
+		}
+	}
+	var ready, unmatched []string
+	for _, n := range nodes {
+		name, ip := nodeStr(n, "metadata", "name"), nodeInternalIP(n)
+		if !(running[name] && slices.Contains(f.Workers, ip)) && !isBoundMetalNode(bound, n, ip) {
+			unmatched = append(unmatched, name)
+		} else if nodeReady(n) {
+			ready = append(ready, name)
+		}
+	}
 	changed := slices.ContainsFunc(states, func(s pve.WorkerState) bool { return s.Changed })
 	if changed {
 		if late := nodesNotRenewing(ctx, tenant, ready); len(late) > 0 {
@@ -298,7 +306,8 @@ func protectClusterWorkers(ctx context.Context, ps *pve.Service, tenant workerNo
 	if err != nil {
 		return nil, err
 	}
-	rep.Verified = changed
+	rep.UnmatchedNodes = unmatched
+	rep.Verified = changed && len(ready) > 0
 	return rep, nil
 }
 

@@ -64,10 +64,11 @@ func (s *Service) ListServerSnapshots(ctx context.Context, projectID, externalID
 	return out, nil
 }
 
-// CreateServerSnapshot snapshots a pool VM. snapshotable says whether a storage can (the provider's
-// capability table). A VM with a disk on a storage that cannot is refused: PVE would fail half way
-// or, on qcow2 over NFS, block the guest for the length of the copy.
-func (s *Service) CreateServerSnapshot(ctx context.Context, projectID, externalID, name, description string, snapshotable func(storage string) bool) error {
+const maxServerSnapshots = 32
+
+// CreateServerSnapshot checks the space all attached disks could pin on each store.
+// hold reserves the same provisioned GiB that StampSnapshots records for billing.
+func (s *Service) CreateServerSnapshot(ctx context.Context, projectID, externalID, name, description string, caps map[string]StorageCapability, headroomPct float64, hold func(int) error) error {
 	vm, err := s.resolveOwned(ctx, projectID, externalID)
 	if err != nil {
 		return err
@@ -76,12 +77,33 @@ func (s *Service) CreateServerSnapshot(ctx context.Context, projectID, externalI
 	if err != nil {
 		return err
 	}
+	need := map[string]int{}
 	for _, d := range ParseDisks(cfg) {
-		if d.Storage != "" && !strings.HasPrefix(d.Slot, "unused") && !snapshotable(d.Storage) {
+		if strings.HasPrefix(d.Slot, "unused") {
+			continue
+		}
+		if !caps[d.Storage].Snapshots {
 			return conflictf("Disk %s of server %s is on storage %s, which has no snapshots. Move it to another volume type first", d.Slot, vm.Name, d.Storage)
+		}
+		if d.SizeGiB <= 0 {
+			return conflictf("Cannot check the size of disk %s for a snapshot", d.Slot)
+		}
+		need[d.Storage] += d.SizeGiB
+	}
+	if len(need) == 0 {
+		return conflictf("No attached disks found for a snapshot")
+	}
+	for store, size := range need {
+		bytes, err := volumeTargetBytes(size)
+		if err != nil || !StorageHasRoom(caps[store].Nodes[vm.Node], bytes, headroomPct) {
+			return conflictf("Storage %s does not have room for a %d GiB snapshot with the required headroom", store, size)
 		}
 	}
 	rows, err := s.C.ListSnapshots(ctx, vm.Node, vm.VMID)
+	if err != nil {
+		return err
+	}
+	rows, err = tenantSnapshots(rows)
 	if err != nil {
 		return err
 	}
@@ -89,6 +111,12 @@ func (s *Service) CreateServerSnapshot(ctx context.Context, projectID, externalI
 		if r.Name == name {
 			return conflictf("Server %s already has a snapshot named %s", vm.Name, name)
 		}
+	}
+	if len(rows) >= maxServerSnapshots {
+		return conflictf("Server %s has reached the limit of %d snapshots. Delete a snapshot first", vm.Name, maxServerSnapshots)
+	}
+	if err := hold(diskGbOf(cfg)); err != nil {
+		return err
 	}
 	up, err := s.C.CreateSnapshot(ctx, vm.Node, vm.VMID, name, description)
 	if err != nil {
@@ -295,9 +323,9 @@ func (s *Service) StampSnapshots(ctx context.Context, r ClusterResource, data ma
 	srv["snapshots"] = map[string]any{"items": items, "diskGb": diskGbOf(cfg)}
 }
 
-// snapshotItems is a VM's snapshot list as its row holds the tenant's, in a stable order. A list that is missing, or has
-// an entry without a name or a time, says nothing: a snapshot's start is part of what it is on the bill.
-func snapshotItems(rows []Snapshot) ([]any, error) {
+// tenantSnapshots filters in place. Only accept an inventory that can also be metered:
+// a snapshot's name and start time identify it on the bill.
+func tenantSnapshots(rows []Snapshot) ([]Snapshot, error) {
 	if rows == nil {
 		return nil, errors.New("snapshot inventory unknown")
 	}
@@ -308,7 +336,15 @@ func snapshotItems(rows []Snapshot) ([]any, error) {
 		}
 		seen[row.Name] = true
 	}
-	rows = slices.DeleteFunc(rows, func(r Snapshot) bool { return isPlatformSnapshot(r.Name) })
+	return slices.DeleteFunc(rows, func(r Snapshot) bool { return isPlatformSnapshot(r.Name) }), nil
+}
+
+// snapshotItems returns the tenant's snapshots in a stable order for the server row.
+func snapshotItems(rows []Snapshot) ([]any, error) {
+	rows, err := tenantSnapshots(rows)
+	if err != nil {
+		return nil, err
+	}
 	slices.SortFunc(rows, func(a, b Snapshot) int { return strings.Compare(a.Name, b.Name) })
 	items := make([]any, 0, len(rows))
 	for _, row := range rows {

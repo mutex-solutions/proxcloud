@@ -88,9 +88,7 @@ type csiAdoptInput struct {
 	Attached  map[string][]int   // key → vmids of the VMs that have the disk attached
 	Workers   map[int]bool       // the cluster's workers
 	Rows      map[string]string  // key → cluster id of a registry row (any state but deleted)
-	// AllowDetached names the PersistentVolumes the operator lets adopt although no worker of the cluster holds
-	// their disk.
-	AllowDetached map[string]bool
+	Approved  map[string]string  // PV name to exact Proxmox volume ID checked by the operator
 }
 
 // servicesClaimant is how the services cluster's own PersistentVolumes (Kamaji etcd, registry, DBaaS) show in
@@ -117,14 +115,9 @@ func parseCSIHandle(h string) (region, zone, storage, name string, ok bool) {
 	return parts[0], parts[1], parts[2], disk, true
 }
 
-// planCSIAdoption decides, PV by PV, whether the cluster's disk may enter the registry. A disk is adopted when the
-// cluster's own PV is the only one naming it (among the provider's clusters and the services cluster), PVE has it, it
-// is attached to the cluster's workers and to nothing else, and no registry row holds it for anyone else. "Nobody else
-// names it" is no proof of ownership: a disk left by a deleted cluster, one of another portal on the same PVE, or one
-// of the services cluster's own while its pod restarts is named by nobody. So a disk no worker of the cluster holds is
-// adopted only when the operator names its PV in AllowDetached. Nothing is adopted while another cluster's PVs are unknown: the disk could be
-// theirs, named here by a crafted PV, and attached here through the old token. Everything else is refused with its
-// reason, for the operator to decide.
+// planCSIAdoption requires operator approval for every new registry entry. Neither attachment
+// nor the absence of another claim establishes ownership. Approval never overrides a conflict
+// or an unread inventory.
 func planCSIAdoption(in csiAdoptInput) (adopt, refuse []CSIMigrationPV, orphans []string) {
 	claims := map[string][]string{} // key → clusters naming it
 	note := func(cluster string, pvs []csiPV) {
@@ -182,17 +175,19 @@ func planCSIAdoption(in csiAdoptInput) (adopt, refuse []CSIMigrationPV, orphans 
 			r.Reason = "the disk is also named by a PersistentVolume of " + strings.Join(others, ", ")
 		case foreign >= 0:
 			r.Reason = fmt.Sprintf("the disk is attached to VM %d, which is not a worker of this cluster", foreign)
-		case len(in.Attached[k]) == 0 && !in.AllowDetached[p.Name]:
-			r.Reason = "no worker of this cluster has the disk attached, so nothing shows it is this cluster's; " +
-				"check it and name the PV in adoptDetached to adopt it"
 		case len(in.Unread) > 0:
 			r.Reason = "the PersistentVolumes of " + strings.Join(in.Unread, ", ") + " could not be read"
+		case d.VolID == "" || in.Approved[p.Name] != d.VolID:
+			r.Reason = "Verify that this disk belongs to the cluster, then specify adoptDetached=pv=volid"
 		default:
 			r.VolID, r.Node, r.SizeBytes = d.VolID, d.Node, d.Size
 		}
 		seen[k] = true
 		if r.Reason != "" {
-			r.VolID = st + ":" + name
+			r.VolID = d.VolID // preserve the directory on a file store
+			if !onPVE {
+				r.VolID = st + ":" + name
+			}
 			refuse = append(refuse, r)
 			continue
 		}
@@ -212,9 +207,18 @@ func planCSIAdoption(in csiAdoptInput) (adopt, refuse []CSIMigrationPV, orphans 
 // it would do. Refused PersistentVolumes stop the migration unless force is set: their pods could not attach afterwards.
 // The old controller's Secret and token go only once the new controller has called the gateway (Note says so when it has
 // not). A cluster already on the gateway gets its leftovers taken away again (tenant Secret, token), nothing else.
-// adoptDetached names the PersistentVolumes whose disk may be adopted although no worker holds it (planCSIAdoption).
+// adoptDetached carries the operator's verified PV=volid pairs, including attached disks.
 // A cluster that is gone or being deleted, also when the delete lands meanwhile, is kamaji.ErrNoCluster.
 func (h *Handler) MigrateClusterCSI(ctx context.Context, es *externalservice.ExternalService, ks *kamaji.Service, clusterID string, dryRun, force bool, adoptDetached []string) (rep *CSIMigration, err error) {
+	approved := make(map[string]string, len(adoptDetached))
+	for _, pair := range adoptDetached {
+		pv, volID, _ := strings.Cut(pair, "=")
+		store, disk, _ := strings.Cut(volID, ":")
+		if pv == "" || store == "" || disk == "" || approved[pv] != "" {
+			return nil, httpx.BadRequest("adoptDetached requires one pv=storage:disk pair per verified PersistentVolume")
+		}
+		approved[pv] = volID
+	}
 	ctx = context.WithoutCancel(ctx)
 	if !dryRun {
 		// Under the cluster's lock from the start: a busy cluster refuses the migration (409) before its disk rows and
@@ -293,14 +297,11 @@ func (h *Handler) MigrateClusterCSI(ctx context.Context, es *externalservice.Ext
 	if err != nil {
 		return nil, upstreamErr(computeBackend, err)
 	}
-	in, err := h.csiAdoptInput(ctx, ks, ps.C, gw, tenant, info, clusterID, compute.ID)
+	in, err := h.csiAdoptInput(ctx, ks, ps.C, gw, tenant, info, clusterID, compute)
 	if err != nil {
 		return nil, err
 	}
-	in.AllowDetached = map[string]bool{}
-	for _, pv := range adoptDetached {
-		in.AllowDetached[pv] = true
-	}
+	in.Approved = approved
 	adopt, refuse, orphans := planCSIAdoption(*in)
 	rep.UnreadClusters = in.Unread
 	rep.Refused = append(rep.Refused, refuse...)
@@ -435,32 +436,20 @@ func pvsOf(list []map[string]any) []csiPV {
 	return out
 }
 
-// csiAdoptInput reads what planCSIAdoption needs: the PersistentVolumes of this cluster and of every other cluster of
-// the provider, the -pvc- disks on the cluster's stores (gw: the gateway's client), which VM holds each one and the
-// cluster's workers (cl: the portal's, which reads pools), and the registry.
-// ponytail: other clusters are read one by one through their admin kubeconfig, and every VM config once; a provider
-// with hundreds of clusters wants a cached claim index instead.
-func (h *Handler) csiAdoptInput(ctx context.Context, ks *kamaji.Service, cl, gw *pve.Client, tenant *kamajik8s.Client, info *kamaji.ClusterCSI, clusterID, computeID string) (*csiAdoptInput, error) {
-	in := &csiAdoptInput{ClusterID: clusterID, Region: info.Region, Storages: classStoragesOf(info.Classes),
-		Others: map[string][]csiPV{}, Disks: map[string]csiDisk{}, Attached: map[string][]int{}, Workers: map[int]bool{},
-		Rows: map[string]string{}}
-	list, err := tenant.ListPersistentVolumes(ctx)
-	if err != nil {
-		return nil, upstreamErr("tenant cluster", err)
-	}
-	in.PVs = pvsOf(list)
-	// The services cluster's own disks (Kamaji etcd, registry, DBaaS) carry the same vm-9999-pvc- names on the same stores.
+// readClaims includes the services cluster. Prefix claims on other providers so that
+// even identical cluster names cannot hide a competing claim.
+func (in *csiAdoptInput) readClaims(ctx context.Context, ks *kamaji.Service, prefix string) error {
 	if l, err := ks.ServicesPersistentVolumes(ctx); err != nil {
-		in.Unread = append(in.Unread, servicesClaimant)
+		in.Unread = append(in.Unread, prefix+servicesClaimant)
 	} else {
-		in.Others[servicesClaimant] = pvsOf(l)
+		in.Others[prefix+servicesClaimant] = pvsOf(l)
 	}
 	pins, err := ks.ListClusterPins(ctx)
 	if err != nil {
-		return nil, upstreamErr("Kubernetes backend", err)
+		return upstreamErr("Kubernetes backend", err)
 	}
 	for _, p := range pins {
-		if p.ID == clusterID {
+		if prefix == "" && p.ID == in.ClusterID {
 			continue
 		}
 		pvs, err := func() ([]csiPV, error) {
@@ -476,10 +465,41 @@ func (h *Handler) csiAdoptInput(ctx context.Context, ks *kamaji.Service, cl, gw 
 			return pvsOf(l), err
 		}()
 		if err != nil {
-			in.Unread = append(in.Unread, p.ID)
+			in.Unread = append(in.Unread, prefix+p.ID)
 			continue
 		}
-		in.Others[p.ID] = pvs
+		in.Others[prefix+p.ID] = pvs
+	}
+	return nil
+}
+
+// csiAdoptInput reads claims across providers that may use the same compute stores,
+// the disks listed by the gateway, their holders and the registry.
+func (h *Handler) csiAdoptInput(ctx context.Context, ks *kamaji.Service, cl, gw *pve.Client, tenant *kamajik8s.Client, info *kamaji.ClusterCSI, clusterID string, compute *externalservice.ExternalService) (*csiAdoptInput, error) {
+	in := &csiAdoptInput{ClusterID: clusterID, Region: info.Region, Storages: classStoragesOf(info.Classes),
+		Others: map[string][]csiPV{}, Disks: map[string]csiDisk{}, Attached: map[string][]int{}, Workers: map[int]bool{},
+		Rows: map[string]string{}}
+	list, err := tenant.ListPersistentVolumes(ctx)
+	if err != nil {
+		return nil, upstreamErr("tenant cluster", err)
+	}
+	in.PVs = pvsOf(list)
+	if err := in.readClaims(ctx, ks, ""); err != nil {
+		return nil, err
+	}
+	services, err := h.esSvc.ListByType(ctx, externalservice.TypeCloud)
+	if err != nil {
+		return nil, err
+	}
+	for i := range services {
+		es := &services[i]
+		if es.ID == ks.ServiceID() || !es.IsKamaji() || !compute.MayHoldWorkers(es.KamajiConfig().Defaults) {
+			continue
+		}
+		other, err := h.kamajiFor(es)
+		if err != nil || in.readClaims(ctx, other, es.ID+"/") != nil {
+			in.Unread = append(in.Unread, es.ID)
+		}
 	}
 	var stores, vms []struct {
 		Type, Node, Storage, Status, Pool, Tags string
@@ -545,12 +565,12 @@ func (h *Handler) csiAdoptInput(ctx context.Context, ks *kamaji.Service, cl, gw 
 		}
 	}
 	for _, st := range in.Storages {
-		rows, err := h.csiGW.Reg.StorageVolumes(ctx, computeID, st)
+		rows, err := h.csiGW.Reg.StorageVolumes(ctx, compute.ID, st)
 		if err != nil {
 			return nil, err
 		}
 		for _, r := range rows {
-			in.Rows[strings.TrimPrefix(r.ID, computeID+"/")] = r.ClusterID // the id is <service>/<storage>/<name>
+			in.Rows[strings.TrimPrefix(r.ID, compute.ID+"/")] = r.ClusterID // the id is <service>/<storage>/<name>
 		}
 	}
 	return in, nil
