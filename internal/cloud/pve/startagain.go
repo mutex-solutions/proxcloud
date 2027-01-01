@@ -13,7 +13,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
 
-// groupsKey is what cloud.StartAgain keeps of a server's group rules.
+// groupsKey encodes the server's pre-restore group rules in its recovery records.
 func groupsKey(groups []FirewallRule) string {
 	raw, _ := json.Marshal(groups)
 	return string(raw)
@@ -54,7 +54,7 @@ func startAnswered(ctx context.Context, err error) bool {
 	var refused *ConflictError
 	var answer *APIError
 	return err == nil || errors.As(err, &failed) || errors.As(err, &refused) ||
-		errors.As(err, &answer) && !transientPoll(context.WithoutCancel(ctx), err)
+		errors.As(err, &answer) && answer.Status < 500 && !transientPoll(context.WithoutCancel(ctx), err)
 }
 
 // StartStopped starts the server of a record that no action is left to serve. The caller has the server's admission. done =

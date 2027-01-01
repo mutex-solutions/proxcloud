@@ -160,8 +160,10 @@ A held VMID keeps the row, and the warning says which:
 
 In the last case the token cannot tell its own VM from a foreign one, so the row
 stays, and one such row stops that project's SERVER sync and what follows it
-(volumes, networks, isolation rules) before anything is changed, at every run,
-until the token sees the guest that holds the number or that guest is gone.
+(volumes, networks, isolation rules) on that provider, until the token sees the guest
+that holds the number or that guest is gone. Other locations prove their own inventory.
+During an open holder operation, the sync can still refresh network rows and isolation
+if it proves the SDN inventory independently. It does not resume VM-dependent cleanup.
 [A VM the portal cannot see](#a-vm-the-portal-cannot-see) has what to do.
 
 A pool that names a VM which the VM list lacks stops the project in the same way.
@@ -355,8 +357,10 @@ Run against a fake Proxmox API with PostgreSQL. Not verified on a lab.
 A VOLUME warning with `resource move is unresolved` can also name a row with `restoringSince`. A restore of a backup sets it
 on the server's volumes, because Proxmox can give the restored disks each other's names. The API log has
 a line with `a restore is not settled`, the project and the server. The sync and the next action on the server or its
-volumes settle it by themselves as soon as Proxmox shows how the restore ended. After that the sync starts the server again
-if it ran before the restore. The mark stays only when the end cannot be read:
+volumes settle it by themselves as soon as Proxmox shows how the restore ended. The server's record can stay after its volume
+rows are settled if its security groups, outbound policy or protection tags still need repair. Sync retries that repair before any automatic
+restart. An accepted stop cancels the restart, not the repair. Volume rows can stay held when the end cannot be established
+or the rows cannot be matched safely:
 
 - The server had disks but no `vmgenid` before the restore, or the backup has none, and nobody saw the task end.
 - The disks of the server were changed in Proxmox after the restore.
@@ -371,7 +375,11 @@ the names from before:
 SELECT id, doc->>'externalId', doc->'volumeRestore' FROM "cloudResource" WHERE doc->'volumeRestore' IS NOT NULL;
 ```
 
-Then look in Proxmox at the last `qmrestore` task of the server, and at its config:
+If the record has `end` and no `rows`, disk settlement already ran: do not remove the record to bypass the settings repair.
+`end` 1 with `rows` is a restore that succeeded and whose disks the portal has not read yet, which the next sync does. `end` 3 is
+a restore that failed after it freed the disks. The record then keeps the security groups for the next restore, which the
+customer has to start, and a start of the server is refused until then.
+For an unresolved disk outcome, look at the server's last `qmrestore` task and its config in Proxmox:
 
 - **The restore never changed the server** (the task failed at its start, the config has the old disks). Remove `restoringSince`
   from the rows named in `rows`.

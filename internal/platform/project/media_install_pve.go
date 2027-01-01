@@ -180,15 +180,6 @@ func (h *Handler) stampReservedMediaEject(ctx context.Context, cr *cloud.CloudRe
 	caps["ejectMedia"] = pve.MediaEjectCapability(*vm)
 }
 
-func needsMediaAdmission(es *externalservice.ExternalService, cr *cloud.CloudResource, action string) bool {
-	srv, _ := cr.Data["server"].(map[string]any)
-	switch action {
-	case "START", "REBOOT", "SOFTREBOOT", "REBOOT_SOFT", "HARDREBOOT", "REBOOT_HARD":
-		return es.PVEMediaSettings().Storage != "" || srv["mediaAttached"] == true
-	}
-	return false
-}
-
 func parseMediaChange(action, server string, data map[string]any) (pve.MediaChange, *httpx.HTTPError) {
 	change := pve.MediaChange{Action: action, ServerID: server}
 	switch action {

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -223,6 +224,11 @@ func newBackupCluster(t *testing.T) *backupCluster {
 			b.fw = slices.Delete(b.fw, pos, pos+1)
 			reply(w, nil)
 		}
+		routes[fmt.Sprintf("PUT %s/%d", rules, pos)] = func(w http.ResponseWriter, r *http.Request) {
+			_ = r.ParseForm()
+			b.fw = putRule(b.fw, pos, r.PostForm)
+			reply(w, nil)
+		}
 	}
 	for path, route := range routes {
 		routes[path] = func(w http.ResponseWriter, r *http.Request) {
@@ -237,6 +243,32 @@ func newBackupCluster(t *testing.T) *backupCluster {
 	_, c := fakePVE(t, routes)
 	b.s = &Service{C: c, ServiceID: "svc", PoolPrefix: "tp-"}
 	return b
+}
+
+// putRule is Proxmox's update of a rule: a move ignores every setting, and a setting that is not sent stays.
+func putRule(rules []FirewallRule, pos int, f url.Values) []FirewallRule {
+	r := rules[pos]
+	if f.Get("moveto") != "" {
+		to, _ := strconv.Atoi(f.Get("moveto"))
+		rules = slices.Delete(rules, pos, pos+1)
+		if to > pos {
+			to--
+		}
+		return slices.Insert(rules, to, r)
+	}
+	for key, field := range map[string]*string{"iface": &r.Iface, "comment": &r.Comment} {
+		if f.Has(key) {
+			*field = f.Get(key)
+		}
+		if slices.Contains(strings.Split(f.Get("delete"), ","), key) {
+			*field = ""
+		}
+	}
+	if f.Has("enable") {
+		r.Enable, _ = strconv.Atoi(f.Get("enable"))
+	}
+	rules[pos] = r
+	return rules
 }
 
 func configOf(raw string) VMConfig {
@@ -809,6 +841,7 @@ func TestRestoreTaskFails(t *testing.T) {
 		after    string // what the restore left
 		taskErr  string
 		lost     bool // nobody can read the task any more
+		unread   bool // only restoreEnd can read the restored config
 		running  bool // and it is still in the list of the tasks that run
 		end      cloud.RestoreEnd
 		message  string
@@ -819,6 +852,7 @@ func TestRestoreTaskFails(t *testing.T) {
 		{name: "after it freed the disks", cfg: config("g1", "disk-0"), after: cutDown, taskErr: "no space left", end: cloud.RestoreLostDisks, message: "Restore a backup again"},
 		{name: "with other disks", cfg: config("g1", "disk-0"), after: config("g2", "disk-1"), taskErr: "interrupted by signal", message: "does not know how the restore"},
 		{name: "the answer lost, restored", cfg: config("g1", "disk-0"), after: config("g2", "disk-0"), lost: true, end: cloud.RestoreDone, restarts: true},
+		{name: "the answer lost, config unreadable after confirmation", cfg: config("g1", "disk-0"), after: config("g2", "disk-0"), lost: true, unread: true, end: cloud.RestoreDone, message: "could not yet match its volumes"},
 		{name: "the answer lost, nothing done", cfg: config("g1", "disk-0"), after: config("g1", "disk-0"), lost: true, end: cloud.RestoreNotBegun, message: "failed before it changed anything", restarts: true},
 		{name: "the answer lost, no vmgenid to tell", after: config("", "disk-0"), lost: true, message: "does not know how the restore"},
 		{name: "a retry with no disks, the answer lost, restored", cfg: cutDown, after: config("g2", "disk-0"), lost: true, end: cloud.RestoreDone, restarts: true},
@@ -836,9 +870,15 @@ func TestRestoreTaskFails(t *testing.T) {
 				b.cfg = config("", "disk-0")
 			}
 			b.afterCfg = tt.after
-			posted := false
+			posted, read := false, false
 			b.requestHook = func(w http.ResponseWriter, r *http.Request) bool {
 				switch {
+				case tt.unread && b.restored != nil && strings.HasSuffix(r.URL.Path, "/config"):
+					if read {
+						http.Error(w, "config unavailable", http.StatusForbidden)
+						return true
+					}
+					read = true
 				case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/nodes/pve1/qemu"):
 					posted = true
 					b.taskErr = tt.taskErr
@@ -855,7 +895,7 @@ func TestRestoreTaskFails(t *testing.T) {
 				return false
 			}
 			end := cloud.RestoreUnknown
-			b.s.FinishRestoreVolumes = func(_ context.Context, how cloud.RestoreEnd, _ VMConfig) error {
+			b.s.FinishRestoreVolumes = func(_ context.Context, how cloud.RestoreEnd, _ VMConfig, _ bool) error {
 				end = how
 				return nil
 			}
@@ -887,7 +927,7 @@ func TestRestoreSaysWhichSlotAVolumeHas(t *testing.T) {
 		slots = slotOf
 		return nil
 	}
-	b.s.FinishRestoreVolumes = func(_ context.Context, _ cloud.RestoreEnd, cfg VMConfig) error {
+	b.s.FinishRestoreVolumes = func(_ context.Context, _ cloud.RestoreEnd, cfg VMConfig, _ bool) error {
 		after = RestoredDisks(cfg)
 		return nil
 	}

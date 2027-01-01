@@ -65,7 +65,7 @@ func (h *Handler) startStoppedServer(ctx context.Context, ps *pve.Service, es *e
 		return err
 	}
 	scoped := *ps
-	scoped.RestoreEgress = h.restoreServerEgress(ps)
+	scoped.RestoreEgress = RestoreServerEgress(h.cloud.DB(), ps)
 	up, done, err := scoped.StartStopped(work, row.ProjectID, row.ExternalID, *rec)
 	if !done {
 		return err

@@ -21,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
 
 const (
@@ -116,11 +118,36 @@ func (c *Client) ScheduleReplicationNow(ctx context.Context, node, id string) er
 	return c.post(ctx, "/nodes/"+node+"/replication/"+id+"/schedule_now", url.Values{}, nil)
 }
 
-// AddHAResource puts vm:<id> under HA, started. One restart on its node, then relocation.
-func (c *Client) AddHAResource(ctx context.Context, vmid int) error {
+// AddHAResource puts vm:<id> under HA, which brings it to state (started, stopped). One restart on its node, then relocation.
+func (c *Client) AddHAResource(ctx context.Context, vmid int, state string) error {
 	return c.post(ctx, "/cluster/ha/resources", url.Values{
-		"sid": {"vm:" + strconv.Itoa(vmid)}, "state": {"started"}, "max_restart": {"1"}, "max_relocate": {"1"},
+		"sid": {"vm:" + strconv.Itoa(vmid)}, "state": {state}, "max_restart": {"1"}, "max_relocate": {"1"},
 	}, nil)
+}
+
+// addHA puts a VM under HA in the power state it has or is on its way to, so that protection never starts a server that
+// its customer stopped. A later start or stop through Proxmox changes the state HA keeps.
+func (s *Service) addHA(ctx context.Context, r ClusterResource) error {
+	state := ""
+	for typ, next := range map[string]string{"qmstart": "started", "qmstop": "stopped", "qmshutdown": "stopped"} {
+		running, err := s.C.TaskRunning(ctx, r.Node, r.VMID, typ)
+		if err != nil {
+			return err
+		}
+		if running {
+			state = next
+		}
+	}
+	if state == "" { // after the tasks: one that ended since shows here
+		st, err := s.C.GetVMStatus(ctx, r.Node, r.VMID)
+		if err != nil {
+			return err
+		}
+		if state = "started"; st.Status == "stopped" {
+			state = "stopped"
+		}
+	}
+	return s.C.AddHAResource(ctx, r.VMID, state)
 }
 
 func (c *Client) RemoveHAResource(ctx context.Context, vmid int) error {
@@ -617,6 +644,10 @@ func (s *Service) keepProtectionTags(ctx context.Context, vm *ClusterResource, b
 	if err != nil {
 		return err
 	}
+	return s.putProtectionTags(ctx, vm, cfg, before)
+}
+
+func (s *Service) putProtectionTags(ctx context.Context, vm *ClusterResource, cfg VMConfig, before string) error {
 	now := cfg.Str("tags")
 	if HasTag(now, tagProtected) == HasTag(before, tagProtected) && TagValue(now, tagProtectedSince) == TagValue(before, tagProtectedSince) {
 		return nil
@@ -628,7 +659,11 @@ func (s *Service) keepProtectionTags(ctx context.Context, vm *ClusterResource, b
 	if since := TagValue(before, tagProtectedSince); since != "" {
 		tags = addTag(tags, tagProtectedSince+since)
 	}
-	up, err := s.C.SetVMConfig(ctx, vm.Node, vm.VMID, map[string]string{"tags": tags})
+	params := map[string]string{"tags": tags}
+	if digest := cfg.Str("digest"); digest != "" {
+		params["digest"] = digest
+	}
+	up, err := s.C.SetVMConfig(ctx, vm.Node, vm.VMID, params)
 	if err != nil {
 		return err
 	}
@@ -672,6 +707,19 @@ func knownReplicationJobs(jobs []ReplicationJob) error {
 	return nil
 }
 
+// pendingRestore is the record of a restore of a server that is not recovered, nil = there is none. It fences HA healing and
+// inventory charges from an archive's tags, and keeps the groups of a server that a restore left without its disks.
+func (s *Service) pendingRestore(ctx context.Context, vmid int) (*cloud.VolumeRestore, error) {
+	if s.VolumeRows == nil {
+		return nil, nil
+	}
+	row, err := s.VolumeRows.FindByServiceIDAndExternalID(ctx, s.ServiceID, strconv.Itoa(vmid))
+	if err != nil || row == nil || row.Type != cloud.TypeServer {
+		return nil, err
+	}
+	return s.VolumeRows.PendingVolumeRestore(ctx, row)
+}
+
 // ReconcileProtection reads a protected VM's state and adds HA once the first sync has landed. nil = not protected.
 func (s *Service) ReconcileProtection(ctx context.Context, r ClusterResource) (map[string]any, error) {
 	pr, _, err := s.reconcileProtection(ctx, r)
@@ -703,6 +751,18 @@ func (s *Service) reconcileProtection(ctx context.Context, r ClusterResource) (p
 	for i := range jobs {
 		if jobs[i].Guest == r.VMID && jobs[i].RemoveJob == "" {
 			job = &jobs[i]
+		}
+	}
+	if s.VolumeRows != nil && (job != nil || HasTag(r.Tags, tagProtected)) {
+		// Reads can heal protection and ask HA to start the VM. Serialize that with restoring its config.
+		work, release, err := s.lockServerGroups(ctx, &r, 0)
+		if err != nil {
+			return nil, false, err
+		}
+		defer release()
+		ctx = work
+		if pending, err := s.pendingRestore(ctx, r.VMID); err != nil || pending != nil {
+			return nil, false, err
 		}
 	}
 	if job == nil {
@@ -753,7 +813,7 @@ func (s *Service) reconcileProtection(ctx context.Context, r ClusterResource) (p
 				return nil, false, err
 			}
 		}
-		if err := s.C.AddHAResource(ctx, r.VMID); err != nil {
+		if err := s.addHA(ctx, r); err != nil {
 			return nil, false, err
 		}
 		managed = true
@@ -832,7 +892,7 @@ func (s *Service) reconcileSharedProtection(ctx context.Context, r ClusterResour
 		if _, shared, err := s.ProtectableDisks(ctx, &r, cfg); err != nil || !shared {
 			return nil, nil
 		}
-		if err := s.C.AddHAResource(ctx, r.VMID); err != nil {
+		if err := s.addHA(ctx, r); err != nil {
 			return nil, err
 		}
 	}

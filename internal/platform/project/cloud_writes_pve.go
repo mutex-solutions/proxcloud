@@ -1007,8 +1007,8 @@ func pveWantedSubnet(data map[string]any) string {
 	return ""
 }
 
-// SSH keys belong to the user across providers. Prefer a local row. Otherwise return all identical copies
-// so a rotation updates them together. Compare what cloud-init installs: a fingerprint covers only the first key.
+// SSH keys belong to the user across providers. Prefer a local row; otherwise accept identical copies.
+// Compare what cloud-init installs: a fingerprint covers only the first key.
 func (h *Handler) pveKeypair(ctx context.Context, svcID, uid, name string) ([]*cloud.CloudResource, string, error) {
 	rows, err := h.cloud.FindAllByUserID(ctx, uid)
 	if err != nil {
@@ -1104,18 +1104,12 @@ func (h *Handler) pveCreateKeypair(w http.ResponseWriter, r *http.Request, u *us
 		if err != nil {
 			return err
 		}
-		if len(rows) == 0 {
-			rows = []*cloud.CloudResource{cr}
+		if len(rows) != 0 {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, "An SSH key named "+name+" already exists. Choose a different name")
 		}
-		for _, row := range rows {
-			cr.ServiceID, cr.Region = row.ServiceID, row.Region
-			markCreateDispatch(ctx, es.ID, cloud.TypeKeypair, "")
-			saved, err = h.cloud.UpsertOwn(ctx, cr, nil)
-			if err != nil {
-				return err
-			}
-		}
-		return nil
+		markCreateDispatch(ctx, es.ID, cloud.TypeKeypair, "")
+		saved, err = h.cloud.UpsertOwn(ctx, cr, nil)
+		return err
 	})
 	if err != nil {
 		var held *cloud.ExternalIDHeldError
@@ -1825,19 +1819,42 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 	}
 	if (cr.Type == cloud.TypeServer || cr.Type == cloud.TypeVolume) && !isRebuildRead(action) {
 		vms := h.rebuildVMs(ctx, cr, strAny(data["serverId"]))
-		if cr.Type == cloud.TypeServer && isQuickAction(action) && !needsMediaAdmission(es, cr, action) {
+		if cr.Type == cloud.TypeServer && isQuickAction(action) {
 			if err := h.refuseRebuildVM(ctx, proj.ID, es.ID, vms...); err != nil {
 				h.fail(w, err)
 				return true
 			}
 		} else {
-			work, release, err := h.admitRebuild(ctx, proj.ID, es.ID, vms...)
+			admit := h.admitRebuild
+			if action == "STOP" || action == "SHUTOFF" || action == "SHUTDOWN" {
+				// Serialize with recovery, but do not make a stop wait behind a long restore.
+				admit = func(ctx context.Context, projectID, serviceID string, vms ...string) (context.Context, func(), error) {
+					return h.admitRebuildWait(ctx, 0, projectID, serviceID, vms...)
+				}
+			}
+			work, release, err := admit(ctx, proj.ID, es.ID, vms...)
 			if err != nil {
 				h.fail(w, err)
 				return true
 			}
 			defer release()
 			ctx, r = work, r.WithContext(work)
+		}
+	}
+	// A group edit or a start (including through HA) must not race restore recovery.
+	switch action {
+	case "ADD_SECURITY_GROUP", "REMOVE_SECURITY_GROUP", "START", "REBOOT", "SOFTREBOOT", "REBOOT_SOFT", "HARDREBOOT", "REBOOT_HARD", "BOOT_FROM_MEDIA", "ENABLE_PROTECTION", "DISABLE_PROTECTION":
+		if cr.Type == cloud.TypeServer {
+			if pending, err := h.cloud.PendingVolumeRestore(ctx, cr); err != nil {
+				h.fail(w, err)
+				return true
+			} else if pending != nil && pending.End == cloud.RestoreLostDisks {
+				h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "The last restore of this server failed and its disks are gone. Restore a backup again, or delete the server"))
+				return true
+			} else if pending != nil {
+				h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "This server's backup restore is not settled. Try again in a few minutes"))
+				return true
+			}
 		}
 	}
 	if cr.Type == cloud.TypeServer && h.pveProtectionAction(w, r, u, proj, es, cr, action) {
@@ -1928,6 +1945,10 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 		recordErr := h.cloud.SetPowerTask(ctx, cr.ID, task)
 		if recordErr != nil {
 			slog.Warn("pve power: record the accepted task", "server", cr.ExternalID, "err", recordErr)
+			if action == "STOP" || action == "SHUTOFF" || action == "SHUTDOWN" {
+				h.fail(w, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "The stop could not be recorded. Try again"))
+				return true
+			}
 		} else {
 			cr.PowerTask = task
 		}

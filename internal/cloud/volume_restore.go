@@ -82,12 +82,18 @@ func (m VolumeMove) restoredRow(row *CloudResource) bool {
 }
 
 // VolumeRestore is the record of a restore over one server, kept on its SERVER row from before the restore is asked for
-// until its volume rows are settled. Proxmox gives the restored disks new names, in the order of their slots, so a
+// until its volume rows and VM settings are recovered. Proxmox gives the restored disks new names, in the order of their slots, so a
 // name that is there before and after can be another volume's data. Only the slot says which disk is which.
 type VolumeRestore struct {
 	Since time.Time `json:"since"`
+	// End is the known outcome. With Rows, the restored disks are not read yet and the rows are still held. Without, the
+	// rows are settled: VM settings still need repair, or Groups wait for the retry of a restore that lost the disks.
+	End RestoreEnd `json:"end,omitempty"`
 	// GenID is the server's vmgenid before the restore: a restore always writes another one.
-	GenID string `json:"vmgenid,omitempty"`
+	GenID  string `json:"vmgenid,omitempty"`
+	VMUUID string `json:"vmUUID,omitempty"` // identity allowed to receive the pre-restore group rules
+	// Groups are the pre-restore group rules, needed even if the server should stay stopped.
+	Groups string `json:"groups,omitempty"`
 	// Disks are the server's disks before the restore, slot to volid.
 	Disks map[string]string `json:"disks,omitempty"`
 	// Rows says for each volume row, by id, the slot its data has in the backup. "" = the backup does not hold it.
@@ -198,7 +204,7 @@ func (r *Repo) BeginVolumeRestore(ctx context.Context, server *CloudResource, re
 		}
 		if pending, err := r.PendingVolumeRestore(tc, server); err != nil {
 			return err
-		} else if pending != nil {
+		} else if pending != nil && pending.End != RestoreLostDisks {
 			return ErrVolumeIdentity
 		}
 		rows, err := r.FindByServiceProjectAndType(tc, server.ServiceID, server.ProjectID, TypeVolume)
@@ -228,12 +234,18 @@ func (r *Repo) BeginVolumeRestore(ctx context.Context, server *CloudResource, re
 	})
 }
 
-// PendingVolumeRestore answers the record of a restore of server whose volumes are not settled, nil = there is none.
+type restoreRecords struct {
+	Restore *VolumeRestore `json:"volumeRestore"`
+	Start   *StartAgain    `json:"startAgain"`
+}
+
+// PendingVolumeRestore reads both records together: older restores kept groups in StartAgain alone.
 func (r *Repo) PendingVolumeRestore(ctx context.Context, server *CloudResource) (*VolumeRestore, error) {
-	var stored struct {
-		Restore *VolumeRestore `json:"volumeRestore"`
-	}
+	var stored restoreRecords
 	_, err := r.resources.FindOne(ctx, backupRestoreRow(server), &stored)
+	if stored.Restore != nil && stored.Restore.Groups == "" && stored.Start != nil {
+		stored.Restore.Groups = stored.Start.Groups
+	}
 	return stored.Restore, err
 }
 
@@ -243,9 +255,10 @@ func (r *Repo) ServersWithVolumeRestore(ctx context.Context, serviceID, projectI
 }
 
 // FinishVolumeRestore settles the volumes of a restore that ended, all of them or none: each row goes to the disk in
-// its slot, or ends with its disk, or is as before. disks is what the server's slots hold now. With no record there is
-// nothing to do, so two callers may settle the same restore.
-func (r *Repo) FinishVolumeRestore(ctx context.Context, server *CloudResource, end RestoreEnd, disks map[string]RestoredDisk) error {
+// its slot, or ends with its disk, or is as before. disks is what the server's slots hold now. When repair is pending,
+// keep the confirmed outcome and saved settings as a start guard, but release the volume rows. nil disks with RestoreDone
+// only record that the restore succeeded: the rows stay held until the disks are read.
+func (r *Repo) FinishVolumeRestore(ctx context.Context, server *CloudResource, end RestoreEnd, disks map[string]RestoredDisk, repair bool) error {
 	if end == RestoreUnknown {
 		return ErrVolumeIdentity
 	}
@@ -255,6 +268,17 @@ func (r *Repo) FinishVolumeRestore(ctx context.Context, server *CloudResource, e
 		}
 		rec, err := r.PendingVolumeRestore(tc, server)
 		if err != nil || rec == nil {
+			return err
+		}
+		if end == RestoreDone && disks == nil {
+			_, err := r.resources.SetFieldsOne(tc, backupRestoreRow(server), pgdoc.M{"volumeRestore.end": end}, nil)
+			return err
+		}
+		if rec.End != RestoreUnknown && len(rec.Rows) == 0 && end != RestoreLostDisks {
+			if repair {
+				return nil
+			}
+			_, err := r.resources.SetFieldsOne(tc, backupRestoreRow(server), nil, []string{"volumeRestore"})
 			return err
 		}
 		// An upsert of a restored disk that runs now must see the row under its new name.
@@ -298,7 +322,14 @@ func (r *Repo) FinishVolumeRestore(ctx context.Context, server *CloudResource, e
 				return err
 			}
 		}
-		_, err = r.resources.SetFieldsOne(tc, backupRestoreRow(server), nil, []string{"volumeRestore"})
+		if repair && end == RestoreLostDisks && rec.Groups != "" {
+			// There is no server to start again. The groups can be from startAgain (PendingVolumeRestore).
+			_, err = r.resources.SetFieldsOne(tc, backupRestoreRow(server), pgdoc.M{"volumeRestore.end": end, "volumeRestore.groups": rec.Groups}, []string{"volumeRestore.rows", "startAgain"})
+		} else if repair && end != RestoreLostDisks {
+			_, err = r.resources.SetFieldsOne(tc, backupRestoreRow(server), pgdoc.M{"volumeRestore.end": end}, []string{"volumeRestore.rows"})
+		} else {
+			_, err = r.resources.SetFieldsOne(tc, backupRestoreRow(server), nil, []string{"volumeRestore"})
+		}
 		return err
 	})
 }

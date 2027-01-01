@@ -166,6 +166,11 @@ these holder/delete entrypoints are not a generalized per-server operation lock.
 
 ## Administrator status and poll-only recovery
 
+A volume copy holds the volume inventory on its provider. Network sync and isolation repair can continue when the SDN
+inventory can be verified. The project's other locations reconcile independently. The services sync logs
+`alert=pve_holder_operation_stale` for an operation that is still open after three hours. Use the project, provider, and
+operation ID in that alert to inspect it; age alone does not settle it.
+
 Read status first (requires `admin:service:read`):
 
 ```text

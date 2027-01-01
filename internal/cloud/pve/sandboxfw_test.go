@@ -483,6 +483,11 @@ func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
 				fmt.Fprint(w, `{"errors":{"digest":"detected modified configuration"}}`)
 				return
 			}
+			if r.Method == http.MethodPut {
+				vm.rules = putRule(vm.rules, pos, r.Form)
+				reply(w, nil)
+				return
+			}
 			vm.rules = slices.Delete(vm.rules, pos, pos+1)
 			reply(w, nil)
 		case rest == "firewall/ipset" && r.Method == http.MethodGet:

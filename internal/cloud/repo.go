@@ -565,11 +565,25 @@ func (r *Repo) SetPowerTask(ctx context.Context, id, task string) error {
 	} else {
 		set = pgdoc.M{"powerTask": task}
 	}
-	ok, err := r.resources.SetFieldsOne(ctx, pgdoc.M{"_id": id}, set, unset)
-	if err == nil && !ok {
-		return ErrRowGone
-	}
-	return err
+	return r.db.WithTx(ctx, func(tc context.Context) error {
+		var stored restoreRecords
+		found, err := r.resources.GetForUpdate(tc, id, &stored)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return ErrRowGone
+		}
+		// Cancel the restart, not the firewall repair. Older restores saved groups in startAgain only.
+		if stored.Restore != nil && stored.Restore.Groups == "" && stored.Start != nil && stored.Start.Groups != "" {
+			if set == nil {
+				set = pgdoc.M{}
+			}
+			set["volumeRestore.groups"] = stored.Start.Groups
+		}
+		_, err = r.resources.SetByID(tc, id, set, unset)
+		return err
+	})
 }
 
 // SetHostedZoneState writes what Cloudflare says of a connected DNS zone, while the row is still opened with this credential.

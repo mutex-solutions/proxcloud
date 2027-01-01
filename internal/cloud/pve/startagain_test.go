@@ -14,14 +14,15 @@ import (
 
 // offOn is VM 101, and what was asked of it in order: "keep" and "served" are the record on the server's row.
 type offOn struct {
-	s      *Service
-	calls  []string
-	status string
-	cfg    string
-	tasks  string
-	rules  string
-	refuse string // the write that Proxmox refuses
-	cut    string // the write after which the API ends
+	s           *Service
+	calls       []string
+	status      string
+	cfg         string
+	tasks       string
+	rules       string
+	refuse      string // the write that Proxmox refuses
+	serverError bool
+	cut         string // the write after which the API ends
 }
 
 func newOffOn(t *testing.T) (*offOn, context.Context) {
@@ -31,7 +32,11 @@ func newOffOn(t *testing.T) (*offOn, context.Context) {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			v.calls = append(v.calls, what)
 			if v.refuse == what {
-				http.Error(w, "no", http.StatusInternalServerError)
+				status := http.StatusBadRequest
+				if v.serverError {
+					status = http.StatusInternalServerError
+				}
+				http.Error(w, "no", status)
 				return
 			}
 			if status != "" {
@@ -156,6 +161,21 @@ func TestStartStopped(t *testing.T) {
 				t.Fatalf("task %q, done %v, %v, calls %v", up, done, err, v.calls)
 			}
 		})
+	}
+}
+
+func TestStartAgainRetainsRecordAfterHTTP500(t *testing.T) {
+	v, ctx := newOffOn(t)
+	v.refuse, v.serverError = "start", true
+	if err := v.s.ResizeServer(ctx, "p1", "101", ServerSpec{Slug: "s", VCPUs: 1, RAMMb: 512}, 10, nil); err == nil || slices.Contains(v.calls, "served") {
+		t.Fatalf("after the failed start: %v, calls %v", err, v.calls)
+	}
+	if _, done, err := v.s.StartStopped(ctx, "p1", "101", cloud.StartAgain{}); done || err == nil {
+		t.Fatalf("retry after another HTTP 500: done %v, %v", done, err)
+	}
+	v.refuse = ""
+	if _, done, err := v.s.StartStopped(ctx, "p1", "101", cloud.StartAgain{}); !done || err != nil {
+		t.Fatalf("retry after Proxmox recovered: done %v, %v", done, err)
 	}
 }
 

@@ -62,17 +62,17 @@ func TestServerPlanUsesTheUsersKeyAcrossProviders(t *testing.T) {
 	put("third", "u1", "", one)
 	check(one, 0)
 
-	// Rotate from a provider with no row of its own, then use the key there.
+	// A duplicate create cannot rotate any of the user's keys, even from a different location.
 	w := httptest.NewRecorder()
 	g.h.pveCreateKeypair(w, httptest.NewRequest(http.MethodPost, "/", nil), u, g.proj, g.es, map[string]any{"name": "laptop", "publicKey": two})
-	if w.Code != http.StatusOK {
-		t.Fatalf("rotate key: got %d, want 200", w.Code)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "laptop") {
+		t.Fatalf("duplicate key: got %d %s, want 409 naming the key", w.Code, w.Body.String())
 	}
-	check(two, 0)
+	check(one, 0)
 	for _, service := range []string{"other", "third"} {
 		row, err := g.h.cloud.FindByServiceIDAndExternalID(t.Context(), service, "laptop_u1")
-		if err != nil || row == nil || row.Data["keypair"].(map[string]any)["public_key"] != two {
-			t.Errorf("key not rotated in place on %s: %v", service, err)
+		if err != nil || row == nil || row.Data["keypair"].(map[string]any)["public_key"] != one {
+			t.Errorf("key changed on %s: %v", service, err)
 		}
 	}
 

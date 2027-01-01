@@ -352,6 +352,28 @@ func (c *Client) putBackVMGroupRule(ctx context.Context, node string, vmid int, 
 	return c.post(ctx, vmFirewallPath(node, vmid)+"/rules", form, nil)
 }
 
+// updateVMGroupRule gives the group rule at pos the settings of r, in its place.
+func (c *Client) updateVMGroupRule(ctx context.Context, node string, vmid, pos int, digest string, r FirewallRule) error {
+	form := formVals{"type": "group", "action": r.Action, "enable": itoa0(r.Enable), "iface": r.Iface, "comment": r.Comment, "digest": digest}.values()
+	var unset []string
+	if r.Iface == "" {
+		unset = append(unset, "iface")
+	}
+	if r.Comment == "" {
+		unset = append(unset, "comment")
+	}
+	if unset != nil {
+		form.Set("delete", strings.Join(unset, ","))
+	}
+	return c.put(ctx, vmFirewallPath(node, vmid)+"/rules/"+itoa0(pos), form, nil)
+}
+
+// moveVMFirewallRule puts the rule at pos before the one at to, as the list was read. Proxmox ignores every setting sent
+// with a move.
+func (c *Client) moveVMFirewallRule(ctx context.Context, node string, vmid, pos, to int, digest string) error {
+	return c.put(ctx, vmFirewallPath(node, vmid)+"/rules/"+itoa0(pos), formVals{"moveto": itoa0(to), "digest": digest}.values(), nil)
+}
+
 // IPSet is one row of GET .../firewall/ipset (or one entry of a set: CIDR).
 type IPSet struct {
 	Name    string `json:"name"`
