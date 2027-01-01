@@ -537,7 +537,10 @@ nothing accrues. That is what the charge does (`billingjob/stopped.go`):
   suspended, disabled, moved to another payer or deleted, or its Vault is removed, is free. A project that
   stops or moves before the count just after a full hour (:05) has succeeded does not pay for the hour before
   it either. The final charges above and below add nothing for `vault`: the hours that already have a receipt
-  are billed to the payer they were recorded for, also after the project is gone.
+  are billed to the payer they were recorded for, also after the project is gone. The sampler visits projects
+  sequentially within an installation and works on up to four installations at once. If a site's checks or
+  inventory time out, the sampler leaves that installation for the next pass. A missed sample leaves the
+  affected hour unbilled.
 - **A project moving to another profile is settled on both** (`MoveProject`, around the write of
   `POST /project/{id}/billing/{bp}`, of the organization change and of the operator's
   `PUT /admin/project/{id}`), in one transaction with the write and under both profiles' locks: the

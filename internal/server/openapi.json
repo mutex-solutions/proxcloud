@@ -17034,7 +17034,7 @@
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
     "responses": {
      "200": {"description": "Metadata only; no-store", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultReview"}}, "additionalProperties": false}}}},
-     "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "The Vault is not in review"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}
+     "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "The Vault is not in review"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable, or the inventory walk could not finish"}, "default": {"$ref": "#/components/responses/Error"}
     }
    },
    "post": {
@@ -17046,7 +17046,7 @@
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["confirm", "digest"], "properties": {"confirm": {"type": "string", "minLength": 1}, "digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}, "additionalProperties": false}}}},
     "responses": {
      "200": {"description": "The Vault is open", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["state"], "properties": {"state": {"const": "ready"}}, "additionalProperties": false}}, "additionalProperties": false}}}},
-     "400": {"description": "Wrong project name or body"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "The Vault is not in review, is not usable, or something changed since the review was shown"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}
+     "400": {"description": "Wrong project name or body"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "The Vault is not in review, is not usable, or something changed since the review was shown"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable, or the inventory walk could not finish"}, "default": {"$ref": "#/components/responses/Error"}
     }
    }
   },
@@ -18355,6 +18355,20 @@
      }}}
     }}}},
     "responses": {"200": {"$ref": "#/components/responses/Success"}, "400": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/admin/service/{id}/block-volumes": {
+   "post": {
+    "summary": "Set up or rotate the Proxmox block-volume gateway token (admin:service:manage)",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "object", "properties": {"rotate": {"type": "boolean"}}, "additionalProperties": false}}}},
+    "responses": {
+     "200": {"description": "Gateway status and the ID of any replaced token left on Proxmox; no secret"},
+     "400": {"$ref": "#/components/responses/Error"},
+     "409": {"description": "Gateway listener, certificate, Proxmox permissions or datacenter token-policy prevents gateway setup"},
+     "502": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
    }
   },
   "/api/v1/admin/service/{id}/media-attempts": {

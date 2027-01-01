@@ -1962,7 +1962,9 @@ listener is `--cluster-gateway`, which `install` asks for when it turns managed 
 2. **The Proxmox token.** The first install of managed services makes it by itself. On a platform that runs already,
    press **Turn on block volumes** on the Proxmox provider's page (`POST /api/v1/admin/service/{id}/block-volumes`).
    Nothing has to run as root: the portal token makes it with the rights the managed-services script gave it. The
-   installer (split mode) writes its own token, which is used as it is.
+   installer (split mode) writes its own token, which is used as it is. If setup or rotation answers `409` naming
+   `token-policy`, change the [Proxmox datacenter policy](proxmox-permissions.md#datacenter-options) to allow API tokens
+   without an expiry before retrying.
 
 **With Helm** the chart cannot know which address is free and which nodes may call, so the listener is off until you
 give both. It needs cert-manager in the portal's cluster:

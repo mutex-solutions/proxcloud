@@ -22,6 +22,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/csigw"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
@@ -175,6 +176,8 @@ func (h *Handler) ensureGatewayToken(ctx context.Context, es *externalservice.Ex
 		return left, nil
 	case errors.As(err, &off):
 		return "", conflict(off.State.Message)
+	case errors.Is(err, pve.ErrTokenPolicy):
+		return "", conflict(pve.ErrTokenPolicy.Error())
 	case csigw.Refused(err):
 		return "", conflict("Proxmox refused the gateway token: " + strings.TrimSuffix(err.Error(), ".") +
 			". Run the managed-services script again as root on a node, then try again.").WithCause(err)

@@ -101,6 +101,8 @@ nothing and returns names and versions, never a value:
 - `usable`: `false` when the backup has no complete namespace of this project. The Vault can then only be removed.
 - `digest`: of everything above and of the recovery case.
 
+If the portal cannot finish the inventory walk, either review request returns `503` without treating any path as lost.
+
 `POST` to the same path with `{"confirm": "<project name>", "digest": "…"}` opens the Vault and answers with the state
 `ready`. `409` means that something changed after the `GET`: read the review again. Lost names leave the project's
 records, and earlier application logins stay ended. Unknown names go into quarantine: they count toward the limits,
@@ -3110,8 +3112,9 @@ gateway's Proxmox token work: a new one when there is none, when Proxmox does no
 only the rows it lacks are written. It answers the shape above plus `leftToken`: `""`, or the id of a replaced token
 the portal did not make, or whose user's tokens it may not list, and left on Proxmox. The new secret is in no answer. `409` with the text of `gateway_off` or
 `gateway_certificate`, or `Proxmox refused the gateway token: <reason>. Run the managed-services script again as root on
-a node, then try again.`; the provider then keeps the token it had, and none is left behind. `502` when Proxmox or the
-database does not answer; when the save's outcome is not known, the text names the new token and both stay on Proxmox.
+a node, then try again.` A datacenter `token-policy` that prevents non-expiring API tokens also returns `409` and names
+that policy without returning the raw Proxmox error. `502` when Proxmox or the database does not answer; when the save's
+outcome is not known, the text names the new token and both stay on Proxmox.
 
 `POST /api/v1/admin/service/{id}/k8s-clusters/{clusterId}/block-volumes` (`admin:service:manage`, from v0.17.0; not verified
 on a lab) gives one existing cluster without block volumes its StorageClasses, one per storage profile

@@ -12,10 +12,12 @@ import (
 
 var segment = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$`)
 
+const maxPathComponents = 8
+
 // ValidPath is shared by KV and grant generation. No escaping, normalization,
 // policy wildcards or unbounded directory walks.
 func ValidPath(path string) bool {
-	if len(path) > 256 || strings.Count(path, "/") >= 8 {
+	if len(path) > 256 || strings.Count(path, "/") >= maxPathComponents {
 		return false
 	}
 	for part := range strings.SplitSeq(path, "/") {

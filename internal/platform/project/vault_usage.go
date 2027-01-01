@@ -2,8 +2,10 @@ package project
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -28,11 +30,55 @@ func (h *Handler) ReconcileVaultUsage(ctx context.Context) {
 		slog.Warn("vault meter: receipt store unavailable")
 		return
 	}
+	// Keep keyset order within each installation, not across installations.
+	var groups [][]vaultBindingRecord
+	index := map[string]int{}
 	h.forReadyVaultBindings(ctx, func(row vaultBindingRecord) {
-		if err := h.reconcileVaultBinding(ctx, row, store); err != nil {
-			slog.Warn("vault meter: observation unverified", "project", row.Namespace.ProjectID, "service", row.Namespace.ServiceID)
+		i, ok := index[row.Owner.Installation]
+		if !ok {
+			i = len(groups)
+			index[row.Owner.Installation] = i
+			groups = append(groups, nil)
 		}
+		groups[i] = append(groups[i], row)
 	})
+	sampleVaultInstallations(ctx, groups, func(ctx context.Context, row vaultBindingRecord) (bool, error) {
+		return h.reconcileVaultBinding(ctx, row, store)
+	})
+}
+
+func sampleVaultInstallations(ctx context.Context, groups [][]vaultBindingRecord, visit func(context.Context, vaultBindingRecord) (bool, error)) {
+	slots := make(chan struct{}, 4) // Leave room for other users of the advisory lock pool.
+	var wg sync.WaitGroup
+enqueue:
+	for _, rows := range groups {
+		select {
+		case <-ctx.Done():
+			break enqueue
+		case slots <- struct{}{}:
+		}
+		wg.Go(func() {
+			defer func() {
+				<-slots
+				if recover() != nil {
+					slog.Error("vault meter: installation worker panicked", "installation", rows[0].Owner.Installation)
+				}
+			}()
+			for _, row := range rows {
+				if ctx.Err() != nil {
+					return
+				}
+				timedOut, err := visit(ctx, row)
+				if err != nil {
+					slog.Warn("vault meter: observation unverified", "project", row.Namespace.ProjectID, "service", row.Namespace.ServiceID)
+				}
+				if timedOut {
+					return // Do not spend another visit waiting on this site.
+				}
+			}
+		})
+	}
+	wg.Wait()
 }
 
 func (h *Handler) forReadyVaultBindings(ctx context.Context, visit func(vaultBindingRecord)) {
@@ -58,19 +104,19 @@ func (h *Handler) forReadyVaultBindings(ctx context.Context, visit func(vaultBin
 	}
 }
 
-func (h *Handler) reconcileVaultBinding(ctx context.Context, saved vaultBindingRecord, store cloud.VaultUsageRepo) error {
+func (h *Handler) reconcileVaultBinding(ctx context.Context, saved vaultBindingRecord, store cloud.VaultUsageRepo) (timedOut bool, err error) {
 	b := saved.Namespace
 	if !b.Valid() || saved.ID != b.ProjectID+":"+b.ServiceID {
-		return vault.ErrIdentity
+		return false, vault.ErrIdentity
 	}
 	db, v := h.cloud.DB(), h.vaultProvider
 	fence, ok := v.access.(interface {
 		VaultUsageContinuity(context.Context, *platformlife.Installation, string, string) (string, error)
 	})
 	if !ok {
-		return vault.ErrUnavailable
+		return false, vault.ErrUnavailable
 	}
-	return db.WithAdvisoryLockWait(ctx, "vault:"+saved.ID, false, vaultProjectWait, func(locked context.Context) error {
+	err = db.WithAdvisoryLockWait(ctx, "vault:"+saved.ID, false, vaultProjectWait, func(locked context.Context) error {
 		attempt := time.Now().UTC()
 		started, err := store.Begin(locked, b.ProjectID, b.ServiceID, attempt)
 		if err != nil || !started {
@@ -122,6 +168,7 @@ func (h *Handler) reconcileVaultBinding(ctx context.Context, saved vaultBindingR
 			return nil
 		})
 		if err != nil || evidence.Revision == "" {
+			timedOut = observation.Err() == context.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded)
 			if e := failed(locked); e != nil {
 				return e
 			}
@@ -141,6 +188,7 @@ func (h *Handler) reconcileVaultBinding(ctx context.Context, saved vaultBindingR
 			return store.Finish(tc, b.ProjectID, b.ServiceID, attempt, &evidence)
 		})
 	})
+	return timedOut, err
 }
 
 type vaultBoundProject struct {
