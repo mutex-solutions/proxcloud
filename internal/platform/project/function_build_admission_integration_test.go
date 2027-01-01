@@ -25,8 +25,9 @@ func TestFunctionBuildpacksAdmission(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	installBuildGrant(t, h, ctx, "p,foreign")
-	must(h.ConfigureFunctionBuilds("p,foreign"))
+	const projects = "p,foreign,outside"
+	installBuildGrant(t, h, ctx, projects)
+	must(h.ConfigureFunctionBuilds(projects))
 	services := []any{pgdoc.M{"serviceId": "s", "region": "east"}, pgdoc.M{"serviceId": "r", "region": "east"}, pgdoc.M{"serviceId": "svc", "region": "west"}}
 	e.project(pgdoc.M{"services": services})
 	must(e.db.C("roleDefinition").Ensure(ctx))
@@ -109,7 +110,6 @@ func TestFunctionBuildpacksAdmission(t *testing.T) {
 	request("owner-foreign", "POST", base+"?serviceId=s", createBody, 404)
 	_, err = e.db.C("project").SetByID(ctx, "foreign", pgdoc.M{"services": services}, nil)
 	must(err)
-	request("owner-foreign", "POST", "/project/foreign/functions?serviceId=s", createBody, 400) // p's grant does not apply
 
 	probe := in.Status.Sandbox.Functions.BuildProbe
 	in.Status.BOM.SHA256, probe.BOMSHA = "old", "old"
@@ -148,15 +148,36 @@ func TestFunctionBuildpacksAdmission(t *testing.T) {
 		t.Fatalf("manual request did more than queue a poll: %d records, %d worker checks, %v", n, api.reads, err)
 	}
 
-	// Store the poll's result without an external GitHub call.
-	build, ok := fn.SourceBuild.applyHead(&fn, *fn.SourceBuild, strings.Repeat("a", 40), "", nil, time.Now().UTC())
-	if !ok || build == nil {
-		t.Fatal("manual poll was not requested")
+	// Opt-out can happen before the first poll, or while GitHub is answering.
+	// Neither consumes the request; a later poll queues it once.
+	polls := 0
+	mux.HandleFunc("POST /app/installations/12/access_tokens", func(w http.ResponseWriter, r *http.Request) {
+		polls++
+		w.WriteHeader(201)
+		fmt.Fprintf(w, `{"expires_at":%q,"token":"repo-token","permissions":{"contents":"read"},"repositories":[{"id":34,"full_name":"org/repo"}]}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+	})
+	mux.HandleFunc("GET /repos/org/repo/commits/{ref}", func(w http.ResponseWriter, r *http.Request) {
+		if polls == 1 {
+			in.Spec.Sandbox.Functions.Builds.Buildpacks = false
+			saveBuildpacksSite(e, in)
+		}
+		fmt.Fprint(w, strings.Repeat("a", 40))
+	})
+	for _, on := range []bool{true, false, true} {
+		in.Spec.Sandbox.Functions.Builds.Buildpacks = on
+		saveBuildpacksSite(e, in)
+		_, err = h.fns.SetByID(ctx, fn.ID, pgdoc.M{"sourceBuild.nextPoll": 0}, nil)
+		must(err)
+		must(h.pollFunction(ctx, &fn))
+		fn = e.fn(fn.ID)
+		if !in.Spec.Sandbox.Functions.Builds.Buildpacks && (polls != 1 || !fn.SourceBuild.Manual || fn.SourceBuild.BuildID != "") {
+			t.Fatal("withdrawn offer polled GitHub or consumed the pending request")
+		}
 	}
-	must(h.buildStore().Upsert(ctx, build.ID, build))
-	_, err = h.fns.SetByID(ctx, fn.ID, pgdoc.M{"sourceBuild": fn.SourceBuild}, nil)
-	must(err)
-	fn = e.fn(fn.ID)
+	var build buildRecord
+	if ok, err := h.buildStore().Get(ctx, fn.SourceBuild.BuildID, &build); err != nil || !ok || polls != 2 || build.BuildMethod != "buildpacks" {
+		t.Fatalf("poll did not queue the selected method after reactivation: %v", err)
+	}
 	if got := request("viewer", "GET", builds, "", 200); !strings.Contains(got, `"buildMethod":"buildpacks"`) {
 		t.Fatal(got)
 	}
@@ -167,12 +188,23 @@ func TestFunctionBuildpacksAdmission(t *testing.T) {
 	e.project(pgdoc.M{"status": StatusDisabled})
 	owner("POST", builds, "", 409)
 	e.project(pgdoc.M{"status": StatusEnabled})
-	foreignPath := "/project/foreign/functions/" + fn.ID
-	request("owner-foreign", "PATCH", foreignPath, patchBody, 404)
-	request("owner-foreign", "POST", foreignPath+"/builds", "", 404)
-	request("owner-foreign", "GET", foreignPath+"/builds/"+build.ID+"/log", "", 404)
-	request("owner-foreign", "POST", foreignPath+"/rollback", `{"deploymentId":"another"}`, 404)
-	request("owner-foreign", "DELETE", foreignPath, "", 404)
+	// Both owners can use their own project on the same site, neither can borrow p's grant or function.
+	must(e.db.C("project").Upsert(ctx, "outside", &Project{ID: "outside", OrganizationID: "other", Status: StatusEnabled, Services: services, Memberships: []Membership{{Sub: "owner-outside", Role: RoleOwner}}}))
+	_, err = e.db.C("organization_members").InsertOne(ctx, pgdoc.M{"organizationId": "other", "sub": "owner-outside", "roles": []string{"MEMBER"}})
+	must(err)
+	for _, project := range []string{"foreign", "outside"} {
+		sub, own := "owner-"+project, "/project/"+project+"/functions"
+		request(sub, "GET", own, "", 200)
+		request(sub, "POST", own+"?serviceId=s", createBody, 400)
+		request(sub, "GET", logPath, "", 404)
+		foreignPath := own + "/" + fn.ID
+		request(sub, "PATCH", foreignPath, patchBody, 404)
+		request(sub, "GET", foreignPath+"/builds", "", 404)
+		request(sub, "POST", foreignPath+"/builds", "", 404)
+		request(sub, "GET", foreignPath+"/builds/"+build.ID+"/log", "", 404)
+		request(sub, "POST", foreignPath+"/rollback", `{"deploymentId":"another"}`, 404)
+		request(sub, "DELETE", foreignPath, "", 404)
+	}
 
 	in.Spec.Sandbox.Functions.Builds.Buildpacks = false
 	saveBuildpacksSite(e, in)

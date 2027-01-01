@@ -21,14 +21,12 @@ type buildLog struct {
 	Truncated bool   `json:"truncated"`
 }
 
-func archiveBuildLogs(stages []sandbox.BuildLogStage) ([]buildLog, bool) {
+func archiveBuildLogs(job FunctionBuildJob, stages []sandbox.BuildLogStage) ([]buildLog, bool) {
 	seen := map[string]bool{}
 	var out []buildLog
 	complete := len(stages) > 0
 	for _, s := range stages {
-		switch s.Phase {
-		case "fetch", "kaniko", "run-image", "creator", "prepare-output", "push":
-		default:
+		if !job.HasStage(s.Phase) {
 			continue
 		}
 		if seen[s.Phase] || s.Unavailable {
@@ -86,7 +84,7 @@ func (h *Handler) cleanBuilds(ctx context.Context) {
 			read, cancel := context.WithTimeout(ctx, buildClusterTimeout)
 			stages, err := h.buildExecutor.Logs(read, job)
 			cancel()
-			logs, complete := archiveBuildLogs(stages)
+			logs, complete := archiveBuildLogs(job, stages)
 			lost := err != nil || !complete
 			if lost && now.Sub(*a.EndedAt) < buildCaptureGrace {
 				continue

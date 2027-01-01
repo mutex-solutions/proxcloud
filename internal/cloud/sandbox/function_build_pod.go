@@ -22,7 +22,8 @@ var pushedDigest = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 var buildpacksVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 var errFunctionBuildIdentity = errors.New("invalid function build identity")
 
-func validBuildpacksPin(ref, image string) bool {
+// ValidBuildpacksPin checks the same mirror, version and digest at BOM admission and pod creation.
+func ValidBuildpacksPin(ref, image string) bool {
 	versionDigest, ok := strings.CutPrefix(ref, "ghcr.io/mutex-solutions/proxcloud-buildpacks-"+image+":")
 	version, digest, _ := strings.Cut(versionDigest, "@")
 	return ok && len(version) <= 128 && buildpacksVersion.MatchString(version) && pushedDigest.MatchString(digest)
@@ -156,7 +157,7 @@ func (s *Service) StartFunctionBuild(ctx context.Context, v FunctionBuildSite, j
 	if !ok || !validFunctionJob(j) || j.PodUID != "" || s.serviceID != j.ServiceID || !strings.HasPrefix(j.Destination, v.RegistryHost+"/") || !functionarchive.ValidURL(archive) || len(push) == 0 || len(push) > 65536 {
 		return "", errFunctionBuildIdentity
 	}
-	if j.BuildMethod == FunctionBuildpacksMethod && (!validBuildpacksPin(v.BuildpacksBuilder, "builder") || !validBuildpacksPin(v.BuildpacksRun, "run")) {
+	if j.BuildMethod == FunctionBuildpacksMethod && (!ValidBuildpacksPin(v.BuildpacksBuilder, "builder") || !ValidBuildpacksPin(v.BuildpacksRun, "run")) {
 		return "", ErrFunctionBuildFence
 	}
 	if err := s.FunctionBuildFence(ctx, v); err != nil {

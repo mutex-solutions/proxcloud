@@ -546,6 +546,7 @@ function FunctionDialog({
 }) {
   const [name, setName] = useState("")
   const [image, setImage] = useState(fn?.image ?? "")
+  const qc = useQueryClient()
   const grantQuery = useBuildsGrant(pid)
   const grant = grantQuery.isSuccess ? grantQuery.data : undefined
   const [fromRepo, setFromRepo] = useState(false)
@@ -619,7 +620,10 @@ function FunctionDialog({
       onClose()
       onSaved()
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error) => {
+      toast.error(e.message)
+      if (chosen && "buildMethod" in chosen) void qc.invalidateQueries({ queryKey: ["project-services", pid] })
+    },
   })
 
   return (

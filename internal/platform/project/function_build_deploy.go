@@ -103,6 +103,10 @@ func (b *buildRecord) bindDeployment(fn, observed *functionDoc, dep *functionDep
 	if !b.matches(fn) || b.RegistryID == "" || dep.RegistryID != b.RegistryID || dep.FunctionID != fn.ID || dep.ProjectID != fn.ProjectID || dep.Image == "" || dep.Image != b.digestImage() || dep.RegistryAuth != nil || dep.State != depDeploying || !dep.Pinning {
 		return false
 	}
+	// Check the proposed image, not the overrides still needed by the serving image.
+	if validateFunctionBuildLauncher(fn.SourceBuild, function.Spec{Snapshot: dep.Snapshot}) != nil {
+		return false
+	}
 	settings := fn.CurrentDeploymentID == observed.CurrentDeploymentID && fn.DeploySeq == observed.DeploySeq && reflect.DeepEqual(fn.Spec, observed.Spec)
 	checks := functionBuildHandoverChecks{Paused: fn.SourceBuild.Paused, FunctionSuspended: fn.Suspended, LinkHoldsRepository: true, SettingsMatch: settings, RolloutBusy: fn.DeployingID != ""}
 	next, ok := attachFunctionBuildDeployment(b.transition(), fn.SourceBuild.key(), checks, dep.ID)

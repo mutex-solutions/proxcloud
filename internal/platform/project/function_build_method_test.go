@@ -89,6 +89,11 @@ func TestFunctionBuildMethodReachesJobAndClaim(t *testing.T) {
 	if source.BuildMethod != "" || kept.BuildMethod != sandbox.FunctionBuildpacksMethod {
 		t.Fatal("reset changed the build method")
 	}
+	dep.Args = []string{"override"}
+	if stored.bindDeployment(fn, fn, dep) || stored.State != functionBuildBuilt || dep.BuildID != "" {
+		t.Fatal("claimed a Buildpacks deployment with an overridden launcher")
+	}
+	dep.Args = nil
 	if !stored.bindDeployment(fn, fn, dep) || dep.BuildID != b.ID {
 		t.Fatal("current build not claimed")
 	}

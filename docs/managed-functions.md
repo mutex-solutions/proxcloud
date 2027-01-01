@@ -68,7 +68,7 @@ know may work and are not tested.
 - **Launcher.** The image starts the app, so `command` and `args` must be empty. When switching a serving function to
   Buildpacks, clear them in the source update. The current image keeps them until the new image is ready.
 - **Port.** The app listens on `0.0.0.0` and the function's `PORT`.
-- **Java memory.** At least 1024 MiB. The JVM of these images refuses to start in 512 MiB, so also in the default of 256.
+- **Java memory.** Start with 1024 MiB. The [sample app](function-build-qualification.md#qualifying-a-release-for-buildpacks) did not start at 512 MiB. The default of 256 MiB is too low.
 - **What a build sees.** The source and the internet, under the egress rules of every function build. Not the function's
   environment, secrets or registry login. Dependencies must be public, and nothing is cached between builds.
 - **After an opt-out** the source and the build history remain visible, and you can still disconnect the source, roll

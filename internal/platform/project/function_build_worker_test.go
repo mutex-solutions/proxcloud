@@ -223,9 +223,10 @@ func TestFunctionBuildLogsBounded(t *testing.T) {
 		{Phase: "fetch", Lines: []string{"token=never-store", "ok\x00\x1b", strings.Repeat("x", sandbox.BuildStageLogBytes)}},
 		{Phase: "run-image", Lines: []string{"pull failed", "token=never-store"}},
 		{Phase: "creator", Lines: []string{"compile failed\x00", "Authorization: Bearer never-store"}},
+		{Phase: "kaniko", Lines: []string{"not a Buildpacks stage"}},
 		{Phase: "private", Lines: []string{"hidden"}},
 	}
-	logs, complete := archiveBuildLogs(stages)
+	logs, complete := archiveBuildLogs(FunctionBuildJob{BuildMethod: sandbox.FunctionBuildpacksMethod}, stages)
 	if !complete || len(logs) != 3 || !logs[0].Truncated || strings.ContainsAny(logs[0].Text, "\x00\x1b") || strings.Contains(logs[0].Text, "never-store") {
 		t.Fatal(logs)
 	}

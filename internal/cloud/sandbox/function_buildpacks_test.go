@@ -211,7 +211,12 @@ func TestFunctionBuildpacksObservation(t *testing.T) {
 			}
 		})
 	}
-	p["status"] = M{"phase": "Failed", "initContainerStatuses": []any{fetch, run, failed}}
+	// An unrelated container cannot extend the charge or contribute logs.
+	other := terminated("kaniko", end, end.Add(time.Minute), 0, "")
+	p["status"] = M{"phase": "Failed", "initContainerStatuses": []any{fetch, run, failed, other}}
+	if o, err := ss.ObserveFunctionBuild(t.Context(), j); err != nil || !o.VerifiedThrough.Equal(end) {
+		t.Fatalf("unexpected billing interval: %v, %v", o, err)
+	}
 	logs, err := ss.FunctionBuildLogs(t.Context(), j)
 	if err != nil || len(logs) != 3 {
 		t.Fatal(logs, err)

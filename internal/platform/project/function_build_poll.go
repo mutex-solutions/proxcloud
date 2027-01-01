@@ -236,7 +236,7 @@ func (h *Handler) pollFunction(ctx context.Context, fn *functionDoc) error {
 	if err != nil {
 		return err
 	}
-	if !h.functionsOffered(es, fs) || h.sandboxBillingGate(ctx, p) != nil {
+	if !h.functionsOffered(es, fs) || h.sandboxBillingGate(ctx, p) != nil || h.checkBuildSourceOffer(ctx, p, fn.ServiceID, &observed) != nil {
 		return nil
 	}
 	network, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -251,6 +251,10 @@ func (h *Handler) pollFunction(ctx context.Context, fn *functionDoc) error {
 	}
 	return h.withSource(ctx, fn, func(tc context.Context, step ghStep, cur *functionDoc, _ int64, _ githubapp.Repository) error {
 		s := cur.SourceBuild
+		// A site can withdraw Buildpacks while the branch request is in flight.
+		if h.checkBuildSourceOffer(tc, step.project, cur.ServiceID, s) != nil {
+			return nil
+		}
 		b, changed := s.applyHead(cur, observed, sha, etag, readErr, time.Now().UTC())
 		if !changed {
 			return nil

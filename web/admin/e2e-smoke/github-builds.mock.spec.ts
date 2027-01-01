@@ -10,7 +10,8 @@ test("GitHub return registers once; build consent round-trips and a failed Apply
     const [list, release] = await Promise.all([dispatch("/admin/platform/installations", {}), dispatch("/admin/platform/bom", {})])
     return { installation: list.data[0], bom: release.data }
   })
-  bom.images = { functionFetch: "example.test/function-fetch@sha256:" + "0".repeat(64), sandboxImport: "example.test/import" }
+  bom.images = { functionFetch: "example.test/function-fetch@sha256:" + "0".repeat(64), sandboxImport: "example.test/import",
+    buildpacksBuilder: "example.test/builder@sha256:" + "1".repeat(64), buildpacksRun: "example.test/run@sha256:" + "2".repeat(64) }
   bom.components.find((c: { feature?: string }) => c.feature === "sandbox").chart.version = "0.3.1"
   installation.spec.sandbox.functions.builds = { enabled: false, acknowledgeSharedNode: false, registryMirrors: ["mirror.example.test"] }
   installation.spec.sandbox.templates = { builds: { enabled: true } }
@@ -64,11 +65,16 @@ test("GitHub return registers once; build consent round-trips and a failed Apply
   await expect(check).not.toBeChecked()
   await expect(mirrors).toHaveValue("mirror.example.test")
   expect(await calls(page, "POST", runs)).toHaveLength(0)
+  const buildpacks = page.getByRole("checkbox", { name: /Allow Buildpacks/ })
+  await expect(buildpacks).toHaveCount(0)
   await check.check()
+  await expect(buildpacks).not.toBeChecked()
+  await buildpacks.check()
   await mirrors.clear()
   await save.click()
   await expect.poll(async () => (await calls(page, "PUT", site)).map(({ body }) => body.spec.sandbox.functions.builds))
-    .toEqual([{ enabled: true, acknowledgeSharedNode: true, registryMirrors: [] }])
+    .toEqual([{ enabled: true, acknowledgeSharedNode: true, registryMirrors: [], buildpacks: true }])
+  await expect(buildpacks).toBeChecked()
   await apply.click()
   await expect(page.getByText("Fixture Apply failed")).toBeVisible()
   await expect(page.getByText("Builds App registered: example-builds.")).toBeVisible()
@@ -79,6 +85,7 @@ test("GitHub return registers once; build consent round-trips and a failed Apply
   await expect.poll(async () => (await calls(page, "PUT", site)).length).toBe(2)
   const writes = await calls(page, "PUT", site)
   expect(writes[1].body.spec.sandbox.functions).toMatchObject({ enabled: true, builds: { enabled: false, acknowledgeSharedNode: false, registryMirrors: [] } })
+  expect(writes[1].body.spec.sandbox.functions.builds.buildpacks).toBeUndefined()
   expect(writes.map(({ body }) => body.spec.sandbox.templates.builds.enabled)).toEqual([true, true])
   expect((await calls(page, "POST", finish)).map(({ body }) => body)).toEqual([{ code: "fixture-code", state: "fixture-state" }])
   expect(await calls(page, "POST", "/admin/integrations")).toHaveLength(0)

@@ -5,13 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
+	"github.com/mutex-solutions/proxcloud/internal/functionarchive"
 	"github.com/mutex-solutions/proxcloud/internal/githubapp"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
@@ -93,11 +92,8 @@ func (h *Handler) checkBuildSourceOffer(ctx context.Context, p *Project, service
 	return nil
 }
 
-func validSourcePath(p string) bool {
-	return len(p) <= 512 && p != "." && fs.ValidPath(p) && !strings.Contains(p, `\`) && strings.IndexFunc(p, unicode.IsControl) < 0
-}
 func validSourceBranch(b string) bool {
-	if len(b) > 255 || !validSourcePath(b) || strings.HasPrefix(b, "-") || strings.ContainsAny(b, " ~^:?*[") || strings.Contains(b, "..") || strings.Contains(b, "@{") || strings.HasSuffix(b, ".") || b == "@" || b == "HEAD" {
+	if len(b) > 255 || !functionarchive.ValidPath(b) || strings.HasPrefix(b, "-") || strings.ContainsAny(b, " ~^:?*[") || strings.Contains(b, "..") || strings.Contains(b, "@{") || strings.HasSuffix(b, ".") || b == "@" || b == "HEAD" {
 		return false
 	}
 	for _, part := range strings.Split(b, "/") {
@@ -152,7 +148,7 @@ func (h *Handler) sourceRequest(fn *functionDoc, given map[string]json.RawMessag
 		c.Dockerfile = cmp.Or(c.Dockerfile, "Dockerfile")
 	}
 	id, err := strconv.ParseInt(c.LinkID, 10, 64)
-	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != c.LinkID || c.RepositoryID <= 0 || !validSourceBranch(c.Branch) || (c.RootDir != "" && !validSourcePath(c.RootDir)) || (c.Dockerfile != "" && !validSourcePath(c.Dockerfile)) {
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != c.LinkID || c.RepositoryID <= 0 || !validSourceBranch(c.Branch) || (c.RootDir != "" && !functionarchive.ValidPath(c.RootDir)) || (c.Dockerfile != "" && !functionarchive.ValidPath(c.Dockerfile)) {
 		return nil, httpx.BadRequest("source: select a connected repository, branch and relative paths")
 	}
 	s := &buildSource{sourceView: sourceView{sourceChoice: c}}
