@@ -370,6 +370,10 @@ has switched it on ([managed-services.md](managed-services.md#container-registry
 | The same `pcr_` token format, made by the platform for one build attempt (`IssueRegistryToken`) | A function's build (nothing asks for one yet) | Pull and push one repository. The pass names the one tag its image is meant for; the registry does not hold that by itself. It ends with the attempt |
 | User `fn.<function id>`, a password derived from the provider's pull key (`secret.pullKey`) | The machines that start a function of an image of its project's registry (a pull Secret of that function, [managed-functions.md](managed-functions.md#images-of-the-projects-own-registry)) | Pull in its project, as long as the function's record exists |
 
+Each member and service account can hold up to 50 live registry tokens per project, including tokens with no
+expiry. At the limit, revoke an unused token before issuing another. Existing tokens still work; builds and
+managed cluster logins do not count toward the limit.
+
 For cluster identity, the portal looks up the cluster by provider and external ID. It checks the RS256 signature
 against Kamaji's `sa.pub` on the management cluster, the issuer `https://kubernetes.default.svc.cluster.local`,
 the sole audience `registry.proxcloud.io`, the times and the ServiceAccount and pod claims. The key is cached for

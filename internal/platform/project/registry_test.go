@@ -1,8 +1,21 @@
 package project
 
 import (
+	"crypto/ed25519"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
 // The port of HTTPS names the same registry whether it is written or not. Any other port is another registry.
@@ -46,5 +59,52 @@ func TestRegistryLastPullOfIndex(t *testing.T) {
 	im.partial = true
 	if got := dates.of(tag, im).LastPulledAt; got != nil {
 		t.Fatalf("last pull: %v, a part outside the limit may have a later pull", got)
+	}
+}
+
+func TestRegistryListingSharesCatalogByRegistry(t *testing.T) {
+	var pages atomic.Int32
+	first := []string{"p/image", "p-other/image"}
+	for i := range 998 {
+		first = append(first, fmt.Sprintf("other/image-%04d", i))
+	}
+	up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pages.Add(1)
+		if r.URL.Path != "/v2/_catalog" || r.Header.Get("Authorization") == "" {
+			t.Error("expected a signed catalog request")
+		}
+		names := first
+		if r.URL.Query().Get("last") != "" {
+			names = []string{"p/second"}
+		}
+		_ = json.NewEncoder(w).Encode(map[string][]string{"repositories": names})
+	}))
+	defer up.Close()
+	_, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	es := &externalservice.ExternalService{ID: "registry", Config: map[string]any{
+		"provider": "registry", "registry": map[string]any{"host": strings.TrimPrefix(up.URL, "https://")},
+	}, Secret: map[string]any{
+		"signingKey": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
+		"pullKey":    base64.StdEncoding.EncodeToString(make([]byte, 32)),
+	}}
+	h := &Handler{regHTTP: up.Client()}
+	for project, want := range map[string][]string{"p": {"image", "second"}, "p-other": {"image"}} {
+		got, err := h.listedRepositories(t.Context(), es, project)
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("listing %s: %v, %v", project, got, err)
+		}
+	}
+	if n := pages.Load(); n != 2 {
+		t.Errorf("two listings fetched %d upstream pages; want one walk of two pages", n)
+	}
+	if got, err := h.projectRepositories(t.Context(), es, "p"); err != nil || !slices.Equal(got, []string{"p/image", "p/second"}) || pages.Load() != 4 {
+		t.Errorf("fresh read: %v, %v, %d upstream pages", got, err, pages.Load())
 	}
 }

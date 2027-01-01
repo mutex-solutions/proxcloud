@@ -20,7 +20,7 @@ func (h *Handler) VaultNativeSignInFinish(ctx context.Context, installation, nam
 	}
 	var issued *stagedVaultCLI
 	var session vaultSessionRow
-	err := h.withVaultApp(ctx, installation, namespace, vaultNativeOIDC, nil, func(c context.Context, v *vaultProvider, scope vaultBindingRecord, _ *vaultQuota, n vault.Namespace, parent string, a *vaultAudit, epoch string) error {
+	err := h.withVaultApp(ctx, installation, namespace, vaultNativeOIDC, nil, nil, func(c context.Context, v *vaultProvider, scope vaultBindingRecord, _ *vaultQuota, n vault.Namespace, parent string, a *vaultAudit, epoch string) error {
 		if err := v.sessionRoom(c, scope.ID, ""); err != nil {
 			return err
 		}

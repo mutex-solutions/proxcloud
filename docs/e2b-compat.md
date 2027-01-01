@@ -135,7 +135,7 @@ The table describes a site from the installer. On a managed platform (the platfo
 | `GET /templates/{id}/builds/{buildID}/status` | yes | `logsOffset`; stable append-only paginated stage-prefix logs, `nextLogsOffset`, phase/exit/OOM/resource diagnostics; explicit bounded truncation and unavailable-output markers survive worker cleanup |
 | `DELETE /templates/{id}`, `GET /templates/{id}/tags`, `POST /templates/tags`, `DELETE /templates/tags` | yes | Alias-path deletion removes only that alias and answers `200` with the names that remain; the deletion of a template answers `204`. Canonical/id deletion removes a record only when its operations permit safe teardown. Both physical registry deletion paths remain HOLD; no image pruning is enabled by this port |
 | `POST /templates/import` | extension | Immutable digest verification or trusted remote copy; idempotent source/runtime settings, project aliases, sanitized provenance and independent runtime size. See policy below |
-| `POST/DELETE /templates/{id}/aliases` | extension | Alternate names, not version tags; primary name cannot be removed |
+| `POST/DELETE /templates/{id}/aliases` | extension | Alternate names, not version tags; primary name cannot be removed. Send at most 19 entries per request, including duplicates; more returns `400` |
 | `POST/GET /templates/{id}/prepare` | extension | Finite eligible-node N/M image-cache coverage, default-off; not workload readiness. `POST` passes the sandbox create's checks (409, 403, 503) |
 | `/v2/templates`, `PATCH /templates/{id}`, v1 builds, `/unstable/builds*` | no | Older build APIs; the SDKs from 2.x use v3 |
 

@@ -336,6 +336,17 @@ func TestRegistryRepositoriesAndTags(t *testing.T) {
 			NextMarker   string
 		}
 	}
+	away := func(path string) {
+		t.Helper()
+		if code, body := s.do(sbxA, http.MethodGet, path, ""); code != http.StatusServiceUnavailable || strings.Contains(body, "refused") {
+			t.Errorf("%s while the registry is away: %d %s", path, code, body)
+		}
+	}
+	// Nothing was listed yet, so there are no recent names to answer with. The failure is not kept either.
+	s.set(func() { s.down = true })
+	away("/project/pa/registry/repositories")
+	s.set(func() { s.down = false })
+
 	var page, rest repos
 	if code := s.get(sbxA, "/project/pa/registry/repositories?limit=1", &page); code != http.StatusOK || !slices.Equal(page.Data, []string{"apps/api"}) ||
 		page.Paging.Total != 2 || page.Paging.NextMarker != "apps/api" {
@@ -388,12 +399,12 @@ func TestRegistryRepositoriesAndTags(t *testing.T) {
 			t.Errorf("%s: %d %s, want %d %s", c.what, code, body, c.want, c.msg)
 		}
 	}
+	// The listing above is still fresh enough to answer; tags are read from the registry each time.
 	s.set(func() { s.down = true })
-	for _, path := range []string{"/project/pa/registry/repositories", "/project/pa/registry/tags?repository=jobs"} {
-		if code, body := s.do(sbxA, http.MethodGet, path, ""); code != http.StatusServiceUnavailable || strings.Contains(body, "refused") {
-			t.Errorf("%s while the registry is away: %d %s", path, code, body)
-		}
+	if code := s.get(sbxA, "/project/pa/registry/repositories", &page); code != http.StatusOK || !slices.Equal(page.Data, []string{"apps/api", "jobs"}) {
+		t.Errorf("recent repositories while the registry is away: %d %+v", code, page)
 	}
+	away("/project/pa/registry/tags?repository=jobs")
 }
 
 func ptrTo[T any](v T) *T { return &v }

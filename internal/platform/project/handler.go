@@ -49,6 +49,7 @@ type Handler struct {
 	vaultGuard    func(context.Context, *httpx.RequestContext) error
 	vaultProvider *vaultProvider // nil without managed services
 	vaultRates    vaultRates
+	vaultNative   vaultNativeAdmission
 	vaultSignIn   vault.SignIn // SetVaultSignIn; zero = no sign-in with OIDC
 	vaultMail     *vaultMail   // SetVaultReminders; nil = no reminders
 
@@ -244,6 +245,7 @@ type Handler struct {
 	regKeys    sync.Map
 	tokenGuard func(ctx context.Context, sub string) string // SetTokenGuard
 	regImages  registryImages
+	regCatalog registryCatalogs
 	regHTTP    *http.Client     // SetRegistryHTTPForTest; nil outside tests
 	regNow     func() time.Time // SetRegistryClockForTest; nil outside tests
 	// sbTemplates holds the projects' custom templates and their builds (SetSandboxTemplates; nil = off).

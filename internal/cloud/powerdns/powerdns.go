@@ -416,6 +416,14 @@ func (s *Service) edit(ctx context.Context, projectID, zone string, build func([
 	return s.patch(ctx, z.Name, set)
 }
 
+const (
+	maxZoneSets     = 5000
+	maxRecordValues = 100
+)
+
+// ErrRecordLimit is a DNS edit refused before any records were written.
+var ErrRecordLimit = fmt.Errorf("%w: record limit", ErrZone)
+
 // SetOf is the set that SetRecord writes into zone (its name, with the final dot), which holds the sets live. Whoever stores
 // zones elsewhere takes it from here too, so that an edit follows the same rules on every server.
 func SetOf(zone string, live []RRSet, name, typ string, ttl int, contents []string, merge Merge) (RRSet, error) {
@@ -425,6 +433,16 @@ func SetOf(zone string, live []RRSet, name, typ string, ttl int, contents []stri
 	}
 	if len(contents) == 0 {
 		return set, zonef("a record needs content")
+	}
+	if len(live) >= maxZoneSets {
+		if _, exists := Find(live, set.Name, set.Type); !exists {
+			return set, fmt.Errorf("%w: a zone can have at most %d record sets; delete one before adding another", ErrRecordLimit, maxZoneSets)
+		}
+	}
+	// A record set above the limit can still be changed without growing.
+	limit := max(maxRecordValues, len(was.Records))
+	if len(contents) > limit {
+		return set, fmt.Errorf("%w: a record set can grow to at most %d values", ErrRecordLimit, maxRecordValues)
 	}
 	set.TTL = ttl
 	proxied := slices.ContainsFunc(was.Records, func(r Record) bool { return r.Proxied })
@@ -438,7 +456,11 @@ func SetOf(zone string, live []RRSet, name, typ string, ttl int, contents []stri
 		})
 		set.Records = append(set.Records, Record{Content: c, Disabled: off, Proxied: proxied})
 	}
-	return merge.apply(was, set)
+	set, err = merge.apply(was, set)
+	if err == nil && len(set.Records) > limit {
+		return set, fmt.Errorf("%w: a record set can grow to at most %d values, including values kept by the portal", ErrRecordLimit, maxRecordValues)
+	}
+	return set, err
 }
 
 // NoneOf is SetOf for DeleteRecord: the set without the caller's records.

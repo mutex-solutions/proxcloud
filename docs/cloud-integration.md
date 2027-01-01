@@ -2440,6 +2440,10 @@ cannot reach (TrueNAS also advertises its Docker bridges) makes `iscsiadm` log a
 
 ## PowerDNS zones
 
+Customer edits can grow a set to 100 values and a zone to 5,000 record sets. At the limit, remove a value or set
+before adding more. Existing zones can still be listed and their sets edited without further growth, or deleted.
+The same limits apply to customer edits of connected Cloudflare zones.
+
 `config.provider == "powerdns"` serves tenant zones (`DNS_ZONE` resources, service slug `dns`). Code:
 `internal/cloud/powerdns/`, `internal/platform/project/cloud_zones.go`.
 

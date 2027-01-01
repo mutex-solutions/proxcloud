@@ -6034,6 +6034,7 @@
     "properties": {
      "aliases": {
       "type": "array",
+      "maxItems": 19,
       "items": {
        "type": "string"
       }
@@ -12506,7 +12507,7 @@
   },
   "/api/v1/project/{id}/cloud/{resourceId}/action": {
    "post": {
-    "description": "KUBERNETES_CLUSTER: SET_NODE_GROUPS requires a group without NoSchedule or NoExecute taints (400). SET_NODE_GROUPS and UPGRADE return 400 if a <cluster ID>-<group>-<image host> label exceeds 63 characters. UPGRADE returns 409 until the control plane has observed the current generation and is Ready on the desired version, or 503 if it cannot be read. On Proxmox, an app's server allows reads, console access, power actions, security group membership changes and backup creation or deletion. Its disks allow reads and EXTEND, its public address only reads. Other changes, including RESTORE_BACKUP, SET_EGRESS_POLICY and attaching another volume, return 409. ADD_SUBNET returns 409 at the limit of 128 project subnets on the cluster. Starting a server, changing its security groups, or enabling or disabling protection returns 409 while a backup restore remains unsettled. A stop racing an in-progress start (including a pending HA start) may return 409; retry after the server has started. If the stop cannot be recorded, retry on 503. BUCKET DELETE_OBJECT deletes exactly the object in data.objectName; a name that ends in / deletes the folder with everything under it. DELETE_OBJECT, UPDATE_OBJECT and DOWNLOAD without data.objectName and CREATE_FOLDER without data.folderName are refused (400). Successful SECURITY_GROUP ADD_RULE, UPDATE_RULE and DELETE_RULE actions include result.rules: the firewall rule list after the write, in LIST_RULES format, or \"unavailable\" if the list could not be read. Do not replay the write on a failed readback. DATABASE_CLUSTER and KUBERNETES_CLUSTER SET_ALLOWED_CIDRS replaces only customer data.allowedCidrs; an empty list allows every source address, and an entry that is empty or not a CIDR is refused (400). For DATABASE_CLUSTER and KUBERNETES_CLUSTER, platform fields are refused (400). An earlier change or running sync returns 409. If UPDATE_SYSTEM_IMAGE cannot connect (409), the operator checks Platform addresses. For PostgreSQL, LIST_EXTENSIONS takes an optional data.database. ENABLE_EXTENSION and DISABLE_EXTENSION require data.database and data.name. To also enable missing prerequisites, list their exact names in data.dependencies. Disable uses RESTRICT. Each returns result.database, result.databases and result.extensions (API level 5). GET_QUERY_STATISTICS on an opted-in PostgreSQL 18 cluster takes only data.database and returns up to ten writer statement counters for that logical database, without SQL text. LIST_UNMANAGED_USERS takes no data and returns result.users: the roles of a PostgreSQL database that can sign in and are not in its list of users. REMOVE_UNMANAGED_USER takes data.username, one of them, takes its login away and ends its connections; its objects stay. Both answer 503 when the portal cannot reach the database. SET_POSTGRESQL_OPTIONS changes the startup options of a running PostgreSQL 18 database: data.options (queryStatistics, pgaudit, postgis, pg_cron, each true or false; unnamed ones stay), data.cronDatabase, and data.cronPaused, which needs data.jobsReviewed=true to resume. Every change except cronPaused restarts all instances and needs data.confirm=true, all instances ready and a completed backup. An option that did not come up can be taken out without either. An unchanged request does not restart. A package in use is not removed (409). Read database.postgresql_options on the resource and result.options of LIST_EXTENSIONS for the state. SET_MARIADB_PLUGINS takes only data.plugins (the complete array of qualified MariaDB startup profiles) and data.confirm=true, and restarts all instances. An unchanged request does not restart. An empty array removes all profiles. While a profile is not verified, plugins can only be taken out. Read database.mariadb_plugins on the resource to see requested and all-instance verified status. Incompatible or unsafe changes return 409. From API level 6 SET_NODE_GROUPS and UPDATE_CONFIG accept data.expected. An invalid baseline returns 400; a stale one returns 409 without replacing the configuration. From API level 12 UPDATE_CONFIG takes ordered HTTP rules and cookie sessions where the location says lbHttpRouting. Both are part of the one configuration and start no job of their own. They need data.expected (409 without it). A rule or cookie of the wrong form, or a named host that no usable certificate covers, returns 400 with the number of the listener, rule or pool and without the value sent. An addition, edit or move while the offer is closed returns 409. 503 means the site has no certificate key or cannot reach its compute service. See docs/api.md. For DNS_ZONE SET_RECORD, unquoted TXT text is literal, including backslashes; quote DNS zone-file strings to use escapes. A null MX value (0 .) must be the only MX at its name.",
+    "description": "KUBERNETES_CLUSTER: SET_NODE_GROUPS requires a group without NoSchedule or NoExecute taints (400). SET_NODE_GROUPS and UPGRADE return 400 if a <cluster ID>-<group>-<image host> label exceeds 63 characters. UPGRADE returns 409 until the control plane has observed the current generation and is Ready on the desired version, or 503 if it cannot be read. On Proxmox, an app's server allows reads, console access, power actions, security group membership changes and backup creation or deletion. Its disks allow reads and EXTEND, its public address only reads. Other changes, including RESTORE_BACKUP, SET_EGRESS_POLICY and attaching another volume, return 409. ADD_SUBNET returns 409 at the limit of 128 project subnets on the cluster. Starting a server, changing its security groups, or enabling or disabling protection returns 409 while a backup restore remains unsettled. A stop racing an in-progress start (including a pending HA start) may return 409; retry after the server has started. If the stop cannot be recorded, retry on 503. BUCKET DELETE_OBJECT deletes exactly the object in data.objectName; a name that ends in / deletes the folder with everything under it. DELETE_OBJECT, UPDATE_OBJECT and DOWNLOAD without data.objectName and CREATE_FOLDER without data.folderName are refused (400). Successful SECURITY_GROUP ADD_RULE, UPDATE_RULE and DELETE_RULE actions include result.rules: the firewall rule list after the write, in LIST_RULES format, or \"unavailable\" if the list could not be read. Do not replay the write on a failed readback. DATABASE_CLUSTER and KUBERNETES_CLUSTER SET_ALLOWED_CIDRS replaces only customer data.allowedCidrs; an empty list allows every source address, and an entry that is empty or not a CIDR is refused (400). For DATABASE_CLUSTER and KUBERNETES_CLUSTER, platform fields are refused (400). An earlier change or running sync returns 409. If UPDATE_SYSTEM_IMAGE cannot connect (409), the operator checks Platform addresses. For PostgreSQL, LIST_EXTENSIONS takes an optional data.database. ENABLE_EXTENSION and DISABLE_EXTENSION require data.database and data.name. To also enable missing prerequisites, list their exact names in data.dependencies. Disable uses RESTRICT. Each returns result.database, result.databases and result.extensions (API level 5). GET_QUERY_STATISTICS on an opted-in PostgreSQL 18 cluster takes only data.database and returns up to ten writer statement counters for that logical database, without SQL text. LIST_UNMANAGED_USERS takes no data and returns result.users: the roles of a PostgreSQL database that can sign in and are not in its list of users. REMOVE_UNMANAGED_USER takes data.username, one of them, takes its login away and ends its connections; its objects stay. Both answer 503 when the portal cannot reach the database. SET_POSTGRESQL_OPTIONS changes the startup options of a running PostgreSQL 18 database: data.options (queryStatistics, pgaudit, postgis, pg_cron, each true or false; unnamed ones stay), data.cronDatabase, and data.cronPaused, which needs data.jobsReviewed=true to resume. Every change except cronPaused restarts all instances and needs data.confirm=true, all instances ready and a completed backup. An option that did not come up can be taken out without either. An unchanged request does not restart. A package in use is not removed (409). Read database.postgresql_options on the resource and result.options of LIST_EXTENSIONS for the state. SET_MARIADB_PLUGINS takes only data.plugins (the complete array of qualified MariaDB startup profiles) and data.confirm=true, and restarts all instances. An unchanged request does not restart. An empty array removes all profiles. While a profile is not verified, plugins can only be taken out. Read database.mariadb_plugins on the resource to see requested and all-instance verified status. Incompatible or unsafe changes return 409. From API level 6 SET_NODE_GROUPS and UPDATE_CONFIG accept data.expected. An invalid baseline returns 400; a stale one returns 409 without replacing the configuration. From API level 12 UPDATE_CONFIG takes ordered HTTP rules and cookie sessions where the location says lbHttpRouting. Both are part of the one configuration and start no job of their own. They need data.expected (409 without it). A rule or cookie of the wrong form, or a named host that no usable certificate covers, returns 400 with the number of the listener, rule or pool and without the value sent. An addition, edit or move while the offer is closed returns 409. 503 means the site has no certificate key or cannot reach its compute service. See docs/api.md. For DNS_ZONE SET_RECORD, unquoted TXT text is literal, including backslashes; quote DNS zone-file strings to use escapes. A null MX value (0 .) must be the only MX at its name. SET_RECORD returns 400 when a record set would grow past 100 values, including values kept by the portal, or when adding a set to a zone that already has 5,000 sets. Existing sets can be replaced without further growth or deleted.",
     "operationId": "postProjectByIdCloudByResourceIdAction",
     "parameters": [
      {
@@ -16206,7 +16207,7 @@
     "operationId": "getProjectByIdRegistryRepositories",
     "tags": ["project"],
     "summary": "List repository names in pages",
-    "description": "Requires project:cloud_resource:read. Repository names are returned without the project prefix, sorted. `limit` defaults to 50 and is clamped to 200; `after` requests names sorting after the last name of the previous page. A project attached to no registry answers 404.",
+    "description": "Requires project:cloud_resource:read. Repository names are returned without the project prefix, sorted. `limit` defaults to 50 and is clamped to 200; `after` requests names sorting after the last name of the previous page. Repository names can be up to 10 seconds stale. A project attached to no registry answers 404.",
     "parameters": [
      {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
      {
@@ -16509,7 +16510,7 @@
     "operationId": "postProjectByIdRegistryTokens",
     "tags": ["project"],
     "summary": "Create a registry token",
-    "description": "Requires project:cloud_resource:api_access. Creates a member registry login with name, push and optional expiresAt. The response is the only one containing token (a pcr_ login password); only its hash is stored. Requires a container registry for the project; suspended or deleting projects and disabled registries are refused. With several registries, select one with x-service-id/serviceId or location.",
+    "description": "Requires project:cloud_resource:api_access. Creates a member registry login with name, push and optional expiresAt. The response is the only one containing token (a pcr_ login password); only its hash is stored. Requires a container registry for the project; suspended or deleting projects and disabled registries are refused. At most 50 live tokens per member per project across all registries, including tokens with no expiry. With several registries, select one with x-service-id/serviceId or location.",
     "parameters": [
      {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
      {
@@ -16583,7 +16584,7 @@
      "401": {"$ref": "#/components/responses/Unauthorized"},
      "403": {"$ref": "#/components/responses/Error", "description": "Missing project:cloud_resource:api_access, or registry tokens are not offered at this location."},
      "404": {"$ref": "#/components/responses/Error", "description": "Project not found, or the project has no container registry."},
-     "409": {"$ref": "#/components/responses/Error", "description": "Project is deleting or suspended, registry is disabled, or registry selection changed."},
+     "409": {"$ref": "#/components/responses/Error", "description": "Project is deleting or suspended, registry is disabled, registry selection changed, or the member already holds at least 50 live tokens in this project."},
      "503": {"$ref": "#/components/responses/Error", "description": "Registry tokens are not configured."},
      "default": {"$ref": "#/components/responses/Error"}
     }
@@ -18514,6 +18515,7 @@
        }
       }
      },
+     "400": {"$ref": "#/components/responses/Error", "description": "Invalid request, including more than 19 alias entries."},
      "401": {
       "$ref": "#/components/responses/Unauthorized"
      },
@@ -18598,6 +18600,7 @@
        }
       }
      },
+     "400": {"$ref": "#/components/responses/Error", "description": "Invalid request, including more than 19 alias entries."},
      "401": {
       "$ref": "#/components/responses/Unauthorized"
      },
@@ -19218,7 +19221,7 @@
     "operationId": "postProjectByIdServiceAccountsByAccountIdRegistryTokens",
     "tags": ["project"],
     "summary": "Create a service account registry token",
-    "description": "Requires a signed-in customer session and iam:manage in the project. The caller must also hold the cloud resource permissions the login grants. The secret is shown once and stays valid if its maker leaves. Read accounts may pull only. Pushing requires manage or full.",
+    "description": "Requires a signed-in customer session and iam:manage in the project. The caller must also hold the cloud resource permissions the login grants. The secret is shown once and stays valid if its maker leaves. Read accounts may pull only. Pushing requires manage or full. At most 50 live tokens per service account per project across all registries, including tokens with no expiry.",
     "parameters": [
      {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
      {"name": "accountId", "in": "path", "schema": {"type": "string"}, "required": true},
@@ -19242,6 +19245,7 @@
       }
      },
      "401": {"$ref": "#/components/responses/Unauthorized"},
+     "409": {"$ref": "#/components/responses/Error", "description": "The account already holds at least 50 live tokens in this project, or the project or registry is not accepting new tokens."},
      "default": {"$ref": "#/components/responses/Error"}
     }
    }

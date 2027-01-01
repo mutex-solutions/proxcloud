@@ -123,13 +123,16 @@ func (h *Handler) zoneSettled(ctx context.Context, p *Project, serviceID, owners
 	})
 }
 
-// zoneErr maps a refusal the user can act on to 409; anything else is the DNS server failing.
+// zoneErr distinguishes a record limit or other user-facing refusal from a provider failure.
 func zoneErr(err error) error {
 	// CreateWithGate returns locally generated permission/proof refusals too;
 	// preserve those safe HTTP errors rather than misreporting them as upstream.
 	var he *httpx.HTTPError
 	if errors.As(err, &he) {
 		return he
+	}
+	if errors.Is(err, powerdns.ErrRecordLimit) {
+		return httpx.BadRequest(strings.TrimPrefix(err.Error(), powerdns.ErrRecordLimit.Error()+": "))
 	}
 	if errors.Is(err, powerdns.ErrZone) {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, strings.TrimPrefix(err.Error(), powerdns.ErrZone.Error()+": "))

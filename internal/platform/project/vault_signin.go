@@ -28,7 +28,7 @@ func (h *Handler) VaultNativeSignIn(ctx context.Context, installation, namespace
 		return "", vault.ErrDenied
 	}
 	var out string
-	err := h.withVaultApp(ctx, installation, namespace, "VAULT_NATIVE_SIGN_IN", nil, func(c context.Context, _ *vaultProvider, row vaultBindingRecord, _ *vaultQuota, n vault.Namespace, parent string, _ *vaultAudit, epoch string) error {
+	err := h.withVaultApp(ctx, installation, namespace, "VAULT_NATIVE_SIGN_IN", nil, nil, func(c context.Context, _ *vaultProvider, row vaultBindingRecord, _ *vaultQuota, n vault.Namespace, parent string, _ *vaultAudit, epoch string) error {
 		subjects, err := h.signInSubjects(c, row, epoch, role == vault.SignInWriter)
 		if err != nil {
 			return err

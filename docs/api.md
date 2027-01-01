@@ -216,7 +216,7 @@ Under `/api/v1/project/{id}/vault`, both session operations require a signed-in 
 
 ### Managed Vault workload endpoint
 
-The address of `vault.host` serves OpenBao clients: the Agent, the `bao` command line and libraries with the same HTTP API. It is not part of the project API and takes no portal credential. Every request needs `X-Vault-Namespace` with the namespace of the project, with or without a final slash. All but a login or sign-in need `X-Vault-Token`. Each request checks the current login, or the current rights and sign-in rules of the person, again.
+The address of `vault.host` serves OpenBao clients: the Agent, the `bao` command line and libraries with the same HTTP API. It is not part of the project API and takes no portal credential. Every request needs `X-Vault-Namespace` with the namespace of the project, with or without a final slash. All but a login or sign-in need `X-Vault-Token`. Each request checks the current login, or the current rights and sign-in rules of the person, again. Unknown, expired or blocked sessions and unknown workload logins are refused before they consume the project request budget. Each replica lets up to four native requests per binding hold or wait for the project lock at once. Additional requests that pass the rate limit wait for a slot. Waiting for a slot and acquiring the project lock share a five-second deadline. If this deadline expires or the shared project rate limit is exceeded, the endpoint returns `429`; retry with backoff.
 
 | Request | Answer |
 |---|---|
@@ -2039,6 +2039,9 @@ same actions as any other. It goes to the project's provider of the kind `dns-ho
 **Changing a record of a DNS zone.** The actions `SET_RECORD` and `DELETE_RECORD` replace or delete what the caller has at one
 name and type. For `SET_RECORD`, unquoted TXT text is literal, including backslashes. Quote zone-file strings if they
 contain escapes that should be decoded. To publish an RFC 7505 null MX, send `0 .` as the only MX value at that name.
+A customer edit returns `400` if it grows a set past 100 values (including values kept by the portal), or adds a set
+when the zone already has 5,000 sets. Existing zones stay readable, and sets can be deleted or replaced without
+growing past either limit.
 From v0.18.0 these actions keep what the portal wrote there, and what it found there and relies on:
 
 - TXT, CAA and SRV: the portal's values stay beside the ones sent, and `result.kept` names those that were not in the list. In
@@ -2909,6 +2912,9 @@ leave out what is known to be in another one (`400` for any other id). What is o
 or that names no Proxmox service, stays in both. The lists of keys and of functions ignore a named service: go by the
 `serviceId` of each entry ([managed-sandbox.md](managed-sandbox.md#51-keys)).
 
+**Sandbox template aliases.** `POST` and `DELETE /project/{id}/sandbox-templates/{templateId}/aliases` take at most
+19 entries in `aliases`, including duplicates. More entries return `400`. These operations do not change the primary name.
+
 **Managed sandbox builds.** `POST /project/{id}/sandbox-templates/builds` requires an explicit sandbox service (`x-service-id` or `?serviceId=`) and uses its pinned built-in `base`, including in an empty project. `POST /project/{id}/sandbox-templates/{templateId}/builds` uses a ready template in this project. Both take `{"name":"my-tools","steps":[{"type":"RUN","args":["echo ready > /opt/build-marker"]}]}` and return `202` with `data.{templateID,buildID,status}`. A name or alias already in use returns `409`. Read `GET /project/{id}/sandbox-templates/{templateId}/builds/{buildId}/logs?logsOffset=0` for progress. `capabilities` reports `buildEnabled`, `buildReason` and, when the collection route lacks a usable base, `baseBuildReason`. Managed builds use 1 CPU, 2 GiB memory and 10 GiB disk for at most 30 minutes. COPY and uploads are refused.
 
 Functions: `/api/v1/project/{id}/functions` (list, create), `/functions/{fn}` (get, `PATCH`, `DELETE`),
@@ -3099,7 +3105,9 @@ When the project has several registries, writes must name one with `x-service-id
 For `POST /registry/tokens` and `POST /registry/cluster-access`, a location must select exactly one registry;
 if more than one matches, name the registry. For `DELETE /registry/tokens/{tokenId}`, the token ID still
 selects the login. To revoke a token from a detached registry, name that registry by ID. The same rules apply to
-service account registry tokens.
+service account registry tokens. Each member and each service account may hold up to 50 unexpired registry logins
+per project, across all its registries. Logins without an expiry count. At the limit, issuance returns `409`;
+existing logins still work and can be listed or revoked. Build and managed cluster logins do not count.
 
 Managed cluster attachments use `project:cloud_resource:manage` and select the registry as above. `clusterId` is the ID of a
 managed Kubernetes cloud-resource row in the same project (not the external ID). Under `/api/v1/project/{id}/registry`:
@@ -3150,7 +3158,7 @@ is attached to none, and answers `503` while the registry does not answer (`GET 
 | Route on `/api/v1/project/{id}` | Right | Answer |
 |---|---|---|
 | `GET /registry` | `project:cloud_resource:read` | `{host, prefix, state, usedBytes, measuredAt?, quotaGiB, functions, mirrors?}`. `functions`: the project's functions can run its images. `mirrors`: mirrors are switched on, or the project still has one to remove. An image is `<host>/<prefix>/<repository>:<tag>`. `state` is `READY` or `UNAVAILABLE`, asked at each call. `usedBytes` is the last measurement, at most about 10 minutes old while the registry answers and the job scheduler runs. Without `measuredAt` the portal has no count yet and `0` is no figure: the project has stored nothing, the first count after its first push is still to come, the job could not read the registry, or the scheduler is off. The quota holds all the same, as the registry counts for itself |
-| `GET /registry/repositories?after=&limit=` | the same | The names without the prefix, sorted; `limit` 50, 200 at most: `{"data":["app"],"paging":{…}}`. `paging.nextMarker` is the `after` of the next page and `paging.total` counts all |
+| `GET /registry/repositories?after=&limit=` | the same | The names without the prefix, sorted; `limit` 50, 200 at most: `{"data":["app"],"paging":{…}}`. `paging.nextMarker` is the `after` of the next page and `paging.total` counts all. Repository names can be up to 10 seconds stale |
 | `GET /registry/tags?repository=` | the same | Every tag of one repository: `{name, digest, sizeBytes, createdAt, usedBy?, pushedAt?, firstSeen?, lastPulledAt?, pullsSince?}`. `sizeBytes` adds up the configuration and layers of every platform, a shared layer once; `createdAt` is the date in the image, not that of the push. Either is `null` when the image does not say. `usedBy` names the project's functions that need the image |
 | `GET /registry/image-report?repository=&digest=` | the same | `{repository, digest, status, reportedAt?, counts?}` for one exact digest. `CURRENT` or `STALE` (older than 24 hours) includes the exported counts. `MISSING` has no counts: no report claim is connected or no file matches. Invalid or unreadable exports return `503`. This read never starts a scan. |
 | `DELETE /registry/tags?repository=&tag=` | `project:cloud_resource:manage` | `{imageDeleted, cleanupPending}`, below. Deletes the tag, and the image with everything inside it when no other tag names it. `400` if several registries match or if several are attached and neither `x-service-id` (or `?serviceId=`) nor `?location=` is given. Disabled registries count. `409` with the name of a function that needs the image (`usedBy`), also when another tag names it too. `403` for what the platform writes: `functions/` and tags that begin with `proxcloud-`. `404` for a repository or a tag that is not there |
