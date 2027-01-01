@@ -155,7 +155,8 @@ export function useLocationSwitch(pid: string, base?: string, rowId?: string, ty
     // A create or delete since the last visit also changed the counts shown in the new location.
     void qc.invalidateQueries({ queryKey: ["locations", pid] })
     // A detail link belongs to its row: leave it for the list in the new location.
-    navigate({ pathname: rowId ? base : pathname, search: `?location=${encodeURIComponent(next)}` })
+    // Replace the old form in the same update as the URL, before it can take more input.
+    navigate({ pathname: rowId ? base : pathname, search: `?location=${encodeURIComponent(next)}` }, { flushSync: true })
   }
   return {
     // Write the resolved location before the database page consumes the restore parameters.

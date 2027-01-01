@@ -147,8 +147,14 @@ func TestMirrorSlowLinkFinishesLargeLayer(t *testing.T) {
 				w.public.Transport = tripper(func(r *http.Request) *http.Response {
 					return answer(r, 200, func(out io.Writer) {
 						chunk := make([]byte, tc.perSecond)
+						tick := time.NewTicker(time.Second)
+						defer tick.Stop()
 						for sent := 0; sent < size; sent += len(chunk) {
-							time.Sleep(time.Second)
+							select {
+							case <-r.Context().Done():
+								return
+							case <-tick.C:
+							}
 							if _, err := out.Write(chunk); err != nil {
 								return
 							}
