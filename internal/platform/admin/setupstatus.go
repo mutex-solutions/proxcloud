@@ -122,6 +122,7 @@ func newStep(id, done string, items ...setupItem) setupStep {
 var checkSteps = map[string]struct{ step, replaces string }{
 	"zone":            {stepNetwork, "zone"},
 	"cidr-pool":       {stepNetwork, "cidrPool"},
+	"network-cidrs":   {stepNetwork, "network-cidrs"},
 	"frr":             {stepNetwork, ""},
 	"other-clusters":  {stepNetwork, ""},
 	"public-networks": {stepNetwork, ""},
@@ -231,6 +232,9 @@ func networkStep(s setupSnapshot) setupStep {
 		checkItem("cidrPool", n.CIDRPool != "", "Project networks are cut from "+n.CIDRPool, "No address pool for project networks (config.network.cidrPool): creating a network fails"),
 		checkItem("zone", hasZone, "Default zone "+n.DefaultZone+" ("+zone.Kind+")", "No default zone (config.network.defaultZone and zones): creating a network fails"),
 		seedsItem(s.Provider, s.APIBaseURL),
+	}
+	if err := externalservice.ValidatePVEIsolationCIDRs(s.Provider.Config["network"], nil); err != nil {
+		items = append(items, setupItem{ID: "network-cidrs", State: stateTodo, Message: err.Error()})
 	}
 	// As the services sync last found it; no item while changes go through.
 	if st, known := s.Provider.PVENetworkChanges(); known && !st.OK {

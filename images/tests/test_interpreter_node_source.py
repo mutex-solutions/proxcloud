@@ -11,6 +11,7 @@ https://registry.npmjs.org/nan/2.30.0
 npm 11.21.2 supports Node >=22.9.0 and updates its bundled tar independently:
 https://registry.npmjs.org/npm/11.21.2
 """
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -31,7 +32,12 @@ class InterpreterNodeSourceTests(unittest.TestCase):
         )
 
     def test_maintained_node22_and_independent_fixed_npm(self):
-        self.assertEqual(re.findall(r"deb\.nodesource\.com/setup_(\d+)\.x", self.instructions), ["22"])
+        self.assertIn("deb [signed-by=/usr/share/keyrings/nodesource.asc] https://deb.nodesource.com/node_22.x nodistro main", self.instructions)
+        self.assertIn("COPY code-interpreter/nodesource.asc /usr/share/keyrings/nodesource.asc", self.instructions)
+        self.assertEqual(hashlib.sha256((TEMPLATE / "nodesource.asc").read_bytes()).hexdigest(),
+                         "b42e0321dabdc24e892115da705cf061167eac12a317f23d329862d0aa0a271d")
+        self.assertNotRegex(self.instructions, r"curl .*\|\s*(?:ba)?sh")
+        self.assertIn("apt-get install -y --no-install-recommends 'nodejs=22.*'", self.instructions)
         self.assertIn("&& npm install -g npm@11.21.2", self.instructions)
         self.assertNotIn("CXXFLAGS", self.instructions)
         self.assertNotIn("-std=c++", self.instructions)

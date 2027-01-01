@@ -557,7 +557,7 @@ func TestVaultNativeEnrollmentAndRotation(t *testing.T) {
 	dep := wl.obj("/apis/apps/v1/namespaces/vault/deployments/bao-" + in.ID + "-native")
 	vols := dig(dep, "spec", "template", "spec", "volumes").([]any)
 	dig(vols[1], "secret").(map[string]any)["secretName"] = next
-	cfg, _ := renderNativeConfig(in.Spec.Vault, true)
+	cfg, _ := renderNativeConfig(in, true)
 	configName := nativeConfigName("bao-"+in.ID+"-native", cfg)
 	cm := object("v1", "ConfigMap", FeatureVault, configName)
 	cm["immutable"], cm["data"] = true, map[string]any{"haproxy.cfg": cfg}

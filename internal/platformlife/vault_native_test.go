@@ -37,6 +37,7 @@ func nativeFixture(t *testing.T) (*Installation, nativeObjects) {
 	in.Spec.Vault.Native = spec
 	n := VaultNativeRecord{PublicAddress: spec.PublicAddress, PortalAddress: spec.PortalAddress, PortalHost: spec.PortalHost, TLSSecret: spec.TLSSecret, ClientLeafSHA256: strings.Repeat("4", 64), ServiceUID: uid(1), DeploymentUID: uid(2), ConfigUID: uid(3), PolicyUID: uid(4), TLSSecretUID: uid(5), PodTemplateSHA256: strings.Repeat("9", 64)}
 	in.Status.Vault.Native = n
+	in.Status.Components = []ComponentStatus{{Name: FeatureVault, Version: vaultBOM(t).Feature(FeatureVault).Chart.Version}}
 	cfg, ok := nativeConfig(in)
 	if !ok {
 		t.Fatal("valid edge record rejected")
@@ -202,7 +203,7 @@ func TestVaultNativeEnrollment(t *testing.T) {
 			case "wrong revision":
 				dig(app, "status", "sync").(map[string]any)["revision"] = "other"
 			case "wrong config":
-				cfg, _ := renderNativeConfig(in.Spec.Vault, false)
+				cfg, _ := renderNativeConfig(in, false)
 				wl.obj("/api/v1/namespaces/vault/configmaps/" + nativeConfigName(name, cfg))["data"] = nil
 			case "unapproved template":
 				dig(dep, "spec", "template", "spec").(map[string]any)["hostNetwork"] = true
@@ -348,7 +349,7 @@ func TestVaultNativeConsoleSwitch(t *testing.T) {
 			t.Fatal(i, "the next run would switch it")
 		}
 		// Argo CD brings the other configuration and the new bundle.
-		cfg, _ := renderNativeConfig(in.Spec.Vault, tc.want)
+		cfg, _ := renderNativeConfig(in, tc.want)
 		cm := object("v1", "ConfigMap", FeatureVault, nativeConfigName(name, cfg))
 		cm["immutable"], cm["data"] = true, map[string]any{"haproxy.cfg": cfg}
 		cm["metadata"].(map[string]any)["uid"] = "90000000-0000-4000-a000-00000000000" + map[bool]string{true: "a", false: "b"}[tc.want]

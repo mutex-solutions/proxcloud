@@ -18,8 +18,8 @@ references, or a closing keyword in the pull request body or in the commit messa
 "Resolves #n") and PARTLY fixed when one of the two texts says "Refs #n" or "Part of #n". Both texts are read as
 GitHub renders them, the commit message through POST /markdown, which writes nothing: a number counts where GitHub
 made it the link of an issue and the keyword is the plain text directly before it (_Rendered). The body and GitHub's
-references of a pull request that was edited after its merge are read only when its author is an owner, a member or
-a collaborator; its commit message always is. A number that is a pull request is never commented.
+references of a pull request that was edited after its merge are read only when its author is a listed maintainer;
+its commit message always is. A number that is a pull request is never commented.
 
 What it writes: one comment per issue and release, found again by a hidden marker that names the tag and the pull
 requests. A candidate only comments. A stable release comments, and closes a FIXED issue that is open, unless
@@ -52,12 +52,10 @@ _PARTLY = re.compile(r"\b(?:refs?|part[ \t]+of):?[ \t]+$", re.IGNORECASE)
 _MORE = re.compile(r"(?:,|,?[ \t]+and)?[ \t]*")
 _HIDES = ("pre", "code", "a")
 _MARKER = re.compile(r"<!-- release-issue-comment: (\S+)((?: #[0-9]+)+) -->")
-# Whose marker counts: the workflow's own comments, and those of a person who may run the script by hand.
-_TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 _QUERY = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){%s}}"
 # The pull requests of one commit. GitHub lists every pull request that holds the commit, open ones too.
 _COMMIT = ('c%d:object(oid:"%s"){... on Commit{associatedPullRequests(first:20){totalCount nodes{number merged '
-           "mergeCommit{oid} mergedAt lastEditedAt authorAssociation bodyHTML "
+           "mergeCommit{oid} mergedAt lastEditedAt author{login} bodyHTML "
            "closingIssuesReferences(first:100){nodes{number repository{nameWithOwner}}}}}}}")
 
 
@@ -166,7 +164,7 @@ def linked_issues(repo, messages, api):
             # What was reviewed is what counts. After the merge the author can still edit the body, and GitHub
             # takes its closing references from it: both are read only when a maintainer wrote them.
             if (pull.get("lastEditedAt") or "") > (pull.get("mergedAt") or "") and (
-                    pull.get("authorAssociation") not in _TRUSTED):
+                    (pull.get("author") or {}).get("login") not in release_policy.MAINTAINERS):
                 notes.append("#%d: edited after its merge by an author who is no maintainer; only its commit "
                              "message is read" % number)
             else:
@@ -189,8 +187,8 @@ def announced(repo, issue, api):
     for page in range(1, 51):
         batch = api("GET", "/repos/%s/issues/%d/comments?per_page=100&page=%d" % (repo, issue, page))
         for comment in batch:
-            if ((comment.get("user") or {}).get("login") == "github-actions[bot]"
-                    or comment.get("author_association") in _TRUSTED):
+            login = (comment.get("user") or {}).get("login")
+            if login == "github-actions[bot]" or login in release_policy.MAINTAINERS:
                 for tag, pulls in _MARKER.findall(comment.get("body") or ""):
                     found.setdefault(tag, set()).update(int(number) for number in re.findall(r"[0-9]+", pulls))
         if len(batch) < 100:

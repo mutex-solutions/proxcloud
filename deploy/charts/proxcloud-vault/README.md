@@ -121,6 +121,10 @@ configuration](../proxcloud/README.md#optional-private-listener-for-enrolled-vau
 Allow another 128 MiB and 100m CPU on a system node. There is no DNS egress or
 private listener fallback.
 
+From chart `0.5.2`, one source IPv4 address can hold 64 of the workload edge's 256 concurrent
+connections. Connections above that limit are refused before TLS. The Service keeps the source
+address (`externalTrafficPolicy: Local`); clients behind one NAT share the same allowance.
+
 `native.tlsSecret` names an immutable Secret in `vault` that holds `public.pem`
 (the public certificate, chain and key), `edge-client.pem` (the dedicated
 mTLS leaf and key), and `portal-ca.crt`. The edge leaf has one URI SAN:

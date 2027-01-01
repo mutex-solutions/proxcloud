@@ -1023,10 +1023,19 @@ func otherPool(mine []FirewallRule, owner string, pool *net.IPNet) error {
 // uncovered is the error for an owner DROP in place that want would not keep: some source and destination it drops
 // (each a network of its comma lists) lies in no DROP of want of the same type. Equal or wider networks cover.
 func uncovered(mine, want []FirewallRule, owner string) error {
+	// Older rules can name a single host without its /32 or /128.
+	prefix := func(s string) (netip.Prefix, error) {
+		if !strings.Contains(s, "/") {
+			if ip, err := netip.ParseAddr(s); err == nil && ip.Zone() == "" {
+				return netip.PrefixFrom(ip, ip.BitLen()), nil
+			}
+		}
+		return netip.ParsePrefix(s)
+	}
 	covers := func(list, entry string) bool {
-		e, eerr := netip.ParsePrefix(entry)
+		e, eerr := prefix(entry)
 		for _, c := range strings.Split(list, ",") {
-			if p, err := netip.ParsePrefix(c); c == entry || err == nil && eerr == nil && p.Bits() <= e.Bits() && p.Contains(e.Addr()) {
+			if p, err := prefix(c); c == entry || err == nil && eerr == nil && p.Bits() <= e.Bits() && p.Contains(e.Addr()) {
 				return true
 			}
 		}

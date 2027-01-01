@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker.io/docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # proxcloud-sandbox-proxy: routes https://<port>-<sandboxID>.<domain> to sandbox pods (sandbox cluster, sandbox-system),
 # and its cert-sync mode copies the wildcard certificate from the services cluster (docs/managed-sandbox.md §4).
 

@@ -175,7 +175,7 @@ jobs:
       - name: Test the portal and services gateway charts
         run: |
           set -euo pipefail
-          python3 -m venv /tmp/gwv && /tmp/gwv/bin/pip install -q pyyaml jinja2 boto3==1.45.6
+          python3 -m venv /tmp/gwv && /tmp/gwv/bin/pip install -q --only-binary=:all: --require-hashes -r deploy/charts/requirements.txt
           /tmp/gwv/bin/python -B "$CHART_DIR/tests/test_render.py" -v
           /tmp/gwv/bin/python -B "$CHART_DIR/tests/test_vault_native.py" -v
           /tmp/gwv/bin/python -B "$GATEWAY_CHART_DIR/tests/test_render.py" -v

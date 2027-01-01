@@ -52,7 +52,8 @@ EOF
 log proxmox-csi
 kubectl create ns csi-proxmox --dry-run=client -o yaml | kubectl apply -f -
 kubectl label ns csi-proxmox pod-security.kubernetes.io/enforce=privileged --overwrite
-cat > /tmp/pc-csi.yaml <<EOF
+kubectl -n csi-proxmox create secret generic proxmox-csi-plugin --from-file=config.yaml=/dev/stdin \
+  --dry-run=client -o yaml <<EOF | kubectl apply -f -
 features: {provider: capmox}
 clusters:
   - url: ${PVE_API_URL%/}/api2/json
@@ -61,9 +62,6 @@ clusters:
     token_secret: "$CSI_TOKEN_SECRET"
     region: "$REGION"
 EOF
-kubectl -n csi-proxmox create secret generic proxmox-csi-plugin --from-file=config.yaml=/tmp/pc-csi.yaml \
-  --dry-run=client -o yaml | kubectl apply -f -
-rm -f /tmp/pc-csi.yaml
 up proxmox-csi oci://ghcr.io/sergelogvinov/charts/proxmox-csi-plugin --version "$CSI_VERSION" -n csi-proxmox \
   --set existingConfigSecret=proxmox-csi-plugin \
   --set "storageClass[0].name=std" --set "storageClass[0].storage=$STORAGE" --set "storageClass[0].fstype=ext4" \

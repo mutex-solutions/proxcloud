@@ -14,11 +14,14 @@ USER root
 WORKDIR /root
 # Node 22 remains maintained LTS and matches zeromq 5's C++17 binding.
 # Its old exact NAN pin also needs the scoped override in kernel-package.json.
+# https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key (6F71 F525 2828 41EE DAF8 51B4 2F59 B5F9 9B1B E0B4)
+COPY code-interpreter/nodesource.asc /usr/share/keyrings/nodesource.asc
 RUN apt-get update && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends \
-      build-essential curl git util-linux jq sudo fonts-noto-cjk ca-certificates gnupg \
- && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
- && apt-get install -y --no-install-recommends nodejs \
+      build-essential curl git util-linux jq sudo fonts-noto-cjk ca-certificates \
+ && echo 'deb [signed-by=/usr/share/keyrings/nodesource.asc] https://deb.nodesource.com/node_22.x nodistro main' > /etc/apt/sources.list.d/nodesource.list \
+ && apt-get update -o APT::Update::Error-Mode=any \
+ && apt-get install -y --no-install-recommends 'nodejs=22.*' \
  && npm install -g npm@11.21.2 \
  && rm -rf /var/lib/apt/lists/* \
  && echo 'export NODE_OPTIONS="--use-openssl-ca${NODE_OPTIONS:+ $NODE_OPTIONS}"' > /etc/profile.d/node-ca.sh

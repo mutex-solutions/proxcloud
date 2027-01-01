@@ -5,7 +5,7 @@
     groups: mgmt
     ansible_host: "{{ item | split('/') | first }}"
     ansible_user: "{{ pc.mgmt.vm.user }}"
-    ansible_ssh_common_args: "{{ pc.mgmt.ssh_common_args }}"
+    ansible_ssh_common_args: "{{ pc_vm_ssh_common_args }}"
   changed_when: false
   loop: "{{ pc.mgmt.vm.ips[:pc.mgmt.vm.servers] }}"
   loop_control: {index_var: pc_i}

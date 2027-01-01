@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline management preflight, inventory election, bootstrap, k3s unit migration, and the upgrade of the RustFS VM."""
+import configparser
 import hashlib
 import json
 import os
@@ -109,6 +110,64 @@ class Preflight(unittest.TestCase):
                 server.shutdown()
                 thread.join()
 
+    def test_inventory_groups_keep_their_ssh_arguments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / 'group_vars').symlink_to(PLAYBOOKS / 'group_vars')
+            site = d / 'site.yml'
+            jump = '-o ProxyJump=bastion.example.com'
+            site.write_text(yaml.safe_dump({g: {'hosts': {g + '1': {}}, 'vars': {'ansible_ssh_common_args': jump}}
+                                            for g in ('mgmt', 'pve')}))
+            result = ansible(d, {}, [{'hosts': 'localhost', 'gather_facts': False, 'tasks': [
+                {'ansible.builtin.assert': {'that': ['hostvars.mgmt1.ansible_ssh_common_args == jump',
+                                                    'hostvars.pve1.ansible_ssh_common_args == jump']}}
+            ]}], '-i', str(site), jump=jump, proxcloud={'mgmt': {'placement': 'ssh'}})
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_installer_vms_use_site_keys_and_management_ssh_arguments(self):
+        config = configparser.ConfigParser()
+        config.read(INSTALLER / 'ansible.cfg')
+        self.assertTrue(config.getboolean('defaults', 'host_key_checking', fallback=True))
+        self.assertIn('StrictHostKeyChecking=accept-new', config['ssh_connection']['ssh_args'])
+        variables = yaml.safe_load((PLAYBOOKS / 'group_vars/all/computed.yml').read_text())
+        variables.update(pc_gen='/site/generated', pc={'mgmt': {'ssh_common_args': '-o Compression=no'}})
+        templar = Templar(loader=DataLoader(), variables=variables)
+        for book in ('tasks/mgmt-hosts.yml', '45-object-store.yml', '46-rustfs-upgrade.yml'):
+            tasks = yaml.safe_load((PLAYBOOKS / book).read_text())
+            host = next(t['ansible.builtin.add_host'] for t in tasks[0].get('tasks', tasks) if 'ansible.builtin.add_host' in t)
+            self.assertEqual(templar.template(host['ansible_ssh_common_args']),
+                             '-o UserKnownHostsFile=/site/generated/known_hosts -o Compression=no', book)
+
+    def test_only_a_fresh_clone_resets_its_ssh_key(self):
+        tasks = yaml.safe_load((PLAYBOOKS / 'tasks/clone-vm.yml').read_text())
+        clone = next(t for t in tasks if t['name'] == 'Clone the template')
+        # Run the real block with the API call and its wait replaced, in their original order.
+        for i, task in enumerate(clone['block']):
+            if 'pinned_uri' in task:
+                clone['block'][i] = {'ansible.builtin.debug': {'msg': 'Clone started'}}
+            elif 'ansible.builtin.include_tasks' in task:
+                clone['block'][i] = {'ansible.builtin.fail': {'msg': 'Wait interrupted'}, 'when': 'interrupt'}
+        with tempfile.TemporaryDirectory() as tmp:
+            keys = Path(tmp, 'known_hosts')
+            vm = {'ip': '192.0.2.30/24'}
+
+            def run(status, interrupt=False):
+                result = ansible(Path(tmp), {}, [{'hosts': 'localhost', 'gather_facts': False, 'tasks': [clone]}],
+                                 vm=vm, pc_vm_known_hosts=str(keys), pc_vm_state={'status': status}, interrupt=interrupt)
+                self.assertEqual(result.returncode, 2 if interrupt else 0, result.stdout + result.stderr)
+                self.assertEqual('Clone started' in result.stdout, status == 404)
+                if interrupt:
+                    self.assertIn('Wait interrupted', result.stdout)
+
+            run(404)  # First install, no key file yet.
+            both = '192.0.2.30 ssh-ed25519 AAAA\n192.0.2.31 ssh-ed25519 AAAA\n'
+            keys.write_text(both)
+            run(200)
+            self.assertEqual(keys.read_text(), both)
+            run(404, interrupt=True)  # Proxmox completes the replacement after the wait fails.
+            run(200)
+            self.assertEqual(keys.read_text(), '192.0.2.31 ssh-ed25519 AAAA\n')
+
     def test_stage_25_touches_only_its_own_vms(self):
         """A guest that only has the number of a management VM, on any node, gets no write; a management VM that moved is found."""
         rows, names, writes = [], {}, []
@@ -147,7 +206,8 @@ class Preflight(unittest.TestCase):
             try:
                 vm = dict(servers=1, vmid_base=9001, nodes=['pve1'], ips=['192.0.2.30/24'], gateway='192.0.2.1', nameserver='', user='debian',
                           storage='local-lvm', cores=2, memory=4096, disk=60, bridge='vmbr0', vlan=0, os='debian-13')
-                variables = dict(pc_pve_uri={}, pc_api='http://127.0.0.1:' + str(server.server_port), pc_nodes=['pve1', 'pve2'], pc_ssh_public_key='ssh-ed25519 AAAA',
+                (Path(tmp) / 'group_vars').symlink_to(PLAYBOOKS / 'group_vars')
+                variables = dict(pc_gen=tmp, pc_pve_uri={}, pc_api='http://127.0.0.1:' + str(server.server_port), pc_nodes=['pve1', 'pve2'], pc_ssh_public_key='ssh-ed25519 AAAA',
                                  pc={'pve': {'system_pool': 'system'}, 'mgmt': {'placement': 'pve-vm', 'ssh_common_args': '', 'vm': vm}})
                 for pool, name, said in [('customer', 'pc-mgmt-1', 'taken by a guest outside the pool'), ('system', 'other', 'is named other, not pc-mgmt-1'),
                                          ('system', 'pc-mgmt-1', '')]:

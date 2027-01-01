@@ -69,6 +69,12 @@ export const emptyProxmoxForm: ProxmoxFormState = {
   storedConfig: {},
 }
 
+// Older providers may have a single string. Keep it editable instead of losing it or failing to open the form.
+export function blockedNetworksText(value: unknown): string {
+  if (value === undefined) return ""
+  return (Array.isArray(value) ? value : [value]).map((v) => typeof v === "string" ? v : JSON.stringify(v)).join("\n")
+}
+
 // proxmoxNetworkConfig merges the form-owned isolation keys into the stored config.network
 // (the update route replaces top-level config keys wholesale, so the rest must ride along).
 export function proxmoxNetworkConfig(f: ProxmoxFormState) {
@@ -157,7 +163,7 @@ export function proxmoxFormFromService(svc: { name?: string; config?: Record<str
     guestDns: Array.isArray(cfg.guestDns) ? cfg.guestDns.join("\n") : "",
     isolation: cfg.network?.isolation === "evpn-per-project" ? "evpn-per-project" : "shared",
     evpnController: String(cfg.network?.evpnController ?? ""),
-    blockedCidrs: ((cfg.network?.blockedCidrs as string[]) ?? []).join("\n"),
+    blockedCidrs: blockedNetworksText(cfg.network?.blockedCidrs),
     storedConfig: cfg,
   }
 }

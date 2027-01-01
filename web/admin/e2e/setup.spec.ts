@@ -201,6 +201,18 @@ test("Network saves platform addresses separately from tenant settings", async (
   expect(put.body).toEqual({ config: { platformAccess: { enabled: false, cidrs: ["192.0.2.20/32"] } } })
 })
 
+test("Network opens a legacy single block and saves it as a list", async ({ page }) => {
+  await page.goto("/system/taxes")
+  await expect(page.getByRole("heading", { name: "Taxes", level: 1 })).toBeVisible()
+  const path = "/admin/service/svc-proxmox-01"
+  const network = { blockedCidrs: "192.0.2.0/24", cidrPool: "10.100.0.0/16" }
+  await recordCalls(page, { [`GET ${path}`]: { config: { network } } })
+  await navigate(page, "/setup?tab=network")
+  await expect(page.getByLabel("Networks tenants must not reach")).toHaveValue(network.blockedCidrs)
+  await page.getByRole("button", { name: "Save network" }).click()
+  await expect.poll(async () => (await calls(page, "PUT", path))[0]?.body.config.network.blockedCidrs).toEqual([network.blockedCidrs])
+})
+
 test("Network save sends the whole block and keeps the stored public networks", async ({ page }) => {
   await page.goto("/setup?tab=network")
   await expect(page.getByRole("button", { name: "Save network" })).toBeEnabled()

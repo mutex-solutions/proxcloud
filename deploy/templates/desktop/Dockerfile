@@ -22,10 +22,18 @@ RUN apt-get update && apt-get upgrade -y \
       [ "$i" -lt 5 ] || exit 1; echo "Launchpad PPA step failed (attempt $i of 5), retrying" >&2; sleep $((i * 30)); \
     done \
  && rm -rf /var/lib/apt/lists/* \
- && pip install --no-cache-dir numpy \
- && git clone --depth 1 --branch e2b-desktop https://github.com/e2b-dev/noVNC.git /opt/noVNC \
+ && pip install --no-cache-dir numpy==2.2.6 \
+ && novnc=af7c2d17a92b04025a0b91c21b45dcbf7d3ff5e8 \
+ && git init /opt/noVNC \
+ && git -C /opt/noVNC fetch --depth 1 https://github.com/e2b-dev/noVNC.git "$novnc" \
+ && git -C /opt/noVNC checkout --detach FETCH_HEAD \
+ && test "$(git -C /opt/noVNC rev-parse HEAD)" = "$novnc" \
  && ln -s /opt/noVNC/vnc.html /opt/noVNC/index.html \
- && git clone --depth 1 --branch v0.12.0 https://github.com/novnc/websockify.git /opt/noVNC/utils/websockify \
+ && websockify=99f83ca08390dc876b1b3580c210abea5b9f4edd \
+ && git init /opt/noVNC/utils/websockify \
+ && git -C /opt/noVNC/utils/websockify fetch --depth 1 https://github.com/novnc/websockify.git "$websockify" \
+ && git -C /opt/noVNC/utils/websockify checkout --detach FETCH_HEAD \
+ && test "$(git -C /opt/noVNC/utils/websockify rev-parse HEAD)" = "$websockify" \
  && ln -sf /usr/bin/xfce4-terminal.wrapper /etc/alternatives/x-terminal-emulator \
  && update-alternatives --set x-www-browser /usr/bin/firefox-esr \
  && update-desktop-database /usr/share/applications/

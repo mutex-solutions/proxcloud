@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker.io/docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # proxcloud-api (Go). The Alpine runtime is NOT distroless on purpose: it ships
 # bash and PostgreSQL 18's `psql` CLI so the config-as-code seed (deploy/seed)
 # can run from this pod against PROXCLOUD_DB_URL, alongside the static Go binary.

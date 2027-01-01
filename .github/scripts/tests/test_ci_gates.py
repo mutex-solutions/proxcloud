@@ -770,6 +770,10 @@ class ChartPublishTests(unittest.TestCase):
     JOBS = ("publish", "publish-k8s-chart", "publish-db-chart", "publish-platform-chart", "publish-sandbox-chart",
             "publish-gateway-chart", "publish-registry-chart", "publish-vault-chart", "publish-ironic-chart")
 
+    def test_chart_tests_use_only_locked_wheels(self):
+        run = step_of("helm.yml", "lint", "Test the portal and services gateway charts")
+        self.assertIn("pip install -q --only-binary=:all: --require-hashes -r deploy/charts/requirements.txt", run)
+
     def test_every_publish_job_pushes_through_the_script_only(self):
         jobs = workflow("helm.yml")["jobs"]
         self.assertEqual({name for name in jobs if name.startswith("publish")}, set(self.JOBS))

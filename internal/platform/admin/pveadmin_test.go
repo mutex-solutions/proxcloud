@@ -751,6 +751,7 @@ func TestPVESetupChecks(t *testing.T) {
 		{"zones unreadable", map[string]string{"/cluster/sdn/zones": "!403"}, provider(nil), "zone", checkWarn, "Could not read the SDN zones"},
 		{"no zone row without a stored provider", nil, nil, "zone", "", ""},
 
+		{"malformed stored list", nil, provider(network("blockedCidrs", "192.0.2.0/24")), "network-cidrs", checkFail, "blockedCidrs must be an array"},
 		{"cidrPool clear", nil, provider(nil), "cidr-pool", checkOK, ""},
 		{"cidrPool missing", nil, provider(network("cidrPool", nil)), "cidr-pool", checkFail, "No cidrPool is configured"},
 		{"cidrPool too small", nil, provider(network("cidrPool", "10.100.0.0/25")), "cidr-pool", checkFail, "IPv4 range of /24 or larger"},

@@ -214,6 +214,12 @@ The shape is documented in the header of `proxmox.go`:
 }
 ```
 
+`blockedCidrs`, `sandboxCidrs` and `peerBlockedCidrs` must be arrays of IP addresses or CIDR strings,
+even for a single entry. Sandbox entries must be IPv4. A bare address blocks just that host. Use `[]` for
+an empty list. **Platform setup → Network** and the provider's `configNotes` report malformed stored lists.
+Correct local entries under **Networks tenants must not reach** and save, then sync the provider.
+Only the [peer fence](#several-proxmox-clusters) operation can change `peerBlockedCidrs`.
+
 A save whose body carries `config.network` (`POST /service`, `PUT /service/{id}`,
 `PUT /service/{id}/update`) is checked first (`externalservice.ValidatePVENetwork`)
 and refused with a `400` naming the field when a tenant network could not work

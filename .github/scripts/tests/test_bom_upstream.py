@@ -164,6 +164,12 @@ class RowsTests(unittest.TestCase):
         self.assertEqual(vip["refs"], ["ghcr.io/kube-vip/kube-vip:" + services])
         self.assertRegex(services, r"@sha256:[0-9a-f]{64}$")
 
+    def test_one_pinned_dockerfile_frontend(self):
+        entry, = bu.pins([ROOT], [row("dockerfile")])
+        self.assertEqual(len(entry["places"]), 6)
+        ref, = entry["refs"]
+        self.assertRegex(ref, r"^docker.io/docker/dockerfile:1\.\d+\.\d+@sha256:[0-9a-f]{64}$")
+
     def test_every_alpine_pin_has_the_form_its_row_looks_for(self):
         # Else the run on main says "does not list the pinned version", after the merge.
         self.assertEqual([(e["row"].name, e["version"]) for e in bu.pins([ROOT], bu.ROWS)

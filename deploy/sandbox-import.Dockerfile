@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker.io/docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # Trusted no-build OCI importer. Publishing the worker does not enable imports.
 # Installer sites still pin their own copy in sandbox-system/sandbox-import-worker.
 FROM golang:1.27.5-alpine AS build

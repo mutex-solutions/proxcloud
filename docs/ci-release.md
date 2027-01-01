@@ -624,6 +624,11 @@ Building them locally: [CONTRIBUTING.md](../CONTRIBUTING.md#the-guest-images-of-
 
 ### The build cache of the product images
 
+The Dockerfiles with a `# syntax=` directive pin the same `docker.io/docker/dockerfile` release and
+manifest digest. The daily upstream check follows the stable 1.x line and reports rebuilt tags too.
+Update all six directives together. The Helm lint job installs only the Linux wheels pinned by version
+and hash in `deploy/charts/requirements.txt`, including dependencies of the test libraries.
+
 `docker.yml` keeps BuildKit layers of the product images in the repository's Actions cache
 (`type=gha`). GitHub keeps 10 GB per repository and evicts the least recently used
 entries first. Six rules; the first three were measured in #516:
@@ -5543,7 +5548,7 @@ How to write a pull request so that the release picks it up:
   the job log (`commit <id>: no merged pull request, not read`) and what it names is not
   read.
 - Write the keyword before the merge. When the pull request was edited after its merge
-  and its author is not an owner, a member or a collaborator of the repository, the body
+  and its author is not listed in `release_policy.MAINTAINERS`, the body
   and the issues GitHub links to it are not read: the commit message alone is, and the
   job log names the pull request.
 - A pull request into `main` with `Closes #n` still closes its issue at the merge, as
@@ -5558,7 +5563,8 @@ The rules of the script:
   previous release of a stable release is the newest stable release among its ancestors,
   so a final names the fixes of its candidates again.
 - **One comment for each issue and release.** A hidden marker in the comment names the tag
-  and the pull requests. A second run for the same tag writes no second comment.
+  and the pull requests. Only markers from `github-actions[bot]` or a listed maintainer
+  count. A second run for the same tag writes no second comment.
 - **A fix is announced as fixed once.** A fix of `v0.14.1` reaches `v0.15.0` through the
   forward merge. When an earlier stable release already announced a pull request on an
   issue, a later release does not announce it again.

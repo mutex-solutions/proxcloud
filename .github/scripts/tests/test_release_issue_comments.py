@@ -45,7 +45,7 @@ class FakeGitHub:
     "user", "author_association"}]}}. A commit is in the pull request its subject ends with, "(#n)", and in each
     one whose "subject" is its subject; that pull request is merged with the commit as its merge commit unless
     "merged" or "merge_commit" say otherwise; it was merged on 2026-12-01 at 10:00, last edited at "edited" (never,
-    when missing), and its author is "author" (a contributor, when missing). `unlisted` more pull requests hold
+    when missing), and its author is "author" (absent when missing). `unlisted` more pull requests hold
     each commit and are not in the answer. A text is rendered by `render`. A call whose method and path match
     `fail` raises, as a refused or broken call does. `writes` records every write."""
 
@@ -76,7 +76,7 @@ class FakeGitHub:
         if self.fail and self.fail[0] == method and path.endswith(self.fail[1]):
             raise RuntimeError("%s %s answered HTTP 502" % (method, path))
         if (method, path) == ("POST", "/graphql"):
-            assert body["variables"] == {"owner": "o", "name": "r"} and " bodyHTML " in body["query"], body
+            assert body["variables"] == {"owner": "o", "name": "r"} and " author{login} bodyHTML " in body["query"], body
             answer = {}
             for alias, commit in re.findall(r'(c[0-9]+):object\(oid:"([0-9a-f]{40})"\)', body["query"]):
                 subject = git(self.root, "log", "-1", "--format=%s", commit)
@@ -90,7 +90,8 @@ class FakeGitHub:
                         nodes.append({"number": number, "merged": merged, "bodyHTML": self.render(pull.get("body")),
                                       "mergedAt": "2026-12-01T10:00:00Z" if merged else None,
                                       "lastEditedAt": pull.get("edited"),
-                                      "authorAssociation": pull.get("author", "CONTRIBUTOR"),
+                                      "author": {"login": pull["author"]} if "author" in pull else None,
+                                      "authorAssociation": pull.get("association", "CONTRIBUTOR"),
                                       "mergeCommit": {"oid": pull.get("merge_commit", commit)} if merged else None,
                                       "closingIssuesReferences": {"nodes": closes}})
                 answer[alias] = {"associatedPullRequests": {"totalCount": len(nodes) + self.unlisted,
@@ -354,10 +355,11 @@ class CommentTests(Repository):
         # as a closing reference: neither counts, and the reference GitHub had before (#101) goes with them. The
         # commit message of #12 still counts. An edit before the merge, and a maintainer's edit after it, count.
         self.assertEqual(self.run_for("v0.14.1-rc.1", self.api)[0], 0)
-        self.pulls[11].update(body="Closes #105\n\nFixes #106", closes=[101, 105], edited="2026-12-01T10:00:01Z")
-        self.pulls[12].update(body="Closes #107", edited="2026-12-02T00:00:00Z", author="NONE")
+        self.pulls[11].update(body="Closes #105\n\nFixes #106", closes=[101, 105], edited="2026-12-01T10:00:01Z",
+                              author="ordinary", association="MEMBER")
+        self.pulls[12].update(body="Closes #107", edited="2026-12-02T00:00:00Z")
         self.pulls[14].update(body="Closes #108", edited="2026-12-01T09:59:59Z", author="NONE")
-        self.pulls[15].update(body="Closes #110", edited="2026-12-03T00:00:00Z", author="COLLABORATOR")
+        self.pulls[15].update(body="Closes #110", edited="2026-12-03T00:00:00Z", author=ric.release_policy.MAINTAINERS[0])
         before = len(self.api.writes)
         code, out, _ = self.run_for("v0.14.1", self.api)
         self.assertEqual(code, 0)
@@ -407,7 +409,8 @@ class CommentTests(Repository):
     def test_a_marker_written_by_anybody_else_does_not_count(self):
         marker = "<!-- release-issue-comment: v0.14.1 #11 -->"
         self.issues[101]["comments"].append({"body": marker, "user": {"login": "x"}, "author_association": "NONE"})
-        self.issues[102]["comments"].append({"body": marker, "user": {"login": "y"}, "author_association": "MEMBER"})
+        self.issues[101]["comments"].append({"body": marker, "user": {"login": "y"}, "author_association": "MEMBER"})
+        self.issues[102]["comments"].append({"body": marker, "user": {"login": ric.release_policy.MAINTAINERS[0]}})
         self.assertEqual(self.run_for("v0.14.1", self.api)[0], 0)
         writes = [(method, number) for method, number, _ in self.api.writes if number in (101, 102)]
         # #102 carries a maintainer's comment for this release (a run by hand): not commented again, still closed.

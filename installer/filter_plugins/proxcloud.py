@@ -466,6 +466,18 @@ def tenant_network_problem(net):
     if net.get("isolation") in ("evpn", "evpn-per-project") and kind not in ("", "evpn", "overlay"):
         return ("network.isolation %s copies every project's zone from the default zone, so network.kind must be evpn, "
                 "not %s" % (net.get("isolation"), kind))
+    blocked = net.get("blocked_cidrs", [])
+    if not isinstance(blocked, list):
+        return "network.blocked_cidrs must be a list of IP addresses or CIDR strings"
+    for i, value in enumerate(blocked):
+        try:
+            if not isinstance(value, str) or "%" in value:
+                raise ValueError
+            address = ipaddress.ip_interface(value)
+            if ("/" in value and value.partition("/")[2] != str(address.network.prefixlen)) or getattr(address.ip, "ipv4_mapped", None):
+                raise ValueError
+        except ValueError:
+            return "network.blocked_cidrs[%d] must be an IP address or CIDR string" % i
     pool = str(net.get("cidr_pool") or "")
     try:
         p = ipaddress.ip_network(pool, strict=False) if pool.partition("/")[2].isdigit() else None
