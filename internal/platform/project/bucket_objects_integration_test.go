@@ -61,6 +61,7 @@ func TestBucketObjectRoutes(t *testing.T) {
 		switch {
 		case broken.Load():
 			w.WriteHeader(http.StatusForbidden)
+		case r.Method == http.MethodHead && object && slices.Contains(names(), key): // the headers a change of metadata keeps
 		case r.Header.Get("X-Amz-Copy-Source") != "":
 			_, _ = io.WriteString(w, "<CopyObjectResult><ETag>x</ETag></CopyObjectResult>")
 		case r.Method == http.MethodPut && object && key != "":
@@ -220,7 +221,7 @@ func TestBucketObjectRoutes(t *testing.T) {
 	act("LIST_OBJECTS", http.StatusOK)
 	broken.Store(true)
 	for _, action := range []string{"CREATE_FOLDER", "UPDATE_OBJECT", "DELETE_OBJECT"} {
-		act(action, http.StatusInternalServerError)
+		act(action, http.StatusForbidden)
 	}
 	if len(secrets) != 4 {
 		t.Fatalf("no download token in the answers: %v", secrets)

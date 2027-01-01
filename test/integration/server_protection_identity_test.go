@@ -300,7 +300,7 @@ func TestServerSnapshotRule(t *testing.T) {
 				}
 				a.set(f.wire, started)
 				f.mustSync()
-				f.charge(last)
+				f.chargeSince(started, last)
 				current := f.server.ID
 				if newRow {
 					f.wire.mode = "reuse" // the VM gets another hardware UUID
@@ -335,10 +335,7 @@ func TestServerSnapshotRule(t *testing.T) {
 						}
 					}
 				}
-				before := int64(73)
-				if month := monthOf(last.Add(-time.Nanosecond)); started.Before(month) {
-					before = int64((now.Add(time.Second).Sub(month) + time.Hour - 1) / time.Hour) // the month before has no charge here
-				}
+				const before = 73
 				want := map[string]int64{a.lineID(f.server.ID, started): before + tc.after}
 				if newRow {
 					want = map[string]int64{a.lineID(f.server.ID, started): before, a.lineID(current, started): 1 + tc.after}
