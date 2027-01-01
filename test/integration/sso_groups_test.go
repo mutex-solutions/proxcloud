@@ -3,10 +3,12 @@
 package integration
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -213,6 +215,136 @@ func TestSSOAccessGroupsFollowSignIn(t *testing.T) {
 		t.Fatalf("provider rows survived ending the mapping: %+v", got)
 	}
 	f.want("owner", "POST", people, `{"sub":"bea"}`, 200)
+}
+
+// A slow Keycloak must not hold the organization, and what changes while it answers is seen afterwards.
+func TestSSOAccessGroupsAskKeycloakOutsideTheOrganizationLock(t *testing.T) {
+	f, e, id, groups := providerGroupEnv(t)
+	ctx := t.Context()
+	p := e.configure(t, id, func(r *sso.PutRequest) { r.AutoProvision = false })
+	groupID := f.newGroup("owner", groups, "Ops")
+	path := groups + "/" + groupID
+	f.want("owner", "PATCH", path, `{"idpGroup":"ops"}`, 200)
+	projectID := f.newProject(id, nil)
+	putDecisionGrant(t, f.orgs.Access(), groupGrant(id, projectID, groupID, "read"))
+	counts := "/project/" + projectID + "/resources/counts"
+	base := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+
+	// hold signs bea in with the group and runs fn while Keycloak holds its answer.
+	// With snapshot, Keycloak has read the groups by then, and fn cannot change the answer.
+	hold := func(snapshot bool, issued time.Time, fn func(ctx context.Context)) {
+		t.Helper()
+		gate := &e.kc.onUser
+		if snapshot {
+			gate = &e.kc.afterUser
+		}
+		asked, answer := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		wait := func() {
+			first := false
+			once.Do(func() { first = true })
+			if first {
+				close(asked)
+				<-answer
+			}
+		}
+		rc := e.groupSignIn("bea", p.Alias, issued, issued, "ops")
+		gate.Store(&wait)
+		defer gate.Store(nil)
+		done := make(chan error, 1)
+		go func() { done <- e.svc.Provision(ctx, rc, &user.User{Sub: "bea", Email: rc.Email}) }()
+		release := sync.OnceFunc(func() { close(answer) })
+		defer release()
+		select {
+		case <-asked:
+		case err := <-done:
+			t.Fatalf("the sign-in did not ask Keycloak: %v", err)
+		}
+		short, cancel := context.WithTimeout(ctx, 2*time.Second) // below the three seconds Keycloak may take
+		defer cancel()
+		fn(short)
+		release()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	during := func(issued time.Time, fn func(ctx context.Context)) { t.Helper(); hold(false, issued, fn) }
+	apply := func(ctx context.Context, issued time.Time, groups ...string) {
+		t.Helper()
+		rc := e.groupSignIn("bea", p.Alias, issued, issued, groups...)
+		if err := e.svc.Provision(ctx, rc, &user.User{Sub: "bea", Email: rc.Email}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	members := func(want int) {
+		t.Helper()
+		if n, err := f.orgs.Access().Members.Count(ctx, nil); err != nil || n != int64(want) {
+			t.Fatalf("group members: %d, want %d, %v", n, want, err)
+		}
+	}
+
+	during(base, func(ctx context.Context) {
+		if err := e.orgs.InOrganization(ctx, id, func(context.Context) error { return nil }); err != nil {
+			t.Fatalf("a sign-in holds the organization while Keycloak answers: %v", err)
+		}
+	})
+	members(1)
+	during(base.Add(time.Minute), func(ctx context.Context) { // a newer sign-in without the group is applied first
+		apply(ctx, base.Add(2*time.Minute))
+		members(0)
+		e.groupSignIn("bea", p.Alias, base, base, "ops") // what the older sign-in reads still confirms its claim
+	})
+	members(0)
+	during(base.Add(3*time.Minute), func(context.Context) { // the mapping ends
+		f.want("owner", "PATCH", path, `{"idpGroup":""}`, 200)
+	})
+	members(0)
+	f.want("owner", "PATCH", path, `{"idpGroup":"ops"}`, 200)
+	hold(true, base.Add(190*time.Second), func(ctx context.Context) { // the last mapping ends and comes back
+		f.want("owner", "PATCH", path, `{"idpGroup":""}`, 200)
+		apply(ctx, base.Add(200*time.Second)) // without a mapping, this sign-in without the group is not stored
+		f.want("owner", "PATCH", path, `{"idpGroup":"ops"}`, 200)
+	})
+	members(0)
+	f.want("bea", "GET", counts, "", 404)
+	hold(true, base.Add(205*time.Second), func(context.Context) { // the same, and Keycloak still confirms the groups
+		f.want("owner", "PATCH", path, `{"idpGroup":""}`, 200)
+		f.want("owner", "PATCH", path, `{"idpGroup":"ops"}`, 200)
+	})
+	members(1)
+	f.want("bea", "GET", counts, "", 200)
+	same := base.Add(210 * time.Second)
+	for range 2 { // another sign-in of the same second is applied; the second time the stored times do not change
+		hold(true, same, func(ctx context.Context) {
+			apply(ctx, same)
+			members(0)
+		})
+		members(0)
+	}
+	hold(true, same, func(ctx context.Context) { // Keycloak still confirms the groups when it is asked again
+		apply(ctx, same)
+		members(0)
+		e.groupSignIn("bea", p.Alias, same, same, "ops")
+	})
+	members(1)
+	for range 2 { // the second time no sign-in is stored before or after: only the membership tells them apart
+		hold(true, base.Add(220*time.Second), func(ctx context.Context) { // the person leaves and joins again
+			apply(ctx, base.Add(230*time.Second))
+			if err := e.orgs.RemoveMember(ctx, id, "bea"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.orgs.AddMember(ctx, id, "bea", rbac.RoleBasic); err != nil {
+				t.Fatal(err)
+			}
+		})
+		members(0)
+	}
+	during(base.Add(4*time.Minute), func(ctx context.Context) { // the person leaves the organization
+		if _, err := f.db.C("organization_members").DeleteMany(ctx, pgdoc.M{"organizationId": id, "sub": "bea"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	members(0)
 }
 
 func TestSSOAccessGroupDelegationWhenMappingTakesEffect(t *testing.T) {

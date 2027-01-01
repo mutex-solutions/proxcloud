@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -57,6 +58,9 @@ type fakeKeycloak struct {
 	onImport    func()      // runs while a metadata document is read
 	onMapper    func() bool // runs once a save wrote the instance, before it writes the mapper; false refuses the mapper
 	mapperCode  int         // the status of that refusal; 0: 500
+
+	onUser    atomic.Pointer[func()] // runs before a user is read, without the lock
+	afterUser atomic.Pointer[func()] // runs once a user is read, before the answer, without the lock
 }
 
 type fakeKCUser struct {
@@ -79,6 +83,17 @@ type fakeIdPMapper struct {
 func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 	f := &fakeKeycloak{instances: map[string]map[string]any{}, mappers: map[string]map[string]fakeIdPMapper{}, users: map[string]*fakeKCUser{}}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hold := f.onUser.Load(); hold != nil && r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/users/") {
+			(*hold)()
+		}
+		if hold := f.afterUser.Load(); hold != nil && r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/users/") {
+			answer, read := w, httptest.NewRecorder()
+			defer func() { // after the unlock below
+				(*hold)()
+				_, _ = answer.Write(read.Body.Bytes())
+			}()
+			w = read
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		const realm = "/admin/realms/customers"
