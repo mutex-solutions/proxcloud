@@ -45,6 +45,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/providers"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/reversedns"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/syncjob"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
@@ -608,6 +609,25 @@ func run() error {
 	// SDN applies are cluster-global on PVE and must be serialized platform-wide.
 	projectH.SetSDNLock(lock.New(pg))
 	projectH.SetPublicIPs(publicIPRepo)
+	// Reverse names of public addresses. A network takes none until an operator switches it on.
+	reverseNames := reversedns.New(pg)
+	if err := reverseNames.EnsureTables(ctx); err != nil {
+		return fmt.Errorf("reverse names store: %w", err)
+	}
+	reverseNames.Addresses, reverseNames.Held = publicIPRepo.HeldAddresses, publicIPRepo.HoldsAddress
+	reverseNames.Holds = publicIPRepo
+	reverseNames.Resolvers = func(ctx context.Context, id string) ([]string, error) {
+		if id == "" {
+			return powerdns.OwnershipResolvers(nil)
+		}
+		es, err := esSvc.Get(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		return powerdns.OwnershipResolvers(es.Config["ownershipResolvers"])
+	}
+	reverseNames.Writer = &reversedns.Zones{Service: reverseNames, Engine: projectH.DNSNames(), Load: esSvc.Get, Place: projectH.ReverseZonePlace}
+	projectH.SetReverseDNS(reverseNames)
 	projectH.SetMetalNetwork(metalStore)
 	// What a server that is still being built holds of its project's quota (pgdoc `pveQuotaReservation`).
 	projectH.SetPVEReservations(project.NewPVEReservationRepo(pg))
@@ -1870,7 +1890,7 @@ func run() error {
 	}
 	// The maintenance jobs have a scheduler of their own, because turning the other one on also starts billing.
 	maintenance := scheduler.New(lock.New(pg))
-	registerMaintenance(maintenance, maintenanceJobs(dnsCreds, projectH.DNSNames(), projectH, syncJob, lostMachines, vaultJobs, jobStore), log)
+	registerMaintenance(maintenance, maintenanceJobs(dnsCreds, projectH.DNSNames(), reverseNames, projectH, syncJob, lostMachines, vaultJobs, jobStore), log)
 	if vaultMetering && vaultJobs != nil {
 		// Two short sampling windows bracket each completed UTC hour. Never
 		// qualify an interval across a missing sample or a changed payer.
@@ -1879,6 +1899,7 @@ func run() error {
 	}
 	vaultJobs.ReportDisabled(ctx)
 	adminH.SetDNSCredentials(dnsCreds)
+	adminH.SetReverseDNS(reverseNames)
 	adminH.SetMaintenanceOff(cfg.Jobs.MaintenanceOff)
 	// Recovery checks Metal leases on its first pass, as soon as it starts.
 	go projectH.RunMediaRecovery(mediaCtx, log)
@@ -2499,7 +2520,7 @@ func registerMaintenance(s *scheduler.Scheduler, jobs []scheduler.Job, log *slog
 
 // maintenanceJobs are the portal's own upkeep, which every site needs. A job belongs here only when it charges nothing and
 // starts no charge. lostMachines and vaultJobs are nil on a portal without managed services.
-func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, projectH *project.Handler, upkeep *syncjob.Job, lostMachines *platformlife.LostMachines, vaultJobs *platformlife.VaultJobs, queue *durablejobs.Store) []scheduler.Job {
+func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, reverseNames *reversedns.Service, projectH *project.Handler, upkeep *syncjob.Job, lostMachines *platformlife.LostMachines, vaultJobs *platformlife.VaultJobs, queue *durablejobs.Store) []scheduler.Job {
 	// A job for each group of zones: one that hangs on a DNS server skips no run of the other.
 	sweep := func(group string) func(context.Context) {
 		return func(ctx context.Context) { dnsNames.Sweep(ctx, group) }
@@ -2508,6 +2529,7 @@ func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, 
 		{Name: "dnsTokenCleanup", Spec: scheduler.DNSTokenCleanupSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: dnsCreds.Sweep},
 		{Name: "dnsNames", Spec: scheduler.DNSNamesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: sweep(dnsnames.InInternet)},
 		{Name: "dnsNamesPowerDNS", Spec: scheduler.DNSNamesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: sweep(dnsnames.InPowerDNS)},
+		{Name: "reverseNames", Spec: scheduler.ReverseNamesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: reverseNames.Pass},
 		{Name: "certificates", Spec: scheduler.CertificatesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.RenewCertificates},
 		{Name: "certificatePlaces", Spec: scheduler.CertificatePlacesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.DeliverCertificates},
 		{Name: "functionDomains", Spec: scheduler.FunctionDomainsSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.ReconcileFunctionDomains},

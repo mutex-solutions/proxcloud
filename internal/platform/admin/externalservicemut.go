@@ -54,10 +54,12 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/metrics"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/reversedns"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 	"github.com/mutex-solutions/proxcloud/internal/templateupdates"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -777,8 +779,8 @@ func (h *Handler) applyServiceConnectionBody(req *http.Request, doc pgdoc.M) *ht
 	return h.applyPrometheusAuth(doc, body["prometheusAuth"])
 }
 
-// A live peering normally also has projects and resources. Report the drain required
-// first, then the usual in-use errors in their original order. No cloud teardown here.
+// externalServiceDelete refuses reverse DNS references first. A live peering normally also has projects and resources:
+// it reports the drain required next, then the usual in-use errors in their original order. No cloud teardown here.
 func (h *Handler) externalServiceDelete(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, externalServiceManagePerm) {
 		return
@@ -796,6 +798,14 @@ func (h *Handler) externalServiceDelete(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	err := h.compared(r.Context(), func(ctx context.Context) error {
+		if h.reverseDNS != nil {
+			if err := h.repo.db.LockXact(ctx, reversedns.ZonesLock); err != nil {
+				return err
+			}
+			if err := h.reverseProviderFree(ctx, id); err != nil {
+				return err
+			}
+		}
 		existing, err := h.repo.FindDoc(ctx, externalServiceCollection, id)
 		if err != nil {
 			return err
@@ -824,6 +834,12 @@ func (h *Handler) externalServiceDelete(w http.ResponseWriter, r *http.Request) 
 		if existing == nil {
 			return serviceNotFoundErr(id)
 		}
+		// In use while a released address waits for its old reverse name: the next provider with the same pool would not know of it.
+		if held, err := project.NewPublicIPRepo(h.repo.db).HasHolds(ctx, id); err != nil {
+			return err
+		} else if held {
+			return httpx.BadRequest("External service still has released addresses that are held until their old reverse names are gone from the DNS. Try again later")
+		}
 		// In use if an ISO row is left, also a catalog import that no project owns: only this provider can settle and remove its copy.
 		if h.mediaCatalog != nil {
 			if held, err := h.mediaCatalog.ProviderHeld(ctx, id); err != nil {
@@ -840,6 +856,11 @@ func (h *Handler) externalServiceDelete(w http.ResponseWriter, r *http.Request) 
 		}
 		if err := h.FunctionEdgeFree(ctx, id); err != nil {
 			return err
+		}
+		if h.reverseDNS != nil && stored["provider"] == "proxmox" {
+			if _, err := h.reverseDNS.Networks.DeleteMany(ctx, pgdoc.M{"serviceId": id}); err != nil {
+				return err
+			}
 		}
 		_, err = h.repo.DeleteDoc(ctx, externalServiceCollection, id)
 		return err
@@ -1625,6 +1646,7 @@ func sandboxCatalog(cfg map[string]any) any {
 // providerRead is what a save found in the row it read, taken before the change is applied: a value that the change left
 // alone gives way to the one the row has when it is written (writeProvider).
 type providerRead struct {
+	provider   string
 	connection string // providerConnection before the edit
 	managedDB  bool   // a database provider the installation still owned at the read
 	backup     string // backup destination and stored keys on a managed database provider
@@ -1647,7 +1669,7 @@ type providerRead struct {
 func readOf(doc pgdoc.M) providerRead {
 	cfg, _ := doc["config"].(map[string]any)
 	was := providerRead{
-		connection: providerConnection(doc), status: str(doc["status"]), token: gatewayToken(doc), compute: kamajiCompute(cfg),
+		provider: str(cfg["provider"]), connection: providerConnection(doc), status: str(doc["status"]), token: gatewayToken(doc), compute: kamajiCompute(cfg),
 		endpoints: (&externalservice.ExternalService{Config: cfg}).PVEConfig().Endpoints(), closed: map[string]bool{}, argocd: asJSON(cfg["argocd"]),
 		geforce: geforceOn(cfg), templates: cfg["templates"], catalog: sandboxCatalog(cfg), network: networkSettings(cfg),
 	}
@@ -1785,6 +1807,12 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 		run = h.compared // before the row lock, including saves by managed services
 	}
 	return run(ctx, func(ctx context.Context) error {
+		guardReverse := h.reverseDNS != nil && (was.provider == "powerdns" || cfg["provider"] == "powerdns")
+		if guardReverse {
+			if err := h.repo.db.LockXact(ctx, reversedns.ZonesLock); err != nil {
+				return err
+			}
+		}
 		var now pgdoc.M
 		found, err := h.repo.c(externalServiceCollection).GetForUpdate(ctx, id, &now)
 		if err != nil {
@@ -1906,6 +1934,14 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 		after := &externalservice.ExternalService{ID: id, Config: cfg, Secret: doc["secret"], Status: str(doc["status"]), Type: str(doc["type"])}
 		if err := h.checkPeeringProvider(ctx, id, before, after); err != nil {
 			return err
+		}
+		if h.reverseDNS != nil && before.IsPowerDNS() {
+			if !guardReverse {
+				return httpx.NewError(409, 409, "The provider changed. Read it again before saving")
+			}
+			if err := h.checkReverseRepoint(ctx, before, after); err != nil {
+				return err
+			}
 		}
 		if before.IsProxmox() && (externalservice.RawPVEObservationGeneration(before) != externalservice.RawPVEObservationGeneration(after) ||
 			!reflect.DeepEqual(before.PVENetworkConfig(), after.PVENetworkConfig())) {

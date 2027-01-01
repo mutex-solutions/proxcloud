@@ -21,6 +21,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/reversedns"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/syncjob"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -539,6 +540,31 @@ func TestClaimedBalancerAddressCanBeGivenBack(t *testing.T) {
 		}
 		s.sync()
 	}
+}
+
+// An address that waits for its old reverse name is on a server all the same. That is no conflict of two servers, and the server has the
+// address in the table once the name is gone.
+func TestSyncLeavesAHeldAddress(t *testing.T) {
+	s := newRestoredSite(t)
+	ip := s.attach("p1", 101)
+	s.restore("101")
+	now := time.Now().UTC()
+	hold := project.PublicIP{ServiceID: "s", NetworkID: "vmbr1", IP: ip, Prefix: 24, ServerID: "dns", NIC: project.HoldNIC, CreatedAt: &now}
+	if err := s.db.C("pvePublicIp").Upsert(t.Context(), "s/vmbr1/"+ip, hold); err != nil {
+		t.Fatal(err)
+	}
+	s.sync()
+	want := map[string]string{"vmbr1/" + ip: "/dns/dns-hold", "v1/10.0.0.30": "p1/101/net0"}
+	s.want(want)
+	if n := s.conflicts(); n != 0 {
+		t.Errorf("%d conflicts told", n)
+	}
+	if err := s.ips.Lift(t.Context(), reversedns.Address{ServiceID: "s", NetworkID: "vmbr1", IP: ip}); err != nil {
+		t.Fatal(err)
+	}
+	s.sync()
+	want["vmbr1/"+ip] = "p1/101/net1"
+	s.want(want)
 }
 
 // A cluster made after the backup keeps the addresses it got at its create, also those that no worker has yet.

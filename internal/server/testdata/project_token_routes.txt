@@ -299,6 +299,14 @@
 /api/v1/admin/promotional-credits POST
 /api/v1/admin/promotional-credits/billing-profile/{billingProfileId} GET
 /api/v1/admin/promotional-credits/{id} DELETE GET PUT
+/api/v1/admin/reverse-dns/networks GET
+/api/v1/admin/reverse-dns/networks/{serviceId}/{networkId} PUT
+/api/v1/admin/reverse-dns/requests GET
+/api/v1/admin/reverse-dns/requests/asked POST
+/api/v1/admin/reverse-dns/zones GET POST
+/api/v1/admin/reverse-dns/zones/check POST
+/api/v1/admin/reverse-dns/zones/{id} DELETE
+/api/v1/admin/reverse-dns/zones/{id}/check POST
 /api/v1/admin/runners/fleet GET
 /api/v1/admin/runners/prepare POST
 /api/v1/admin/runners/site-draft POST
@@ -608,6 +616,8 @@
 /api/v1/project/{id}/network-peerings/{peeringId}/reject POST:manage
 /api/v1/project/{id}/now DELETE
 /api/v1/project/{id}/organization PUT
+/api/v1/project/{id}/public-addresses GET:read
+/api/v1/project/{id}/public-addresses/{serviceId}/{ip}/reverse DELETE:manage PUT:manage
 /api/v1/project/{id}/public-networks GET:read
 /api/v1/project/{id}/quota-usage GET:read
 /api/v1/project/{id}/registry GET:read

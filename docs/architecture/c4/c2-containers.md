@@ -32,6 +32,7 @@ flowchart TB
 
   pve["Proxmox VE API :8006"]:::impl
   s3off["Operator-provided S3 backup store"]:::impl
+  pdns["Operator-provided PowerDNS"]:::impl
 
   scraper["Operator's Prometheus"]:::impl
   otlp["Operator's OTLP backend"]:::impl
@@ -53,6 +54,7 @@ flowchart TB
   api -->|"Applications"| argo
   api -->|"API token"| pve
   api -->|"CSI gateway token of csi@pve, made by the API"| pve
+  api -->|"DNS zone API; reverse PTRs when delegated"| pdns
   capi -.->|"services cluster VMs"| pve
   pg -.->|"CNPG Barman Cloud: base backups and WAL, opt-in"| s3off
 ```

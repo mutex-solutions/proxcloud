@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"golang.org/x/net/dns/dnsmessage"
+	"golang.org/x/sync/errgroup"
 )
 
 var partLabel = regexp.MustCompile(`^[a-z0-9_/-]{1,63}$`)
@@ -108,6 +109,61 @@ func (s *Service) CreateReverse(ctx context.Context, projectID, zone string, set
 	return z, err == nil, err
 }
 
+// ReverseZone reads an explicitly assigned zone. An absent zone is nil; a foreign
+// zone is an error, not an empty inventory.
+func (s *Service) ReverseZone(ctx context.Context, owner, zone string) (*Zone, error) {
+	zone = NormalizeZone(zone)
+	var z Zone
+	err := s.do(ctx, "GET", zonePath(zone), nil, &z)
+	if apiError(err) == 404 {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if NormalizeZone(z.Name) != zone {
+		return nil, Failure{Op: "read reverse zone", ProviderID: s.ProviderID}
+	}
+	if z.Account == "" {
+		return nil, zonef("To assign this zone, run pdnsutil set-account %s %s%s", zone, accountPrefix, owner)
+	}
+	if z.Account != accountPrefix+owner {
+		return nil, zonef("The reverse zone belongs to another account")
+	}
+	return &z, nil
+}
+
+// EditReverse applies full PTR sets decided from a fresh, account-checked read.
+// The caller holds the DNS engine's zone lock.
+func (s *Service) EditReverse(ctx context.Context, owner, zone string, edit func([]RRSet) ([]RRSet, error)) error {
+	z, err := s.get(ctx, owner, zone)
+	if err != nil {
+		return err
+	}
+	sets, err := edit(z.RRSets)
+	if err != nil || len(sets) == 0 {
+		return err
+	}
+	for _, set := range sets {
+		if set.Type != "PTR" || CheckWritable(z.Name, set.Name, set.Type) != nil {
+			return zonef("Supply PTR records below the reverse zone")
+		}
+	}
+	return s.patch(ctx, z.Name, sets...)
+}
+
+// AuthorityEndpoint is the TCP endpoint for a name server, without a search suffix.
+func (s *Service) AuthorityEndpoint(ns string) string {
+	endpoint := strings.TrimSuffix(ns, ".")
+	if _, _, err := net.SplitHostPort(endpoint); err == nil {
+		return endpoint
+	}
+	if _, err := netip.ParseAddr(endpoint); err != nil {
+		endpoint += "."
+	}
+	return net.JoinHostPort(endpoint, cmp.Or(s.DNSPort, "53"))
+}
+
 // AuthoritativeCheck asks every name server directly, including before a zone
 // exists on PowerDNS. Each entry is "owner [target ...]" (space separated);
 // the owner alone means that a confirmed negative answer is expected.
@@ -119,31 +175,36 @@ func (s *Service) AuthoritativeCheck(ctx context.Context, zone string, names []s
 	}
 	var serial uint32
 	for i, ns := range s.Nameservers {
-		endpoint := strings.TrimSuffix(ns, ".")
-		if _, _, err := net.SplitHostPort(endpoint); err != nil {
-			if _, err := netip.ParseAddr(endpoint); err != nil {
-				endpoint += "." // never search local domains for an NS host
-			}
-			endpoint = net.JoinHostPort(endpoint, cmp.Or(s.DNSPort, "53"))
-		}
+		endpoint := s.AuthorityEndpoint(ns)
 		current, err := soaSerial(ctx, endpoint, zone)
 		if err != nil || i > 0 && current != serial {
 			return failure
 		}
 		serial = current
+		g, ask := errgroup.WithContext(ctx)
+		g.SetLimit(16)
 		for _, entry := range names {
-			fields := strings.Fields(entry)
-			if len(fields) == 0 {
-				return failure
-			}
-			owner := NormalizeZone(fields[0])
-			if owner != zone && !strings.HasSuffix(owner, "."+zone) {
-				return failure
-			}
-			m, err := QueryFull(ctx, endpoint, owner, dnsmessage.TypePTR, false)
-			if err != nil || !m.Authoritative || !matchesPTR(m, zone, serial, owner, fields[1:]) {
-				return failure
-			}
+			g.Go(func() error {
+				fields := strings.Fields(entry)
+				if len(fields) == 0 {
+					return failure
+				}
+				owner := NormalizeZone(fields[0])
+				if owner != zone && !strings.HasSuffix(owner, "."+zone) {
+					return failure
+				}
+				m, err := QueryFull(ask, endpoint, owner, dnsmessage.TypePTR, false)
+				if err != nil || !m.Authoritative || !matchesPTR(m, zone, current, owner, fields[1:]) {
+					return failure
+				}
+				return nil
+			})
+		}
+		if err := g.Wait(); err != nil {
+			return err
+		}
+		if after, err := soaSerial(ctx, endpoint, zone); err != nil || after != current {
+			return failure
 		}
 	}
 	return nil

@@ -105,7 +105,7 @@ func projectTokenRoute(r *http.Request, match *chi.Context) (string, string) {
 	}
 	id := match.URLParam("id")
 	switch r.Method + " " + suffix {
-	case "GET /metrics", "GET /resources/counts", "GET /resource-types", "GET /quota-usage", "GET /gpu-capacity", "GET /public-networks",
+	case "GET /metrics", "GET /resources/counts", "GET /resource-types", "GET /quota-usage", "GET /gpu-capacity", "GET /public-networks", "GET /public-addresses",
 		"GET /apps", "GET /apps/{rid}",
 		"GET /certificates", "GET /certificates/{certId}", "GET /certificate-options", "GET /dns-credentials", "GET /dns-names",
 		"GET /functions", "GET /functions/{fn}", "GET /functions/{fn}/deployments", "GET /functions/{fn}/logs", "GET /functions/{fn}/domain",
@@ -127,7 +127,8 @@ func projectTokenRoute(r *http.Request, match *chi.Context) (string, string) {
 		"POST /network-peerings", "POST /network-peerings/{peeringId}/accept", "POST /network-peerings/{peeringId}/reject", "DELETE /network-peerings/{peeringId}",
 		"POST /baremetal", "POST /baremetal/{server}/power", "DELETE /baremetal/{server}",
 		"GET /baremetal/{server}/iso", "POST /baremetal/{server}/iso", "POST /baremetal/{server}/installed",
-		"POST /dns-lookup", "POST /dns-names/{nameId}/put-back", "POST /media", "DELETE /media/{mediaId}":
+		"POST /dns-lookup", "POST /dns-names/{nameId}/put-back",
+		"PUT /public-addresses/{serviceId}/{ip}/reverse", "DELETE /public-addresses/{serviceId}/{ip}/reverse", "POST /media", "DELETE /media/{mediaId}":
 		return id, rbac.ProjectCloudResourceManage
 	case "POST /apps/{rid}/reveal", "GET /s3-credentials", "GET /s3-keys", "DELETE /s3-keys/{keyId}", "POST /dns-credentials", "PUT /dns-credentials/{credId}",
 		"DELETE /dns-credentials/{credId}", "POST /dns-credentials/{credId}/check", "POST /functions/{fn}/domain":

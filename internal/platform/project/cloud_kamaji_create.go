@@ -1095,6 +1095,9 @@ func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, com
 	if sw := d.Shared; sw != nil {
 		in.Pool, in.Bridge, in.Gateway, in.Prefix = sw.Pool, sw.Bridge, sw.Gateway, sw.Prefix
 		pool = externalservice.PVEPublicNetwork{ID: sw.Bridge, CIDR: fmt.Sprintf("%s/%d", sw.Gateway, sw.Prefix), Gateway: sw.Gateway, Ranges: []string{sw.First + "-" + sw.Last}}
+		if pool.Exclude, err = h.publicIPs.takenOnInternet(ctx, compute.ID); err != nil { // no project's own network, so its addresses may be public
+			return sec, err
+		}
 	} else {
 		in.Pool = compute.PoolFor(proj.ID)
 		var vnet string
@@ -1150,6 +1153,11 @@ func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, com
 			}
 		}
 	}()
+	if d.Shared != nil { // the calls to the management cluster took their time
+		if pool.Exclude, err = h.publicIPs.takenOnInternet(ctx, compute.ID); err != nil {
+			return sec, err
+		}
+	}
 	addrs, err := h.publicIPs.Reserve(ctx, compute.ID, proj.ID, owner, pool, kamajiWorkerAddrs+kamajiLBAddrs)
 	if err != nil {
 		return sec, err

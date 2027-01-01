@@ -162,6 +162,15 @@ test("a link inside a guide goes to its heading on the same page and on another"
   await expectLandedOn(page, "TLS from a Secret")
 })
 
+test("DNS and load balancer guides link to reverse name setup", async ({ page }) => {
+  for (const guide of ["dns", "load-balancers"]) {
+    await page.goto(`/docs/guides/${guide}`)
+    await page.getByRole("link", { name: /^reverse name$/i }).click()
+    await expect(page).toHaveURL(/\/docs\/guides\/servers#reverse-name$/)
+    await expectLandedOn(page, "Reverse name")
+  }
+})
+
 test("every fragment link in the guides has a heading to land on", async ({ page }) => {
   const ids = new Map<string, string[]>()
   const links: Array<{ from: string; path: string; id: string }> = []

@@ -1,0 +1,41 @@
+x-authority: &authority
+  image: ${XPT_PDNS_IMAGE:-powerdns/pdns-auth-49:4.9.18@sha256:b2088f8bd0099a27a56b84837ae21ebbb45f83345bef34c55f63890148288f93}
+  command:
+    - --api=yes
+    - --api-key=reverse-drill-fixture
+    - --webserver-address=0.0.0.0
+    - --webserver-allow-from=192.0.2.0/24
+    - --default-soa-content=ns-parent.example.org. hostmaster.example.org. 0 30 30 300 5
+    - --cache-ttl=0
+    - --query-cache-ttl=0
+    - --negquery-cache-ttl=0
+
+services:
+  site:
+    <<: *authority
+    networks:
+      dns: {ipv4_address: 192.0.2.53}
+  parent:
+    <<: *authority
+    networks:
+      dns: {ipv4_address: 192.0.2.54}
+  resolver:
+    image: ${XPT_RESOLVER_IMAGE:-mvance/unbound:1.22.0}
+    # The image's probe sends DNS queries even while reverse DNS is off.
+    healthcheck: {disable: true}
+    entrypoint: ["/opt/unbound/sbin/unbound", "-d", "-c", "/drill.conf"]
+    volumes:
+      - ./resolver.conf:/drill.conf:ro
+    networks:
+      dns: {ipv4_address: 192.0.2.55}
+  other:
+    # Old /24 provider; also plays a stale secondary and a third-party RFC 2317 target.
+    <<: *authority
+    networks:
+      dns: {ipv4_address: 192.0.2.56}
+
+networks:
+  dns:
+    internal: true
+    ipam:
+      config: [{subnet: 192.0.2.0/24}]

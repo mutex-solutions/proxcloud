@@ -15,6 +15,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/reversedns"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -129,6 +130,30 @@ func (n *dnsServerNames) of(ctx context.Context, provider, address string) (stri
 	return name, nil
 }
 
+// ReverseZonePlace gives site reverse records the same physical zone key as the DNS editor, without an automatic ending.
+func (h *Handler) ReverseZonePlace(ctx context.Context, z reversedns.Zone, ds *powerdns.Service) (dnsnames.Place, error) {
+	servers, err := h.dnsServerNames(ctx)
+	if err != nil {
+		return dnsnames.Place{}, err
+	}
+	return reverseZonePlace(ctx, servers, z, ds)
+}
+
+func reverseZonePlace(ctx context.Context, servers *dnsServerNames, z reversedns.Zone, ds *powerdns.Service) (dnsnames.Place, error) {
+	p := dnsnames.Place{Name: powerdns.NormalizeZone(z.Zone), Row: z.ID}
+	if z.CreatedAt != nil {
+		p.Row += "/" + z.CreatedAt.Format(time.RFC3339Nano)
+	}
+	address := ""
+	if ds != nil {
+		address = ds.Server()
+		p.Backend = dnsnames.PowerDNS{Service: ds, ProjectID: dnsnames.Site, Zone: p.Name}
+	}
+	server, err := servers.of(ctx, z.DNSServiceID, address)
+	p.Key = "powerdns/" + server + "/" + p.Name
+	return p, err
+}
+
 // dnsPlaces are the zones of a project that the portal can write. Two providers of one server show the same zone: it is one
 // place (dnsServerNames).
 func (h *Handler) dnsPlaces(ctx context.Context, projectID string) ([]dnsnames.Place, error) {
@@ -140,7 +165,31 @@ func (h *Handler) dnsPlaces(ctx context.Context, projectID string) ([]dnsnames.P
 func (h *Handler) dnsPlacesByRow(ctx context.Context, projectID string) ([]dnsnames.Place, map[string]dnsnames.Place, error) {
 	if projectID == dnsnames.Site {
 		places, _, err := h.siteZones(ctx)
-		return places, nil, err
+		if err != nil || h.reverseDNS == nil {
+			return places, nil, err
+		}
+		var rows []reversedns.Zone
+		if err := h.reverseDNS.Zones.Find(ctx, pgdoc.M{}, &rows); err != nil || len(rows) == 0 {
+			return places, nil, err
+		}
+		zones, ok := h.reverseDNS.Writer.(*reversedns.Zones)
+		if !ok {
+			return places, nil, nil
+		}
+		servers, err := h.dnsServerNames(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, row := range rows {
+			ds, _, unavailable := zones.Server(ctx, row.DNSServiceID)
+			place, err := reverseZonePlace(ctx, servers, row, ds)
+			if err != nil {
+				return nil, nil, err
+			}
+			place.Err = unavailable
+			places = append(places, place)
+		}
+		return places, nil, nil
 	}
 	p, err := h.svc.GetProjectByID(ctx, projectID)
 	var he *httpx.HTTPError

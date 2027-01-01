@@ -11,6 +11,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -62,6 +63,9 @@ func TestOpenAPIProjectCertificateDNSOperations(t *testing.T) {
 		{"post", "dns-lookup", read, "ProjectDNSLookupInput", "ProjectDNSLookupResult", "", "400 502", false, false},
 		{"get", "dns-names", read, "", "[]ProjectDNSNameView", "", "", false, false},
 		{"post", "dns-names/{nameId}/put-back", manage, "", "ProjectDNSNameView", "", "409 502", false, false},
+		{"get", "public-addresses", read, "", "[]ProjectPublicAddress", "", "", false, false},
+		{"put", "public-addresses/{serviceId}/{ip}/reverse", manage, "ProjectReverseNameInput", "ProjectPublicAddress", "", "400 409", false, false},
+		{"delete", "public-addresses/{serviceId}/{ip}/reverse", manage, "", "ProjectPublicAddress", "", "", false, false},
 		{"post", "dns-ownership", manage, "ProjectDNSOwnershipStart", "ProjectDNSOwnershipChallenge", "", "400 409 502", false, true},
 		{"get", "dns-ownership/{ownershipId}", manage, "", "ProjectDNSOwnershipStatus", "serviceId", "", false, true},
 		{"delete", "dns-ownership/{ownershipId}", manage, "", "ProjectDNSOwnershipStatus", "serviceId", "", false, false},
@@ -244,6 +248,9 @@ func TestOpenAPIProjectCertificateDNSShapes(t *testing.T) {
 		{"ProjectDNSRestoredRecord", set.Records[0], powerdns.Record{}},
 		{"ProjectDNSRestoredSet", set, powerdns.RRSet{}},
 		{"ProjectDNSNameView", dnsnames.NameView{Item: item, Replaced: []powerdns.RRSet{set}}, dnsnames.NameView{}},
+		{"ProjectPublicAddress", project.PublicAddress{}, project.PublicAddress{}},
+		{"ProjectPublicAddressResource", project.PublicAddressResource{Name: "web"}, project.PublicAddressResource{}},
+		{"ProjectReverseName", project.ReverseName{Message: "wait", ForwardOK: new(true), Current: "a.example.org", Warning: "old", CheckedAt: &now}, project.ReverseName{}},
 		{"ProjectDNSLookupResult", dnsnames.Hosted{Zone: "example.invalid", Provider: "cloudflare", Alias: "host.example.invalid", Addresses: []string{"192.0.2.1"}, Pointer: []string{"host.example.invalid"}, Here: "example.invalid"}, dnsnames.Hosted{}},
 	} {
 		check(tc.name, sortedJSONKeys(t, tc.full), sortedJSONKeys(t, tc.zero))

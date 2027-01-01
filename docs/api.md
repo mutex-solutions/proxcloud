@@ -153,6 +153,7 @@ before relying on it, even if the first response already says so.
 | 10 | `data.gatewayMode` on a Proxmox network create and `data.gateway` on a server create from an ISO ([Networks with your own gateway server](#networks-with-your-own-gateway-server)). The provider must also offer it. |
 | 11 | [Project metrics](#project-metrics) and the `metrics` token level. Check `data.projectMetrics` on `GET /api/v1/init/{projectId}` for site availability. |
 | 12 | [HTTP rules and cookie sessions](#http-rules-and-cookie-sessions-on-a-load-balancer) in a load balancer's `UPDATE_CONFIG` and row. `lbHttpRouting` on the [project location](#project-locations) says whether the site offers them. |
+| 13 | [Reverse names](#reverse-names) of public addresses: `GET /api/v1/project/{id}/public-addresses` for a project token of any level, `PUT` and `DELETE .../{serviceId}/{ip}/reverse` for one of the level `manage` or `full` |
 
 The [customer ISO media routes](customer-iso.md#project-api) and [server installation actions](customer-iso.md#install-a-server) are provider-gated. API level 6 alone does not indicate that a provider can import or boot media. `SERVER` accepts `data.source.type: "media"` instead of `imageId` only with qualified media and a bootable storage profile. The stopped-server actions are `ATTACH_MEDIA`, `BOOT_FROM_MEDIA`, `EJECT_MEDIA` and `SET_GUEST_AGENT`.
 
@@ -585,6 +586,28 @@ Both routes require a signed-in operator with `admin:service:manage`. See [Recov
 - `PUT /api/v1/admin/apps/{name}` (`admin:service:manage`) takes `{"enabled": true}` or `{"enabled": false}` and returns `200` with `data.enabled`. A missing or non-boolean `enabled` returns `400`; a name not in this release returns `404`. Successful writes are audited; the latest write wins. Turning an offer on does not require images to be available. Turning it off stops new installs, not changes to or deletion of installed apps.
 
 See [One-click apps](cloud-integration.md#one-click-apps) for operator setup.
+
+### Operator reverse zones
+
+See [Reverse zones](cloud-integration.md#reverse-zones) for setup and safe removal. These routes are under `/api/v1/admin/reverse-dns` and appear in `x-admin-paths` in `/openapi.json`.
+
+| Route | Permission | Response in `data` |
+| --- | --- | --- |
+| `GET /networks` | `admin:service:read` | `{networks, dnsServers}`: Proxmox public networks and PowerDNS providers (`id`, `name`). |
+| `PUT /networks/{serviceId}/{networkId}` | `admin:service:manage` | Updated network. Send `{"on":true,"dnsServiceId":""}` to use public resolvers. |
+| `GET /requests` | `admin:service:read` | Array of `{zone, contact, nameServers, text, requests}` groups based on the last DNS checks. No DNS queries. |
+| `POST /requests/asked` | `admin:service:manage` | Array of `{id, revision, askedAt}` for the requests marked as sent. |
+| `GET /zones` | `admin:service:read` | Array of zone views |
+| `POST /zones/check` | `admin:service:manage` | Current holder, `names`, `incomplete`, and delegation `text` and `lines`. Does not write. |
+| `POST /zones` | `admin:service:manage` | Created or previously completed zone view. Incomplete or conflicting inventory returns `409` with `errors.details.incomplete`. |
+| `POST /zones/{id}/check` | `admin:service:manage` | Zone view after checking delegation and, when due or ready, comparing PTRs. |
+| `DELETE /zones/{id}` | `admin:service:manage` | Empty success envelope. Returns `409` if live, still delegated here, or a safe handoff cannot be verified. |
+
+A network has `serviceId`, `serviceName`, `networkId`, `name`, `cidr`, `on`, `dnsServiceId`, `names` (count) and `eligible`. The switch defaults to off. Omit `dnsServiceId` to retain the current resolver choice. `400` means the pool is private, shared, unusable or overlaps another enabled pool on the same service, or the selected PowerDNS provider or its `ownershipResolvers` is invalid. An unknown Proxmox service or network returns `404`, except that a stored switch for a removed network still accepts `on:false`. Send `{"on":false,"dnsServiceId":""}` to release its resolver provider. Changing a referenced resolver provider while it serves a reverse zone returns `409`. Turning off a network leaves names removable.
+
+Each request has `id`, `revision`, `ip`, `action` (`SET` or `REMOVE`), `name`, `current` (last public pointers), `reverseName`, `since` and, when available, `projectId`, `projectName` and `askedAt`. Send `{"ids":[{"id":"svc/192.0.2.7","revision":3}]}` to mark 1–500 requests as sent. Use the revision from the copied text's request list. Multiple lines for one address can share it. Missing revisions or a list outside these bounds return `400`. Unknown, changed or completed requests are skipped. When a `SET` joins or follows a `REMOVE` for the same address, the revision changes and `askedAt` is cleared, so the new line is never shown as sent before it was. No mail is sent.
+
+Preview and create take `{block, zone, dnsServiceId, serviceId, networkId}`. `zone` may be omitted for the default reverse zone name. Zone views include the block, provider and network IDs, `state` (`WAITING` or `LIVE`), `delegated`, `total`, and any `message` or `error`, plus the delegation instructions and current PTR sets. `names` entries contain `ip`, `names` and, for held addresses, the operator-only `projectId` and `projectName`. `incomplete` entries contain `ip` and `message`.
 
 ### Operator disk migrations
 
@@ -2114,6 +2137,35 @@ of certificates in the project's own zones, `owner` `cert/<id>`, each there for 
   what the public DNS says: the public resolvers are asked (`1.1.1.1`, `8.8.8.8`), whatever the `ownershipResolvers` of the DNS
   provider are. A name that only the operator's network knows has no `addresses`, and `zone` is the public domain above it, when
   there is one. `502` when no resolver answers, `429` past 20 a minute for a project, over all API replicas.
+
+<a id="reverse-names"></a>
+
+**Reverse names.** A reverse name is the PTR record of a public IPv4 address. Networks offer it only after the operator switches it on.
+Requires API level 13 on every replica. Project tokens can list at `read`, `manage` or `full`; setting and removing require
+`manage` or `full`. A token cannot use these routes in a project other than its own.
+
+- `GET /api/v1/project/{id}/public-addresses` (`project:cloud_resource:read`): the public addresses of the project, each
+  `{serviceId, networkId, ip, resource: {id, kind, name}, reverse}`. `reverse.offered` says whether the address takes a name, `name`
+  is the desired name. `current` is a different name last seen in public DNS, `warning` can identify a prior holder's name,
+  `kept` identifies a PTR preserved from provider inventory, and `forwardOk` reports the result of the last forward check once
+  one has matched. The list omits other projects' addresses and makes no DNS queries; `checkedAt` is the last check time.
+- `PUT .../public-addresses/{serviceId}/{ip}/reverse` with `{"name": "mail.example.org"}` (`project:cloud_resource:manage`) sets the
+  name and answers the address. The same name again looks at once. `400` for what is no host name, `404` for an address that is not the
+  project's, or is no more when the name is stored, `409` when the network takes no reverse names or the project is suspended or being
+  deleted, `429` after 20 changes in a minute.
+- `DELETE` of the same path (`project:cloud_resource:manage`) starts removal and returns the address. It works with the switch
+  off or the project suspended. Both mutations return `404` on an unknown or foreign address and `503` if the service is unavailable.
+
+| `reverse.state` | Meaning |
+| --- | --- |
+| empty | No pending change or desired name. |
+| `CHECKING` | The portal is checking DNS or waiting for prior removal before writing a new name. |
+| `WAITING_FORWARD` | The A record does not yet point at this address. `todo` describes what to add. |
+| `ASKED` | The operator must send a request to the address provider. |
+| `WRITTEN` | The portal wrote the PTR, but has not confirmed it in public DNS. |
+| `ACTIVE` | Public DNS confirmed the desired name. |
+| `REMOVING` | The portal is checking that the old name is gone. |
+| `FAILED` | The change failed or the portal found a conflicting record. Read `message`; an unexpected PTR is not overwritten. |
 
 **Deleting a resource of one type (`?type=`).**
 `DELETE /api/v1/project/{id}/cloud/{resourceId}` deletes whatever resource the id

@@ -2,6 +2,8 @@
 
 If your operator offers DNS, **DNS** in the sidebar lists your project's zones. A zone is served by this cloud, once you delegate your domain to its name servers, or it stays at Cloudflare and is [connected here](#connect-a-domain-at-cloudflare). Where domains at Cloudflare can be connected, the column **Served by** says which.
 
+For the PTR record of a public address, see [Reverse name](/docs/guides/servers#reverse-name).
+
 ## Create a zone
 
 1. Open **DNS** and choose **Create zone**.

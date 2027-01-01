@@ -342,7 +342,7 @@ func (j *Job) releaseOrphanIPs(ctx context.Context, ps *pve.Service, serviceID, 
 func orphanIPs(allocs []project.PublicIP, listed map[string]bool, rows map[string]*cloud.CloudResource, now time.Time) []project.PublicIP {
 	var out []project.PublicIP
 	for _, a := range allocs {
-		if a.CreatedAt == nil || a.NIC == project.ReservedNIC || a.OwnedByLB() || a.OwnedByMetal() || a.NIC == project.RunnerNIC {
+		if a.CreatedAt == nil || a.NIC == project.ReservedNIC || a.OwnedByLB() || a.OwnedByMetal() || a.NIC == project.RunnerNIC || a.IsHold() {
 			continue
 		}
 		row := rows[a.ServerID]
