@@ -156,10 +156,10 @@ test("D15: a page the menu hides is not reachable by its URL", async ({ page }) 
     await expect(page.getByText(`${label} is not available in this project`)).toBeVisible()
     await expect(page.getByRole("link", { name: label, exact: true })).toHaveCount(0)
     // The hidden page never mounted: on production its requests went out and answered 400. The mock records every
-    // call the app makes (src/mocks/router.ts).
+    // call the app makes (src/mocks/router.ts). Installed apps are asked for by the menu itself, which shows their entry.
     const calls = await page.evaluate(() => (globalThis as { __mockCalls?: string[] }).__mockCalls ?? [])
     expect(calls).toContain("GET /init/prj-staging")
-    expect(calls.filter((c) => /\/s3-(keys|credentials)|\/resource\?type=/.test(c))).toEqual([])
+    expect(calls.filter((c) => /\/s3-(keys|credentials)|\/resource\?type=(?!APP$)/.test(c))).toEqual([])
   }
   // The same pages on a site that serves them.
   await page.goto(`${P}/snapshots`)

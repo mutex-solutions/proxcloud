@@ -1185,59 +1185,99 @@ func LBVRRPRule(peer string) FirewallRule {
 	return FirewallRule{Type: "in", Action: "ACCEPT", Proto: "vrrp", Source: peer, Comment: lbVRRPComment}
 }
 
+// lbRuleKey is what the load balancers compare. It leaves out whether the rule is switched on and how it was narrowed in
+// Proxmox (an interface, a source port, a macro): such a rule counts as the wanted one, so a sync never opens again what
+// an operator closed there.
 func lbRuleKey(r FirewallRule) string {
 	return strings.Join([]string{r.Type, r.Action, r.Proto, r.Source, r.Dest, r.DPort, r.Comment}, "|")
 }
 
-// SetLBRules makes the VM's load balancer rules (comment lbListenerComment or lbVRRPComment) exactly want. Missing
-// rules go in first and extra ones leave after, so a port that stays never closes; a rule with any other comment is
-// never touched.
+// vmRuleKey is all that a rule read from Proxmox does, and its comment: two rules with one key differ in their place
+// only. A host counts the same with and without /32.
+func vmRuleKey(r FirewallRule) string {
+	host := func(peer string) string {
+		if p, err := netip.ParsePrefix(peer); err == nil && p.Addr().Is4() {
+			return pveCIDR(p)
+		}
+		return peer
+	}
+	return strings.Join([]string{r.Type, r.Action, r.Proto, host(r.Source), host(r.Dest), r.SPort, r.DPort, r.Comment,
+		strconv.Itoa(r.Enable), r.Iface, r.Macro, r.ICMPType}, "|")
+}
+
+// writtenRule is r as it reads back once it is written: ruleForm sends these fields, and every rule switched on.
+func writtenRule(r FirewallRule) FirewallRule {
+	return FirewallRule{Type: r.Type, Action: r.Action, Proto: r.Proto, Source: r.Source, Dest: r.Dest,
+		SPort: r.SPort, DPort: r.DPort, Comment: r.Comment, Enable: 1}
+}
+
+// SetLBRules makes the VM's load balancer rules (comment lbListenerComment or lbVRRPComment) exactly want (setVMRules).
 func (s *Service) SetLBRules(ctx context.Context, node string, vmid int, want []FirewallRule) error {
 	if err := s.genericFirewallTarget(ctx, node, vmid); err != nil {
 		return err
 	}
+	return s.setVMRules(ctx, node, vmid, func() error { return nil }, lbRuleKey, want, lbListenerComment, lbVRRPComment)
+}
+
+// setVMRules makes the VM's rules that carry one of comments exactly want. Missing rules go in first and extra ones
+// leave after, so a port that stays never closes; a rule with any other comment is never touched. Two rules are
+// the same when key says so (lbRuleKey, vmRuleKey). still is asked before each write and ends the pass with its error.
+func (s *Service) setVMRules(ctx context.Context, node string, vmid int, still func() error, key func(FirewallRule) string, want []FirewallRule, comments ...string) error {
 	rules, err := s.C.ListVMFirewallRules(ctx, node, vmid)
 	if err != nil {
 		return err
 	}
-	ours := func(r FirewallRule) bool { return r.Comment == lbListenerComment || r.Comment == lbVRRPComment }
 	have := map[string]bool{}
 	for _, r := range rules {
-		if ours(r) {
-			have[lbRuleKey(r)] = true
+		if slices.Contains(comments, r.Comment) {
+			have[key(r)] = true
 		}
 	}
-	base := vmFirewallPath(node, vmid) + "/rules"
 	for _, r := range want {
-		if !have[lbRuleKey(r)] {
-			if err := s.C.post(ctx, base, ruleForm(r), nil); err != nil {
+		if k := key(writtenRule(r)); !have[k] {
+			if err := still(); err != nil {
 				return err
 			}
-			have[lbRuleKey(r)] = true
+			if err := s.C.AddVMFirewallRule(ctx, node, vmid, r); err != nil {
+				return err
+			}
+			have[k] = true
 		}
 	}
-	// A new rule lands on top and moves the others down, so read the positions again.
-	if rules, err = s.C.ListVMFirewallRules(ctx, node, vmid); err != nil {
-		return err
-	}
-	keep := map[string]bool{}
-	for _, r := range want {
-		keep[lbRuleKey(r)] = true
-	}
-	for i := len(rules) - 1; i >= 0; i-- {
-		r := rules[i]
-		if !ours(r) {
-			continue
+	// A new rule lands on top and moves the others down, and a delete moves up what is below it: so one delete per
+	// read, with that list's digest. Somebody else's change in between is an error, never another rule deleted.
+	for {
+		if rules, err = s.C.ListVMFirewallRules(ctx, node, vmid); err != nil {
+			return err
 		}
-		if k := lbRuleKey(r); keep[k] {
-			delete(keep, k) // one copy stays, a duplicate goes
-			continue
+		keep := map[string]bool{}
+		for _, r := range want {
+			keep[key(writtenRule(r))] = true
 		}
-		if err := s.C.delete(ctx, base+"/"+strconv.Itoa(r.Pos), nil, nil); err != nil {
+		extra := -1
+		for i := len(rules) - 1; i >= 0 && extra < 0; i-- {
+			if !slices.Contains(comments, rules[i].Comment) {
+				continue
+			}
+			k := key(rules[i])
+			if !keep[k] { // not wanted, or a duplicate: one copy stays
+				extra = i
+			}
+			delete(keep, k)
+		}
+		if extra < 0 && len(keep) > 0 {
+			return fmt.Errorf("pve: %d firewall rules of VM %d are missing after they were written: its rules were changed at the same time", len(keep), vmid)
+		}
+		if extra < 0 {
+			return nil
+		}
+		if err := still(); err != nil {
+			return err
+		}
+		if err := s.C.DeleteVMFirewallRule(ctx, node, vmid, rules[extra].Pos, rules[extra].Digest); err != nil {
 			return err
 		}
 	}
-	return nil
 }
 
 // LBNotLoaded is a member's status when the stored config holds it and the running HAProxy does not: the appliance

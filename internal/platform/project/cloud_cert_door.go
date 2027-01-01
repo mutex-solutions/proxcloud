@@ -93,11 +93,11 @@ func (h *Handler) CertificateSite(ctx context.Context) (acme.Site, error) {
 	return acme.Site{Zones: endings}, err
 }
 
-// dnsNameHolder is dnsnames.Engine.Holder: whose server or load balancer an automatic name is for. Such a name is a row of the site with
-// the owner server/<id> or lb/<id>, where id is that of the resource.
+// dnsNameHolder is dnsnames.Engine.Holder: the project whose resource has this automatic name.
+// The site owns the record as server/<id>, lb/<id> or app/<id>, using the resource row's id.
 func (h *Handler) dnsNameHolder(ctx context.Context, owner string) (string, error) {
 	kind, id, _ := strings.Cut(owner, "/")
-	if kind != "server" && kind != "lb" {
+	if kind != "server" && kind != "lb" && kind != "app" {
 		return "", nil
 	}
 	cr, err := h.cloud.FindByID(ctx, id)
@@ -110,7 +110,7 @@ func (h *Handler) dnsNameHolder(ctx context.Context, owner string) (string, erro
 // certNotGiven words the refusal of a name below the site's own ending. It is the same whether the name is another project's, was this
 // one's before, or nobody has it.
 func certNotGiven(name, ending string) string {
-	return name + " is not the name of a server or load balancer of this project. Names below " + ending + " are given out by this cloud, and a certificate is for exactly the name that one of yours has"
+	return name + " is not the name of a server, load balancer or app of this project. Names below " + ending + " are given out by this cloud, and a certificate is for exactly the name that one of yours has"
 }
 
 func certBelowGiven(host string) string {

@@ -54,6 +54,7 @@ const MANAGED_PAGES: Record<string, string> = {
   REGISTRY: "registry",
 }
 const PROJECT_PAGES: Record<string, string> = {
+  APP: "apps/:id",
   VOLUME_SNAPSHOT: "snapshots",
   BUCKET: "object-storage",
   KEYPAIR: "keypairs",

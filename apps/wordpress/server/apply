@@ -1,0 +1,245 @@
+#!/bin/sh
+set -eu
+. /etc/proxcloud-app/env
+
+if [ "$APP_REASON" = certificate ]; then
+    nginx -t
+    exec systemctl reload nginx
+fi
+
+case "$FORM_HOSTNAME" in ''|*[!a-zA-Z0-9.-]*) exit 1;; esac
+suffix=${APP_ID#app-}
+case "$suffix" in ''|*[!0-9a-f]*) exit 1;; esac
+test "$APP_ID" = "app-$suffix"
+test "${#suffix}" -eq 12
+name=pcwp-$suffix
+db=pcwp_$suffix
+
+export DEBIAN_FRONTEND=noninteractive
+n=0
+until apt-get update; do
+    n=$((n + 1))
+    [ "$n" -lt 30 ] || exit 1
+    sleep 10
+done
+# WordPress lists mod_php first. Select Debian's default FPM instead, without removing an installed module.
+fpm=$(LC_ALL=C apt-cache depends php-fpm | awk '/Depends: php[0-9.]+-fpm$/ { print $2; exit }')
+test -n "$fpm"
+apt-get -o DPkg::Lock::Timeout=600 --no-remove install -y \
+    wordpress nginx php php-fpm php-cli mariadb-server curl unattended-upgrades "libapache2-mod-${fpm%-fpm}-"
+
+umask 077
+owner="Managed by ProxCloud ($APP_ID)"
+if ! getent passwd "$name" >/dev/null; then
+    useradd --system --user-group --no-create-home --comment "$owner" --shell /usr/sbin/nologin "$name"
+fi
+test "$(getent passwd "$name" | cut -d: -f5)" = "$owner"
+
+# Keep the distro's code, plugins and themes read-only to this pool. Only uploads belong to it.
+uploads=/var/lib/wordpress/$name
+if [ ! -e "$uploads" ]; then
+    tmp=$(mktemp -d "$uploads.XXXXXX")
+    trap 'rmdir "$tmp"' EXIT
+    chmod 0755 "$tmp"
+    chown "$name:$name" "$tmp"
+    mv -T --no-clobber "$tmp" "$uploads"
+    if [ -d "$tmp" ]; then rmdir "$tmp"; fi
+    trap - EXIT
+fi
+test ! -L "$uploads"
+test -d "$uploads"
+test "$(stat -c '%U:%G' "$uploads")" = "$name:$name"
+
+check_managed() {
+    test ! -L "$1"
+    if [ -e "$1" ]; then
+        test -f "$1"
+        grep -Fxq "$2" "$1"
+    fi
+}
+# Stage beside the destination so that a reader sees the whole old or new file.
+publish() {
+    path=$1
+    check_managed "$path" "$3"
+    tmp=$(mktemp "$path.XXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    cat > "$tmp"
+    chgrp "$2" "$tmp"
+    chmod 640 "$tmp"
+    if [ -e "$path" ]; then
+        mv -T "$tmp" "$path"
+    else
+        ln -T "$tmp" "$path"
+    fi
+    rm -f "$tmp"
+    trap - EXIT
+}
+
+password=$(cat /etc/proxcloud-app/secrets/databasePassword)
+case "$password" in ''|*[!a-zA-Z0-9]*) exit 1;; esac
+hash=$(printf '%s' "$password" | php -r 'echo "*", strtoupper(sha1(sha1(stream_get_contents(STDIN), true)));')
+wpconfig=/etc/wordpress/config-$name.php
+wpmarker="// $owner"
+write_wpconfig() {
+    publish "$wpconfig" "$name" "$wpmarker" <<EOF
+<?php
+$wpmarker
+define('DB_NAME', '$db');
+define('DB_USER', '$db');
+define('DB_PASSWORD', '$password');
+define('DISALLOW_FILE_MODS', true);
+// Debian supplies updates and translations. Login must not wait for an outside translation service.
+define('WP_HTTP_BLOCK_EXTERNAL', true);
+define('WP_ALLOW_MULTISITE', false);
+EOF
+}
+check_managed "$wpconfig" "$wpmarker"
+if [ ! -e "$wpconfig" ]; then write_wpconfig; fi
+
+systemctl enable --now mariadb
+mariadb --batch <<EOF
+CREATE DATABASE IF NOT EXISTS \`$db\` CHARACTER SET utf8mb4 COMMENT '$owner';
+EOF
+test "$(mariadb --batch --skip-column-names -e "SELECT SCHEMA_COMMENT FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '$db'")" = "$owner"
+mariadb --batch <<EOF
+CREATE USER IF NOT EXISTS '$db'@'localhost' IDENTIFIED BY PASSWORD '$hash';
+EOF
+current=$(mariadb --batch --skip-column-names -e "SELECT authentication_string FROM mysql.user WHERE User = '$db' AND Host = 'localhost' AND plugin = 'mysql_native_password'")
+if [ "$current" != "$hash" ]; then
+    # Only rotate the account whose old credential this app owns.
+    old=$(php -r 'require $argv[1]; echo "*", strtoupper(sha1(sha1(DB_PASSWORD, true)));' "$wpconfig")
+    test "$current" = "$old"
+    mariadb --batch <<EOF
+ALTER USER '$db'@'localhost' IDENTIFIED BY PASSWORD '$hash';
+EOF
+fi
+mariadb --batch <<EOF
+GRANT ALL ON \`$db\`.* TO '$db'@'localhost';
+EOF
+write_wpconfig
+unset password hash old current
+
+php_version=$(php -r 'echo PHP_MAJOR_VERSION, ".", PHP_MINOR_VERSION;')
+publish "/etc/php/$php_version/fpm/pool.d/$name.conf" root "; $owner" <<EOF
+; $owner
+[$name]
+user = $name
+group = $name
+listen = /run/php/$name.sock
+listen.owner = www-data
+listen.mode = 0600
+pm = ondemand
+pm.max_children = 8
+php_admin_flag[display_errors] = off
+php_admin_value[sendmail_path] = /bin/false
+EOF
+"php-fpm$php_version" -t
+systemctl enable --now "php$php_version-fpm"
+systemctl reload "php$php_version-fpm"
+
+# Bootstrap as the pool user. Root opens fd 3 so only this process, not PHP-FPM, sees the initial password.
+# WordPress can die with status 0, so only status 3 at the very end counts as done.
+export FORM_HOSTNAME FORM_TITLE FORM_ADMINEMAIL name uploads
+status=0
+runuser -u "$name" -- php -d display_errors=0 -d log_errors=0 -d sendmail_path=/bin/false \
+    3< /etc/proxcloud-app/secrets/adminPassword >/dev/null 2>&1 <<'PHP' || status=$?
+<?php
+define('WP_INSTALLING', true);
+// A run cut before its commit leaves tables without a site. WordPress would refuse to load them otherwise.
+define('WP_REPAIRING', true);
+$_SERVER['WORDPRESS_CONFIG'] = getenv('name');
+$_SERVER['HTTP_HOST'] = getenv('FORM_HOSTNAME');
+$_SERVER['HTTPS'] = 'on';
+$_SERVER['REQUEST_URI'] = '/';
+$site = 'https://' . $_SERVER['HTTP_HOST'];
+require '/usr/share/wordpress/wp-load.php';
+require ABSPATH . 'wp-admin/includes/upgrade.php';
+add_filter('pre_wp_mail', '__return_true');
+$install = !$wpdb->get_var("SELECT option_value FROM $wpdb->options WHERE option_name = 'siteurl'");
+if ($install) {
+    // Create the schema before the transaction: MariaDB DDL commits implicitly.
+    make_db_current_silent();
+}
+if ($wpdb->query('START TRANSACTION') === false) {
+    exit(1);
+}
+if ($install) {
+    $password = file_get_contents('php://fd/3');
+    if (!is_string($password) || !preg_match('/\A[a-zA-Z0-9]+\z/', $password)) {
+        exit(1);
+    }
+    $result = wp_install(getenv('FORM_TITLE'), 'admin', getenv('FORM_ADMINEMAIL'), true, '', $password);
+    if (!$result['user_id'] || !user_can($result['user_id'], 'manage_options')) {
+        exit(1);
+    }
+}
+foreach ([
+    'home' => $site, 'siteurl' => $site, 'blogname' => getenv('FORM_TITLE'),
+    'admin_email' => getenv('FORM_ADMINEMAIL'), 'users_can_register' => '0',
+    'upload_path' => getenv('uploads'), 'upload_url_path' => $site . '/wp-content/uploads',
+] as $key => $value) {
+    update_option($key, $value);
+    if ($wpdb->last_error !== '') {
+        exit(1);
+    }
+}
+exit($wpdb->query('COMMIT') === false ? 1 : 3);
+PHP
+if [ "$status" -ne 3 ]; then
+    printf '%s\n' 'Could not configure the WordPress site.' >&2
+    exit 1
+fi
+
+conf=/etc/nginx/conf.d/proxcloud-app.conf
+marker="# $owner"
+check_managed "$conf" "$marker"
+# Keep the previous nginx configuration until the new one validates.
+backup=$(mktemp -d "$conf.XXXXXX")
+if [ -e "$conf" ]; then ln "$conf" "$backup/old"; fi
+publish "$conf" root "$marker" <<EOF
+$marker
+server_names_hash_bucket_size 512;
+server {
+    listen 80;
+    server_name $FORM_HOSTNAME;
+    return 301 https://$FORM_HOSTNAME\$request_uri;
+}
+server {
+    listen 443 ssl;
+    server_name $FORM_HOSTNAME;
+    if (\$host != $FORM_HOSTNAME) { return 421; }
+    ssl_certificate /etc/proxcloud-app/tls/fullchain.pem;
+    ssl_certificate_key /etc/proxcloud-app/tls/privkey.pem;
+    root /usr/share/wordpress;
+    index index.php;
+    location / { try_files \$uri \$uri/ /index.php?\$args; }
+    location /wp-content/ { alias /var/lib/wordpress/wp-content/; }
+    location /wp-content/uploads/ {
+        alias $uploads/;
+        disable_symlinks on from=$uploads;
+    }
+    location ~ ^/wp-content/.*\.php { return 404; }
+    location ~ /\. { return 404; }
+    location ~ \.php\$ {
+        try_files \$uri =404;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME \$document_root\$fastcgi_script_name;
+        fastcgi_param WORDPRESS_CONFIG $name;
+        fastcgi_param HTTPS on;
+        fastcgi_pass unix:/run/php/$name.sock;
+    }
+}
+EOF
+if ! nginx -t; then
+    if [ -e "$backup/old" ]; then
+        mv -T "$backup/old" "$conf"
+    else
+        rm "$conf"
+    fi
+    rmdir "$backup"
+    exit 1
+fi
+rm -f "$backup/old"
+rmdir "$backup"
+systemctl enable --now nginx
+systemctl reload nginx

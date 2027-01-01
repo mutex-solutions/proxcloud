@@ -86,6 +86,12 @@ the organization's billing profile.
 - **Template** — a VM that servers are fully cloned from: an admin OS template
   from the provider config, or a project template made from a tenant VM (shown
   as an image).
+- **App** — a [one-click app](apps.md) describes a service, the servers it needs
+  and how to install and check it. Each app is off until an operator enables it.
+- **App role** — one server in an app, with its own image, size, network rules
+  and scripts. It is not a member's permission set.
+- **App bundle** — the manifest and files of one version of an app, packed
+  together and identified by the SHA-256 digest of that archive.
 - **Sandbox** (`SANDBOX`) — a short-lived gVisor container on the platform's own
   sandbox cluster, created per project through the sandbox provider, billed per
   minute while running. See [managed-sandbox.md](managed-sandbox.md).

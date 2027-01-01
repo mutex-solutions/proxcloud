@@ -77,6 +77,7 @@ const groups: Group[] = [
       { to: "/system/catalog", label: "Instances", icon: Blocks, permission: "admin:flavor_category:manage" },
       { to: "/system/pve-flavors", label: "Flavors (Proxmox)", icon: Blocks, permission: "admin:service:read" },
       { to: "/system/cloud-providers", label: "Cloud providers", icon: Cloud, permission: "admin:service:read" },
+      { to: "/system/apps", label: "Apps", icon: Boxes, permission: "admin:service:read" },
       { to: "/system/physical-servers", label: "Physical servers", icon: Server, permission: "admin:service:manage", special: "metal" },
       { to: "/system/migration", label: "Migration", icon: HardDriveDownload, permission: "admin:service:read" },
       { to: "/system/template-updates", label: "Template updates", icon: PackageCheck, permission: "admin:service:read" },

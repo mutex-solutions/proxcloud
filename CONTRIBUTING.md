@@ -159,7 +159,8 @@ See [Where things live](docs/development.md#where-things-live) in the developmen
 In short: HTTP entrypoint and job wiring in `cmd/api`, business domains in
 `internal/platform/<domain>`, Proxmox VE integration in `internal/cloud`,
 reusable libraries in `pkg`, deployment assets in `deploy`, and the two consoles
-in `web/`.
+in `web/`. To contribute a one-click app under `apps/`, follow the
+[app format and review checklist](docs/apps.md).
 
 ### Adding a domain or endpoint
 

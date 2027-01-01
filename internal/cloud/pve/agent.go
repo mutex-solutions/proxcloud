@@ -2,7 +2,9 @@ package pve
 
 // agent.go — running things inside a guest through the qemu guest agent. This is root in the guest:
 // PVE 9 asks VM.GuestAgent.Unrestricted for exec and file-write, so the platform only does it on
-// VMs it owns (a load balancer's appliance), never on a tenant's server.
+// VMs it owns (a load balancer's appliance) and on the server of an app (appguest.go): the customer ordered that
+// server for the portal to install and keep the app on it, and the app's record names it by project, VM number and
+// SMBIOS uuid, all three checked before each command and each file. Never on any other server of a tenant.
 //
 // GuestReadFile is the one read: the operator's view of a managed Kubernetes worker that did not join reads two
 // cloud-init files of that worker with it (internal/platform/admin). PVE 9 takes VM.GuestAgent.FileRead or

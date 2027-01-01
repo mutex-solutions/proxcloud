@@ -212,6 +212,8 @@ export function seedCloudResources(): CloudResource[] {
 
   return [
     ...servers,
+    // The server of the installed app (handlers/apps.ts holds the app itself).
+    server("team-wiki-server", "ACTIVE", flavorSmall, "10.0.0.51", "203.0.113.51", { egressPolicy: "deny", egressEnforced: true }),
 
     // A load balancer on two appliances, both on node pve1 (a one-node site): it survives an appliance failure, not
     // the loss of the node.

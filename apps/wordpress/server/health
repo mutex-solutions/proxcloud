@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+. /etc/proxcloud-app/env
+status=$(curl --disable --fail --silent --max-time 15 --noproxy '*' \
+    --resolve "$FORM_HOSTNAME:443:127.0.0.1" --cacert /etc/proxcloud-app/tls/fullchain.pem \
+    --output /dev/null --write-out '%{http_code}' "https://$FORM_HOSTNAME/wp-login.php")
+[ "$status" = 200 ]

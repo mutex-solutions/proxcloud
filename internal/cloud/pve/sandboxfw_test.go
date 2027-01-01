@@ -243,6 +243,8 @@ type fakeVM struct {
 	opts       map[string]any
 	rules      []FirewallRule
 	sets       map[string][]IPSet
+	setNote    map[string]string // the sets' comments
+	nextUUID   string            // an smbios uuid that waits for the VM's next start
 }
 
 func newSandboxFake(t *testing.T) (*sandboxFake, *Service) {
@@ -258,7 +260,7 @@ func newSandboxFake(t *testing.T) (*sandboxFake, *Service) {
 }
 
 func (f *sandboxFake) addVM(vmid int, name, pool string, nets ...string) *fakeVM {
-	vm := &fakeVM{name: name, pool: pool, cfg: VMConfig{}, opts: map[string]any{}, sets: map[string][]IPSet{}}
+	vm := &fakeVM{name: name, pool: pool, cfg: VMConfig{}, opts: map[string]any{}, sets: map[string][]IPSet{}, setNote: map[string]string{}}
 	for i, n := range nets {
 		vm.cfg["net"+strconv.Itoa(i)] = n
 	}
@@ -450,6 +452,10 @@ func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
 		vm := f.vms[id]
 		rest := strings.Join(seg[4:], "/")
 		switch {
+		case rest == "config" && r.Method == http.MethodGet && vm.nextUUID != "" && r.Form.Get("current") != "1":
+			cfg := maps.Clone(vm.cfg)
+			cfg["smbios1"] = "uuid=" + vm.nextUUID
+			reply(w, cfg)
 		case rest == "config" && r.Method == http.MethodGet:
 			reply(w, vm.cfg)
 		case rest == "status/current":
@@ -493,11 +499,11 @@ func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
 		case rest == "firewall/ipset" && r.Method == http.MethodGet:
 			var out []IPSet
 			for n := range vm.sets {
-				out = append(out, IPSet{Name: n})
+				out = append(out, IPSet{Name: n, Comment: vm.setNote[n]})
 			}
 			reply(w, out)
 		case rest == "firewall/ipset":
-			vm.sets[r.Form.Get("name")] = []IPSet{}
+			vm.sets[r.Form.Get("name")], vm.setNote[r.Form.Get("name")] = []IPSet{}, r.Form.Get("comment")
 			reply(w, nil)
 		case strings.HasPrefix(rest, "firewall/ipset/"):
 			n := seg[len(seg)-1]

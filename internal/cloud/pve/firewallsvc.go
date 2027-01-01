@@ -914,7 +914,7 @@ func (s *Service) setIPFilter(ctx context.Context, node string, vmid int, nic st
 		return err
 	}
 	for _, c := range cidrs {
-		if err := s.C.AddVMIPSetEntry(ctx, node, vmid, name, c); err != nil {
+		if err := s.C.AddVMIPSetEntry(ctx, node, vmid, name, c, false); err != nil {
 			return err
 		}
 	}
@@ -952,7 +952,7 @@ func (s *Service) AddIPFilterEntries(ctx context.Context, node string, vmid int,
 	}
 	for _, h := range want {
 		if !slices.Contains(have, h) {
-			if err := s.C.AddVMIPSetEntry(ctx, node, vmid, name, h); err != nil {
+			if err := s.C.AddVMIPSetEntry(ctx, node, vmid, name, h, false); err != nil {
 				return nil, err
 			}
 		}

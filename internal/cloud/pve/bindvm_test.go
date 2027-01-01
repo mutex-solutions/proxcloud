@@ -20,6 +20,8 @@ type takenOver struct {
 	destroys           string
 	reads              int
 	stopped, destroyed bool
+	sweeps             bool // the destroy also takes the disks that only carry the VM's number
+	changes            bool // no change of any kind may follow, not only no stop and no destroy
 }
 
 var configUUID = regexp.MustCompile(`uuid=[0-9a-z-]+`)
@@ -28,7 +30,8 @@ func (p *takenOver) RoundTrip(r *http.Request) (*http.Response, error) {
 	call := r.Method + " " + strings.TrimPrefix(r.URL.Path, "/api2/json")
 	stop, destroy := !p.stopped && call == "POST /nodes/pve1/qemu/101/status/stop", !p.destroyed && call == p.destroys
 	p.stopped, p.destroyed = p.stopped || stop, p.destroyed || destroy
-	if (stop || destroy) && p.reads > p.after {
+	p.sweeps = p.sweeps || destroy && r.URL.Query().Has("destroy-unreferenced-disks")
+	if (stop || destroy || p.changes && r.Method != http.MethodGet) && p.reads > p.after {
 		p.t.Errorf("read %d of the config found another VM, and %s was sent all the same", p.after+1, call)
 	}
 	res, err := p.next.RoundTrip(r)

@@ -7,6 +7,7 @@ import {
   quotaUsage, s3Credentials, volumeTypes,
 } from "../fixtures/cloud"
 import { locations, publicNetworks } from "../fixtures/platform"
+import { actOnApp, deleteApp, makeApp } from "./apps"
 
 const ok = (result: unknown = null) => ({ data: { result } })
 let bucketPublic = false
@@ -51,9 +52,9 @@ on("GET /project/:pid/gpu-capacity", ({ opts }) => ({
   },
 }))
 
-on("POST /project/:pid/resource", ({ query }) => {
+on("POST /project/:pid/resource", ({ params, query }) => {
   const type = query.get("type")
-  let items = db.cloud.filter((r) => r.type === type)
+  let items = db.cloud.filter((r) => r.type === type && (type !== "APP" || r.projectId === params.pid))
   const deviceId = query.get("deviceId")
   if (deviceId) items = items.filter((r) => r.data?.port?.device_id === deviceId)
   const associatedTo = query.get("dataAssociatedTo")
@@ -71,13 +72,16 @@ function mockPrice(r: BillingResource) {
   const error = (globalThis as { __mockPriceErrors?: Record<string, string> }).__mockPriceErrors?.[r.resourceId ?? ""]
   if (error) return { resourceId: r.resourceId, billingCycles: [], error }
   // __mockPrices: an e2e spec's stand-in for a plan that rates a resource (by its resourceId) at another monthly value.
-  const month =
-    (globalThis as { __mockPrices?: Record<string, number> }).__mockPrices?.[r.resourceId ?? ""] ??
+  // __mockRates: a plan's surcharges, each for the resources of one type with one value of an attribute.
+  const extra = ((globalThis as { __mockRates?: { type: string; attribute: string; equals: string; month: number }[] }).__mockRates ?? [])
+    .filter((x) => x.type === r.resourceType && v[x.attribute] === x.equals).reduce((sum, x) => sum + x.month, 0)
+  const month = extra +
+    ((globalThis as { __mockPrices?: Record<string, number> }).__mockPrices?.[r.resourceId ?? ""] ??
     (r.resourceType === "instance"
       ? Number(v.vcpus ?? 0) * 6 + (Number(v.ram_mb ?? 0) / 1024) * 2.5 + Number(v.gpu_count ?? 0) * 320
       : r.resourceType === "volume"
         ? Number(v.size ?? 0) * (v.type === "high-iops" ? 0.16 : 0.08)
-        : 0)
+        : 0))
   return { resourceId: r.resourceId, currency: "USD", billingCycles: [{ type: "month", value: month.toFixed(2) }] }
 }
 on("POST /pricing/:pid/service/:serviceId/types", ({ opts }) => ({
@@ -221,12 +225,14 @@ on("POST /project/:pid/cloud", ({ params, opts }) => {
       ...(d.network ? { network: sandboxNetworkView(d.network) } : {}),
     }
   }
+  if (body.type === "APP") resource.data = makeApp(body.data ?? {})
   db.cloud.push(resource)
   if (keyed) createdByKey.set(keyed, { body: JSON.stringify(body), resource })
   return { data: resource }
 })
 
 on("DELETE /project/:pid/cloud/:resourceId", ({ params }) => {
+  deleteApp(params.resourceId)
   db.cloud = db.cloud.filter((r) => r.id !== params.resourceId)
   return { data: {} }
 })
@@ -282,6 +288,7 @@ const consoleOutput = [
 on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
   const { action, data } = (opts.body ?? {}) as { action?: string; data?: Record<string, any> }
   const r = db.cloud.find((x) => x.id === params.resourceId)
+  if (r?.type === "APP") return { data: actOnApp(r, action ?? "", data ?? {}) }
 
   const setServerStatus = (status: string) => {
     if (!r) return

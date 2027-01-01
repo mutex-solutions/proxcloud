@@ -749,6 +749,18 @@ func WithApplianceIdentity(ctx context.Context, vm ClusterResource) context.Cont
 	return context.WithValue(ctx, applianceIdentityKey{}, vm)
 }
 
+type serverIdentityKey struct{}
+
+// WithServerIdentity holds every BindVM under ctx to the VM of this SMBIOS uuid, the one a record of the portal names,
+// and not to whichever VM the first look finds: a VM of the bound number with another uuid, or with none, is refused
+// with an error that is ErrOtherVM. The uuid is the one in effect, not one that waits for the next start. A delete then
+// looks at the VM once more before each step that changes something: protection, the stop, the destroy. The uuid proves the
+// VM, not what else carries its number: disks that its config does not name stay (DeleteVMConfigDisks), and so do backups
+// of a VM with another uuid (DeleteServerBackups). A VM that is gone stays what it was, no error.
+func WithServerIdentity(ctx context.Context, uuid string) context.Context {
+	return context.WithValue(ctx, serverIdentityKey{}, uuid)
+}
+
 // vmBinding is what BindVM puts in a ctx.
 type vmBinding struct {
 	vmid                int
@@ -811,6 +823,9 @@ func sameVM(ctx context.Context, vm *ClusterResource, cfg VMConfig) error {
 		return fmt.Errorf("pve: vm %d answered no config", vm.VMID)
 	}
 	uuid := vmConfigUUID(cfg)
+	if want, ok := ctx.Value(serverIdentityKey{}).(string); ok && (want == "" || uuid != want) {
+		return fmt.Errorf("%w: %w", ErrOtherVM, conflictf("The VM of this server was replaced by another one, which was not changed"))
+	}
 	if b.gone || uuid != b.uuid && (b.requireUUID || b.uuid != "" && uuid != "") {
 		return conflictf("The VM of this server was replaced by another one, which was not changed. Reload the page and try again")
 	}
@@ -877,7 +892,7 @@ func (s *Service) ResolveVM(ctx context.Context, projectID, externalID string) (
 			}
 			if b := boundTo(ctx, vmid); b != nil {
 				read := s.C.GetVMConfig
-				if b.requireUUID || ctx.Value(applianceIdentityKey{}) != nil {
+				if b.requireUUID || ctx.Value(applianceIdentityKey{}) != nil || ctx.Value(serverIdentityKey{}) != nil {
 					read = s.C.GetVMConfigCurrent
 				}
 				cfg, err := read(ctx, r.Node, vmid)
@@ -953,15 +968,18 @@ func (s *Service) deleteServer(ctx context.Context, projectID, externalID string
 		ctx, cancel = context.WithTimeout(ctx, opTimeout)
 		defer cancel()
 	}
+	gone := func() error { // already, or since the first look
+		if expected != nil {
+			return conflictf("The server disappeared from the VM list before deleting it. Reload the page and try again")
+		}
+		return nil
+	}
 	vm, err := s.ResolveVM(ctx, projectID, externalID)
 	if err != nil {
 		return err
 	}
 	if vm == nil {
-		if expected != nil {
-			return conflictf("The server disappeared from the VM list before deleting it. Reload the page and try again")
-		}
-		return nil // already gone
+		return gone()
 	}
 	var check func(VMConfig) error
 	if expected != nil {
@@ -975,6 +993,15 @@ func (s *Service) deleteServer(ctx context.Context, projectID, externalID string
 		return err
 	}
 	s.waitReplicaRemoved(ctx, vm.VMID)
+	identified := ctx.Value(serverIdentityKey{}) != nil
+	if identified { // the wait above can be long
+		if vm, err = s.ResolveVM(ctx, projectID, externalID); err != nil {
+			return err
+		}
+		if vm == nil {
+			return gone()
+		}
+	}
 	if vm.PoweredOn() {
 		if up, err := s.C.StopVM(ctx, vm.Node, vm.VMID); err == nil {
 			_ = s.C.WaitTask(ctx, up)
@@ -983,12 +1010,15 @@ func (s *Service) deleteServer(ctx context.Context, projectID, externalID string
 	var proof holderProof
 	b := boundTo(ctx, vm.VMID)
 	guarded := b != nil && b.requireUUID
-	if guarded || ctx.Value(applianceIdentityKey{}) != nil {
+	if guarded || ctx.Value(applianceIdentityKey{}) != nil || identified {
 		// Resolve again immediately before dispatch, not just before the
 		// stop/protection waits. An incomplete census is not a destroy.
 		vm, err = s.ResolveVM(ctx, projectID, externalID)
 		if err != nil {
 			return err
+		}
+		if vm == nil { // only with WithServerIdentity: the others refuse that
+			return gone()
 		}
 		if guarded {
 			proof = holderProof{Kind: "delete", Pool: s.PoolFor(projectID), Source: holderVMIdentity{Node: vm.Node, VMID: vm.VMID, UUID: "uuid=" + b.uuid}}
@@ -1006,7 +1036,11 @@ func (s *Service) deleteServer(ctx context.Context, projectID, externalID string
 			return err
 		}
 	}
-	up, err := s.C.DeleteVM(ctx, vm.Node, vm.VMID)
+	destroy := s.C.DeleteVM
+	if identified {
+		destroy = s.C.DeleteVMConfigDisks
+	}
+	up, err := destroy(ctx, vm.Node, vm.VMID)
 	if err != nil {
 		if guarded && !holderRefused(err) {
 			return fmt.Errorf("%w: %w", ErrGuardedDestroyUncertain, err)

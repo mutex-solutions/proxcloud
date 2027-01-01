@@ -66,7 +66,7 @@ type ServerSeed struct {
 	// The revision read by this request; not persisted. Rebuild changes iid, so
 	// a NIC reseed holding an older source cannot overwrite the new generation.
 	readInstanceID string
-	// The SMBIOS uuid of the VM the seed is for, on a create ("" = not checked); not persisted. The number can be another
+	// The SMBIOS uuid of the VM the seed is for ("" = not checked); not persisted. The number can be another
 	// server's once the write has its turn.
 	vmUUID string
 }
@@ -273,8 +273,8 @@ func (h *Handler) pveWriteSeedLocked(ctx context.Context, ps *pve.Service, es *e
 	if unknown {
 		return fmt.Errorf("seed mutation outcome is unknown; operator reconciliation required")
 	}
+	var current ServerSeed
 	if s.readInstanceID != "" {
-		var current ServerSeed
 		found, err := h.seeds.col.Get(ctx, s.ID, &current)
 		if err != nil {
 			return err
@@ -313,6 +313,12 @@ func (h *Handler) pveWriteSeedLocked(ctx context.Context, ps *pve.Service, es *e
 	if s.NetworkConfig, err = pve.RenderNetworkConfig(cfg, dns); err != nil {
 		return err
 	}
+	// A NIC change keeps the instance ID. Retrying it must not replace a
+	// matching CD, but a rebuild needs a new seed even on the same network.
+	reseed := s.readInstanceID != "" && s.InstanceID == s.readInstanceID
+	if reseed && s.NetworkConfig == current.NetworkConfig {
+		return nil
+	}
 	switch s.Mode {
 	case seedModeURL:
 		if s.ID == "" {
@@ -348,10 +354,13 @@ func (h *Handler) pveWriteSeedLocked(ctx context.Context, ps *pve.Service, es *e
 		if storage == "" {
 			return httpx.NewError(http.StatusConflict, http.StatusConflict, "No ISO storage is available on node "+s.Node+" for the server's user-data")
 		}
-		// Persist the encrypted rebuild source before upload too. A crash after
-		// attach must not leave a live CD whose source vanished with the request.
-		if err := h.seeds.put(ctx, s); err != nil {
-			return err
+		// Persist a new generation's encrypted source before upload. For a NIC
+		// change the source already exists: keep the old network until the new
+		// CD is attached, or a failed upload would look complete on retry.
+		if !reseed {
+			if err := h.seeds.put(ctx, s); err != nil {
+				return err
+			}
 		}
 		volume, err := ps.AttachSeedISO(ctx, s.Node, vmid, storage, seed, pve.SeedArtifact{SeedID: s.ID, ProjectID: s.ProjectID, InstanceID: s.InstanceID, VMUUID: s.vmUUID})
 		if err != nil {
@@ -374,17 +383,26 @@ func seedSpec(es *externalservice.ExternalService, s *ServerSeed) pve.SeedSpec {
 // pveReseed re-delivers a server's seed after its NICs changed. Best-effort: it only matters at the
 // next boot, and the address itself stays pinned by ipfilter.
 func (h *Handler) pveReseed(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, projectID, serverID, node string) {
-	if h.seeds == nil {
-		return
-	}
-	s, err := h.seeds.ForServer(ctx, es.ID, projectID, serverID)
-	if err == nil && s != nil {
-		s.Node = node
-		err = h.pveWriteSeed(ctx, ps, es, s, "")
-	}
-	if err != nil {
+	if _, err := h.pveSyncNetworkSeed(ctx, ps, es, projectID, serverID, node, ""); err != nil {
 		slog.Error("reseed", "server", serverID, "err", err)
 	}
+}
+
+// pveSyncNetworkSeed reports whether the guest needs to pick up a changed seed.
+func (h *Handler) pveSyncNetworkSeed(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, projectID, serverID, node, uuid string) (bool, error) {
+	if h.seeds == nil {
+		return false, nil
+	}
+	s, err := h.seeds.ForServer(ctx, es.ID, projectID, serverID)
+	if err != nil || s == nil {
+		return false, err
+	}
+	s.Node, s.vmUUID = node, uuid
+	before := s.NetworkConfig
+	if err := h.pveWriteSeed(ctx, ps, es, s, ""); err != nil {
+		return false, err
+	}
+	return before != s.NetworkConfig, nil
 }
 
 // pveReleaseSeed revokes the server's token and removes its CD: of a seed made before the time before, since the vmid may

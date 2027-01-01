@@ -68,8 +68,8 @@ suites and repeat the visual/privacy review, then land in a separate PR.
 
 ## Capture inventory
 
-**23 screenshots** are recorded in [docs-image-audit.json](docs-image-audit.json):
-all **11 previously published PNGs recaptured**, plus **12 new illustrations** of
+**24 screenshots** are recorded in [docs-image-audit.json](docs-image-audit.json):
+all **11 previously published PNGs recaptured**, plus **13 new illustrations** of
 current controls. Each record contains the app, route, UI state, consuming docs,
 dimensions and SHA-256 hash. The original July lab backlog is not provenance for
 these new synthetic captures.
@@ -104,7 +104,7 @@ capture (for example `npx playwright install --only-shell chromium` in each app)
 
 | App | Captures | Guide topics |
 |---|---:|---|
-| Client | 8 | Server wizard/list/detail, volume list/create, network creation, SSH rule and project invitation |
+| Client | 9 | App install form, server wizard/list/detail, volume list/create, network creation, SSH rule and project invitation |
 | Admin | 15 | PVE connection/storage/services, price plans/rules, activation/validation/currency/invoice/suspension, tax and savings-plan controls |
 
 The create-server wizard uses a taller actual viewport for a full-page capture;

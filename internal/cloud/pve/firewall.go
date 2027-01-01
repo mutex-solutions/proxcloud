@@ -409,8 +409,13 @@ func (c *Client) DeleteVMIPSet(ctx context.Context, node string, vmid int, name 
 	return c.delete(ctx, vmFirewallPath(node, vmid)+"/ipset/"+url.PathEscape(name), formVals{"force": "1"}.values(), nil)
 }
 
-func (c *Client) AddVMIPSetEntry(ctx context.Context, node string, vmid int, name, cidr string) error {
-	return c.post(ctx, vmFirewallPath(node, vmid)+"/ipset/"+url.PathEscape(name), formVals{"cidr": cidr}.values(), nil)
+// AddVMIPSetEntry adds a CIDR to a set of the VM's own; nomatch makes it an exception, as in AddClusterIPSetEntry.
+func (c *Client) AddVMIPSetEntry(ctx context.Context, node string, vmid int, name, cidr string, nomatch bool) error {
+	f := formVals{"cidr": cidr}
+	if nomatch {
+		f["nomatch"] = "1"
+	}
+	return c.post(ctx, vmFirewallPath(node, vmid)+"/ipset/"+url.PathEscape(name), f.values(), nil)
 }
 
 // DeleteVMIPSetEntry removes one entry, named as PVE lists it (a host without /32).

@@ -1436,17 +1436,28 @@ func (h *Handler) lbDropAddressRows(ctx context.Context, es *externalservice.Ext
 // lbStopWhileDisabled: a suspended tenant keeps the right to stop what it pays for (allowedWhileDisabled), the appliance
 // too. Nothing starts it while the project is DISABLED, and the sync does after the resume.
 func lbStopWhileDisabled(proj *Project, cr *cloud.CloudResource, action string, data map[string]any) bool {
-	if action == "INVOKEACTION" {
-		action = strings.ToUpper(strAny(data["action"]))
-	}
+	action = cloudActionName(action, data)
 	return proj.IsDisabled() && cr.Type == cloud.TypeServer && (action == "STOP" || action == "SHUTOFF" || action == "SHUTDOWN")
+}
+
+func pveGuardServerID(cr *cloud.CloudResource) string {
+	switch cr.Type {
+	case cloud.TypeServer:
+		return cr.ExternalID
+	case cloud.TypeVolume:
+		vol, _ := cr.Data["volume"].(map[string]any)
+		return strconv.Itoa(intAny(vol["vmid"]))
+	case cloud.TypeFloatingIP:
+		fip, _ := cr.Data["floatingIp"].(map[string]any)
+		return strAny(fip["server_id"])
+	}
+	return ""
 }
 
 // pveApplianceGuard refuses a tenant's direct action on what makes up a balancer: its VM, its disk, its
 // public address. They show up as ordinary rows because they bill as ordinary rows.
 func (h *Handler) pveApplianceGuard(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource) *httpx.HTTPError {
-	serverID := ""
-	server := (*cloud.CloudResource)(nil)
+	var server *cloud.CloudResource
 	switch cr.Type {
 	case cloud.TypeBaremetalServer: // its external id names a rental, no VM
 		return httpx.NewError(http.StatusConflict, http.StatusConflict,
@@ -1454,14 +1465,9 @@ func (h *Handler) pveApplianceGuard(ctx context.Context, es *externalservice.Ext
 	case cloud.TypeLoadBalancer:
 		return lbClusterGuard(cr)
 	case cloud.TypeServer:
-		serverID, server = cr.ExternalID, cr
-	case cloud.TypeVolume:
-		vol, _ := cr.Data["volume"].(map[string]any)
-		serverID = strconv.Itoa(intAny(vol["vmid"]))
-	case cloud.TypeFloatingIP:
-		fip, _ := cr.Data["floatingIp"].(map[string]any)
-		serverID = strAny(fip["server_id"])
+		server = cr
 	}
+	serverID := pveGuardServerID(cr)
 	if serverID == "" || serverID == "0" {
 		return nil
 	}

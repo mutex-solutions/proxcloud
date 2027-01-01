@@ -49,7 +49,7 @@ export const bareMetalPath = (pid: string, id?: string) =>
 export const bareMetalKey = (pid: string) => ["baremetal", pid]
 
 // A refusal is an answer (not approved, not offered here), not a failure to try again.
-const retry = (count: number, e: Error) => count < 1 && !(e instanceof ApiError && e.status < 500)
+export const retry = (count: number, e: Error) => count < 1 && !(e instanceof ApiError && e.status < 500)
 const pollEvery = (servers: BareMetalServer[]) =>
   servers.some((s) => s.operation || s.state === "installing" || s.state === "suspended" || s.state === "returning") ? 5_000 : 30_000
 

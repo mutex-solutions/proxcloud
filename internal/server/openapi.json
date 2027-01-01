@@ -2372,6 +2372,62 @@
       "mtu": {"type": "integer", "minimum": 2}
      }
     },
+    "AppOrder": {
+     "type": "object", "required": ["app", "version", "name", "networkId"],
+     "properties": {
+      "app": {"type": "string"}, "version": {"type": "string"}, "name": {"type": "string", "maxLength": 255},
+      "networkId": {"type": "string"}, "publicNetworkId": {"type": "string", "description": "Required for public roles."},
+      "keyName": {"type": "string", "description": "Optional account SSH key; unavailable to project tokens."},
+      "roles": {"type": "object", "additionalProperties": {"type": "object", "properties": {"flavorId": {"type": "string"}, "diskGiB": {"type": "integer", "minimum": 1}}}},
+      "values": {"type": "object", "description": "Form fields, including write-only secret inputs."},
+      "cloudName": {"type": "boolean", "description": "Ask for a cloud name instead of supplying the host name field."},
+      "replace": {"type": "object", "description": "Item ID to exact DNS values approved for replacement.", "additionalProperties": {"type": "array", "items": {"type": "string"}}}
+     }
+    },
+    "AppCheck": {
+     "type": "object", "required": ["serviceId", "data"],
+     "properties": {"serviceId": {"type": "string"}, "data": {"$ref": "#/components/schemas/AppOrder"}}
+    },
+    "AppCheckResult": {
+     "type": "object", "required": ["problems", "items", "roles"],
+     "properties": {
+      "problems": {"type": "array", "items": {"type": "object", "required": ["field", "message"], "properties": {"field": {"type": "string"}, "message": {"type": "string"}}}},
+      "items": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectDNSTodoItem"}},
+      "roles": {"type": "array", "description": "What a create would order. A role is absent while its image or flavor is not resolved.", "items": {"type": "object", "required": ["name", "flavorId", "diskGiB", "minDiskGiB", "storage"], "properties": {"name": {"type": "string"}, "flavorId": {"type": "string"}, "diskGiB": {"type": "integer"}, "minDiskGiB": {"type": "integer"}, "storage": {"type": ["object", "null"], "description": "What the disk is billed as. Null while only the placement can decide it.", "required": ["profile", "class"], "properties": {"profile": {"type": "string"}, "class": {"type": "string"}}}}}}
+     }
+    },
+    "AppOffers": {
+     "type": "object", "required": ["apps", "cloudEnding"],
+     "properties": {
+      "cloudEnding": {"type": "string"},
+      "apps": {"type": "array", "items": {"type": "object", "required": ["name", "version", "title", "roles", "locations"], "properties": {
+       "schema": {"type": "integer"}, "name": {"type": "string"}, "version": {"type": "string"}, "title": {"type": "string"}, "summary": {"type": "string"},
+       "stability": {"enum": ["preview", "stable"]}, "icon": {"type": "string", "contentEncoding": "base64"}, "cloudNameField": {"type": "string"},
+       "form": {"type": ["array", "null"], "items": {"type": "object", "properties": {"key": {"type": "string"}, "type": {"type": "string"}, "label": {"type": "string"}, "required": {"type": "boolean"}}}},
+       "roles": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "image": {"type": "string"}, "public": {"type": "boolean"}, "certificate": {"type": "boolean"}, "size": {"type": "object", "properties": {"vcpu": {"type": "integer"}, "memoryMiB": {"type": "integer"}, "diskGiB": {"type": "integer"}}}}}},
+       "locations": {"type": "array", "items": {"type": "object", "required": ["serviceId", "ready", "why"], "properties": {"serviceId": {"type": "string"}, "ready": {"type": "boolean"}, "why": {"type": "string"}}}}
+      }}}
+     }
+    },
+    "AppDetail": {
+     "type": "object", "required": ["resource", "todo", "links", "logins", "notes", "update", "elsewhere", "onceNeeded", "form", "updateForm", "cloudNameField", "cloudEnding"],
+     "properties": {
+      "resource": {"$ref": "#/components/schemas/CloudResource"}, "update": {"type": "string"},
+      "form": {"type": "array", "description": "The form of the installed version.", "items": {"type": "object", "properties": {"key": {"type": "string"}, "type": {"type": "string"}, "label": {"type": "string"}, "required": {"type": "boolean"}}}},
+      "updateForm": {"type": "array", "description": "The form of the version in update, empty without one.", "items": {"type": "object", "properties": {"key": {"type": "string"}, "type": {"type": "string"}, "label": {"type": "string"}, "required": {"type": "boolean"}}}},
+      "cloudNameField": {"type": "string"}, "cloudEnding": {"type": "string"},
+      "todo": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectDNSTodoItem"}},
+      "links": {"type": "array", "items": {"type": "object", "properties": {"label": {"type": "string"}, "url": {"type": "string"}}}},
+      "logins": {"type": "array", "items": {"type": "object", "additionalProperties": false, "properties": {"label": {"type": "string"}, "user": {"type": "string"}}}},
+      "notes": {"type": "array", "items": {"type": "string"}}, "onceNeeded": {"type": "array", "items": {"type": "string"}},
+      "elsewhere": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "type": {"type": "string"}, "values": {"type": "array", "items": {"type": "string"}}, "elsewhere": {"type": "boolean"}}}}
+     }
+    },
+    "AppReveal": {"type": "object", "required": ["what"], "properties": {"what": {"enum": ["logins", "log"]}}},
+    "AppRevealResult": {
+     "type": "object", "oneOf": [{"required": ["logins"]}, {"required": ["log"]}],
+     "properties": {"log": {"type": "string"}, "logins": {"type": "array", "items": {"type": "object", "properties": {"label": {"type": "string"}, "user": {"type": "string"}, "password": {"type": "string"}}}}}
+    },
     "CloudResource": {
      "type": "object",
      "description": "Cloud resource projection. Fields may be omitted; in particular a freshly created volume may not have a row ID yet, and an account SSH key does not have a project ID. Data varies by resource type and provider.",
@@ -2388,6 +2444,13 @@
       "volumeBillingId": {"type": "string"},
       "pricePlan": {},
       "data": {"type": "object", "additionalProperties": true, "properties": {
+       "app": {"type": "object", "properties": {
+        "id": {"type": "string"}, "name": {"type": "string"}, "app": {"type": "string"}, "version": {"type": "string"}, "title": {"type": "string"},
+        "status": {"enum": ["INSTALLING", "WAITING", "RUNNING", "UPDATING", "FAILED", "DELETING"]}, "step": {"type": "string"}, "message": {"type": "string"}, "installed": {"type": "boolean"},
+        "networkId": {"type": "string"}, "publicNetworkId": {"type": "string"}, "cloudName": {"type": "string"}, "values": {"type": "object", "description": "Non-secret form values only."},
+        "roles": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "flavorId": {"type": "string"}, "diskGiB": {"type": "integer"}, "serverRowId": {"type": "string"}, "serverId": {"type": "string"}, "privateIp": {"type": "string"}, "publicIp": {"type": "string"}}}},
+        "todo": {"type": ["array", "null"], "items": {"$ref": "#/components/schemas/ProjectDNSTodoItem"}}, "updatedAt": {"type": "string", "format": "date-time"}
+       }},
        "server": {"type": "object", "additionalProperties": true, "properties": {
         "guestInstallNetwork": {"type": "array", "items": {"$ref": "#/components/schemas/GuestInstallNIC"}, "description": "Optional installer settings for a server created from ISO."},
         "addressMode": {"type": "string", "description": "Reserved on ISO servers when no guest-reported address is shown, even when the agent is enabled."},
@@ -9830,6 +9893,79 @@
     ]
    }
   },
+  "/api/v1/project/{id}/apps": {
+   "get": {
+    "operationId": "getProjectByIdApps",
+    "description": "List enabled apps, their manifests without scripts and project locations. Requires project:cloud_resource:read.",
+    "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}],
+    "responses": {
+     "200": {"description": "List enabled apps, their manifests without scripts and project locations.", "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}}, "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/AppOffers"}}}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "503": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
+    },
+    "tags": ["project"]
+   }
+  },
+  "/api/v1/project/{id}/apps/check": {
+   "post": {
+    "operationId": "postProjectByIdAppsCheck",
+    "description": "Preview settings, DNS changes and certificate tasks without placing an order. Certificate roles also require project:cloud_resource:api_access. Requires project:cloud_resource:manage.",
+    "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AppCheck"}}}},
+    "responses": {
+     "200": {"description": "Preview settings, DNS changes and certificate tasks without placing an order. Certificate roles also require project:cloud_resource:api_access.", "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}}, "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/AppCheckResult"}}}}}},
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "409": {"$ref": "#/components/responses/Error"},
+     "413": {"$ref": "#/components/responses/Error"},
+     "429": {"$ref": "#/components/responses/Error"},
+     "503": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
+    },
+    "tags": ["project"]
+   }
+  },
+  "/api/v1/project/{id}/apps/{rid}": {
+   "get": {
+    "operationId": "getProjectByIdAppsByRid",
+    "description": "Read an app by its project resource row ID. Links appear only after installation. Requires project:cloud_resource:read.",
+    "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}, {"in": "path", "name": "rid", "required": true, "schema": {"type": "string"}}],
+    "responses": {
+     "200": {"description": "Read an app by its project resource row ID. Links appear only after installation.", "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}}, "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/AppDetail"}}}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "503": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
+    },
+    "tags": ["project"]
+   }
+  },
+  "/api/v1/project/{id}/apps/{rid}/reveal": {
+   "post": {
+    "operationId": "postProjectByIdAppsByRidReveal",
+    "description": "Reveal generated logins or the last installation log. Records the selection in the audit log. Requires project:cloud_resource:api_access.",
+    "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}, {"in": "path", "name": "rid", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AppReveal"}}}},
+    "responses": {
+     "200": {"description": "Reveal generated logins or the last installation log. Records the selection in the audit log.", "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}, "Cache-Control": {"schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/AppRevealResult"}}}}}},
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "413": {"$ref": "#/components/responses/Error"},
+     "429": {"$ref": "#/components/responses/Error"},
+     "503": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
+    },
+    "tags": ["project"]
+   }
+  },
   "/api/v1/project/{id}/baremetal": {
    "get": {
     "operationId": "getProjectByIdBaremetal",
@@ -10672,7 +10808,7 @@
   },
   "/api/v1/project/{id}/cloud": {
    "post": {
-    "description": "KUBERNETES_CLUSTER requires a node group without NoSchedule or NoExecute taints. Each <cluster ID>-<group>-<image host> label must fit in 63 characters (400). On Proxmox, creating a KEYPAIR with an account key name already in use returns 409 without replacing its public key. A NETWORK create returns 409 at the limit of 128 project subnets on the cluster. For IMAGE on Proxmox, data.name and data.serverId queue a private template and return 202. Follow data.image.status from pending to active or error on the same resource. Imports with data.url remain synchronous. For SERVER, a location offering serverImport accepts data.import instead of imageId: disks (1 to 16 items, each with format qcow2 or vmdk, url or uploadBytes, optional checksum), firmware (bios or uefi) and start (default true). Upload files to the returned server id in disk order. For DATABASE_CLUSTER create and restore, data.allowedCidrs takes only customer CIDRs. An empty list stays open; otherwise the location adds maintenance access separately. Platform fields are read-only (400). New empty PostgreSQL 18 clusters may opt into cluster-wide pg_stat_statements with data.queryStatistics: true if offered by the provider. The choice cannot be changed later; physical restores inherit it.",
+    "description": "KUBERNETES_CLUSTER requires a node group without NoSchedule or NoExecute taints. Each <cluster ID>-<group>-<image host> label must fit in 63 characters (400). For APP on Proxmox, use the checked settings. Requires project:cloud_resource:manage and also project:cloud_resource:api_access for certificate roles. Invalid settings return 400 with errors.details.problems; unavailable apps return 404 and stale versions return 409. On Proxmox, creating a KEYPAIR with an account key name already in use returns 409 without replacing its public key. A NETWORK create returns 409 at the limit of 128 project subnets on the cluster. Creating an IMAGE from an app's server or a VOLUME on it returns 409. For IMAGE on Proxmox, data.name and data.serverId queue a private template and return 202. Follow data.image.status from pending to active or error on the same resource. Imports with data.url remain synchronous. For SERVER, a location offering serverImport accepts data.import instead of imageId: disks (1 to 16 items, each with format qcow2 or vmdk, url or uploadBytes, optional checksum), firmware (bios or uefi) and start (default true). Upload files to the returned server id in disk order. For DATABASE_CLUSTER create and restore, data.allowedCidrs takes only customer CIDRs. An empty list stays open; otherwise the location adds maintenance access separately. Platform fields are read-only (400). New empty PostgreSQL 18 clusters may opt into cluster-wide pg_stat_statements with data.queryStatistics: true if offered by the provider. The choice cannot be changed later; physical restores inherit it.",
     "operationId": "postProjectByIdCloud",
     "requestBody": {
      "required": true,
@@ -10685,6 +10821,9 @@
         "properties": {"securityGroupIds": {"type":"array", "minItems":1, "uniqueItems":true, "items":{"type":"string","pattern":"^g[0-9a-z]{7}$"}, "description":"Exact project-owned external group IDs on the selected Proxmox service. No name or default fallback. Verify support on every replica before use."}},
         "not": {"required":["securityGroupIds"], "anyOf":[{"required":["securityGroupNames"]},{"required":["import"]}]}
        }}}
+      }, {
+       "if": {"properties": {"type": {"const": "APP"}}},
+       "then": {"required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/AppOrder"}}}
       }],
       "if": {"required": ["data"], "properties": {"type": {"const": "SERVER"}, "data": {"required": ["source"]}}},
       "then": {"properties": {"data": {
@@ -10728,15 +10867,16 @@
        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/CloudResourceResponse"}}}
       },
       "202": {
-       "description": "Contains the resource row: a queued Proxmox server build/import, image from a server or tenant load balancer build, or a registered database or Kubernetes cluster whose creation is not yet confirmed. Read the row by its id to follow progress; acceptance does not mean the resource is ready. A Proxmox load balancer build refusal appears in data.loadbalancer.statusMessage. Keep an unconfirmed cluster for operator reconciliation; do not repeat the create.",
+       "description": "Contains the resource row: a queued app installation, Proxmox server build/import, image from a server or tenant load balancer build, or a registered database or Kubernetes cluster whose creation is not yet confirmed. Read the row by its id to follow progress; acceptance does not mean the resource is ready. A Proxmox load balancer build refusal appears in data.loadbalancer.statusMessage. Keep an unconfirmed cluster for operator reconciliation; do not repeat the create.",
        "headers": {"X-Proxcloud-Api-Level": {"$ref":"#/components/headers/ApiLevel"}, "Idempotency-Replayed": {"schema":{"type":"string", "const":"true"}}},
-       "content": {"application/json":{"schema":{"allOf":[{"$ref":"#/components/schemas/CloudResourceResponse"}, {"properties":{"data":{"required":["id", "type"], "properties":{"type":{"enum":["SERVER", "IMAGE", "LOAD_BALANCER", "DATABASE_CLUSTER", "KUBERNETES_CLUSTER"]}}}}}]}}}
+       "content": {"application/json":{"schema":{"allOf":[{"$ref":"#/components/schemas/CloudResourceResponse"}, {"properties":{"data":{"required":["id", "type"], "properties":{"type":{"enum":["SERVER", "IMAGE", "LOAD_BALANCER", "DATABASE_CLUSTER", "KUBERNETES_CLUSTER", "APP"]}}}}}]}}}
       },
       "400": {"$ref": "#/components/responses/Error"},
       "401": {
        "$ref": "#/components/responses/Unauthorized"
       },
       "403": {"$ref": "#/components/responses/Error"},
+      "404": {"$ref": "#/components/responses/Error"},
       "409": {"$ref": "#/components/responses/Error"},
       "413": {"$ref": "#/components/responses/Error"},
       "422": {"$ref": "#/components/responses/Error"},
@@ -10812,7 +10952,7 @@
   },
   "/api/v1/project/{id}/cloud/{resourceId}": {
    "delete": {
-     "description": "Delete a resource by its row ID, not its provider ID. The row must belong to this project, except that an account caller may delete its own account SSH key. For a hosted Cloudflare zone, this disconnects the zone; it does not delete the zone from Cloudflare. Ordinary Proxmox server deletion removes backups. Before using ifNoBackups, verify support on all API replicas: older servers can ignore the parameter and the API level alone does not indicate support.",
+     "description": "Delete a resource by its row ID, not its provider ID. The row must belong to this project, except that an account caller may delete its own account SSH key. For a hosted Cloudflare zone, this disconnects the zone; it does not delete the zone from Cloudflare. Direct deletion of an app's server, disk or public address returns 409, including server deletion with ifNoBackups. Ordinary Proxmox server deletion removes backups. Before using ifNoBackups, verify support on all API replicas: older servers can ignore the parameter and the API level alone does not indicate support.",
     "operationId": "deleteProjectByIdCloudByResourceId",
     "parameters": [
      {
@@ -10946,7 +11086,7 @@
   },
   "/api/v1/project/{id}/cloud/{resourceId}/action": {
    "post": {
-    "description": "KUBERNETES_CLUSTER: SET_NODE_GROUPS requires a group without NoSchedule or NoExecute taints (400). SET_NODE_GROUPS and UPGRADE return 400 if a <cluster ID>-<group>-<image host> label exceeds 63 characters. UPGRADE returns 409 until the control plane has observed the current generation and is Ready on the desired version, or 503 if it cannot be read. On Proxmox, ADD_SUBNET returns 409 at the limit of 128 project subnets on the cluster. Starting a server, changing its security groups, or enabling or disabling protection returns 409 while a backup restore remains unsettled. A stop racing an in-progress start (including a pending HA start) may return 409; retry after the server has started. If the stop cannot be recorded, retry on 503. BUCKET DELETE_OBJECT deletes exactly the object in data.objectName; a name that ends in / deletes the folder with everything under it. DELETE_OBJECT, UPDATE_OBJECT and DOWNLOAD without data.objectName and CREATE_FOLDER without data.folderName are refused (400). Successful SECURITY_GROUP ADD_RULE, UPDATE_RULE and DELETE_RULE actions include result.rules: the firewall rule list after the write, in LIST_RULES format, or \"unavailable\" if the list could not be read. Do not replay the write on a failed readback. DATABASE_CLUSTER and KUBERNETES_CLUSTER SET_ALLOWED_CIDRS replaces only customer data.allowedCidrs; an empty list allows every source address, and an entry that is empty or not a CIDR is refused (400). For DATABASE_CLUSTER and KUBERNETES_CLUSTER, platform fields are refused (400). An earlier change or running sync returns 409. If UPDATE_SYSTEM_IMAGE cannot connect (409), the operator checks Platform addresses. For PostgreSQL, LIST_EXTENSIONS takes an optional data.database. ENABLE_EXTENSION and DISABLE_EXTENSION require data.database and data.name. To also enable missing prerequisites, list their exact names in data.dependencies. Disable uses RESTRICT. Each returns result.database, result.databases and result.extensions (API level 5). GET_QUERY_STATISTICS on an opted-in PostgreSQL 18 cluster takes only data.database and returns up to ten writer statement counters for that logical database, without SQL text. LIST_UNMANAGED_USERS takes no data and returns result.users: the roles of a PostgreSQL database that can sign in and are not in its list of users. REMOVE_UNMANAGED_USER takes data.username, one of them, takes its login away and ends its connections; its objects stay. Both answer 503 when the portal cannot reach the database. SET_POSTGRESQL_OPTIONS changes the startup options of a running PostgreSQL 18 database: data.options (queryStatistics, pgaudit, postgis, pg_cron, each true or false; unnamed ones stay), data.cronDatabase, and data.cronPaused, which needs data.jobsReviewed=true to resume. Every change except cronPaused restarts all instances and needs data.confirm=true, all instances ready and a completed backup. An option that did not come up can be taken out without either. An unchanged request does not restart. A package in use is not removed (409). Read database.postgresql_options on the resource and result.options of LIST_EXTENSIONS for the state. SET_MARIADB_PLUGINS takes only data.plugins (the complete array of qualified MariaDB startup profiles) and data.confirm=true, and restarts all instances. An unchanged request does not restart. An empty array removes all profiles. While a profile is not verified, plugins can only be taken out. Read database.mariadb_plugins on the resource to see requested and all-instance verified status. Incompatible or unsafe changes return 409. From API level 6 SET_NODE_GROUPS and UPDATE_CONFIG accept data.expected. An invalid baseline returns 400; a stale one returns 409 without replacing the configuration. See docs/api.md. For DNS_ZONE SET_RECORD, unquoted TXT text is literal, including backslashes; quote DNS zone-file strings to use escapes. A null MX value (0 .) must be the only MX at its name.",
+    "description": "KUBERNETES_CLUSTER: SET_NODE_GROUPS requires a group without NoSchedule or NoExecute taints (400). SET_NODE_GROUPS and UPGRADE return 400 if a <cluster ID>-<group>-<image host> label exceeds 63 characters. UPGRADE returns 409 until the control plane has observed the current generation and is Ready on the desired version, or 503 if it cannot be read. On Proxmox, an app's server allows reads, console access, power actions, security group membership changes and backup creation or deletion. Its disks allow reads and EXTEND, its public address only reads. Other changes, including RESTORE_BACKUP, SET_EGRESS_POLICY and attaching another volume, return 409. ADD_SUBNET returns 409 at the limit of 128 project subnets on the cluster. Starting a server, changing its security groups, or enabling or disabling protection returns 409 while a backup restore remains unsettled. A stop racing an in-progress start (including a pending HA start) may return 409; retry after the server has started. If the stop cannot be recorded, retry on 503. BUCKET DELETE_OBJECT deletes exactly the object in data.objectName; a name that ends in / deletes the folder with everything under it. DELETE_OBJECT, UPDATE_OBJECT and DOWNLOAD without data.objectName and CREATE_FOLDER without data.folderName are refused (400). Successful SECURITY_GROUP ADD_RULE, UPDATE_RULE and DELETE_RULE actions include result.rules: the firewall rule list after the write, in LIST_RULES format, or \"unavailable\" if the list could not be read. Do not replay the write on a failed readback. DATABASE_CLUSTER and KUBERNETES_CLUSTER SET_ALLOWED_CIDRS replaces only customer data.allowedCidrs; an empty list allows every source address, and an entry that is empty or not a CIDR is refused (400). For DATABASE_CLUSTER and KUBERNETES_CLUSTER, platform fields are refused (400). An earlier change or running sync returns 409. If UPDATE_SYSTEM_IMAGE cannot connect (409), the operator checks Platform addresses. For PostgreSQL, LIST_EXTENSIONS takes an optional data.database. ENABLE_EXTENSION and DISABLE_EXTENSION require data.database and data.name. To also enable missing prerequisites, list their exact names in data.dependencies. Disable uses RESTRICT. Each returns result.database, result.databases and result.extensions (API level 5). GET_QUERY_STATISTICS on an opted-in PostgreSQL 18 cluster takes only data.database and returns up to ten writer statement counters for that logical database, without SQL text. LIST_UNMANAGED_USERS takes no data and returns result.users: the roles of a PostgreSQL database that can sign in and are not in its list of users. REMOVE_UNMANAGED_USER takes data.username, one of them, takes its login away and ends its connections; its objects stay. Both answer 503 when the portal cannot reach the database. SET_POSTGRESQL_OPTIONS changes the startup options of a running PostgreSQL 18 database: data.options (queryStatistics, pgaudit, postgis, pg_cron, each true or false; unnamed ones stay), data.cronDatabase, and data.cronPaused, which needs data.jobsReviewed=true to resume. Every change except cronPaused restarts all instances and needs data.confirm=true, all instances ready and a completed backup. An option that did not come up can be taken out without either. An unchanged request does not restart. A package in use is not removed (409). Read database.postgresql_options on the resource and result.options of LIST_EXTENSIONS for the state. SET_MARIADB_PLUGINS takes only data.plugins (the complete array of qualified MariaDB startup profiles) and data.confirm=true, and restarts all instances. An unchanged request does not restart. An empty array removes all profiles. While a profile is not verified, plugins can only be taken out. Read database.mariadb_plugins on the resource to see requested and all-instance verified status. Incompatible or unsafe changes return 409. From API level 6 SET_NODE_GROUPS and UPDATE_CONFIG accept data.expected. An invalid baseline returns 400; a stale one returns 409 without replacing the configuration. See docs/api.md. For DNS_ZONE SET_RECORD, unquoted TXT text is literal, including backslashes; quote DNS zone-file strings to use escapes. A null MX value (0 .) must be the only MX at its name.",
     "operationId": "postProjectByIdCloudByResourceIdAction",
     "parameters": [
      {
@@ -18247,6 +18387,50 @@
   }
  ],
  "x-admin-paths": {
+  "/api/v1/admin/apps": {
+   "get": {
+    "summary": "List the app catalogue and offers (admin:service:read)",
+    "description": "Only apps in this release. Image availability on an unreachable provider is unknown.",
+    "responses": {
+     "200": {"description": "Release catalogue", "content": {"application/json": {"schema": {
+      "type": "object", "required": ["data"], "properties": {"data": {"type": "array", "items": {
+       "type": "object", "required": ["name", "title", "summary", "version", "stability", "licences", "downloads", "needs", "roles", "enabled", "providers"],
+       "properties": {
+        "name": {"type": "string"}, "title": {"type": "string"}, "summary": {"type": "string"},
+        "version": {"type": "string"}, "stability": {"type": "string", "enum": ["preview", "stable"]}, "enabled": {"type": "boolean"},
+        "licences": {"type": "array", "items": {"type": "object", "required": ["name", "licence", "url"], "properties": {"name": {"type": "string"}, "licence": {"type": "string"}, "url": {"type": "string", "format": "uri"}}}},
+        "downloads": {"type": "array", "items": {"type": "string"}}, "needs": {"type": "array", "items": {"type": "string"}},
+        "roles": {"type": "array", "items": {"type": "object", "required": ["name", "image", "size", "public", "certificate"], "properties": {
+         "name": {"type": "string"}, "image": {"type": "string"}, "public": {"type": "boolean"}, "certificate": {"type": "boolean"},
+         "size": {"type": "object", "required": ["vcpu", "memoryMiB", "diskGiB"], "properties": {"vcpu": {"type": "integer"}, "memoryMiB": {"type": "integer"}, "diskGiB": {"type": "integer"}}}
+        }}},
+        "providers": {"type": "array", "items": {"type": "object", "required": ["serviceId", "name", "missingImages", "unreachable"], "properties": {
+         "serviceId": {"type": "string"}, "name": {"type": "string"}, "missingImages": {"type": "array", "items": {"type": "string"}}, "unreachable": {"type": "boolean"}
+        }}}
+       }
+      }}}
+     }}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/admin/apps/{name}": {
+   "put": {
+    "summary": "Change whether customers can install an app (admin:service:manage)",
+    "description": "Turning an offer off does not affect installed apps. Image availability is not required to turn an offer on.",
+    "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "required": ["enabled"], "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}}
+    }}}},
+    "responses": {
+     "200": {"description": "Offer saved", "content": {"application/json": {"schema": {
+      "type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["enabled"], "properties": {"enabled": {"type": "boolean"}}}}
+     }}}},
+     "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
   "/api/v1/admin/billing/configuration/current": {
    "get": {
     "summary": "Read the editable billing configuration (admin:billing_config:read)",

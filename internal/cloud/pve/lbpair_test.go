@@ -411,6 +411,28 @@ func TestSetLBRulesSingleApplianceAsBefore(t *testing.T) {
 	}
 }
 
+// A listener that an operator switched off or narrowed in Proxmox stays as it is: the regular sync writes the rules of
+// every running pair, and must not open it again.
+func TestSetLBRulesKeepsWhatAnOperatorClosed(t *testing.T) {
+	want := append(LBListenerRules([]LBListener{{Port: 80, Pool: "p", VIP: "203.0.113.10"}}, []string{"203.0.113.10"}), LBVRRPRule("10.0.0.2"))
+	for name, change := range map[string]func(r *FirewallRule){
+		"off":         func(r *FirewallRule) { r.Enable = 0 },
+		"one device":  func(r *FirewallRule) { r.Iface = "net1" },
+		"source port": func(r *FirewallRule) { r.SPort = "1" },
+	} {
+		f := &fwFake{rules: map[int][]FirewallRule{201: slices.Clone(want)}}
+		for i := range f.rules[201] {
+			f.rules[201][i].Enable = 1
+			change(&f.rules[201][i])
+		}
+		before, writes := slices.Clone(f.rules[201]), 0
+		f.onWrite = func() { writes++ }
+		if err := fwService(t, f).SetLBRules(context.Background(), "n1", 201, want); err != nil || writes != 0 || !slices.Equal(f.rules[201], before) {
+			t.Errorf("%s: %v, %d writes, rules %+v", name, err, writes, f.rules[201])
+		}
+	}
+}
+
 // C6: 50 listener ports with two source lists on two VIPs fit Proxmox's limits as rules of at most 15 ports; the
 // writer adds before it deletes and leaves every rule it did not write.
 func TestSetLBRulesWithinFirewallLimits(t *testing.T) {

@@ -23,6 +23,17 @@ To report a vulnerability, follow the [security policy](../SECURITY.md).
   For resources that Proxmox does not scope to pools, such as virtual networks and firewall groups,
   ProxCloud checks ownership itself. A pool is not a separate cluster or a storage boundary. Review
   [Proxmox token permissions](proxmox-permissions.md) and the [managed platform's security boundaries](managed-services.md#10-security-boundaries).
+- **Inside a customer's server.** The provider token can run commands as root in any VM of a project's pool, through
+  the guest agent. ProxCloud does so only in the VMs it runs itself (the appliances of load balancers) and in the
+  server of an app, which a customer orders for the portal to install. An app's record names its server by project,
+  VM number and SMBIOS UUID. Each is compared before every command, every file and every firewall change, with the UUID
+  in effect and not one that waits for a restart, so a VM that got the number later is neither entered nor deleted. The
+  delete leaves disks that the VM's configuration does not name, and backups of a VM with another UUID. What a
+  script prints is kept sealed with the app and is in no log or error of the platform.
+- **What an app's server reaches.** The VM firewall drops all outbound traffic of an app's server except DNS, the
+  internet and what its app names. The internet leaves out the private ranges, the nodes' management networks and
+  addresses, the configured blocked networks, the provider's address pool and TCP port 25. While a node does not report
+  its networks, the rules stay as they are.
 - **Project traffic.** ProxCloud assigns non-overlapping private subnets and maintains Proxmox cluster
   firewall rules. The rules allow traffic between a project's own subnets, block cross-project
   traffic within the configured tenant range, and block access to management and configured blocked

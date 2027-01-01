@@ -729,7 +729,7 @@ func searchValuesForResource(cr *cloud.CloudResource) map[string]any {
 	default:
 		// name-only types (just name): pull it from whichever per-type object is present.
 		for _, k := range []string{"network", "router", "zone", "keypair", "subnet", "snapshot",
-			"cluster", "database", "bucket", "loadbalancer", "share", "secret", "stack"} {
+			"cluster", "database", "bucket", "loadbalancer", "app", "share", "secret", "stack"} {
 			setName(nested(k))
 		}
 	}

@@ -52,6 +52,8 @@ const (
 	ServerRebuild = "pve.server.rebuild/v1"
 	// LoadBalancerCreate builds a tenant load balancer (single or paired) with the server job runner.
 	LoadBalancerCreate = "pve.lb.create/v1"
+	// AppRun advances one app installation or change. Its inputs live in the instance, never the job.
+	AppRun = "app.run/v1"
 	// ImageCreate journals one full clone into a private template on the server worker.
 	ImageCreate = "pve.image.create/v1"
 	// Migration copies import volumes to a stopped VM in the staging pool.
@@ -137,7 +139,7 @@ func known(kind string) bool { return kind == Billing || kind == Selftest || Ext
 // Worker refuses to register them.
 func External(kind string) bool {
 	return kind == TemplateUpdateVM || kind == ProviderAttach || kind == TemplateUpdateSmoke || kind == TemplateUpdateSandbox || kind == TemplateUpdateNvidia ||
-		kind == PlatformRun || kind == KamajiRelease || kind == ServerCreate || kind == LoadBalancerCreate || kind == ServerRebuild || kind == ImageCreate || kind == Migration || kind == ServerImport || kind == ServerPower || kind == ImageRebuild || kind == CertificateIssue || kind == MetalMachine
+		kind == PlatformRun || kind == KamajiRelease || kind == AppRun || kind == ServerCreate || kind == LoadBalancerCreate || kind == ServerRebuild || kind == ImageCreate || kind == Migration || kind == ServerImport || kind == ServerPower || kind == ImageRebuild || kind == CertificateIssue || kind == MetalMachine
 }
 
 // ClaimDeadKinds are the kinds ClaimDead re-acquires for a cleanup: the template update runner's

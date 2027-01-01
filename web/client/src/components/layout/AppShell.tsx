@@ -1,11 +1,12 @@
 import { useQuery } from "@tanstack/react-query"
 import { matchRoutes, NavLink, Outlet, useLocation, useNavigate, useParams } from "react-router-dom"
 import {
-  Boxes, BarChart3, BookOpen, Camera, Check, ChevronsUpDown, Database, DatabaseZap, Disc3, FileClock, FolderKanban, HardDrive,
+  AppWindow, Boxes, BarChart3, BookOpen, Camera, Check, ChevronsUpDown, Database, DatabaseZap, Disc3, FileClock, FolderKanban, HardDrive,
   Image, KeyRound, LayoutDashboard, MapPin, LogOut, Monitor, Moon, Network, Package, Scale, Workflow,
   ExternalLink, Search as SearchIcon, Server, ServerCog, Settings, Shield, ShieldCheck, SquareFunction, SquareTerminal, Sun, UserCircle, Users, Wallet, FolderTree, Globe } from "lucide-react"
 import { useEffect, useState, type ReactNode } from "react"
 import { apiFetch } from "@/lib/api"
+import { useAppAccess } from "@/pages/platform/apps/apps"
 import { useBareMetalAccess } from "@/lib/baremetal"
 import { runnerAccess, useRunnerAccess } from "@/lib/runner-console"
 import { useAuth } from "@/lib/auth"
@@ -51,6 +52,8 @@ type Item = {
   vault?: boolean
   // hidden unless the project may order physical servers or still rents one (lib/baremetal.ts).
   bareMetal?: boolean
+  // hidden unless the site offers an app or the project has one (pages/platform/apps/apps.ts).
+  apps?: boolean
   // hidden also while /init loads or when it fails: an entry most sites do not have must not flash.
   waitForMenu?: boolean
   // hidden from the menu unless the person's role in the organization holds it. The page itself shows the API's refusal.
@@ -105,6 +108,7 @@ function navGroups(pid: string): Group[] {
         { to: `${p}/functions`, resourceType: "FUNCTION", label: "Functions", icon: SquareFunction, service: "sandbox", functions: true },
         { to: `${p}/runners`, label: "GitHub runners", icon: Workflow, service: "compute", cloudFeature: "runnerPreview", waitForMenu: true },
         { to: `${p}/registry`, resourceType: "REGISTRY", label: "Container registry", icon: Package, service: "registry", waitForMenu: true },
+        { to: `${p}/apps`, label: "Apps", icon: AppWindow, apps: true },
         { to: `${p}/vault`, label: "Managed Vault", icon: KeyRound, vault: true },
       ],
     },
@@ -139,6 +143,7 @@ function useNavGate(pid: string) {
   const cloudFeatures = useCloudFeatures(pid)
   const runner = useRunnerAccess(pid, init.isSuccess && cloudFeatures.has("runnerPreview") && init.data?.menu?.items?.compute?.enabled === true && !init.data.menu.hiddenServices?.includes("compute"))
   const bareMetal = useBareMetalAccess(pid)
+  const apps = useAppAccess(pid)
   const services = useProjectServices(pid)
   const functionsOn = services.data?.filter((s) => s.functions) ?? []
   const items = init.data?.menu?.items
@@ -154,6 +159,7 @@ function useNavGate(pid: string) {
   const allows = (it: Item, at?: string) => {
     if (it.vault) return init.isSuccess && !init.data?.menu?.hiddenServices?.includes("vault") && services.isSuccess && vaultBindings(services.data).length > 0
     if (it.bareMetal) return bareMetal.allowed
+    if (it.apps) return apps.allowed
     if (it.isoMedia) return !init.data?.menu?.hiddenServices?.includes("server-media") && (services.data?.some((s) => s.provider === "proxmox") ?? false)
     if (it.waitForMenu && !items) return false
     const type = it.resourceType
@@ -187,7 +193,7 @@ function useNavGate(pid: string) {
     return true
   }
   // Until /init and the locations have answered, the provider's features are unknown: a route waits, the menu does not.
-  return { items, allows, pending: init.isPending || locations.isPending || counts.isLoading, servicesPending: services.isPending, runnerPending: runner.isLoading, bareMetalPending: bareMetal.pending }
+  return { items, allows, pending: init.isPending || locations.isPending || counts.isLoading, servicesPending: services.isPending, runnerPending: runner.isLoading, bareMetalPending: bareMetal.pending, appsPending: apps.pending }
 }
 
 function gatedNavGroups(pid: string, { items, allows }: ReturnType<typeof useNavGate>, at?: string): Group[] {
@@ -268,7 +274,7 @@ export function AppShell() {
   const detail = match?.params["*"]?.split("/")[0]
   const rowId = detail?.toLowerCase() === "new" ? undefined : detail
   // Wait for the project-wide gate before looking up a deep link. The row can then move us to its own location.
-  const waiting = item && (item.bareMetal ? gate.bareMetalPending : (item.service || item.feature || item.cloudFeature || item.isoMedia || item.vault) && (gate.pending || (item.cloudFeature === "runnerPreview" && gate.runnerPending) || ((item.functions || item.isoMedia || item.vault || item.resourceType === "SANDBOX") && gate.servicesPending)))
+  const waiting = item && (item.bareMetal ? gate.bareMetalPending : item.apps ? gate.appsPending : (item.service || item.feature || item.cloudFeature || item.isoMedia || item.vault) && (gate.pending || (item.cloudFeature === "runnerPreview" && gate.runnerPending) || ((item.functions || item.isoMedia || item.vault || item.resourceType === "SANDBOX") && gate.servicesPending)))
   const base = !waiting && item?.resourceType && gate.allows(item) ? match?.pathnameBase : undefined
   const { pending, selection, searchPlaces } = useLocationSwitch(pid, base, rowId, item?.resourceType)
   const at = selection?.current.location

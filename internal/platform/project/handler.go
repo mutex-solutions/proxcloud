@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/mutex-solutions/proxcloud/internal/acme"
+	"github.com/mutex-solutions/proxcloud/internal/apps"
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/cephcred"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
@@ -152,6 +153,13 @@ type Handler struct {
 	serverJobs     *durablejobs.Store
 	serverBuilds   *pgdoc.Store
 	lbBuilds       *pgdoc.Store
+	appCatalog     map[string]*apps.Bundle
+	appOffer       *pgdoc.Store
+	appInstances   *pgdoc.Store
+	appBundles     *pgdoc.Store
+	appKeys        *textcrypt.BlobKeys
+	appHooks       map[string]appHook
+	appRuns        bool
 	imageBuilds    *pgdoc.Store
 	serverRebuilds *pgdoc.Store
 	migrations     *pgdoc.Store
@@ -614,6 +622,10 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/project/{id}/cloud/{resourceId}/records", h.zoneRecords)
 	// cloud writes (project:cloud_resource:manage gated; INTERNAL network only).
 	r.Post("/project/{id}/cloud", h.cloudCreate)
+	r.Get("/project/{id}/apps", h.listApps)
+	r.Post("/project/{id}/apps/check", h.checkApp)
+	r.Get("/project/{id}/apps/{rid}", h.getApp)
+	r.Post("/project/{id}/apps/{rid}/reveal", h.revealApp)
 	r.Get("/project/{id}/media", h.listMedia)
 	r.Get("/project/{id}/media/capabilities", h.mediaCapabilities)
 	r.Post("/project/{id}/media", h.createMedia)

@@ -19,6 +19,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
@@ -478,10 +479,6 @@ func pvePickCIDR(requested, pool string, used []string) (string, *httpx.HTTPErro
 	return "", httpx.NewError(http.StatusConflict, http.StatusConflict, "The provider's network CIDR pool is exhausted")
 }
 
-// pvePublicNetworkAction handles ATTACH_PUBLIC_NETWORK / DETACH_PUBLIC_NETWORK on
-// a SERVER: inbound reachability = a second NIC (net1) on an admin-designated
-// bridge with one address from that network's pool (no floating IPs in the PVE
-// model). Returns handled.
 // pveDetachPublicNIC unplugs a VM's public NIC and frees its address. Empty net1's ipfilter first: the NIC cannot use
 // the address any more once it is reallocated. The address goes back to the pool only after the NIC is gone. The NIC
 // goes in a write of its own: a guest that still boots does not release it, and then the server is as it was
@@ -554,6 +551,10 @@ func publicNICPlugged(cfg pve.VMConfig, netID, ip string) bool {
 	return slices.Contains(strings.Split(nic, ","), "bridge="+netID) && strings.HasPrefix(ipcfg, "ip="+ip+"/")
 }
 
+// pvePublicNetworkAction handles ATTACH_PUBLIC_NETWORK / DETACH_PUBLIC_NETWORK on
+// a SERVER: inbound reachability = a second NIC (net1) on an admin-designated
+// bridge with one address from that network's pool (no floating IPs in the PVE
+// model). Returns handled.
 func (h *Handler) pvePublicNetworkAction(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, action string, data map[string]any) bool {
 	if action != "ATTACH_PUBLIC_NETWORK" && action != "DETACH_PUBLIC_NETWORK" {
 		return false
@@ -562,6 +563,17 @@ func (h *Handler) pvePublicNetworkAction(w http.ResponseWriter, r *http.Request,
 	ps, err := h.pveFor(es)
 	if err != nil {
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox client not ready")
+		return true
+	}
+	if action == "ATTACH_PUBLIC_NETWORK" {
+		netID := strAny(data["networkId"])
+		ip, seeded, err := h.pvePlugPublic(ctx, ps, es, proj, cr, netID, false)
+		if err != nil {
+			h.fail(w, err)
+			return true
+		}
+		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
+		httpx.OK(w, map[string]any{"result": map[string]any{"ip": ip.IP, "networkId": netID, "rebootRequired": seeded}})
 		return true
 	}
 	if h.publicIPs == nil {
@@ -573,50 +585,77 @@ func (h *Handler) pvePublicNetworkAction(w http.ResponseWriter, r *http.Request,
 		h.fail(w, serverLookupErr(verr))
 		return true
 	}
-	if action == "DETACH_PUBLIC_NETWORK" {
-		if vm.Status == "paused" { // a hot-unplug waits on the guest, which cannot answer
-			h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "This server is suspended. Stop it first to detach its public network"))
-			return true
-		}
-		if derr := h.pveDetachPublicNIC(ctx, ps, es, proj, vm, cr.ExternalID); derr != nil {
-			h.fail(w, pveVolumeErr(derr))
-			return true
-		}
-		seeded := pve.MediaServerID(vm.Tags) == ""
-		if seeded {
-			h.pveReseed(ctx, ps, es, proj.ID, cr.ExternalID, vm.Node)
-		}
-		h.pveRefreshServerRow(ctx, ps, proj, cr)
-		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
-		httpx.OK(w, map[string]any{"result": map[string]any{"rebootRequired": seeded}})
+	if vm.Status == "paused" { // a hot-unplug waits on the guest, which cannot answer
+		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "This server is suspended. Stop it first to detach its public network"))
 		return true
+	}
+	if derr := h.pveDetachPublicNIC(ctx, ps, es, proj, vm, cr.ExternalID); derr != nil {
+		h.fail(w, pveVolumeErr(derr))
+		return true
+	}
+	seeded := pve.MediaServerID(vm.Tags) == ""
+	if seeded {
+		h.pveReseed(ctx, ps, es, proj.ID, cr.ExternalID, vm.Node)
+	}
+	h.pveRefreshServerRow(ctx, ps, proj, cr)
+	h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
+	httpx.OK(w, map[string]any{"result": map[string]any{"rebootRequired": seeded}})
+	return true
+}
+
+// appAttachPublic returns the allocation, including the id and creation time the role keeps for release.
+func (h *Handler) appAttachPublic(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, row *cloud.CloudResource, role appRole, networkID string) (*PublicIP, error) {
+	if !role.matchesServer(row, proj.ID, es.ID) {
+		return nil, pve.ErrOtherVM
+	}
+	ctx, release, err := h.admitRebuild(ctx, proj.ID, es.ID, role.ServerID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	ctx = pve.WithServerIdentity(h.bindServer(ctx, proj, role.ServerID), role.UUID)
+	ip, _, err := h.pveAttachPublic(ctx, ps, es, proj, row, networkID)
+	if err != nil {
+		return nil, err
+	}
+	return ip, h.lbAddressRows(ctx, es, proj, role.ServerID)
+}
+
+// pveAttachPublic resumes an interrupted attach. A plugged address is enough
+// only once the guest's seed also reflects the NIC.
+func (h *Handler) pveAttachPublic(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, networkID string) (*PublicIP, bool, error) {
+	return h.pvePlugPublic(ctx, ps, es, proj, cr, networkID, true)
+}
+
+func (h *Handler) pvePlugPublic(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, netID string, resume bool) (*PublicIP, bool, error) {
+	if h.publicIPs == nil {
+		return nil, false, httpx.NewError(503, 503, "public IP service not configured")
+	}
+	vm, err := ps.ResolveVM(ctx, proj.ID, cr.ExternalID)
+	if err != nil || vm == nil {
+		if errors.Is(err, pve.ErrOtherVM) {
+			return nil, false, err
+		}
+		return nil, false, serverLookupErr(err)
 	}
 	if pve.HasTag(vm.Tags, pve.TagMoved) {
-		httpx.Err(w, http.StatusConflict, http.StatusConflict, "An imported server has no cloud-init drive for a public network. Use a load balancer instead")
-		return true
+		return nil, false, httpx.NewError(409, 409, "An imported server has no cloud-init drive for a public network. Use a load balancer instead")
 	}
-	netID := strAny(data["networkId"])
 	pn := pveAllowedPublicNetwork(es, proj, netID)
 	if pn == nil {
-		h.fail(w, httpx.BadRequest("Public network is not available"))
-		return true
+		return nil, false, httpx.BadRequest("Public network is not available")
 	}
-	// Never the management bridge (test-connection also flags it, but the config
-	// may have changed since).
-	mgmt, merr := ps.C.ManagementBridges(ctx, vm.Node)
-	if merr != nil {
-		h.fail(w, upstreamErr(computeBackend, merr))
-		return true
+	// Never the management bridge (the config may have changed since test-connection).
+	mgmt, err := ps.C.ManagementBridges(ctx, vm.Node)
+	if err != nil {
+		return nil, false, upstreamErr(computeBackend, err)
 	}
 	if _, bad := mgmt[netID]; bad {
-		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable,
-			fmt.Sprintf("Public network %s is the Proxmox management bridge and cannot be attached", netID))
-		return true
+		return nil, false, httpx.NewError(503, 503, fmt.Sprintf("Public network %s is the Proxmox management bridge and cannot be attached", netID))
 	}
 	held, err := h.publicIPs.ForServer(ctx, es.ID, cr.ExternalID)
 	if err != nil {
-		h.fail(w, err)
-		return true
+		return nil, false, err
 	}
 	var ip, net0IP *PublicIP
 	for i := range held {
@@ -632,28 +671,57 @@ func (h *Handler) pvePublicNetworkAction(w http.ResponseWriter, r *http.Request,
 			net0IP = &held[i]
 		}
 	}
-	if ip != nil && ip.NetworkID != netID {
-		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "Server already has a public network — detach it first"))
-		return true
-	}
-	fresh := ip == nil // a repeat attach to the same network keeps its address
-	if !fresh {
-		// Rewriting a plugged net1 gives it a new MAC, and the guest drops the address until a reboot. A repeat is
-		// refused like the other "already" actions; only an address held by a NIC that never got plugged is re-plugged.
-		cfg, cerr := ps.C.GetVMConfig(ctx, vm.Node, vm.VMID)
-		if cerr != nil {
-			h.fail(w, pveVolumeErr(cerr))
-			return true
+	// Allocation and firewall writes can take time. Check the bound VM again on
+	// the same node before changing it, in particular just before plugging net1.
+	still := func() error {
+		now, err := ps.ResolveVM(ctx, proj.ID, cr.ExternalID)
+		if err != nil {
+			return err
 		}
-		if publicNICPlugged(cfg, netID, ip.IP) {
-			h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "The server is already attached to this public network, with address "+ip.IP))
-			return true
+		if now == nil || now.Node != vm.Node {
+			return serverLookupErr(nil)
 		}
+		return nil
 	}
+	finish := func(changed bool) (*PublicIP, bool, error) {
+		seeded := pve.MediaServerID(vm.Tags) == ""
+		if seeded && resume {
+			if err := still(); err != nil {
+				return nil, false, err
+			}
+			reseeded, err := h.pveSyncNetworkSeed(ctx, ps, es, proj.ID, cr.ExternalID, vm.Node, strAny(cr.Data["pveUUID"]))
+			if err != nil {
+				return nil, false, err
+			}
+			changed = changed || reseeded
+		} else if seeded {
+			// The customer's action is complete once the NIC is plugged.
+			h.pveReseed(ctx, ps, es, proj.ID, cr.ExternalID, vm.Node)
+		}
+		if changed {
+			h.pveRefreshServerRow(ctx, ps, proj, cr)
+		}
+		return ip, seeded && changed, nil
+	}
+	fresh := ip == nil
 	if fresh {
 		if ip, err = h.pveTakePublicIP(ctx, proj, es, cr.ExternalID, pn, h.publicIPs.Allocate); err != nil {
-			h.fail(w, err)
-			return true
+			return nil, false, err
+		}
+	} else {
+		if ip.NetworkID != netID {
+			return nil, false, httpx.NewError(409, 409, "Server already has a public network — detach it first")
+		}
+		// Rewriting a plugged net1 gives it a new MAC, and the guest drops the address until a reboot.
+		cfg, err := ps.C.GetVMConfig(ctx, vm.Node, vm.VMID)
+		if err != nil {
+			return nil, false, pveVolumeErr(err)
+		}
+		if publicNICPlugged(cfg, netID, ip.IP) {
+			if resume {
+				return finish(false)
+			}
+			return nil, false, httpx.NewError(409, 409, "The server is already attached to this public network, with address "+ip.IP)
 		}
 	}
 	// Anti-spoof first (VMs made before the firewall default get it here), then
@@ -674,40 +742,47 @@ func (h *Handler) pvePublicNetworkAction(w http.ResponseWriter, r *http.Request,
 	if net0IP != nil && pn.Gateway != "" {
 		cfgParams["ipconfig0"] = "ip=" + net0IP.IP + "/" + strconv.Itoa(net0IP.Prefix)
 	}
-	plugged := false
-	serr := ps.SecureVM(ctx, vm.Node, vm.VMID)
-	if serr == nil && net0IP != nil { // SecureVM widened net0 to its subnet
-		serr = ps.SetIPFilter(ctx, vm.Node, vm.VMID, "net0", []string{net0IP.IP + "/32"})
+	if err = still(); err == nil {
+		err = ps.SecureVM(ctx, vm.Node, vm.VMID)
 	}
-	if serr == nil {
-		serr = ps.SetIPFilter(ctx, vm.Node, vm.VMID, "net1", []string{ip.IP + "/32"})
+	pin := func(nic, ip string) error {
+		if resume {
+			if err := still(); err != nil {
+				return err
+			}
+		}
+		return ps.SetIPFilter(ctx, vm.Node, vm.VMID, nic, []string{ip + "/32"})
 	}
-	if serr == nil {
-		plugged = true
-		serr = ps.SetLiveConfig(ctx, vm.Node, vm.VMID, cfgParams)
+	if err == nil && net0IP != nil { // SecureVM widened net0 to its subnet
+		err = pin("net0", net0IP.IP)
 	}
-	if serr != nil {
-		// Only an address no NIC was ever plugged with goes straight back. A NIC that the guest did not take is out of the
-		// config again, but the write of the addresses may have landed: the detach gives net0 its gateway back and frees
-		// the address once no NIC is there. Anything else may still land, and the address stays held until a detach.
-		if fresh && !plugged {
-			_ = h.publicIPs.ReleaseNIC(ctx, es.ID, cr.ExternalID, publicNIC)
-		} else if fresh && errors.Is(serr, pve.ErrTakenBack) {
+	if err == nil {
+		err = pin(publicNIC, ip.IP)
+	}
+	if err == nil {
+		err = still()
+	}
+	if err != nil {
+		if fresh { // Only our new allocation, and only before the first attempt to plug the NIC.
+			_ = h.publicIPs.release(ctx, pgdoc.M{"_id": ip.ID, "createdAt": *ip.CreatedAt, "projectId": proj.ID, "serverId": cr.ExternalID})
+		}
+		if errors.Is(err, pve.ErrOtherVM) {
+			return nil, false, err
+		}
+		return nil, false, pveVolumeErr(err)
+	}
+	if err := ps.SetLiveConfig(ctx, vm.Node, vm.VMID, cfgParams); err != nil {
+		// A NIC that the guest did not take is out of the config again, but the write of the addresses may have landed: the
+		// detach gives net0 its gateway back and frees the address once no NIC is there. Anything else may still land, and
+		// the address stays held until a detach.
+		if fresh && errors.Is(err, pve.ErrTakenBack) {
 			if err := h.pveDetachPublicNIC(ctx, ps, es, proj, vm, cr.ExternalID); err != nil {
 				slog.Error("public network: a refused attach keeps its address, detach it", "project", proj.ID, "server", cr.ExternalID, "ip", ip.IP, "err", err)
 			}
 		}
-		h.fail(w, pveVolumeErr(serr))
-		return true
+		return nil, false, pveVolumeErr(err)
 	}
-	seeded := pve.MediaServerID(vm.Tags) == ""
-	if seeded {
-		h.pveReseed(ctx, ps, es, proj.ID, cr.ExternalID, vm.Node)
-	}
-	h.pveRefreshServerRow(ctx, ps, proj, cr)
-	h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
-	httpx.OK(w, map[string]any{"result": map[string]any{"ip": ip.IP, "networkId": netID, "rebootRequired": seeded}})
-	return true
+	return finish(true)
 }
 
 // pveSubnetAction handles ADD_SUBNET / REMOVE_SUBNET / SET_SNAT on a NETWORK: a vnet holds several

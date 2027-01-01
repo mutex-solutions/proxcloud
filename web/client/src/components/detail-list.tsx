@@ -44,7 +44,8 @@ export function DetailItem({
 
 // A quiet icon button that copies `value`. It answers in place (a tick for a moment) and, where the
 // browser has no clipboard (plain http) or refuses, shows the value so it can be selected by hand.
-export function CopyButton({ value, label, className }: { value: string; label: string; className?: string }) {
+// secret: the message of a failure then leaves the value out.
+export function CopyButton({ value, label, className, secret }: { value: string; label: string; className?: string; secret?: boolean }) {
   const [copied, setCopied] = useState(false)
   const timer = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(timer.current), [])
@@ -66,7 +67,7 @@ export function CopyButton({ value, label, className }: { value: string; label: 
           window.clearTimeout(timer.current)
           timer.current = window.setTimeout(() => setCopied(false), 1500)
         } catch {
-          toast.error(`Couldn't copy. Select and copy it: ${value}`, { duration: 30000 })
+          toast.error(secret ? "Couldn't copy. Select it on the page and copy it." : `Couldn't copy. Select and copy it: ${value}`, { duration: 30000 })
         }
       }}
     >

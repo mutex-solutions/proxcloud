@@ -1,0 +1,23 @@
+schema: 1
+name: valkey
+version: 1.0.0
+title: Valkey
+summary: Run a private, password-protected Valkey server with data persisted to disk.
+stability: preview
+licences:
+  - {name: valkey-server, licence: BSD-3-Clause, url: https://valkey.io/}
+  - {name: unattended-upgrades, licence: GPL-2.0-or-later, url: https://packages.debian.org/trixie/unattended-upgrades}
+downloads: [deb.debian.org, security.debian.org]
+generated:
+  - {key: password, type: password, for: [server]}
+roles:
+  - name: server
+    image: debian-13
+    size: {vcpu: 1, memoryMiB: 1024, diskGiB: 10}
+    timeoutMinutes: 15
+    allow: [{from: project, protocol: tcp, port: 6379}]
+finish:
+  logins: [{label: Valkey, user: default, password: password}]
+  notes:
+    - Connect to port 6379 on the server's private address using the default user and the generated password.
+    - Every server in the project can reach this port. The password protects access; traffic is not encrypted.

@@ -40,7 +40,7 @@ def guest_files():
 
 
 def tests_in(path):
-    # Fuzz tests and examples too: go test runs them by the same -run pattern, so one not named TestLB runs nowhere.
+    # Fuzz tests and examples too: go test runs them by the same -run pattern, so a name without a shard runs nowhere.
     return re.findall(r"(?m)^func ((?:Test|Fuzz|Example)\w*)\(", path.read_text(encoding="utf-8"))
 
 
@@ -51,8 +51,8 @@ def shards_of(name):
 
 
 class GuestShardTests(unittest.TestCase):
-    def test_guest_files_hold_only_TestLB_tests_in_test_integration(self):
-        # A guest test runs only in go-guest, whose patterns all start with ^TestLB: any other name would run nowhere.
+    def test_guest_files_hold_only_TestLB_or_TestApp_tests_in_test_integration(self):
+        # A guest test runs only in go-guest, whose patterns start with ^TestLB or ^TestApp: any other name would run nowhere.
         files = guest_files()
         self.assertGreaterEqual(len(files), 8, "no guest file found: this test reads nothing")
         for path in files:
@@ -60,7 +60,7 @@ class GuestShardTests(unittest.TestCase):
             self.assertEqual(path.parent, ROOT / "test/integration", f"{rel}: go-guest runs ./test/integration only")
             self.assertRegex(path.read_text(encoding="utf-8"), r"(?m)^//go:build integration && guest$", rel)
             for name in tests_in(path):
-                self.assertTrue(name.startswith("TestLB"), f"{rel}: {name} has the guest tag and no shard runs it")
+                self.assertTrue(name.startswith(("TestLB", "TestApp")), f"{rel}: {name} has the guest tag and no shard runs it")
 
     def test_every_guest_test_is_in_exactly_one_shard_and_on_its_list(self):
         guests = {name for path in guest_files() for name in tests_in(path)}
@@ -80,6 +80,8 @@ class GuestShardTests(unittest.TestCase):
                      "TestLBApplianceServesWhatIsRecordedUDP", "TestLBXApplianceServesWhatIsRecorded"):
             self.assertEqual(len(shards_of(name)), 1, f"{name} matches the shards {shards_of(name)}")
         self.assertEqual(shards_of("TestPVEUDP"), [])
+        self.assertEqual(shards_of("TestAppGuest"), ["apps"])
+        self.assertEqual(shards_of("TestAppNewUDP"), ["apps"])
         # A shard of one test names it anchored at both ends, so that a longer name falls to the shard of the rest.
         self.assertEqual(shards_of("TestLBApplianceUDP"), ["udp-a"])
         self.assertEqual(shards_of("TestLBApplianceUDPX"), ["udp-b"])
@@ -88,7 +90,7 @@ class GuestShardTests(unittest.TestCase):
         for shard in SHARDS:
             # go test splits a pattern at every unbracketed slash into one pattern per subtest level: none here.
             self.assertNotIn("/", shard["run"] + shard["skip"], shard["shard"])
-            self.assertTrue(shard["run"].startswith("^TestLB"), shard["shard"])
+            self.assertTrue(shard["run"].startswith(("^TestLB", "^TestApp")), shard["shard"])
             if len(shard["expect"].split()) == 1 and shard["run"].endswith("$"):
                 self.assertEqual(shard["run"], "^%s$" % shard["expect"], shard["shard"])
 
@@ -98,7 +100,7 @@ class GuestShardTests(unittest.TestCase):
         self.assertFalse(job["strategy"]["fail-fast"])
         steps = {step.get("name"): step for step in job["steps"]}
         self.assertEqual(steps["Kernel IPVS for the UDP load balancer tests"]["run"], "sudo modprobe ip_vs")
-        run = steps["Real-guest load balancer tests (${{ matrix.shard }})"]["run"]
+        run = steps["Real-guest tests (${{ matrix.shard }})"]["run"]
         for part in ('-count="$COUNT"', '-timeout "$GO_TIMEOUT"', "-tags=integration,guest", '-run "$RUN" -skip "$SKIP"',
                      '| python3 .github/scripts/go_test_report.py --expect "$EXPECT"'):
             self.assertIn(part, run)
@@ -203,8 +205,9 @@ class DownloadTests(unittest.TestCase):
                 continue
             for func in re.split(r"(?m)^func ", path.read_text(encoding="utf-8"))[1:]:
                 for start in re.finditer(r"testcontainers\.(GenericContainer|Run)\(", func):
-                    if re.search(r"\bImage: +(\S+)|FromDockerfile:", func[start.end():])[0].split()[-1].startswith(("lbImage(", "lbInstallGuest(", "FromDockerfile")):
-                        continue  # the test builds it
+                    image = re.search(r"\bImage: +(\S+)|FromDockerfile:", func[start.end():])[0].split()[-1]
+                    if image.startswith(("lbImage(", "lbInstallGuest(", "appGuestImage(", "FromDockerfile")):
+                        continue  # the test or its CI shard builds it
                     pulled += 1
                     self.assertRegex(func[:start.start()], r'\b(pullImage|budgetAfterPull)\(t, |"docker", "pull"', f"{path.name}: {func[:60]}")
         self.assertGreaterEqual(pulled, 5)

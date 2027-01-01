@@ -42,6 +42,8 @@
 /api/v1/admin/admin-permissions/{userSub} DELETE PUT
 /api/v1/admin/admin-roles GET POST
 /api/v1/admin/admin-roles/{roleId} DELETE PUT
+/api/v1/admin/apps GET
+/api/v1/admin/apps/{name} PUT
 /api/v1/admin/audit GET=search_audit_log
 /api/v1/admin/audit/export GET
 /api/v1/admin/bank-transfer GET
@@ -485,6 +487,10 @@
 /api/v1/project/{id} DELETE GET=get_project
 /api/v1/project/{id}/access-tokens GET POST
 /api/v1/project/{id}/access-tokens/{tokenId} DELETE
+/api/v1/project/{id}/apps GET:read
+/api/v1/project/{id}/apps/check POST:manage
+/api/v1/project/{id}/apps/{rid} GET:read
+/api/v1/project/{id}/apps/{rid}/reveal POST:full
 /api/v1/project/{id}/baremetal GET:read POST:manage
 /api/v1/project/{id}/baremetal/offers GET:read
 /api/v1/project/{id}/baremetal/{server} DELETE:manage GET:read
