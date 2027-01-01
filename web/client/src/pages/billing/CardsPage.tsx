@@ -22,7 +22,7 @@ import type { CreditCard, Gateway } from "@/lib/types"
 import { useOnChange } from "@/lib/use-on-change"
 import { BillingSection } from "./BillingLayout"
 import { GatewaySelect } from "./NewCardDepositDialog"
-import { cardGateways, defaultGatewayId, errMsg, gatewaySlug, useCardElement } from "./cardGateways"
+import { cardGateways, confirmTransaction, defaultGatewayId, errMsg, useCardElement } from "./cardGateways"
 
 type AddCardResponse = {
   transactionId?: string
@@ -293,11 +293,10 @@ function AddCardDialog({
           payment_consent: { next_triggered_by: "merchant", merchant_trigger_reason: "unscheduled" },
         },
       })
-      // Finalize server-side (whitelisted callback: retrieves the intent, stores the card and
-      // releases the hold; throws here if the server couldn't finalize).
-      await apiFetch(`/callbacks/payment/${gatewaySlug(gateway)}/card/confirm/${setup.txnId}`)
-      toast.success("Card added")
-      onAdded()
+      if (await confirmTransaction(gateway, "card", setup.txnId)) {
+        toast.success("Card added")
+        onAdded()
+      }
       onOpenChange(false)
     } catch (e) {
       setError(errMsg(e))
@@ -324,7 +323,7 @@ function AddCardDialog({
         <div className="border bg-muted/30 p-3">
           <div ref={el.mountRef} />
         </div>
-        {shownError ? <p className="text-sm text-destructive">{shownError}</p> : null}
+        {shownError ? <p role="alert" className="text-sm text-destructive">{shownError}</p> : null}
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel

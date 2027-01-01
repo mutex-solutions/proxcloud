@@ -66,3 +66,22 @@ test("a plan that is offered to nobody says so and is repaired, the rest of it u
     { ...plan, accessMode: "PUBLIC", billingProfiles: [] },
   ])
 })
+
+test("an operator cannot create a contract above the monthly maximum", async ({ page }) => {
+  await open(page)
+  await page.getByRole("tab", { name: "Contracts" }).click()
+  await page.getByRole("button", { name: "Create contract" }).first().click()
+  const dialog = page.getByRole("dialog")
+  await dialog.getByLabel("Billing profile").click()
+  await page.getByRole("option").first().click()
+  await dialog.getByLabel("Savings plan").click()
+  await page.getByRole("option", { name: "Compute savings 12m" }).click()
+  await dialog.getByLabel("Duration").click()
+  await page.getByRole("option", { name: "12 months" }).click()
+  const create = dialog.getByRole("button", { name: "Create contract" })
+  await dialog.getByLabel("Committed / month").fill("10000")
+  await expect(create).toBeEnabled()
+  await dialog.getByLabel("Committed / month").fill("10000.01")
+  await expect(create).toBeDisabled()
+  await expect(dialog.getByRole("alert")).toContainText(/10,?000/)
+})

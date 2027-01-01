@@ -624,6 +624,22 @@ return `409` if a project with billable resources would move to a `NEW` profile 
 This includes sandboxes, builds, sandbox snapshots and functions. While a create or a suspension works on the project, or when
 the billing profile of the target organization changes during the move, the move can also return `409`; try it again later. [Billing](billing.md#10-suspension-lifecycle-dunning) describes the move rules.
 
+### Card and deposit confirmations
+
+`GET /api/v1/callbacks/payment/{gateway}/card/confirm/{transactionId}` requires permission to manage payment methods
+on the transaction's billing profile. `GET /api/v1/callbacks/payment/{gateway}/funds/confirm/{transactionId}` requires
+permission to add funds. The stored transaction determines the gateway. From v0.20.0, a `200` returns, for example,
+`{"data":{"status":"PENDING","message":"Payment is pending. Check your billing history before paying again."}}`
+instead of `{}`. Only `SUCCESS` confirms a saved card or a received payment. `PENDING` and `PROCESSING` are not final;
+`FAILED` and `CANCELLED` are not successes. Read the bill or savings contract separately to check its state.
+
+### Savings commitments
+
+`POST /api/v1/savings-contracts/{billingProfileId}` and `POST /api/v1/admin/savings-contracts/{billingProfileId}`
+require a positive `monthlyCommittedAmount`. The schedule matching `durationMonths` sets the inclusive monthly limit
+`maxAmount` for both upfront and monthly contracts. An amount above that limit returns `400`. An omitted limit leaves
+the term uncapped. Existing contracts keep their terms.
+
 ### Creating a resource once: `Idempotency-Key`
 
 `POST /api/v1/project/{id}/cloud` (every resource type) takes an optional request header `Idempotency-Key`: 1 to

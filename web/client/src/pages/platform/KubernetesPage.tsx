@@ -2469,13 +2469,13 @@ function ClusterDetail({
         {/* Edit node groups: prefilled rows → SET_NODE_GROUPS */}
         {editOpen && (
           <EditNodeGroupsDialog
-            initial={dataGroupsToRows(c)}
+            cluster={c}
             flavors={flavors}
             variants={variantsForVersion(current)}
             pluginOff={addonStates?.nvidiaDevicePlugin === false}
             onClose={() => setEditOpen(false)}
-            onSubmit={async (rows) => {
-              await act("SET_NODE_GROUPS", { nodeGroups: groupsToData(rows) })
+            onSubmit={async (rows, expected) => {
+              await act("SET_NODE_GROUPS", { nodeGroups: groupsToData(rows), expected })
               onPatch({ node_groups: rowsToSyncGroups(rows) })
               toast.success("Node groups update started")
               setEditOpen(false)
@@ -2706,15 +2706,18 @@ function OidcEditDialog({
 }
 
 function EditNodeGroupsDialog({
-  initial, flavors, variants, pluginOff, onClose, onSubmit,
+  cluster, flavors, variants, pluginOff, onClose, onSubmit,
 }: {
-  initial: NodeGroupRow[]
+  cluster: Cluster
   pluginOff: boolean
   flavors: FlavorOption[]
   variants: string[]
   onClose: () => void
-  onSubmit: (rows: NodeGroupRow[]) => Promise<void>
+  onSubmit: (rows: NodeGroupRow[], expected: { nodeGroups: Cluster[] }) => Promise<void>
 }) {
+  // Polling can change the live placement warnings, but not the draft's original read keys.
+  const [expected] = useState({ nodeGroups: cluster.node_groups })
+  const initial = dataGroupsToRows(cluster)
   const [groups, setGroups] = useState<NodeGroupRow[]>(initial)
   const [pending, setPending] = useState(false)
   const valid = groups.length > 0 && groups.every(groupValid)
@@ -2761,7 +2764,7 @@ function EditNodeGroupsDialog({
           <Button
             onClick={() => {
               setPending(true)
-              onSubmit(groups)
+              onSubmit(groups, expected)
                 .catch((e: Error) => toast.error(e.message))
                 .finally(() => setPending(false))
             }}

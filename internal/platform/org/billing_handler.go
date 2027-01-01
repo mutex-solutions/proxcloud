@@ -848,11 +848,24 @@ func (h *BillingHandler) stripeFundsConfirm(w http.ResponseWriter, r *http.Reque
 	if _, _, ok := h.requireRecordPermission(w, r, u, txn.BillingProfileID, rbac.BillingProfileAddFunds, notFound); !ok {
 		return
 	}
-	if _, err := h.addFunds.ProcessAddFunds(r.Context(), txnID); err != nil {
+	done, err := h.addFunds.ProcessAddFunds(r.Context(), txnID)
+	if err != nil {
 		fail(w, err)
 		return
 	}
-	httpx.Empty(w)
+	message := "Payment could not be confirmed."
+	switch done.Status {
+	case "SUCCESS":
+		message = "Payment received."
+	case "PENDING", "PROCESSING":
+		message = "Payment is pending. Check your billing history before paying again."
+	case "FAILED":
+		message = "Payment failed."
+	case "CANCELLED":
+		message = "Payment was cancelled."
+	}
+	// Gateway messages may contain private details. Return only the outcome and a public explanation.
+	httpx.OK(w, map[string]string{"status": done.Status, "message": message})
 }
 
 // addCard registers a card (SetupIntent) → client secret.
@@ -930,7 +943,14 @@ func (h *BillingHandler) stripeCardConfirm(w http.ResponseWriter, r *http.Reques
 	if txn.Status != "SUCCESS" && done.Status == "SUCCESS" { // this call saved the card, a repeat does not
 		h.logChange(u, o, audit.ActionCreate, "CREDIT_CARD", "", "", map[string]any{"transactionId": txnID, "billingProfileId": txn.BillingProfileID})
 	}
-	httpx.Empty(w)
+	message := "The card could not be saved for future payments."
+	switch done.Status {
+	case "SUCCESS":
+		message = "Card added."
+	case "PENDING":
+		message = "Card verification is pending. The card is not saved yet."
+	}
+	httpx.OK(w, map[string]string{"status": done.Status, "message": message})
 }
 
 // deleteCard finds the card by

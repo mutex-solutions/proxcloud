@@ -1058,3 +1058,31 @@ test("a template takes preparation settings from the provider of the row", async
   await page.getByRole("menuitem", { name: "Prepare" }).click()
   await expect(page.getByText("Coverage: 1/2 nodes")).toBeVisible()
 })
+
+test("a load balancer refresh does not replace a draft's original null lists", async ({ page }) => {
+  await page.clock.install()
+  const path = "/project/p1/cloud/load_balancer-b-lb-1"
+  const before = { listeners: null, pools: [{ name: "web", protocol: "tcp", algorithm: "roundrobin", members: null }] }
+  const lb = { name: "edge", ha: true, status: "ACTIVE", privateIp: "192.0.2.12", ...before }
+  const answers = { [path]: row("b", "LOAD_BALANCER", "lb-1", { loadbalancer: lb }) }
+  await open(page, "/p/p1/load-balancers/load_balancer-b-lb-1", answers)
+  await expect(page.getByRole("heading", { name: "edge" })).toBeVisible()
+  await page.getByRole("button", { name: "Add listener" }).click()
+  const port = page.getByLabel("Listener port")
+  await port.fill("8080")
+  Object.assign(lb, { statusMessage: "Refreshed", listeners: [{ port: 443, pool: "web" }], pools: [{ name: "web", protocol: "tcp", members: [] }] })
+  await page.clock.fastForward(16_000)
+  await expect(page.getByTestId("lb-status-message")).toHaveText("Refreshed")
+  const message = "The load balancer configuration changed."
+  const writes: unknown[] = []
+  await page.route(`${API}${path}/action`, (route) => {
+    const r = route.request()
+    if (r.method() !== "POST" || r.postDataJSON().action !== "UPDATE_CONFIG") return route.fallback()
+    writes.push(r.postDataJSON().data.expected)
+    return route.fulfill({ status: 409, headers: CORS, json: { errors: { code: 409, message } } })
+  })
+  await page.getByRole("button", { name: "Save configuration" }).click()
+  await expect(page.getByText(message)).toBeVisible()
+  await expect(port).toHaveValue("8080")
+  expect(writes).toEqual([before])
+})

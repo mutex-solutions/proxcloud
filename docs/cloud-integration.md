@@ -1698,7 +1698,9 @@ A resource created during a sync so keeps its row, its id and its line on the bi
   The scheduler runs it every 15 minutes (`scheduler.ServicesSyncSpec`).
 - `SyncOne(ctx, projectID, serviceID)` — the admin single-project leg. A blank
   `serviceID` syncs every attached service (gated on the project being
-  ENABLED); a specific `serviceID` syncs just that one.
+  ENABLED); a specific `serviceID` syncs just that one. In **Clients → Cloud resources**, open a resource and
+  choose **Open project to sync**, then **Sync** on the project page. The resource page shows the cached copy;
+  it cannot sync or delete a single resource. Use the customer console for resource deletion.
 
 There is no event-driven ingestion: Proxmox has no notification webhook in this
 design. Freshness between syncs comes from the write paths and the live refresh

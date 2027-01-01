@@ -17,7 +17,7 @@ Find them under **Billing → Savings plans**.
 1. Open **Billing → Savings plans**.
 2. Choose a plan from the catalog, which shows the plans offered to your billing profile, and read its discount schedule.
 3. Select a **duration** (in months) from the dropdown.
-4. Enter your **Monthly committed amount** in your billing currency.
+4. Enter your **Monthly committed amount** in your billing currency. If the term lists a monthly maximum, you can commit up to and including that amount, whether or not you pay upfront.
 5. Set the start: **This month** or **Next month**.
 6. Optionally tick **Pay upfront** for the upfront tiers — bear in mind a paid upfront contract can't be cancelled.
 7. Click **Purchase**. The contract shows up in your contracts table: **ACTIVE** without upfront payment, **PENDING_PAYMENT** with it.

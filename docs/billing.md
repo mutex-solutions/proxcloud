@@ -1181,6 +1181,11 @@ payment against a SENT bill (`POST /admin/bill/{id}/record-payment`, body `amoun
 `operationId`; MCP tool `record_bill_payment`). Issued bills carry a sequential invoice number
 (`INV-<year>-<seq>`); refunds produce a credit note.
 
+A successful HTTP response to a [confirmation](api.md#card-and-deposit-confirmations) means the portal checked the
+transaction, not that it succeeded. The console reports a saved card or a received payment only for `SUCCESS`.
+A card authorized without permission for future charges is not saved. A pending deposit may settle later; check
+**Billing → History → Account credits** before paying again.
+
 Payment gateways are `thirdPartyIntegration` docs (`billing/gateway.go`);
 `ListGateways` maps each enabled one to a `PaymentGatewayDTO`
 (`addCard`/`addFunds`/`metadata.publicKey`/`minDeposit`).
@@ -1562,7 +1567,8 @@ is a profile's accepted commitment. `CreateSavingsContract`:
    **`ACTIVE`** or **`PENDING_PAYMENT`**. The commitment must be positive. The check and the
    insert run under one lock (`WithNewSavingsContract`), for the operator's create too, so
    requests that arrive together make one contract.
-2. Match the schedule by `durationMonths`.
+2. Match the schedule by `durationMonths`. Both the customer and operator APIs return `400` for a monthly commitment above
+   that schedule's `maxAmount`. The maximum itself is allowed. Without a maximum there is no upper limit.
 3. Pick the discount from the upfront-or-no-upfront tiers: the **max** discount
    among tiers whose `startAmount ≤ monthlyCommittedAmount`.
 4. `startDate` = first of current or next month (`startDate` request =

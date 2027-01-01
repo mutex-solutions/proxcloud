@@ -5,7 +5,7 @@ const ISSUER = "http://localhost:8090/realms/proxcloud"
 const API = "http://localhost:8080/api/v1"
 const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" }
 
-async function openFunds(page: Page, summary: { status: string; [k: string]: unknown }, at = "billing/funds") {
+async function openFunds(page: Page, summary: { status: string; [k: string]: unknown }, at = "billing/funds", answers: Record<string, unknown> = {}) {
   await page.addInitScript(([key, user]) => { sessionStorage.setItem(key, user) }, [
     `oidc.user:${ISSUER}:proxcloud-ui`,
     JSON.stringify({ access_token: "at", token_type: "Bearer", scope: "openid", expires_at: Math.floor(Date.now() / 1000) + 3600, profile: { sub: "u-1", email: "pat@example.com" } }),
@@ -15,6 +15,7 @@ async function openFunds(page: Page, summary: { status: string; [k: string]: unk
     const request = route.request(), path = request.url().slice(API.length)
     const ok = (data: unknown) => route.fulfill({ headers: CORS, json: { data } })
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: CORS })
+    if (path in answers) return ok(answers[path])
     if (path === "/user") return ok({ id: "u-1", sub: "u-1", email: "pat@example.com" })
     if (path === "/project") return ok([{ id: "p1", name: "p1", status: "DISABLED", services: [] }])
     if (path === "/project/p1") return ok({ id: "p1", name: "p1", status: "DISABLED", services: [] })
@@ -74,3 +75,52 @@ for (const at of ["billing/funds", "billing/history", "org/billing"]) {
     })
   }
 }
+
+const gateway = { id: "gw", thirdParty: "Stripe", metadata: { publicKey: "fixture" }, addCard: true, addFunds: true }
+
+// The hosted form accepts the card. Only the portal knows if it was saved or the deposit settled.
+for (const kind of ["card", "funds"] as const) {
+  test(`${kind}: a successful browser authorization is not a successful transaction`, async ({ page }) => {
+    await page.route("https://js.stripe.com/**", (route) => route.fulfill({ contentType: "application/javascript", body: `
+      window.Stripe = () => ({
+        elements: () => ({ create: () => ({ mount() {}, unmount() {} }) }),
+        confirmCardSetup: async () => ({}), confirmCardPayment: async () => ({}),
+      })
+    ` }))
+    const card = kind === "card"
+    const message = card ? "The card could not be saved for future payments." : "Payment is pending."
+    await openFunds(page, { status: "ACTIVE", hasBillingDetails: true }, card ? "billing/cards" : "billing/funds", {
+      "/payment/bp/gateway": [gateway],
+      "/card/bp/add": { transactionId: "txn", metadata: { client_secret: "seti_fixture" } },
+      "/payment/deposit/bp": { transactionId: "txn", metadata: "fixture" },
+      [`/callbacks/payment/stripe/${kind}/confirm/txn`]: { status: card ? "FAILED" : "PENDING", message },
+    })
+    await page.getByRole("button", { name: card ? "Add card" : "Deposit with new card" }).first().click()
+    const dialog = page.getByRole("dialog")
+    await dialog.getByRole("button", { name: card ? "Save card" : /^Pay / }).click()
+    await expect((card ? dialog : page).getByText(message)).toBeVisible()
+    await expect(page.getByText(/Card added|Deposit succeeded/)).toHaveCount(0)
+  })
+}
+
+test("savings purchase enforces the maximum of the selected duration", async ({ page }) => {
+  const tiers = [{ startAmount: 1, discount: 10 }]
+  await openFunds(page, { status: "ACTIVE", hasBillingDetails: true }, "billing/savings", {
+    "/savings-plans?billingProfileId=bp": [{ id: "plan", name: "Compute", savingSchedule: [
+      { durationMonths: 12, maxAmount: 100, noUpfrontTiers: tiers }, { durationMonths: 24, noUpfrontTiers: tiers },
+    ] }],
+    "/savings-contracts/bp": [], "/savings-contracts/bp/plan/eligible": true,
+  })
+  await page.getByRole("button", { name: "Purchase" }).click()
+  const dialog = page.getByRole("dialog"), purchase = dialog.getByRole("button", { name: "Purchase" })
+  const input = dialog.getByLabel("Monthly committed amount")
+  await input.fill("100")
+  await expect(purchase).toBeEnabled()
+  await input.fill("100.01")
+  await expect(purchase).toBeDisabled()
+  await expect(dialog.getByRole("alert")).toContainText("100")
+  await expect(dialog.getByText(/Qualifies for/)).toHaveCount(0)
+  await dialog.getByRole("combobox").first().click()
+  await page.getByRole("option", { name: "24 months" }).click()
+  await expect(purchase).toBeEnabled()
+})

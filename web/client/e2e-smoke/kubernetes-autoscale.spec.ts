@@ -201,3 +201,20 @@ test("a cluster without an autoscaled group is not asked which nodes answer", as
   await expect(page.getByRole("button", { name: "Edit node groups" })).toBeVisible()
   await expect(page.getByRole("switch", { name: "Only fixed node groups answer for load balancer addresses" })).toHaveCount(0)
 })
+
+test("a node group added during editing is not part of the original baseline", async ({ page }) => {
+  await page.clock.install()
+  const before = autoscaled(1, 6, 2)
+  const message = "The node groups changed since they were read. Read the cluster again before updating."
+  const site = await open(page, before, DETAIL, { status: 409, message })
+  const dialog = await editor(page)
+  const max = dialog.getByLabel("Max", { exact: true })
+  await max.fill("7")
+  site.cluster.node_groups.push({ ...fixed(3), name: "new-workers" })
+  await page.clock.fastForward(61_000)
+  await expect(page.locator("td", { hasText: "new-workers" })).toBeAttached()
+  await dialog.getByRole("button", { name: "Apply changes" }).click()
+  await expect(page.getByText(message)).toBeVisible()
+  await expect(max).toHaveValue("7")
+  expect(site.writes[0].data.expected).toEqual({ nodeGroups: [before] })
+})

@@ -666,6 +666,14 @@
      "paymentGatewayId": {"type": "string", "description": "Preferred payment gateway; an empty string clears the preference."}
     }
    },
+   "PaymentConfirmation": {
+    "type": "object",
+    "required": ["status", "message"],
+    "properties": {
+     "status": {"type": "string", "description": "Stored transaction status. Only SUCCESS confirms completion. PENDING or PROCESSING means the outcome is not final."},
+     "message": {"type": "string", "description": "Public explanation without gateway details."}
+    }
+   },
    "AddFundsRequest": {
     "type": "object",
     "required": ["amount", "paymentGatewayId"],
@@ -762,7 +770,7 @@
     "required": ["durationMonths"],
     "properties": {
      "durationMonths": {"type": "integer"},
-     "maxAmount": {"type": "number"},
+     "maxAmount": {"type": "number", "description": "Inclusive monthly commitment limit for this term. No limit when absent."},
      "noUpfrontTiers": {"type": "array", "items": {"$ref": "#/components/schemas/SavingsPlanTier"}},
      "upfrontTiers": {"type": "array", "items": {"$ref": "#/components/schemas/SavingsPlanTier"}}
     }
@@ -7097,9 +7105,9 @@
     ],
     "responses": {
      "200": {
-      "description": "Card confirmation processed. Returns an empty JSON object, not a redirect.",
+      "description": "Card confirmation processed. Check data.status for the outcome.",
       "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
-      "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EmptySuccess"}}}
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/PaymentConfirmation"}}}}}
      },
      "400": {"$ref": "#/components/responses/Error"},
      "401": {"$ref": "#/components/responses/Unauthorized"},
@@ -7138,9 +7146,9 @@
     ],
     "responses": {
      "200": {
-      "description": "Deposit confirmation processed. Returns an empty JSON object, not a redirect.",
+      "description": "Deposit confirmation processed. Check data.status for the outcome.",
       "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
-      "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EmptySuccess"}}}
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/PaymentConfirmation"}}}}}
      },
      "400": {"$ref": "#/components/responses/Error"},
      "401": {"$ref": "#/components/responses/Unauthorized"},
@@ -17510,6 +17518,7 @@
    },
    "post": {
     "operationId": "postSavingsContractsByBillingProfileId",
+    "description": "The monthly commitment must be positive and cannot exceed the selected term's maxAmount when set (400).",
     "parameters": [{"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}}],
     "responses": {
      "200": {

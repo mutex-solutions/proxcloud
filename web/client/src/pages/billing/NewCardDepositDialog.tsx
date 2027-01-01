@@ -14,7 +14,7 @@ import type { Gateway } from "@/lib/types"
 import { useOnChange } from "@/lib/use-on-change"
 import { WaitingTransferWarning } from "./BankTransferPanel"
 import type { DepositResponse } from "./bankTransfers"
-import { defaultGatewayId, gatewayLabel, gatewaySlug, errMsg, useCardElement } from "./cardGateways"
+import { confirmTransaction, defaultGatewayId, gatewayLabel, errMsg, useCardElement } from "./cardGateways"
 
 export function GatewaySelect({
   gateways, value, onChange, disabled,
@@ -100,9 +100,11 @@ export function NewCardDepositDialog({
     setError(null)
     try {
       await el.confirm({ clientSecret: intent.clientSecret, intentId: intent.intentId })
-      await apiFetch(`/callbacks/payment/${gatewaySlug(gateway)}/funds/confirm/${intent.txnId}`)
-      toast.success(billId ? "Bill paid" : savingsContractId ? "Savings contract activated" : `Deposit succeeded — charged ${intent.charge} (incl. tax)`)
-      onDone()
+      if (await confirmTransaction(gateway, "funds", intent.txnId)) {
+        // A successful deposit may become credit instead of settling the bill or activating the contract.
+        toast.success(billId || savingsContractId ? "Payment received" : `Deposit succeeded — charged ${intent.charge} (incl. tax)`)
+        onDone()
+      }
       onOpenChange(false)
     } catch (e) {
       setError(errMsg(e))
@@ -134,7 +136,7 @@ export function NewCardDepositDialog({
             {billId || savingsContractId ? null : <> {fmtMoney(amount, currency)} of it becomes account credit.</>}
           </p>
         ) : null}
-        {shownError ? <p className="text-sm text-destructive">{shownError}</p> : null}
+        {shownError ? <p role="alert" className="text-sm text-destructive">{shownError}</p> : null}
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel

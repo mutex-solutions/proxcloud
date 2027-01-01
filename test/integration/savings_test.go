@@ -90,6 +90,35 @@ func savingsPlanDoc(t *testing.T) pgdoc.M {
 	}}}
 }
 
+func TestSavingsContractMonthlyMaximum(t *testing.T) {
+	f := newAuthzFixture(t)
+	org.NewBillingHandler(f.orgSvc, f.orgPolicy, f.billing, nil, nil, nil, nil, nil, "", user.NewRepo(f.db), nil).Routes(f.router)
+	orgID := f.org("shop", map[string]string{"owner": rbac.RoleOwner})
+	const iss, cid = "https://kc/realms/master", "admin"
+	admin := newAdminRouter(f.db, iss, cid, nil)
+	op := &httpx.RequestContext{Sub: "op", Issuer: iss, Azp: cid}
+	for _, bp := range []string{"customer", "operator"} {
+		mustInsert(t, f.db, "billingProfile", pgdoc.M{"_id": bp, "organizationId": orgID, "currency": "USD", "status": "ACTIVE"})
+	}
+	for _, tc := range []struct {
+		amount  string
+		limited bool
+		want    int
+	}{{"100.01", true, 400}, {"100", true, 200}, {"100.01", false, 200}} {
+		plan := savingsPlanDoc(t)
+		if tc.limited {
+			plan["savingSchedule"].([]any)[0].(pgdoc.M)["maxAmount"] = decimalOf(t, "100")
+		}
+		id := mustInsertID(t, f.db, "savingsPlan", plan)
+		body := `{"savingsPlanId":"` + id + `","durationMonths":12,"monthlyCommittedAmount":` + tc.amount + `,"paidUpfront":true,"startDate":"CURRENT_MONTH"}`
+		code, answer := f.do("owner", http.MethodPost, "/savings-contracts/customer", body)
+		w := doAdmin(admin, op, http.MethodPost, "/admin/savings-contracts/operator", body)
+		if code != tc.want || w.Code != tc.want || tc.want == 400 && (!strings.Contains(answer, "100") || !strings.Contains(w.Body.String(), "100")) {
+			t.Errorf("%+v: customer %d %s; operator %d %s", tc, code, answer, w.Code, w.Body)
+		}
+	}
+}
+
 // Two contracts of one plan would add up their discounts: of creates that arrive together, the customer's and the
 // operator's, one makes a contract and the others are told that there is one.
 func TestSavingsContractsCreatedTogetherAreOne(t *testing.T) {

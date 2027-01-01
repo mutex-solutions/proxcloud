@@ -641,7 +641,9 @@ function CreateContractDialog({ plans, onClose, onSaved }: { plans: SavingsPlan[
     onError: (e: Error) => toast.error(e.message),
   })
 
-  const canSubmit = bpId && planId && duration && amount !== "" && !Number.isNaN(parseFloat(amount))
+  const max = selectedPlan?.savingSchedule?.find((s) => String(s.durationMonths) === duration)?.maxAmount
+  const aboveMax = max != null && Number(amount) > Number(max)
+  const canSubmit = bpId && planId && duration && Number(amount) > 0 && !aboveMax
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
@@ -712,12 +714,15 @@ function CreateContractDialog({ plans, onClose, onSaved }: { plans: SavingsPlan[
               <Input
                 id="sc-amount"
                 type="number"
+                max={max}
+                aria-invalid={aboveMax}
                 min="0"
                 step="any"
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
                 placeholder="100"
               />
+              {aboveMax && <p role="alert" className="text-sm text-destructive">The monthly maximum for this term is {max}.</p>}
             </div>
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

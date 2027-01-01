@@ -255,7 +255,8 @@ function Permitted({ pid, permission, children }: { pid: string; permission: str
 }
 
 export function AppShell() {
-  const { pid = "" } = useParams()
+  const params = useParams()
+  const { pid = "" } = params
   const auth = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
@@ -477,7 +478,8 @@ export function AppShell() {
               />
             ) : (
               <LocationContext.Provider value={selection}>
-                <Outlet key={at} />
+                {/* A draft belongs to one project and route target, even when both rows are cached in this location. */}
+                <Outlet key={JSON.stringify([at, params])} />
               </LocationContext.Provider>
             )}
           </div>

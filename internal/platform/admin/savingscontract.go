@@ -106,22 +106,13 @@ func (h *Handler) savingsContractCreate(w http.ResponseWriter, r *http.Request) 
 	}
 	endDate := startDate.AddDate(0, req.DurationMonths, 0)
 
-	// schedule lookup by durationMonths → 400 "No schedule found for the given duration".
-	var schedule *billing.SavingsPlanSchedule
-	for i := range plan.SavingSchedule {
-		if plan.SavingSchedule[i].DurationMonths == req.DurationMonths {
-			schedule = &plan.SavingSchedule[i]
-			break
-		}
-	}
-	if schedule == nil {
-		httpx.WriteError(w, httpx.BadRequest("No schedule found for the given duration"))
-		return
-	}
-
 	monthly := decimal.Zero
 	if req.MonthlyCommittedAmount != nil {
 		monthly = *req.MonthlyCommittedAmount
+	}
+	schedule, err := plan.ScheduleForCommitment(req.DurationMonths, monthly)
+	if httpx.WriteError(w, err) {
+		return
 	}
 	discountRate, derr := savingsContractDiscountRate(req.PaidUpfront, schedule, monthly)
 	if derr != nil {
@@ -131,23 +122,21 @@ func (h *Handler) savingsContractCreate(w http.ResponseWriter, r *http.Request) 
 
 	// Build the stored doc (omit blank optional strings; targets is copied from the plan's targets).
 	doc := pgdoc.M{
-		"billingProfileId": billingProfileID,
-		"savingsPlanId":    plan.ID,
-		"status":           billing.SavingsStatusActive,
-		"durationMonths":   req.DurationMonths,
-		"startDate":        startDate,
-		"endDate":          endDate,
-		"discountRate":     discountRate,
-		"paidUpfront":      req.PaidUpfront,
+		"billingProfileId":       billingProfileID,
+		"savingsPlanId":          plan.ID,
+		"status":                 billing.SavingsStatusActive,
+		"durationMonths":         req.DurationMonths,
+		"monthlyCommittedAmount": monthly,
+		"startDate":              startDate,
+		"endDate":                endDate,
+		"discountRate":           discountRate,
+		"paidUpfront":            req.PaidUpfront,
 	}
 	if plan.Name != "" {
 		doc["savingsPlanName"] = plan.Name
 	}
 	if plan.Targets != nil {
 		doc["targets"] = plan.Targets
-	}
-	if req.MonthlyCommittedAmount != nil {
-		doc["monthlyCommittedAmount"] = *req.MonthlyCommittedAmount
 	}
 	// ACTIVE at once means the operator took the money outside the portal: the contract records who says so.
 	if req.PaidUpfront {

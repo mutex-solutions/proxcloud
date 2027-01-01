@@ -70,7 +70,7 @@ export function resourceCreatedAt(cr: CloudResourceRow): string | undefined {
 // left of it is a server like any other. Until there is an answer the name is the id, and there is no page to link.
 export type ResourceCluster = { name: string; id?: string; serviceId?: string }
 const clusterIdOf = (r: CloudResourceRow) => r.data?.server?.k8sCluster as string | undefined
-const projectOf = (r: CloudResourceRow) => r.project?.id ?? r.projectId
+export const projectOf = (r: CloudResourceRow) => r.project?.id ?? r.projectId
 export function useResourceCluster(rows: CloudResourceRow[], readAt: number): (r: CloudResourceRow) => ResourceCluster | undefined {
   const ids = [...new Set(rows.map(clusterIdOf).filter(Boolean))].sort().join()
   const path = "/admin/cloud-resource?type=KUBERNETES_CLUSTER"

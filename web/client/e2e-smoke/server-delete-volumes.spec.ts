@@ -74,7 +74,9 @@ async function serve(page: Page, baseURL: string, expected: string[], reply = as
     for (const project of projects) {
       const pid = project.id, projectPath = `/project/${pid}`
       if (path === projectPath) return ok(project)
-      if (path === `/init/${pid}`) return ok({ id: pid, menu: { items: { compute: { enabled: true } } }, features: {} })
+      if (path === `/init/${pid}`) return ok({ id: pid, menu: { items: { compute: { enabled: true } } }, features: { svc: ["serverRebuild"] } })
+      if (path === `/search/${pid}`) return ok(rows.filter((r) => r.projectId === pid).map((data) => ({ type: "SERVER", data })))
+      if (path === `${projectPath}/cloud/action` && request.postDataJSON().action === "PUBLIC_IMAGES") return ok({ result: [{ id: "os", name: "Linux" }] })
       if (path === `${projectPath}/resource-types`) return ok([{ ...LOCATION, provider: "proxmox", resourceTypes: ["SERVER"] }])
       if (path === `${projectPath}/resource`) {
         return ok(url.searchParams.get("type") === "SERVER" ? rows.filter((r) => r.projectId === pid && !deleted.has(target(r))) : [])
@@ -274,3 +276,27 @@ for (const destination of [second, twin]) {
     }
   })
 }
+
+test("Back to a cached server closes another server's rebuild draft", async ({ page, baseURL }) => {
+  await serve(page, baseURL!, [])
+  const actions: string[] = []
+  page.on("request", (r) => {
+    if (r.method() === "POST" && /\/cloud\/[^/]+\/action$/.test(r.url())) actions.push(r.postDataJSON().action)
+  })
+  await page.goto(detailPath(second))
+  await expect(page.getByRole("heading", { name: second.name })).toBeVisible()
+  await page.keyboard.press("Control+k")
+  await page.getByRole("option", { name: /web-01/ }).click()
+  await expect(page.getByRole("heading", { name: first.name })).toBeVisible()
+  await page.getByRole("button", { name: "More actions" }).click()
+  await page.getByRole("menuitem", { name: "Rebuild" }).click()
+  const dialog = page.getByRole("dialog", { name: "Rebuild server" })
+  await dialog.getByRole("combobox").click()
+  await page.getByRole("option", { name: "Linux" }).click()
+  await expect(dialog.getByRole("button", { name: "Rebuild" })).toBeEnabled()
+  await expect.soft(dialog).toContainText(first.name)
+  await page.goBack()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole("heading", { name: second.name })).toBeVisible()
+  expect(actions).toEqual([])
+})
