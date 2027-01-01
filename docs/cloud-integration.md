@@ -784,8 +784,8 @@ printf '%s  %s\n' "$iso_sha" "$download/pc-migrate.iso" | sha256sum --check --st
   count it as enforced, and a VM that takes the vmid without a server create
   (an image, a worker of a Kubernetes cluster) keeps the record until a pass
   sees the other uuid.
-  A project whose inventory is not trusted in that pass (a VM id with an
-  unknown seed record, [server-seed-safety.md](server-seed-safety.md)) returns
+  A project whose inventory is not trusted in that pass (a server with a start-up
+  CD write without a known end, [server-seed-safety.md](server-seed-safety.md)) returns
   from the pass before this check, so its recorded servers are neither read nor
   repaired. Refused on a worker node and a load balancer's VM (`EgressTarget`),
   and `deny` while `firewallEnforced` is not ok.

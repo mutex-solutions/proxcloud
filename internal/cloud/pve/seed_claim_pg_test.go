@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
@@ -180,5 +181,26 @@ func TestSeedCDGoesInAnyOrderOfTheStoresLists(t *testing.T) {
 				t.Fatalf("a changed store: %v, %d deletes, %+v", err, deleted, row)
 			}
 		})
+	}
+}
+
+// An address is not given back while a start-up CD write of a VM in the cluster is open. The write of an earlier VM of that
+// number is none of them.
+func TestAddressReleaseWaitsForTheVMsOwnSeedWrite(t *testing.T) {
+	repo := NewSeedArtifactRepo(holderPG(t))
+	old := &cloud.CloudResource{ProjectID: "p1", Type: cloud.TypeServer, ExternalID: "101", Data: map[string]any{vmUUIDKey: "00000000-0000-4000-8000-000000000101"}}
+	for uuid, free := range map[string]bool{
+		"00000000-0000-4000-8000-0000000000ff": true,
+		"00000000-0000-4000-8000-000000000103": false,
+		"":                                     false,
+	} {
+		if err := repo.col.Upsert(t.Context(), "a", pgdoc.M{"serviceId": "svc", "serverId": "103", "vmUuid": uuid, "mutationPending": true, "state": "prepared"}); err != nil {
+			t.Fatal(err)
+		}
+		s, _ := fakeVMInventoryService(t, []ClusterResource{{Type: "qemu", VMID: 103, Node: "n1", Pool: "pc-p1", Name: "own"}}, map[int]VMConfig{}, wholeClusterRoutes)
+		s.SeedArtifacts = repo
+		if err := s.ProveVMAndAddressUnused(t.Context(), "p1", old, "198.51.100.3"); (err == nil) != free {
+			t.Errorf("open write of VM %q: %v", uuid, err)
+		}
 	}
 }

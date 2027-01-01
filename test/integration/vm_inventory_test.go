@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -950,6 +951,81 @@ func TestVMInventoryDurableUnknownAndRestoreVetoes(t *testing.T) {
 				exactVMRow(t, repo, old)
 			}
 		})
+	}
+}
+
+// An unfinished start-up CD write holds the inventory of its own VM, not that of the next server with the number. An entry
+// that does not name its VM holds both.
+func TestVMInventorySeedWriteHoldsItsOwnVM(t *testing.T) {
+	for name, tc := range map[string]struct {
+		entry pgdoc.M
+		held  bool
+	}{
+		"another VM": {pgdoc.M{"vmUuid": "99999999-9999-4999-8999-999999999999"}, false},
+		"this VM":    {pgdoc.M{"vmUuid": "11111111-1111-4111-8111-111111111111"}, true},
+		"no UUID":    {pgdoc.M{}, true},
+	} {
+		for _, typ := range []string{cloud.TypeServer, cloud.TypeVolume} {
+			t.Run(name+"/"+typ, func(t *testing.T) {
+				ctx := t.Context()
+				db := freshPG(t)
+				repo := cloud.NewRepo(db)
+				old := vmCached(t, db, typ)
+				s := vmTestService(t, &vmInventoryWire{})
+				s.SeedArtifacts = pve.NewSeedArtifactRepo(db)
+				for k, v := range map[string]any{"_id": "left", "serviceId": "s", "serverId": "101", "projectId": "other", "mutationPending": true, "state": "prepared"} {
+					tc.entry[k] = v
+				}
+				mustInsert(t, db, "pveSeedArtifact", tc.entry)
+				st, err := providers.Reconcile(ctx, vmProvider(s, typ), repo, "s", time.Now().UTC())
+				if !tc.held {
+					if got, rerr := repo.FindByID(ctx, old.ID); err != nil || rerr != nil || got == nil || !got.UpdatedAt.After(*old.UpdatedAt) {
+						t.Fatalf("the row was not updated: %+v %v, %+v %v", st, err, got, rerr)
+					}
+					return
+				}
+				var unknown *cloud.InventoryUntrustedError
+				if !errors.As(err, &unknown) || !strings.Contains(err.Error(), "seed journal") || strings.Contains(err.Error(), "visibility") {
+					t.Fatalf("%+v %v", st, err)
+				}
+				exactVMRow(t, repo, old)
+			})
+		}
+	}
+}
+
+// What the operator reads in the log of the meter and of the sync names the repair of an open start-up CD write, and no other.
+func TestSyncNamesTheRepairOfAnOpenSeedWrite(t *testing.T) {
+	ctx := t.Context()
+	db := freshPG(t)
+	repo := cloud.NewRepo(db)
+	vmCached(t, db, cloud.TypeServer)
+	s := vmTestService(t, &vmInventoryWire{})
+	s.SeedArtifacts = pve.NewSeedArtifactRepo(db)
+	mustInsert(t, db, "pveSeedArtifact", pgdoc.M{"_id": "left", "serviceId": "s", "serverId": "101", "mutationPending": true, "state": "prepared"})
+	mustInsert(t, db, "project", pgdoc.M{"_id": "p", "name": "fixture", "status": "ENABLED", "services": []any{pgdoc.M{"serviceId": "s"}}})
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "s", "name": "fixture", "type": "CLOUD", "status": "PUBLIC", "config": pgdoc.M{"provider": "proxmox", "region": "r"}})
+	var logs bytes.Buffer
+	j := syncjob.New(project.NewRepo(db), externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("k")), repo, slog.New(slog.NewTextHandler(&logs, nil))).
+		WithProxmoxFactory(func(*externalservice.ExternalService) (*pve.Service, error) { return s, nil })
+	for name, run := range map[string]func(context.Context) (int, error){"meter": j.RunPVEState, "sync": j.Run} {
+		logs.Reset()
+		if _, err := run(ctx); err != nil {
+			t.Fatal(name, err)
+		}
+		said := 0
+		for line := range strings.Lines(logs.String()) {
+			if !strings.Contains(line, "unresolved seed mutation") {
+				continue
+			}
+			said++
+			if !strings.Contains(line, "seed journal") || strings.Contains(line, "visibility") {
+				t.Errorf("%s: %s", name, line)
+			}
+		}
+		if said == 0 {
+			t.Errorf("%s: no warning of the open write:\n%s", name, logs.String())
+		}
 	}
 }
 

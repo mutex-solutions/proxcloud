@@ -37,6 +37,7 @@ type standaloneSeeds struct {
 	cluster, held, lock           bool // a named cluster; VM 101 is there and hidden from the token; VM 100 is locked
 	configReads                   atomic.Int32
 	onVMList, onISORead, onDelete func(context.Context)
+	task                          func() (status int, exit string) // how a task's status reads
 }
 
 func artifactPVE(t *testing.T, db *pgdoc.DB, site *standaloneSeeds) (*pve.Service, *atomic.Int32, *atomic.Int32, func()) {
@@ -183,7 +184,15 @@ func artifactPVE(t *testing.T, db *pgdoc.DB, site *standaloneSeeds) (*pve.Servic
 		reply(w, "UPID:n1:0:0:0:imgcopy::t:")
 	})
 	mux.HandleFunc("/api2/json/nodes/n1/tasks/", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, map[string]any{"status": "stopped", "exitstatus": "OK"})
+		exit := "OK"
+		if site != nil && site.task != nil {
+			var status int
+			if status, exit = site.task(); status != 0 {
+				http.Error(w, "no answer", status)
+				return
+			}
+		}
+		reply(w, map[string]any{"status": "stopped", "exitstatus": exit})
 	})
 	srv := httptest.NewServer(mux)
 	svc, err := pve.NewService(pve.Config{APIURL: srv.URL, TokenID: "t", Secret: "s"}, "svc", "pc-")
@@ -835,6 +844,93 @@ func TestSeedSourceSurvivesAllLinkedArtifactFailures(t *testing.T) {
 	}
 }
 
+// The sync records how the removal of a CD ended whose wait was cut, also after the process died in it, and the open write
+// of another VM with the number keeps no CD. replica: the removal lost its lock, and the sync of another replica records the
+// end before the wait fails. The late failure changes nothing then.
+func TestReconcileInterruptedSeedRemoval(t *testing.T) {
+	const ours, theirs = "142a9407-bb39-4159-b3a1-da7c0c01a100", "142A9407-BB39-4159-B3A1-DA7C0C01A999"
+	for _, tc := range []struct {
+		name, exit, state string
+		template, replica bool
+	}{
+		{name: "deleted", exit: "OK", state: "deleted"},
+		{name: "emptied", exit: "OK", state: "emptied", template: true},
+		{name: "failed", exit: "unable to unlink", state: "cleanup-pending"},
+		{name: "deleted, by another replica", exit: "OK", state: "deleted", replica: true},
+		{name: "emptied, by another replica", exit: "OK", state: "emptied", template: true, replica: true},
+		{name: "failed, seen by another replica", exit: "unable to unlink", state: "prepared", replica: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			db := freshPG(t)
+			var syncing atomic.Bool
+			var other func()
+			site := &standaloneSeeds{templateOnly: tc.template, task: func() (int, string) {
+				if syncing.Load() {
+					return 0, tc.exit
+				}
+				if tc.replica {
+					other()
+				}
+				return http.StatusInternalServerError, ""
+			}}
+			svc, deletes, uploads, done := artifactPVE(t, db, site)
+			sync := func() {
+				syncing.Store(true)
+				defer syncing.Store(false)
+				if err := svc.ReconcileSeedUploads(ctx); err != nil {
+					t.Error(err)
+				}
+			}
+			other = func() {
+				if _, err := db.Pool.Exec(ctx, `SELECT pg_terminate_backend(a.pid) FROM pg_stat_activity a JOIN pg_locks l ON a.pid=l.pid WHERE a.datname=current_database() AND a.pid<>pg_backend_pid() AND l.locktype='advisory' AND l.granted`); err != nil {
+					t.Error(err)
+				}
+				sync()
+			}
+			defer done()
+			a, err := svc.SeedArtifacts.Prepare(ctx, svc.C, pve.SeedArtifact{ServiceID: "svc", Node: "n1", ServerID: "100", VMUUID: ours}, "iso")
+			if err != nil {
+				t.Fatal(err)
+			}
+			old := time.Now().Add(-48 * time.Hour)
+			if _, err := db.C("pveSeedArtifact").SetByID(ctx, a.ID, pgdoc.M{"isoSize": 65536, "isoCTime": 1000, "createdAt": old, "noRefsAt": old.Add(time.Hour)}, nil); err != nil {
+				t.Fatal(err)
+			}
+			mustInsert(t, db, "pveSeedArtifact", pgdoc.M{"_id": "next", "serviceId": "svc", "serverId": "100", "vmUuid": theirs, "mutationPending": true, "state": "prepared"})
+			if err := svc.DeleteSeedVolume(ctx, "n1", a.Volume); !errors.Is(err, pve.ErrSeedCleanupPending) || deletes.Load()+uploads.Load() != 1 {
+				t.Fatalf("removal: %v, %d deletes, %d uploads", err, deletes.Load(), uploads.Load())
+			}
+			get := func() (row pve.SeedArtifact) {
+				t.Helper()
+				if ok, err := db.C("pveSeedArtifact").Get(ctx, a.ID, &row); err != nil || !ok {
+					t.Fatal(ok, err)
+				}
+				return row
+			}
+			if !tc.replica {
+				left := get()
+				if !left.MutationPending || left.RemoveTask == "" || left.Claim == "" {
+					t.Fatalf("the journal does not hold the removal: %+v", left)
+				}
+				mustInsert(t, db, "pveSeedOperation", pgdoc.M{"_id": "svc", "serviceId": "svc", "claim": left.Claim, "owner": ""})
+				sync()
+			}
+			if row := get(); row.MutationPending || row.RemoveTask != "" || row.State != tc.state || row.NoRefsAt != nil || strings.Contains(row.LastReason, "operator") {
+				t.Fatalf("after the sync: %+v", row)
+			}
+			if err := svc.SeedArtifacts.Locked(ctx, "svc", func(context.Context) error { return nil }); err != nil {
+				t.Fatalf("the next seed write of the provider: %v", err)
+			}
+			for uuid, want := range map[string]bool{ours: false, strings.ToLower(theirs): true, "": true} {
+				if held, err := svc.SeedArtifacts.ServerMutationUnknown(ctx, "svc", "100", uuid); err != nil || held != want {
+					t.Errorf("VM %q held: %v, want %v, %v", uuid, held, want, err)
+				}
+			}
+		})
+	}
+}
+
 func TestSeedRecoveryPinBlocksEarlierAndLaterGenerations(t *testing.T) {
 	ctx := context.Background()
 	db := freshPG(t)
@@ -1213,14 +1309,14 @@ func TestReconcileInterruptedSeedUpload(t *testing.T) {
 			if _, err := svc.AttachSeedISO(ctx, "n1", 7, "iso", pve.Seed{MetaData: "instance-id: test"}, pve.SeedArtifact{VMUUID: initialUUID}); err == nil {
 				t.Fatal("upload unexpectedly finished")
 			}
-			if pending, err := svc.SeedArtifacts.ServerMutationUnknown(ctx, "svc", "7"); err != nil || pending == tc.refused {
+			if pending, err := svc.SeedArtifacts.ServerMutationUnknown(ctx, "svc", "7", "ours"); err != nil || pending == tc.refused {
 				t.Fatalf("after upload: pending=%v, want %v, err=%v", pending, !tc.refused, err)
 			}
 			reconciling.Store(true)
 			if err := svc.ReconcileSeedUploads(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if pending, err := svc.SeedArtifacts.ServerMutationUnknown(ctx, "svc", "7"); err != nil || pending == tc.wantClear {
+			if pending, err := svc.SeedArtifacts.ServerMutationUnknown(ctx, "svc", "7", "ours"); err != nil || pending == tc.wantClear {
 				t.Fatalf("after sync: pending=%v, want %v, err=%v", pending, !tc.wantClear, err)
 			}
 		})
@@ -1359,7 +1455,7 @@ func TestReconcileInterruptedSeedAttachment(t *testing.T) {
 			if err == nil {
 				t.Fatal("the attachment unexpectedly finished")
 			}
-			if pending, err := svc.SeedArtifacts.ServerMutationUnknown(ctx, "svc", "7"); err != nil || pending == tc.alive {
+			if pending, err := svc.SeedArtifacts.ServerMutationUnknown(ctx, "svc", "7", "ours"); err != nil || pending == tc.alive {
 				t.Fatalf("before the sync: pending=%v, err=%v", pending, err)
 			}
 			if !tc.alive { // a holder that died there leaves its claim too
@@ -1377,7 +1473,7 @@ func TestReconcileInterruptedSeedAttachment(t *testing.T) {
 			if tc.wantClear && tc.owner == "" && free != nil || (!tc.wantClear || tc.owner != "") && !errors.Is(free, pve.ErrSeedOperationPending) {
 				t.Fatalf("the next seed write of the provider: %v", free)
 			}
-			if pending, err := svc.SeedArtifacts.ServerMutationUnknown(ctx, "svc", "7"); err != nil || pending == tc.wantClear {
+			if pending, err := svc.SeedArtifacts.ServerMutationUnknown(ctx, "svc", "7", "ours"); err != nil || pending == tc.wantClear {
 				t.Fatalf("after the sync: pending=%v, want %v, err=%v", pending, !tc.wantClear, err)
 			}
 			rows, err := svc.SeedArtifacts.ForSeed(ctx, "svc", "source")
@@ -1401,7 +1497,7 @@ func TestSyncJobReconcilesInterruptedSeedUpload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pending, err := svc.SeedArtifacts.ServerMutationUnknown(ctx, svc.ServiceID, "7"); err != nil || !pending {
+	if pending, err := svc.SeedArtifacts.ServerMutationUnknown(ctx, svc.ServiceID, "7", ""); err != nil || !pending {
 		t.Fatalf("before sync: pending=%v, want true, err=%v", pending, err)
 	}
 	es := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("k"))

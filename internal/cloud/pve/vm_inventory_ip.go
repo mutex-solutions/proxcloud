@@ -51,12 +51,6 @@ func (s *Service) ProveVMAndAddressUnused(ctx context.Context, project string, o
 		if err := s.C.vmInventoryPermission(ctx, "/vms/"+strconv.Itoa(r.VMID), "VM.Audit", false); err != nil {
 			return err
 		}
-		if s.SeedArtifacts != nil {
-			pending, err := s.SeedArtifacts.ServerMutationUnknown(ctx, s.ServiceID, strconv.Itoa(r.VMID))
-			if err != nil || pending {
-				return vmInventoryError(cloud.TypeServer, old.ExternalID, "unknown seed attachment can use allocation", err)
-			}
-		}
 		if s.HolderOperations != nil {
 			prefix, ok := strings.CutPrefix(r.Pool, s.PoolPrefix)
 			if !ok || prefix == "" {
@@ -70,6 +64,12 @@ func (s *Service) ProveVMAndAddressUnused(ctx context.Context, project string, o
 		cfg, err := s.inventoryCurrentConfig(ctx, r.Node, r.VMID, "")
 		if err != nil {
 			return vmInventoryError(cloud.TypeServer, old.ExternalID, "global IP reference configuration unreadable", err)
+		}
+		if s.SeedArtifacts != nil {
+			pending, err := s.SeedArtifacts.ServerMutationUnknown(ctx, s.ServiceID, strconv.Itoa(r.VMID), vmConfigUUID(cfg))
+			if err != nil || pending {
+				return seedMutationError(cloud.TypeServer, old.ExternalID, "unknown seed attachment can use allocation", err)
+			}
 		}
 		for key, val := range cfg {
 			if !numberedConfigKey(key, "ipconfig") {

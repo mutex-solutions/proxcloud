@@ -266,13 +266,6 @@ func (h *Handler) pveWriteSeed(ctx context.Context, ps *pve.Service, es *externa
 }
 
 func (h *Handler) pveWriteSeedLocked(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, s *ServerSeed, base string) error {
-	unknown, err := h.seeds.artifacts.ServerMutationUnknown(ctx, es.ID, s.ServerID)
-	if err != nil {
-		return err
-	}
-	if unknown {
-		return fmt.Errorf("seed mutation outcome is unknown; operator reconciliation required")
-	}
 	var current ServerSeed
 	if s.readInstanceID != "" {
 		found, err := h.seeds.col.Get(ctx, s.ID, &current)
@@ -290,6 +283,13 @@ func (h *Handler) pveWriteSeedLocked(ctx context.Context, ps *pve.Service, es *e
 	cfg, err := ps.VMConfigOf(ctx, s.Node, vmid, s.vmUUID)
 	if err != nil {
 		return err
+	}
+	unknown, err := h.seeds.artifacts.ServerMutationUnknown(ctx, es.ID, s.ServerID, cfg.UUID())
+	if err != nil {
+		return err
+	}
+	if unknown {
+		return fmt.Errorf("an earlier write to this server's start-up CD has no known end; check its pending entry in the seed journal (pveSeedArtifact)")
 	}
 	if s.readInstanceID != "" && s.Mode == seedModeISO {
 		// VMIDs are reusable, including within one project. The existing source
