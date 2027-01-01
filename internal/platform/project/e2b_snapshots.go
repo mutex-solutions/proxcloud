@@ -572,11 +572,10 @@ func (h *Handler) finishSnapshot(ctx context.Context, c *e2bCaller, t *sandboxTe
 	case st.Status != sandbox.BuildReady && st.Status != sandbox.BuildError:
 		return false, nil
 	}
-	h.captureBuildArchive(ctx, c, t, b)
-	logs := b.Logs
+	capture := terminalBuildCapture(ctx, c, t, b, st)
 	reg := strings.TrimRight(c.ss.Config().TemplateRegistry, "/")
 	ft, changed, err := h.finishBuild(ctx, t.ProjectID, t.ID, b.BuildID, func(ft *sandboxTemplateDoc, fb *templateBuild) {
-		fb.Logs = logs
+		capture(fb)
 		if st.Status == sandbox.BuildReady {
 			fb.Status = sandbox.BuildReady
 			fb.Image = fmt.Sprintf("%s/%s/%s@%s", reg, ft.ProjectID, ft.ID, st.Digest)

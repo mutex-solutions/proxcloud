@@ -1323,7 +1323,6 @@ func (h *Handler) syncBuildPod(ctx context.Context, c *e2bCaller, t *sandboxTemp
 		}
 		return bl.Logs
 	}
-	logs := bl.Logs
 	if data, err := c.ss.BuildData(ctx, bl.BuildID); err == nil && data != nil {
 		if cr := h.e2bRow(ctx, c, sandbox.BuildResourceID(bl.BuildID)); cr != nil {
 			cr.Data = data
@@ -1332,10 +1331,11 @@ func (h *Handler) syncBuildPod(ctx context.Context, c *e2bCaller, t *sandboxTemp
 			}
 		}
 	}
-	if st.Status == sandbox.BuildReady || st.Status == sandbox.BuildError {
+	if !buildTerminal(bl) && st.Pod.Terminal() {
+		capture := terminalBuildCapture(ctx, c, t, bl, st)
 		reg := strings.TrimRight(c.ss.Config().TemplateRegistry, "/")
 		ft, _, err := h.finishBuild(ctx, t.ProjectID, t.ID, bl.BuildID, func(ft *sandboxTemplateDoc, b *templateBuild) {
-			b.Logs = logs
+			capture(b)
 			b.Status, b.Reason, b.Step = st.Status, st.Reason, st.Step
 			if st.Status == sandbox.BuildReady {
 				b.Image = fmt.Sprintf("%s/%s/%s@%s", reg, ft.ProjectID, ft.ID, st.Digest)
@@ -1349,7 +1349,7 @@ func (h *Handler) syncBuildPod(ctx context.Context, c *e2bCaller, t *sandboxTemp
 		}
 		adoptBuild(t, bl, ft)
 	}
-	return logs
+	return bl.Logs
 }
 
 // adoptBuild copies the recorded state of bl (and the tags) from the template as saved into the caller's copy, so a
