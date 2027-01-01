@@ -25,7 +25,7 @@ func (h *Handler) ReconcileRunnerListener(ctx context.Context, project, pool str
 	ctx, cancel := context.WithTimeout(ctx, 110*time.Second)
 	defer cancel()
 	s := runners.NewStore(h.cloud.DB())
-	return s.WithListener(ctx, project, pool, func(work context.Context, p runners.Pool) (err error) {
+	return h.withRunnerGitHubListener(ctx, s, project, pool, func(work context.Context, p runners.Pool) (err error) {
 		var a runners.Admission
 		defer func() {
 			// A pass that failed for another reason says nothing about the room at the site.
@@ -47,7 +47,7 @@ func (h *Handler) ReconcileRunnerListener(ctx context.Context, project, pool str
 		}()
 		// Always progress already-authorized provider cleanup, even if the
 		// GitHub proof has since expired or the App has been uninstalled.
-		if err := h.reconcileListenerVMs(work, s, p, false); err != nil {
+		if err := h.reconcileListenerVMs(work, s, p, false, false); err != nil {
 			return err
 		}
 		p, err = s.Get(work, project, pool)
@@ -132,7 +132,7 @@ func (h *Handler) ReconcileRunnerListener(ctx context.Context, project, pool str
 		if err != nil {
 			return err
 		}
-		if err := h.reconcileListenerVMs(work, s, p, p.State == runners.Active); err != nil {
+		if err := h.reconcileListenerVMs(work, s, p, p.State == runners.Active, false); err != nil {
 			return err
 		}
 		return h.dispatchRunnerSlot(work, s, p, a, set)
@@ -213,7 +213,7 @@ func runnerReceiveTimeout(p runners.Pool, vms []runners.VM, effective int, turn 
 	return turn
 }
 
-func (h *Handler) reconcileListenerVMs(ctx context.Context, s *runners.Store, p runners.Pool, prepare bool) error {
+func (h *Handler) reconcileListenerVMs(ctx context.Context, s *runners.Store, p runners.Pool, prepare, hostOnly bool) error {
 	vms, err := s.VMs(ctx, p.ProjectID, p.ID, false)
 	if err != nil {
 		return err
@@ -221,12 +221,12 @@ func (h *Handler) reconcileListenerVMs(ctx context.Context, s *runners.Store, p 
 	now := time.Now().UTC()
 	var first error
 	for _, v := range vms {
-		if !runnerListenerVMWork(p, v, prepare, now) &&
+		if !runnerListenerVMWork(p, v, prepare, now) && (hostOnly ||
 			!(runnerRuntimeOwnsVM(v) && (v.State == runners.Idle || v.State == runners.Busy)) &&
-			!(prepare && h.managedRunnersEnabled() && v.State == runners.Starting) {
+				!(prepare && h.managedRunnersEnabled() && v.State == runners.Starting)) {
 			continue
 		}
-		err := h.ReconcileRunnerVM(ctx, p.ProjectID, p.ID, v.ID)
+		err := h.reconcileRunnerVM(ctx, p.ProjectID, p.ID, v.ID, false, hostOnly)
 		h.logHeldRunner(ctx, p.ID, v.ID, err)
 		if errors.Is(err, runners.ErrVMPending) || errors.Is(err, runners.ErrBlocked) || errors.Is(err, runners.ErrConflict) {
 			continue // one unproven generation must not stall other VMs
@@ -340,7 +340,7 @@ func (h *Handler) dispatchRunnerSlot(ctx context.Context, s *runners.Store, p ru
 			return err
 		}
 		if candidate != "" {
-			err := h.reconcileRunnerVM(ctx, p.ProjectID, p.ID, candidate, true)
+			err := h.reconcileRunnerVM(ctx, p.ProjectID, p.ID, candidate, true, false)
 			if errors.Is(err, runners.ErrVMPending) || errors.Is(err, runners.ErrBlocked) {
 				return nil
 			}
@@ -390,7 +390,7 @@ func (h *Handler) ReconcileRunnerScaleSet(ctx context.Context, project, pool str
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	s := runners.NewStore(h.cloud.DB())
-	return s.WithListener(ctx, project, pool, func(work context.Context, p runners.Pool) error {
+	return h.withRunnerGitHubListener(ctx, s, project, pool, func(work context.Context, p runners.Pool) error {
 		if err := s.VerifySetQuiescent(work, p); err != nil {
 			return err
 		}

@@ -145,11 +145,41 @@ func TestRunnerControllerRetryAfterSharedButOrdinaryFailuresAreLocal(t *testing.
 	if err := s.addPage([]PoolWork{a, b, c}, now, interval); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.take(now, 4); !reflect.DeepEqual(got, []PoolWork{c}) {
+	bHost := b
+	bHost.HostOnly = true
+	if got := s.take(now, 4); !reflect.DeepEqual(got, []PoolWork{bHost, c}) {
 		t.Fatalf("did not share the provider delay or blocked other installation: %+v", got)
 	}
+	s.finish(now, interval, passResult{bHost, nil})
+	s.finish(now, interval, passResult{c, nil})
+	clock := now.Add(time.Minute)
+	if err := s.addPage([]PoolWork{a}, clock, interval); err != nil {
+		t.Fatal(err)
+	}
+	aHost := a
+	aHost.HostOnly = true
+	if got := s.take(clock, 4); !reflect.DeepEqual(got, []PoolWork{aHost}) {
+		t.Fatalf("did not dispatch the deadline check during the provider hold: %+v", got)
+	}
+	f := runtimeFixture(t)
+	f.v.State, f.v.Runtime, f.v.RunnerID, f.v.Attachment = Busy, Registered, 42, f.a
+	f.v.Job = &Job{Deadline: clock}
+	err := ReconcileRuntimeHost(t.Context(), f.p, f.v, f, func(_, next VM) error {
+		f.v = next
+		return nil
+	}, func() time.Time { return clock })
+	if !errors.Is(err, ErrVMPending) || f.clean != 1 || f.v.State != Removing || f.releases != 0 {
+		t.Fatalf("job cutoff did not trigger host cleanup while retaining registration: %v, VM %s, cleanup %d", err, f.v.State, f.clean)
+	}
+	s.finish(clock, interval, passResult{aHost, nil})
+	if err := s.addPage([]PoolWork{a}, clock.Add(interval), interval); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.take(clock.Add(interval), 4); len(got) != 0 {
+		t.Fatalf("host work was not bounded: %+v", got)
+	}
 	at := now.Add(8 * time.Minute)
-	if err := s.addPage([]PoolWork{a, b, c}, at, interval); err != nil {
+	if err := s.addPage([]PoolWork{a, b}, at, interval); err != nil {
 		t.Fatal(err)
 	}
 	if got := s.take(at, 4); !reflect.DeepEqual(got, []PoolWork{a, b}) {

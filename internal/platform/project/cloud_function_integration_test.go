@@ -81,6 +81,8 @@ type fnCluster struct {
 	// count after a scale change: the Deployment controller has not observed the new replica count yet. The rest of
 	// the status follows the spec.
 	staleReady map[string]int
+	// afterDeploymentList runs once after copying the Deployments, outside the lock.
+	afterDeploymentList func()
 	// nsCreated is when a namespace was made, as the cluster tells it (absent = it tells none).
 	nsCreated map[string]time.Time
 	// hold makes EnsureNamespace wait until so many callers are in it at once (or 3 s pass), then lets them all go:
@@ -387,6 +389,9 @@ func (c *fnCluster) ApplyCR(_ context.Context, _, _, plural string, obj map[stri
 func (c *fnCluster) GetCR(_ context.Context, _, _, _, ns, name string) (map[string]any, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := c.called("GetCR"); err != nil {
+		return nil, err
+	}
 	return cloneObj(c.deps[ns+"/"+name]), nil
 }
 func (c *fnCluster) DeleteCR(_ context.Context, _, _, _, ns, name string) error {
@@ -463,13 +468,19 @@ func (c *fnCluster) ListCRs(_ context.Context, _, _, _, ns, _ string) ([]map[str
 }
 func (c *fnCluster) ListCRsAllNamespaces(_ context.Context, _, _, _, _ string) ([]map[string]any, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if err := c.called("ListCRsAllNamespaces"); err != nil {
+		c.mu.Unlock()
 		return nil, err
 	}
 	var out []map[string]any
 	for _, v := range c.deps {
 		out = append(out, cloneObj(v))
+	}
+	after := c.afterDeploymentList
+	c.afterDeploymentList = nil
+	c.mu.Unlock()
+	if after != nil {
+		after()
 	}
 	return out, nil
 }

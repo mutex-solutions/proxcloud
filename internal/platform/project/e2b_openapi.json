@@ -2133,7 +2133,7 @@
   },
   "/sandboxes/{sandboxID}": {
    "delete": {
-    "description": "Kill a sandbox",
+    "description": "Kill a sandbox\n\nProxCloud: for a retained pause, 204 follows snapshot cleanup and billing archival. If cleanup fails, 503 leaves the discard pending; repeat the same DELETE.",
     "parameters": [
      {
       "$ref": "#/components/parameters/sandboxID"
@@ -2157,6 +2157,9 @@
      },
      "500": {
       "$ref": "#/components/responses/500"
+     },
+     "503": {
+      "$ref": "#/components/responses/503"
      }
     },
     "security": [

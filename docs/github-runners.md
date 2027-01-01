@@ -683,7 +683,9 @@ only a verified offline, non-busy registration is eligible. Lookups that fail
 or disagree keep the reservation. A removal without a clear answer is asked for again only
 while GitHub lists the same runner ID as not busy: an ID never names another runner. At the
 hard cutoff a GitHub outage does not extend VM life, but the slot and address
-stay held until registration and VM/disk absence are proven. These paths have
+stay held until registration and VM/disk absence are proven. A GitHub-requested retry delay
+holds the controller's GitHub calls for that installation across API replicas and restarts. During the wait,
+the controller still checks local job and VM deadlines without contacting GitHub. These paths have
 only fake-provider evidence; no live runner is offered.
 
 ### The runner image

@@ -491,6 +491,22 @@ func (o *ociRegistry) tagNames(ctx context.Context, repo string) ([]string, erro
 	return slices.DeleteFunc(list.Tags, func(tag string) bool { return !registry.ValidTag(tag) }), err
 }
 
+// completeTagNames is for deletion decisions, where a partial list is not evidence of absence.
+func (o *ociRegistry) completeTagNames(ctx context.Context, repo string) ([]string, error) {
+	var list struct {
+		Name string   `json:"name"`
+		Tags []string `json:"tags"`
+	}
+	hdr, err := o.getJSON(ctx, "/v2/"+repo+"/tags/list", "", &list)
+	if err != nil {
+		return nil, err
+	}
+	if list.Name != repo || len(hdr.Values("Link")) != 0 || slices.ContainsFunc(list.Tags, func(tag string) bool { return !registry.ValidTag(tag) }) {
+		return nil, errors.New("incomplete registry tag listing")
+	}
+	return list.Tags, nil
+}
+
 // manifestDigests returns one digest per validated tag or digest, empty for a 404.
 func (o *ociRegistry) manifestDigests(ctx context.Context, repo string, refs []string) ([]string, error) {
 	digests := make([]string, len(refs))
@@ -949,16 +965,37 @@ func (h *Handler) registryCleanups() *pgdoc.Store { return h.cloud.DB().C("regis
 // function has come to need it, and forgets c. The parts go too: once the index is gone nothing names them, and their layers
 // would fill the quota until the registry's clean-up takes images without a tag.
 func (h *Handler) cleanRegistryImage(ctx context.Context, reg *ociRegistry, host string, c *registryCleanup) (deleted bool, err error) {
-	tags, err := reg.tagged(ctx, c.Repository)
-	if err != nil && !isOCIStatus(err, http.StatusNotFound) {
+	names, err := reg.completeTagNames(ctx, c.Repository)
+	if isOCIStatus(err, http.StatusNotFound) {
+		// A removed repository needs no cleanup. A missing listing alone does not prove that.
+		digests, err := reg.manifestDigests(ctx, c.Repository, c.Digests)
+		if err != nil {
+			return false, err
+		}
+		if slices.ContainsFunc(digests, func(d string) bool { return d != "" }) {
+			return false, errors.New("registry manifest exists without a repository listing")
+		}
+		_, err = h.registryCleanups().DeleteByID(ctx, c.ID)
 		return false, err
+	}
+	if err != nil {
+		return false, err
+	}
+	digests, err := reg.manifestDigests(ctx, c.Repository, names)
+	if err != nil {
+		return false, err
+	}
+	if slices.Contains(digests, "") {
+		return false, errors.New("registry tag could not be resolved")
 	}
 	needs, err := h.registryNeeds(ctx, host, c.ProjectID)
 	if err != nil {
 		return false, err
 	}
-	named := func(digest string) bool {
-		return slices.ContainsFunc(tags, func(t registryTag) bool { return t.digest == digest })
+	named := func(digest string) bool { return slices.Contains(digests, digest) }
+	tags := make([]registryTag, len(names))
+	for i, tag := range names {
+		tags[i] = registryTag{tag, digests[i]}
 	}
 	if slices.ContainsFunc(needs, func(n registryNeed) bool {
 		return n.importAttempt != "" && n.repository == c.Repository && slices.Contains(c.Digests, n.digest)

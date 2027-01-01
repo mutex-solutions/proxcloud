@@ -19,6 +19,7 @@ package project
 
 import (
 	"archive/tar"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/subtle"
@@ -53,9 +54,10 @@ const (
 	// autoPauseParallel: pauses the job runs at once (each holds a capture stream and an assembly pod).
 	autoPauseParallel = 4
 
-	pausedPausing  = "pausing"  // the capture is stored, its image is being assembled: the sandbox still runs
-	pausedStopping = "stopping" // the image is ready, the sandbox is being deleted
-	pausedResuming = "resuming"
+	pausedPausing    = "pausing"  // the capture is stored, its image is being assembled: the sandbox still runs
+	pausedStopping   = "stopping" // the image is ready, the sandbox is being deleted
+	pausedResuming   = "resuming"
+	pausedDiscarding = "discarding" // a delete must finish snapshot cleanup; never resume or replace it
 	// pauseLease: a pause's driver (finishPause) renews its lease every pauseRenew; one left to lapse is a stopped
 	// portal's, and the autoPause tick takes the pause over (redrivePauses).
 	pauseLease = 2 * time.Minute
@@ -95,7 +97,7 @@ type pausedSandbox struct {
 	Saved      map[string]any `json:"saved"`      // the CR as it was (sandbox.SavedSandbox)
 	PausedAt   *time.Time     `json:"pausedAt"`
 	// State is "" once paused, "pausing" while its image is assembled (the sandbox runs), "stopping" while the sandbox
-	// is deleted, "resuming" while a resume brings it back.
+	// is deleted, "resuming" while a resume brings it back, and "discarding" until snapshot cleanup succeeds.
 	// LeaseUntil bounds a transition: an expired one is a crashed caller's, and the record counts as paused again (or,
 	// for a pause, as never paused).
 	State           string     `json:"state,omitempty"`
@@ -218,8 +220,10 @@ func (h *Handler) updatePaused(ctx context.Context, projectID, id string, fn fun
 }
 
 // lockPaused serialises every transition of one sandbox id, also before its record exists.
+func pausedLockKey(id string) string { return "sandbox_paused:" + id }
+
 func (h *Handler) lockPaused(tc context.Context, id string) error {
-	return h.sbPaused.DB().LockXact(tc, "sandbox_paused:"+id)
+	return h.sbPaused.DB().LockXact(tc, pausedLockKey(id))
 }
 
 // waitGone waits until the sandbox's CR is gone (a pause or a kill deleting it), so a resume never starts while the
@@ -607,6 +611,22 @@ func (h *Handler) finishSnapshot(ctx context.Context, c *e2bCaller, t *sandboxTe
 // start. Exact duplicate immutable images count once (max captured layer bytes);
 // distinct retained digests remain additive. Physical registry pruning stays HOLD.
 func (h *Handler) snapshotStorageRow(ctx context.Context, c *e2bCaller, t *sandboxTemplateDoc) {
+	// The build can finish while discard runs. Never publish a charge after
+	// deleteTemplate has frozen the owner and begun to archive its row.
+	err := h.sbTemplates.DB().WithTx(ctx, func(tc context.Context) error {
+		var cur sandboxTemplateDoc
+		found, err := h.sbTemplates.GetForUpdate(tc, t.ID, &cur)
+		if err != nil || !found || cur.Deleting || cur.ProjectID != t.ProjectID || cur.ServiceID != t.ServiceID {
+			return err
+		}
+		return h.writeSnapshotStorageRow(tc, c, &cur)
+	})
+	if err != nil {
+		slog.Error("e2b: snapshot storage row could not be saved", "template", t.ID)
+	}
+}
+
+func (h *Handler) writeSnapshotStorageRow(ctx context.Context, c *e2bCaller, t *sandboxTemplateDoc) error {
 	kind := "snapshot"
 	if t.Internal {
 		kind = "pause"
@@ -614,51 +634,64 @@ func (h *Handler) snapshotStorageRow(ctx context.Context, c *e2bCaller, t *sandb
 	now := time.Now().UTC()
 	size := templateStoredSize(t) // retained build history may name one physical digest repeatedly
 	data := map[string]any{"name": t.Name, "kind": kind, "sizeGB": float64(size) / (1 << 30), "createdAt": now.Format(time.RFC3339)}
-	if cr, _ := h.cloud.FindByServiceIDAndExternalID(ctx, c.es.ID, t.ID); cr != nil && cr.ProjectID == c.proj.ID {
+	cr, err := h.cloud.FindByServiceIDAndExternalID(ctx, c.es.ID, t.ID)
+	if err != nil {
+		return err
+	}
+	if cr != nil {
+		if cr.ProjectID != c.proj.ID || cr.Type != cloud.TypeSandboxSnapshot {
+			return errors.New("snapshot usage row belongs to another resource")
+		}
 		if prev, _ := cr.Data["createdAt"].(string); prev != "" {
 			data["createdAt"] = prev
 		}
 		cr.Data, cr.UpdatedAt = data, &now
-		if _, err := h.cloud.Update(ctx, cr); err != nil {
-			slog.Error("e2b: snapshot storage row", "template", t.ID, "err", err)
-		}
-		return
+		_, err := h.cloud.Update(ctx, cr)
+		return err
 	}
 	region := c.proj.ServiceRegion(c.es.ID)
 	if region == "" {
 		region = c.es.SandboxRegion()
 	}
-	if _, err := h.cloud.Insert(ctx, &cloud.CloudResource{ServiceID: c.es.ID, Region: region, ProjectID: c.proj.ID,
-		Type: cloud.TypeSandboxSnapshot, ExternalID: t.ID, Data: data, CreatedAt: &now, UpdatedAt: &now}); err != nil {
-		slog.Error("e2b: snapshot storage row", "template", t.ID, "err", err)
-	}
+	_, err = h.cloud.Insert(ctx, &cloud.CloudResource{ServiceID: c.es.ID, Region: region, ProjectID: c.proj.ID,
+		Type: cloud.TypeSandboxSnapshot, ExternalID: t.ID, Data: data, CreatedAt: &now, UpdatedAt: &now})
+	return err
 }
 
 // dropSnapshot removes a snapshot template: its record, assembly pod, layer and storage billing (deleteTemplate).
 // The image stays in the registry while anything runs from it; the prune takes it after that.
-func (h *Handler) dropSnapshot(ctx context.Context, c *e2bCaller, templateID string) {
-	if h.sbTemplates == nil || templateID == "" {
-		return
+func (h *Handler) dropSnapshot(ctx context.Context, c *e2bCaller, templateID string) error {
+	if templateID == "" {
+		return nil
 	}
-	t, err := h.loadTemplate(ctx, c.templates(), templateID)
-	if err != nil || t == nil {
-		return
+	if h.sbTemplates == nil {
+		return errors.New("snapshot store not available")
 	}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
+	var t sandboxTemplateDoc
+	found, err := h.sbTemplates.Get(cleanup, templateID, &t)
+	if err != nil || !found {
+		return err // template removal follows archival, so a completed cleanup can be retried
+	}
+	if t.ProjectID != c.proj.ID || cmp.Or(t.ServiceID, c.es.ID) != c.es.ID || t.ServiceID == "" && c.several || !t.Internal || t.Kind != "snapshot" {
+		return errors.New("snapshot ownership could not be verified")
+	}
 	// Internal snapshot teardown owns the terminal assembly worker even if its
 	// output archive was awaiting recapture. Remove it before its last DB owner.
 	for _, b := range t.Builds {
 		if buildPinActive(b) {
-			return
+			return errBuildPinState
 		}
 		if err := c.ss.DeleteBuild(cleanup, b.BuildID); err != nil {
-			return
+			return err
 		}
 	}
-	if err := h.deleteTemplate(cleanup, c.ss, t); err != nil {
-		slog.Error("e2b: drop snapshot", "template", templateID, "err", err)
+	if err := h.deleteTemplate(cleanup, c.ss, &t); err != nil {
+		slog.Error("e2b: drop snapshot failed", "template", templateID)
+		return err
 	}
+	return nil
 }
 
 // ---- pause / resume --------------------------------------------------------------------------------------------
@@ -696,8 +729,8 @@ func (h *Handler) pauseSandbox(ctx context.Context, c *e2bCaller, id string) err
 	if err := h.snapshotsOn(c); err != nil {
 		return err
 	}
-	if p := h.callerPaused(ctx, c, id); p != nil && (p.State == "" || p.leased(time.Now())) {
-		if p.State == pausedResuming {
+	if p := h.callerPaused(ctx, c, id); p != nil && (p.State == "" || p.State == pausedDiscarding || p.leased(time.Now())) {
+		if p.State == pausedResuming || p.State == pausedDiscarding {
 			return errSandboxBusy
 		}
 		return errAlreadyPaused // also while pausing: autoPause runs every minute, it must not capture again
@@ -726,7 +759,7 @@ func (h *Handler) pauseSandbox(ctx context.Context, c *e2bCaller, id string) err
 		switch {
 		case found && cur.ProjectID != c.proj.ID:
 			return sandbox.ErrNotFound
-		case found && cur.leased(now):
+		case found && (cur.State == pausedDiscarding || cur.leased(now)):
 			return errSandboxBusy
 		case found && cur.State == "":
 			return errAlreadyPaused
@@ -1248,7 +1281,7 @@ func (h *Handler) resumePaused(ctx context.Context, c *e2bCaller, p *pausedSandb
 				dctx := context.WithoutCancel(ctx)
 				var tpl string
 				if err := h.updatePaused(dctx, c.proj.ID, p.ID, func(cur *pausedSandbox) (bool, error) {
-					if cur.State == "" || cur.leased(time.Now()) {
+					if cur.State != pausedPausing && cur.State != pausedStopping || cur.leased(time.Now()) {
 						return false, errPauseMoved
 					}
 					if cur.AbuseGuard != nil && c.ss.OriginalSourceAlive(dctx, cur.AbuseGuard.Sample) != nil {
@@ -1270,7 +1303,7 @@ func (h *Handler) resumePaused(ctx context.Context, c *e2bCaller, p *pausedSandb
 				return h.awaitResumed(ctx, c, p.ID)
 			}
 			_ = h.updatePaused(ctx, c.proj.ID, p.ID, func(cur *pausedSandbox) (bool, error) {
-				if !cur.leased(time.Now()) {
+				if (cur.State == pausedPausing || cur.State == pausedStopping) && !cur.leased(time.Now()) {
 					cur.State, cur.LeaseUntil = "", nil
 				}
 				return false, nil
@@ -1706,6 +1739,8 @@ func (h *Handler) claimResume(ctx context.Context, projectID string, p *pausedSa
 	err = h.updatePaused(ctx, projectID, p.ID, func(cur *pausedSandbox) (bool, error) {
 		now := time.Now().UTC()
 		switch {
+		case cur.State == pausedDiscarding:
+			return false, errSandboxBusy
 		case cur.ResumeUncertain:
 			out = claimJoined
 			return false, nil
@@ -1763,21 +1798,40 @@ func (h *Handler) awaitResumed(ctx context.Context, c *e2bCaller, id string) (ma
 	}
 }
 
-// killPaused removes a paused sandbox: its record, then its snapshot (E2B kill of a paused sandbox); the caller then
-// kills a sandbox that still runs (a pause still assembling). busy while a resume, or a pause deleting its sandbox,
-// holds it.
+// killPaused commits the discard intent before touching the snapshot. A repeated delete can finish cleanup after
+// a failed request or restart. The caller then kills a sandbox that still runs (a pause still assembling).
 func (h *Handler) killPaused(ctx context.Context, c *e2bCaller, p *pausedSandbox) error {
-	err := h.updatePaused(ctx, c.proj.ID, p.ID, func(cur *pausedSandbox) (bool, error) {
-		if cur.ResumeUncertain || cur.State != pausedPausing && cur.leased(time.Now()) { // a pause still assembling ends here; its sandbox runs
-			return false, errSandboxBusy
-		}
-		return true, nil
-	})
-	if err != nil && !errors.Is(err, sandbox.ErrNotFound) {
-		return err
+	sameSnapshot := func(cur *pausedSandbox) bool {
+		return cur.TemplateID == p.TemplateID && cmp.Or(cur.ServiceID, c.es.ID) == c.es.ID
 	}
-	h.dropSnapshot(ctx, c, p.TemplateID)
-	return nil
+	// Use the pause lock across both commits, but do not hold a DB transaction during provider cleanup.
+	return h.sbPaused.DB().WithAdvisoryLockWait(ctx, pausedLockKey(p.ID), false, time.Second, func(work context.Context) error {
+		err := h.updatePaused(work, c.proj.ID, p.ID, func(cur *pausedSandbox) (bool, error) {
+			if !sameSnapshot(cur) || cur.ResumeUncertain || cur.State != pausedPausing && cur.leased(time.Now()) {
+				return false, errSandboxBusy
+			}
+			cur.State, cur.LeaseUntil = pausedDiscarding, nil
+			return false, nil
+		})
+		if errors.Is(err, sandbox.ErrNotFound) {
+			return nil // another request already advanced it; do not clean up from the stale read
+		}
+		if err != nil {
+			return err
+		}
+		if err := work.Err(); err != nil {
+			return err
+		}
+		if err := h.dropSnapshot(work, c, p.TemplateID); err != nil {
+			return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Snapshot cleanup did not finish; retry the delete.")
+		}
+		return h.updatePaused(work, c.proj.ID, p.ID, func(cur *pausedSandbox) (bool, error) {
+			if !sameSnapshot(cur) || cur.State != pausedDiscarding {
+				return false, errSandboxBusy
+			}
+			return true, nil
+		})
+	})
 }
 
 // deleteProjectPaused forgets every paused sandbox of the project on the sandbox provider serviceID (project
