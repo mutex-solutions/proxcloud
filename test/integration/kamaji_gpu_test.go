@@ -1682,9 +1682,7 @@ func TestGPUQuotaAfterAFailedClusterCreate(t *testing.T) {
 	annotations["proxcloud.io/cluster-create-operation"] = "op"
 	r.set("cloudResource", row.ID, pgdoc.M{"data.cluster.status": "CREATE_UNCONFIRMED"})
 	mustInsert(t, r.db, "pveQuotaReservation", hold)
-	if body := r.serverB(); !strings.Contains(body, "GPU quota exceeded") {
-		t.Errorf("beside a cluster that is not confirmed: %s", body)
-	}
+	counts("beside a cluster that is not confirmed", 1)
 	r.h.SweepClusterGPUClaims(ctx)
 	counts("not confirmed, after the maintenance job", 0)
 	delete(annotations, "proxcloud.io/cluster-create-operation")

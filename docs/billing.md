@@ -1648,8 +1648,10 @@ and the other stops:
   (`mintSignUpCredits`). A `promotionCodeRedemption` with `promotionCodeId: SIGN_UP_CREDITS`,
   the `organizationId` and the owner's `sub` records it and stays when the profile or the
   organization is deleted. No credit is minted when the organization has a record, when
-  another profile of it was activated before, or when the owner has a record of an
-  organization that no longer exists. A second organization next to the first one gets its own.
+  another profile of it was activated before, or when the owner has a record, or a profile
+  that was activated, of an organization that no longer exists. A second organization next to the first one gets its own.
+  `Repo.Delete` writes the record for an activated profile that has none (activated before 0.20.0), so that a delete of the
+  profile before its organization does not lose it.
 
 An organization has one billing profile of its own: `Repo.CreateForOrganization` makes it and
 sets `organization.billingProfileId` in one transaction, and answers `409` when the

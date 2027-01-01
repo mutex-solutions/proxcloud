@@ -1,10 +1,12 @@
 package pve
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -24,6 +26,7 @@ type offOn struct {
 	refuse      string // the write that Proxmox refuses
 	serverError bool
 	cut         string // the write after which the API ends
+	failRead    int    // the read of the configuration, counted from 1, that Proxmox does not answer
 }
 
 func newOffOn(t *testing.T) (*offOn, context.Context) {
@@ -77,10 +80,16 @@ func newOffOn(t *testing.T) (*offOn, context.Context) {
 		}
 	}
 	_, c := fakePVE(t, fakeRoutes{
-		"GET /api2/json/nodes":                                            say(`{"data":[{"node":"pve1","status":"online","maxmem":1073741824},{"node":"pve2","status":"online","maxmem":8589934592}]}`),
-		"GET /api2/json/cluster/resources":                                get(`{"data":[{"type":"qemu","vmid":101,"node":"pve1","pool":"tp-p1","status":"%","name":"a"}]}`, &v.status),
-		"GET " + vm + "/status/current":                                   get(`{"data":{"status":"%","qmpstatus":"%","name":"a"}}`, &v.status, &v.status),
-		"GET " + vm + "/config":                                           get(`{"data":%}`, &v.cfg),
+		"GET /api2/json/nodes":             say(`{"data":[{"node":"pve1","status":"online","maxmem":1073741824},{"node":"pve2","status":"online","maxmem":8589934592}]}`),
+		"GET /api2/json/cluster/resources": get(`{"data":[{"type":"qemu","vmid":101,"node":"pve1","pool":"tp-p1","status":"%","name":"a"}]}`, &v.status),
+		"GET " + vm + "/status/current":    get(`{"data":{"status":"%","qmpstatus":"%","name":"a"}}`, &v.status, &v.status),
+		"GET " + vm + "/config": func(w http.ResponseWriter, r *http.Request) {
+			if v.failRead--; v.failRead == 0 {
+				http.Error(w, "no", http.StatusInternalServerError)
+				return
+			}
+			get(`{"data":%}`, &v.cfg)(w, r)
+		},
 		"GET " + vm + "/snapshot":                                         say(`{"data":[{"name":"s1","snaptime":1},{"name":"current","parent":"s1"}]}`),
 		"GET " + vm + "/snapshot/s1/config":                               get(`{"data":%}`, &v.cfg),
 		"GET " + vm + "/firewall/rules":                                   get(`{"data":%}`, &v.rules),
@@ -213,6 +222,87 @@ func TestStartAgainRetainsRecordAfterHTTP500(t *testing.T) {
 	v.refuse = ""
 	if _, done, err := v.s.StartStopped(ctx, "p1", "101", cloud.StartAgain{}); !done || err != nil {
 		t.Fatalf("retry after Proxmox recovered: done %v, %v", done, err)
+	}
+}
+
+// A server with an ISO is checked with many reads before a start. A read that fails, whichever it is, is no refusal: the
+// next sync tries again. A refusal is the last word, whatever was not read before it. The cluster list says all the time
+// that the server runs: only the node's own answer counts.
+func TestStartStoppedRetainsRecordWhenAReadFails(t *testing.T) {
+	for name, ha := range map[string]bool{"ISO": false, "ISO and protection": true} {
+		t.Run(name, func(t *testing.T) {
+			state, reads, failAt, refuse, refused := "stopped", 0, 0, false, false
+			p := &movePVE{cfg: attachedConfig(), ha: ha}
+			s, _, _ := moveFake(t, p)
+			next := s.C.http.Transport
+			s.C.http.Transport = observationRoundTrip(func(r *http.Request) (*http.Response, error) {
+				status, data := http.StatusOK, any(nil)
+				if r.Method == http.MethodGet {
+					reads++
+				}
+				switch path := strings.TrimPrefix(r.URL.Path, "/api2/json"); {
+				case r.Method == http.MethodGet && reads == failAt:
+					status = http.StatusInternalServerError
+				case path == "/storage/media": // asked when the list fails, and not for a token that only reads
+					status = http.StatusForbidden
+				case path == "/cluster/resources":
+					data = []any{map[string]any{"type": "qemu", "vmid": 500, "node": "pve1", "name": "server", "status": "running", "pool": "tp-p1"}}
+				case path == "/nodes/pve1/tasks":
+					data = []any{}
+				case path == "/nodes/pve1/qemu/500/status/current":
+					data = map[string]any{"status": state, "name": "server", "tags": p.cfg.Str("tags")}
+				case path == "/nodes/pve1/qemu/500/status/start" && refuse:
+					status, refused = http.StatusBadRequest, true
+				case path == "/nodes/pve1/qemu/500/status/start":
+					state, data = "running", buildUPID
+				default:
+					return next.RoundTrip(r)
+				}
+				body, err := json.Marshal(map[string]any{"data": data})
+				return &http.Response{StatusCode: status, Body: io.NopCloser(bytes.NewReader(body)), Header: make(http.Header), Request: r}, err
+			})
+			start := func() (bool, error) {
+				reads, refused = 0, false
+				_, done, err := s.StartStopped(t.Context(), "p1", "500", cloud.StartAgain{})
+				return done, err
+			}
+			for failAt = 1; ; failAt++ {
+				state = "stopped"
+				done, err := start()
+				if reads < failAt {
+					if !done || err != nil || state != "running" || failAt < 15 {
+						t.Fatalf("no read failed: done %v, %v, %s after %d reads", done, err, state, reads)
+					}
+					break
+				}
+				if done != (state == "running") {
+					t.Fatalf("read %d failed: done %v, %v, the server is %s", failAt, done, err, state)
+				}
+				refuse, state = true, "stopped"
+				if done, err := start(); done != refused || err == nil && refused {
+					t.Fatalf("read %d failed and the start was refused (%v): done %v, %v", failAt, refused, done, err)
+				}
+				refuse = false
+			}
+			failAt, state = 0, "stopped"
+			s.MediaOpen = func(context.Context) bool { return false }
+			if done, err := start(); !done || !errors.As(err, new(*ConflictError)) || state != "stopped" {
+				t.Fatalf("a refusal: done %v, %v, the server is %s", done, err, state)
+			}
+		})
+	}
+}
+
+// So it is without an ISO, on a site that has a store for them.
+func TestStartStoppedRetainsRecordWhenTheConfigIsNotRead(t *testing.T) {
+	v, ctx := newOffOn(t)
+	v.status, v.failRead = "stopped", 2
+	v.s.Media, v.s.MediaStore = &discFake{}, "media"
+	if _, done, err := v.s.StartStopped(ctx, "p1", "101", cloud.StartAgain{}); done || err == nil || len(v.calls) != 0 {
+		t.Fatalf("done %v, %v, calls %v", done, err, v.calls)
+	}
+	if up, done, err := v.s.StartStopped(ctx, "p1", "101", cloud.StartAgain{}); !done || err != nil || up == "" || v.status != "running" {
+		t.Fatalf("the next try: %q, done %v, %v", up, done, err)
 	}
 }
 

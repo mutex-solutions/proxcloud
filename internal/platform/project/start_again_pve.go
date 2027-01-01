@@ -77,9 +77,15 @@ func (h *Handler) startStoppedServer(ctx context.Context, ps *pve.Service, es *e
 		return h.cloud.SetStartAgain(work, row, nil)
 	}
 	slog.Info("started a server that an interrupted action left off", "project", row.ProjectID, "server", row.ExternalID)
-	if err := h.cloud.SetPowerTask(work, row.ID, up.Digest()); err != nil { // ends the record too
-		return err
-	}
-	h.serverPowerQueue(work, es, proj, row.ID, row.ExternalID, string(up), "START") // shows a start that fails on the row
-	return nil
+	// SetPowerTask ends the record too. It stays when nothing would follow the start and show on the row that it failed: the
+	// next sync then looks at the server again.
+	return h.cloud.DB().WithTx(work, func(tc context.Context) error {
+		if err := h.cloud.SetPowerTask(tc, row.ID, up.Digest()); err != nil {
+			return err
+		}
+		if !h.serverPowerQueue(tc, es, proj, row.ID, row.ExternalID, string(up), "START") && h.powerJobs != nil {
+			return errors.New("the start of the server could not be queued to be followed")
+		}
+		return nil
+	})
 }

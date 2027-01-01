@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -64,6 +65,16 @@ func startAnswered(ctx context.Context, err error) bool {
 		errors.As(err, &answer) && answer.Status < 500 && !transientPoll(context.WithoutCancel(ctx), err)
 }
 
+type unansweredKey struct{}
+
+// noteUnanswered tells StartStopped that a request of the checks before its start got no answer. Those of a server with an
+// ISO make a refusal (ConflictError) of each read that fails, and that refusal is not the last word.
+func noteUnanswered(ctx context.Context, err error) {
+	if seen, _ := ctx.Value(unansweredKey{}).(*atomic.Bool); seen != nil && !startAnswered(ctx, err) {
+		seen.Store(true)
+	}
+}
+
 // StartStopped starts the server of a record that no action is left to serve. The caller has the server's admission. done =
 // the record has served: the server runs, or the start was asked for (up, its task) or refused. Not done = ask again later.
 func (s *Service) StartStopped(ctx context.Context, projectID, externalID string, rec cloud.StartAgain) (up UPID, done bool, err error) {
@@ -97,6 +108,14 @@ func (s *Service) StartStopped(ctx context.Context, projectID, externalID string
 			return "", false, err
 		}
 	}
-	up, err = s.PowerAction(ctx, projectID, externalID, "START")
+	// Not PowerAction: it asks for the power state again, and when the node does not answer it goes by the cluster list, which
+	// can still say that the server runs.
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	var unanswered atomic.Bool
+	if err := s.beforeMediaStart(context.WithValue(ctx, unansweredKey{}, &unanswered), projectID, vm, false); err != nil {
+		return "", startAnswered(ctx, err) && !unanswered.Load(), err
+	}
+	up, err = s.C.StartVM(ctx, vm.Node, vm.VMID)
 	return up, startAnswered(ctx, err), err
 }

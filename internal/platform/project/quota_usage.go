@@ -231,7 +231,7 @@ func (h *Handler) quotaUsage(w http.ResponseWriter, r *http.Request) {
 					out.Warnings = append(out.Warnings, "Disk usage including customer ISOs is temporarily unavailable")
 				}
 			}
-			if out.GPU.Reserved, err = h.gpusHeld(r.Context(), proj.ID, rows, ""); err != nil {
+			if out.GPU.Reserved, _, err = h.gpusHeld(r.Context(), proj.ID, rows, ""); err != nil {
 				out.Warnings = append(out.Warnings, "The GPUs held for clusters and physical servers are temporarily unavailable")
 			}
 			if out.Network, err = h.pveNetworkQuota(r.Context(), proj.ID, svcID, limits, rows); err != nil {

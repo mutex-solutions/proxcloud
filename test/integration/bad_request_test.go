@@ -236,8 +236,8 @@ func TestS3KeyNameIsOneKey(t *testing.T) {
 		if err := keys.Create(ctx, key(), func(context.Context) (string, string, error) {
 			issued.Add(1)
 			return "a", "second", nil
-		}); !errors.Is(err, cephcred.ErrKeyExists) {
-			t.Errorf("a create at the same time: %v, want ErrKeyExists", err)
+		}); !errors.Is(err, cephcred.ErrKeyBusy) { // there is no key yet, and the first create can still fail
+			t.Errorf("a create at the same time: %v, want ErrKeyBusy", err)
 		}
 		issued.Add(1)
 		return "a", "first", nil

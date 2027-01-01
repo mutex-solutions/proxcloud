@@ -291,24 +291,25 @@ func (r *Repo) mintSignUpCredits(ctx context.Context, bp *BillingProfile, promos
 		if err := r.promoRedeem.Find(ctx, pgdoc.M{"promotionCodeId": signUpCredits, "$or": of}, &had); err != nil {
 			return err
 		}
-		for _, h := range had {
+		// Credits from before these records were kept: a profile that was activated had them.
+		var earlier []struct {
+			OrganizationID string `json:"organizationId"`
+		}
+		if err := r.profiles.Find(ctx, pgdoc.M{"_id": pgdoc.M{"$ne": bp.ID}, "activatedAt": pgdoc.M{"$ne": nil}, "$or": of}, &earlier); err != nil {
+			return err
+		}
+		for _, h := range append(had, earlier...) {
 			if h.OrganizationID == orgID {
 				return nil
+			}
+			if h.OrganizationID == "" {
+				continue // an old profile without an organization: nothing says that one is gone
 			}
 			if exists, err := orgs.Exists(ctx, pgdoc.M{"_id": h.OrganizationID}); err != nil || !exists {
 				return err
 			}
 		}
-		// Credits from before these records were kept.
-		if other, err := r.profiles.Exists(ctx, pgdoc.M{
-			"organizationId": orgID, "_id": pgdoc.M{"$ne": bp.ID}, "activatedAt": pgdoc.M{"$ne": nil},
-		}); err != nil || other {
-			return err
-		}
-		if _, err := r.promoRedeem.InsertOne(ctx, pgdoc.M{
-			"promotionCodeId": signUpCredits, "organizationId": orgID, "sub": bp.Sub, "billingProfileId": bp.ID,
-			"source": "ACTIVATION", "createdAt": time.Now().UTC(),
-		}); err != nil {
+		if err := r.recordSignUpCredits(ctx, bp, orgID); err != nil {
 			return err
 		}
 		for _, p := range promos {
@@ -318,6 +319,15 @@ func (r *Repo) mintSignUpCredits(ctx context.Context, bp *BillingProfile, promos
 		}
 		return nil
 	})
+}
+
+// recordSignUpCredits writes that the organization and the owner of the profile had the sign-up credits.
+func (r *Repo) recordSignUpCredits(ctx context.Context, bp *BillingProfile, orgID string) error {
+	_, err := r.promoRedeem.InsertOne(ctx, pgdoc.M{
+		"promotionCodeId": signUpCredits, "organizationId": orgID, "sub": bp.Sub, "billingProfileId": bp.ID,
+		"source": "ACTIVATION", "createdAt": time.Now().UTC(),
+	})
+	return err
 }
 
 // createPromoCredit creates a promotional credit (bpId, amount, daysValid, nil):

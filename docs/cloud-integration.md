@@ -1035,8 +1035,9 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   found (the proxy closes the browser's side when Proxmox closes its side); not tried on a lab.
 - **Backup id**: `CREATE_BACKUP` answers `{id}`, the new archive's volid, from v0.8.2. vzdump reports none, so it is
   the newest archive of this server and project on the store after the task; before, the id was empty. When the task
-  ended with warnings and no new archive carries the project's notes, the answer is 409: such an archive cannot be listed or
-  restored.
+  ended with warnings and no new archive carries the project's notes, the answer is 409: such an archive cannot be listed,
+  counted or restored, so the portal deletes the one that the task's log names. If it cannot, the error in the server log
+  names the archive or the task, and the operator removes it.
 - **Backups** (`LIST_BACKUPS`, `CREATE_BACKUP`, `RESTORE_BACKUP {id}`, `DELETE_BACKUP {id}`): the console offers
   creation only when `config.backupStorage` names a store last detected as shared, accepting `backup` content
   (NFS, CephFS or PBS), and active on at least one node. Backups the console can list still have restore and delete
@@ -1105,7 +1106,8 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   archive do not re-enable HA. After a restore that lost the disks the saved group rules wait for the retry, and nothing is
   written to the VM meanwhile. Starting the server, changing its groups, or enabling or disabling protection returns 409 while recovery is
   pending. A successful stop cancels the automatic restart, not the repair. If Proxmox returns a server error to an automatic
-  start, the next sync checks the power state and running tasks before retrying. The server stays off if its disks are gone or
+  start or to a read before it, or the portal cannot queue the job that follows the start, the next sync checks the power
+  state and running tasks before retrying. The server stays off if its disks are gone or
   its settings cannot be restored safely.
 
   Before increasing RAM, a resize checks the current host for the extra memory. If it cannot fit, the request returns

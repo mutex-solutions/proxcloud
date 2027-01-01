@@ -539,10 +539,36 @@ func (r *Repo) CreateForOrganization(ctx context.Context, orgID string, owner Ow
 	return id, err
 }
 
-// Delete removes a billing profile by id. No-op if absent.
+// Delete removes a billing profile by id. No-op if absent. One that was activated had the sign-up credits: when nothing
+// else says so (mintSignUpCredits), the record of it is written in the same transaction.
 func (r *Repo) Delete(ctx context.Context, id string) error {
-	_, err := r.profiles.DeleteByID(ctx, id)
-	return err
+	if err := r.promoRedeem.Ensure(ctx); err != nil { // a missing table would abort the transaction
+		return err
+	}
+	db := r.profiles.DB()
+	return db.WithTx(ctx, func(ctx context.Context) error {
+		if err := db.LockXact(ctx, "promotionRedemption:"+signUpCredits); err != nil {
+			return err
+		}
+		var bp BillingProfile
+		found, err := r.profiles.GetForUpdate(ctx, id, &bp)
+		if err != nil || !found {
+			return err
+		}
+		if bp.ActivatedAt != nil && bp.OrganizationID != "" {
+			had, err := r.promoRedeem.Exists(ctx, pgdoc.M{"promotionCodeId": signUpCredits, "organizationId": bp.OrganizationID, "sub": bp.Sub})
+			if err != nil {
+				return err
+			}
+			if !had {
+				if err := r.recordSignUpCredits(ctx, &bp, bp.OrganizationID); err != nil {
+					return err
+				}
+			}
+		}
+		_, err = r.profiles.DeleteByID(ctx, id)
+		return err
+	})
 }
 
 // Update persists a mutated profile: bumps
