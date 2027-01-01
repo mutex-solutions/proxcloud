@@ -49,6 +49,7 @@ const (
 	ResourceSignInMethod     = "SIGN_IN_METHOD"
 	ResourceAPIKey           = "API_KEY"
 	ResourceLoadBalancer     = "LOAD_BALANCER"
+	ResourceProxmoxHost      = "PROXMOX_HOST"
 
 	ResourceAccessGroup       = "ACCESS_GROUP"
 	ResourceAccessGroupMember = "ACCESS_GROUP_MEMBER"

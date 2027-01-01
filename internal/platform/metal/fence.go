@@ -125,11 +125,15 @@ func (s *Store) Held(ctx context.Context) (string, error) {
 
 // checkFence refuses what an operator must not decide on old records. Ask it outside a transaction: it can ask the engine.
 func (s *Store) checkFence(ctx context.Context) error {
+	return unread(s.fenceWriteError(ctx))
+}
+
+func (s *Store) fenceWriteError(ctx context.Context) error {
 	why, err := s.Held(ctx)
 	if err == nil && why != "" {
 		err = fmt.Errorf("%w: %s", ErrConflict, why)
 	}
-	return unread(err)
+	return err
 }
 
 // compareMark closes the fence when the engine does not have the portal's mark, else it moves the mark on. The new mark is
@@ -221,10 +225,14 @@ func (s *Store) Fence(ctx context.Context) (FenceReport, error) {
 }
 
 func unread(err error) error {
-	if errors.Is(err, ironic.ErrRead) || errors.Is(err, ironic.ErrUncertain) || errors.Is(err, ironic.ErrRefused) {
+	if engineUnread(err) {
 		return fmt.Errorf("%w: the install engine does not answer, so its records cannot be compared", ErrConflict)
 	}
 	return err
+}
+
+func engineUnread(err error) bool {
+	return errors.Is(err, ironic.ErrRead) || errors.Is(err, ironic.ErrUncertain) || errors.Is(err, ironic.ErrRefused)
 }
 
 // OpenFence lets the changes go on. The engine's records must agree; what differs at the ports is the operator's to judge.

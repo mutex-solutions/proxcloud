@@ -113,7 +113,7 @@ func TestHostProbeFails(t *testing.T) {
 		"management port of member": {func(e *probeEnv, _ *HostProbe) { e.guest["192.0.2.13:8006"] = "refused" }, ProbeFailed, "192.0.2.13:8006 refused the connection", false},
 		"clone refused": {func(e *probeEnv, _ *HostProbe) {
 			e.pve.failOnce["POST /nodes/pve1/qemu/9200/clone"] = `{"errors":{"storage":"no space left"}}`
-		}, ProbeError, "no space left", false},
+		}, ProbeError, "cloning the test VM", false},
 		"no evpn":     {func(_ *probeEnv, h *HostProbe) { h.Provider.Config["network"].(map[string]any)["isolation"] = "shared" }, ProbeError, "not isolated with EVPN", true},
 		"no zone":     {func(_ *probeEnv, h *HostProbe) { h.Provider.Config["network"].(map[string]any)["cidrPool"] = "" }, ProbeError, "no default zone", true},
 		"no template": {func(e *probeEnv, _ *HostProbe) { e.pve.templates[0].Node = "pve3" }, ProbeError, "run make servers again", true},
@@ -127,7 +127,7 @@ func TestHostProbeFails(t *testing.T) {
 		}, ProbeError, "run make servers again", true},
 		"zone made, network refused": {func(e *probeEnv, _ *HostProbe) {
 			e.pve.failOnce["POST /cluster/sdn/vnets"] = `{"errors":{"tag":"in use"}}`
-		}, ProbeError, "in use", false},
+		}, ProbeError, "making the test network", false},
 		"no member to compare": {func(e *probeEnv, _ *HostProbe) { e.members[3]["online"] = 0 }, ProbeError, "no other member", true},
 		"no target":            {func(_ *probeEnv, h *HostProbe) { h.Target = "" }, ProbeError, "testTarget", true},
 		"unreadable cluster":   {func(e *probeEnv, _ *HostProbe) { e.pve.failOnce["GET /cluster/status"] = `{}` }, ProbeError, "members could not be read", true},
@@ -138,6 +138,9 @@ func TestHostProbeFails(t *testing.T) {
 			RunHostProbe(context.Background(), *h)
 			if p := e.saved; p == nil || p.State != tc.state || !strings.Contains(p.Message, tc.want) || p.FinishedAt == nil {
 				t.Fatalf("probe %+v, want %q", p, tc.want)
+			}
+			if strings.Contains(e.saved.Message, "no space left") || strings.Contains(e.saved.Message, "in use") {
+				t.Error("saved upstream error detail")
 			}
 			if tc.untouched && e.pve.writeCount("") != 0 {
 				t.Errorf("writes before the refusal: %v", e.pve.writes)
@@ -169,5 +172,43 @@ func TestHostProbeEndsAndNamesLeftovers(t *testing.T) {
 	RunHostProbe(context.Background(), *h)
 	if len(e.saved.Left) != 1 || !strings.Contains(e.saved.Left[0], "qm destroy 120") {
 		t.Errorf("leftover not named: %+v", e.saved)
+	}
+}
+
+func TestHostProbeCleansUpAfterLostAnswer(t *testing.T) {
+	const probeID = "host-6571a0b1c2d3"
+	zone := pve.ZoneIDFor(probeProject(probeID))
+	for _, tc := range []struct {
+		name, request, cleanup, step string
+		create                       func(*fakePVE)
+	}{
+		{"zone", "POST /cluster/sdn/zones", "DELETE /cluster/sdn/zones/" + zone, "making the test network", func(f *fakePVE) {
+			f.zones = append(f.zones, pve.SDNZone{Zone: zone, Type: "evpn", State: "new"})
+		}},
+		{"clone", "POST /nodes/pve1/qemu/9200/clone", "DELETE /nodes/pve1/qemu/120", "cloning the test VM", func(f *fakePVE) {
+			f.vms[120] = &fakeVM{cfg: map[string]any{"name": ProbeVMName(probeID)}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, h := newHostEnv(t)
+			e.pve.failOnce[tc.request] = `{"message":"upstream-detail-marker"}`
+			e.pve.onWrite = func(request string) {
+				if request == tc.request {
+					// The write took effect, but Proxmox answers 500.
+					tc.create(e.pve)
+					e.pve.onWrite = nil
+				}
+			}
+			for run, want := range []string{ProbeError, ProbePassed} {
+				RunHostProbe(context.Background(), *h)
+				p := e.saved
+				if p.State != want || len(p.Left) != 0 || len(e.pve.zones)+len(e.pve.vnets)+len(e.pve.vms) != 0 {
+					t.Errorf("run %d: %+v, zones %v, vnets %v, VMs %v", run+1, p, e.pve.zones, e.pve.vnets, e.pve.vms)
+				}
+				if run == 0 && (!strings.Contains(p.Message, tc.step) || strings.Contains(p.Message, "upstream-detail-marker") || e.pve.writeCount(tc.cleanup) != 1) {
+					t.Errorf("failed write: %+v, writes %v", p, e.pve.writes)
+				}
+			}
+		})
 	}
 }

@@ -2,7 +2,7 @@
 
 Use **System > Physical servers** to enrol servers, prepare them as stock and follow their leases. The menu has the page only when the API runs with `PROXCLOUD_METAL_A_ENABLED=true`. You need `admin:service:manage`, also to read it.
 
-The preparation of servers also needs a site file with an `engine` and a `rental` section. The [Metal guide](https://github.com/mutex-solutions/proxcloud/blob/main/docs/metal-a.md) describes the file, the switch and the node setup. Read it before you connect hardware.
+The preparation of servers for rent also needs a site file with an `engine` and a `rental` section. The [Metal guide](https://github.com/mutex-solutions/proxcloud/blob/main/docs/metal-a.md) describes the file, the switch and the node setup. Read it before you connect hardware.
 
 ## Set up a node
 
@@ -25,6 +25,24 @@ A server that differs from what you enrolled, or a step that fails, ends in **Qu
 **Engine login** also works for a rented server when the address or the password of its BMC has changed. Keep the class and the system disk. The install engine gets the new login at once, and the customer keeps the server. While the portal works on the server it is refused: try again when the step has ended.
 
 **Correct** and **Retire** are refused while a customer has the server. Record the return of its lease first.
+
+## Turn a new server into a Proxmox node
+
+The tab **New nodes** is there when the site file has a `hosts` section. The portal installs Proxmox VE, your installer host joins the server to the cluster, and the portal tests it and opens it for customers. It takes one server at a time. The [guide](https://github.com/mutex-solutions/proxcloud/blob/main/docs/metal-hosts.md) has the setup, every reason for a stop, and the limits.
+
+1. Switch the server off. It must be new: not a member of a cluster and not a rental server.
+2. Choose **Add a server** and fill in the form. The portal checks the hardware and erases nothing. It waits while the server is on.
+3. When the list says **Waiting for your approval**, open the server. Compare the disks with the hardware. The portal cannot see what is on them.
+4. Choose the system disk, type the chassis serial, and choose **Erase the disk and install**. **Everything on that disk is lost.** You approve once; the rest goes by itself.
+5. After the installation the server waits for the installer host. Its timer finds it within about a minute. Without the timer, run `make servers` there.
+
+Customers' servers and volumes stay off the node until its state is **Open**.
+
+- **Stopped** shows the reason. Remove the cause and choose **Try again**. Before the installation this checks the server again and asks for a new approval. After it, the join goes on. Neither erases anything.
+- **Cancel this server** forgets it, so that you can add it again, for example after a typing error. It is refused while the portal or the installer host works on the server, and while the node is in the cluster: take it out with `make remove-node` first. The power of the server is not touched.
+- **Show cancelled** adds the cancelled servers to the list.
+
+After a restore of the portal's database, follow [these steps](https://github.com/mutex-solutions/proxcloud/blob/main/docs/metal-hosts.md#after-a-restored-database) **before you start the portal again**: its saved work could switch off a server that is in use. A node that joined after the backup is not known as closed. Do not remove a node only because this list does not have it: nodes that were not added here are never in it.
 
 ## Let a project rent
 

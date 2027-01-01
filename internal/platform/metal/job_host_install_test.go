@@ -423,6 +423,30 @@ func TestHostInstallLostBootRequest(t *testing.T) {
 	}
 }
 
+// The databases of the portal and the engine went back to the same moment, and the server has become a member since: the
+// marks agree, so the fence is open and the saved step would run. docs/metal-hosts.md has the operator read the work first,
+// in an API without the maintenance jobs, which asks neither the engine nor the BMC.
+func TestRestoredHostWorkIsReadWithoutTheJobs(t *testing.T) {
+	b, in, _ := hostInstallBench(t)
+	h := b.approve(in)
+	b.until("host_install_boot")
+	b.hostPower("power on")
+	b.engine.calls, b.engine.away = nil, true
+
+	off := metal.New(b.db) // no SetMaintainer, as in cmd/api with the jobs off
+	r, err := off.Fence(b.ctx)
+	if err != nil || r.Closed || len(r.Work) != 1 || r.Work[0].MachineID != h.ID || r.Work[0].Step != "host_install_boot" {
+		t.Fatalf("report without the jobs: %+v, %v", r, err)
+	}
+	if got, err := off.Host(b.ctx, h.ID); err != nil || got.Step != "host_install_boot" || len(b.engine.calls) != 0 {
+		t.Fatalf("host without the jobs: %+v, %v, sent %v", got, err, b.engine.calls)
+	}
+
+	b.engine.away = false
+	restartHostRunner(b)
+	b.fenced(false) // with the jobs the work goes on at once, here to a power-off
+}
+
 func TestHostInstallUnknownBootNeedsFreshApproval(t *testing.T) {
 	b, in, _ := hostInstallBench(t)
 	b.approve(in)

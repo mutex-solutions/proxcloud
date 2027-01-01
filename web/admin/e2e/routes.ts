@@ -65,6 +65,7 @@ export const routes: RouteEntry[] = [
   { path: "/system/cloud-providers", name: "cloud-providers", hasTable: true, hasDialogs: true },
   { path: "/system/cloud-providers/svc-proxmox-01", name: "cloud-provider-detail", hasTable: true, hasDialogs: true },
   { path: "/system/physical-servers", name: "physical-servers", hasTable: true, hasDialogs: true },
+  { path: "/system/physical-servers?tab=nodes", name: "physical-servers-nodes", hasTable: true, hasDialogs: true },
   { path: "/system/physical-servers?tab=settings", name: "physical-servers-settings", hasTable: true, hasDialogs: true },
   { path: "/system/migration", name: "migration", hasTable: true, hasDialogs: true },
   { path: "/system/template-updates", name: "template-updates", hasTable: true, hasDialogs: true },

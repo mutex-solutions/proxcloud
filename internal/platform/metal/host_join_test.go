@@ -89,6 +89,11 @@ func newJoinBench(t *testing.T) *joinBench {
 	b, in, _ := hostBench(t)
 	submitHost(t, b, in)
 	b.drain()
+	return hostClusterBench(t, b, in)
+}
+
+func hostClusterBench(t *testing.T, b *bench, in metal.NewHost) *joinBench {
+	t.Helper()
 	j := &joinBench{bench: b, in: in, cluster: &fakeCluster{members: map[string]string{"member": "198.51.100.2"}, offline: map[string]bool{}, quorate: 1, tables: 1, store: 1,
 		guests: []any{map[string]any{"type": "qemu", "node": "new-node", "vmid": 9200, "template": 1, "pool": pve.TemplatePool}, map[string]any{"type": "qemu", "node": "member", "vmid": 100}}}}
 	srv := httptest.NewServer(http.HandlerFunc(j.cluster.serve))
@@ -707,5 +712,5 @@ WHERE generation=(SELECT max(generation) FROM metal_maintenance WHERE machine_id
 type brokenFleet struct{}
 
 func (brokenFleet) Read(context.Context) ([]metal.Member, error) {
-	return nil, errors.New(`Proxmox provider "other": could not read the cluster members`)
+	return nil, fmt.Errorf(`%w: Proxmox provider "other": could not read the cluster members`, metal.ErrUnread)
 }

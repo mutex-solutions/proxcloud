@@ -1,8 +1,7 @@
-import { useMemo, useState, type ReactNode } from "react"
+import { useMemo, useState } from "react"
 import { Link } from "react-router-dom"
-import { useMutation, useQuery, useQueryClient, type Query } from "@tanstack/react-query"
+import { useMutation, useQuery, type Query } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
-import { toast } from "sonner"
 import { DataTable } from "@/components/data-table"
 import { sortableHeader } from "@/components/data-table-headers"
 import { PageHeader } from "@/components/layout/PageHeader"
@@ -15,12 +14,15 @@ import { Label } from "@/components/ui/label"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
-import { ApiError, apiFetch, apiFetchEnvelope, type Envelope, type ReqOpts } from "@/lib/api"
+import { ApiError, apiFetch } from "@/lib/api"
 import { hasPermission, useAdminMe } from "@/lib/auth"
 import { fmtDateTime } from "@/lib/format"
 import { useAdminList, useTabParam } from "@/lib/hooks"
 import { CopyBlock, ErrorNote } from "@/pages/setup/common"
 import { fetchText } from "@/pages/setup/shared"
+import { MetalHosts } from "./MetalHosts"
+import { base, field, readAll, type Fact, type Step } from "./metalApi"
+import { Facts, StepDialog } from "./metalCommon"
 
 // The operator side of physical servers. The API is the one of /admin-api/v1/metal (docs/metal-a.md, docs/metal-delivery.md).
 type Identity = {
@@ -46,8 +48,9 @@ type Limit = { project_id: string; max_machines: number; rentals: number; iso: b
 // The site file as it is, without the login of the engine.
 type Site = {
   site: string; serviceId: string
-  wire: { bridge: string; mtu: number; portTemplate: string; portStorage: string }
+  wire?: { bridge: string; mtu: number; portTemplate: string; portStorage: string } // empty or missing on a site for new nodes alone
   engine?: { url: string }
+  hosts?: { iso: string; cidr: string; domain: string; testTarget: string }
   rental?: {
     service: { bridge: string; cidr: string; gateway: string; agentFirst: string; agentLast: string; allow: string[]; conductorCidr: string }
     dns: string[]
@@ -55,27 +58,8 @@ type Site = {
     classes: { slug: string; name: string; vcpus: number; ramMb: number; diskGb: number }[]
   }
 }
-// One change: its form, and the request that the form makes.
-type Step = {
-  title: string; text?: string; action: string; danger?: boolean; fields?: ReactNode
-  request: (value: (name: string) => string) => ReqOpts & { path: string }
-}
-
-const base = "/admin/metal"
-const field = "grid min-w-0 gap-2"
 const selectClass = "h-9 w-full min-w-0 border border-input bg-background px-2 text-sm focus-visible:outline-ring"
 const notFound = (e: unknown) => e instanceof ApiError && e.status === 404
-
-async function readAll<T>(path: string): Promise<T[]> {
-  const rows: T[] = []
-  for (let marker = ""; ;) {
-    const page: Envelope<T[]> & { next_marker?: string } =
-      await apiFetchEnvelope<T[]>(`${base}${path}?limit=500${marker && `&marker=${encodeURIComponent(marker)}`}`)
-    rows.push(...(page.data ?? []))
-    if (!page.next_marker) return rows
-    marker = page.next_marker
-  }
-}
 
 const useRows = <T,>(path: string, enabled = true) =>
   useQuery({ queryKey: ["metal", path], queryFn: () => readAll<T>(path), enabled })
@@ -92,41 +76,6 @@ const Reference = ({ label = "Reference of your evidence" }: { label?: string })
     <Input name="evidence" required placeholder="OPS-123" pattern="[A-Za-z0-9][A-Za-z0-9_.:\-]{0,127}" title="An identifier of your ticket or report: letters, digits and _ . : -" />
   </Label>
 )
-
-function StepDialog({ step, close }: { step: Step; close: () => void }) {
-  const qc = useQueryClient()
-  const save = useMutation({
-    mutationFn: ({ path, ...opts }: ReqOpts & { path: string }) => apiFetch(base + path, { method: "POST", ...opts }),
-    gcTime: 0, // the request can hold a password
-    onSuccess: () => {
-      toast.success("Request accepted")
-      close()
-    },
-    onSettled: () => qc.invalidateQueries({ queryKey: ["metal"] }),
-  })
-  return (
-    <Dialog open onOpenChange={(o) => !o && close()}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>{step.title}</DialogTitle>
-          <DialogDescription>{step.text}</DialogDescription>
-        </DialogHeader>
-        <form className="grid min-w-0 gap-4 text-sm" onSubmit={(e) => {
-          e.preventDefault()
-          const form = new FormData(e.currentTarget)
-          save.mutate(step.request((name) => String(form.get(name) ?? "").trim()))
-        }}>
-          {step.fields}
-          <ErrorNote title="Not done" error={save.error} />
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={close}>Cancel</Button>
-            <Button type="submit" variant={step.danger ? "destructive" : "default"} disabled={save.isPending}>{step.action}</Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  )
-}
 
 // enrol records a new server, or with one corrects its record.
 const enrol = (site?: Site | null, m?: Machine): Step => ({
@@ -384,15 +333,6 @@ function LeaseDialog({ lease: l, title, close, open }: { lease: Lease; title: st
   )
 }
 
-type Fact = [string, ReactNode]
-const Facts = ({ rows }: { rows: Fact[] }) => (
-  <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[max-content_1fr]">
-    {rows.map(([name, value]) => (
-      <div key={name} className="contents"><dt className="text-muted-foreground">{name}</dt><dd className="min-w-0 break-words">{value}</dd></div>
-    ))}
-  </dl>
-)
-
 function WireScript() {
   const script = useMutation({
     mutationFn: ({ node, port }: Record<string, string>) => fetchText(`${base}/wire-script?${new URLSearchParams({ node, port })}`),
@@ -420,7 +360,8 @@ function WireScript() {
 }
 
 function Settings({ site, open }: { site: Site; open: (s: Step) => void }) {
-  const nodes = useRows<Qualification>("/qualifications")
+  const wire = site.wire?.bridge ? site.wire : undefined
+  const nodes = useRows<Qualification>("/qualifications", !!wire)
   const limits = useRows<Limit>("/projects", !!site.rental)
   const project = useProjectName()
   const r = site.rental
@@ -443,8 +384,7 @@ function Settings({ site, open }: { site: Site; open: (s: Step) => void }) {
         <CardContent>
           <Facts rows={[
             ["Site", site.site], ["Proxmox provider", site.serviceId],
-            ["Wire", `${site.wire.bridge}, MTU ${site.wire.mtu}`],
-            ["Port VM", `${site.wire.portTemplate} on ${site.wire.portStorage}`],
+            ...(wire ? [["Wire", `${wire.bridge}, MTU ${wire.mtu}`], ["Port VM", `${wire.portTemplate} on ${wire.portStorage}`]] as Fact[] : [["Wire", "Not set up"]] as Fact[]),
             ["Install engine", site.engine?.url ?? "None"],
             ...(r ? [
               ["Service network", `${r.service.bridge}, ${r.service.cidr}, gateway ${r.service.gateway}`],
@@ -454,23 +394,26 @@ function Settings({ site, open }: { site: Site; open: (s: Step) => void }) {
               ["Images", r.images.map((i) => i.name).join(", ")],
               ["Classes", r.classes.map((c) => `${c.name} (${c.vcpus} vCPU, ${c.ramMb} MiB, ${c.diskGb} GB)`).join(", ")],
             ] as Fact[] : [["Rental", "Not set up"]] as Fact[]),
+            ...(site.hosts ? [["New nodes", `${site.hosts.cidr}, image ${site.hosts.iso}, tested against ${site.hosts.testTarget}`]] as Fact[] : []),
           ]} />
         </CardContent>
       </Card>
-      <WireScript />
-      <Card>
-        <CardHeader><div className="flex flex-wrap items-center justify-between gap-2"><CardTitle className="text-base">Tested nodes</CardTitle><Button size="sm" variant="outline" onClick={() => open(qualify)}>Record a node test</Button></div></CardHeader>
-        <CardContent>
-          <ErrorNote title="Could not read the nodes" error={nodes.error} />
-          <Table aria-label="Tested nodes">
-            <TableHeader><TableRow><TableHead>Node</TableHead><TableHead>Tested</TableHead><TableHead>Report</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
-            <TableBody>
-              {nodes.data?.map((n) => <TableRow key={n.node}><TableCell>{n.node}</TableCell><TableCell>{fmtDateTime(n.qualified_at)}</TableCell><TableCell className="font-mono text-xs">{n.evidence_ref}</TableCell><TableCell className="whitespace-normal">{n.ended ? `Test again: ${n.ended}` : "Valid at the last check"}</TableCell></TableRow>)}
-              {nodes.data?.length === 0 && <TableRow><TableCell colSpan={4}>No node was tested. A server cannot be prepared or connected before that.</TableCell></TableRow>}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
+      {wire && <WireScript />}
+      {wire && (
+        <Card>
+          <CardHeader><div className="flex flex-wrap items-center justify-between gap-2"><CardTitle className="text-base">Tested nodes</CardTitle><Button size="sm" variant="outline" onClick={() => open(qualify)}>Record a node test</Button></div></CardHeader>
+          <CardContent>
+            <ErrorNote title="Could not read the nodes" error={nodes.error} />
+            <Table aria-label="Tested nodes">
+              <TableHeader><TableRow><TableHead>Node</TableHead><TableHead>Tested</TableHead><TableHead>Report</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
+              <TableBody>
+                {nodes.data?.map((n) => <TableRow key={n.node}><TableCell>{n.node}</TableCell><TableCell>{fmtDateTime(n.qualified_at)}</TableCell><TableCell className="font-mono text-xs">{n.evidence_ref}</TableCell><TableCell className="whitespace-normal">{n.ended ? `Test again: ${n.ended}` : "Valid at the last check"}</TableCell></TableRow>)}
+                {nodes.data?.length === 0 && <TableRow><TableCell colSpan={4}>No node was tested. A server cannot be prepared or connected before that.</TableCell></TableRow>}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      )}
       {r && (
         <Card>
           <CardHeader><div className="flex flex-wrap items-center justify-between gap-2"><CardTitle className="text-base">Project limits</CardTitle><Button size="sm" variant="outline" onClick={() => open(limit)}>Set a limit</Button></div></CardHeader>
@@ -503,14 +446,16 @@ export default function MetalPage() {
       <PageHeader title="Physical servers" eyebrow="System" description="Enrol servers, prepare them as stock and follow their leases."
         actions={<Button variant="link" asChild><Link to="/docs/platform-admin/cloud/physical-servers">Guide</Link></Button>} />
       <ErrorNote title="Could not read the site file" error={site.error} />
-      <Tabs value={tab} onValueChange={setTab}>
+      <Tabs value={tab === "nodes" && site.isFetched && !site.data?.hosts ? "servers" : tab} onValueChange={setTab}>
         <TabsList>
           <TabsTrigger value="servers">Servers</TabsTrigger>
           <TabsTrigger value="leases">Leases</TabsTrigger>
+          {site.data?.hosts && <TabsTrigger value="nodes">New nodes</TabsTrigger>}
           <TabsTrigger value="settings">Settings</TabsTrigger>
         </TabsList>
         <TabsContent value="servers" className="mt-4"><Machines site={site.isLoadingError ? null : site.data} open={setStep} /></TabsContent>
         <TabsContent value="leases" className="mt-4"><Leases open={setStep} /></TabsContent>
+        {site.data?.hosts && <TabsContent value="nodes" className="mt-4"><MetalHosts site={site.data.hosts} open={setStep} /></TabsContent>}
         <TabsContent value="settings" className="mt-4">
           {site.data ? <Settings site={site.data} open={setStep} /> : site.data === null && <p>This installation has no site file (PROXCLOUD_METAL_SITE_FILE). Without it servers can be enrolled and leased, but not prepared by the portal.</p>}
         </TabsContent>

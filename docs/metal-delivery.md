@@ -14,7 +14,7 @@ With the Metal ledger enabled and a `rental` section in the [site file](metal-a.
 | Route | Request and result |
 | --- | --- |
 | `GET /admin-api/v1/metal/projects` | The projects with a limit: `project_id`, `max_machines`, `rentals`, the rentals that count against it now, and `iso`, whether it may [install its own ISO](metal-iso.md). Pages like the stock. |
-| `GET /admin-api/v1/metal/site` | The site file as the API read it, of the engine only its `url`. It needs only a site file, no `rental` section. |
+| `GET /admin-api/v1/metal/site` | The site file as the API read it, of the engine only its `url`. It needs only a site file, no `rental` section. If `hosts` is configured, only the ISO file name is shown. |
 | `PUT /admin-api/v1/metal/machines/{id}/engine` | Set `class` (a slug from the site file), `bmc_address` (the Redfish HTTPS origin), `bmc_username`, `bmc_password`, and `root_disk` (an enrolled disk serial). The machine must be enrolled and not yet prepared or assigned, or quarantined and isolated: a wrong address or login is corrected this way. For a rented machine, [only the BMC address and login](#when-the-bmc-login-or-address-of-a-rented-machine-changes) can change. The response omits the BMC login and address. |
 | `PUT /admin-api/v1/metal/projects/{id}/limit` | Set `max_machines` to a nonnegative integer. No limit record means the project is not approved for rentals. Zero blocks new rentals; lowering a limit never cancels existing rentals. Optional `iso`: `true` allows [installations from the customer's own ISO](metal-iso.md); left out, it stays as it is. Stage A's single dedicated assignment is separate. |
 | `POST /admin-api/v1/metal/machines/{id}/prepare` | No body. [Prepare the machine](#prepare-a-machine-for-stock). `202` with the work under way, also to a repeat. |
@@ -208,18 +208,20 @@ After a restore of either database its records are old. A saved step of a job co
 - A [correction of an identity and a write-off](#a-machine-that-was-repaired-or-cannot-be-repaired) are refused with `409`: the ledger can be older than the machine.
 - Rentals are not charged. After you open it again, the time is charged back to the start of the current billing month (UTC), not further. Open it before the month ends. Otherwise the uncharged hours of the old month, also those of rentals returned meanwhile, stay uncharged, and you have to add them by hand.
 
-**What closes it.** The portal and the engine keep the same mark, which the portal replaces about every minute. After a restore of one side the marks differ, or the engine has none. A restore to a moment within the last two or three minutes is not noticed, nor is one that sets both databases back to the same moment: in both cases compare by hand before you start the API. Without a `rental` section there is no engine to ask. Then the portal only sees that its PostgreSQL server or its timeline is another one, and a failover of a highly available database closes it, too. The API log has the error line `Metal is closed for changes`.
+**What closes it.** The portal and the engine keep the same mark, which the portal replaces about every minute. After a restore of one side the marks differ, or the engine has none. A restore to a moment within the last two or three minutes is not noticed, nor is one that sets both databases back to the same moment: Metal stays open then, and saved work goes on as soon as the API runs with its maintenance jobs. The engine is asked on a site with a `rental` or a `hosts` section while the [maintenance jobs](jobs-scheduling.md#maintenance-jobs) are on. Otherwise the portal only sees that its PostgreSQL server or its timeline is another one, and a failover of a highly available database closes it, too. The API log has the error line `Metal is closed for changes`.
 
-After a start of the API the marks are compared before the first change. If the engine does not answer then, job steps and port passes wait until it does, and rentals are not charged. An engine that stops answering later does not hold back the ports.
+**Before you start the API on a restored database,** switch the maintenance jobs off for every replica (`PROXCLOUD_JOBS_MAINTENANCE_ENABLED=false`), and stop the timer of `make servers` if the site has [new Proxmox servers](metal-hosts.md#after-a-restored-database). No saved work on machines and ports runs then. Read `work` and `port_differences` in the comparison below, and check each machine that they name. If work would hit a machine that is in use, disconnect its BMC from the network of the engine. Only then switch the jobs on again and compare once more, now with the engine. If `closed` is `false` after that, there is nothing to open.
+
+After a start of the API with these jobs the marks are compared before the first change. If the engine does not answer then, job steps and port passes wait until it does, and rentals are not charged. An engine that stops answering later does not hold back the ports.
 
 **Compare.** `GET /admin-api/v1/metal/fence` reads the engine and Proxmox now and changes nothing there:
 
 | Field | Meaning |
 | --- | --- |
 | `closed`, `closed_at`, `reason` | Whether it is closed, and what was seen |
-| `engine_disagreements` | Differences between the records of the engine and the portal. It cannot be opened while there is one |
+| `engine_disagreements` | Differences between the records of the engine and the portal. It cannot be opened while there is one. Always empty while the maintenance jobs are off, because the engine is not asked: do not open it then |
 | `port_differences` | Ports that are not as the ledger has them, port VMs that no record names, and recorded ones that are gone |
-| `work` | The jobs that go on when you open it, with their step |
+| `work` | The jobs that go on when you open it, with their step. If it is not closed, they go on while the maintenance jobs are on |
 
 1. If the portal's database was restored, bring back a newer backup if you can. That is the only way to get lost orders and returns back.
 2. If the engine lost its database, start it with an **empty** one, not with an old backup: its records can show installations and work that have ended since. Version `0.1.0` of the engine package also switches each machine to the power state of its record, so an old one can switch a running rental off.
@@ -229,7 +231,7 @@ After a start of the API the marks are compared before the first change. If the 
    - *The portal has a rental that the engine does not show:* if the hardware confirms that it was returned, record the `return` again.
    - *Installed and running, but the portal is still installing it:* its job would switch the machine off. Only you can decide that. Agree on it with the customer and switch the machine off, or bring back a newer backup.
    - *An assignment or a machine that the portal does not know:* compare the hardware and correct the record at the engine by hand. Do not delete the record of a machine that somebody uses.
-4. Read `port_differences` and `work`. A `switch_...` step is a power request from before the closing. It is carried out after the opening, also when the customer has changed their mind since: agree on it with them. After the opening a Stage A port goes to what the ledger wants, and a port that was changed is closed and its lease quarantined. If a machine must stay connected, record the `attach` first.
+4. Read `port_differences` and `work`. A `switch_...` step is a power request from before the closing. It is carried out after the opening, also when the customer has changed their mind since: agree on it with them. Work with a `machine_id` from `GET /metal/hosts` is that of a new Proxmox server, and can install it or switch it off: [check that server first](metal-hosts.md#after-a-restored-database). After the opening a Stage A port goes to what the ledger wants, and a port that was changed is closed and its lease quarantined. If a machine must stay connected, record the `attach` first.
 5. `POST /admin-api/v1/metal/fence` with `evidence_ref`, the identifier of your finding. It answers `409` with the reason while the engine disagrees, or does not answer. Else everything that waited goes on, and the answer is the comparison. A repeat changes nothing.
 
 Do not run a second portal on a copy of the database with the maintenance jobs on. It closes itself, and if you open it there, the first portal closes.

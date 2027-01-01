@@ -82,7 +82,11 @@ type Host struct {
 	Test        *HostTest  `json:"test,omitempty"`
 
 	updated time.Time // of the last change of the host
+	changed bool      // this call, not another replica, changed the host under its lock
 }
+
+// Changed reports whether a HostService transition changed the host, rather than accepting a repeat.
+func (h Host) Changed() bool { return h.changed }
 
 type HostFound struct {
 	Check    int64           `json:"check"`
@@ -185,6 +189,15 @@ func (r *Maintainer) hostNetwork(address string) (ip netip.Addr, cidr netip.Pref
 	return
 }
 
+// checkHostFence checks the same fence as rentals but reports an unavailable engine as an upstream error.
+func (s *Store) checkHostFence(ctx context.Context) error {
+	err := s.fenceWriteError(ctx)
+	if engineUnread(err) {
+		return unreadHost("could not compare the records of the install engine")
+	}
+	return err
+}
+
 // lockHostFence rechecks the database fence after the live check, and holds it until the change commits.
 func lockHostFence(ctx context.Context, tx pgx.Tx) error {
 	var open bool
@@ -267,7 +280,7 @@ func (r *Maintainer) EnrollHost(ctx context.Context, in NewHost, actor string, e
 		return Host{}, err
 	}
 	s := r.Store
-	if err := s.checkFence(ctx); err != nil {
+	if err := s.checkHostFence(ctx); err != nil {
 		return Host{}, err
 	}
 	err = s.db.WithTx(ctx, func(ctx context.Context) error {
@@ -391,7 +404,7 @@ func (r *Maintainer) ApproveHost(ctx context.Context, id string, in HostApproval
 	if err != nil {
 		return Host{}, false, err
 	}
-	if err := s.checkFence(ctx); err != nil {
+	if err := s.checkHostFence(ctx); err != nil {
 		return Host{}, false, err
 	}
 	changed := false
@@ -437,6 +450,10 @@ func (r *Maintainer) ApproveHost(ctx context.Context, id string, in HostApproval
 
 // RecheckHost discards the old discovery and approval, and starts another inspection without changing the identity.
 func (r *Maintainer) RecheckHost(ctx context.Context, id, actor string) (Host, error) {
+	return r.recheckHost(ctx, id, actor, false)
+}
+
+func (r *Maintainer) recheckHost(ctx context.Context, id, actor string, stoppedOnly bool) (Host, error) {
 	if r.Hosts == nil || r.Fleet == nil || r.Jobs == nil {
 		return Host{}, fmt.Errorf("%w: new node checks are not running", ErrConflict)
 	}
@@ -447,7 +464,7 @@ func (r *Maintainer) RecheckHost(ctx context.Context, id, actor string) (Host, e
 		return Host{}, err
 	}
 	s := r.Store
-	if err := s.checkFence(ctx); err != nil {
+	if err := s.checkHostFence(ctx); err != nil {
 		return Host{}, err
 	}
 	var h Host
@@ -462,6 +479,9 @@ func (r *Maintainer) RecheckHost(ctx context.Context, id, actor string) (Host, e
 		h, err = s.lockHost(ctx, tx, id, r.Wiring.ServiceID)
 		if err != nil {
 			return err
+		}
+		if stoppedOnly && h.State != HostStopped {
+			return h.notFor("retried")
 		}
 		if h.InstalledAt != nil || (h.State != HostChecked && h.State != HostStopped) || (h.Step != "" && h.Step != stepQuarantined) {
 			return fmt.Errorf("%w: only a checked or stopped node with no installation or work in progress can be checked again", ErrConflict)
@@ -482,6 +502,7 @@ func (r *Maintainer) RecheckHost(ctx context.Context, id, actor string) (Host, e
 			return err
 		}
 		h, err = s.Host(ctx, id)
+		h.changed = err == nil
 		return err
 	})
 	if err != nil {

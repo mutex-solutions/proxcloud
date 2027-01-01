@@ -513,6 +513,25 @@ flowchart LR
 There is no tenant route, no Ironic provisioning in the default portal or platform workloads,
 and no link to the portal's PostgreSQL. Implemented manifests have offline render evidence only.
 
+### New Proxmox nodes
+
+Only with a `hosts` section in the Metal site file ([guide](../../metal-hosts.md)). The portal has no root access to a
+Proxmox host, so the installer host joins the server. Its timer runs `make servers` and has two connections: the Admin API,
+which decides each step, and SSH as root to one member and the new server.
+
+```mermaid
+flowchart LR
+  operator["Operator console<br/>New nodes: form, one approval"] -->|"/api/v1/admin/metal/hosts"| api["proxcloud-api<br/>host job, closed nodes, test"]
+  timer["Installer host<br/>systemd timer, make servers"] -->|"Admin API: join, test, open, stop"| api
+  timer -->|"SSH as root: check, join, templates"| node["New server<br/>management network"]
+  timer -->|"SSH as root"| member["Proxmox member"]
+  api -->|"HTTPS: inspect, insert, power"| engine["Ironic engine"]
+  engine -->|"Redfish HTTPS, virtual media"| bmc["BMC of the new server"]
+  engine <-->|"networks.hosts: agent API 6385 and 9999, media 8443"| node
+  engine -->|"isoServer: install image with one answer"| api
+  api -->|"Proxmox API: members, disks, test VM, last checks"| member
+```
+
 ## Container table
 
 | Container | Technology | Runs where | Status |
@@ -521,6 +540,7 @@ and no link to the portal's PostgreSQL. Implemented manifests have offline rende
 | Helm chart `proxcloud-registry` | Zot 2.1.24 (minimal build, by digest) behind the front of the `proxcloud-sandbox-proxy` image, one pod on one HTTPS LoadBalancer address, a volume of its own; `deploy/charts/proxcloud-registry` 0.1.0 in 0.18.x, 0.2.0 in 0.19.x (tag activity, template repositories and an optional existing issuer), 0.3.0 in 0.20.0-rc.1 (mirrors, image reports), 0.3.2 in the BOM of `main` (a mirror copy ends when its source is silent or too slow), tag `proxcloud-registry-v*` | Platform system nodes, namespace `registry` | Implemented (published; pinned by the platform BOM from 0.18.0 on; a platform run installs it where the settings ask for it, as two test sites did) |
 | `web/client` | React, Vite, TypeScript, OIDC PKCE; served by nginx (`web/Dockerfile`) | Management cluster | Implemented |
 | `web/admin` | React, Vite, TypeScript; served by nginx | Management cluster | Implemented |
+| Installer host timer | `installer/servers.py`, `installer/playbooks/{72-servers,70-add-node}.yml`, a systemd timer that the operator sets up | Installer host | Implemented (off until the operator enables the timer and the site file has `hosts`; idle runs make one API call) |
 | `proxcloud-api` | Go, chi router, one binary (`cmd/api`) | Management cluster | Implemented |
 | Scheduler and durable workers | Cron producers require `PROXCLOUD_JOBS_SCHEDULER_ENABLED`; a second scheduler runs the maintenance jobs, which charge nothing (records of DNS checks left behind, platform machines that are off, renewal and delivery of certificates, what deleted databases leave behind, the lifecycle rules of the backup buckets, GPU quota that failed cluster creates hold), unless `PROXCLOUD_JOBS_MAINTENANCE_ENABLED` is `false`; bounded durable workers always start, including with scheduler/debug off. Owner+epoch and DB-time CAS fence native per-profile billing attempts | Inside every API pod | Implemented (engine/billing; mail outbox follow-up) |
 | PostgreSQL | JSONB document store via `internal/pgdoc`; CloudNativePG cluster (default), bundled subchart, or external. A chart hook Job (`seed`) writes the platform and billing configuration into empty tables on install and upgrade | Management cluster | Implemented |

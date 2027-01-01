@@ -11,9 +11,8 @@ const DOT_CLASS: Record<string, string> = {
   muted: "status-dot-muted",
 }
 
-export function StatusBadge({ status, className }: { status?: string; className?: string }) {
+export function StatusBadge({ status, label = (status ?? "unknown").toLowerCase().replace(/_/g, " "), className }: { status?: string; label?: string; className?: string }) {
   const kind = statusKind(status)
-  const label = (status ?? "unknown").toLowerCase().replace(/_/g, " ")
   return (
     <span className={cn("inline-flex items-center gap-2 text-sm", className)}>
       <span aria-hidden="true" className={cn("status-dot shrink-0", DOT_CLASS[kind] ?? DOT_CLASS.muted)} />

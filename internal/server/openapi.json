@@ -88,6 +88,13 @@
    "OffsetListOffset": {"name": "offset", "in": "query", "description": "Number of rows to skip.", "schema": {"type": "integer", "minimum": 0, "default": 0}}
   },
   "schemas": {
+   "MetalHost": {"type": "object", "required": ["id", "service_id", "node", "address", "serial", "data_mac", "system_id", "bmc_address", "state", "closed", "created_at", "created_by"], "properties": {"id": {"type": "string"}, "service_id": {"type": "string"}, "node": {"type": "string"}, "address": {"type": "string"}, "serial": {"type": "string"}, "data_mac": {"type": "string"}, "system_id": {"type": "string"}, "bmc_address": {"type": "string"}, "state": {"type": "string", "enum": ["checking", "checked", "installing", "installed", "joining", "testing", "tested", "open", "stopped", "cancelled"]}, "closed": {"type": "boolean"}, "step": {"type": "string"}, "waiting_for": {"type": "string"}, "reason": {"type": "string"}, "root_disk": {"type": "string"}, "approved_by": {"type": "string"}, "approved_at": {"type": "string", "format": "date-time"}, "installed_at": {"type": "string", "format": "date-time"}, "joined_at": {"type": "string", "format": "date-time"}, "opened_at": {"type": "string", "format": "date-time"}, "created_at": {"type": "string", "format": "date-time"}, "created_by": {"type": "string"}, "found": {"type": "object", "required": ["check", "at", "hardware", "macs", "disks"], "properties": {"check": {"type": "integer"}, "at": {"type": "string", "format": "date-time"}, "hardware": {"type": "object"}, "macs": {"type": "array", "items": {"type": "string"}}, "disks": {"type": "array", "items": {"type": "object", "required": ["name", "serial", "size_bytes"], "properties": {"name": {"type": "string"}, "serial": {"type": "string"}, "size_bytes": {"type": "integer"}}}}}}, "test": {"type": "object", "required": ["state"], "properties": {"state": {"type": "string", "enum": ["running", "passed", "failed", "error"]}, "step": {"type": "string"}, "message": {"type": "string"}, "left": {"type": "array", "items": {"type": "string"}}}}}},
+   "MetalHostEnrollment": {"type": "object", "required": ["node", "serial", "address", "data_mac", "bmc_address", "system_id", "bmc_username", "bmc_password"], "additionalProperties": false, "properties": {"node": {"type": "string"}, "serial": {"type": "string"}, "address": {"type": "string"}, "data_mac": {"type": "string"}, "bmc_address": {"type": "string"}, "system_id": {"type": "string"}, "bmc_username": {"type": "string", "writeOnly": true}, "bmc_password": {"type": "string", "writeOnly": true}}},
+   "MetalHostApproval": {"type": "object", "required": ["serial", "root_disk", "check"], "additionalProperties": false, "properties": {"serial": {"type": "string"}, "root_disk": {"type": "string"}, "check": {"type": "integer"}}},
+   "MetalHostStop": {"type": "object", "required": ["reason"], "additionalProperties": false, "properties": {"reason": {"type": "string", "minLength": 1, "maxLength": 500}}},
+   "MetalHostError": {"type": "object", "required": ["error"], "properties": {"error": {"type": "object", "required": ["code"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}}}}},
+   "MetalHostEntity": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/MetalHost"}}},
+   "MetalHostList": {"type": "object", "required": ["data"], "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/MetalHost"}}, "next_marker": {"type": "string"}}},
    "ProviderPeeringCheck": {
     "type": "object", "required": ["ok", "reason"],
     "properties": {"ok": {"type": "boolean"}, "reason": {"type": "string", "description": "Empty on success."}}
@@ -21181,15 +21188,185 @@
   "/api/v1/admin/metal/site": {
    "get": {
     "summary": "Read the Metal site file (admin:service:manage)",
-    "description": "The settings that the API read at its start. Of the install engine only its URL. Present while Metal is on and a site file is set. Every other /admin-api/v1/metal route is under /api/v1/admin/metal too, with the request, answer and error shapes of the Admin API.",
+    "description": "The settings that the API read at its start. Of the install engine only its URL. When hosts are configured, hosts.iso is a file name, not a path. Present while Metal is on and a site file is set. Every other /admin-api/v1/metal route is under /api/v1/admin/metal too, with the request, answer and error shapes of the Admin API.",
     "responses": {
      "200": {"description": "Site file without credentials or their paths.", "content": {"application/json": {"schema": {
       "type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["site", "serviceId", "wire"], "properties": {
-       "site": {"type": "string"}, "serviceId": {"type": "string"}, "wire": {"type": "object"}, "engine": {"type": "object", "properties": {"url": {"type": "string"}}}, "rental": {"type": "object"}
+       "site": {"type": "string"}, "serviceId": {"type": "string"}, "wire": {"type": "object"}, "engine": {"type": "object", "properties": {"url": {"type": "string"}}}, "rental": {"type": "object"}, "hosts": {"type": "object", "properties": {"iso": {"type": "string"}, "sshKeys": {"type": "array", "items": {"type": "string"}}}}
       }}}
      }}}},
      "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}
     }
+   }
+  },
+  "/api/v1/admin/metal/hosts": {
+   "get": {
+    "summary": "List new Proxmox servers, newest first",
+    "description": "Requires admin:service:manage. Available only with a hosts block in the Metal site file.",
+    "parameters": [{"name": "limit", "in": "query", "schema": {"type": "integer", "default": 50, "maximum": 500}}, {"name": "marker", "in": "query", "schema": {"type": "string"}}],
+    "responses": {"200": {"description": "Hosts and optional next marker.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostList"}}}}, "400": {"description": "Invalid request.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "401": {"description": "Authentication required."}, "403": {"description": "Operator access required."}, "404": {"description": "Route disabled or host not found."}}
+   },
+   "post": {
+    "summary": "Enrol a new server and start its check",
+    "description": "Requires admin:service:manage. Available only with a hosts block in the Metal site file.",
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostEnrollment"}}}},
+    "responses": {"201": {"description": "Host.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostEntity"}}}}, "400": {"description": "Invalid request.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "401": {"description": "Authentication required."}, "403": {"description": "Operator access required."}, "404": {"description": "Route disabled or host not found."}, "409": {"description": "Job, host state, safety check, or restore fence blocks the change.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "502": {"description": "Proxmox or install engine data could not be read.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}}
+   }
+  },
+  "/api/v1/admin/metal/hosts/{id}": {
+   "get": {
+    "summary": "Read a new Proxmox server",
+    "description": "Requires admin:service:manage. Available only with a hosts block in the Metal site file.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "responses": {"200": {"description": "Host.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostEntity"}}}}, "400": {"description": "Invalid request.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "401": {"description": "Authentication required."}, "403": {"description": "Operator access required."}, "404": {"description": "Route disabled or host not found."}}
+   }
+  },
+  "/api/v1/admin/metal/hosts/{id}/install": {
+   "post": {
+    "summary": "Approve and start installation on one disk",
+    "description": "Requires admin:service:manage. Available only with a hosts block in the Metal site file.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostApproval"}}}},
+    "responses": {"202": {"description": "Host.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostEntity"}}}}, "400": {"description": "Invalid request.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "401": {"description": "Authentication required."}, "403": {"description": "Operator access required."}, "404": {"description": "Route disabled or host not found."}, "409": {"description": "Job, host state, safety check, or restore fence blocks the change.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "502": {"description": "Proxmox or install engine data could not be read.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}}
+   }
+  },
+  "/api/v1/admin/metal/hosts/{id}/join": {
+   "post": {
+    "summary": "Close the node before it joins the cluster",
+    "description": "Requires admin:service:manage. Available only with a hosts block in the Metal site file.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "properties": {}}}}},
+    "responses": {"200": {"description": "Host.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostEntity"}}}}, "400": {"description": "Invalid request.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "401": {"description": "Authentication required."}, "403": {"description": "Operator access required."}, "404": {"description": "Route disabled or host not found."}, "409": {"description": "Job, host state, safety check, or restore fence blocks the change.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "502": {"description": "Proxmox or install engine data could not be read.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}}
+   }
+  },
+  "/api/v1/admin/metal/hosts/{id}/test": {
+   "post": {
+    "summary": "Start the tenant network test",
+    "description": "Requires admin:service:manage. Available only with a hosts block in the Metal site file.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "properties": {}}}}},
+    "responses": {"202": {"description": "Host.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostEntity"}}}}, "400": {"description": "Invalid request.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "401": {"description": "Authentication required."}, "403": {"description": "Operator access required."}, "404": {"description": "Route disabled or host not found."}, "409": {"description": "Job, host state, safety check, or restore fence blocks the change.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "502": {"description": "Proxmox or install engine data could not be read.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}}
+   }
+  },
+  "/api/v1/admin/metal/hosts/{id}/open": {
+   "post": {
+    "summary": "Open the tested node for placement",
+    "description": "Requires admin:service:manage. Available only with a hosts block in the Metal site file.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "properties": {}}}}},
+    "responses": {"200": {"description": "Host.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostEntity"}}}}, "400": {"description": "Invalid request.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "401": {"description": "Authentication required."}, "403": {"description": "Operator access required."}, "404": {"description": "Route disabled or host not found."}, "409": {"description": "Job, host state, safety check, or restore fence blocks the change.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "502": {"description": "Proxmox or install engine data could not be read.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}}
+   }
+  },
+  "/api/v1/admin/metal/hosts/{id}/stop": {
+   "post": {
+    "summary": "Record an installer failure",
+    "description": "Requires admin:service:manage. Available only with a hosts block in the Metal site file.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostStop"}}}},
+    "responses": {"200": {"description": "Host.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostEntity"}}}}, "400": {"description": "Invalid request.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "401": {"description": "Authentication required."}, "403": {"description": "Operator access required."}, "404": {"description": "Route disabled or host not found."}, "409": {"description": "Job, host state, safety check, or restore fence blocks the change.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "502": {"description": "Proxmox or install engine data could not be read.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}}
+   }
+  },
+  "/api/v1/admin/metal/hosts/{id}/retry": {
+   "post": {
+    "summary": "Resume a stopped host",
+    "description": "Requires admin:service:manage. Available only with a hosts block in the Metal site file.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "properties": {}}}}},
+    "responses": {"202": {"description": "Host.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostEntity"}}}}, "400": {"description": "Invalid request.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "401": {"description": "Authentication required."}, "403": {"description": "Operator access required."}, "404": {"description": "Route disabled or host not found."}, "409": {"description": "Job, host state, safety check, or restore fence blocks the change.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "502": {"description": "Proxmox or install engine data could not be read.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}}
+   }
+  },
+  "/api/v1/admin/metal/hosts/{id}/cancel": {
+   "post": {
+    "summary": "Cancel a host enrolment",
+    "description": "Requires admin:service:manage. Available only with a hosts block in the Metal site file.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "properties": {}}}}},
+    "responses": {"200": {"description": "Host.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostEntity"}}}}, "400": {"description": "Invalid request.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "401": {"description": "Authentication required."}, "403": {"description": "Operator access required."}, "404": {"description": "Route disabled or host not found."}, "409": {"description": "Job, host state, safety check, or restore fence blocks the change.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "502": {"description": "Proxmox or install engine data could not be read.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}}
+   }
+  },
+  "/admin-api/v1/metal/hosts": {
+   "get": {
+    "summary": "List new Proxmox servers, newest first",
+    "description": "Requires an Admin API SigV4 key or an Admin API realm and client token. Available only with a hosts block in the Metal site file.",
+    "parameters": [{"name": "limit", "in": "query", "schema": {"type": "integer", "default": 50, "maximum": 500}}, {"name": "marker", "in": "query", "schema": {"type": "string"}}],
+    "responses": {"200": {"description": "Hosts and optional next marker.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostList"}}}}, "400": {"description": "Invalid request.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "401": {"description": "Authentication required."}, "403": {"description": "Operator access required."}, "404": {"description": "Route disabled or host not found."}}
+   },
+   "post": {
+    "summary": "Enrol a new server and start its check",
+    "description": "Requires an Admin API SigV4 key or an Admin API realm and client token. Available only with a hosts block in the Metal site file.",
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostEnrollment"}}}},
+    "responses": {"201": {"description": "Host.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostEntity"}}}}, "400": {"description": "Invalid request.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "401": {"description": "Authentication required."}, "403": {"description": "Operator access required."}, "404": {"description": "Route disabled or host not found."}, "409": {"description": "Job, host state, safety check, or restore fence blocks the change.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "502": {"description": "Proxmox or install engine data could not be read.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}}
+   }
+  },
+  "/admin-api/v1/metal/hosts/{id}": {
+   "get": {
+    "summary": "Read a new Proxmox server",
+    "description": "Requires an Admin API SigV4 key or an Admin API realm and client token. Available only with a hosts block in the Metal site file.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "responses": {"200": {"description": "Host.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostEntity"}}}}, "400": {"description": "Invalid request.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "401": {"description": "Authentication required."}, "403": {"description": "Operator access required."}, "404": {"description": "Route disabled or host not found."}}
+   }
+  },
+  "/admin-api/v1/metal/hosts/{id}/install": {
+   "post": {
+    "summary": "Approve and start installation on one disk",
+    "description": "Requires an Admin API SigV4 key or an Admin API realm and client token. Available only with a hosts block in the Metal site file.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostApproval"}}}},
+    "responses": {"202": {"description": "Host.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostEntity"}}}}, "400": {"description": "Invalid request.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "401": {"description": "Authentication required."}, "403": {"description": "Operator access required."}, "404": {"description": "Route disabled or host not found."}, "409": {"description": "Job, host state, safety check, or restore fence blocks the change.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "502": {"description": "Proxmox or install engine data could not be read.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}}
+   }
+  },
+  "/admin-api/v1/metal/hosts/{id}/join": {
+   "post": {
+    "summary": "Close the node before it joins the cluster",
+    "description": "Requires an Admin API SigV4 key or an Admin API realm and client token. Available only with a hosts block in the Metal site file.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "properties": {}}}}},
+    "responses": {"200": {"description": "Host.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostEntity"}}}}, "400": {"description": "Invalid request.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "401": {"description": "Authentication required."}, "403": {"description": "Operator access required."}, "404": {"description": "Route disabled or host not found."}, "409": {"description": "Job, host state, safety check, or restore fence blocks the change.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "502": {"description": "Proxmox or install engine data could not be read.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}}
+   }
+  },
+  "/admin-api/v1/metal/hosts/{id}/test": {
+   "post": {
+    "summary": "Start the tenant network test",
+    "description": "Requires an Admin API SigV4 key or an Admin API realm and client token. Available only with a hosts block in the Metal site file.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "properties": {}}}}},
+    "responses": {"202": {"description": "Host.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostEntity"}}}}, "400": {"description": "Invalid request.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "401": {"description": "Authentication required."}, "403": {"description": "Operator access required."}, "404": {"description": "Route disabled or host not found."}, "409": {"description": "Job, host state, safety check, or restore fence blocks the change.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "502": {"description": "Proxmox or install engine data could not be read.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}}
+   }
+  },
+  "/admin-api/v1/metal/hosts/{id}/open": {
+   "post": {
+    "summary": "Open the tested node for placement",
+    "description": "Requires an Admin API SigV4 key or an Admin API realm and client token. Available only with a hosts block in the Metal site file.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "properties": {}}}}},
+    "responses": {"200": {"description": "Host.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostEntity"}}}}, "400": {"description": "Invalid request.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "401": {"description": "Authentication required."}, "403": {"description": "Operator access required."}, "404": {"description": "Route disabled or host not found."}, "409": {"description": "Job, host state, safety check, or restore fence blocks the change.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "502": {"description": "Proxmox or install engine data could not be read.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}}
+   }
+  },
+  "/admin-api/v1/metal/hosts/{id}/stop": {
+   "post": {
+    "summary": "Record an installer failure",
+    "description": "Requires an Admin API SigV4 key or an Admin API realm and client token. Available only with a hosts block in the Metal site file.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostStop"}}}},
+    "responses": {"200": {"description": "Host.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostEntity"}}}}, "400": {"description": "Invalid request.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "401": {"description": "Authentication required."}, "403": {"description": "Operator access required."}, "404": {"description": "Route disabled or host not found."}, "409": {"description": "Job, host state, safety check, or restore fence blocks the change.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "502": {"description": "Proxmox or install engine data could not be read.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}}
+   }
+  },
+  "/admin-api/v1/metal/hosts/{id}/retry": {
+   "post": {
+    "summary": "Resume a stopped host",
+    "description": "Requires an Admin API SigV4 key or an Admin API realm and client token. Available only with a hosts block in the Metal site file.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "properties": {}}}}},
+    "responses": {"202": {"description": "Host.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostEntity"}}}}, "400": {"description": "Invalid request.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "401": {"description": "Authentication required."}, "403": {"description": "Operator access required."}, "404": {"description": "Route disabled or host not found."}, "409": {"description": "Job, host state, safety check, or restore fence blocks the change.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "502": {"description": "Proxmox or install engine data could not be read.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}}
+   }
+  },
+  "/admin-api/v1/metal/hosts/{id}/cancel": {
+   "post": {
+    "summary": "Cancel a host enrolment",
+    "description": "Requires an Admin API SigV4 key or an Admin API realm and client token. Available only with a hosts block in the Metal site file.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "properties": {}}}}},
+    "responses": {"200": {"description": "Host.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostEntity"}}}}, "400": {"description": "Invalid request.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "401": {"description": "Authentication required."}, "403": {"description": "Operator access required."}, "404": {"description": "Route disabled or host not found."}, "409": {"description": "Job, host state, safety check, or restore fence blocks the change.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "502": {"description": "Proxmox or install engine data could not be read.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}}
    }
   },
   "/api/v1/admin/metal/projects": {

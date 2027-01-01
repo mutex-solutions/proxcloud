@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strconv"
 
@@ -94,6 +95,9 @@ func (h *Handler) MetalRoutes(r chi.Router) {
 		r.Post("/machines/{id}/retire", h.metalRetire)
 		if h.metalStock != nil {
 			r.Get("/site", h.metalSite)
+		}
+		if h.metalHosts != nil {
+			h.routeMetalHosts(r)
 		}
 		if h.metalStock != nil && h.metalStock.Rental != nil {
 			r.Put("/machines/{id}/engine", h.metalConfigureEngine)
@@ -214,6 +218,8 @@ func metalError(w http.ResponseWriter, err error) bool {
 		apiNotFoundMsg(w, err.Error())
 	case errors.Is(err, metal.ErrConflict):
 		conflict(w, err.Error())
+	case errors.Is(err, metal.ErrUnread):
+		writeErr(w, http.StatusBadGateway, "BAD_GATEWAY", err.Error())
 	case refused(w, err):
 	default:
 		failed(w, err, "Metal ledger unavailable")
@@ -300,9 +306,17 @@ func (h *Handler) metalChangePort(w http.ResponseWriter, r *http.Request) {
 // Reject unknown attributes to avoid silently accepting, for example, a BMC
 // password or an unsupported network field in an operator input document.
 func metalBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	return decodeMetalBody(w, r, v, false)
+}
+
+func decodeMetalBody(w http.ResponseWriter, r *http.Request, v any, allowEmpty bool) bool {
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
 	d.DisallowUnknownFields()
-	if d.Decode(v) != nil || d.Decode(new(any)) != io.EOF {
+	err := d.Decode(v)
+	if allowEmpty && err == io.EOF {
+		return true
+	}
+	if err != nil || d.Decode(new(any)) != io.EOF {
 		badRequest(w, "Malformed Metal request body")
 		return false
 	}
@@ -422,6 +436,11 @@ func (h *Handler) metalSite(w http.ResponseWriter, _ *http.Request) {
 	site := *h.metalStock
 	if site.Engine != nil {
 		site.Engine = &config.MetalEngine{URL: site.Engine.URL}
+	}
+	if site.Hosts != nil {
+		hosts := *site.Hosts
+		hosts.ISO = filepath.Base(hosts.ISO)
+		site.Hosts = &hosts
 	}
 	writeEntity(w, site)
 }

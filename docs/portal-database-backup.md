@@ -167,7 +167,7 @@ This procedure proves that a backup can be restored and lets you read the data i
    ```
 
    Check representative project and bill IDs and known writes after the base backup to verify WAL replay (and absence of known later writes for point-in-time recovery). If Keycloak used this same CNPG cluster, also check its database and expected realms; if not, it needs a restore of its own.
-4. Stop here and delete the recovery cluster when you are done. **Do not start an API or Keycloak on this copy, and do not point the original portal at it.** Its pending jobs may have finished on the original portal since and would run a second time, and bills or payments written since would be missing. Moving a portal to a restored database needs a plan of its own, of which this page gives only [the part after the start](#after-a-restore-of-an-older-database): writes on the original stopped before the last WAL is archived, or the gap identified and reconciled if the original is lost; and every address of the old database changed, including those in the API's Secret and in Keycloak's settings. With physical servers, Metal stays closed for changes after such a move until an operator [has compared the records](metal-delivery.md#when-the-engine-or-the-portal-lost-its-database).
+4. Stop here and delete the recovery cluster when you are done. **Do not start an API or Keycloak on this copy, and do not point the original portal at it.** Its pending jobs may have finished on the original portal since and would run a second time, and bills or payments written since would be missing. Moving a portal to a restored database needs a plan of its own, of which this page gives only [the part after the start](#after-a-restore-of-an-older-database): writes on the original stopped before the last WAL is archived, or the gap identified and reconciled if the original is lost; and every address of the old database changed, including those in the API's Secret and in Keycloak's settings. With physical servers, start it with the maintenance jobs off until an operator [has compared the records](metal-delivery.md#when-the-engine-or-the-portal-lost-its-database).
 
 ## After a restore of an older database
 
@@ -177,7 +177,8 @@ A portal that starts on an older copy of its database does not know what was mad
 
 1. Start one sync by hand: `POST /api/v1/admin/job/external-service/sync` ([operator job API](jobs-scheduling.md#operator-job-api)). It works with the scheduler off, and answers when it has gone through every project.
 2. Look at the API log for projects it could not read (`provider visibility unverified`) and for `alert=pve_address_conflict`, or for `ADDRESS_CONFLICT` in the audit log. Repair those first ([addresses that two servers claim](vm-inventory-safety.md#an-address-that-two-servers-claim)), and run the sync again.
-3. Compare the list below, turn the jobs on again and let the customers in.
+3. With physical servers or [new Proxmox servers](metal-hosts.md#after-a-restored-database), check first what their saved work [would do](metal-delivery.md#when-the-engine-or-the-portal-lost-its-database): with the maintenance jobs it can go on at once, and switch a machine off that is in use.
+4. Compare the list below, turn the jobs on again and let the customers in.
 
 | Made after the backup | After the first sync |
 |---|---|

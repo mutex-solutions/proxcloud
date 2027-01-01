@@ -147,7 +147,8 @@ type TenantProber struct {
 	// Verdict reads the results of a test that was done; verdict when nil.
 	Verdict func(p *TenantProbe) (state, msg string)
 	// Deadline is the test's limit, from the first write to the verdict; probeDeadline when zero (tests shorten it).
-	Deadline time.Duration
+	Deadline         time.Duration
+	hideErrorDetails bool // host provisioning does not persist raw Proxmox or guest diagnostics
 }
 
 func dialTCP(ctx context.Context, address string) error {
@@ -366,6 +367,10 @@ func (x *TenantProber) Run(ctx context.Context, p *TenantProbe) {
 		if errors.Is(err, context.DeadlineExceeded) {
 			p.Message = fmt.Sprintf("The test did not finish in %s (last step: %s), so nothing is known about the path: %s", x.Deadline, step, clip(err.Error()))
 		}
+		var collision *probeZoneCollision
+		if x.hideErrorDetails && !errors.As(err, &collision) {
+			p.Message = fmt.Sprintf("The test could not finish (last step: %s). Check the node and try again.", step)
+		}
 	} else {
 		p.State, p.Message = x.Verdict(p)
 		p.Message += fmt.Sprintf(" The test VM was a clone of the image %s (template %d) on %s.", p.Image, p.Template, p.Node)
@@ -451,6 +456,12 @@ func (x *TenantProber) locked(ctx context.Context, fn func(context.Context) erro
 	return fn(ctx)
 }
 
+type probeZoneCollision struct{ id string }
+
+func (e *probeZoneCollision) Error() string {
+	return fmt.Sprintf("the SDN zone %s, which the test would make and remove, is there already. Nothing was changed. If it was left by this test and has no vnet, delete it under Datacenter, SDN, Zones and apply, then test again", e.id)
+}
+
 // test is steps 2 and 3. What it creates carries the installation's probe name, so cleanup finds it without p.
 func (x *TenantProber) test(ctx context.Context, p *TenantProbe) error {
 	c := x.Portal.C
@@ -483,7 +494,7 @@ func (x *TenantProber) test(ctx context.Context, p *TenantProbe) error {
 			// A zone has no mark of its owner and goes with the network in it (cleanup), so the test uses only one it makes.
 			id := pve.ZoneIDFor(probeProject(p.ID))
 			if slices.ContainsFunc(zones, func(z pve.SDNZone) bool { return z.Zone == id }) {
-				return fmt.Errorf("the SDN zone %s, which the test would make and remove, is there already. Nothing was changed. If no vnet is in it, delete it under Datacenter, SDN, Zones and apply, then test again", id)
+				return &probeZoneCollision{id: id}
 			}
 			p.zone = id
 			if zone, err = x.Portal.EnsureProjectZone(ctx, probeProject(p.ID), zone, x.Net.EVPNController); err != nil {
@@ -682,11 +693,18 @@ func probeCIDR(pool string, used []string) (string, error) {
 // can be somebody's (pve.PassOver).
 //
 // The probe network proves that its EVPN zone is the probe's too: a probe makes its network only in a zone it made.
+func (x *TenantProber) cleanupError(err error) string {
+	if x.hideErrorDetails {
+		return "could not finish cleanup"
+	}
+	return clip(err.Error())
+}
+
 func (x *TenantProber) cleanup(ctx context.Context, id string, own int) (left []string) {
 	c := x.Portal.C
 	rows, err := c.ClusterResources(ctx, "vm")
 	if err != nil {
-		left = append(left, "The VMs could not be listed ("+clip(err.Error())+"): look for a VM named "+ProbeVMName(id)+" in pool "+pve.TemplatePool+" and destroy it.")
+		left = append(left, "The VMs could not be listed ("+x.cleanupError(err)+"): look for a VM named "+ProbeVMName(id)+" in pool "+pve.TemplatePool+" and destroy it.")
 	}
 	for _, r := range rows {
 		if r.Name != ProbeVMName(id) || r.Pool != pve.TemplatePool || r.Template == 1 {
@@ -705,12 +723,12 @@ func (x *TenantProber) cleanup(ctx context.Context, id string, own int) (left []
 			err = c.WaitTask(ctx, up)
 		}
 		if err != nil {
-			left = append(left, fmt.Sprintf("VM %d (%s) on %s: %v. As root on %s: qm stop %d; qm destroy %d --purge", r.VMID, r.Name, r.Node, clip(err.Error()), r.Node, r.VMID, r.VMID))
+			left = append(left, fmt.Sprintf("VM %d (%s) on %s: %v. As root on %s: qm stop %d; qm destroy %d --purge", r.VMID, r.Name, r.Node, x.cleanupError(err), r.Node, r.VMID, r.VMID))
 		}
 	}
 	vnets, err := c.ListSDNVnets(ctx)
 	if err != nil {
-		return append(left, "The SDN vnets could not be listed ("+clip(err.Error())+"): look for a vnet with the alias "+pve.OwnershipAlias(probeProject(id), probeNetName)+" and delete it.")
+		return append(left, "The SDN vnets could not be listed ("+x.cleanupError(err)+"): look for a vnet with the alias "+pve.OwnershipAlias(probeProject(id), probeNetName)+" and delete it.")
 	}
 	mine := slices.DeleteFunc(vnets, func(v pve.SDNVnet) bool { return v.Alias != pve.OwnershipAlias(probeProject(id), probeNetName) })
 	if len(mine) == 0 {
@@ -732,7 +750,7 @@ func (x *TenantProber) cleanup(ctx context.Context, id string, own int) (left []
 	}); errors.As(err, &paused) { // the operator must not apply by hand either
 		left = append(left, fmt.Sprintf("The test network (vnet %s, alias %s) stays for now: %s. Then test again: the next test removes it.", mine[0].Vnet, mine[0].Alias, paused.Reason))
 	} else if err != nil {
-		left = append(left, fmt.Sprintf("The test network (vnet %s, alias %s): %v. Delete the vnet under Datacenter, SDN, VNets and apply.", mine[0].Vnet, mine[0].Alias, clip(err.Error())))
+		left = append(left, fmt.Sprintf("The test network (vnet %s, alias %s): %v. Delete the vnet under Datacenter, SDN, VNets and apply.", mine[0].Vnet, mine[0].Alias, x.cleanupError(err)))
 	}
 	return left
 }
@@ -764,5 +782,5 @@ func (x *TenantProber) cleanupZone(ctx context.Context, p *TenantProbe) []string
 	case errors.As(err, &paused): // the operator must not apply by hand either
 		return []string{fmt.Sprintf("The test's SDN zone %s stays for now: %s. Then delete it under Datacenter, SDN, Zones and apply.", p.zone, paused.Reason)}
 	}
-	return []string{fmt.Sprintf("The test's SDN zone %s: %v. Delete it under Datacenter, SDN, Zones and apply.", p.zone, clip(err.Error()))}
+	return []string{fmt.Sprintf("The test's SDN zone %s: %v. Delete it under Datacenter, SDN, Zones and apply.", p.zone, x.cleanupError(err))}
 }

@@ -21,7 +21,8 @@ import (
 // HostService leads an installed server to an open Proxmox node. The installer host joins it between Join and Test, and
 // may call everything twice. The node's name is closed for placement from before it exists until Open.
 type HostService struct {
-	Runner *Maintainer
+	Runner   *Maintainer
+	ReadOnly bool // maintenance jobs are off; even reads must not update test results
 	// Provider gives a provider and its client without the gate: no other client sees a closed node.
 	Provider func(ctx context.Context, serviceID string) (*externalservice.ExternalService, *pve.Client, error)
 	// RunTest runs one VM on the node and removes it again, within HostTestEnds. It saves each step and, last, a test that
@@ -61,12 +62,29 @@ func (s *HostService) Host(ctx context.Context, id string) (Host, error) {
 	if err := s.EndDeadTests(ctx); err != nil {
 		return Host{}, err
 	}
-	return s.Runner.Store.Host(ctx, id)
+	return s.ours(ctx, id)
+}
+
+// Hosts returns the site's hosts, newest first. The marker names the first row of the next page.
+func (s *HostService) Hosts(ctx context.Context, marker string, limit int) ([]Host, error) {
+	if err := s.EndDeadTests(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := s.Runner.Store.db.Pool.Query(ctx, hosts+` WHERE h.service_id=$1 AND ($2='' OR
+		(h.created_at,h.machine_id) <= (SELECT created_at,machine_id FROM metal_hosts WHERE service_id=$1 AND machine_id=$2))
+		ORDER BY h.created_at DESC,h.machine_id DESC LIMIT $3`, s.Runner.Wiring.ServiceID, marker, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Host, error) { return scanHost(row) })
 }
 
 // EndDeadTests stops the hosts whose test died with its process. Call it before hosts are read. Behind the fence it
 // changes nothing.
 func (s *HostService) EndDeadTests(ctx context.Context) error {
+	if s.ReadOnly {
+		return nil
+	}
 	_, err := s.Runner.Store.db.Pool.Exec(ctx, `UPDATE metal_hosts SET state='stopped',reason=$1,updated_at=clock_timestamp(),
 test=(test-'step')||jsonb_build_object('state',$2::text,'message',$1::text,
 'left',jsonb_build_array('Possibly the VM pc-probe-host-'||left(machine_id,12)||' in pool '||$3::text||' and its network. The next test removes both.'))
@@ -96,7 +114,7 @@ func (s *HostService) change(ctx context.Context, id string, do func(ctx context
 	if err := pgdoc.RejectInheritedTransaction(ctx); err != nil {
 		return Host{}, err
 	}
-	if err := s.Runner.Store.checkFence(ctx); err != nil {
+	if err := s.Runner.Store.checkHostFence(ctx); err != nil {
 		return Host{}, err
 	}
 	return s.locked(ctx, id, do)
@@ -116,10 +134,12 @@ func (s *HostService) locked(ctx context.Context, id string, do func(ctx context
 		if err != nil {
 			return err
 		}
+		before := h.updated
 		if err := do(ctx, tx, h); err != nil {
 			return err
 		}
 		h, err = s.Runner.Store.Host(ctx, id)
+		h.changed = !h.updated.Equal(before)
 		return err
 	})
 	if err != nil {
@@ -266,7 +286,7 @@ func (s *HostService) runTest(ctx context.Context, h Host) {
 	}
 	defer func() {
 		if p := recover(); p != nil {
-			s.Runner.Log.Error("the test of a new node stopped on an internal error", "machine", h.ID, "panic", p)
+			s.Runner.Log.Error("the test of a new node stopped on an internal error", "machine", h.ID)
 			if !saved {
 				last = HostTest{State: hostTestError, Message: "The test stopped on an internal error"}
 			}
@@ -275,7 +295,7 @@ func (s *HostService) runTest(ctx context.Context, h Host) {
 			return
 		}
 		if err := save(last); err != nil {
-			s.Runner.Log.Warn("the result of the test of a new node was not saved", "machine", h.ID, "err", err)
+			s.Runner.Log.Warn("the result of the test of a new node was not saved", "machine", h.ID, "error_type", fmt.Sprintf("%T", err))
 		}
 	}()
 	s.RunTest(ctx, h, save)
@@ -416,7 +436,7 @@ func (s *HostService) Retry(ctx context.Context, id, actor string) (Host, error)
 		return Host{}, h.notFor("retried")
 	}
 	if h.InstalledAt == nil {
-		return s.Runner.RecheckHost(ctx, id, actor)
+		return s.Runner.recheckHost(ctx, id, actor, true)
 	}
 	return s.change(ctx, id, func(ctx context.Context, tx pgx.Tx, h Host) error {
 		if h.State != HostStopped || h.InstalledAt == nil {
@@ -450,8 +470,8 @@ func (s *HostService) Cancel(ctx context.Context, id string) (Host, error) {
 	members, err := s.Runner.Fleet.Read(ctx)
 	if err == nil {
 		err = refuseMember(members, h.ServiceID, h.Node, h.Address, nil)
-	} else if !errors.Is(err, ErrConflict) {
-		err = unreadHost("%v", err)
+	} else if !errors.Is(err, ErrConflict) && !errors.Is(err, ErrUnread) {
+		err = unreadHost("could not read the Proxmox fleet")
 	}
 	if err != nil {
 		return Host{}, fmt.Errorf("%w. %s", err, removeNodeFirst)
