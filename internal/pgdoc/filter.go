@@ -327,6 +327,10 @@ func stringList(v any) ([]string, error) {
 	return nil, fmt.Errorf("want a string list, got %T", v)
 }
 
+// IndexedTime compares like a time.Time, and writes the field as a KTime index has it, so that the index limits what is
+// read. Without such an index it is slower: pgdoc_ts is a call for each row.
+type IndexedTime time.Time
+
 // typedExpr picks the SQL extraction + cast for a comparison based on the Go
 // value's type, and returns the (possibly converted) bind argument.
 func typedExpr(path string, v any) (expr string, arg any, err error) {
@@ -345,6 +349,8 @@ func typedExpr(path string, v any) (expr string, arg any, err error) {
 		return "(" + textExpr(path) + ")::numeric", tv, nil
 	case time.Time:
 		return "(" + textExpr(path) + ")::timestamptz", timeArg(tv), nil
+	case IndexedTime:
+		return kindExpr(path, KTime), timeArg(time.Time(tv)), nil
 	case *time.Time:
 		if tv == nil {
 			return "", nil, fmt.Errorf("pgdoc: nil *time.Time in comparison on %q", path)

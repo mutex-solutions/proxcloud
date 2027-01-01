@@ -96,6 +96,9 @@ const (
 )
 
 func kindExpr(field string, k Kind) string {
+	if field == "_id" {
+		return "id" // the column: no document holds its own id
+	}
 	switch k {
 	case KNum, KDec:
 		// Money is stored as a decimal STRING; doc->>'f' extracts its text form and
@@ -129,17 +132,23 @@ func (s *Store) EnsureIndex(ctx context.Context, name string, unique bool, field
 	if len(fields) == 0 {
 		return fmt.Errorf("pgdoc: EnsureIndex %s: no fields", name)
 	}
-	exprs := make([]string, len(fields))
-	for i, f := range fields {
-		exprs[i] = kindExpr(f.Field, f.Kind)
-	}
 	u := ""
 	if unique {
 		u = "UNIQUE "
 	}
-	idx := `"` + strings.ReplaceAll(s.table+"_"+name, `"`, `""`) + `"`
-	return s.create(ctx, "CREATE "+u+"INDEX IF NOT EXISTS "+idx+
-		" ON "+s.ident()+" ("+strings.Join(exprs, ", ")+")")
+	return s.create(ctx, "CREATE "+u+"INDEX IF NOT EXISTS "+s.indexIdent(name)+" ON "+s.ident()+indexExprs(fields))
+}
+
+func (s *Store) indexIdent(name string) string {
+	return `"` + strings.ReplaceAll(s.table+"_"+name, `"`, `""`) + `"`
+}
+
+func indexExprs(fields []IndexField) string {
+	exprs := make([]string, len(fields))
+	for i, f := range fields {
+		exprs[i] = kindExpr(f.Field, f.Kind)
+	}
+	return " (" + strings.Join(exprs, ", ") + ")"
 }
 
 // IF NOT EXISTS alone can race on an uncommitted catalog entry. Wait for the
@@ -463,9 +472,6 @@ func (s *Store) query(ctx context.Context, filter M, o findOpts) (pgx.Rows, erro
 		var terms []string
 		for _, k := range o.sort {
 			expr := kindExpr(k.Field, k.Kind)
-			if k.Field == "_id" {
-				expr = "id"
-			}
 			dir := " ASC"
 			if k.Desc {
 				dir = " DESC"

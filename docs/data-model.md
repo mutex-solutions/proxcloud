@@ -97,6 +97,23 @@ These hold across the schema; individual tables note only their departures.
   `(organizationId, sub)`. Uniqueness is enforced by **unique** expression
   indexes; a duplicate raises SQLSTATE 23505, which `pgdoc.IsDup` detects (the
   get-or-create races branch on it). A missing table auto-creates on first write.
+- **Indexes of tables that can hold millions of rows** are built by `DB.BuildIndexes` instead, after the API answers:
+  one after the other with `create index concurrently`, so reads and writes go on, also those of a replica on the
+  previous release. One replica builds (an advisory lock that the others only try for); a build that broke off leaves an
+  invalid index, which the next try drops and builds again. Another index that has the name of one of these, on another
+  table or with other columns, is left alone and named in the log until you rename or drop it; the other indexes are
+  still built. A failure is logged and tried again after 1, 2, 4 minutes and so on, every hour at most, and never stops
+  the API. The lists are next to the queries:
+
+  | Index | Serves |
+  |---|---|
+  | `auditEvent_organizationId_id` on `(organizationId, id, timestamp)` | an organization's audit log, its searches and exports |
+  | `auditEvent_actorId_id` on `(actor.id, id, timestamp)` | an account's audit log |
+  | `auditEvent_projectId_id` on `(projectId, id, timestamp)` | the operator's audit log of one project |
+  | `bill_billingProfileId` on `(billingProfileId)` | the open and the issued bill at each charge, bill lists and counts |
+
+  `cloudResource` is small enough for `EnsureIndex`: `projectId`, `(serviceId, externalId)` and `userId`. A query uses an
+  expression index only when it writes the expression the same way, so build filters with the store's operators.
 - **Atomicity via transactions (pgx).** The old single-document
   `FindOneAndUpdate` / optimistic-concurrency patterns are replaced by
   `DB.WithTx` + row locks: `GetForUpdate` / `FindOneForUpdate` issue
@@ -826,6 +843,10 @@ The single per-deployment config the UI bootstraps from. The active doc has
 
 ### `auditEvent`
 The audit log; written asynchronously after a successful mutation, and after a cloud resource create that was refused or failed (`CLOUD_RESOURCE_CREATE`, outcome `FAILURE`). A Proxmox server create that answered `202` writes its `CLOUD_RESOURCE_CREATE` event when its job ends: `SUCCESS` under the vmid, or `FAILURE` with the reason. A read that hands out a credential or a download link is an event too. Vault requests, including reads, record intent and outcome synchronously. No event holds a secret, a token or the source URL of an ISO.
+
+Nothing deletes events. A read of an organization's or an account's log ends after 10 seconds with `422`; `from` and
+`to` compare the `timestamp`, which the indexes hold, so a shorter period reads fewer events. An operator's read has no
+such limit. An operator's search without an organization, project or account reads the whole table.
 
 | Field | Type | Meaning |
 |---|---|---|

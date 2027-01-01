@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -354,19 +356,36 @@ func (s *Store) ClaimKinds(ctx context.Context, ttl time.Duration, kinds []strin
 	if err != nil {
 		return nil, err
 	}
-	j, err := scan(s.db.Pool.QueryRow(ctx, `WITH picked AS (
-	 SELECT id FROM durable_job WHERE kind=ANY($3) AND (attempts<max_attempts OR kind=$4) AND ((state='pending' AND next_at<=clock_timestamp()) OR (state='running' AND lease_until<=clock_timestamp()))
-	 ORDER BY (kind=$4 AND last_error=$5) DESC,next_at,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
-	 UPDATE durable_job j SET state='running',attempts=attempts+1,epoch=epoch+1,owner=$1,
-	 lease_until=clock_timestamp()+$2*interval '1 microsecond' FROM picked WHERE j.id=picked.id RETURNING `+prefixedColumns("j"), uuid.NewString(), ttl.Microseconds(), kinds, ImageRebuild, ImageWait))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+	due := []string{dueExpired, duePending}
+	if slices.Contains(kinds, ImageRebuild) {
+		due = []string{dueImageWait, dueExpired, duePending}
 	}
-	if err == nil {
-		j.ageAtClaim = j.LeaseUntil.Add(-ttl).Sub(j.CreatedAt)
+	for _, which := range due {
+		j, err := scan(s.db.Pool.QueryRow(ctx, `WITH picked AS (
+		 SELECT id FROM durable_job WHERE kind=ANY($3) AND (attempts<max_attempts OR kind=$4) AND `+which+` LIMIT 1 FOR UPDATE SKIP LOCKED)
+		 UPDATE durable_job j SET state='running',attempts=attempts+1,epoch=epoch+1,owner=$1,
+		 lease_until=clock_timestamp()+$2*interval '1 microsecond' FROM picked WHERE j.id=picked.id RETURNING `+prefixedColumns("j"), uuid.NewString(), ttl.Microseconds(), kinds, ImageRebuild))
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err == nil {
+			j.ageAtClaim = j.LeaseUntil.Add(-ttl).Sub(j.CreatedAt)
+		}
+		return j, err
 	}
-	return j, err
+	return nil, nil
 }
+
+// What ClaimKinds takes, in this order, each in the order of its partial index: PostgreSQL stops at the first row that is
+// free. As one condition joined by OR it read every due row, and every dead entry of both indexes, for each claim, and
+// with enough of them it read the whole table. statement_timestamp() can limit an index scan, clock_timestamp() cannot.
+const (
+	dueExpired   = `state='running' AND lease_until<=statement_timestamp() ORDER BY lease_until,id`
+	duePending   = `state='pending' AND next_at<=statement_timestamp() ORDER BY next_at,created_at,id`
+	dueImageWait = `kind='` + ImageRebuild + `' AND last_error='` + ImageWait + `' AND
+	 ((state='pending' AND next_at<=statement_timestamp()) OR (state='running' AND lease_until<=statement_timestamp())) ORDER BY next_at,created_at,id`
+)
+
 func prefixedColumns(p string) string {
 	return fmt.Sprintf(`%s.id::text,%s.kind,%s.key,%s.payload,%s.state,%s.attempts,%s.max_attempts,%s.epoch,coalesce(%s.owner::text,''),%s.lease_until,%s.next_at,%s.created_at,%s.finished_at,%s.last_error`, p, p, p, p, p, p, p, p, p, p, p, p, p, p)
 }
@@ -510,12 +529,36 @@ func (s *Store) Replay(ctx context.Context, id, actor, reason string, validate f
 	})
 }
 
-// Prune deletes bounded completed payloads only. Dead letters and all billing
+// pruneBatch is how many rows one Prune deletes at most.
+const pruneBatch = 500
+
+// KeepFinished is how long a finished charge stays in the queue. Its billingChargeReceipt is what keeps it from being
+// charged again, and that stays. 1,000 billing profiles that are charged each minute leave 1.44 million rows a day.
+const KeepFinished = 24 * time.Hour
+
+// Cleanup is the maintenance job that deletes finished charges, batch after batch until none is due or ctx ends.
+func (s *Store) Cleanup(ctx context.Context) {
+	for {
+		n, err := s.Prune(ctx, KeepFinished)
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Error("finished jobs not deleted from the queue", "err", err)
+			}
+			return
+		}
+		if n < pruneBatch {
+			return
+		}
+	}
+}
+
+// Prune deletes completed rows of the DB-only kinds, pruneBatch at most. Of the other kinds there are few, and their
+// runners look at finished ones. Dead letters and all billing
 // receipts/replay audits are deliberately retained until operator reconciliation.
 func (s *Store) Prune(ctx context.Context, keep time.Duration) (int64, error) {
 	if keep < 24*time.Hour {
 		return 0, errors.New("retention minimum is 24h")
 	}
-	tag, err := s.db.Pool.Exec(ctx, `WITH old AS(SELECT id FROM durable_job WHERE state='succeeded' AND finished_at<clock_timestamp()-$1*interval '1 microsecond' ORDER BY finished_at LIMIT 500 FOR UPDATE SKIP LOCKED) DELETE FROM durable_job j USING old WHERE j.id=old.id`, keep.Microseconds())
+	tag, err := s.db.Pool.Exec(ctx, `WITH old AS(SELECT id FROM durable_job WHERE state='succeeded' AND kind=ANY($2) AND finished_at<statement_timestamp()-$1*interval '1 microsecond' ORDER BY finished_at LIMIT $3 FOR UPDATE SKIP LOCKED) DELETE FROM durable_job j USING old WHERE j.id=old.id`, keep.Microseconds(), []string{Billing, Selftest}, pruneBatch)
 	return tag.RowsAffected(), err
 }
