@@ -63,8 +63,8 @@ func (h *Handler) routeTransaction(r chi.Router) {
 }
 
 // collectTransactionDownload streams the receipt PDF for a collect transaction (id in the path).
-// 404 if the transaction is absent; the billing profile is best-effort (an empty profile still
-// renders a valid receipt). Gated ADMIN_TRANSACTION_READ.
+// 404 if the transaction is absent; a billing profile that is gone still renders a valid
+// receipt, one that cannot be read does not. Gated ADMIN_TRANSACTION_READ.
 func (h *Handler) collectTransactionDownload(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, transactionReadPerm) {
 		return
@@ -78,11 +78,17 @@ func (h *Handler) collectTransactionDownload(w http.ResponseWriter, r *http.Requ
 		httpx.WriteError(w, httpx.NotFound("Transaction "+id+" not found "))
 		return
 	}
-	bp, _ := h.billing.FindByID(r.Context(), txn.BillingProfileID)
+	bp, err := h.billing.FindByID(r.Context(), txn.BillingProfileID)
+	if httpx.WriteError(w, err) {
+		return
+	}
 	if bp == nil {
 		bp = &billing.BillingProfile{ID: txn.BillingProfileID}
 	}
-	issuer, _ := h.billing.IssuerInfo(r.Context())
+	issuer, err := h.billing.IssuerInfo(r.Context())
+	if httpx.WriteError(w, err) {
+		return
+	}
 	data, filename, err := billing.CollectReceiptPDF(txn, bp, issuer)
 	if httpx.WriteError(w, err) {
 		return

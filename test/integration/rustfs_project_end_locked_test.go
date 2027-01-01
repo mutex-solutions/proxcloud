@@ -19,6 +19,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/cephcred"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/syncjob"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -34,6 +35,7 @@ var oddKeys = []string{"odd/\uFFFE", "odd/%2B+ \uFFFF"}
 
 // lockedStore is the pinned RustFS with the buckets of one project that is being deleted, and the customer's own S3 key.
 type lockedStore struct {
+	db             *pgdoc.DB
 	h              *project.Handler
 	projects       *project.Service
 	store          *client.Client
@@ -66,7 +68,7 @@ func newLockedStore(t *testing.T) (context.Context, *lockedStore) {
 		"secret": pgdoc.M{"adminAccessKey": enc.Encrypt(cfg.AdminAccessKey), "adminSecretKey": enc.Encrypt(cfg.AdminSecretKey)}})
 	mustInsert(t, db, "project", pgdoc.M{"_id": "p1", "status": project.StatusDeleteInProgress, "services": []pgdoc.M{{"serviceId": "s3"}}})
 	bills, users := billing.NewRepo(db), user.NewRepo(db)
-	s := &lockedStore{store: cc, customer: s3Of(cfg, access, secret), root: s3Of(cfg, cfg.AdminAccessKey, cfg.AdminSecretKey),
+	s := &lockedStore{db: db, store: cc, customer: s3Of(cfg, access, secret), root: s3Of(cfg, cfg.AdminAccessKey, cfg.AdminSecretKey),
 		projects: project.NewService(project.NewRepo(db), org.NewRepo(db), bills, users, nil)}
 	s.h = project.NewHandler(s.projects, nil, nil, users, nil, bills, cloud.NewRepo(db),
 		externalservice.NewService(externalservice.NewRepo(db), enc), nil, nil, "r1")
@@ -262,5 +264,65 @@ func TestRustFSProjectEndWaitsForCompliance(t *testing.T) {
 	}
 	if p, err = s.projects.GetProjectByID(ctx, "p1"); err != nil || p.Status != project.StatusDeleted || len(p.ProvisionFailures) != 0 || !s.gone(ctx, "worm") {
 		t.Fatalf("after the retention: %+v %v", p, err)
+	}
+}
+
+// The provider's uidPrefix was changed after the project got its store user. RustFS answers the purge of a user it does not
+// know as done, so the name of the real one has to come from what was stored: the credential, or the binding without one.
+// A credential that cannot be read keeps the project and its record until it can.
+func TestRustFSProjectEndFindsItsUserAfterAPrefixChange(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		t.Run(fmt.Sprintf("credential lost=%t", lost), func(t *testing.T) {
+			ctx, s := newLockedStore(t)
+			s.bucket(t, ctx, "data", false)
+			if err := s.put(ctx, "data", "record", "", time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+			mustInsert(t, s.db, "cloudResource", pgdoc.M{"_id": "row", "projectId": "p1", "serviceId": "s3", "type": cloud.TypeBucket, "externalId": "data"})
+			set := func(table, id string, doc pgdoc.M) {
+				t.Helper()
+				if _, err := s.db.C(table).SetByID(ctx, id, doc, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			set("externalService", "s3", pgdoc.M{"config.uidPrefix": "new-"})
+			set("project", "p1", pgdoc.M{"services": []pgdoc.M{{"serviceId": "s3", "provider": "rustfs", "rgwUid": "pc-p1"}}})
+			// The sync asks for the buckets of the same user: of one the store does not know it would hear that there are none,
+			// and take them out of the portal and off the bill.
+			rows, services := cloud.NewRepo(s.db), externalservice.NewService(externalservice.NewRepo(s.db), textcrypt.New("test-key"))
+			if err := syncjob.New(project.NewRepo(s.db), services, rows, nil).SyncOne(ctx, "p1", "s3"); err != nil {
+				t.Fatal(err)
+			}
+			if kept, err := rows.FindByServiceAndType(ctx, "s3", cloud.TypeBucket); err != nil || len(kept) != 1 || kept[0].ExternalID != "data" {
+				t.Fatalf("buckets after a sync: %+v %v", kept, err)
+			}
+			const cred = "p1_s3"
+			set("cephRgwCredential", cred, pgdoc.M{"accessKey": 5}) // not a document the platform can decode
+			if err := s.h.TeardownProject(ctx, "p1"); err == nil {
+				t.Fatal("the teardown says it is clean without having read whose buckets to delete")
+			}
+			p, err := s.projects.GetProjectByID(ctx, "p1")
+			if err != nil || p.Status != project.StatusDeleteInProgress || !strings.Contains(p.ProvisionFailures["s3"].Message, "credential") {
+				t.Fatalf("project while the credential cannot be read: %+v %v", p, err)
+			}
+			for _, kept := range [][2]string{{"cephRgwCredential", cred}, {"cloudResource", "row"}} {
+				if ok, err := s.db.C(kept[0]).Exists(ctx, pgdoc.M{"_id": kept[1]}); err != nil || !ok {
+					t.Fatalf("%s is gone: %v", kept[0], err)
+				}
+			}
+			if lost {
+				if err := s.creds.Delete(ctx, "p1", "s3"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				set("cephRgwCredential", cred, pgdoc.M{"accessKey": "pc-p1"})
+			}
+			if err := s.h.TeardownProject(ctx, "p1"); err != nil {
+				t.Fatal(err)
+			}
+			if p, err = s.projects.GetProjectByID(ctx, "p1"); err != nil || p.Status != project.StatusDeleted || len(p.ProvisionFailures) != 0 || !s.gone(ctx, "data") {
+				t.Fatalf("after the end: %+v %v, bucket gone %t", p, err, s.gone(ctx, "data"))
+			}
+		})
 	}
 }

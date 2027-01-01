@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -109,9 +110,19 @@ func (s *AddFundsService) SubmitBankTransfer(ctx context.Context, profile *billi
 	return billing.BankTransferPublic(bt), nil
 }
 
+// financeEmail is the finance mailbox for one mail; "" when unset, or when it cannot be read, which is logged.
+func (s *AddFundsService) financeEmail(ctx context.Context, mail string) string {
+	to, err := s.billing.FinanceEmail(ctx)
+	if err != nil {
+		slog.Error("payment: mail to the finance mailbox not sent, company.financeEmail of the billing configuration cannot be read", "mail", mail, "err", err)
+		return ""
+	}
+	return to
+}
+
 // notifyFinance emails bank_transfer_submitted to company.financeEmail (no-op when unset).
 func (s *AddFundsService) notifyFinance(ctx context.Context, profile *billing.BillingProfile, bt pgdoc.M) {
-	to, _ := s.billing.FinanceEmail(ctx)
+	to := s.financeEmail(ctx, "bank_transfer_submitted")
 	if to == "" {
 		return
 	}

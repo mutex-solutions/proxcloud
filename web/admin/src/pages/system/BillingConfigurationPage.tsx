@@ -123,6 +123,10 @@ type Form = {
 
 const numStr = (v: unknown) => (v === undefined || v === null ? "" : String(v))
 
+// Before 0.20.0 the API stored a seller field of any type. A number is shown, and saved, as its digits;
+// anything else is shown as its JSON, and sellerBlock keeps it.
+const sellerText = (v: unknown) => (v !== null && typeof v === "object" ? JSON.stringify(v) : numStr(v))
+
 function formFromDoc(cfg: BillingConfig): Form {
   const flow = cfg.autoActivationFlow ?? {}
   const susp = cfg.suspensionConfiguration ?? {}
@@ -130,16 +134,16 @@ function formFromDoc(cfg: BillingConfig): Form {
   const savings = cfg.savingsContractNotificationConfig ?? {}
   return {
     name: cfg.name ?? "",
-    businessName: cfg.company?.businessName ?? "",
-    vatId: cfg.company?.vatId ?? "",
-    uen: cfg.company?.uen ?? "",
-    gstRegistrationNumber: cfg.company?.gstRegistrationNumber ?? "",
+    businessName: sellerText(cfg.company?.businessName),
+    vatId: sellerText(cfg.company?.vatId),
+    uen: sellerText(cfg.company?.uen),
+    gstRegistrationNumber: sellerText(cfg.company?.gstRegistrationNumber),
     gstRegistered: cfg.company?.gstRegistered === true,
-    financeEmail: cfg.company?.financeEmail ?? "",
-    country: cfg.address?.country ?? "",
-    city: cfg.address?.city ?? "",
-    street: cfg.address?.address ?? "",
-    zipCode: cfg.address?.zipCode ?? "",
+    financeEmail: sellerText(cfg.company?.financeEmail),
+    country: sellerText(cfg.address?.country),
+    city: sellerText(cfg.address?.city),
+    street: sellerText(cfg.address?.address),
+    zipCode: sellerText(cfg.address?.zipCode),
     baseCurrency: cfg.baseCurrency ?? "",
     mailGatewayId: cfg.mailGatewayId ?? "",
     invoiceGatewayId: cfg.invoiceGatewayId ?? "",
@@ -188,10 +192,49 @@ function limit(row: LimitRow): SuspensionLimit | undefined {
   return out
 }
 
-// buildBody merges the read doc with the form. Nested blocks absent from the stored doc are only
+const COMPANY_FIELDS: Record<string, keyof Form> = {
+  businessName: "businessName",
+  vatId: "vatId",
+  uen: "uen",
+  gstRegistrationNumber: "gstRegistrationNumber",
+  gstRegistered: "gstRegistered",
+  financeEmail: "financeEmail",
+}
+const ADDRESS_FIELDS: Record<string, keyof Form> = { country: "country", city: "city", address: "street", zipCode: "zipCode" }
+
+// sellerBlock merges the edits into the stored company or address. A stored value of a wrong type is sent back as it is
+// until its own field is edited: the API refuses it by name. Text made of it, or its loss, would be a wrong seller on
+// the invoices, and nobody would be told.
+function sellerBlock(
+  stored: unknown,
+  fields: Record<string, keyof Form>,
+  edits: Partial<Form>,
+  initial: Form,
+): unknown {
+  // A switch has no third position for a wrong type: on and off again is an edit too.
+  const edited = (k: keyof Form) => k in edits && (typeof initial[k] === "boolean" || edits[k] !== initial[k])
+  const isObject = typeof stored === "object" && stored !== null && !Array.isArray(stored)
+  if (stored !== undefined && stored !== null && !isObject && !Object.values(fields).some(edited)) return stored
+
+  const block: Record<string, unknown> = isObject ? { ...stored } : {}
+  for (const [name, k] of Object.entries(fields)) {
+    const was = block[name] ?? undefined
+    const readable = was === undefined || typeof was === typeof initial[k] || (typeof was === "number" && typeof initial[k] === "string")
+    if (!readable && !edited(k)) continue
+    delete block[name]
+    const v = edits[k] ?? initial[k]
+    const value = typeof v === "string" ? v.trim() : v
+    if (value) block[name] = value
+  }
+  return Object.keys(block).length ? block : undefined
+}
+
+// buildBody merges the read doc with the edits. Nested blocks absent from the stored doc are only
 // created when the user actually changed them (creating e.g. an autoActivationFlow of defaults
 // would silently switch on the "auto-activation configured" behavior platform-wide).
-function buildBody(cfg: BillingConfig, form: Form, initial: Form): Record<string, unknown> {
+function buildBody(cfg: BillingConfig, edits: Partial<Form>): Record<string, unknown> {
+  const initial = formFromDoc(cfg)
+  const form = { ...initial, ...edits }
   const dirty = (...keys: (keyof Form)[]) =>
     keys.some((k) => JSON.stringify(form[k]) !== JSON.stringify(initial[k]))
 
@@ -206,31 +249,8 @@ function buildBody(cfg: BillingConfig, form: Form, initial: Form): Record<string
   body.defaultConfiguration = form.defaultConfiguration
   body.promotionCodesEnabled = form.promotionCodesEnabled
 
-  const address: Record<string, unknown> = { ...(cfg.address ?? {}) }
-  delete address.country
-  delete address.city
-  delete address.address
-  delete address.zipCode
-  if (form.country) address.country = form.country
-  if (form.city.trim()) address.city = form.city.trim()
-  if (form.street.trim()) address.address = form.street.trim()
-  if (form.zipCode.trim()) address.zipCode = form.zipCode.trim()
-  body.address = Object.keys(address).length ? address : undefined
-
-  const company: Record<string, unknown> = { ...(cfg.company ?? {}) }
-  delete company.businessName
-  delete company.vatId
-  delete company.uen
-  delete company.gstRegistrationNumber
-  delete company.gstRegistered
-  delete company.financeEmail
-  if (form.businessName.trim()) company.businessName = form.businessName.trim()
-  if (form.vatId.trim()) company.vatId = form.vatId.trim()
-  if (form.uen.trim()) company.uen = form.uen.trim()
-  if (form.gstRegistrationNumber.trim()) company.gstRegistrationNumber = form.gstRegistrationNumber.trim()
-  if (form.gstRegistered) company.gstRegistered = true
-  if (form.financeEmail.trim()) company.financeEmail = form.financeEmail.trim()
-  body.company = Object.keys(company).length ? company : undefined
+  body.address = sellerBlock(cfg.address, ADDRESS_FIELDS, edits, initial)
+  body.company = sellerBlock(cfg.company, COMPANY_FIELDS, edits, initial)
 
   // settings.timeUnitLimits — merge into whatever else lives under settings.
   const tu: Record<string, number> = {}
@@ -346,10 +366,9 @@ export default function BillingConfigurationPage() {
   const save = useMutation({
     mutationFn: (sent: Partial<Form>) => {
       if (!cfg?.id) throw new Error("Configuration not loaded")
-      const stored = formFromDoc(cfg)
       return apiFetch<BillingConfig>(`/admin/billing/configuration/${cfg.id}`, {
         method: "PUT",
-        body: buildBody(cfg, { ...stored, ...sent }, stored),
+        body: buildBody(cfg, sent),
       })
     },
     onSuccess: (saved, sent) => {

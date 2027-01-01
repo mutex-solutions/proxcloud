@@ -609,13 +609,15 @@ type ProvisioningPromotional struct {
 	DaysValidity int             `json:"daysValidity"`
 }
 
+type provisioningSettings struct {
+	Promotionals []ProvisioningPromotional `json:"promotionals"`
+}
+
 // ProvisioningPromotionals reads billingConfiguration.provisioningSettings.promotionals — the
 // promotional credits minted for every newly-activated profile. Empty when unconfigured.
 func (r *Repo) ProvisioningPromotionals(ctx context.Context) ([]ProvisioningPromotional, error) {
 	var cfg struct {
-		ProvisioningSettings struct {
-			Promotionals []ProvisioningPromotional `json:"promotionals"`
-		} `json:"provisioningSettings"`
+		ProvisioningSettings provisioningSettings `json:"provisioningSettings"`
 	}
 	found, err := r.currentConfig(ctx, &cfg)
 	if err != nil || !found {

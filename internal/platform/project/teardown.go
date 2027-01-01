@@ -327,7 +327,11 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	// cluster deleted minutes before teardown has no row anymore, but its cascade may still be
 	// running.
 	for _, svcID := range p.ServiceIDs() {
-		if es, err := h.esSvc.Get(ctx, svcID); err == nil && es != nil {
+		es, err := h.esSvc.Get(ctx, svcID)
+		if err != nil && !errors.Is(err, externalservice.ErrNotFound) {
+			return err // its clusters or databases may still be on their way out
+		}
+		if err == nil {
 			if es.IsKamaji() && !contains(kamajiServices, svcID) {
 				kamajiServices = append(kamajiServices, svcID)
 			}
@@ -485,8 +489,11 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	// project-scoped — a project user cannot delete itself). Best-effort per provider kind.
 	for _, svcID := range p.ServiceIDs() {
 		es, err := h.esSvc.Get(ctx, svcID)
-		if err != nil || es == nil {
+		if errors.Is(err, externalservice.ErrNotFound) {
 			continue
+		}
+		if err != nil { // what it holds of the project is still there
+			return err
 		}
 		if es.IsObjectStore() {
 			// ceph-s3: purge the RGW user + ALL its data, then drop the stored credential.
@@ -495,15 +502,25 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 			// ceph buckets via Admin Ops (purge-objects) so their cache rows get archived and teardown stops
 			// reporting them as undeleted.
 			//
-			// Prefer the uid that was actually PROVISIONED (stored on the credential) over re-deriving it
-			// from current service config — a uidPrefix change between provision and teardown would
-			// otherwise target a user that never existed and leave the real one undeprovisioned.
-			cred := &cephcred.Credential{RGWUID: es.RGWUIDFor(p.ID)}
+			// Prefer the uid that was actually PROVISIONED (stored on the credential, else on the binding)
+			// over re-deriving it from current service config — a uidPrefix change between provision and
+			// teardown would otherwise target a user that never existed and leave the real one
+			// undeprovisioned. RustFS answers the purge of an unknown user as done, so a credential that
+			// cannot be read ends this leg: what it names may still be there.
+			cred := &cephcred.Credential{}
 			if h.cephCreds != nil { // Ceph deletes locked objects with the project's own key alone
-				if stored, _ := h.cephCreds.Get(ctx, p.ID, svcID); stored != nil && stored.RGWUID != "" {
+				stored, gerr := h.cephCreds.Get(ctx, p.ID, svcID)
+				if gerr != nil {
+					slog.Error("teardown: read ceph credential", "project", p.ID, "serviceId", svcID, "err", gerr)
+					cephRevokeFailed = true
+					h.noteNotDeleted(ctx, p, svcID, fmt.Errorf("the stored S3 credential of the project cannot be read: %w", gerr))
+					continue
+				}
+				if stored != nil {
 					cred = stored
 				}
 			}
+			cred.RGWUID = cmp.Or(cred.RGWUID, p.StoreUser(es))
 			adminCC, cerr := h.teardownStoreClient(ctx, es, cred)
 			if cerr != nil {
 				// Could not even build the admin client → cloud credentials are NOT revoked. Keep every

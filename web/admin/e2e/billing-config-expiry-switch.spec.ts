@@ -6,11 +6,13 @@ import { calls, navigate, recordCalls } from "./mock-calls.ts"
 async function saveNameOnly(page: Page, savings: Record<string, unknown>) {
   await page.goto("/system/cloud-providers")
   await expect(page.getByRole("button", { name: "Add provider" })).toBeVisible()
-  // The shell has already read the configuration: set the stored block on the mock's own document, which it holds.
+  // The shell has already read the configuration: change the stored block in place, which its copy shares.
   const id = await page.evaluate(async (s) => {
     const dbPath = "/src/mocks/db.ts"
     const { db } = await import(/* @vite-ignore */ dbPath)
-    db.billingConfiguration.savingsContractNotificationConfig = s
+    const block = db.billingConfiguration.savingsContractNotificationConfig
+    for (const k of Object.keys(block)) delete block[k]
+    Object.assign(block, s)
     return db.billingConfiguration.id as string
   }, savings)
   await recordCalls(page)

@@ -182,7 +182,7 @@ func newRemovedSite(t *testing.T) *removedSite {
 	s.h.SetKamaji(kamajiAway)
 	s.h.SetDbaas(databasesAway)
 	s.sync = syncjob.New(s.projs, s.es, s.rows, slog.Default()).WithNow(func() time.Time { return s.now }).
-		WithCephClientFactory(func(_ context.Context, es *externalservice.ExternalService, _, _ string) (*client.Client, error) {
+		WithCephClientFactory(func(_ context.Context, es *externalservice.ExternalService, _ string, _ *project.Project) (*client.Client, error) {
 			s.asked[es.ID]++
 			return nil, errPlatformAway
 		}).
@@ -1483,9 +1483,9 @@ func TestStoreSyncAcrossReinstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := ""
-	s.sync.WithCephClientFactory(func(_ context.Context, es *externalservice.ExternalService, _, projectID string) (*client.Client, error) {
+	s.sync.WithCephClientFactory(func(_ context.Context, es *externalservice.ExternalService, _ string, p *project.Project) (*client.Client, error) {
 		if es.ID == "own" && first == "" { // the first project has already cached and used the old mark
-			first = projectID
+			first = p.ID
 			body := platformlife.ObjectStoreProviderBody(cur.BOM, platformlife.RenderInput{ID: "pi-1", Name: "lab", Region: "az1"}, s.in.Spec.ObjectStore, "new", "s")
 			if id, err := s.admin.PlatformRegister(ctx, body); err != nil || id != "s3" {
 				t.Fatalf("register: %q %v", id, err)
@@ -1530,8 +1530,8 @@ func TestStoreInventoryAcrossRemoval(t *testing.T) {
 				}
 			}))
 			t.Cleanup(store.Close)
-			s.sync.WithCephClientFactory(func(ctx context.Context, es *externalservice.ExternalService, region, id string) (*client.Client, error) {
-				cfg := es.CephConfig(region, "", "", id)
+			s.sync.WithCephClientFactory(func(ctx context.Context, es *externalservice.ExternalService, region string, p *project.Project) (*client.Client, error) {
+				cfg := es.CephConfig(region, "", "", p.ID)
 				cfg.AdminURL = store.URL
 				return client.NewRustFS(ctx, cfg)
 			})

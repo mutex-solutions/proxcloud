@@ -1034,7 +1034,7 @@ func (s *AddFundsService) notifyRefundFailed(ctx context.Context, txn *billing.A
 		"adminUrl": s.adminURL + "/clients/billing-profiles/" + profile.ID + "?tab=transactions",
 	}
 	s.notify(ctx, "refund_failed", profile, vars)
-	if to, _ := s.billing.FinanceEmail(ctx); to != "" && s.notifier != nil {
+	if to := s.financeEmail(ctx, "refund_failed_operator"); to != "" && s.notifier != nil {
 		_ = s.notifier.SendTemplate(ctx, "refund_failed_operator", []string{to}, vars)
 	}
 }

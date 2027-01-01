@@ -253,3 +253,59 @@ func TestTeardownClosesTheS3Keys(t *testing.T) {
 		t.Fatalf("the last pass: %v, left %v", err, store.of("pc-pa"))
 	}
 }
+
+// A provider that cannot be read in the middle of a pass is not one without data: here it is the second store of the
+// project, which cannot be read from the purge of the first one until the purge of the third.
+func TestTeardownStopsWhenAProviderCannotBeReadMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	f := newSbxFixture(t, nil)
+	enc := textcrypt.New("test-key")
+	creds := cephcred.New(f.db, enc)
+	f.h.SetCephCreds(creds, cephcred.NewKeyRepo(f.db, enc))
+	store := &keyStore{keys: map[string][]string{"pc-pa": {"X"}}}
+	other := &keyStore{keys: map[string][]string{"pc-pa": {"Y"}}}
+	breaks := true
+	atPurge := func(of *keyStore, status any) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if breaks && r.Method == http.MethodDelete && !r.URL.Query().Has("access-key") {
+				if _, err := f.db.C("externalService").SetByID(ctx, "s3-b", pgdoc.M{"status": status}, nil); err != nil {
+					t.Error(err)
+				}
+			}
+			of.ServeHTTP(w, r)
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	first := atPurge(store, 5)
+	third := atPurge(&keyStore{keys: map[string][]string{"pc-pa": {"Z"}}}, externalservice.StatusPublic)
+	second := httptest.NewServer(other)
+	defer second.Close()
+	var bindings []pgdoc.M
+	for id, url := range map[string]string{"s3-a": first.URL, "s3-b": second.URL, "s3-c": third.URL} {
+		mustInsert(t, f.db, "externalService", pgdoc.M{"_id": id, "name": id, "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
+			"config": pgdoc.M{"provider": "ceph-s3", "region": "r1", "s3Endpoint": url, "adminApiUrl": url + "/admin"},
+			"secret": pgdoc.M{"adminAccessKey": enc.Encrypt("admin"), "adminSecretKey": enc.Encrypt("admin-secret")}})
+		if err := creds.Save(ctx, &cephcred.Credential{ProjectID: "pa", ServiceID: id, RGWUID: "pc-pa", AccessKey: "X", SecretKey: "secret-X"}); err != nil {
+			t.Fatal(err)
+		}
+		bindings = append(bindings, pgdoc.M{"serviceId": id, "provider": "ceph-s3", "region": "r1"})
+	}
+	slices.SortFunc(bindings, func(a, b pgdoc.M) int { return strings.Compare(a["serviceId"].(string), b["serviceId"].(string)) })
+	if _, err := f.db.C("project").SetByID(ctx, "pa", pgdoc.M{"status": project.StatusDeleteInProgress, "services": bindings}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.h.TeardownProject(ctx, "pa"); err == nil {
+		t.Fatal("the teardown skipped a provider and says it is clean")
+	}
+	if left := other.of("pc-pa"); len(left) == 0 {
+		t.Fatal("the test did not reach the second store in time")
+	}
+	breaks = false
+	if _, err := f.db.C("externalService").SetByID(ctx, "s3-b", pgdoc.M{"status": externalservice.StatusPublic}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.h.TeardownProject(ctx, "pa"); err != nil || len(other.of("pc-pa")) != 0 {
+		t.Fatalf("the next pass: %v, left %v", err, other.of("pc-pa"))
+	}
+}

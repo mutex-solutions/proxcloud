@@ -58,7 +58,7 @@ func (h *Handler) routeBillingConfigMut(r chi.Router) {
 // billingConfigReq is the mutable fields of the BillingConfiguration domain (the request body).
 // Nested objects/config blocks (address, company, settings, provisioning/auto-activation/suspension/
 // savings notification) are kept as raw pgdoc.M passthrough — deserialized + re-saved
-// verbatim. promotionCodesEnabled is a nullable boolean (*bool: omitted when absent).
+// verbatim once their readers can decode them (billing.CheckConfiguration). promotionCodesEnabled is a nullable boolean (*bool: omitted when absent).
 type billingConfigReq struct {
 	Name                              string  `json:"name"`
 	Address                           pgdoc.M `json:"address"`
@@ -128,7 +128,7 @@ var billingConfigMutableKeys = []string{
 	"autoActivationFlow", "suspensionConfiguration", "savingsContractNotificationConfig",
 }
 
-// billingConfigCreate checks the currency and time unit limits before saving the configuration.
+// billingConfigCreate checks the currency, the time unit limits and the types of the blocks before saving the configuration.
 func (h *Handler) billingConfigCreate(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, billingConfigUpdatePerm) {
 		return
@@ -143,6 +143,10 @@ func (h *Handler) billingConfigCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := validateTimeUnitLimits(req.Settings); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if err := billing.CheckConfiguration(req.doc()); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
@@ -182,6 +186,9 @@ func (h *Handler) billingConfigUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		storedCurrency, _ := existing["baseCurrency"].(string)
 		if err := h.validateBillingConfig(req, storedCurrency); err != nil {
+			return err
+		}
+		if err := billing.CheckConfiguration(req.doc()); err != nil {
 			return err
 		}
 		before = maps.Clone(existing)

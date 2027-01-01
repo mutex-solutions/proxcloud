@@ -2083,6 +2083,16 @@ runs each tick.
   31-day month). Absent, `null` or 0 keeps the default. The charge reads the values as whole numbers:
   a fraction would fail every charge pass and the forecast, and a `month` of 2 would charge a month rule
   twice.
+- **`billingConfiguration.company`** and **`.address`** — the seller on every invoice and receipt, and the finance
+  mailbox (`company.financeEmail`). The operator's create and update refuse with `400` a value of the wrong type here
+  and in `suspensionConfiguration`, `autoActivationFlow`, `provisioningSettings` and
+  `savingsContractNotificationConfig`, and name the field (`billing.CheckConfiguration`): a zip code is text, not a
+  number. Before 0.20.0 a zip code or a UEN sent as a number was stored, and from then on invoices had no seller and no
+  tax number. Such a stored number is now read as its digits, and a download made again has the seller. If the seller
+  cannot be read at all, a download answers `500`, a bill email goes out without its PDF, and the log says why. The
+  finance mailbox is read on its own, so another bad field does not stop its emails. The operator console saves a stored
+  number as text. It sends a company or address value of any other type back unchanged, so the save is refused, until an
+  operator corrects that field; for the GST switch, turning it on and off again is a correction too.
 - **`billingConfiguration.suspensionConfiguration`** — the global dunning policy.
 - **`billingConfiguration.provisioningSettings.promotionals`** — provisioning
   promotional credits minted on activation.

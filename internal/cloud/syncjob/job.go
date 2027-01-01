@@ -34,10 +34,10 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 )
 
-// CephClientFactory builds an ADMIN-keyed ceph-s3 CloudClient scoped to a project's RGW user (uidPrefix +
-// project id). Admin keys are enough for the bucket list+stats the sync/billing meter reads (no
+// CephClientFactory builds an ADMIN-keyed ceph-s3 CloudClient scoped to a project's RGW user
+// (Project.StoreUser). Admin keys are enough for the bucket list+stats the sync/billing meter reads (no
 // project S3 keys needed). Injectable so the ceph sync walk is testable against a fake.
-type CephClientFactory func(ctx context.Context, es *externalservice.ExternalService, region, projectID string) (*client.Client, error)
+type CephClientFactory func(ctx context.Context, es *externalservice.ExternalService, region string, p *project.Project) (*client.Client, error)
 
 // KamajiFactory builds the Managed-Kubernetes service for a kamaji provider (management-cluster
 // client from the provider kubeconfig). Injectable so the kamaji sync walk is testable.
@@ -97,8 +97,8 @@ func New(projects *project.Repo, services *externalservice.Service, cloudRepo *c
 	}
 	return &Job{
 		projects: projects, services: services, cloud: cloudRepo,
-		cephClientFor: func(ctx context.Context, es *externalservice.ExternalService, region, projectID string) (*client.Client, error) {
-			return es.ObjectClient(ctx, region, "", "", es.RGWUIDFor(projectID), nil)
+		cephClientFor: func(ctx context.Context, es *externalservice.ExternalService, region string, p *project.Project) (*client.Client, error) {
+			return es.ObjectClient(ctx, region, "", "", p.StoreUser(es), nil)
 		},
 		kamajiFor: func(es *externalservice.ExternalService) (*kamaji.Service, error) {
 			return kamaji.New(es.KamajiConfig(), es.ID)
@@ -698,7 +698,7 @@ func (j *Job) syncCephService(ctx context.Context, p *project.Project, es *exter
 	if !es.ObjectStoreEnabled() {
 		return 0
 	}
-	cc, err := j.cephClientFor(ctx, es, region, p.ID)
+	cc, err := j.cephClientFor(ctx, es, region, p)
 	if err != nil {
 		j.log.Error("syncjob: build ceph client", "project", p.ID, "serviceId", es.ID, "region", region, "err", err)
 		return 0

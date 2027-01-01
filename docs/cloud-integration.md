@@ -2881,12 +2881,16 @@ all funnel through it. Cached `ProjectID` is **not** proof of live ownership.
   rate, and `pastUsage`, what they were before the last changes
   ([billing.md](billing.md#resources-whose-values-change)). The `uid` filter IS the leak-guard.
   The sync only reads the store. An answer that is cut off or holds no list is an error, never "no buckets".
+  The user is the one stored on the project's binding (`rgwUid`, `Project.StoreUser`), so a later change of the
+  provider's `uidPrefix` applies to new projects only.
 - **Teardown** (`project/teardown.go`) — force-delete this project's buckets via
   Admin Ops `purge-objects` (owner-checked), purge each child-key user then the
   parent user, and drop the stored credentials. **Fail closed:** a local
   key/credential record is deleted only after its RGW user is actually purged,
   so a transient purge failure never orphans a live key with no inventory left
-  to revoke.
+  to revoke. The user comes from the stored credential, else from the binding. If the
+  credential or the provider cannot be read, the project stays in deletion and the next
+  pass tries again: RustFS answers the purge of a user it does not know as done.
 
 ### Customer surface
 

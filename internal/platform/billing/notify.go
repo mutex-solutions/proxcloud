@@ -131,7 +131,11 @@ func invoiceAttachment(ctx context.Context, repo *Repo, pricingRepo *pricing.Rep
 		slog.Warn("bill mail: invoice pdf not attached", "bill", bill.ID, "err", err)
 		return nil
 	}
-	issuer, _ := repo.IssuerInfo(ctx)
+	issuer, err := repo.IssuerInfo(ctx)
+	if err != nil {
+		slog.Error("bill mail: invoice pdf not attached, the seller of the billing configuration cannot be read", "bill", bill.ID, "err", err)
+		return nil
+	}
 	data, filename, err := BillStatementPDF(bill, profile, issuer, taxes.ForBill(profile, bill, now))
 	if err != nil {
 		slog.Warn("bill mail: invoice pdf not attached", "bill", bill.ID, "err", err)
@@ -150,7 +154,10 @@ func billMailVarsFull(ctx context.Context, repo *Repo, link BillLinkFunc, profil
 	vars["amountDue"] = amountDue(bill, rates, currency)
 	instr := ""
 	if repo != nil {
-		instr, _ = repo.BankTransferInstructions(ctx)
+		var err error
+		if instr, err = repo.BankTransferInstructions(ctx); err != nil {
+			slog.Error("bill mail: sent without the bank transfer instructions", "bill", bill.ID, "err", err)
+		}
 	}
 	vars["bankInstructions"] = instr
 	vars["bankInstructionsHtml"] = strings.ReplaceAll(html.EscapeString(strings.ReplaceAll(instr, "\r\n", "\n")), "\n", "<br>")
