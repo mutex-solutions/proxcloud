@@ -88,11 +88,21 @@ func (h *Handler) proxiesOf(ctx context.Context, serviceID string, now time.Time
 // function wake token, so one on record is the proof the operator's gate asks for: the proxy has the token, reaches
 // this portal, and the portal's routes answer it. An empty report counts: a proxy reports before any function exists.
 func (h *Handler) FunctionProxiesReporting(ctx context.Context, serviceID string) (int, error) {
+	return h.proxiesReporting(ctx, serviceID, false)
+}
+
+// FunctionPublicProxiesReporting counts the public proxy's replicas in the same way, by reports taken with the public
+// token only.
+func (h *Handler) FunctionPublicProxiesReporting(ctx context.Context, serviceID string) (int, error) {
+	return h.proxiesReporting(ctx, serviceID, true)
+}
+
+func (h *Handler) proxiesReporting(ctx context.Context, serviceID string, public bool) (int, error) {
 	if h.fns == nil {
 		return 0, nil
 	}
 	proxies, err := h.proxiesOf(ctx, serviceID, time.Now().UTC())
-	return len(slices.DeleteFunc(proxies, func(p fnProxy) bool { return p.Public })), err
+	return len(slices.DeleteFunc(proxies, func(p fnProxy) bool { return p.Public != public })), err
 }
 
 // recordProxy keeps a replica's complete report as its record, then deletes the provider's records past its

@@ -1,0 +1,217 @@
+{{- $fn := .Values.functions }}
+{{- if and $fn.enabled $fn.publicEdge }}
+{{- $edge := $fn.publicEdge }}
+{{- $ns := .Release.Namespace }}
+{{- if not (and (include "sbx.shared" .) (eq $ns "sandbox-system")) }}
+{{- fail "functions.publicEdge requires shared placement in sandbox-system" }}
+{{- end }}
+{{- $sys := (include "sbx.placement" . | fromJson).system }}
+{{- if ne (index $sys.nodeSelector "node-restriction.kubernetes.io/proxcloud-node-group") "system" }}
+{{- fail "functions.publicEdge requires a protected system node selector" }}
+{{- end }}
+{{- $image := .Values.images.publicProxy | default "" }}
+{{- if not (regexMatch `^ghcr\.io/mutex-solutions/proxcloud-sandbox-proxy(:[A-Za-z0-9_.-]+)?@sha256:[a-f0-9]{64}$` $image) }}
+{{- fail "functions.publicEdge requires images.publicProxy pinned to a published sandbox proxy sha256 digest" }}
+{{- end }}
+{{- $domain := required "functions.publicEdge.domain is required" $edge.domain }}
+{{- $version := required "functions.publicEdge.tokenVersion is required" $edge.tokenVersion }}
+{{- $address := required "functions.publicEdge.address is required" $edge.address }}
+{{- $octet := `(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])` }}
+{{- $ipv4 := printf `^(%s\.){3}%s$` $octet $octet }}
+{{- if or (not (regexMatch $ipv4 $address)) (eq $address .Values.proxy.address) }}
+{{- fail "functions.publicEdge.address must be an IPv4 address distinct from proxy.address" }}
+{{- end }}
+{{- $wakeURL := required "functions.wakeURL is required with functions.enabled" $fn.wakeURL }}
+{{- $origin := regexFind `^https://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?(/|$)` $wakeURL }}
+{{- if not $origin }}
+{{- fail "functions.publicEdge requires an HTTPS functions.wakeURL without credentials" }}
+{{- end }}
+{{- $portal := urlParse $origin }}
+{{- $host := lower $portal.hostname }}
+{{- $port := trimPrefix ":" (regexFind `:[0-9]+$` $portal.host) | default "443" }}
+{{- if or (lt (atoi $port) 1) (gt (atoi $port) 65535) }}
+{{- fail "functions.wakeURL port must be in 1..65535" }}
+{{- end }}
+{{- $name := "sandbox-public-proxy" }}
+{{- $snapshot := "sandbox-function-domains" }}
+{{- $replicas := 2 }}
+{{- $preStop := 5 }}
+{{- $drain := 120 }}
+{{- $functions := dict
+  "k8s:io.cilium.k8s.namespace.labels.proxcloud.io/tenant" "true"
+  "k8s:io.cilium.k8s.namespace.labels.proxcloud.io/function-tenant" "true"
+  "k8s:proxcloud.io/function-exposure" "public" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: {{ $name }}, namespace: {{ $ns }}}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: {{ $name }}}
+rules:
+  - {apiGroups: [""], resources: [pods], verbs: [list]}
+  - {apiGroups: [apps], resources: [deployments], verbs: [list]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: {{ $name }}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ $name }}}
+subjects: [{kind: ServiceAccount, name: {{ $name }}, namespace: {{ $ns }}}]
+---
+# The installer owns these Secrets. The public proxy reads only the snapshot via the API;
+# the kubelet supplies the edge certificate and the separate wake bearer.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: {{ $name }}, namespace: {{ $ns }}}
+rules:
+  - {apiGroups: [""], resources: [secrets], resourceNames: [{{ $snapshot }}], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: {{ $name }}, namespace: {{ $ns }}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}}
+subjects: [{kind: ServiceAccount, name: {{ $name }}, namespace: {{ $ns }}}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: {{ $snapshot }}, namespace: {{ $ns }}}
+rules:
+  - {apiGroups: [""], resources: [secrets], resourceNames: [{{ $snapshot }}], verbs: [get, patch]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: {{ $snapshot }}, namespace: {{ $ns }}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $snapshot }}}
+subjects: [{kind: ServiceAccount, name: proxcloud-sandbox, namespace: {{ $ns }}}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: {{ $name }}, namespace: {{ $ns }}}
+spec:
+  replicas: {{ $replicas }}
+  # No spare node is required to roll the two replicas with hard anti-affinity.
+  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}
+  selector:
+    matchLabels: {app: {{ $name }}}
+  template:
+    metadata:
+      labels: {app: {{ $name }}}
+      annotations:
+        proxcloud.io/function-wake-token-version: {{ $version | quote }}
+        {{- with $fn.portalCA }}
+        checksum/portal-ca: {{ . | sha256sum }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ $name }}
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ add $preStop $drain 10 }}
+      nodeSelector: {{ toJson $sys.nodeSelector }}
+      {{- with $sys.tolerations }}
+      tolerations: {{ toJson . }}
+      {{- end }}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - {topologyKey: kubernetes.io/hostname, labelSelector: {matchLabels: {app: {{ $name }}}}}
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: proxy
+          image: {{ $image | quote }}
+          env:
+            - {name: FUNCTION_PUBLIC_DOMAIN, value: {{ $domain | quote }}}
+            - {name: FUNCTION_PUBLIC_REPLICAS, value: {{ $replicas | quote }}}
+            - {name: SANDBOX_TLS_DIR, value: /etc/sandbox-proxy/tls}
+            - {name: PROXCLOUD_FUNCTION_WAKE_URL, value: {{ $wakeURL | quote }}}
+            - name: PROXCLOUD_FUNCTION_PUBLIC_WAKE_TOKEN
+              valueFrom:
+                secretKeyRef: {name: sandbox-public-proxy-wake, key: PROXCLOUD_FUNCTION_PUBLIC_WAKE_TOKEN}
+            - {name: FUNCTION_DOMAIN_SNAPSHOT_NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+            - {name: DRAIN_TIMEOUT, value: {{ printf "%ds" $drain | quote }}}
+            {{- if $fn.portalCA }}
+            - {name: SSL_CERT_FILE, value: /etc/sandbox-proxy/portal-ca/ca.crt}
+            {{- end }}
+          ports:
+            - {name: https, containerPort: 8443}
+            - {name: health, containerPort: 8081}
+          readinessProbe: {httpGet: {path: /readyz, port: health}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /healthz, port: health}, periodSeconds: 10}
+          lifecycle: {preStop: {sleep: {seconds: {{ $preStop }}}}}
+          resources:
+            requests: {cpu: 100m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: tls, mountPath: /etc/sandbox-proxy/tls, readOnly: true}
+            {{- if $fn.portalCA }}
+            - {name: portal-ca, mountPath: /etc/sandbox-proxy/portal-ca, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: tls
+          secret: {secretName: sandbox-public-proxy-tls}
+        {{- if $fn.portalCA }}
+        - name: portal-ca
+          configMap: {name: sandbox-proxy-portal-ca}
+        {{- end }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: {{ $name }}, namespace: {{ $ns }}}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: {{ $name }}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  annotations: {metallb.io/loadBalancerIPs: {{ $address | quote }}}
+spec:
+  type: LoadBalancer
+  ipFamilyPolicy: SingleStack
+  ipFamilies: [IPv4]
+  externalTrafficPolicy: Local
+  allocateLoadBalancerNodePorts: false
+  selector: {app: {{ $name }}}
+  ports: [{name: https, port: 443, targetPort: https}]
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata: {name: {{ $name }}, namespace: {{ $ns }}}
+spec:
+  endpointSelector: {matchLabels: {app: {{ $name }}}}
+  ingress:
+    - fromEntities: [all]
+      toPorts: [{ports: [{port: "8443", protocol: TCP}]}]
+    - fromEntities: [host]
+      toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
+  egress:
+    - toEntities: [kube-apiserver]
+      toPorts: [{ports: [{port: "6443", protocol: TCP}]}]
+    - toEndpoints: [{matchLabels: {"k8s:io.kubernetes.pod.namespace": kube-system, "k8s:k8s-app": kube-dns}}]
+      toPorts:
+        - ports: [{port: "53", protocol: ANY}]
+          {{- if not (or (regexMatch $ipv4 $host) (contains ":" $host)) }}
+          rules: {dns: [{matchName: {{ $host | quote }}}]}
+          {{- end }}
+    {{- if regexMatch $ipv4 $host }}
+    - toCIDR: [{{ printf "%s/32" $host | quote }}]
+    {{- else if contains ":" $host }}
+    - toCIDR: [{{ printf "%s/128" $host | quote }}]
+    {{- else }}
+    - toFQDNs: [{matchName: {{ $host | quote }}}]
+    {{- end }}
+      toPorts: [{ports: [{port: {{ $port | quote }}, protocol: TCP}]}]
+    # A function chooses its own HTTP port. Restrict the destination by pod and namespace labels on both sides.
+    - toEndpoints: [{matchLabels: {{ toJson $functions }}}]
+---
+apiVersion: cilium.io/v2
+kind: CiliumClusterwideNetworkPolicy
+metadata: {name: sandbox-public-functions}
+spec:
+  endpointSelector: {matchLabels: {{ toJson $functions }}}
+  ingress:
+    - fromEndpoints:
+        - matchLabels: {"k8s:io.kubernetes.pod.namespace": {{ $ns }}, "k8s:app": {{ $name }}}
+{{- end }}

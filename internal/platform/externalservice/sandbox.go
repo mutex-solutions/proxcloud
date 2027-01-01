@@ -29,7 +29,8 @@ package externalservice
 //	                    "maxFunctions": 20, "maxInstances": 5,
 //	                    "projectQuota": {"functions": 20, "vcpus": 8, "ramMb": 16384},  // serverless functions (off by default)
 //	                    "public": {"enabled": false, "allowedProjects": ["<project id>"],   // public endpoints (off by default)
-//	                               "rateLimit": {"rps": 20, "burst": 40}}},
+//	                               "rateLimit": {"rps": 20, "burst": 40}},
+//	                    "publicEdge": {"domain": "fn.example.net", "address": "192.0.2.10"}},  // written by a platform run only
 //	      "limits": {"maxCpu": 8, "maxMemoryGiB": 32, "maxGpus": 1, "maxTimeoutSeconds": 86400,
 //	                 "defaultTimeoutSeconds": 3600, "maxConcurrent": 10, "maxConcurrentGpus": 1}
 //	    }
@@ -205,9 +206,16 @@ func (e *ExternalService) SandboxConfig() sandbox.Config {
 		imports.SourceRepositories, imports.AllowAnonymous = nil, false
 	}
 	// The functions block as it is written: enabled, the idle bounds, the per-function caps, the floor
-	// (minInstances, maxMinInstances) and the default quota of a project. Nothing else is read from it.
+	// (minInstances, maxMinInstances), the default quota of a project and the public block. Nothing else is read from it.
 	var functions sandbox.FunctionsConfig
 	decode("functions", &functions)
+	// The exact key alone: the decoder also takes other spellings, which the provider save does not guard.
+	functions.PublicEdge = nil
+	block, _ := sb["functions"].(map[string]any)
+	if edge, _ := block["publicEdge"].(map[string]any); str(edge["domain"]) != "" && str(edge["address"]) != "" &&
+		e.OwningInstallation() != "" && str(sb["mode"]) == sandbox.ModeShared {
+		functions.PublicEdge = &sandbox.FunctionPublicEdge{Domain: str(edge["domain"]), Address: str(edge["address"])}
+	}
 	if b, err := json.Marshal(sb["abuse"]); err == nil {
 		_ = json.Unmarshal(b, &abuse)
 	}

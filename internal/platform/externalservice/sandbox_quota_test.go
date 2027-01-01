@@ -82,3 +82,23 @@ func TestSandboxConfigReadsFunctions(t *testing.T) {
 		t.Error("a provider without a functions block has functions on")
 	}
 }
+
+// The public edge is read only as a run writes it: its exact key, on a row the run owns, with shared placement.
+func TestSandboxConfigReadsPublicEdge(t *testing.T) {
+	edge := map[string]any{"domain": "fn.example.net", "address": "192.0.2.10"}
+	read := func(key, marker, mode string, edge map[string]any) *sandbox.FunctionPublicEdge {
+		return (&ExternalService{Config: map[string]any{"provider": "sandbox", "platformInstallationId": marker,
+			"sandbox": map[string]any{"mode": mode, "functions": map[string]any{key: edge}}}}).SandboxConfig().Functions.PublicEdge
+	}
+	if got := read("publicEdge", "pi-1", "shared", edge); got == nil || *got != (sandbox.FunctionPublicEdge{Domain: "fn.example.net", Address: "192.0.2.10"}) {
+		t.Fatalf("installed edge: %+v", got)
+	}
+	for why, got := range map[string]*sandbox.FunctionPublicEdge{
+		"another spelling": read("PublicEdge", "pi-1", "shared", edge), "no installation": read("publicEdge", "", "shared", edge),
+		"separate": read("publicEdge", "pi-1", "separate", edge), "no address": read("publicEdge", "pi-1", "shared", map[string]any{"domain": "fn.example.net"}),
+	} {
+		if got != nil {
+			t.Errorf("%s: %+v", why, got)
+		}
+	}
+}

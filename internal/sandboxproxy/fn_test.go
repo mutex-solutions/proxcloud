@@ -957,6 +957,60 @@ func TestK8sFnPods(t *testing.T) {
 	}
 }
 
+// fnPodLister answers ListPods as the cluster does: with the pods whose labels match the selector.
+type fnPodLister struct {
+	FnLister
+	pods []map[string]any
+}
+
+func (l fnPodLister) ListPods(_ context.Context, _, sel string) (out []map[string]any, _ error) {
+	for _, p := range l.pods {
+		lbl, _ := p["metadata"].(map[string]any)["labels"].(map[string]any)
+		match := true
+		for want := range strings.SplitSeq(sel, ",") {
+			k, v, _ := strings.Cut(want, "=")
+			match = match && lbl[k] == v
+		}
+		if match {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+// While the instances of a function that was made public are replaced, the public proxy takes only the ones that have
+// the mark and waits for the first; the private one takes them all.
+func TestK8sFnPodsWhileTheMarkRollsOut(t *testing.T) {
+	pod := func(ip, ready, exposure string) map[string]any {
+		lbl := map[string]any{fnLabelID: fnA}
+		if exposure != "" {
+			lbl[fnLabelExposure] = exposure
+		}
+		return map[string]any{"metadata": map[string]any{"labels": lbl}, "status": map[string]any{"phase": "Running", "podIP": ip,
+			"conditions": []any{map[string]any{"type": "Ready", "status": ready}}}}
+	}
+	f := Fn{ID: fnA, Namespace: "fn-p1", Port: 8080, Public: true}
+	old, other := pod("10.1.1.1", "True", ""), pod("10.1.1.2", "True", "private")
+	for _, tc := range []struct {
+		pods            []map[string]any
+		public, private []string
+		err             error
+	}{
+		{[]map[string]any{old}, nil, []string{"10.1.1.1:8080"}, ErrNotFound},
+		{[]map[string]any{old, pod("10.1.1.3", "False", "public")}, nil, []string{"10.1.1.1:8080"}, ErrNotReady},
+		{[]map[string]any{old, other, pod("10.1.1.3", "True", "public")}, []string{"10.1.1.3:8080"},
+			[]string{"10.1.1.1:8080", "10.1.1.2:8080", "10.1.1.3:8080"}, nil},
+	} {
+		l := fnPodLister{pods: tc.pods}
+		if got, err := K8sFnPublicPods(l)(t.Context(), f); !slices.Equal(got, tc.public) || !errors.Is(err, tc.err) {
+			t.Errorf("public: %v %v, want %v %v", got, err, tc.public, tc.err)
+		}
+		if got, err := K8sFnPods(l)(t.Context(), f); !slices.Equal(got, tc.private) || err != nil {
+			t.Errorf("private: %v %v, want %v", got, err, tc.private)
+		}
+	}
+}
+
 func TestFnCache(t *testing.T) {
 	c := &fnCache[int]{okTTL: time.Hour, missTTL: 20 * time.Millisecond}
 	var reads atomic.Int32
@@ -969,8 +1023,7 @@ func TestFnCache(t *testing.T) {
 		}
 		return 7, next
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	ctx := context.Background()
 
 	// Callers that miss together share one read.
 	next = ErrNotReady
@@ -1005,6 +1058,33 @@ func TestFnCache(t *testing.T) {
 	c.get(ctx, "b", read)
 	if reads.Load() != 5 {
 		t.Fatalf("reads = %d, want 5", reads.Load())
+	}
+	// A caller whose request ends stops waiting, also the one that started the read; the others get its answer.
+	next = nil
+	started, answer := make(chan struct{}), make(chan struct{})
+	slow := func(ctx context.Context) (int, error) {
+		close(started)
+		<-answer
+		return read(ctx)
+	}
+	gone, leave := context.WithCancel(ctx)
+	left, got := make(chan error, 1), make(chan error, 1)
+	go func() { _, err := c.get(gone, "s", slow); left <- err }()
+	<-started
+	go func() {
+		v, err := c.get(ctx, "s", read)
+		if v != 7 {
+			err = fmt.Errorf("got %d, %w", v, err)
+		}
+		got <- err
+	}()
+	leave()
+	if err := <-left; !errors.Is(err, context.Canceled) {
+		t.Fatalf("a caller that left: %v", err)
+	}
+	close(answer)
+	if err := <-got; err != nil {
+		t.Fatalf("a caller that stayed: %v", err)
 	}
 }
 

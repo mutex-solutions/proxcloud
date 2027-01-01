@@ -152,7 +152,10 @@ test("secrets are entered once and shown by name only", async ({ page }) => {
   await hidden()
   expect(await kept(page)).not.toContain(sentinel)
 
-  // Remove one: it is kept until saved, then gone.
+  // The names above include unsaved edits. Wait for the new deployment to serve before removing one.
+  await detail.getByRole("tab", { name: "Overview", exact: true }).click()
+  await expect(detail.getByText(/^#2, deployed/)).toBeVisible({ timeout: 15_000 })
+  await detail.getByRole("tab", { name: "Secrets", exact: true }).click()
   await detail.getByRole("button", { name: "Remove API_TOKEN", exact: true }).click()
   await expect(list.getByText("will be removed", { exact: true })).toBeVisible()
   await save.click()
@@ -794,6 +797,215 @@ test("the guide and the API reference resolve through the docs manifest", async 
     await expect(page.getByText("Page not found", { exact: true })).toHaveCount(0)
     await expect(page.getByRole("link", { name: title, exact: true })).toBeVisible()
   }
+})
+
+const functionId = "fn-00000000000000a1"
+const domainPath = `/project/prj-aurora/functions/${functionId}/domain`
+const offer = { publicDomain: "edge.example.com", customDomains: true }
+const mockCalls = (page: Page) => page.evaluate(() => (globalThis as { __mockCalls?: string[] }).__mockCalls ?? [])
+const openDetails = async (page: Page, fn = "hello-api") => {
+  await opener(page)(fn, "Details and deployments")
+  return page.getByRole("dialog", { name: fn, exact: true })
+}
+
+for (const status of [404, 403, 405]) {
+  test(`custom domain read ${status} leaves function details usable`, async ({ page }) => {
+    await page.addInitScript(({ status, domainPath, offer }) => Object.assign(globalThis, {
+      __mockFail: (call: string) => call === `GET ${domainPath}` ? status : undefined,
+      __mockFailMessage: "private diagnostic sentinel",
+      ...(status === 404 ? {} : { __mockFunctionOffers: { "prj-aurora": { "svc-sandbox-1": offer } } }),
+    }), { status, domainPath, offer })
+    await page.goto(path)
+    const detail = await openDetails(page)
+    await expect.poll(() => mockCalls(page)).toContain(`GET ${domainPath}`)
+    await expect(detail.getByRole("region", { name: "Custom domain" })).toHaveCount(0)
+    if (status === 404) await expect(detail.getByRole("region", { name: "Public access" })).toHaveCount(0)
+    await expect(detail.getByText("private diagnostic sentinel")).toHaveCount(0)
+    await expect(detail.getByRole("button", { name: "Copy the URL" })).toBeVisible()
+  })
+}
+
+test("manages a custom domain without changing the internal URL or minting a token", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"])
+  await page.setViewportSize({ width: 420, height: 840 })
+  await page.addInitScript((offer) => Object.assign(globalThis, {
+    __mockFunctionOffers: { "prj-aurora": { "svc-sandbox-1": offer } },
+  }), offer)
+  await page.goto(path)
+  const detail = await openDetails(page)
+  const panel = detail.getByRole("region", { name: "Custom domain" })
+  const pub = detail.getByRole("region", { name: "Public access" })
+  const original = "https://hello-api-3fa9c1.sbx.example.com"
+  await expect(panel).toContainText("Make this function public")
+  await expect(panel.getByRole("button", { name: "Add domain" })).toHaveCount(0)
+  await pub.getByRole("button", { name: "Make public with caller token" }).click()
+  await expect(pub).toContainText("Public · caller token required")
+  await expect(pub).toContainText("https://hello-api-3fa9c1.edge.example.com")
+  await expect(detail.getByText(original, { exact: true }).first()).toBeVisible()
+  await pub.getByRole("button", { name: "Allow anonymous calls…" }).click()
+  const warning = page.getByRole("dialog", { name: "Allow anonymous calls?" })
+  await expect(warning).toContainText("Anyone on the internet can call this function without a caller token")
+  await warning.getByRole("button", { name: "Cancel", exact: true }).click()
+  await expect(pub).toContainText("Public · caller token required")
+  await pub.getByRole("button", { name: "Allow anonymous calls…" }).click()
+  await warning.getByRole("button", { name: "Allow without a token" }).click()
+  await expect(pub).toContainText("Public · no caller token required")
+  await pub.getByRole("button", { name: "Require caller token" }).click()
+  await expect(pub).toContainText("Public · caller token required")
+
+  await page.evaluate((domainPath) => Object.assign(globalThis, {
+    __mockFail: (call: string) => call === `POST ${domainPath}` ? 503 : undefined,
+    __mockFailMessage: "private diagnostic sentinel",
+  }), domainPath)
+  await panel.getByLabel("Custom hostname").fill("API.CUSTOM.EXAMPLE.COM.")
+  const add = panel.getByRole("button", { name: "Add domain", exact: true })
+  await add.click()
+  await expect(panel.getByRole("alert")).toContainText("Custom domain setup is not ready")
+  expect(await kept(page)).not.toContain("private diagnostic sentinel")
+  await page.evaluate(() => Object.assign(globalThis, { __mockFail: undefined }))
+  await add.click()
+  await expect(panel).toContainText("Waiting for traffic DNS")
+  await expect(panel).toContainText("DNS-only CNAME, without proxying or flattening")
+  await expect(panel).toContainText("separate DNS-01 proof")
+  const target = panel.getByText(/^xfd-[0-9a-f]{32}\.edge\.example\.com$/)
+  await panel.getByRole("button", { name: "Copy CNAME target" }).click()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(await target.textContent())
+  const url = "https://api.custom.example.com"
+  await expect(panel.getByRole("link", { name: url })).toHaveCount(0)
+  await page.evaluate(() => Object.assign(globalThis, { __mockFunctionDomainStatus: { status: "ISSUING", reasonCode: "CERT_DNS" } }))
+  await expect(panel).toContainText("Issuing certificate", { timeout: 9_000 })
+  await expect(panel.getByRole("link", { name: url })).toHaveCount(0)
+  const expiry = "2027-03-05T00:00:00Z"
+  await page.evaluate((certificateNotAfter) => Object.assign(globalThis, {
+    __mockFunctionDomainStatus: { status: "ACTIVE", reasonCode: undefined, certificateNotAfter },
+  }), expiry)
+  await expect(panel.getByRole("link", { name: url })).toHaveAttribute("href", url, { timeout: 9_000 })
+  await expect(panel.locator("time")).toHaveAttribute("datetime", expiry)
+  const axe = await new AxeBuilder({ page }).include('[role="dialog"]').withTags(["wcag2a", "wcag2aa"]).analyze()
+  expect(axe.violations.map((v) => v.id)).toEqual([])
+
+  const remove = page.getByRole("dialog", { name: "Remove custom domain?" })
+  await panel.getByRole("button", { name: "Remove domain…" }).click()
+  await expect(remove).toContainText("delete its traffic CNAME")
+  await remove.getByRole("button", { name: "Cancel", exact: true }).click()
+  expect(await mockCalls(page)).not.toContain(`DELETE ${domainPath}`)
+  await panel.getByRole("button", { name: "Remove domain…" }).click()
+  await remove.getByRole("button", { name: "Confirm removal" }).click()
+  await expect(panel).toContainText("Removing")
+  await expect(panel.getByRole("link", { name: url })).toHaveCount(0)
+  await expect(panel.getByRole("button", { name: "Add domain", exact: true })).toBeVisible({ timeout: 9_000 })
+  expect((await mockCalls(page)).filter((call) => call.endsWith("/token"))).toEqual([])
+  expect(await other(page, "GET", `/${functionId}`)).toMatchObject({ url: original, exposure: "public", auth: "token" })
+})
+
+test("readers cannot edit and managers without API access can still remove a retained domain", async ({ page }) => {
+  await page.addInitScript((offer) => Object.assign(globalThis, {
+    __mockFunctionOffers: { "prj-aurora": { "svc-sandbox-1": offer } },
+  }), offer)
+  await page.goto(path)
+  await expect(page.getByRole("row").filter({ hasText: "hello-api" })).toBeVisible()
+  await other(page, "PATCH", `/${functionId}`, { exposure: "public", auth: "token" })
+  const permissions = (manage: boolean) => page.evaluate(async (manage) => {
+    const fixtures = "/src/mocks/fixtures/platform.ts", store = "/src/mocks/db.ts"
+    const { organizations } = await import(/* @vite-ignore */ fixtures)
+    const { db } = await import(/* @vite-ignore */ store)
+    db.projects.find((p: { id: string }) => p.id === "prj-aurora").memberships = []
+    organizations[0].currentUserPermissions = ["project:cloud_resource:read", ...(manage ? ["project:cloud_resource:manage"] : [])]
+  }, manage)
+  await permissions(true)
+  let detail = await openDetails(page)
+  await expect(detail.getByRole("button", { name: "Make private" })).toBeVisible()
+  await expect.poll(() => mockCalls(page)).toContain(`GET ${domainPath}`)
+  await expect(detail.getByRole("button", { name: "Add domain" })).toHaveCount(0)
+  await detail.getByRole("button", { name: "Close", exact: true }).first().click()
+
+  await other(page, "POST", `/${functionId}/domain`, { hostname: "api.custom.example.com" })
+  await other(page, "POST", `/${functionId}/action`, { action: "suspend" })
+  await page.evaluate(() => Object.assign(globalThis, { __mockFunctionOffers: {} }))
+  await permissions(false)
+  detail = await openDetails(page)
+  const panel = detail.getByRole("region", { name: "Custom domain" })
+  await expect(panel).toContainText("Blocked · api.custom.example.com")
+  await expect(panel.getByRole("button", { name: "Remove domain…" })).toHaveCount(0)
+  await expect(detail.getByRole("button", { name: "Make private" })).toHaveCount(0)
+  await detail.getByRole("button", { name: "Close", exact: true }).first().click()
+  await permissions(true)
+  detail = await openDetails(page)
+  await expect(panel).toContainText("Blocked · api.custom.example.com")
+  await panel.getByRole("button", { name: "Remove domain…" }).click()
+  await page.getByRole("dialog", { name: "Remove custom domain?" }).getByRole("button", { name: "Confirm removal" }).click()
+  await expect.poll(() => mockCalls(page)).toContain(`DELETE ${domainPath}`)
+  await expect(panel).toHaveCount(0, { timeout: 9_000 })
+})
+
+test("public and custom domain controls follow the selected function's provider and project", async ({ page }) => {
+  await page.addInitScript((offer) => Object.assign(globalThis, {
+    __mockFunctionOffers: {
+      "prj-aurora": { "svc-sandbox-1": {}, "svc-sandbox-2": offer },
+      "prj-staging": { "svc-sandbox-1": { ...offer, publicDomain: "staging.example.com" } },
+    },
+  }), offer)
+  await page.goto(path)
+  await expect(page.getByRole("row").filter({ hasText: "hello-api" })).toBeVisible()
+  const [second, staging] = await page.evaluate(async () => {
+    const api = "/src/lib/api.ts"
+    const { apiFetch } = await import(/* @vite-ignore */ api)
+    const create = (pid: string, name: string, serviceId: string) => apiFetch(`/project/${pid}/functions`, {
+      method: "POST", body: { name, image: "ghcr.io/acme/echo:main", exposure: "public" }, headers: { "x-service-id": serviceId },
+    })
+    return Promise.all([create("prj-aurora", "second", "svc-sandbox-2"), create("prj-staging", "staging", "svc-sandbox-1")])
+  })
+  const firstDetail = await openDetails(page)
+  await expect(firstDetail.getByRole("region", { name: "Public access" })).toHaveCount(0)
+  await firstDetail.getByRole("button", { name: "Close", exact: true }).first().click()
+  await expect(page.getByRole("row").filter({ hasText: "second" })).toBeVisible({ timeout: 9_000 })
+  const detail = await openDetails(page, "second")
+  await expect(detail.getByRole("region", { name: "Public access" })).toContainText(/https:\/\/second-[0-9a-f]{6}\.edge\.example\.com/)
+  await detail.getByLabel("Custom hostname").fill("second.custom.example.com")
+  await detail.getByRole("button", { name: "Add domain", exact: true }).click()
+  await expect(detail).toContainText("Waiting for traffic DNS · second.custom.example.com")
+  await page.evaluate(() => {
+    window.history.pushState({}, "", "/p/prj-staging/functions")
+    window.dispatchEvent(new PopStateEvent("popstate"))
+  })
+  await expect(detail).toHaveCount(0)
+  const next = await openDetails(page, "staging")
+  await expect(next.getByRole("region", { name: "Public access" })).toContainText(/https:\/\/staging-[0-9a-f]{6}\.staging\.example\.com/)
+  await expect(next.getByLabel("Custom hostname")).toHaveValue("")
+  await next.getByLabel("Custom hostname").fill("staging.custom.example.com")
+  await next.getByRole("button", { name: "Add domain", exact: true }).click()
+  await expect(next).toContainText("Waiting for traffic DNS · staging.custom.example.com")
+  expect((await mockCalls(page)).filter((call) => call.startsWith("POST ") && call.endsWith("/domain"))).toEqual([
+    `POST /project/prj-aurora/functions/${second.id}/domain`, `POST /project/prj-staging/functions/${staging.id}/domain`,
+  ])
+})
+
+test("switching locations closes domain details and stops their poll", async ({ page }) => {
+  await page.clock.install()
+  await page.addInitScript((offer) => Object.assign(globalThis, {
+    __mockFunctionOffers: { "prj-aurora": { "svc-sandbox-1": offer, "svc-sandbox-2": {} } },
+    __mockLocations: [
+      { location: "east", displayName: "East", serviceId: "svc-sandbox-1", region: "East", provider: "sandbox", resourceTypes: ["SANDBOX"] },
+      { location: "west", displayName: "West", serviceId: "svc-sandbox-2", region: "West", provider: "sandbox", resourceTypes: ["SANDBOX"] },
+    ],
+  }), offer)
+  await page.goto(`${path}?location=east`)
+  await expect(page.getByRole("row").filter({ hasText: "hello-api" })).toBeVisible()
+  await other(page, "PATCH", `/${functionId}`, { exposure: "public", auth: "token" })
+  await other(page, "POST", `/${functionId}/domain`, { hostname: "east.custom.example.com" })
+  const detail = await openDetails(page)
+  await expect(detail).toContainText("Waiting for traffic DNS · east.custom.example.com")
+  await page.evaluate(() => {
+    window.history.pushState({}, "", "/p/prj-aurora/functions?location=west")
+    window.dispatchEvent(new PopStateEvent("popstate"))
+  })
+  await expect(detail).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Location: West" })).toBeVisible()
+  await expect(page.getByText("No functions in West", { exact: true })).toBeVisible()
+  const reads = async () => (await mockCalls(page)).filter((call) => call === `GET ${domainPath}`).length
+  const closed = await reads()
+  await page.clock.runFor(5000)
+  expect(await reads()).toBe(closed)
 })
 
 for (const theme of ["light", "dark"]) {

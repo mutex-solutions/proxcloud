@@ -92,6 +92,9 @@ functions:
   # -- Names the wake token without being it (the run sets a new value when it writes a new token). A pod template
   # annotation of the proxy: the proxy reads the token when it starts, so a new token needs new pods.
   wakeTokenVersion: ""
+  # -- Opt-in public listener in shared placement. The installer supplies {domain, address, tokenVersion}
+  # after writing its TLS and wake Secrets and ensuring the snapshot Secret. None of those Secrets is a value.
+  publicEdge: null
 
 # -- Opt-in namespace and fence for template builds and imports. Does not start a worker.
 builds:
@@ -114,10 +117,12 @@ builds:
 # 0.2.6 that of a87bff35, 0.2.2 to 0.2.4 that of 72b8c7a8). The proxy holds a request while a function's only instance
 # restarts (0.2.2), has the drain of 0.2.1 (DRAIN_TIMEOUT) and the function mode of 0.2.0 (FUNCTION_DOMAIN; without it
 # the binary serves sandboxes as before); FUNCTION_INTERNAL_SOURCES (from 0.3.3 a value without a range closes
-# function hosts, #2021) and FUNCTION_PUBLIC_DOMAIN, which this chart does not set, leave it as it was. busybox as
+# function hosts, #2021) is not set on the private proxy. busybox as
 # deploy/sandbox-cluster/registry.yaml, pause as the installer's versions.yml.
 images:
   runtime: ghcr.io/mutex-solutions/proxcloud-sandbox-runtime:dev-72e78fc@sha256:377d0b0c48e50e28aab0d2c21c950b732382bbde059c1ccaf307286cfae5687a
   proxy: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev-72e78fc@sha256:19e8109f90987352ca704376377d78f43827005fcbd82ae8d787a38db0aac0d0
+  # -- Public mode uses the same image repository with its own published digest.
+  publicProxy: ""
   busybox: docker.io/library/busybox:1.38@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
   pause: registry.k8s.io/pause:3.10.2@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4

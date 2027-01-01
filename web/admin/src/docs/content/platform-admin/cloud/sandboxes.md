@@ -67,6 +67,7 @@ They decide one thing: whether **Offer serverless functions on this cluster** is
 | Most instances a function may scale to | 1 to 100. **1** turns scaling on load off. A new function starts with at most 1 until its owner raises it. | 5 |
 | Functions per project, whatever its quota | An upper bound over every project's quota. | 20 |
 | Default function quota of a project | Functions, vCPU and RAM a project's functions may hold together, when the project has no function quota of its own. | 20, 8, 16384 MB |
+| Public function access | Only where an apply built the provider's public address. Lets members of the projects you list, by project ID, serve their functions to the internet. Switching it on, and adding a project, is refused unless two public proxy replicas reported in the last 90 seconds and a price rule for functions exists. Switch it off before you delete the provider or move it to another cluster. | Off |
 
 An empty number field takes the default. The form refuses a block the API would store and then not serve (a block that is on and not valid makes functions unavailable on the provider, while its sandboxes keep working). Functions need the provider's **Sandbox domain**. Each instance gets 1 GiB of ephemeral storage, fixed in this release.
 

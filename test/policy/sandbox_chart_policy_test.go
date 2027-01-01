@@ -685,3 +685,62 @@ func TestFunctionObjectsPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestFunctionDomainSnapshotAdmission(t *testing.T) {
+	const snapshot, system = "sandbox-function-domains", "sandbox-system"
+	const edgeValues = "functions.publicEdge.domain=functions.example.org,functions.publicEdge.address=192.0.2.44,functions.publicEdge.tokenVersion=2," +
+		"images.publicProxy=ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:render-test@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	const opaque, tls = corev1.SecretTypeOpaque, corev1.SecretTypeTLS
+	for _, render := range []struct {
+		name string
+		args []string
+	}{
+		{"off", nil},
+		{"on", []string{"--set-string", edgeValues}},
+		{"with-builds", []string{"--set-string", edgeValues, "--set", buildPolicyValues}},
+	} {
+		t.Run(render.name, func(t *testing.T) {
+			v := compile(t, sandboxPoliciesOf(t, "shared-functions", render.args...)["proxcloud-function-objects"])
+			deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: snapshot, Namespace: system}}
+			if ok, _ := decideSbx(t, v, sbxRequest{op: admission.Update, gvk: schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"},
+				resource: "deployments", ns: system, name: snapshot, user: sbxPortal, old: deployment.DeepCopy(), obj: deployment}); ok {
+				t.Error("the snapshot exception allowed a Deployment update")
+			}
+			for _, tc := range []struct {
+				op            admission.Operation
+				ns, name      string
+				before, after corev1.SecretType
+				allow         bool
+			}{
+				{admission.Update, system, snapshot, opaque, opaque, render.name != "off"},
+				{admission.Create, system, snapshot, "", opaque, false},
+				{admission.Delete, system, snapshot, opaque, "", false},
+				{admission.Update, system, snapshot, tls, opaque, false},
+				{admission.Update, system, snapshot, opaque, corev1.SecretTypeDockerConfigJson, false},
+				{admission.Update, "default", snapshot, opaque, opaque, false},
+				{admission.Update, system, "sandbox-public-proxy-tls", tls, tls, false},
+				{admission.Update, system, "sandbox-public-proxy-wake", opaque, opaque, false},
+				{admission.Update, system, "sandbox-proxy-wake", opaque, opaque, false},
+				{admission.Update, "fn-p1", "environment", opaque, opaque, true},
+			} {
+				secret := func(typ corev1.SecretType) *corev1.Secret {
+					return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: tc.name, Namespace: tc.ns}, Type: typ}
+				}
+				r := sbxRequest{op: tc.op, gvk: schema.GroupVersionKind{Version: "v1", Kind: "Secret"}, resource: "secrets",
+					ns: tc.ns, name: tc.name, user: sbxPortal}
+				if tc.ns == "fn-p1" {
+					r.nsLabels = tenantLabels
+				}
+				if tc.op != admission.Create {
+					r.old = secret(tc.before)
+				}
+				if tc.op != admission.Delete {
+					r.obj = secret(tc.after)
+				}
+				if got, msg := decideSbx(t, v, r); got != tc.allow {
+					t.Errorf("%+v: admitted %t (%s), want %t", tc, got, msg, tc.allow)
+				}
+			}
+		})
+	}
+}

@@ -116,12 +116,25 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	}
 	// Functions first, as a whole (their namespace on every sandbox location, their records, their rows): they run
 	// customer code and bill by the minute. Where that fails their rows stay and the deletion job retries.
+	// Start retirement even if the namespace delete fails. Serialize the sweep
+	// with admission, but never hold its lock across a cluster call.
+	if h.fns != nil {
+		if err := h.retireProjectFunctionDomains(ctx, projectID); err != nil {
+			return err
+		}
+	}
 	functionsLeft := false
 	if err := h.DeleteProjectFunctions(ctx, projectID); err != nil {
 		slog.Error("teardown: delete functions", "project", p.ID, "err", err)
 		functionsLeft = true
 	}
 	if h.fns != nil {
+		// Keep DNS zones, certificate places and credentials until retirement finishes.
+		if left, err := h.functionDomains().Exists(ctx, pgdoc.M{"projectId": projectID}); err != nil {
+			return err
+		} else if left {
+			return errors.New("teardown is waiting for the project's functions to release their domains")
+		}
 		open, err := h.buildStore().Exists(ctx, pgdoc.M{"projectId": projectID, "openAttempt": pgdoc.M{"$exists": true}})
 		if err != nil {
 			return err

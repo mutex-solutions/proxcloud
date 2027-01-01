@@ -97,7 +97,7 @@ func (h *Handler) FunctionSealingKey() bool { return h.fnKeys != nil }
 // EnsureFunctionIndexes creates the collections and their indexes (startup; idempotent). The unique ones are the
 // backstop behind the create checks: a name is unique in its project and a host is never handed to two functions.
 func (h *Handler) EnsureFunctionIndexes(ctx context.Context) error {
-	for _, s := range []*pgdoc.Store{h.fns, h.fnDeps, h.fnHosts, h.fnProxies(), h.buildStore()} {
+	for _, s := range []*pgdoc.Store{h.fns, h.fnDeps, h.fnHosts, h.fnProxies(), h.buildStore(), h.functionDomains()} {
 		if err := s.Ensure(ctx); err != nil {
 			return err
 		}
@@ -112,6 +112,9 @@ func (h *Handler) EnsureFunctionIndexes(ctx context.Context) error {
 		return err
 	}
 	if err := h.buildStore().EnsureIndex(ctx, "by_function", false, pgdoc.F("functionId"), pgdoc.F("state")); err != nil {
+		return err
+	}
+	if err := h.ensureFunctionDomainIndexes(ctx); err != nil {
 		return err
 	}
 	return h.fnDeps.EnsureIndex(ctx, "functionId", false, pgdoc.F("functionId"))
@@ -1577,6 +1580,9 @@ func (h *Handler) dropFunctionRecords(ctx context.Context, filter pgdoc.M, now t
 				}
 			}
 			if err := h.dropDeployments(tc, pgdoc.M{"functionId": fn.ID}); err != nil {
+				return err
+			}
+			if err := h.markFunctionDomainsRemoving(tc, pgdoc.M{"projectId": fn.ProjectID, "functionId": fn.ID}); err != nil {
 				return err
 			}
 			if _, err := h.fns.DeleteByID(tc, fn.ID); err != nil {

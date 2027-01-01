@@ -59,6 +59,9 @@ export type SandboxFormState = {
   fnQuotaFunctions: string
   fnQuotaVcpus: string
   fnQuotaRamMb: string
+  // config.sandbox.functions.public: who may serve functions on the public address. One project id per line.
+  fnPublic: boolean
+  fnPublicProjects: string
   // config.platformInstallationId: the managed-services installation that built this provider ("" for one added by
   // hand). Functions exist only on a provider whose installation built the function side.
   installationId: string
@@ -112,6 +115,8 @@ export const emptySandboxForm: SandboxFormState = {
   fnQuotaFunctions: "",
   fnQuotaVcpus: "",
   fnQuotaRamMb: "",
+  fnPublic: false,
+  fnPublicProjects: "",
   installationId: "",
 }
 
@@ -181,11 +186,14 @@ export const FN_QUOTA: Array<[FnQuotaKey, string, string, number]> = [
 // Each label of the domain as sandbox.validName takes it: functions are served at <name>-<6 hex>.<sandbox domain>.
 const DNS_NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/
 
+const projectIds = (f: SandboxFormState) => f.fnPublicProjects.split(/[\s,]+/).filter(Boolean)
+
 // functionsFormError mirrors FunctionsConfig.Validate and Config.ValidateFunctions (internal/cloud/sandbox/config.go):
 // the first reason the block would make functions unavailable, or "". The API does not check a block that is off, so
 // neither does this, beyond every number being a number.
 export function functionsFormError(f: SandboxFormState): string {
   for (const [k, , label] of [...FN_NUMBERS, ...FN_QUOTA]) if (!okNum(f[k])) return `${label}: a whole number, or empty for the default.`
+  if (projectIds(f).some((id) => id === "*" || id.toLowerCase() === "all")) return "Public access: name the projects by id, one by one. There is no entry for every project."
   if (!f.fnEnabled) return ""
   if (!DNS_NAME.test(f.domain.trim())) return "Functions need the sandbox domain: every function is served at <name>-<6 hex>.<sandbox domain>."
   const v = Object.fromEntries(FN_NUMBERS.map(([k, , , def]) => [k, num(f[k]) || def])) as Record<FnKey, number>
@@ -212,6 +220,9 @@ function functionsBlock(f: SandboxFormState): Record<string, any> | undefined {
   const quota = compact(Object.fromEntries(FN_QUOTA.map(([k, key]) => [key, num(f[k])])))
   if (Object.keys(quota).length) block.projectQuota = quota
   else delete block.projectQuota
+  // Written only when the form changed it, over the stored block: its rate limit stays.
+  if (f.fnPublic !== (stored?.public?.enabled === true) || f.fnPublicProjects !== (stored?.public?.allowedProjects ?? []).join("\n"))
+    block.public = { ...stored?.public, enabled: f.fnPublic, allowedProjects: projectIds(f) }
   return block
 }
 
@@ -356,6 +367,8 @@ export function sandboxFormFromService(svc: { name?: string; status?: string; co
     fnMaxMinInstances: fn.maxMinInstances === 1 ? "1" : "0",
     ...(Object.fromEntries(FN_NUMBERS.map(([k, key]) => [k, s(fn[key])])) as Record<FnKey, string>),
     ...(Object.fromEntries(FN_QUOTA.map(([k, key]) => [k, s(fn.projectQuota?.[key])])) as Record<FnQuotaKey, string>),
+    fnPublic: fn.public?.enabled === true,
+    fnPublicProjects: (fn.public?.allowedProjects ?? []).join("\n"),
     installationId: s(c.platformInstallationId),
   }
 }

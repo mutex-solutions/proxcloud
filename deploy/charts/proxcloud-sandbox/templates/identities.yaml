@@ -23,7 +23,8 @@ there as they are, and in fn-* the pod policy asks for more (no mounted token, n
 second ClusterRole, proxcloud-function-namespace (no exec, no Sandbox kind, no read of a Secret), bound in fn-* only.
 Separate mode without builds adds these rules to its cluster-wide list. Policy proxcloud-function-objects (both modes)
 holds its Deployments, scales and Secrets to fn-* tenant namespaces: a Deployment anywhere else would be a pod outside
-gVisor that could mount the proxy's key. Off, nothing of this renders.
+gVisor that could mount the proxy's key. The opted-in public edge allows updating its one Opaque snapshot Secret.
+Off, nothing of this renders.
 */ -}}
 {{- $shared := include "sbx.shared" . }}
 {{- $ns := .Release.Namespace }}
@@ -35,6 +36,8 @@ gVisor that could mount the proxy's key. Off, nothing of this renders.
 {{- $labelled := `namespaceObject != null && has(namespaceObject.metadata.labels) && namespaceObject.metadata.labels[?"proxcloud.io/tenant"].orValue("") == "true"` }}
 {{- $tenantNS := printf "%s && %s" (ternary `(request.namespace.startsWith("sb-") || request.namespace.startsWith("fn-"))` `request.namespace.startsWith("sb-")` $fn) $labelled }}
 {{- $functionNS := printf "%s && %s" `request.namespace.startsWith("fn-")` $labelled }}
+{{- $edge := and $fn .Values.functions.publicEdge }}
+{{- $snapshotUpdate := `(request.resource.resource == "secrets" && request.operation == "UPDATE" && request.namespace == "sandbox-system" && request.name == "sandbox-function-domains" && has(oldObject.type) && oldObject.type == "Opaque" && has(object.type) && object.type == "Opaque")` }}
 {{- $secretWrite := dict "apiGroups" (list "") "resources" (list "secrets") "verbs" (list "create" "patch") }}
 {{- $namespaced := list
   (dict "apiGroups" (list "") "resources" (list "resourcequotas" "limitranges") "verbs" (list "get" "list" "create" "patch"))
@@ -332,6 +335,9 @@ spec:
   validations:
   {{- if $build }}
   - expression: >-
+      {{- if $edge }}
+      {{ $snapshotUpdate }} ||
+      {{- end }}
       {{- if $fn }}
       (({{ $functionNS }}) && (request.resource.resource != "secrets" || request.operation == "DELETE" ||
         (has(object.type) && (object.type == "Opaque" || object.type == "kubernetes.io/dockerconfigjson")))) ||
@@ -342,10 +348,10 @@ spec:
          (request.namespace == "sbx-build" && has(object.metadata.ownerReferences) &&
           size(object.metadata.ownerReferences) == 1 && object.metadata.ownerReferences.all(o,
             o.apiVersion == "v1" && o.kind == "Pod" && o.name.startsWith("build-")))))
-    message: the sandbox identity may write only sandbox pull logins, build Pod registry logins{{ if $fn }}, or function objects in fn-* tenant namespaces{{ end }}
+    message: the sandbox identity may write only sandbox pull logins, build Pod registry logins{{ if $fn }}, or function objects in fn-* tenant namespaces{{ end }}{{ if $edge }}, or update the public domain snapshot{{ end }}
   {{- else }}
-  - expression: {{ $functionNS | quote }}
-    message: the sandbox identity may write Deployments, their scale and Secrets only inside fn-* tenant namespaces
+  - expression: {{ if $edge }}{{ printf "%s || (%s)" $snapshotUpdate $functionNS | quote }}{{ else }}{{ $functionNS | quote }}{{ end }}
+    message: the sandbox identity may write Deployments, their scale and Secrets only inside fn-* tenant namespaces{{ if $edge }}, or update the public domain snapshot{{ end }}
   - expression: 'request.resource.resource != "secrets" || request.operation == "DELETE" || (has(object.type) && (object.type == "Opaque" || object.type == "kubernetes.io/dockerconfigjson"))'
     message: the sandbox identity may write only Opaque and kubernetes.io/dockerconfigjson Secrets
   {{- end }}

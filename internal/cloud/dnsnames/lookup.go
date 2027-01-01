@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -127,6 +128,42 @@ func shows(ctx context.Context, resolvers []string, n *Name) (right, answered bo
 		}
 	}
 	return right && answered, answered, there
+}
+
+// ProvesCNAME asks both ownership resolvers at once so a slow first resolver
+// cannot hide a negative answer from the second. Silence is not a negative.
+func (e *Engine) ProvesCNAME(ctx context.Context, projectID, name, target string) (bool, error) {
+	if e == nil || e.Resolvers == nil {
+		return false, errNoAnswer
+	}
+	resolvers, err := e.Resolvers(ctx, projectID)
+	if err != nil {
+		return false, errNoAnswer
+	}
+	owner := strings.TrimSuffix(name, ".") + "."
+	want := strings.TrimSuffix(target, ".") + "."
+	answers := make([]struct {
+		match bool
+		err   error
+	}, len(resolvers))
+	var wg sync.WaitGroup
+	for i, r := range resolvers {
+		wg.Go(func() { answers[i].match, answers[i].err = powerdns.DirectCNAME(ctx, r, owner, want) })
+	}
+	wg.Wait()
+	answered := false
+	for _, a := range answers {
+		if a.err == nil {
+			if !a.match {
+				return false, nil
+			}
+			answered = true
+		}
+	}
+	if !answered {
+		return false, errNoAnswer
+	}
+	return true, nil
 }
 
 // Hosted says who serves a name in public.

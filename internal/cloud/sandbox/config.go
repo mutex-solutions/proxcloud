@@ -249,6 +249,15 @@ type FunctionsConfig struct {
 	// Public is the block of public endpoints (config.sandbox.functions.public). It is not part of Validate: a block
 	// that is not valid offers no public endpoint and leaves the functions as they are.
 	Public FunctionsPublic `json:"public"`
+	// PublicEdge is the public address a managed-services run built (config.sandbox.functions.publicEdge), nil
+	// without one. Only a run writes it, and it counts only on a row the run still owns, with shared placement.
+	PublicEdge *FunctionPublicEdge `json:"publicEdge,omitempty"`
+}
+
+// FunctionPublicEdge is where public functions are served: the public zone and the cluster's address for it.
+type FunctionPublicEdge struct {
+	Domain  string `json:"domain"`
+	Address string `json:"address"`
 }
 
 // FunctionsPublic is the operator's side of public function endpoints. A function is served on the public address

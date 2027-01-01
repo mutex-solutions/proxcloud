@@ -1030,7 +1030,8 @@ func run() error {
 	// What lets an operator switch a sandbox provider's functions block on, beside the scheduler: a sealing key, a
 	// sandbox-proxy that reports to this portal with the provider's token, and billing that is not external.
 	adminH.SetFunctionGate(admin.FunctionGate{SealingKey: projectH.FunctionSealingKey(), ExternalBilling: cfg.Billing.Provider == billingprovider.External,
-		Proxies: projectH.FunctionProxiesReporting, ProxyWindow: project.FunctionProxyWindow})
+		Proxies: projectH.FunctionProxiesReporting, ProxyWindow: project.FunctionProxyWindow,
+		PublicProxies: projectH.FunctionPublicProxiesReporting, Domains: projectH.FunctionDomainsExist})
 	// A save of the provider that lowers a function's floor dates the idle stop that follows from the save.
 	adminH.SetFunctionFloors(projectH.LowerFunctionFloors)
 	// A save of the provider that takes a public endpoint away strips its mark at once.

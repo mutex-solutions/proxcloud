@@ -54,6 +54,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/metrics"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -361,6 +362,9 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 	}
 	answers := takeAnswers(doc)
 	cfg, _ := doc["config"].(map[string]any)
+	if functionEdge(cfg) != nil {
+		return nil, errFunctionEdgeOwned
+	}
 	if herr := vaultProviderEditErr(cfg, nil); herr != nil {
 		return nil, herr
 	}
@@ -660,7 +664,8 @@ func (h *Handler) applyServiceConnectionBody(req *http.Request, doc pgdoc.M) *ht
 	if _, supplied := c["platformAccess"]; supplied && c["platformAccess"] == nil {
 		return httpx.BadRequest("To clear Platform addresses, send an empty cidrs array")
 	}
-	delete(c, platformlife.ProviderMarker) // the console sends it back as it read it; only a run sets it
+	delete(c, platformlife.ProviderMarker)   // the console sends it back as it read it; only a run sets it
+	delete(c, platformlife.ProviderReplaced) // the same: the checks before the write go by who owns the row
 	keepOmitted(c, stored)
 	for _, k := range answerKeys { // for serviceFieldSet, which takes them out of the doc again
 		if v, ok := body[k]; ok {
@@ -834,6 +839,9 @@ func (h *Handler) externalServiceDelete(w http.ResponseWriter, r *http.Request) 
 			return herr
 		}
 		if err := h.holdSiteZone(ctx, map[string]any{"provider": stored["provider"]}, stored); err != nil {
+			return err
+		}
+		if err := h.FunctionEdgeFree(ctx, id); err != nil {
 			return err
 		}
 		_, err = h.repo.DeleteDoc(ctx, externalServiceCollection, id)
@@ -1469,7 +1477,6 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 	}
 	status := doc["status"]
 	was := readOf(doc)
-	wasFunctions, _ := functionsBlock(doc) // a struct: apply may change the doc's maps in place
 	wasSent := sentCredentials(doc)
 	delete(doc, "prometheusAuth") // older creates kept the request block, in plain text
 	aerr := apply(r, doc)
@@ -1494,6 +1501,10 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 	}
 	// A sandbox provider stays or goes live only while its release gates hold.
 	if herr := h.checkSandboxGoLive(r.Context(), doc); herr != nil {
+		httpx.WriteError(w, herr)
+		return
+	}
+	if herr := h.checkPublicEdge(r.Context(), doc, was.functions); herr != nil {
 		httpx.WriteError(w, herr)
 		return
 	}
@@ -1525,7 +1536,7 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 	}
 	// A lower floor lets the reaper stop functions the old one held: their stops are dated from now, not before.
 	if next, ok := functionsBlock(doc); ok && h.lowerFunctionFloors != nil {
-		if err := h.lowerFunctionFloors(r.Context(), id, wasFunctions, next); err != nil {
+		if err := h.lowerFunctionFloors(r.Context(), id, was.functions, next); err != nil {
 			slog.Warn("sandbox provider: stamp the lowered floor of its functions", "service", id, "err", err)
 		}
 	}
@@ -1599,6 +1610,10 @@ func networkSettings(cfg map[string]any) string {
 	return asJSON(network)
 }
 
+// Also for a page opened before the run: a save must not switch public access on past the check of its edge.
+var errFunctionEdgeOwned = httpx.NewError(http.StatusConflict, http.StatusConflict,
+	"config.sandbox.functions.publicEdge is set by a managed-services run only. Reload the provider before saving again.")
+
 func sandboxCatalog(cfg map[string]any) any {
 	sb, _ := cfg["sandbox"].(map[string]any)
 	return sb["templates"]
@@ -1623,6 +1638,7 @@ type providerRead struct {
 	catalog    any             // config.sandbox.templates
 	network    string          // networkSettings
 	sbSecret   any             // stored identities before the operator's edit
+	functions  sandbox.FunctionsConfig
 }
 
 func readOf(doc pgdoc.M) providerRead {
@@ -1632,6 +1648,7 @@ func readOf(doc pgdoc.M) providerRead {
 		endpoints: (&externalservice.ExternalService{Config: cfg}).PVEConfig().Endpoints(), closed: map[string]bool{}, argocd: asJSON(cfg["argocd"]),
 		geforce: geforceOn(cfg), templates: cfg["templates"], catalog: sandboxCatalog(cfg), network: networkSettings(cfg),
 	}
+	was.functions, _ = functionsBlock(doc) // a struct: the edit may change the doc's maps in place
 	was.managedDB = cfg["provider"] == "dbaas" && runsWrite(cfg)
 	if was.managedDB {
 		was.backup = backupSettings(doc)
@@ -1708,6 +1725,14 @@ func keepOmitted(c, stored map[string]any) {
 			to[key] = from[key]
 		}
 	}
+	// A body that leaves the run's public edge out is not about it.
+	if edge := functionEdge(stored); edge != nil {
+		if sb, ok := c["sandbox"].(map[string]any); ok {
+			if f := ensureMap(sb, "functions"); !hasKey(f, "publicEdge") {
+				f["publicEdge"] = edge
+			}
+		}
+	}
 }
 
 // kindChangeErr refuses a save that turns a Proxmox provider into another kind or another kind into one: the rules
@@ -1771,6 +1796,9 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 		}
 		if !reflect.DeepEqual(was.catalog, sandboxCatalog(stored)) {
 			return errSandboxCatalogChanged
+		}
+		if !sameJSONValue(functionEdge(stored), functionEdge(cfg)) {
+			return errFunctionEdgeOwned
 		}
 		// After handover a missing engine means remove it, not keep the installation's entry.
 		if was.managedDB && !runsWrite(stored) {
@@ -1878,6 +1906,19 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 			if err := h.checkMetalProvider(ctx, id); err != nil {
 				return err
 			}
+		}
+		if before.IsSandbox() && sandboxMoved(h.sandboxOf(now), h.sandboxOf(doc)) {
+			if err := h.FunctionEdgeFree(ctx, id); err != nil {
+				return err
+			}
+			if err := dropFunctionEdge(doc); err != nil {
+				return err
+			}
+		}
+		nowFunctions, _ := functionsBlock(now)
+		nextFunctions, _ := functionsBlock(doc)
+		if err := publicAccessErr(was.functions, nowFunctions, nextFunctions); err != nil {
+			return err
 		}
 		return write(ctx)
 	})

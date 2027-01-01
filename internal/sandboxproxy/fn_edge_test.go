@@ -217,6 +217,7 @@ func TestHeldRequestsAreBounded(t *testing.T) {
 	hold := func(fn, n int) {
 		for range n {
 			wg.Go(func() {
+				defer func() { _ = recover() }() // http.ErrAbortHandler once the caller is gone, as the server does
 				r := httptest.NewRequest("GET", fmt.Sprintf("http://cold-%06x.%s/", fn, fnDom), nil).WithContext(ctx)
 				h.ServeHTTP(httptest.NewRecorder(), r)
 			})

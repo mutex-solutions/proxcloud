@@ -583,6 +583,8 @@ export type SandboxExecResult = { stdout: string; stderr: string; exitCode: numb
 export type FunctionLimits = {
   /** The parent domain of every function's host. "" = not stated. */
   domain: string
+  publicDomain?: string
+  customDomains?: true
   /** The platform's floor for every function (0 = may stop when idle) and the highest floor a function may ask for (0 or 1). */
   minInstances: number
   maxMinInstances: number
@@ -625,6 +627,8 @@ export type CloudFunction = {
   concurrency: number
   host: string
   url: string
+  exposure?: "private" | "public"
+  auth?: "token" | "none"
   status: FunctionStatus
   /** What an unfinished rollout is waiting for (single-function reads only). */
   reason?: string
@@ -637,6 +641,15 @@ export type CloudFunction = {
   lastActiveAt?: string
   createdAt?: string
   updatedAt?: string
+}
+export type FunctionDomainView = {
+  hostname: string
+  url: string
+  status: "PENDING_DNS" | "ISSUING" | "ACTIVE" | "BLOCKED" | "REMOVING"
+  reasonCode?: string
+  trafficRecord: { type: "CNAME"; name: string; target: string }
+  checkedAt?: string
+  certificateNotAfter?: string
 }
 export type FunctionDeployment = {
   id: string

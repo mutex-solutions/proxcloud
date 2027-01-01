@@ -6,7 +6,7 @@
 // any page and nothing of them is sent. The first tests are the forms' own rules, called in the page.
 import { AxeBuilder } from "@axe-core/playwright"
 import { expect, test, type Page } from "@playwright/test"
-import { calls, recordCalls } from "./mock-calls.ts"
+import { calls, navigate, recordCalls } from "./mock-calls.ts"
 
 async function expectAccessible(page: Page) {
   await expect(page.locator("[data-sonner-toast]")).toHaveCount(0, { timeout: 10_000 })
@@ -447,6 +447,53 @@ test("provider: the Functions group, its gates, a block the API would not take, 
   const puts = await calls(page, "PUT", "/admin/service/svc-sandbox-01")
   expect(puts.at(-1)!.body.config.sandbox.functions).toEqual({ enabled: true, minInstances: 0, maxMinInstances: 1, maxInstances: 3, projectQuota: { functions: 10 } })
   expect(puts.at(-1)!.body.secret, "the wake token is the installation's: the form never sends one").toBeUndefined()
+})
+
+test("provider: public access is on the page where its address is built, and where it is on without one", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.goto("/system/cloud-providers/svc-sandbox-01?mock-platform=functionsready")
+  const group = page.getByRole("group", { name: "Functions" })
+  await expect(group).toBeVisible()
+  const access = group.getByRole("switch", { name: "Public function access" })
+  await expect(access, "no address, nothing stored").toHaveCount(0)
+  const path = "/admin/service/svc-sandbox-01"
+  await recordCalls(page)
+  const stored = await page.evaluate(async (p) => (await (await import(/* @vite-ignore */ "/src/lib/api.ts" as string)).apiFetch(p)), path)
+  const show = async (functions: unknown) => {
+    await page.goto("/system/cloud-providers?mock-platform=functionsready") // a new load: the form starts from what was read first
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible()
+    await recordCalls(page, { [`GET ${path}`]: { ...stored, config: { ...stored.config, sandbox: { ...stored.config.sandbox, functions } } } })
+    await navigate(page, "/system/cloud-providers/svc-sandbox-01")
+    await expect(access).toBeVisible()
+  }
+  const saved = async () => {
+    await page.getByRole("button", { name: "Save", exact: true }).click()
+    await expect.poll(async () => (await calls(page, "PUT", path)).length).toBeGreaterThan(0)
+    return (await calls(page, "PUT", path)).at(-1)!.body.config.sandbox.functions
+  }
+  const publicEdge = { domain: "fn.example.net", address: "192.0.2.10" }
+  const rest = { enabled: true, minInstances: 0, maxMinInstances: 0 }
+
+  await show({ ...rest, publicEdge, public: { enabled: false, allowedProjects: [], rateLimit: { rps: 5, burst: 10 } } })
+  await expect(group).toContainText("https://<name>-<6 hex>.fn.example.net")
+  await access.check()
+  const projects = group.getByLabel("Projects with public access")
+  await projects.fill("*")
+  await expect(group.getByRole("alert")).toContainText("There is no entry for every project")
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled()
+  await projects.fill("prj-0001\nprj-0002\n")
+  await expectAccessible(page)
+  expect(await saved()).toEqual({ ...rest, publicEdge, public: { enabled: true, allowedProjects: ["prj-0001", "prj-0002"], rateLimit: { rps: 5, burst: 10 } } })
+
+  // Nothing of it changed: nothing of it is written.
+  await show({ ...rest, publicEdge })
+  expect(await saved()).toEqual({ ...rest, publicEdge })
+
+  await show({ ...rest, public: { enabled: true, allowedProjects: ["prj-0001"] } })
+  await expect(group).toContainText("No public address is installed for this provider")
+  await expect(projects).toHaveCount(0)
+  await access.uncheck()
+  expect(await saved()).toEqual({ ...rest, public: { enabled: false, allowedProjects: ["prj-0001"] } })
 })
 
 // ── A project's function quota ────────────────────────────────────────────────
