@@ -1,0 +1,3 @@
+## 2026-12-31: Project deletion tells a wait from a failure
+
+**What changed:** `TeardownProject` marks the errors that only mean "still under way" (`deletionWaits` in `internal/platform/project/deletion.go`) and returns a failure before a wait when a pass has both. The deletion job stores a retry time and a longer pause only for a failure. A wait writes nothing, so the next sweep looks again, and the stored backoff step stays for the next failure. No stored field changes. The release of a registered cluster reads its stored progress again under the cluster's lock (`resumeCluster` in `internal/cloud/kamaji/delete_registered.go`) and goes on only with the same operation.

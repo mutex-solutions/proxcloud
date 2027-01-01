@@ -70,7 +70,7 @@ Errors: `404 NOT_FOUND`.
 
 Deletes a project with everything in it: servers and their disks and backups, buckets with their objects, databases, Kubernetes clusters, functions, sandboxes, file shares, DNS zones, networks and public addresses. It is the console's **Delete now**: there is no grace period and no cancel, and it cannot be undone.
 
-The request only hands the project to the deletion job, which runs every minute. It closes the project's final billing interval, then removes its cloud resources and the project. Poll `GET /admin-api/v1/projects/{id}` until it answers `404`. If resources remain after teardown with a retryable deletion path, the job retries after 10 minutes, then 30 minutes, then hourly. The `project_deletion_incomplete` log shows the next attempt or asks for operator action. Bills, usage, the billing profile and audit events are kept.
+The request only hands the project to the deletion job, which runs every minute. It closes the project's final billing interval, then removes its cloud resources and the project. Poll `GET /admin-api/v1/projects/{id}` until it answers `404`. If resources remain after teardown with a retryable deletion path, the job retries after 10 minutes, then 30 minutes, then hourly. The `project_deletion_incomplete` log shows the next attempt or asks for operator action. While the teardown only waits for work that is under way, such as a cluster release, the job looks again every minute and logs no alert. Bills, usage, the billing profile and audit events are kept.
 
 Response `202`: `{ "data": { ...project } }`.
 

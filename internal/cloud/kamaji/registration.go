@@ -35,7 +35,7 @@ func (s *Service) HoldCreate(ctx context.Context, id string) (context.Context, f
 		return ctx, nil, err
 	}
 	if !held {
-		return ctx, nil, errAppBusy()
+		return ctx, nil, ErrAppBusy
 	}
 	return work, release, nil
 }

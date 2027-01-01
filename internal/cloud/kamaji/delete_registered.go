@@ -132,6 +132,9 @@ func (s *Service) sweepRegistered(ctx context.Context, project string) (int, err
 	var errs []error
 	for _, a := range rows {
 		done, err := s.resumeCluster(ctx, a)
+		if errors.Is(err, ErrAppBusy) {
+			continue // the release job is at this cluster: pending, not failed
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("cluster %s: %w", a.ClusterID, err))
 		} else if done {
@@ -152,6 +155,20 @@ func (s *Service) resumeCluster(ctx context.Context, a cloud.ClusterLifecycle) (
 		return false, err
 	}
 	defer unlock()
+	// Whoever had the lock before may have moved this release on, or ended it. Only its progress may differ.
+	current, err := s.LifecycleStore.LookupClusterLifecycle(work, s.serviceID, a.ProjectID, a.ClusterID)
+	if err != nil {
+		return false, err
+	}
+	if current == nil {
+		return false, nil // archived: the next look finds nothing left
+	}
+	same := *current
+	same.AcceptedAt, same.ReleasedAt, same.MarkerRevision = a.AcceptedAt, a.ReleasedAt, a.MarkerRevision
+	if !reflect.DeepEqual(same, a) {
+		return false, cloud.ErrClusterLifecycle
+	}
+	a = *current
 	if err := s.checkRelease(work, a); err != nil {
 		return false, err
 	}

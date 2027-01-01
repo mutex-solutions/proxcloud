@@ -237,6 +237,7 @@ func (h *Handler) settleTemplateWorkersBeforeTeardown(ctx context.Context, p *Pr
 	if err := h.sbTemplates.Find(ctx, pgdoc.M{"projectId": p.ID, "$or": []pgdoc.M{{"managedImport": true}, {"managedBuild": true}}}, &templates); err != nil {
 		return err
 	}
+	var wait error
 	for i := range templates {
 		t := &templates[i]
 		for j := range t.Builds {
@@ -262,11 +263,28 @@ func (h *Handler) settleTemplateWorkersBeforeTeardown(ctx context.Context, p *Pr
 			}
 			h.syncBuildPod(ctx, &e2bCaller{proj: p, es: es, ss: ss}, t, b, false)
 			if current := t.build(id); current != nil && unsettledWorker(current) {
-				return fmt.Errorf("sandbox template worker %s is unsettled", id)
+				if !workerRuns(ctx, ss, t.ProjectID, current) {
+					return fmt.Errorf("sandbox template worker %s is unsettled", id)
+				}
+				wait = fmt.Errorf("sandbox template worker %s is unsettled; %w", id, errTeardownWaits)
 			}
 		}
 	}
-	return nil
+	return wait
+}
+
+// workerRuns is true only for a worker that is seen at work. One that cannot be read, or that is over and still
+// unsettled, does not end by itself.
+func workerRuns(ctx context.Context, ss *sandbox.Service, project string, b *templateBuild) bool {
+	phase := "gone"
+	if b.Import != nil {
+		if st, err := ss.ImportPodState(ctx, project, b.BuildID); err == nil && st != nil {
+			phase = st.Pod.Phase
+		}
+	} else if st, err := ss.BuildPodState(ctx, project, b.BuildID); err == nil && st != nil {
+		phase = st.Pod.Phase
+	}
+	return phase == "" || phase == "Pending" || phase == "Running"
 }
 
 func unsettledWorker(b *templateBuild) bool {

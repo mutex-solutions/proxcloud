@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -398,7 +399,7 @@ func (h *Handler) settleRunnerPools(ctx context.Context, project string) error {
 		}
 	}
 	if pending {
-		return errors.New("runner pools still draining or awaiting scale set removal")
+		return fmt.Errorf("runner pools still draining or awaiting scale set removal; %w", errTeardownWaits)
 	}
 	return nil
 }

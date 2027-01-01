@@ -984,7 +984,7 @@ func TestCertificateOfAProjectThatStops(t *testing.T) {
 		t.Fatal(err)
 	}
 	x.status(StatusDeleteInProgress)
-	if err := x.h.TeardownProject(ctx, "p1"); err == nil || !strings.Contains(err.Error(), "certificates") || x.credential().ID == "" {
+	if err := x.h.TeardownProject(ctx, "p1"); !deletionWaits(err) || !strings.Contains(err.Error(), "certificate orders") || x.credential().ID == "" {
 		t.Fatalf("the deletion did not wait for the record: %v", err)
 	}
 	x.exec(`UPDATE durable_job SET next_at=clock_timestamp() WHERE state='pending'`)

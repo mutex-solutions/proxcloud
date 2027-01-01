@@ -436,6 +436,9 @@ func (h *Handler) removeProjectVaults(ctx context.Context, p *Project) error {
 		return errVaultAttached
 	}
 	for _, row := range rows {
+		if row.removing() {
+			continue // for good, and FinishVaultRemovals may hold the lock for long
+		}
 		err = errors.Join(err, db.WithAdvisoryLockWait(ctx, "vault:"+row.ID, false, vaultProjectWait, func(c context.Context) error {
 			current, found, err := v.bindings.load(c, row.ID)
 			if err != nil || !found || current.removing() {
