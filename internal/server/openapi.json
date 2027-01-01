@@ -18266,7 +18266,7 @@
   "/api/v1/admin/billing/configuration/{id}": {
    "put": {
     "summary": "Update a billing configuration (admin:billing_config:update)",
-    "description": "A legacy currency spelling can be retained unchanged. An actual change requires a supported code and cannot change the effective base currency while it is in use.",
+    "description": "A legacy currency spelling can be retained unchanged. An actual change requires a supported code and cannot change the effective base currency while it is in use. A value of the wrong type, such as a number for address.zipCode or company.uen, is refused with 400 and the field is named.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {
      "type": "object", "required": ["baseCurrency"], "properties": {"baseCurrency": {"type": "string", "minLength": 1}}

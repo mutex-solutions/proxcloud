@@ -3729,6 +3729,10 @@ if an older release saved a spelling no longer accepted. New values must be
 supported currency codes (`400` otherwise); changing the effective currency
 while it is in use still answers `409`.
 
+`PUT` and `POST /api/v1/admin/billing/configuration` answer `400` and name the
+field when a value has the wrong type, such as a number for `address.zipCode` or
+`company.uen`. Nothing is stored then.
+
 ### Platform setup — `/api/v1/admin/setup`
 
 Operator console surface for bringing a new install to its first tenant.

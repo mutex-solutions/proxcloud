@@ -454,12 +454,18 @@ func (h *Handler) billDownload(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, billNotFound(id))
 		return
 	}
-	// Statement-for billing profile (best-effort: an empty profile still renders a valid PDF).
-	bp, _ := h.billing.FindByID(r.Context(), bill.BillingProfileID)
+	// A profile that is gone still renders a valid PDF; one that cannot be read would take the customer and their tax off it.
+	bp, err := h.billing.FindByID(r.Context(), bill.BillingProfileID)
+	if httpx.WriteError(w, err) {
+		return
+	}
 	if bp == nil {
 		bp = &billing.BillingProfile{ID: bill.BillingProfileID}
 	}
-	issuer, _ := h.billing.IssuerInfo(r.Context())
+	issuer, err := h.billing.IssuerInfo(r.Context())
+	if httpx.WriteError(w, err) {
+		return
+	}
 	taxes, err := billing.LoadTaxTable(r.Context(), h.pricing)
 	if httpx.WriteError(w, err) {
 		return

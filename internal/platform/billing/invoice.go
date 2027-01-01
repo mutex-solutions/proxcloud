@@ -2,8 +2,13 @@ package billing
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // invoice.go — the issuer identity printed on bill documents (the billingConfiguration
@@ -24,53 +29,93 @@ type IssuerInfo struct {
 	BaseCurrency          string
 }
 
-// issuerConfig is the slice of the billingConfiguration the issuer/notification reads need.
-type issuerConfig struct {
+// issuerConfig is the slice of the billingConfiguration the issuer read needs. A write is checked with
+// plain strings (CheckConfiguration), a stored one is read with storedText.
+type issuerConfig[text ~string] struct {
 	BaseCurrency string `json:"baseCurrency"`
 	Company      struct {
-		BusinessName          string `json:"businessName"`
-		UEN                   string `json:"uen"`
-		GSTRegistrationNumber string `json:"gstRegistrationNumber"`
-		GSTRegistered         bool   `json:"gstRegistered"`
-		FinanceEmail          string `json:"financeEmail"`
+		BusinessName          text `json:"businessName"`
+		UEN                   text `json:"uen"`
+		GSTRegistrationNumber text `json:"gstRegistrationNumber"`
+		GSTRegistered         bool `json:"gstRegistered"`
+		FinanceEmail          text `json:"financeEmail"`
 	} `json:"company"`
 	Address struct {
-		Address string `json:"address"`
-		City    string `json:"city"`
-		ZipCode string `json:"zipCode"`
-		Country string `json:"country"`
+		Address text `json:"address"`
+		City    text `json:"city"`
+		ZipCode text `json:"zipCode"`
+		Country text `json:"country"`
 	} `json:"address"`
 }
 
-// loadIssuerConfig reads the default billingConfiguration (else the first); found=false when none.
-func (r *Repo) loadIssuerConfig(ctx context.Context) (issuerConfig, bool, error) {
-	var cfg issuerConfig
-	found, err := r.currentConfig(ctx, &cfg)
-	return cfg, found, err
+// storedText reads a number as its digits: before 0.20.0 a zip code or a UEN could be saved as one.
+type storedText string
+
+func (t *storedText) UnmarshalJSON(b []byte) error {
+	var n json.Number
+	if b[0] != '"' && json.Unmarshal(b, &n) == nil {
+		*t = storedText(n)
+		return nil
+	}
+	return json.Unmarshal(b, (*string)(t))
+}
+
+// CheckConfiguration refuses a billing configuration with a value of a type its readers cannot decode: one such
+// value takes the seller off every invoice, or stops the suspension or the activation of customers.
+// settings.timeUnitLimits has a check of its own (admin.validateTimeUnitLimits).
+func CheckConfiguration(doc map[string]any) error {
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	var rest struct {
+		SuspensionConfiguration *pricing.BillingAutomaticSuspensionConfig `json:"suspensionConfiguration"`
+		AutoActivationFlow      *AutoActivationFlow                       `json:"autoActivationFlow"`
+		ProvisioningSettings    provisioningSettings                      `json:"provisioningSettings"`
+		SavingsNotification     savingsNotificationConfig                 `json:"savingsContractNotificationConfig"`
+	}
+	for _, out := range []any{&issuerConfig[string]{}, &rest} {
+		err := json.Unmarshal(raw, out)
+		var wrong *json.UnmarshalTypeError
+		if errors.As(err, &wrong) {
+			return httpx.BadRequest(fmt.Sprintf("%s has the wrong type (%s)", wrong.Field, wrong.Value))
+		}
+		if err != nil {
+			return httpx.BadRequest("The billing configuration holds a value that cannot be read: " + err.Error())
+		}
+	}
+	return nil
 }
 
 // FinanceEmail is the operator mailbox (`company.financeEmail`) that receives customer bank-transfer
-// submissions; "" when unset.
+// submissions; "" when unset. Read alone: another field that cannot be read must not stop these mails.
 func (r *Repo) FinanceEmail(ctx context.Context) (string, error) {
-	cfg, _, err := r.loadIssuerConfig(ctx)
+	var cfg struct {
+		Company struct {
+			FinanceEmail string `json:"financeEmail"`
+		} `json:"company"`
+	}
+	_, err := r.currentConfig(ctx, &cfg)
 	return cfg.Company.FinanceEmail, err
 }
 
-// IssuerInfo reads the default billingConfiguration (else the first), zero value when none.
+// IssuerInfo reads the default billingConfiguration (else the first), zero value when none. Without the seller a
+// document is no tax invoice, so a caller that renders one must stop on an error.
 func (r *Repo) IssuerInfo(ctx context.Context) (IssuerInfo, error) {
-	cfg, found, err := r.loadIssuerConfig(ctx)
+	var cfg issuerConfig[storedText]
+	found, err := r.currentConfig(ctx, &cfg)
 	if err != nil || !found {
 		return IssuerInfo{}, err
 	}
 	return IssuerInfo{
-		BusinessName:          cfg.Company.BusinessName,
-		UEN:                   cfg.Company.UEN,
-		GSTRegistrationNumber: cfg.Company.GSTRegistrationNumber,
+		BusinessName:          string(cfg.Company.BusinessName),
+		UEN:                   string(cfg.Company.UEN),
+		GSTRegistrationNumber: string(cfg.Company.GSTRegistrationNumber),
 		GSTRegistered:         cfg.Company.GSTRegistered,
-		Address:               cfg.Address.Address,
-		City:                  cfg.Address.City,
-		ZipCode:               cfg.Address.ZipCode,
-		Country:               cfg.Address.Country,
+		Address:               string(cfg.Address.Address),
+		City:                  string(cfg.Address.City),
+		ZipCode:               string(cfg.Address.ZipCode),
+		Country:               string(cfg.Address.Country),
 		BaseCurrency:          cfg.BaseCurrency,
 	}, nil
 }

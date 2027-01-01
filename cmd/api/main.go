@@ -271,7 +271,10 @@ func run() error {
 	// {{businessName}} in every mail = the operator's legal name from the billing configuration
 	// (admin UI -> Billing configuration -> Business name); the env var stays the fallback.
 	mailSvc.SetBusinessName(func(ctx context.Context) string {
-		iss, _ := billingRepo.IssuerInfo(ctx)
+		iss, err := billingRepo.IssuerInfo(ctx)
+		if err != nil {
+			log.Error("mail: sent without the business name of the billing configuration", "err", err)
+		}
 		return iss.BusinessName
 	})
 	payService := billing.NewPayService(billingRepo, pricingRepo)

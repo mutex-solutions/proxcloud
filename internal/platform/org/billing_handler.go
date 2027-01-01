@@ -361,7 +361,11 @@ func (h *BillingHandler) billStatementDownload(w http.ResponseWriter, r *http.Re
 		fail(w, httpx.NotFound(fmt.Sprintf("Bill %s not found ", billID)))
 		return
 	}
-	issuer, _ := h.billing.IssuerInfo(r.Context())
+	issuer, err := h.billing.IssuerInfo(r.Context())
+	if err != nil {
+		fail(w, err)
+		return
+	}
 	taxes, err := billing.LoadTaxTable(r.Context(), h.pricing)
 	if err != nil {
 		fail(w, err)
@@ -1063,7 +1067,11 @@ func (h *BillingHandler) accountCreditTxnDownload(w http.ResponseWriter, r *http
 		fail(w, httpx.NotFound(fmt.Sprintf("Transaction %s not found ", txnID)))
 		return
 	}
-	issuer, _ := h.billing.IssuerInfo(r.Context())
+	issuer, err := h.billing.IssuerInfo(r.Context())
+	if err != nil {
+		fail(w, err)
+		return
+	}
 	var data []byte
 	var filename string
 	switch txn.Status {
@@ -1110,7 +1118,11 @@ func (h *BillingHandler) collectTxnDownload(w http.ResponseWriter, r *http.Reque
 	}
 	// An external invoice gateway would proxy a PDF; the demo has none, so ProxCloud generates a
 	// self-contained receipt instead (functional, not the external invoice).
-	issuer, _ := h.billing.IssuerInfo(r.Context())
+	issuer, err := h.billing.IssuerInfo(r.Context())
+	if err != nil {
+		fail(w, err)
+		return
+	}
 	data, filename, err := billing.CollectReceiptPDF(txn, bp, issuer)
 	if err != nil {
 		fail(w, err)

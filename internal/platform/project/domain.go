@@ -7,8 +7,11 @@
 package project
 
 import (
+	"cmp"
 	"encoding/json"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
 // ProjectStatus values.
@@ -262,6 +265,17 @@ func (p *Project) ServicePool(serviceID string) string {
 		}
 	}
 	return ""
+}
+
+// StoreUser is the project's user on an object store: the one its binding was made with, which a later change of the
+// provider's uidPrefix does not rename. Derived only for a binding that holds none.
+func (p *Project) StoreUser(es *externalservice.ExternalService) string {
+	for _, svc := range p.Services {
+		if svcField(svc, "serviceId") == es.ID {
+			return cmp.Or(svcField(svc, "rgwUid"), es.RGWUIDFor(p.ID))
+		}
+	}
+	return es.RGWUIDFor(p.ID)
 }
 
 // HasService reports whether the project is attached to the given external service id.

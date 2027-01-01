@@ -14,14 +14,16 @@ import (
 // `reminderNotification`, config paths billingConfiguration.savingsContractNotificationConfig.
 // reminderDaysBeforeExpiry and .sendExpiryNotification (the switch; stored false stops both phases).
 
+type savingsNotificationConfig struct {
+	ReminderDaysBeforeExpiry []int `json:"reminderDaysBeforeExpiry"`
+}
+
 // SavingsContractReminderDays reads the global config's reminderDaysBeforeExpiry
 // (savingsContractNotificationConfig.reminderDaysBeforeExpiry); nil
 // when the config doc / subdoc / list is absent (→ reminders disabled).
 func (r *Repo) SavingsContractReminderDays(ctx context.Context) ([]int, error) {
 	var cfg struct {
-		Notif *struct {
-			ReminderDaysBeforeExpiry []int `json:"reminderDaysBeforeExpiry"`
-		} `json:"savingsContractNotificationConfig"`
+		Notif *savingsNotificationConfig `json:"savingsContractNotificationConfig"`
 	}
 	found, err := r.currentConfig(ctx, &cfg)
 	if err != nil || !found {
