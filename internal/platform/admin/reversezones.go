@@ -31,13 +31,11 @@ func (h *Handler) routeReverseZones(r chi.Router) {
 }
 
 func (h *Handler) zoneService(w http.ResponseWriter, r *http.Request, permission string) *reversedns.Zones {
-	if !h.require(w, r, permission) {
+	if !h.requireReverse(w, r, permission) {
 		return nil
 	}
-	if h.reverseDNS != nil {
-		if zones, ok := h.reverseDNS.Writer.(*reversedns.Zones); ok {
-			return zones
-		}
+	if zones, ok := h.reverseDNS.Writer.(*reversedns.Zones); ok {
+		return zones
 	}
 	httpx.WriteError(w, httpx.NewError(503, 503, "Reverse zones are unavailable"))
 	return nil

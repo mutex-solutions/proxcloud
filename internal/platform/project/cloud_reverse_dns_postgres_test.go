@@ -315,6 +315,7 @@ func TestReverseNameAccess(t *testing.T) {
 		{&httpx.RequestContext{Sub: "viewer"}, "GET", "p1/public-addresses", 403},
 		{&httpx.RequestContext{Sub: "viewer"}, "PUT", reverseMine, 403},
 		{&httpx.RequestContext{Sub: "viewer"}, "DELETE", reverseMine, 403},
+		{token("p1", "metrics", true), "GET", "p1/public-addresses", 403},
 		{token("p1", "read", true), "GET", "p1/public-addresses", 200},
 		{token("p1", "read", false), "PUT", reverseMine, 403},
 		{token("p1", "read", false), "DELETE", reverseMine, 403},
@@ -330,7 +331,44 @@ func TestReverseNameAccess(t *testing.T) {
 	}
 }
 
-// What the address or the project does not allow.
+func TestReverseNameAcrossOrganizations(t *testing.T) {
+	s := newReverseSite(t)
+	for id, sub := range map[string]string{"p1": "alice", "p2": "bob"} {
+		_, err := s.db.C("project").SetByID(t.Context(), id, pgdoc.M{"organizationId": "org-" + id}, nil)
+		s.must(err)
+		s.must(s.db.C("organization_members").Upsert(t.Context(), sub, org.Member{OrganizationID: "org-" + id, Sub: sub, Roles: []string{"OWNER"}}))
+	}
+	s.send("alice", 200, "PUT", reverseMine, `{"name":"mail.example.org"}`)
+	s.send("bob", 404, "GET", "p1/public-addresses", "")
+	if _, found := s.list("bob", "p2")[reverseIP]; found {
+		t.Fatal("another organization's address was listed")
+	}
+	for _, method := range []string{"PUT", "DELETE"} {
+		for _, project := range []string{"p1", "p2"} {
+			s.send("bob", 404, method, project+"/public-addresses/svc/"+reverseIP+"/reverse", `{"name":"other.example.org"}`)
+		}
+	}
+	if got := s.list("alice", "p1")[reverseIP].Reverse.Name; got != "mail.example.org" {
+		t.Fatalf("name changed: %q", got)
+	}
+}
+
+func TestReverseNameAfterNetworkChange(t *testing.T) {
+	s := newReverseSite(t)
+	s.send("alice", 200, "PUT", reverseMine, `{"name":"mail.example.org"}`)
+	for _, networks := range [][]externalservice.PVEPublicNetwork{
+		{{ID: "wan", CIDR: "10.0.0.0/24"}}, nil,
+	} {
+		_, err := s.db.C("externalService").SetByID(t.Context(), "svc", pgdoc.M{"config.network.publicNetworks": networks}, nil)
+		s.must(err)
+		if r := s.list("alice", "p1")[reverseIP].Reverse; r.Offered || r.Name != "mail.example.org" {
+			t.Errorf("after changing the public pool: %+v", r)
+		}
+		s.send("alice", 409, "PUT", reverseMine, `{"name":"other.example.org"}`)
+	}
+	s.send("alice", 200, "DELETE", reverseMine, "")
+}
+
 func TestReverseNameRefused(t *testing.T) {
 	s := newReverseSite(t)
 	s.holds("p1", "off", "198.51.100.7", "101")

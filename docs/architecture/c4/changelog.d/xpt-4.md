@@ -1,3 +1,0 @@
-## 2026-12-31: Operator switches and provider requests for reverse DNS
-
-The admin API stores each public network's switch and optional resolver provider in `dns_reverse_network`. Switch changes, zone creation and provider deletion or repointing share the `dns-reverse-zones` advisory lock. The API groups manual PTR requests from `dns_ptr` by zone using stored DNS answers. The operator sends the text outside the portal. Marking a request as sent updates only `askedAt` for the matching revision while the row is still a request. A DNS pass that ends a removal-only request, or adds the new name to it, clears `askedAt` and raises the revision.

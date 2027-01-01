@@ -37,7 +37,7 @@ type reverseTransport func(*http.Request) (*http.Response, error)
 
 func (f reverseTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-type reverseDNSStage struct{ unclear, delegated, signed, changed, retired, emptied, dropped atomic.Bool }
+type reverseDNSStage struct{ unclear, delegated, signed, changed, renamed, retired, emptied, dropped atomic.Bool }
 
 func reverseProviderDNS(t *testing.T, zone, parent, target string, stage *reverseDNSStage) string {
 	t.Helper()
@@ -110,6 +110,9 @@ func reverseProviderDNS(t *testing.T, zone, parent, target string, stage *revers
 				}
 			case "7":
 				ptrs = []string{"mail.example.org."}
+				if stage.renamed.Load() {
+					ptrs = []string{"late.example.org."}
+				}
 			case "8":
 				if stage.changed.Load() {
 					ptrs = []string{"added.example.org."}
@@ -141,17 +144,18 @@ func TestPreparedReverseZoneOnPowerDNS(t *testing.T) {
 			for _, tc := range []struct {
 				block, zone, parent, node, customer string
 				lostPOST, retire                    bool
-				loses                               string // when the previous provider takes every name out
+				scenario                            string
 			}{
 				{"192.0.2.0/24", "2.0.192.in-addr.arpa.", "2.0.192.in-addr.arpa.", "192.0.2.2", "192.0.2.7", false, false, ""},
 				{"198.51.100.0/27", "0/27.100.51.198.in-addr.arpa.", "100.51.198.in-addr.arpa.", "198.51.100.2", "198.51.100.7", true, false, ""},
 				{"203.0.113.0/27", "0/27.113.0.203.in-addr.arpa.", "113.0.203.in-addr.arpa.", "203.0.113.2", "203.0.113.7", false, true, ""},
+				{"198.51.100.0/27", "0/27.100.51.198.in-addr.arpa.", "100.51.198.in-addr.arpa.", "198.51.100.2", "198.51.100.7", false, false, "allocated while waiting"},
 				{"198.51.100.0/27", "0/27.100.51.198.in-addr.arpa.", "100.51.198.in-addr.arpa.", "198.51.100.2", "198.51.100.7", false, false, "emptied while waiting"},
 				{"198.51.100.0/27", "0/27.100.51.198.in-addr.arpa.", "100.51.198.in-addr.arpa.", "198.51.100.2", "198.51.100.7", false, false, "emptied after delegation"},
 				{"203.0.113.0/27", "0/27.113.0.203.in-addr.arpa.", "113.0.203.in-addr.arpa.", "203.0.113.2", "203.0.113.7", false, false, "dropped after delegation"},
 				{"192.0.2.0/24", "2.0.192.in-addr.arpa.", "2.0.192.in-addr.arpa.", "192.0.2.2", "192.0.2.7", false, false, "emptied after a release"},
 			} {
-				t.Run(strings.TrimSpace(tc.block+" "+tc.loses), func(t *testing.T) {
+				t.Run(strings.TrimSpace(tc.block+" "+tc.scenario), func(t *testing.T) {
 					ctx := t.Context()
 					t.Cleanup(func() { _ = ds.Delete(context.Background(), dnsnames.Site, tc.zone) })
 					f := newDNSFixture(t)
@@ -240,7 +244,7 @@ func TestPreparedReverseZoneOnPowerDNS(t *testing.T) {
 						}
 					}
 					verify(owner(a.IP) + " mail.example.org")
-					if tc.loses == "emptied after a release" {
+					if tc.scenario == "emptied after a release" {
 						ips := project.NewPublicIPRepo(f.db)
 						f.h.SetPublicIPs(ips)
 						s.Addresses, s.Held, s.Holds = ips.HeldAddresses, ips.HoldsAddress, ips
@@ -269,7 +273,7 @@ func TestPreparedReverseZoneOnPowerDNS(t *testing.T) {
 						}
 						return
 					}
-					if tc.loses != "" {
+					if tc.scenario != "" {
 						check := func() reversedns.ZoneView {
 							t.Helper()
 							if _, err := s.Zones.SetByID(ctx, view.ID, pgdoc.M{"copiedAt": time.Now().UTC().Add(-2 * time.Hour)}, nil); err != nil {
@@ -281,6 +285,28 @@ func TestPreparedReverseZoneOnPowerDNS(t *testing.T) {
 							}
 							return got
 						}
+						allocateAndCopy := func(b reversedns.Address, want string) {
+							t.Helper()
+							s.Addresses = func(context.Context) ([]reversedns.Address, error) { return []reversedns.Address{a, b}, nil }
+							s.Held = func(_ context.Context, addr reversedns.Address) (bool, error) { return addr == a || addr == b, nil }
+							stage.changed.Store(true)
+							check()
+							var added reversedns.Name
+							if found, err := s.Names.Get(ctx, reversedns.NameID(b.ServiceID, b.IP), &added); err != nil || !found || !added.HeldBy(b) || !added.Kept || added.Name != want || added.Published != want {
+								t.Fatalf("late provider name: %+v, %v", added, err)
+							}
+							if err := ds.AuthoritativeCheck(ctx, tc.zone, []string{owner(b.IP) + " " + want}); err != nil {
+								t.Fatalf("copied PTRs for %s: %v", b.IP, err)
+							}
+						}
+						if tc.scenario == "allocated while waiting" {
+							// The provider replaced node but left gateway in the set.
+							// Only the new name belongs to the new holder.
+							b := a
+							b.IP, b.ProjectID = tc.node, "p2"
+							allocateAndCopy(b, "renamed.example.org")
+							return
+						}
 						stand := func() {
 							t.Helper()
 							verify(owner(a.IP) + " mail.example.org")
@@ -289,10 +315,21 @@ func TestPreparedReverseZoneOnPowerDNS(t *testing.T) {
 								t.Fatalf("the customer's kept name: %+v, %v", now, err)
 							}
 						}
-						if tc.loses == "emptied while waiting" {
-							stage.changed.Store(true)
+						if tc.scenario == "emptied while waiting" {
+							// The allocation can end after the inventory listed it. A late
+							// provider change must not escape the old holder's cleanup.
+							stage.renamed.Store(true)
+							s.Held = func(context.Context, reversedns.Address) (bool, error) { return false, nil }
 							check()
-							if err := ds.AuthoritativeCheck(ctx, tc.zone, []string{owner(tc.node) + " gateway.example.org renamed.example.org", "8." + tc.zone + " added.example.org"}); err != nil {
+							stand()
+							stage.renamed.Store(false)
+
+							// A first PTR added at an allocated address during handoff
+							// is inventory, not a leftover from a previous allocation.
+							b := a
+							b.IP = netip.MustParseAddr(a.IP).Next().String()
+							allocateAndCopy(b, "added.example.org")
+							if err := ds.AuthoritativeCheck(ctx, tc.zone, []string{owner(tc.node) + " gateway.example.org renamed.example.org"}); err != nil {
 								t.Fatalf("copy of a change: %v", err)
 							}
 							stage.changed.Store(false)
@@ -306,7 +343,7 @@ func TestPreparedReverseZoneOnPowerDNS(t *testing.T) {
 						}
 						stage.delegated.Store(true)
 						stage.emptied.Store(true)
-						stage.dropped.Store(tc.loses == "dropped after delegation")
+						stage.dropped.Store(tc.scenario == "dropped after delegation")
 						if got := check(); got.State != reversedns.Live || got.Delegated != 32 || got.Message != "" {
 							t.Fatalf("cutover: %s %d %s", got.State, got.Delegated, got.Message)
 						}
@@ -376,6 +413,16 @@ func TestPreparedReverseZoneOnPowerDNS(t *testing.T) {
 								t.Fatalf("cutover after old zone retired: %s %s %v", live.State, live.Message, err)
 							}
 							verify(owner(a.IP))
+							// The recursive answer predates the write. A delegated PTR
+							// must not become a request to the former provider.
+							allocated = true
+							n, err := s.Set(ctx, a, "new.example.org")
+							if err != nil || n.State != reversedns.Written || len(n.Listed) != 0 {
+								t.Fatalf("after delegated write: %+v, %v", n, err)
+							}
+							if n, err := s.Set(ctx, a, "new.example.org"); err != nil || n.State != reversedns.Active {
+								t.Fatalf("after public confirmation: %+v, %v", n, err)
+							}
 							return
 						}
 						if err := z.Delete(ctx, view.ID); httpStatus(err) != 409 {

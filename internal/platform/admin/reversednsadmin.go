@@ -61,11 +61,8 @@ func reverseNetworkProblem(selected externalservice.PVEPublicNetwork, networks [
 		if peer.ID == selected.ID || !switches[serviceID+"/"+peer.ID].On {
 			continue
 		}
-		other, _, _ := peer.Pool()
-		for _, a := range pool {
-			if slices.ContainsFunc(other, func(b externalservice.Span) bool { return a.Lo <= b.Hi && b.Lo <= a.Hi }) {
-				return "This address pool overlaps " + peer.Name + ". Switch reverse names off there first or choose non-overlapping ranges."
-			}
+		if peer.OverlapsPool(pool) {
+			return "This address pool overlaps " + peer.Name + ". Switch reverse names off there first or choose non-overlapping ranges."
 		}
 	}
 	return ""

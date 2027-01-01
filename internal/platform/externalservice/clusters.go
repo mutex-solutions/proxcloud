@@ -170,6 +170,12 @@ func (pn PVEPublicNetwork) InternetPool() []Span {
 	return pool
 }
 
+// OverlapsPool compares the addresses the networks hand out, after exclusions.
+func (pn PVEPublicNetwork) OverlapsPool(pool []Span) bool {
+	other, _, _ := pn.Pool()
+	return len(common(pool, other)) != 0
+}
+
 // Offers reports whether ProxCloud may hand out the address now.
 func (pn PVEPublicNetwork) Offers(ip string) bool {
 	a, err := netip.ParseAddr(ip)

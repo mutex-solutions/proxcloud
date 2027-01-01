@@ -259,6 +259,7 @@ test("a waiting zone shows what is missing, and a refused delete says why", asyn
   await card.getByRole("button", { name: "Delete zone" }).click()
   const dialog = page.getByRole("dialog")
   await expect(dialog).toContainText("the names of 2 addresses")
+  await expect(dialog).toContainText("Copy node and gateway records to the new provider first")
   await expectAccessible(page)
   await dialog.getByRole("button", { name: "Delete zone" }).click()
   await expect(dialog.getByRole("alert")).toContainText("is still delegated to this DNS server")

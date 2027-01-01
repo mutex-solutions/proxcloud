@@ -14073,7 +14073,7 @@
   "/api/v1/project/{id}/public-addresses": {
    "get": {
     "operationId": "getProjectByIdPublicAddresses",
-    "description": "API level 11. Lists only this project's public addresses. Does not query DNS; `checkedAt` is the last check time. Requires `project:cloud_resource:read`. Project tokens of all levels can list their own addresses.",
+    "description": "API level 13. Lists only this project's public addresses. Does not query DNS; `checkedAt` is the last check time. Requires `project:cloud_resource:read`. Project tokens with `read`, `manage` or `full` can list their own addresses.",
     "parameters": [
      {
       "in": "path",
@@ -14138,7 +14138,7 @@
   "/api/v1/project/{id}/public-addresses/{serviceId}/{ip}/reverse": {
    "put": {
     "operationId": "putProjectByIdPublicAddressesByServiceIdByIpReverse",
-    "description": "Set the reverse name of a public address. The name must point at the address first; until it does, `state` is `WAITING_FORWARD` and `todo` has the record to make. The same name again checks it at once. Requires `project:cloud_resource:manage`. API level 11; project tokens need `manage` or `full`.",
+    "description": "Set the reverse name of a public address. The name must point at the address first; until it does, `state` is `WAITING_FORWARD` and `todo` has the record to make. The same name again checks it at once. Requires `project:cloud_resource:manage`. API level 13; project tokens need `manage` or `full`.",
     "parameters": [
      {
       "in": "path",
@@ -14240,7 +14240,7 @@
    },
    "delete": {
     "operationId": "deleteProjectByIdPublicAddressesByServiceIdByIpReverse",
-    "description": "API level 11. Starts removing the reverse name from an address held by this project. Works while the network switch is off or the project is suspended. Requires `project:cloud_resource:manage`. Project tokens need `manage` or `full`.",
+    "description": "API level 13. Starts removing the reverse name from an address held by this project. Works while the network switch is off or the project is suspended. Requires `project:cloud_resource:manage`. Project tokens need `manage` or `full`.",
     "parameters": [
      {
       "in": "path",

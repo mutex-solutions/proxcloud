@@ -78,7 +78,7 @@ test("a name goes from a missing record to active without a reload, and the page
 for (const [state, text] of [
   ["CHECKING", "Checking the DNS."],
   ["ASKED", "Asked your operator, who asks the provider of this address. This can take days."],
-  ["FAILED", "The DNS server does not answer. Tried again every minute."],
+  ["FAILED", "The change failed. The portal retries every minute."],
   ["REMOVING", "Being removed."],
 ]) {
   test(`${state} is said in words and is asked again`, async ({ page }) => {
@@ -251,6 +251,16 @@ test("the warning about a previous holder's name comes from the API's warning al
   await expect(block(page).getByRole("alert")).toHaveText(WARNING)
   await expect(block(page).getByText(/old\.example\.net/)).toHaveCount(1)
   await expect(button(page, "Set")).toBeVisible()
+})
+
+test("a previous holder's warning clears without a reload even with new names switched off", async ({ page }) => {
+  await page.clock.install()
+  await open(page, [row({ offered: false, warning: WARNING, current: "old.example.net" })])
+  await expect(block(page).getByRole("alert")).toHaveText(WARNING)
+  await expect(button(page, "Set")).toHaveCount(0)
+  await becomes(page, { warning: "", current: "" })
+  await poll(page)
+  await expect(block(page)).toHaveCount(0)
 })
 
 test("an older answer of the DNS is no warning, and the name itself is not an older one", async ({ page }) => {

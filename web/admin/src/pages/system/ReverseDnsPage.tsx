@@ -522,9 +522,8 @@ function DeleteZone({ zone: z, path, close }: { zone: Zone; path: string; close:
           <DialogDescription className="break-all">{z.zone}</DialogDescription>
         </DialogHeader>
         <p className="text-sm">
-          The zone goes from your DNS server with the names of {z.names?.length ?? 0} addresses. Names of your own machines, such as nodes
-          and gateways, are lost: write them down first. Names of customers become requests to your provider. Your provider must take the
-          delegation back before.
+          This removes the zone and the names of {z.names?.length ?? 0} addresses from your DNS server. Copy node and gateway records to the new provider first,
+          move the delegation, then use Check now. Customer names that still need changes become provider requests.
         </p>
         <ErrorNote title="The zone was not deleted" error={remove.error} />
         <DialogFooter>

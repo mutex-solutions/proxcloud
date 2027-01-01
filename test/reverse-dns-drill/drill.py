@@ -514,7 +514,7 @@ class Drill:
         self.rollback = shlex.split(rollout) + [current]
         run(shlex.split(rollout) + [previous], timeout=300)
         status, headers, _ = request(self.api + f"/project/{self.b}", "GET", {"Authorization": "Bearer " + self.token})
-        need(status == 200 and int(headers["X-Proxcloud-Api-Level"]) < 11, "previous API was not serving")
+        need(status == 200 and int(headers["X-Proxcloud-Api-Level"]) < 13, "previous API was not serving")
         need(self.held() and self.attach(self.b, self.vm_b) != self.ip, "old release reused held address")
         self.detach(self.b, self.vm_b)
         need(self.held(), "old release discarded hold")

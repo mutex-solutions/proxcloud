@@ -153,7 +153,7 @@ before relying on it, even if the first response already says so.
 | 10 | `data.gatewayMode` on a Proxmox network create and `data.gateway` on a server create from an ISO ([Networks with your own gateway server](#networks-with-your-own-gateway-server)). The provider must also offer it. |
 | 11 | [Project metrics](#project-metrics) and the `metrics` token level. Check `data.projectMetrics` on `GET /api/v1/init/{projectId}` for site availability. |
 | 12 | [HTTP rules and cookie sessions](#http-rules-and-cookie-sessions-on-a-load-balancer) in a load balancer's `UPDATE_CONFIG` and row. `lbHttpRouting` on the [project location](#project-locations) says whether the site offers them. |
-| 13 | [Reverse names](#reverse-names) of public addresses: `GET /api/v1/project/{id}/public-addresses` for a project token of any level, `PUT` and `DELETE .../{serviceId}/{ip}/reverse` for one of the level `manage` or `full` |
+| 13 | [Reverse names](#reverse-names) of public addresses: `GET /api/v1/project/{id}/public-addresses` for `read`, `manage` or `full` project tokens, `PUT` and `DELETE .../{serviceId}/{ip}/reverse` for `manage` or `full` |
 
 The [customer ISO media routes](customer-iso.md#project-api) and [server installation actions](customer-iso.md#install-a-server) are provider-gated. API level 6 alone does not indicate that a provider can import or boot media. `SERVER` accepts `data.source.type: "media"` instead of `imageId` only with qualified media and a bootable storage profile. The stopped-server actions are `ATTACH_MEDIA`, `BOOT_FROM_MEDIA`, `EJECT_MEDIA` and `SET_GUEST_AGENT`.
 

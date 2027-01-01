@@ -111,6 +111,9 @@ func TestOpenAPIProjectCertificateDNSOperations(t *testing.T) {
 				t.Error("operation must inherit global bearer security")
 			}
 			desc, _ := op["description"].(string)
+			if strings.HasPrefix(tc.suffix, "public-addresses") && !strings.Contains(desc, "API level 13") {
+				t.Error("reverse names require API level 13")
+			}
 			if !strings.Contains(desc, "Requires `"+tc.permission+"`.") {
 				t.Errorf("missing required permission %s", tc.permission)
 			}

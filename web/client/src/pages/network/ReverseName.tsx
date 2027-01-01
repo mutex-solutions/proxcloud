@@ -24,7 +24,7 @@ const STATES: Record<string, string> = {
   WRITTEN: "Set. DNS servers may take a few minutes to show it.",
   ACTIVE: "Active",
   REMOVING: "Being removed.",
-  FAILED: "The DNS server does not answer. Tried again every minute.",
+  FAILED: "The change failed. The portal retries every minute.",
 }
 
 export function ReverseNames({ pid, reverse }: { pid: string; reverse: ReturnType<typeof useReverseNames> }) {
