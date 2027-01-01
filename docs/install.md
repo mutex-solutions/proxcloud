@@ -495,8 +495,9 @@ applicable, including on retries; if it cannot verify the setting, it warns and 
 
 ### Add a portal-installed Proxmox server
 
-Use this path for an EVPN cluster with OS templates. This is the part of the installer host; [New physical servers as Proxmox nodes](metal-hosts.md)
-has the whole way, with the console and what to do when a server stops. The new server needs the **same storage layout as the existing members**:
+Use this path for a cluster with per-project EVPN (`proxcloud.network.isolation: evpn`) and OS templates.
+See [New physical servers as Proxmox nodes](metal-hosts.md) for setup, approval and recovery.
+The new server needs the **same storage layout as the existing members**:
 the cluster's storage list replaces the server's own list at join. A matching filesystem alone does not create the same pools.
 Keep the installer's inventory, vault access and `generated/admin-api-key.json` on one installer host. List an existing member
 by its Proxmox name in `pve`, with root SSH. Verify the management and member SSH host keys for the account running the installer.

@@ -70,9 +70,9 @@ func (s *HostService) Hosts(ctx context.Context, marker string, limit int) ([]Ho
 	if err := s.EndDeadTests(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := s.Runner.Store.db.Pool.Query(ctx, hosts+` WHERE h.service_id=$1 AND ($2='' OR
-		(h.created_at,h.machine_id) <= (SELECT created_at,machine_id FROM metal_hosts WHERE service_id=$1 AND machine_id=$2))
-		ORDER BY h.created_at DESC,h.machine_id DESC LIMIT $3`, s.Runner.Wiring.ServiceID, marker, limit)
+	rows, err := s.Runner.Store.db.Pool.Query(ctx, hosts+` WHERE h.service_id=$1 AND m.identity->>'site'=$2 AND ($3='' OR
+		(h.created_at,h.machine_id) <= (SELECT created_at,machine_id FROM metal_hosts WHERE service_id=$1 AND machine_id=$3))
+		ORDER BY h.created_at DESC,h.machine_id DESC LIMIT $4`, s.Runner.Wiring.ServiceID, s.Runner.Wiring.Site, marker, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -89,24 +89,16 @@ func (s *HostService) EndDeadTests(ctx context.Context) error {
 test=(test-'step')||jsonb_build_object('state',$2::text,'message',$1::text,
 'left',jsonb_build_array('Possibly the VM pc-probe-host-'||left(machine_id,12)||' in pool '||$3::text||' and its network. The next test removes both.'))
 WHERE state='testing' AND (test->>'started_at')::timestamptz <= clock_timestamp()-$4::interval
+AND service_id=$5 AND EXISTS(SELECT 1 FROM metal_machines WHERE id=metal_hosts.machine_id AND identity->>'site'=$6)
 AND EXISTS(SELECT 1 FROM metal_fence WHERE closed_at IS NULL AND server=`+databaseServer+`)`,
-		"The test did not end: the portal was restarted while it ran. Retry, then test again", hostTestError, pve.TemplatePool, HostTestEnds)
+		"The test did not end: the portal was restarted while it ran. Retry, then test again", hostTestError, pve.TemplatePool, HostTestEnds,
+		s.Runner.Wiring.ServiceID, s.Runner.Wiring.Site)
 	return err
 }
 
 func (s *HostService) ours(ctx context.Context, id string) (Host, error) {
-	h, err := s.Runner.Store.Host(ctx, id)
-	if err == nil && h.ServiceID != s.Runner.Wiring.ServiceID {
-		err = ErrNotFound
-	}
-	return h, err
-}
-
-func (s *HostService) current(ctx context.Context, id string) (Host, error) {
-	if err := s.EndDeadTests(ctx); err != nil {
-		return Host{}, err
-	}
-	return s.ours(ctx, id)
+	r := s.Runner
+	return scanHost(r.Store.db.Pool.QueryRow(ctx, siteHost, id, r.Wiring.ServiceID, r.Wiring.Site))
 }
 
 // change compares the host again under its lock and commits before it answers.
@@ -130,7 +122,7 @@ func (s *HostService) locked(ctx context.Context, id string, do func(ctx context
 		if err := lockHostFence(ctx, tx); err != nil {
 			return err
 		}
-		h, err = s.Runner.Store.lockHost(ctx, tx, id, s.Runner.Wiring.ServiceID)
+		h, err = s.Runner.Store.lockHost(ctx, tx, id, s.Runner.Wiring)
 		if err != nil {
 			return err
 		}
@@ -190,7 +182,7 @@ func (h Host) notReady(members map[string]pve.ClusterMember, quorate bool) (out 
 
 // Join closes the name for placement and commits that before it answers: only then may the installer host join the node.
 func (s *HostService) Join(ctx context.Context, id string) (Host, error) {
-	h, err := s.current(ctx, id)
+	h, err := s.Host(ctx, id)
 	if err != nil {
 		return Host{}, err
 	}
@@ -333,7 +325,7 @@ func (h Host) notTested() string {
 
 // Open lets placement use the node, after the live node was read once more.
 func (s *HostService) Open(ctx context.Context, id string) (Host, error) {
-	h, err := s.current(ctx, id)
+	h, err := s.Host(ctx, id)
 	if err != nil || h.State == HostOpen {
 		return h, err
 	}
@@ -414,7 +406,7 @@ func (s *HostService) Stop(ctx context.Context, id, reason string) (Host, error)
 		strings.ContainsFunc(reason, func(r rune) bool { return !unicode.IsPrint(r) }) {
 		return Host{}, fmt.Errorf("%w: the reason must have 1 to 500 printable characters", ErrInvalid)
 	}
-	if _, err := s.current(ctx, id); err != nil {
+	if _, err := s.Host(ctx, id); err != nil {
 		return Host{}, err
 	}
 	return s.change(ctx, id, func(ctx context.Context, tx pgx.Tx, h Host) error {
@@ -428,7 +420,7 @@ func (s *HostService) Stop(ctx context.Context, id, reason string) (Host, error)
 
 // Retry goes on with a stopped host: with a new check before the installation, with the join after it. It never installs.
 func (s *HostService) Retry(ctx context.Context, id, actor string) (Host, error) {
-	h, err := s.current(ctx, id)
+	h, err := s.Host(ctx, id)
 	if err != nil {
 		return Host{}, err
 	}
@@ -450,7 +442,7 @@ func (s *HostService) Retry(ctx context.Context, id, actor string) (Host, error)
 // Cancel forgets a server that is no member of any cluster, so that it can be enrolled again. Not while it joins: the
 // installer host can add the member at any moment until it reports the end of its work with Test or Stop.
 func (s *HostService) Cancel(ctx context.Context, id string) (Host, error) {
-	h, err := s.current(ctx, id)
+	h, err := s.Host(ctx, id)
 	if err != nil || h.State == HostCancelled {
 		return h, err
 	}

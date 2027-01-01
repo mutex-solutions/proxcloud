@@ -14,6 +14,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/adminapi"
 	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
 	"github.com/mutex-solutions/proxcloud/pkg/auth"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 func TestMetalHostAuthentication(t *testing.T) {
@@ -22,6 +23,10 @@ func TestMetalHostAuthentication(t *testing.T) {
 	pk, sk := "pk"+strings.Repeat("a", 32), "sk"+strings.Repeat("b", 40)
 	a.SetClientKeyLookup(func(_ *http.Request, id string) (auth.ClientKey, bool) {
 		return auth.ClientKey{SecretHash: auth.HashClientKeySecret(sk), Sub: "project-owner"}, id == pk
+	})
+	a.SetProjectTokenLookup(func(_ context.Context, id string) (string, httpx.ProjectToken, func(), error) {
+		account := &httpx.ServiceAccount{ID: "machine", OrganizationID: "other-org", Level: "full"}
+		return account.ID, httpx.ProjectToken{ProjectID: "other-project", Level: "full", Credential: id, ServiceAccount: account}, nil, nil
 	})
 	a.SetHmacLookup(func(_ context.Context, id string) (string, bool) { return "test-key", id == "admin-key" })
 	hosts := &metal.HostService{ReadOnly: true}
@@ -45,13 +50,15 @@ func TestMetalHostAuthentication(t *testing.T) {
 			key  string
 			want int
 		}{
-			{on, "", 401}, {on, "provider-key", 401}, {on, "client", 403}, {off, "admin-key", 404},
+			{on, "", 401}, {on, "provider-key", 401}, {on, "client", 403}, {on, "project", 403}, {off, "admin-key", 404},
 		} {
 			r := httptest.NewRequest(method, strings.ReplaceAll(path, "{id}", "id1"), nil)
 			switch tc.key {
 			case "":
 			case "client":
 				r.Header.Set("Authorization", "Bearer "+pk+"."+sk)
+			case "project":
+				r.Header.Set("Authorization", "Bearer pct_"+strings.Repeat("a", 40))
 			default:
 				auth.SignSigV4(r, tc.key, "test-key", nil, time.Now())
 			}

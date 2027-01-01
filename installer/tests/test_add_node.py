@@ -80,7 +80,7 @@ class Site(unittest.TestCase):
                 self.end_headers()
                 reply = {'data': data}
                 if code == 409:
-                    reply['errors'] = {'code': code, 'message': case.refusal, 'details': 'hidden-details'}
+                    reply = {'error': {'code': 'CONFLICT', 'message': case.refusal}, 'details': 'hidden-details'}
                 self.wfile.write(json.dumps(reply).encode())
 
             do_GET = do_PUT = do_POST = reply

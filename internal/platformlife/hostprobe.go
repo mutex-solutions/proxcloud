@@ -48,11 +48,8 @@ func (h HostProbe) prepare(ctx context.Context, p *TenantProbe) (*TenantProber, 
 	ctx, cancel := context.WithTimeout(ctx, hostProbeReads)
 	defer cancel()
 	network := h.Provider.PVENetworkConfig()
-	if network.Isolation != pve.IsolationEVPN {
-		return nil, errors.New("the networks of this provider are not isolated with EVPN, and a new node can only be tested there")
-	}
-	if _, ok := network.Zones[network.DefaultZone]; !ok || network.CIDRPool == "" {
-		return nil, errors.New("the provider names no default zone or no network pool (config.network.defaultZone, cidrPool)")
+	if err := network.CheckHostProbe(); err != nil {
+		return nil, err
 	}
 	target, err := netip.ParseAddrPort(h.Target)
 	if err != nil {

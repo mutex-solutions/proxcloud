@@ -804,6 +804,11 @@ func (r *machineRun) failOff(ctx context.Context) error {
 	case n.Provision == "clean wait" || n.Provision == "cleaning":
 		return waiting("the engine to end its clean")
 	}
+	// A resumed installation may have stopped because the server or a disk now belongs to a member.
+	if r.host != nil && (r.host.Found == nil || r.checkHostMembers(ctx, *r.host, hostDiskSerials(r.host.Found.Disks)) != nil) {
+		r.m.Reason += ". Cluster membership could not be ruled out. Power was left alone"
+		return nil
+	}
 	if err := r.Engine.PowerOff(ctx, n.UUID); err != nil {
 		return err
 	}

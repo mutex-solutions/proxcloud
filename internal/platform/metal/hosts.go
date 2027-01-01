@@ -139,6 +139,8 @@ h.reason,m.root_disk,coalesce(h.approval->>'by',''),(h.approval->>'at')::timesta
 h.created_at,h.created_by,h.found,h.test,h.updated_at FROM metal_hosts h JOIN metal_machines m ON m.id=h.machine_id
 LEFT JOIN metal_maintenance j ON j.machine_id=h.machine_id AND j.ended_at IS NULL`
 
+const siteHost = hosts + ` WHERE h.machine_id=$1 AND h.service_id=$2 AND m.identity->>'site'=$3`
+
 func scanHost(row row) (h Host, err error) {
 	err = row.Scan(&h.ID, &h.ServiceID, &h.Node, &h.Address, &h.Serial, &h.DataMAC, &h.SystemID, &h.BMCAddress,
 		&h.State, &h.Closed, &h.Step, &h.WaitingFor, &h.Reason, &h.RootDisk, &h.ApprovedBy, &h.ApprovedAt,
@@ -156,11 +158,11 @@ func (s *Store) Host(ctx context.Context, id string) (Host, error) {
 
 // lockHost reads the host in a second statement: one that waits for the lock answers the new host with the maintenance
 // it saw before the wait.
-func (s *Store) lockHost(ctx context.Context, tx pgx.Tx, id, serviceID string) (Host, error) {
+func (s *Store) lockHost(ctx context.Context, tx pgx.Tx, id string, w Wiring) (Host, error) {
 	if _, err := tx.Exec(ctx, `SELECT 1 FROM metal_hosts WHERE machine_id=$1 FOR UPDATE`, id); err != nil {
 		return Host{}, err
 	}
-	return scanHost(tx.QueryRow(ctx, hosts+` WHERE h.machine_id=$1 AND h.service_id=$2`, id, serviceID))
+	return scanHost(tx.QueryRow(ctx, siteHost, id, w.ServiceID, w.Site))
 }
 
 const isHost = `SELECT EXISTS(SELECT 1 FROM metal_hosts WHERE machine_id=$1)`
@@ -232,7 +234,7 @@ func hostWriteError(err error) error {
 }
 
 // proxmoxProviders tells the registered Proxmox providers and the connection of each.
-func proxmoxProviders(ctx context.Context, es *externalservice.Service) (map[string]string, error) {
+func proxmoxProviders(ctx context.Context, es *externalservice.Service, target string) (map[string]string, error) {
 	rows, err := es.ListByType(ctx, externalservice.TypeCloud)
 	if err != nil {
 		return nil, err
@@ -240,6 +242,11 @@ func proxmoxProviders(ctx context.Context, es *externalservice.Service) (map[str
 	out := map[string]string{}
 	for _, e := range rows {
 		if e.IsProxmox() {
+			if e.ID == target {
+				if err := e.PVENetworkConfig().CheckHostProbe(); err != nil {
+					return nil, hostConflict("cannot test a new node: %v", err)
+				}
+			}
 			out[e.ID] = e.ObservationGeneration
 		}
 	}
@@ -272,7 +279,7 @@ func (r *Maintainer) EnrollHost(ctx context.Context, in NewHost, actor string, e
 		return Host{}, err
 	}
 	h := Host{ID: pgdoc.NewID(), ServiceID: r.Wiring.ServiceID, Node: in.Node, Address: ip.String()}
-	checked, err := proxmoxProviders(ctx, es)
+	checked, err := proxmoxProviders(ctx, es, h.ServiceID)
 	if err != nil {
 		return Host{}, err
 	}
@@ -295,7 +302,7 @@ func (r *Maintainer) EnrollHost(ctx context.Context, in NewHost, actor string, e
 		if err := lockHostFence(ctx, tx); err != nil {
 			return err
 		}
-		providers, err := proxmoxProviders(ctx, es)
+		providers, err := proxmoxProviders(ctx, es, h.ServiceID)
 		if err != nil {
 			return err
 		}
@@ -361,11 +368,15 @@ func (in HostApproval) validate(h Host) error {
 	return nil
 }
 
-func (r *Maintainer) hostImageReady(ctx context.Context) error {
+// Check again at insertion and boot: the job can resume hours after approval or inspection.
+func (r *Maintainer) hostInstallReady(ctx context.Context, h Host) error {
 	if r.HostMedia == nil || r.HostMedia.Ready(ctx) != nil {
 		return fmt.Errorf("%w: the Proxmox install image is missing, changed or has no unique answer marker. Run make server-media and check hosts.isoSHA256", ErrConflict)
 	}
-	return nil
+	if h.Found == nil || len(h.Found.Disks) == 0 {
+		return hostConflict("the server has no checked disk inventory")
+	}
+	return r.checkHostMembers(ctx, h, hostDiskSerials(h.Found.Disks))
 }
 
 // ApproveHost records the approval and starts its job together. A repeat while installing changes nothing.
@@ -380,8 +391,7 @@ func (r *Maintainer) ApproveHost(ctx context.Context, id string, in HostApproval
 		return Host{}, false, err
 	}
 	s := r.Store
-	const query = hosts + ` WHERE h.machine_id=$1 AND h.service_id=$2 AND m.identity->>'site'=$3`
-	h, err := scanHost(s.db.Pool.QueryRow(ctx, query, id, r.Wiring.ServiceID, r.Wiring.Site))
+	h, err := scanHost(s.db.Pool.QueryRow(ctx, siteHost, id, r.Wiring.ServiceID, r.Wiring.Site))
 	if err != nil {
 		return Host{}, false, err
 	}
@@ -389,10 +399,7 @@ func (r *Maintainer) ApproveHost(ctx context.Context, id string, in HostApproval
 		if err := in.validate(h); err != nil || h.State == HostInstalling {
 			return err
 		}
-		if err := r.hostImageReady(ctx); err != nil {
-			return err
-		}
-		return r.checkHostMembers(ctx, h, hostDiskSerials(h.Found.Disks))
+		return r.hostInstallReady(ctx, h)
 	}
 	if err := check(ctx, h); err != nil {
 		return Host{}, false, err
@@ -416,7 +423,7 @@ func (r *Maintainer) ApproveHost(ctx context.Context, id string, in HostApproval
 		if err := lockHostFence(ctx, tx); err != nil {
 			return err
 		}
-		locked, err := scanHost(tx.QueryRow(ctx, query+` FOR UPDATE OF h,m`, id, r.Wiring.ServiceID, r.Wiring.Site))
+		locked, err := scanHost(tx.QueryRow(ctx, siteHost+` FOR UPDATE OF h,m`, id, r.Wiring.ServiceID, r.Wiring.Site))
 		if err != nil {
 			return err
 		}
@@ -476,7 +483,7 @@ func (r *Maintainer) recheckHost(ctx context.Context, id, actor string, stoppedO
 		if err := lockHostFence(ctx, tx); err != nil {
 			return err
 		}
-		h, err = s.lockHost(ctx, tx, id, r.Wiring.ServiceID)
+		h, err = s.lockHost(ctx, tx, id, r.Wiring)
 		if err != nil {
 			return err
 		}

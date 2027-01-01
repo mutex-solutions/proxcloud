@@ -5912,7 +5912,8 @@ console mount. Customer and project credentials cannot use either mount.
 | `POST /hosts/{id}/retry` | Empty | `202`, starts a new check or resumes the join |
 | `POST /hosts/{id}/cancel` | Empty | `200`, discards enrolment without touching power |
 
-Responses use the Admin API data envelope. The host includes its identity and
+Both mounts return only hosts of the configured site and provider. Responses use the
+Admin API envelope (`data` on success, `error.message` for a refusal). The host includes its identity and
 state, whether it is `closed` for placement, the current maintenance `step` and
 `waiting_for` when applicable, timestamps and actor IDs, `found` (check number,
 time, hardware, MACs and disks), and `test` (state, step, message and leftovers).
@@ -5929,11 +5930,11 @@ install engine, the API returns `502` without upstream diagnostics.
 `409` explains why the request cannot proceed:
 
 - **Any write:** maintenance jobs are off, or the database restore fence has not been cleared.
-- **Enrol:** another new node is in progress, the identity is already in use, or the address or name conflicts with a member. All registered clusters must be readable and online, and the destination must have a member in `hosts.cidr`.
+- **Enrol:** another new node is in progress, the identity is already in use, or the address or name conflicts with a member. All registered clusters must be readable and online. The destination needs a member in `hosts.cidr`, `config.network.isolation` set to `evpn-per-project`, a default EVPN zone and an IPv4 network pool for the test VM.
 - **Install:** the server is not checked, the chassis serial or check number is wrong, the selected disk is invalid or changed, any disk matches a cluster member, or the prepared installer image cannot be verified. The same approval can be repeated while installing.
 - **Join:** the server is not installed or joining, or its name or address conflicts with a member. An already joined node must have been closed by the portal.
-- **Test:** the host is not joining or tested (or already running the requested test), the node is not an online member at its planned address, or the cluster lacks quorum.
-- **Open:** the host is not tested, the test did not pass since it joined, the expected live member, quorum, nftables firewall or storage check fails, or non-template VMs are visible on the node. Repeating an open succeeds without another change.
+- **Test:** the host is not joining, testing or tested, the node is not an online member at its planned address, or the cluster lacks quorum. A request during a running test returns `202` without starting another VM.
+- **Open:** the host is not tested, the test did not pass since it joined, the expected live member, quorum, nftables firewall or storage check fails, or the node has guests other than templates in `pc-templates`. The installer host checks guests outside the portal's view. Repeating an open succeeds without another change.
 - **Stop:** the host is not joining or tested.
 - **Retry:** the host is not stopped, or earlier work is still in progress. A retry never installs again on its own.
 - **Cancel:** the host is busy, a join may still be in flight, it is already a member, or the engine record no longer matches or is busy. Repeating a cancel succeeds without another change.

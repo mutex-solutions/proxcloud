@@ -8,7 +8,8 @@ The portal installs Proxmox VE on a new server, the installer host joins it to t
 
 | | |
 | --- | --- |
-| Cluster | A registered Proxmox provider whose networks are isolated with EVPN, with a default zone and network pool, and an Ubuntu or Debian [template](template-updates.md) of the portal. Every member of **every** registered provider is online. The portal's token can read the member list and the disks of each node (`Sys.Audit`, which the [standard roles](proxmox-permissions.md) have) |
+| Cluster | A registered Proxmox provider with an Ubuntu or Debian [template](template-updates.md). Every member of **every** registered Proxmox provider must be online, including disabled providers. Each provider's token must be able to read the member list and each node's disks (`Sys.Audit`, included in the [standard roles](proxmox-permissions.md)). |
+| Network | The destination provider needs **per-project EVPN** (`config.network.isolation: evpn-per-project`), a default EVPN zone and a tenant IPv4 pool. In the installer inventory, use `proxcloud.network.kind: evpn` and `proxcloud.network.isolation: evpn`. The default `shared` isolation cannot run the test, even with an EVPN zone. Enrolment checks these settings before it reserves the server and blocks network changes. |
 | Install engine | The [Ironic package](ironic-packaging.md), chart `0.1.2` or later, with `networks.hosts` and `isoServer` set |
 | Installer host | The machine with the installer's inventory, root SSH to a member, and the Admin API key. It joins the nodes: the portal has no root access to them |
 | Server | New and **switched off**. A BMC with Redfish and virtual media, UEFI boot, and one untagged network card in the management network of the cluster. One disk for the system: a single disk, or a volume of a hardware RAID controller. Every disk shows a serial of its own |
@@ -41,10 +42,10 @@ The new node needs the same storage layout as the members, because the cluster's
 2. **Add a server.** Enter the node name, the management address, the chassis serial, the MAC address of the management card, and the address, Redfish system ID and login of the BMC. The system ID is the last part of the entry under `/redfish/v1/Systems`: often `1`, on Dell `System.Embedded.1`. The password is stored encrypted and never shown.
 3. **Wait for the check.** The engine starts its inspection system on the server and reads serial, network cards and disks. Nothing is erased. The server must show the serial and the MAC address that you entered. A name, an address or a disk serial that a cluster member has is refused, and so is hardware of a rental server.
 4. **Approve.** Open the server, choose the system disk by serial and size, and type the chassis serial. **Everything on that disk is lost.** The installer can also rename an old Proxmox volume group on another disk. This is the only approval: the rest goes by itself.
-5. **Installation.** The portal inspects the server again and compares it with what you approved. Then it starts the installer once, waits until the installer has switched the server off, takes the image out, starts the server from its disk, and deletes its BMC login and the record at the engine.
+5. **Installation.** Leave power and virtual media under the engine's control. The portal inspects the server again and compares it with what you approved. It checks cluster membership and disk serials again before inserting the image and before booting it. It starts the installer once, waits for two readings at least a minute apart with the server off, verifies that the drive is empty after ejection, starts from disk and deletes the engine record, BMC login and root password hash.
 6. **Join.** The next run of `make servers` finds the server. First the portal closes the name: from here on no customer's server and no volume goes to that node. Then the installer host checks the machine, brings it to the Proxmox version of the cluster, joins it and builds its templates.
-7. **Test.** The portal starts one virtual server on the node in a network made for it, and removes both again. The server must reach `hosts.testTarget` and must not reach the Proxmox port `8006` of the new node or of a member.
-8. **Open.** The portal reads the node once more. Then customers' servers and volumes can go there. The installer host adds the node to `servers.yml`, so that later commands include it.
+7. **Test.** The portal starts one VM on the node in a temporary EVPN network. It must connect to `hosts.testTarget` and get no answer on port `8006` of the new node or another member. A refused connection counts as an answer. The portal removes the VM and network. If anything remains, the test fails and lists it. Neither the node nor the test VM is billed to a project.
+8. **Open.** The installer checks for guests outside the portal's view. Only templates in `pc-templates` may remain. The portal verifies that the node is online at the expected address, the cluster has quorum, the nftables firewall is on and the default storage profile's store is active. Only then can customers' servers and volumes go there. The installer lifts HA maintenance and adds the node to `servers.yml` for later commands.
 
 Not part of this: platform machines, node groups of Kubernetes clusters and runner pools have node lists of their own. Add the node there yourself if you want them on it.
 
@@ -58,14 +59,15 @@ The list and the server's page show the reason. Remove the cause, then choose **
 | The engine cannot reach the BMC, or could not log in to it | Check address, login, certificate, system ID and the route from the engine. To correct one, cancel the server and add it again |
 | The chassis serial does not match, or the data MAC is missing | The BMC belongs to another machine, or there is a typing error. Compare at the server, cancel, and add it again |
 | A disk shows no serial, or a serial shows twice | The installer could not name the disk safely. Give the RAID volume a name of its own in the controller, or remove the disk |
-| The name, address or a disk belongs to a Proxmox member | The disk or server is in use, or a shared volume (LUN) is visible to both. Disconnect it. There is no way around this check |
+| The name, address or a disk belongs to a Proxmox member | Check the identity and storage mapping. Never disconnect a member's live disk. If a shared volume is visible on the new server, remove its mapping from the new server only. If membership cannot be ruled out, the portal leaves power alone. |
 | A member is not online, or a provider could not be read | The portal must see all members of all providers. Bring the node back, or [take it out of the cluster](install.md#remove-a-node) |
 | The engine refused its record of the server | The engine package is older than chart `0.1.2` |
 | The install image is missing, changed or has no unique answer marker | Run `make server-media` again, and put the printed path and digest into the site file together |
 | The BMC does not insert the ISO | The engine must reach `hosts.baseURL` (`isoServer`), and the BMC must allow virtual media. The engine's log has the cause |
 | The disks or their sizes changed since approval | Look at the disks. Try again and approve what the new check shows |
 | The installer did not start, or found no disk with this serial | It ended in under three minutes. Look at the screen over the BMC. The disk may or may not be written |
-| Step `host_install_run` took longer than 90 minutes | The installer stopped with an error, which the screen shows over the BMC |
+| Step `host_install_run` took longer than 90 minutes, or it is not known whether the installer ran | Check the screen and power state at the BMC. The disk may already have been written. The portal will not boot the installer again without a new check and approval. |
+| The test's SDN zone already exists | The portal will not reuse an unverified zone. Check its ownership and contents before removing anything. Retry after resolving the conflict. |
 | A reason with `prepare failed`, `add-node failed`, `test failed` or `open failed` after the node name | The installer host reported it. Its output has more: `journalctl -u proxcloud-servers.service`. A node that is only half in the cluster is not repaired by another installation: take it out with `make remove-node`, cancel, and start again |
 | From a customer network on the node, an address answered or did not answer | The sentence names each address. `8006` open: check the host firewall and EVPN of the node. The test target closed: check the node's way out and that the target accepts connections |
 | The test did not end: the portal was restarted | Try again. The next test first removes what this one left |
@@ -129,7 +131,7 @@ Do the same to switch the feature off without changing the version. Nodes that a
 
 ## Limits
 
-- One server at a time for each site, and only sites with EVPN.
+- One server at a time per provider, with per-project EVPN. Finish or cancel work before changing `site` or `serviceId`. The list, actions and installer timer only see the configured site and provider. Changing them does not open a closed node.
 - One untagged management card with a static IPv4 address: no bond, no VLAN, no second Corosync link.
 - One system disk. ZFS mirrors are not made; a hardware RAID volume works.
 - Data disks, new storages and Ceph OSDs are yours to set up, and so are mapped GPUs and high-availability rules.
