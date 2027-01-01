@@ -15,7 +15,7 @@ Find them under **Billing → Savings plans**.
 ## Buying a plan
 
 1. Open **Billing → Savings plans**.
-2. Choose a plan from the catalog and read its discount schedule.
+2. Choose a plan from the catalog, which shows the plans offered to your billing profile, and read its discount schedule.
 3. Select a **duration** (in months) from the dropdown.
 4. Enter your **Monthly committed amount** in your billing currency.
 5. Set the start: **This month** or **Next month**.

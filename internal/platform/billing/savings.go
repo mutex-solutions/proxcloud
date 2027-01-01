@@ -60,7 +60,7 @@ func (r *Repo) WithNewSavingsContract(ctx context.Context, planID, bpID string, 
 	})
 }
 
-// CreateSavingsContract creates a savings contract: resolve the available plan, reject a
+// CreateSavingsContract creates a savings contract: resolve the plan offered to the profile, reject a
 // duplicate contract, pick the schedule by duration + the discount tier by committed amount, compute
 // start/end dates, persist. No-upfront is ACTIVE at once, upfront waits for its payment
 // (ActivatePaidSavingsContract). Returns httpx errors (400/404) for the guards.
@@ -68,7 +68,7 @@ func (r *Repo) CreateSavingsContract(ctx context.Context, bpID string, in Create
 	if !in.MonthlyCommittedAmount.IsPositive() {
 		return nil, httpx.BadRequest("The monthly committed amount must be positive")
 	}
-	plan, err := r.AvailableSavingsPlanByID(ctx, in.SavingsPlanID)
+	plan, err := r.AvailableSavingsPlanByID(ctx, in.SavingsPlanID, bpID)
 	if err != nil {
 		return nil, err
 	}

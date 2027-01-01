@@ -2,6 +2,7 @@ package billing
 
 import (
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -72,6 +73,13 @@ type SavingsPlan struct {
 	UpdatedAt       *time.Time                  `json:"updatedAt,omitempty"`
 }
 
+// OfferedTo reports whether the plan is offered to the billing profile: a PUBLIC plan (also one without an access mode)
+// to every profile, a SCOPED plan only to those on its list, so without a list to nobody.
+func (p *SavingsPlan) OfferedTo(billingProfileID string) bool {
+	return p.AccessMode == "" || p.AccessMode == pricing.AccessPublic ||
+		slices.Contains(p.BillingProfiles, SavingsPlanBillingProfile{BillingProfileID: billingProfileID})
+}
+
 type SavingsPlanTarget struct {
 	ResourceType string                        `json:"resourceType,omitempty"`
 	Filters      []pricing.PricePlanRuleFilter `json:"filters,omitempty"`
@@ -139,17 +147,17 @@ type SavingsPlanTierDto struct {
 	Discount    json.Number `json:"discount,omitempty"`
 }
 
+// SavingsPlanDto is a plan as a customer sees it: without the billing profiles it is offered to.
 type SavingsPlanDto struct {
-	ID              string                      `json:"id,omitempty"`
-	Name            string                      `json:"name,omitempty"`
-	Available       bool                        `json:"available"`
-	Description     string                      `json:"description,omitempty"`
-	Targets         []SavingsPlanTarget         `json:"targets,omitempty"`
-	SavingSchedule  []SavingsPlanScheduleDto    `json:"savingSchedule,omitempty"`
-	AccessMode      string                      `json:"accessMode,omitempty"`
-	BillingProfiles []SavingsPlanBillingProfile `json:"billingProfiles,omitempty"`
-	CreatedAt       *time.Time                  `json:"createdAt,omitempty"`
-	UpdatedAt       *time.Time                  `json:"updatedAt,omitempty"`
+	ID             string                   `json:"id,omitempty"`
+	Name           string                   `json:"name,omitempty"`
+	Available      bool                     `json:"available"`
+	Description    string                   `json:"description,omitempty"`
+	Targets        []SavingsPlanTarget      `json:"targets,omitempty"`
+	SavingSchedule []SavingsPlanScheduleDto `json:"savingSchedule,omitempty"`
+	AccessMode     string                   `json:"accessMode,omitempty"`
+	CreatedAt      *time.Time               `json:"createdAt,omitempty"`
+	UpdatedAt      *time.Time               `json:"updatedAt,omitempty"`
 }
 
 // --- mappers ---
@@ -178,7 +186,7 @@ func SavingsPlanToDto(p *SavingsPlan) SavingsPlanDto {
 	return SavingsPlanDto{
 		ID: p.ID, Name: p.Name, Available: p.Available, Description: p.Description,
 		Targets: p.Targets, SavingSchedule: schedules, AccessMode: p.AccessMode,
-		BillingProfiles: p.BillingProfiles, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
+		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	}
 }
 

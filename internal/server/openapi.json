@@ -728,10 +728,6 @@
      "upfrontTiers": {"type": "array", "items": {"$ref": "#/components/schemas/SavingsPlanTier"}}
     }
    },
-   "SavingsPlanBillingProfile": {
-    "type": "object",
-    "properties": {"billingProfileId": {"type": "string"}}
-   },
    "SavingsPlan": {
     "type": "object",
     "required": ["available"],
@@ -743,7 +739,6 @@
      "targets": {"type": "array", "items": {"$ref": "#/components/schemas/SavingsPlanTarget"}},
      "savingSchedule": {"type": "array", "items": {"$ref": "#/components/schemas/SavingsPlanSchedule"}},
      "accessMode": {"type": "string"},
-     "billingProfiles": {"type": "array", "items": {"$ref": "#/components/schemas/SavingsPlanBillingProfile"}},
      "createdAt": {"type": "string", "format": "date-time"},
      "updatedAt": {"type": "string", "format": "date-time"}
     }
@@ -17558,7 +17553,7 @@
     ],
     "responses": {
      "200": {
-      "description": "Available savings plans.",
+      "description": "Available savings plans that are offered to the billing profile.",
       "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
       "content": {
        "application/json": {

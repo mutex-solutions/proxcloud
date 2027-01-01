@@ -21,6 +21,8 @@ Go to **System → Savings plans** and create one.
 | Field | Meaning |
 |---|---|
 | Name | Customer-visible, e.g. `Compute savings`. |
+| Access mode | `PUBLIC` offers the plan to every customer. `SCOPED` offers it only to the billing profiles you choose ([who a plan is offered to](#who-a-plan-is-offered-to)). |
+| Available for new contracts | Off: the plan is offered to nobody and no new contract can be made from it. |
 | Target resources | Which resource types (with optional filters) the discount covers — scope a plan to compute, storage, or any subset; multiple targets are allowed. |
 | Duration (months) | The contract term for this schedule, e.g. `12` or `24`. |
 | Discount tiers | Rows of *committed amount from* → *discount %*. |
@@ -46,6 +48,16 @@ Duration: 12 months, paid upfront
 ```
 
 A single plan can hold several schedules (12-month, 24-month, and so on), each with its own tier sets. The plan list summarizes them, e.g. `12 mo: up to 10%`.
+
+## Who a plan is offered to
+
+With access mode `SCOPED`, choose at least one billing profile. Only these customers see the plan in their console and can buy it. Everybody else gets the answer of a plan that does not exist, and no customer sees which billing profiles a plan is for.
+
+To change this later, open the plan and click **Change access**. Existing contracts stay as they are.
+
+A `SCOPED` plan without billing profiles is offered to nobody, and the plan list says so. Before 0.20 such a plan was offered to everybody, and the console made every `SCOPED` plan that way. After the upgrade, open each plan marked **offered to nobody** and choose its billing profiles, or make it `PUBLIC`.
+
+You can still give an available `SCOPED` plan to a customer who is not on its list: create the contract yourself, as below.
 
 ## Contracts
 

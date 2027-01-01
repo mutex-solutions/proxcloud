@@ -53,6 +53,7 @@ type SavingsPlan = {
   available?: boolean
   description?: string
   accessMode?: string
+  billingProfiles?: Array<{ billingProfileId: string }>
   targets?: Array<{ resourceType?: string }>
   savingSchedule?: Schedule[]
 }
@@ -75,7 +76,21 @@ const PLANS_PATH = "/admin/savings-plans"
 const CONTRACTS_PATH = "/admin/savings-contracts"
 
 function bpLabel(bp: BillingProfile): string {
-  return bp.email ?? bp.fullName ?? [bp.firstName, bp.lastName].filter(Boolean).join(" ") ?? bp.id
+  return bp.email || bp.fullName || [bp.firstName, bp.lastName].filter(Boolean).join(" ") || bp.id
+}
+
+// Who the plan is offered to: null = every billing profile, else the ids on its list (Go SavingsPlan.OfferedTo).
+function offeredTo(p: SavingsPlan): string[] | null {
+  if (!p.accessMode || p.accessMode === "PUBLIC") return null
+  return (p.billingProfiles ?? []).map((b) => b.billingProfileId)
+}
+
+// The accessMode and billingProfiles of a plan body.
+function accessBody(accessMode: string, profileIds: string[]) {
+  return {
+    accessMode,
+    billingProfiles: accessMode === "SCOPED" ? profileIds.map((billingProfileId) => ({ billingProfileId })) : [],
+  }
 }
 
 // One line per schedule: "12 mo: up to 10%" (max discount across both tier sets).
@@ -95,9 +110,105 @@ function targetsSummary(p: SavingsPlan): string {
   return types.length ? types.join(", ") : "—"
 }
 
+// ── Access fields (create and change) ─────────────────────────────────────────
+
+function AccessModeField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return (
+    <div className="grid gap-2">
+      <Label htmlFor="sp-access">Access mode</Label>
+      <Select value={value} onValueChange={onChange}>
+        <SelectTrigger id="sp-access">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="PUBLIC">PUBLIC — everyone</SelectItem>
+          <SelectItem value="SCOPED">SCOPED — per profile</SelectItem>
+        </SelectContent>
+      </Select>
+    </div>
+  )
+}
+
+function ProfilesField({ value, onChange }: { value: string[]; onChange: (ids: string[]) => void }) {
+  const profilesQ = useAdminList<BillingProfile>("/admin/billing-profile")
+  const loaded = profilesQ.data?.data ?? []
+  // A chosen profile that is not in the list (deleted, or the list could not be read) stays visible and can be removed.
+  const profiles: BillingProfile[] = [
+    ...loaded,
+    ...value.filter((id) => !loaded.some((bp) => bp.id === id)).map((id) => ({ id })),
+  ]
+  return (
+    <div className="grid gap-2" role="group" aria-labelledby="sp-profiles">
+      <Label id="sp-profiles">Billing profiles the plan is offered to — choose at least one</Label>
+      {profilesQ.error ? <p className="text-sm text-destructive">{(profilesQ.error as Error).message}</p> : null}
+      {profilesQ.isLoading ? (
+        <Skeleton className="h-8" />
+      ) : !profiles.length ? (
+        <p className="text-sm text-muted-foreground">No billing profiles.</p>
+      ) : (
+        <div className="flex max-h-40 flex-col gap-1.5 overflow-y-auto border p-2">
+          {profiles.map((bp) => (
+            <label key={bp.id} className="flex items-center gap-2 text-sm">
+              <Checkbox
+                checked={value.includes(bp.id)}
+                onCheckedChange={(v) => onChange(v === true ? [...value, bp.id] : value.filter((x) => x !== bp.id))}
+              />
+              {bpLabel(bp)}
+              {bpLabel(bp) !== bp.id ? <span className="font-mono text-xs text-muted-foreground">{bp.id}</span> : null}
+            </label>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// PUT /admin/savings-plans/{id} replaces every field, so the plan is read again and sent back whole.
+function ChangeAccessDialog({ plan, onClose, onSaved }: { plan: SavingsPlan; onClose: () => void; onSaved: () => void }) {
+  const [accessMode, setAccessMode] = useState(offeredTo(plan) ? "SCOPED" : "PUBLIC")
+  const [profileIds, setProfileIds] = useState<string[]>(offeredTo(plan) ?? [])
+  const save = useMutation({
+    mutationFn: async () => {
+      const current = await apiFetch<SavingsPlan>(`${PLANS_PATH}/${plan.id}`)
+      return apiFetch(`${PLANS_PATH}/${plan.id}`, { method: "PUT", body: { ...current, ...accessBody(accessMode, profileIds) } })
+    },
+    onSuccess: () => {
+      toast.success("Access changed")
+      onSaved()
+      onClose()
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Change access</DialogTitle>
+          <DialogDescription>Who can see and buy this plan. Existing contracts keep their terms.</DialogDescription>
+        </DialogHeader>
+        <div className="grid gap-4">
+          <AccessModeField value={accessMode} onChange={setAccessMode} />
+          {accessMode === "SCOPED" ? <ProfilesField value={profileIds} onChange={setProfileIds} /> : null}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            onClick={() => save.mutate()}
+            disabled={(accessMode === "SCOPED" && !profileIds.length) || save.isPending}
+          >
+            Save changes
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 // ── Create plan dialog ────────────────────────────────────────────────────────
 // POST /admin/savings-plans — body mirrors the Go savingsPlanReq (savingsplan.go):
-// {name, available, description, accessMode, targets:[{resourceType}],
+// {name, available, description, accessMode, billingProfiles:[{billingProfileId}], targets:[{resourceType}],
 //  savingSchedule:[{durationMonths, maxAmount?, noUpfrontTiers|upfrontTiers:[{startAmount, discount}]}]}
 
 type TierForm = { startAmount: string; discount: string }
@@ -109,6 +220,7 @@ function CreatePlanDialog({ onClose, onSaved }: { onClose: () => void; onSaved: 
   const [name, setName] = useState("")
   const [description, setDescription] = useState("")
   const [accessMode, setAccessMode] = useState("PUBLIC")
+  const [profileIds, setProfileIds] = useState<string[]>([])
   const [available, setAvailable] = useState(true)
   const [targets, setTargets] = useState<string[]>([])
   // One schedule (add more via the API if ever needed).
@@ -133,7 +245,7 @@ function CreatePlanDialog({ onClose, onSaved }: { onClose: () => void; onSaved: 
       const body: Record<string, unknown> = {
         name,
         available,
-        accessMode,
+        ...accessBody(accessMode, profileIds),
         targets: targets.map((rt) => ({ resourceType: rt })),
         savingSchedule: [schedule],
       }
@@ -158,7 +270,12 @@ function CreatePlanDialog({ onClose, onSaved }: { onClose: () => void; onSaved: 
         !Number.isNaN(parseFloat(t.discount))
     )
   const canSubmit =
-    name.trim() && targets.length > 0 && durationMonths !== "" && parseInt(durationMonths, 10) > 0 && tiersOk
+    name.trim() &&
+    (accessMode !== "SCOPED" || profileIds.length > 0) &&
+    targets.length > 0 &&
+    durationMonths !== "" &&
+    parseInt(durationMonths, 10) > 0 &&
+    tiersOk
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
@@ -175,19 +292,9 @@ function CreatePlanDialog({ onClose, onSaved }: { onClose: () => void; onSaved: 
               <Label htmlFor="sp-name">Name</Label>
               <Input id="sp-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Compute savings" />
             </div>
-            <div className="grid gap-2">
-              <Label htmlFor="sp-access">Access mode</Label>
-              <Select value={accessMode} onValueChange={setAccessMode}>
-                <SelectTrigger id="sp-access">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="PUBLIC">PUBLIC — everyone</SelectItem>
-                  <SelectItem value="SCOPED">SCOPED — per profile</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
+            <AccessModeField value={accessMode} onChange={setAccessMode} />
           </div>
+          {accessMode === "SCOPED" ? <ProfilesField value={profileIds} onChange={setProfileIds} /> : null}
           <div className="grid gap-2">
             <Label htmlFor="sp-desc">Description (optional)</Label>
             <Textarea id="sp-desc" value={description} onChange={(e) => setDescription(e.target.value)} rows={2} />
@@ -369,6 +476,8 @@ function PlanDetailSheet({ plan, onClose }: { plan: SavingsPlan; onClose: () => 
   const contracts = contractsQ.data?.data ?? []
   const qc = useQueryClient()
   const [recording, setRecording] = useState<SavingsContract | null>(null)
+  const [changingAccess, setChangingAccess] = useState(false)
+  const offered = offeredTo(plan)
 
   return (
     <Sheet open onOpenChange={(o) => !o && onClose()}>
@@ -382,6 +491,24 @@ function PlanDetailSheet({ plan, onClose }: { plan: SavingsPlan; onClose: () => 
             <Badge variant={plan.accessMode === "SCOPED" ? "secondary" : "outline"}>{plan.accessMode ?? "PUBLIC"}</Badge>
             <StatusBadge status={plan.available ? "AVAILABLE" : "DISABLED"} />
             <span className="font-mono text-xs text-muted-foreground">{plan.id}</span>
+          </div>
+
+          <div>
+            <p className="text-eyebrow">Offered to</p>
+            <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm text-muted-foreground">
+                {!offered
+                  ? "Every billing profile"
+                  : !offered.length
+                    ? "Nobody. Choose billing profiles, or make the plan PUBLIC."
+                    : offered.length === 1
+                      ? "1 billing profile"
+                      : `${offered.length} billing profiles`}
+              </p>
+              <Button size="sm" variant="outline" onClick={() => setChangingAccess(true)}>
+                Change access
+              </Button>
+            </div>
           </div>
 
           <div>
@@ -454,6 +581,13 @@ function PlanDetailSheet({ plan, onClose }: { plan: SavingsPlan; onClose: () => 
             )}
           </div>
         </div>
+        {changingAccess ? (
+          <ChangeAccessDialog
+            plan={plan}
+            onClose={() => setChangingAccess(false)}
+            onSaved={() => void qc.invalidateQueries({ queryKey: ["admin-list", PLANS_PATH] })}
+          />
+        ) : null}
         {recording ? (
           <RecordPaymentDialog
             contract={recording}
@@ -631,7 +765,8 @@ export default function SavingsPlansPage() {
   const invalidateContracts = () => qc.invalidateQueries({ queryKey: ["admin-list", CONTRACTS_PATH] })
 
   const [createOpen, setCreateOpen] = useState(false)
-  const [viewPlan, setViewPlan] = useState<SavingsPlan | null>(null)
+  const [viewPlanId, setViewPlanId] = useState<string | null>(null)
+  const viewPlan = plans.find((p) => p.id === viewPlanId)
   const [toDelete, setToDelete] = useState<SavingsPlan | null>(null)
   const [contractOpen, setContractOpen] = useState(false)
 
@@ -671,8 +806,13 @@ export default function SavingsPlansPage() {
         id: "access",
         accessorFn: (p) => p.accessMode ?? "PUBLIC",
         header: sortableHeader("Access"),
-        cell: ({ getValue }) => (
-          <Badge variant={getValue() === "SCOPED" ? "secondary" : "outline"}>{getValue()}</Badge>
+        cell: ({ row, getValue }) => (
+          <span className="flex items-center gap-2">
+            <Badge variant={getValue() === "SCOPED" ? "secondary" : "outline"}>{getValue()}</Badge>
+            {offeredTo(row.original)?.length === 0 ? (
+              <span className="text-sm text-muted-foreground">offered to nobody</span>
+            ) : null}
+          </span>
         ),
       },
       {
@@ -696,7 +836,7 @@ export default function SavingsPlansPage() {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  <DropdownMenuItem onClick={() => setViewPlan(p)}>View details</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setViewPlanId(p.id)}>View details</DropdownMenuItem>
                   <DropdownMenuItem className="text-destructive" onClick={() => setToDelete(p)}>
                     Delete
                   </DropdownMenuItem>
@@ -808,7 +948,7 @@ export default function SavingsPlansPage() {
               error={plansQ.error ? (plansQ.error as Error) : null}
               searchPlaceholder="Search savings plans…"
               getRowId={(p) => p.id}
-              onRowClick={(p) => setViewPlan(p)}
+              onRowClick={(p) => setViewPlanId(p.id)}
             />
           )}
         </TabsContent>
@@ -846,7 +986,7 @@ export default function SavingsPlansPage() {
       </Tabs>
 
       {createOpen ? <CreatePlanDialog onClose={() => setCreateOpen(false)} onSaved={() => void invalidatePlans()} /> : null}
-      {viewPlan ? <PlanDetailSheet plan={viewPlan} onClose={() => setViewPlan(null)} /> : null}
+      {viewPlan ? <PlanDetailSheet plan={viewPlan} onClose={() => setViewPlanId(null)} /> : null}
       {contractOpen ? (
         <CreateContractDialog
           plans={plans}

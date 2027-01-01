@@ -30,9 +30,8 @@ import (
 // create/update write audit events, and delete should write an admin audit event too —
 // deferred this pass (// TODO(audit)); state + response are faithful.
 //
-// The admin endpoints return the RAW SavingsPlan document, NOT a
-// client DTO — but the raw JSON shape (id not _id, money as a JSON number, filters:[] always,
-// no _class) is exactly what billing.SavingsPlanToDto already emits, so the response reuses it.
+// The admin endpoints return the whole SavingsPlan document: the customer's DTO (id not _id, money as a
+// JSON number, filters:[] always) plus the billing profiles it is offered to.
 
 const (
 	savingsPlanManagePerm = "admin:savings_plan:manage"
@@ -49,6 +48,16 @@ func (h *Handler) routeSavingsPlan(r chi.Router) {
 	r.Get("/savings-plans/available/{billingProfileId}", h.savingsPlanAvailable)
 	r.Put("/savings-plans/{id}", h.savingsPlanUpdate)
 	r.Delete("/savings-plans/{id}", h.savingsPlanDelete)
+}
+
+// savingsPlanDto is a plan as an operator sees it.
+type savingsPlanDto struct {
+	billing.SavingsPlanDto
+	BillingProfiles []billing.SavingsPlanBillingProfile `json:"billingProfiles,omitempty"`
+}
+
+func savingsPlanToDto(p *billing.SavingsPlan) savingsPlanDto {
+	return savingsPlanDto{SavingsPlanDto: billing.SavingsPlanToDto(p), BillingProfiles: p.BillingProfiles}
 }
 
 // savingsPlanReq holds the SavingsPlan's mutable request-body fields. Money is decimal.Decimal so
@@ -133,7 +142,7 @@ func (h *Handler) savingsPlanCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// TODO(audit): write an admin audit event when a plan is created.
-	httpx.OK(w, billing.SavingsPlanToDto(saved))
+	httpx.OK(w, savingsPlanToDto(saved))
 }
 
 // savingsPlanUpdate loads the plan (404 if absent), overwrites the 7 mutable fields
@@ -172,7 +181,7 @@ func (h *Handler) savingsPlanUpdate(w http.ResponseWriter, r *http.Request) {
 	// UPDATE audit: field-level diff (the audit middleware compares the before/after snapshots).
 	after, _ := h.repo.FindDoc(r.Context(), savingsPlanCollection, id)
 	audit.RecordSnapshots(r.Context(), before, after)
-	httpx.OK(w, billing.SavingsPlanToDto(existing))
+	httpx.OK(w, savingsPlanToDto(existing))
 }
 
 // savingsPlanDelete loads the plan (404 if absent) and deletes it by id. The
@@ -198,40 +207,20 @@ func (h *Handler) savingsPlanDelete(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK) // void → HTTP 200, empty body
 }
 
-// savingsPlanAvailable loads the available plans and keeps those eligible for the given
-// billing profile → list. ADMIN_SAVINGS_PLAN_READ.
+// savingsPlanAvailable lists the available plans offered to the given billing profile, the same ones its
+// customer sees. ADMIN_SAVINGS_PLAN_READ.
 func (h *Handler) savingsPlanAvailable(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, savingsPlanReadPerm) {
 		return
 	}
 	bpID := chi.URLParam(r, "billingProfileId")
-	plans, err := h.repo.AvailableSavingsPlans(r.Context(), savingsPlanCollection)
+	plans, err := h.billing.AvailableSavingsPlans(r.Context(), bpID)
 	if httpx.WriteError(w, err) {
 		return
 	}
-	out := make([]billing.SavingsPlanDto, 0, len(plans))
+	out := make([]savingsPlanDto, 0, len(plans))
 	for i := range plans {
-		if isEligibleForBillingProfile(&plans[i], bpID) {
-			out = append(out, billing.SavingsPlanToDto(&plans[i]))
-		}
+		out = append(out, savingsPlanToDto(&plans[i]))
 	}
 	httpx.List(w, r, out)
-}
-
-// isEligibleForBillingProfile checks eligibility: a PUBLIC (or null
-// accessMode) plan is eligible for everyone; a SCOPED plan with a null billingProfiles list is also
-// eligible for everyone; otherwise eligible iff some billingProfiles entry matches bpId.
-func isEligibleForBillingProfile(p *billing.SavingsPlan, billingProfileID string) bool {
-	if p.AccessMode == "" || p.AccessMode == "PUBLIC" {
-		return true
-	}
-	if p.BillingProfiles == nil {
-		return true
-	}
-	for i := range p.BillingProfiles {
-		if p.BillingProfiles[i].BillingProfileID == billingProfileID {
-			return true
-		}
-	}
-	return false
 }

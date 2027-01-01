@@ -5,8 +5,6 @@ import (
 	"testing"
 
 	"github.com/shopspring/decimal"
-
-	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 )
 
 // TestSavingsPlanReqDecode verifies the request body decodes faithfully, including nested
@@ -83,32 +81,5 @@ func TestSavingsPlanReqToDomain(t *testing.T) {
 	// nil schedule → nil (omitted, not []).
 	if got := (savingsPlanReq{}).toDomain(); got.SavingSchedule != nil {
 		t.Errorf("nil savingSchedule must map to nil, got %#v", got.SavingSchedule)
-	}
-}
-
-// TestIsEligibleForBillingProfile exercises the eligibility predicate truth table.
-func TestIsEligibleForBillingProfile(t *testing.T) {
-	cases := []struct {
-		name string
-		plan billing.SavingsPlan
-		bp   string
-		want bool
-	}{
-		{"null accessMode → all", billing.SavingsPlan{AccessMode: ""}, "bp-1", true},
-		{"PUBLIC → all", billing.SavingsPlan{AccessMode: "PUBLIC"}, "bp-1", true},
-		{"SCOPED nil profiles → all", billing.SavingsPlan{AccessMode: "SCOPED"}, "bp-1", true},
-		{"SCOPED match", billing.SavingsPlan{AccessMode: "SCOPED",
-			BillingProfiles: []billing.SavingsPlanBillingProfile{{BillingProfileID: "bp-1"}}}, "bp-1", true},
-		{"SCOPED no match", billing.SavingsPlan{AccessMode: "SCOPED",
-			BillingProfiles: []billing.SavingsPlanBillingProfile{{BillingProfileID: "bp-2"}}}, "bp-1", false},
-		{"SCOPED empty profiles", billing.SavingsPlan{AccessMode: "SCOPED",
-			BillingProfiles: []billing.SavingsPlanBillingProfile{}}, "bp-1", false},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			if got := isEligibleForBillingProfile(&c.plan, c.bp); got != c.want {
-				t.Errorf("isEligibleForBillingProfile=%v want %v", got, c.want)
-			}
-		})
 	}
 }

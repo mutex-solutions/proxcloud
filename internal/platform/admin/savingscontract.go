@@ -88,7 +88,8 @@ func (h *Handler) savingsContractCreate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Load the savings plan, only when it's marked available.
+	// Load the savings plan, only when it's marked available. A plan that is not offered to this profile is fine: an
+	// operator may give it by hand.
 	plan, err := h.repo.savingsContractAvailablePlan(r.Context(), req.SavingsPlanID)
 	if httpx.WriteError(w, err) {
 		return

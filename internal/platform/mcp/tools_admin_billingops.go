@@ -106,8 +106,8 @@ var adminBillingOpsTools = []toolDef{
 			{name: "description", typ: "string", desc: "Description.", in: "body"},
 			{name: "targets", typ: "array", desc: "Target resource selectors.", in: "body"},
 			{name: "savingSchedule", typ: "array", desc: "Duration/discount schedule.", in: "body"},
-			{name: "accessMode", typ: "string", desc: "PUBLIC or SCOPED.", in: "body"},
-			{name: "billingProfiles", typ: "array", desc: "Scoped billing profile ids.", in: "body"},
+			{name: "accessMode", typ: "string", desc: "PUBLIC (default): offered to every billing profile. SCOPED: only to those in billingProfiles.", in: "body"},
+			{name: "billingProfiles", typ: "array", desc: "Who a SCOPED plan is offered to: [{billingProfileId}]. Empty = nobody.", in: "body"},
 		},
 	},
 	{
@@ -123,8 +123,8 @@ var adminBillingOpsTools = []toolDef{
 			{name: "description", typ: "string", desc: "Description.", in: "body"},
 			{name: "targets", typ: "array", desc: "Target resource selectors.", in: "body"},
 			{name: "savingSchedule", typ: "array", desc: "Duration/discount schedule.", in: "body"},
-			{name: "accessMode", typ: "string", desc: "PUBLIC or SCOPED.", in: "body"},
-			{name: "billingProfiles", typ: "array", desc: "Scoped billing profile ids.", in: "body"},
+			{name: "accessMode", typ: "string", desc: "PUBLIC (default): offered to every billing profile. SCOPED: only to those in billingProfiles.", in: "body"},
+			{name: "billingProfiles", typ: "array", desc: "Who a SCOPED plan is offered to: [{billingProfileId}]. Empty = nobody.", in: "body"},
 		},
 	},
 	{

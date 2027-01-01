@@ -446,10 +446,11 @@ func (h *BillingHandler) savingsPlans(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, ok := h.requireBillingProfileRead(w, r, u, r.URL.Query().Get("billingProfileId")); !ok {
+	bp, ok := h.requireBillingProfileRead(w, r, u, r.URL.Query().Get("billingProfileId"))
+	if !ok {
 		return
 	}
-	plans, err := h.billing.AvailableSavingsPlans(r.Context())
+	plans, err := h.billing.AvailableSavingsPlans(r.Context(), bp.ID)
 	if err != nil {
 		fail(w, err)
 		return
@@ -1274,7 +1275,7 @@ func (h *BillingHandler) extendSavingsContract(w http.ResponseWriter, r *http.Re
 }
 
 // savingsEligible reports true when the profile has
-// no ACTIVE contract for the (available) plan. The {savingsContractId} path param is the planId here.
+// no ACTIVE contract for the plan (404 when it is not offered to the profile). The {savingsContractId} path param is the planId here.
 func (h *BillingHandler) savingsEligible(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {
@@ -1285,7 +1286,7 @@ func (h *BillingHandler) savingsEligible(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	planID := chi.URLParam(r, "savingsContractId")
-	plan, err := h.billing.AvailableSavingsPlanByID(r.Context(), planID)
+	plan, err := h.billing.AvailableSavingsPlanByID(r.Context(), planID, bp.ID)
 	if err != nil {
 		fail(w, err)
 		return
