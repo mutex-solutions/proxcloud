@@ -427,7 +427,7 @@ func TestOpenAPIProjectShapes(t *testing.T) {
 				PublicNetworksVisible: true, GpuCapacityVisible: true, Quota: map[string]any{"gpu": map[string]any{"*": 1}},
 				ProvisionFailures: map[string]project.ProvisionFailure{"svc1": {Message: "failed", At: now}},
 				FunctionQuota:     map[string]any{"functions": 1}, ScheduledForDeletionAt: &now,
-				StatusBeforeDeletion: project.StatusEnabled, DisabledByOperator: true, BillingStoppedAt: &now,
+				StatusBeforeDeletion: project.StatusEnabled, DisabledByOperator: true, BillingStoppedAt: &now, BillingStoppedPayer: "bp1", BillingPayerSince: &now,
 				CreatedAt: &now, UpdatedAt: &now,
 			},
 		},

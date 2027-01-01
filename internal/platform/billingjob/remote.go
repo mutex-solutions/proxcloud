@@ -85,7 +85,7 @@ func (s *Service) ResolveByProfileID(ctx context.Context, profileID, timeUnit st
 
 	for i := range externalServices {
 		es := &externalServices[i]
-		resources, _, err := s.billingResources(ctx, bc, projects, es, timeUnit, cycleStart, cycleTimestamp)
+		resources, _, err := s.billingResources(ctx, bc, "", projects, es, timeUnit, cycleStart, cycleTimestamp)
 		if err != nil {
 			return req, err
 		}

@@ -50,10 +50,24 @@ func (s *Service) chargedProjects(ctx context.Context, profile *billing.BillingP
 	out := make([]chargedProject, 0, len(all))
 	for i := range all {
 		if all[i].HasServices() {
-			out = append(out, chargedProject{Project: all[i], rated: active && all[i].IsEnabled()})
+			out = append(out, chargedProject{Project: paidBy(profile, all[i]), rated: active && all[i].IsEnabled()})
 		}
 	}
 	return out, nil
+}
+
+// paidBy is the project as this profile pays for it: from its last move, and never from before the profile's activation.
+// The activation also bounds a project that an older version moved to a NEW profile, which left no time of the move. A stop
+// from before that, or under another profile, is not this profile's to pay and is left out.
+func paidBy(profile *billing.BillingProfile, p project.Project) project.Project {
+	if at := profile.ActivatedAt; at != nil && (p.BillingPayerSince == nil || at.After(*p.BillingPayerSince)) {
+		p.BillingPayerSince = at
+	}
+	if stop, since := p.BillingStoppedAt, p.BillingPayerSince; stop != nil &&
+		(since != nil && !stop.After(*since) || p.BillingStoppedPayer != "" && p.BillingStoppedPayer != profile.ID) {
+		p.BillingStoppedAt = nil
+	}
+	return p
 }
 
 // held turns the resources of a project that is not rated into what a minute or hour pass feeds:
@@ -125,8 +139,10 @@ var intervalUnits = []string{pricing.TimeUnitMinute, pricing.TimeUnitHour}
 // bill did not count the unit: a project stopped at 23:50 on the 31st whose cascade fails past the
 // send was billed to 00:00 by the passes that held it, and is not an alert at every sweep.
 //
-// Nothing is charged for a project that was not being rated when it stopped (no stop recorded), when
-// billing is off, or when its profile is not one a charge passes over.
+// Nothing is charged for a project that was not being rated when it stopped (no stop recorded), for one
+// that moved to this payer after its stop (the move settled the payer before), when billing is off, or
+// when its profile is not one a charge passes over. The project is read again once no move can change its payer: the sweep
+// read it earlier, and a move in between has settled the stop on the profile it left.
 func (s *Service) ChargeStoppedProject(ctx context.Context, p *project.Project) error {
 	if p == nil || p.BillingStoppedAt == nil || !p.HasServices() {
 		return nil
@@ -135,18 +151,28 @@ func (s *Service) ChargeStoppedProject(ctx context.Context, p *project.Project) 
 	if err != nil || !enabled {
 		return err
 	}
-	profileID, err := s.payingProfileID(ctx, p)
-	if err != nil || profileID == "" {
-		return err
-	}
-	profile, err := s.d.Billing.FindByID(ctx, profileID)
-	if err != nil || !passed(profile) {
-		return err
-	}
 	if err := s.Prepare(ctx); err != nil {
 		return err
 	}
-	return s.chargeProjectAt(ctx, profile, p, *p.BillingStoppedAt, false)
+	return project.WithPayerKept(ctx, s.d.DB, p.ID, func(ctx context.Context) error {
+		p, err := s.d.Projects.FindByID(ctx, p.ID)
+		if err != nil || p == nil {
+			return err
+		}
+		profileID, err := s.payingProfileID(ctx, p)
+		if err != nil || profileID == "" {
+			return err
+		}
+		profile, err := s.d.Billing.FindByID(ctx, profileID)
+		if err != nil || !passed(profile) {
+			return err
+		}
+		paid := paidBy(profile, *p)
+		if paid.BillingStoppedAt == nil {
+			return nil
+		}
+		return s.chargeProjectAt(ctx, profile, &paid, *paid.BillingStoppedAt, false)
+	})
 }
 
 // payingProfileID is the profile that pays for the project: its own, else its organization's.
@@ -160,7 +186,21 @@ func (s *Service) payingProfileID(ctx context.Context, p *project.Project) (stri
 // joins): the items exist from then on, so the next pass counts from the move and not from the start
 // of the month. Both leave the watermark on the unit's end, so the unit the move or the stop falls in
 // is billed once, by the side that had the project when it started.
+//
+// A charge into a month that is over only tops up a bill that is still open. It never opens one: the month had its closing
+// passes. And the payer at the stop must be known (BillingStoppedPayer): an item of the project on the bill does not prove
+// it, a project can leave its payer and come back.
+//
+// In the first hour of a month the pass that closes the month before may still be due, and it will not list the project any
+// more: that month is closed for the project first.
 func (s *Service) chargeProjectAt(ctx context.Context, profile *billing.BillingProfile, p *project.Project, at time.Time, start bool) error {
+	var closing error
+	if month, _ := monthBounds(at); !start && at.After(month) && s.d.Now().Before(month.Add(time.Hour)) {
+		closing = s.chargeProjectAt(ctx, profile, p, month, false)
+		if closing != nil && !errors.Is(closing, pricing.ErrChargeReconciliation) {
+			return closing
+		}
+	}
 	externalServices, err := s.d.ExternalServices.List(ctx)
 	if err != nil {
 		return err
@@ -173,13 +213,15 @@ func (s *Service) chargeProjectAt(ctx context.Context, profile *billing.BillingP
 		cutoff := ceilForTimeUnit(at, unit)
 		cycleStart, cycleEnd, _ := chargeCycle(cutoff, unit)
 		pbc := pricing.ToAPIBillingContext(bc)
-		pbc.CycleStart, pbc.At = cycleStart, cutoff
+		pbc.CycleStart, pbc.At, pbc.PayerID = cycleStart, cutoff, profile.ID
+		now := s.d.Now() // from the cycle's end on it opens no bill, and before it the last unit does
+		over := !start && !now.Before(cycleEnd)
 		for i := range externalServices {
 			es := &externalServices[i]
 			if !p.HasService(es.ID) {
 				continue
 			}
-			resources, err := s.projectResources(ctx, pbc, p.ID, es.ID, unit, cycleStart)
+			resources, err := s.projectResources(ctx, pbc, p, es.ID, unit, cycleStart)
 			if err != nil {
 				return err
 			}
@@ -208,6 +250,17 @@ func (s *Service) chargeProjectAt(ctx context.Context, profile *billing.BillingP
 				if issued != nil && pricing.ChargedUpTo(issued, rated, unit, cutoff) {
 					continue
 				}
+				if issued == nil && over {
+					open, err := s.d.Pricing.CanCorrectOpenBill(ctx, profile.ID, cycleStart, cycleEnd)
+					if err != nil {
+						return err
+					}
+					if known := p.IsEnabled() || p.BillingStoppedPayer == profile.ID; !open || !known {
+						slog.Warn("project charge: its month is over, nothing is charged", "projectId", p.ID, "billingProfileId", profile.ID,
+							"cycleStart", cycleStart, "timeUnit", unit, "openBill", open, "payerAtStopKnown", known)
+						continue
+					}
+				}
 			}
 			plans, rules, err := s.chargeRules(ctx, profile, es.ID, cycleStart, intervalUnits...)
 			if err != nil {
@@ -218,12 +271,12 @@ func (s *Service) chargeProjectAt(ctx context.Context, profile *billing.BillingP
 				return err
 			}
 			rc := pricing.RatingContext{TimeUnit: unit, CycleTimestamp: cutoff}
-			if _, err := pricing.ChargeBillingResources(ctx, s.d.Pricing, s.d.Engine, rc, bc, profile.ID, rules, rated, cycleStart, cycleEnd, cutoff, profile.Currency, adjust); err != nil {
+			if _, err := pricing.ChargeBillingResources(ctx, s.d.Pricing, s.d.Engine, rc, bc, profile.ID, rules, rated, cycleStart, cycleEnd, now, profile.Currency, adjust); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
+	return closing
 }
 
 // Keep a revision on the funding source, in the move's own transaction. Two
@@ -244,8 +297,8 @@ func (s *Service) markPayerMove(ctx context.Context, table, id string, changedPa
 // MoveProject runs `write`, the change of the profile or organization that pays for a project, and in
 // the same transaction, under both profiles' locks (taken in sorted order), settles the two sides:
 //
-//   - the profile the project leaves is charged up to the move, if the project was being rated: no
-//     later pass of that profile lists the project;
+//   - the profile the project leaves is charged up to the move, or up to the project's stop when it is
+//     not ENABLED and stopped under that profile: no later pass of that profile lists the project;
 //   - the profile it joins gets the project's items with their watermarks at the move. Without them
 //     its first pass opened each item at the start of the month (or the resource's creation) and
 //     billed the month to date a second time.
@@ -360,10 +413,21 @@ func (s *Service) MoveOrganization(ctx context.Context, orgID string, write func
 }
 
 // settleMove settles projects that changed paying profile at `at`, inside the transaction of the write that moved them: it
-// takes both profiles' locks (in sorted order), charges each project that was being rated on the profile it left up to the
-// move, and starts each on the profile it joined at the move. A profile no charge passes over (NEW, SKIP, none) has nothing
-// to settle.
+// takes both profiles' locks (in sorted order), charges each project on the profile it left up to the move, or up to its stop
+// when it was not being rated any more, and starts each on the profile it joined at the move. A profile no charge passes over
+// (NEW, SKIP, none) has nothing to settle. The time of the move stays on the project (BillingPayerSince): a profile that is
+// NEW now pays from then on once it is ACTIVE, and the stop is nobody's to pay again. The project rows come before the
+// profile locks, as in a project's own move, and before the charge of the profile left: from then on no traffic is metered for
+// the project until the move is through (metrics keepPayers), so what that charge does not hold is the profile joined's.
 func (s *Service) settleMove(ctx context.Context, at time.Time, fromID, toID string, moved []project.Project) error {
+	for i := range moved {
+		if _, err := s.d.DB.C("project").SetByID(ctx, moved[i].ID, pgdoc.M{"billingPayerSince": at}, nil); err != nil {
+			return err
+		}
+		if err := s.settleProjectRentals(ctx, moved[i].ID, ""); err != nil {
+			return err
+		}
+	}
 	ids := make([]string, 0, 2)
 	for _, id := range []string{fromID, toID} {
 		if id != "" {
@@ -394,10 +458,7 @@ func (s *Service) settleMove(ctx context.Context, at time.Time, fromID, toID str
 	if err != nil {
 		return err
 	}
-	side := func(profile *billing.BillingProfile, p *project.Project, start bool) error {
-		if profile == nil {
-			return nil
-		}
+	side := func(profile *billing.BillingProfile, p *project.Project, at time.Time, start bool) error {
 		err := s.chargeProjectAt(ctx, profile, p, at, start)
 		if errors.Is(err, pricing.ErrChargeReconciliation) {
 			slog.Error("project move: a billing cycle needs reconciliation, this side of the move was not settled",
@@ -408,13 +469,22 @@ func (s *Service) settleMove(ctx context.Context, at time.Time, fromID, toID str
 	}
 	for i := range moved {
 		p := &moved[i]
-		if p.IsEnabled() {
-			if err := side(from, p, false); err != nil {
-				return err
+		if from != nil {
+			left := paidBy(from, *p)
+			end := &at
+			if !p.IsEnabled() {
+				end = left.BillingStoppedAt
+			}
+			if end != nil {
+				if err := side(from, &left, *end, false); err != nil {
+					return err
+				}
 			}
 		}
-		if err := side(to, p, true); err != nil {
-			return err
+		if to != nil {
+			if err := side(to, p, at, true); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

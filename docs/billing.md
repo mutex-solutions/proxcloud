@@ -553,6 +553,25 @@ nothing accrues. That is what the charge does (`billingjob/stopped.go`):
   their watermarks at the end of the unit the move fell in. Without that the joined profile opened
   each item at the start of the month and billed the month to date a second time. The unit of the
   move is billed once, to the profile that had the project when the unit started.
+- **The profile that had a project until it stopped pays for the time before the stop, and no other.** A move of a project
+  that is not `ENABLED` charges the profile it leaves up to `billingStoppedAt`, if the project stopped under that profile. Each
+  move to another payer stamps `project.billingPayerSince`, and the profile joined is charged for no minute or hour before it:
+  not by its passes, also when it was `NEW` at the move and became `ACTIVE` later, and not by the final charge before a
+  deletion. What a project had before its profile was activated (`activatedAt`) is charged from the end of that
+  minute or hour too.
+- **Traffic is billed as the month's total, so a move splits it** (`usageMetrics.payerId` and `payers`): the profile left pays
+  for the total as last metered at the move, and the profile joined for what comes after it. A profile that gets the project
+  back in the same month pays for both of its times. Each profile has a tier or a free amount of the rule for itself. The
+  database keeps the split on each write of the totals, and a sample waits for a move of its project that is at work.
+- **The payer at a stop is kept with it** (`project.billingStoppedPayer`, set by the database with `billingStoppedAt`). No pass,
+  move or final charge bills a stop to another profile.
+- **A final charge or a move never opens the bill of a month that is over.** It tops up one that is still open, for the
+  profile that had the project at its stop. An issued bill is not changed: what it did not count is logged for
+  reconciliation, as above. In the first hour of a month the pass that closes the month before may still be due, and it no
+  longer lists a project that moved or is gone: the move or the final charge closes that month for the project first.
+- The final charge holds the project's payer and reads the project again under that lock. A move at the same time answers
+  `409`.
+- A move ends the charge of a rented server that a port fault has cut off at the fault, before it charges the profile left.
 - **An organization re-pointed at another profile moves its projects with it** (`MoveOrganization`,
   around the write of the operator's `PUT /admin/organizations/{id}` and the Admin API's
   `PUT /admin-api/v1/organizations/{id}`). Every project of the organization with no profile of its
@@ -571,7 +590,7 @@ nothing accrues. That is what the charge does (`billingjob/stopped.go`):
 The same holds across a month boundary: a new month's bill is opened by the held passes too, so a
 profile suspended on the 31st and resumed on the 2nd starts the new month's items at the resume.
 
-Limits, all on the side of billing less:
+Limits, on the side of billing less unless one says otherwise:
 
 - A `month` rule is paid up front, once per profile per month, at the first month pass that rates
   the resource. A project disabled over the 1st is charged it in full when it comes back, and a
@@ -585,6 +604,16 @@ Limits, all on the side of billing less:
   rated by then, and billed for the whole time.
 - A project that left `ENABLED` on a build older than `billingStoppedAt` has no stop recorded: the
   unit it stopped in is not billed, and the time after is written off as above.
+- A project that moved on a build older than `billingPayerSince` has no time of the move. A profile that was `NEW` then
+  pays from its activation. What the move itself did not charge to the profile left stays unbilled. Traffic is split at what
+  the bill of the other profile shows for it. Traffic that this bill does not show (the profile was not charged, or has no
+  price or a free amount for it) counts for the profile that has the project at the upgrade.
+- This one can bill more: during a rolling upgrade, a portal that still runs the older version and moves an `ENABLED` project
+  just after midnight on the 1st leaves no time of the move. If the pass that closes the month of the profile joined is still
+  due, it can charge that profile for hours of the ended month.
+- A stop from before the upgrade does not say who had the project (`billingStoppedPayer` is absent), and an item of the
+  project on a bill does not prove it. A final charge, a move, the pass that closes the month and a pass that runs after the
+  month add nothing for such a stop to a month that is over.
 - Under `PROXCLOUD_BILLING_PROVIDER=external` none of this runs here: the requests carry the
   `ENABLED` projects of the `ACTIVE` profiles, as before, and what a gap costs is that service's rule.
 

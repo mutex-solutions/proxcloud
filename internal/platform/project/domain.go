@@ -87,8 +87,15 @@ type Project struct {
 	// cleared on enable: a value older than the last charge counts nothing. It stays on the stored doc;
 	// MarshalJSON leaves it out of API answers.
 	BillingStoppedAt *time.Time `json:"billingStoppedAt,omitempty"`
-	CreatedAt        *time.Time `json:"createdAt,omitempty"`
-	UpdatedAt        *time.Time `json:"updatedAt,omitempty"`
+	// BillingStoppedPayer is the profile that paid for the project at BillingStoppedAt. The database sets it with each stop, one
+	// that an older version writes too (EnsureStopPayer). Empty when it is not known. Internal.
+	BillingStoppedPayer string `json:"billingStoppedPayer,omitempty"`
+	// BillingPayerSince is when the profile that pays for the project began to: the time of its last move to another payer
+	// (billingjob settleMove). That profile is charged for nothing before it, a stop included. Absent on a project that never
+	// moved, or moved on an older version. Internal, as BillingStoppedAt.
+	BillingPayerSince *time.Time `json:"billingPayerSince,omitempty"`
+	CreatedAt         *time.Time `json:"createdAt,omitempty"`
+	UpdatedAt         *time.Time `json:"updatedAt,omitempty"`
 }
 
 // ProvisionFailure is one provider's failed attempt to provision the project.

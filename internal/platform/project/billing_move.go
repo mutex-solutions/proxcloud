@@ -68,6 +68,35 @@ func PayingProfileID(ctx context.Context, orgs *org.Repo, p *Project) (string, e
 	return o.BillingProfileID, nil
 }
 
+// keepStopPayer writes the profile that pays for a project next to each new stop of it. A trigger, because the stop has several
+// writers, portals of an older version among them, and because only the statement itself reads the payer without a move between.
+const keepStopPayer = `
+DO $$ BEGIN
+ PERFORM pg_advisory_xact_lock(hashtext('project-stop-payer'));
+ IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'project'::regclass AND tgname = 'project_stop_payer') THEN
+  CREATE OR REPLACE FUNCTION project_stop_payer() RETURNS trigger LANGUAGE plpgsql AS $fn$
+  BEGIN
+   NEW.doc := jsonb_set(NEW.doc, '{billingStoppedPayer}', to_jsonb(COALESCE(NULLIF(OLD.doc->>'billingProfileId', ''),
+    (SELECT o.doc->>'billingProfileId' FROM organization o WHERE o.id = OLD.doc->>'organizationId'), '')));
+   RETURN NEW;
+  END $fn$;
+  CREATE TRIGGER project_stop_payer BEFORE UPDATE OF doc ON project FOR EACH ROW
+   WHEN ((OLD.doc->'billingStoppedAt') IS DISTINCT FROM (NEW.doc->'billingStoppedAt'))
+   EXECUTE FUNCTION project_stop_payer();
+ END IF;
+END $$;`
+
+// EnsureStopPayer installs keepStopPayer. The project and organization tables exist.
+func EnsureStopPayer(ctx context.Context, db *pgdoc.DB) error {
+	return db.WithTx(ctx, func(ctx context.Context) error {
+		tx, err := db.Tx(ctx)
+		if err == nil {
+			_, err = tx.Exec(ctx, keepStopPayer)
+		}
+		return err
+	})
+}
+
 // GuardPayer reads who will pay for a project with this profile of its own in this organization, nil when nobody does. The
 // checks and the hold of a move must use this profile and not read it again: the guard it answers runs the move's write under
 // the lock MoveOrganizationBilling takes, and refuses it when the payer or its status is not the one read here. also names the

@@ -389,6 +389,7 @@ Memberships and attached services are **embedded** JSON arrays.
 | `memberships` | array | embedded `{sub, role}` (role `OWNER`/`MEMBER`) |
 | `services` | array | embedded attached-service docs, one per provider. Proxmox: `{serviceId → externalService, provider: "proxmox", region, pool}` (`project/bootstrap.go`); ceph-s3: `{serviceId, provider: "ceph-s3", region, rgwUid}`. |
 | `scheduledForDeletionAt` | time | deletion grace timer |
+| `billingStoppedAt`, `billingStoppedPayer`, `billingPayerSince` | time, string, time | internal: when the project last left `ENABLED`, the billing profile that paid then (set by the trigger `project_stop_payer`), and when the profile that pays began to ([billing.md](billing.md#what-is-rated-and-what-is-not)) |
 
 ### `projectInvite`
 A pending invitation to a project. **Runtime doc** (no struct). Carries an
@@ -727,6 +728,8 @@ read.
 | `resourceType` | string | |
 | `billingCycle` | object | `{startDate, endDate}` (lookup key with `resourceId`) |
 | `details` | object | traffic in MB (incoming/outgoing, public/private, totals) as decimal-string money |
+| `payerId` | string | the billing profile that paid when `details` was last written. It and `payers` are set by the trigger `usage_metrics_payer` |
+| `payers` | array | `{payerId, until}`, oldest first: the billing profiles that paid earlier in this cycle, each with the totals at the move to the next one. Absent when the project did not move ([billing.md](billing.md#what-is-rated-and-what-is-not)) |
 
 ### `pvePublicIp`
 One allocated public address on a Proxmox public network

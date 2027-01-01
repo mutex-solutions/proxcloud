@@ -1002,6 +1002,9 @@ func TestRegistryBill(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.BillingStoppedAt = &stopped
+	if _, err := s.db.C("project").SetByID(ctx, "pa", pgdoc.M{"billingStoppedAt": stopped}, nil); err != nil {
+		t.Fatal(err)
+	}
 	if err := driver.ChargeStoppedProject(ctx, p); err != nil {
 		t.Fatal(err)
 	}

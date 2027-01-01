@@ -68,7 +68,7 @@ func (s *Service) ForecastInput(ctx context.Context, profileID string, now time.
 		// The hour pass's resolution: the live rows plus those archived this month (a minute or hour
 		// rule still bills their last interval; a month rule skips them, as its pass does, because
 		// their end is behind `now`).
-		resources, stale, err := s.billingResources(ctx, bc, projects, es, pricing.TimeUnitHour, cycleStart, now)
+		resources, stale, err := s.billingResources(ctx, bc, profileID, projects, es, pricing.TimeUnitHour, cycleStart, now)
 		if err != nil {
 			return in, err
 		}

@@ -106,6 +106,9 @@ type BillingContext struct {
 	// At is the moment the pass closes, which may be hours ago when it runs late: a resource that remembers its sizes is
 	// rated at the one it had then. Zero means now. Local to the resolution side.
 	At time.Time `json:"-"`
+	// PayerID is the billing profile the resolution is for: a month-to-date usage total counts only what was used while that
+	// profile paid. Empty means the whole total. Local to the resolution side.
+	PayerID string `json:"-"`
 }
 
 // NewDecoder returns a JSON decoder configured for this contract (UseNumber). Prefer it over
