@@ -132,7 +132,9 @@ export default function JoinProjectPage() {
     onError: (e: Error) => toast.error(e.message),
   })
 
-  const canConfirm = useAddress()?.canConfirmEmail
+  // Confirming this account's address does not help when the invitation went to another one.
+  const otherAddress = error instanceof ApiError && (error.details as { reason?: string } | undefined)?.reason === "other_address"
+  const canConfirm = useAddress()?.canConfirmEmail && !otherAddress
 
   if (accept.isSuccess && accept.data) {
     return (

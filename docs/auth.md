@@ -697,8 +697,11 @@ bounded by the SSO rule below.
   invitation routes apply the token of the request itself first, so a newer unverified one accepts nothing.
 - The project invitation form rejects an existing member's address even before confirmation. This check only
   avoids a duplicate. A different account that has proved it owns the address takes precedence.
-- An account that has not proven the invited address, or holds another one, gets `403`; the
-  second answer names the invited address masked (`k***@example.com`). The person proves the address
+- An account that has not proven the invited address, or holds another one, gets `403`. When
+  the account's own address is another one, the answer names the invited one masked (`k***@example.com`) with
+  `errors.details.reason` `other_address`, and the console asks for another account, also before the address is
+  confirmed. The address compared is the one that the identity provider reports for the account, never one that the
+  request names. The answer does not tell whether another account exists. The person proves the address
   by a mail of Keycloak: the console's invitation page and start page offer **Confirm email address**,
   a sign-in with `kc_action=VERIFY_EMAIL`. Keycloak shows its page, sends the mail, and the link comes
   back to the invitation with a token whose `email_verified` is true. ProxCloud sends nothing and holds

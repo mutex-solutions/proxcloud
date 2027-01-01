@@ -180,17 +180,20 @@ func (u *User) InvitationEmail() string {
 	return u.ProvenEmail()
 }
 
-// MayTakeInvitation checks both the organization and the address. The token alone admits nobody.
+// MayTakeInvitation checks both the organization and the address. The token alone admits nobody. An account whose address
+// is another one hears so before it confirms that address; only the invited one is asked for the confirmation.
 func (u *User) MayTakeInvitation(invited, orgID string) error {
 	if g := u.Guest; g != nil {
 		if orgID == "" || orgID != g.OrganizationID {
 			return httpx.Forbidden("You are signed in as a guest of another organization. Ask the organization that invited you to invite another address.")
 		}
-	} else if !u.EmailVerified() {
+	} else if !u.EmailVerified() && NormalEmail(u.Email) == NormalEmail(invited) {
 		return httpx.Forbidden("Verify your email address before accepting an invitation")
 	}
 	if email := u.InvitationEmail(); email == "" || email != NormalEmail(invited) {
-		return httpx.Forbidden("This invitation was sent to " + MaskEmail(invited) + ". Sign in with that address to accept it.")
+		err := httpx.Forbidden("This invitation was sent to " + MaskEmail(invited) + ". Sign in with that address to accept it.")
+		err.Details = map[string]string{"reason": "other_address"} // confirming the account's own address would not help
+		return err
 	}
 	return nil
 }

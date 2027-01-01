@@ -153,7 +153,7 @@ on("GET /project-invites/mine", () => ({
 // "other" previews the invitation of another address (the API's refusal, address masked); "unproven" an account
 // whose address is not confirmed.
 const inviteRefusal = (token: string) => {
-  if (token === "other") throw new ApiError(403, 403, "This invitation was sent to k***@example.com. Sign in with that address to accept it.")
+  if (token === "other") throw new ApiError(403, 403, "This invitation was sent to k***@example.com. Sign in with that address to accept it.", { reason: "other_address" })
   if (token === "unproven") throw new ApiError(403, 403, "Verify your email address before accepting an invitation")
 }
 // Any token resolves to a valid invite except the literal "missing" (previews
