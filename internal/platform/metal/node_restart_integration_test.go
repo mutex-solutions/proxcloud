@@ -7,13 +7,21 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
+	"github.com/mutex-solutions/proxcloud/internal/platform/billingjob"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
+	"github.com/mutex-solutions/proxcloud/internal/platform/org"
+	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
+	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
 func (f *portFixture) rows() metal.CloudRows {
@@ -267,4 +275,142 @@ func TestMetalWorkerSurvivesNodeRestart(t *testing.T) {
 	f.pve.restart()
 	f.pve.do(func() { f.pve.rules = f.pve.rules[1:] })
 	f.pass("closed", "closed", true, metal.Quarantined)
+}
+
+// However many rentals of a site are cut off, one sweep ends the charge of each at its own fault.
+func TestMetalSweepEndsEveryCutOffCharge(t *testing.T) {
+	f := rentals(t, 1)[0] // goes on
+	f.exec(`INSERT INTO metal_project_limits VALUES ('p',200) ON CONFLICT (project_id) DO UPDATE SET max_machines=200`)
+	rows := f.rows()
+	const faults = 101
+	for i := 2; i < 2+faults; i++ {
+		m := metalEnroll(t, f.ctx, f.s, i)
+		l, _, err := f.s.Reserve(f.ctx, metal.Reservation{ProjectID: "p", MachineID: m.ID, RequestID: fmt.Sprintf("req-%d", i), ApprovalRef: "OK"}, "operator")
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.exec(`UPDATE metal_leases SET assignment_mode='rental',rental_order='{"class":"standard","name":"db"}',assignment_state='quarantined',revision=3 WHERE id=$1`, l.ID)
+		f.exec(`INSERT INTO metal_receipts (lease_id,revision,state,action,evidence_ref,recorded_at,recorded_by)
+SELECT $1,2+n,CASE n WHEN 0 THEN 'offline_handover_verified' ELSE 'quarantined' END,'test',$1||'/'||n,now()-(60-30*n+$2) * interval '1 minute','system:metal' FROM generate_series(0,1) n`, l.ID, i)
+		f.exec(`INSERT INTO metal_deliveries (lease_id,site,node_uuid,instance_uuid,phase) VALUES ($1,'site',$2,$3,'quarantined')`, l.ID, uuid.NewString(), uuid.NewString())
+		f.exec(`INSERT INTO metal_ports (lease_id,wanted,seen) VALUES ($1,'closed','deleted')`, l.ID)
+		if _, err := rows.Cloud.Insert(f.ctx, &cloud.CloudResource{ExternalID: l.ID, Type: cloud.TypeBaremetalServer, ProjectID: "p", ServiceID: "pve-1", Region: "site", CreatedAt: &l.CreatedAt}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.charged(1)
+	var ended int
+	if err := f.db.Pool.QueryRow(f.ctx, `SELECT count(*) FROM "cloudResourceHistory" c JOIN metal_receipts r ON r.lease_id=c.doc->>'externalId'
+WHERE r.state='quarantined' AND abs(extract(epoch FROM r.recorded_at-(c.doc->>'deletedAt')::timestamptz))<0.001`).Scan(&ended); err != nil || ended != faults {
+		t.Fatalf("%d charges ended at their fault, want %d: %v", ended, faults, err)
+	}
+}
+
+// A month that begins after a port fault is not charged for the rental that was cut off: not when its pass runs before the
+// fault is committed, and not at a portal without the rental configuration, which runs no rental job.
+func TestMetalFaultEndsTheChargeBeforeTheNextMonth(t *testing.T) {
+	all := rentals(t, 2)
+	f, other := all[0], all[1].l.ID
+	for _, row := range []struct {
+		col string
+		doc pgdoc.M
+	}{
+		{"billingConfiguration", pgdoc.M{"baseCurrency": "USD"}},
+		{"billingProfile", pgdoc.M{"_id": "bp", "status": billing.StatusActive, "currency": "USD", "pricePlanConfig": pgdoc.M{"includePublicPricePlans": true}}},
+		{"pricePlan", pgdoc.M{"_id": "plan", "enabled": true, "accessMode": pricing.AccessPublic}},
+		{"pricePlanRule", pgdoc.M{"_id": "rule", "pricePlanId": "plan", "timeUnit": pricing.TimeUnitMonth, "resourceType": "instance",
+			"prices": []pgdoc.M{{"attributeName": "existence", "tiers": []pgdoc.M{{"value": "250"}}}}}},
+	} {
+		if err := f.db.C(row.col).Ensure(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.db.C(row.col).InsertOne(f.ctx, row.doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.db.C("project").SetByID(f.ctx, "p", pgdoc.M{"billingProfileId": "bp"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	driver := billingjob.New(billingjob.Deps{DB: f.db, Billing: billing.NewRepo(f.db), ExternalServices: externalservice.NewService(externalservice.NewRepo(f.db), textcrypt.New("")),
+		Projects: project.NewRepo(f.db), Orgs: org.NewRepo(f.db), Pricing: pricing.NewRepo(f.db), Engine: pricing.NewEngine(pricing.SystemClock()), Cloud: cloud.NewRepo(f.db),
+		Registry: map[string]billingresource.Provider{cloud.TypeBaremetalServer: billingresource.BaremetalProvider{}}})
+	now := time.Now().UTC()
+	month := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, time.UTC)
+	charge := func() {
+		t.Helper()
+		if err := driver.Charge(f.ctx, pricing.TimeUnitMonth, month); err != nil {
+			t.Fatal(err)
+		}
+		var bills []pricing.Bill
+		if err := f.db.C("bill").Find(f.ctx, pgdoc.M{"billingProfileId": "bp"}, &bills); err != nil {
+			t.Fatal(err)
+		}
+		if len(bills) != 1 || len(bills[0].Items) != 1 || bills[0].Items[0].NetAmount.IntPart() != 250 {
+			t.Fatalf("want one line of 250 for the rental that goes on: %+v", bills)
+		}
+		r, err := cloud.NewRepo(f.db).FindByID(f.ctx, bills[0].Items[0].ResourceID)
+		if err != nil || r == nil || r.ExternalID != other {
+			t.Fatalf("the charged rental: %+v %v, want %s", r, err, other)
+		}
+	}
+
+	if err := driver.Prepare(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	passed := make(chan error, 1)
+	if err := f.db.WithTx(f.ctx, func(ctx context.Context) error {
+		if _, err := metal.New(f.db).SavePort(ctx, f.l.ID, metal.PortCheck{Seen: metal.PortClosed, Fault: "changed", Drift: true}); err != nil {
+			return err
+		}
+		tx, err := f.db.Tx(ctx)
+		if err != nil {
+			return err
+		}
+		var pid int
+		if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+			return err
+		}
+		go func() { passed <- driver.ChargeProfileByID(f.ctx, "bp", pricing.TimeUnitMonth, month) }()
+		for n, end := 0, time.Now().Add(20*time.Second); n == 0; time.Sleep(10 * time.Millisecond) {
+			if err := f.db.Pool.QueryRow(f.ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))`, pid).Scan(&n); err != nil || len(passed) > 0 || time.Now().After(end) {
+				return fmt.Errorf("the month pass does not wait for the fault: %v", err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-passed; err != nil {
+		t.Fatal(err)
+	}
+	charge()
+	f.charged(1)
+	charge()
+
+	// An older version cut the rental off and left its row. The port is closed already, so its checks report nothing new: the
+	// next pass ends the charge at the fault, before it charges anything.
+	for _, pass := range []struct {
+		unit string
+		at   time.Time
+	}{{pricing.TimeUnitHour, month.Add(time.Hour)}, {pricing.TimeUnitMonth, month}} {
+		f.exec(`INSERT INTO "cloudResource" (id,doc) SELECT doc->>'cloudResourceId', doc - 'cloudResourceId' - 'deletedAt' FROM "cloudResourceHistory" WHERE doc->>'externalId'=$1`, f.l.ID)
+		f.exec(`DELETE FROM "cloudResourceHistory" WHERE doc->>'externalId'=$1`, f.l.ID)
+		for range 2 {
+			if _, err := metal.New(f.db).SavePort(f.ctx, f.l.ID, metal.PortCheck{Seen: metal.PortClosed}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if live, err := cloud.NewRepo(f.db).FindByProjectAndType(f.ctx, "p", cloud.TypeBaremetalServer); err != nil || len(live) != 2 {
+			t.Fatalf("%d live rows before the %s pass, want 2: %v", len(live), pass.unit, err)
+		}
+		if err := driver.Charge(f.ctx, pass.unit, pass.at); err != nil {
+			t.Fatal(err)
+		}
+		var ended int
+		if err := f.db.Pool.QueryRow(f.ctx, `SELECT count(*) FROM "cloudResourceHistory" c JOIN metal_receipts r ON r.lease_id=c.doc->>'externalId'
+WHERE r.state='quarantined' AND abs(extract(epoch FROM r.recorded_at-(c.doc->>'deletedAt')::timestamptz))<0.001`).Scan(&ended); err != nil || ended != 1 {
+			t.Fatalf("after the %s pass %d charges ended at the fault, want 1: %v", pass.unit, ended, err)
+		}
+		charge()
+	}
 }

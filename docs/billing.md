@@ -870,14 +870,17 @@ written off until the sync lists the cluster again. Its sandboxes are read by th
 not depend on it. A provider the sync never stamped is not stale.
 
 A rented physical server is on the bill of a Proxmox provider but is no part of what Proxmox reports: its row starts and
-ends with the portal's own records of delivery and return. Neither a stale provider nor a stale project writes its time off.
+ends with the portal's own records of delivery, port fault and return. Neither a stale provider nor a stale project writes
+its time off. Every pass first ends the charge of a rental that an older version cut off and left on the bill, at its fault
+(`settleRentalEnds`). A month pass also waits for a fault or a return that is being written: one from before the month leaves
+nothing to charge.
 
 ### Charge-time bill adjustments
 
 After rating every resource, `billingjob.billAdjuster` applies (in place):
 
 - **Savings-contract discounts** (`Engine.ApplySavingsContractDiscounts`) — for
-  each `ACTIVE` contract whose target item usage ≥ its `monthlyCommittedAmount`, a
+  each contract that [covers the cycle](#8-savings-plans) and whose target item usage ≥ its `monthlyCommittedAmount`, a
   negative `SAVINGS_CONTRACT` adjustment (a contract paid upfront → `-min(committed, usage)`,
   at any usage; else `-min(usage, committed) × discountRate ÷ 100`, an exact DECIMAL128 division:
   12.5% is 12.5%). **There is no shortfall charge**: a month whose target usage stays below the
@@ -1512,7 +1515,9 @@ is a profile's accepted commitment. `CreateSavingsContract`:
    `upfrontAmount` = commitment x months, less the discount.
 
 Statuses: `PENDING_PAYMENT` → `ACTIVE` → `EXPIRED` (or `CANCELLED`). During charging,
-only an `ACTIVE` contract covering the whole cycle discounts the bill: once target usage
+only a contract covering the whole cycle discounts the bill, and only while it is `ACTIVE` or after it
+became `EXPIRED` at its `endDate`: the last passes of its last month run after that midnight. One that
+an operator set to `EXPIRED` earlier discounts nothing. It discounts once target usage
 reaches the committed amount, or from the first unit for one paid upfront, whose usage up to
 the commitment is prepaid (see §4). Cancelling keeps what a bill already holds and stops
 further discounts.
@@ -1520,6 +1525,8 @@ further discounts.
 An upfront contract is paid with `POST /payment/deposit/{bp}` carrying
 `savingsContractId`. `AddFunds` requires it to be the caller's own contract and
 `PENDING_PAYMENT`, and takes its `upfrontAmount` as the amount, whatever the client sent.
+A bank transfer also keeps the contract (`savingsContractId`, `savingsPlanName`), which the console shows. The transfer and
+its deposit are saved together, so every transfer that is listed can be approved for what it names.
 When that deposit settles (card callback, or an operator approving the bank transfer)
 `activateSavingsContract` activates the contract instead of minting credit. A term whose start
 has passed restarts at the current month. If the contract no longer wants the money (cancelled
@@ -1696,7 +1703,11 @@ paid bill, a successful deposit/collect) re-evaluates a profile with an
 open/suspended process; when it is no longer eligible it flips the profile back to
 `ACTIVE` (best-effort cloud resume) and marks the process `RESOLVED`. This can include a suspension made by an operator
 while a warning process was open, in the console or through the Admin API. Without an open process an operator must use
-**Resume**.
+**Resume**. A suspend or resume by an operator, and the resume of a review, write the profile and its process in one
+transaction, and so does the job when it suspends. They and the opening of a warning take turns on the profile's row: no
+warning is opened on a profile that an operator has just suspended, and the job does not suspend a profile whose warning a
+payment has just ended. A review ends a process only as it read it: if an operator suspended the profile meanwhile, it
+reads both again.
 The review runs before the paid-bill mail and does not end with the request. Every `autoSuspensionJob` pass also reviews
 each `SUSPENDED` profile that the job itself suspended, so a review that failed or never ran is made up within 30 minutes.
 A suspension by an operator in the console or through the Admin API (`suspendedBy` on the process) is left to the operator

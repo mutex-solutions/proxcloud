@@ -628,6 +628,8 @@
      "createdAt": {"type": "string", "format": "date-time"},
      "billId": {"type": "string"},
      "invoiceNumber": {"type": "string"},
+     "savingsContractId": {"type": "string", "description": "The upfront savings contract that this transfer pays."},
+     "savingsPlanName": {"type": "string"},
      "submittedAt": {"type": "string", "format": "date-time"},
      "transferredAt": {"type": "string", "format": "date-time"},
      "bankReference": {"type": "string"},

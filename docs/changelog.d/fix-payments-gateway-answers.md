@@ -2,6 +2,18 @@
 
 - **Stripe with a restricted key:** give it write access to SetupIntents and read access to PaymentMethods and Refunds
   before the upgrade. Cards are now checked with a SetupIntent. A full secret key needs nothing.
+- **Before you go back to v0.19.x:** wait until no refund is without an answer from the payment provider. The older
+  version never asks about such a refund again, and refuses to refund the deposit a second time. This query on the
+  portal's database must give no rows; the API asks again on its own while v0.20 runs:
+
+  ```sql
+  SELECT id, doc->>'externalId' AS payment, doc->'metadata'->'refund'->>'requestedAt' AS requested
+  FROM "accountCreditTransaction"
+  WHERE doc->>'status' = 'REFUNDED' AND doc->'metadata'->'refund'->>'status' = 'PENDING'
+    AND coalesce(doc->'metadata'->'refund'->>'id', '') = '';
+  ```
+
+  If a row stays, look the payment up in the provider's console and refund it there.
 
 ### Fixed
 

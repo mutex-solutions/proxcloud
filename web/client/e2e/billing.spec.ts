@@ -146,3 +146,37 @@ test.describe("the dates of a bill, west of UTC", () => {
     await expect(page.getByText("Due", { exact: true })).toHaveCount(0)
   })
 })
+
+// A site that takes money by bank only, and that may have no mail relay: what to transfer and where stands on the page. A
+// top-up of the same amount, registered with the other bank, is not taken for the payment of the contract.
+test("an upfront savings contract paid by bank transfer shows the transfer", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(globalThis, {
+      __mockGateways: [{ id: "gw-bank", thirdParty: "BankTransfer", addFunds: true, metadata: { instructions: "Example Bank, account 12345" } },
+        { id: "gw-old", thirdParty: "BankTransfer", addFunds: true, metadata: { instructions: "Other Bank, account 67890" } }],
+      __mockBankTransfers: [
+        { id: "bt-top-up", status: "PENDING", referenceNumber: 5001, grossAmount: 960, currency: "USD", paymentGatewayId: "gw-old" },
+        { id: "bt-earlier", status: "PENDING", referenceNumber: 5002, grossAmount: 960, currency: "USD", paymentGatewayId: "gw-old", savingsContractId: "sc-up", savingsPlanName: "Compute savings plan" }],
+      __mockSavingsContracts: [{ id: "sc-up", savingsPlanName: "Compute savings plan", status: "PENDING_PAYMENT", durationMonths: 12,
+        monthlyCommittedAmount: 100, discountRate: 20, paidUpfront: true, upfrontAmount: 960, startDate: "2026-06-01", endDate: "2027-06-01" }],
+    })
+  })
+  await page.goto(`${base}/savings`)
+  // The gateways come after the contracts, and the table that is drawn again with them closes an open menu.
+  await expect(async () => {
+    await page.keyboard.press("Escape")
+    await page.getByRole("button", { name: "Actions for Compute savings plan" }).click({ timeout: 1_000 })
+    await page.getByRole("menuitem", { name: /by bank transfer/ }).click({ timeout: 1_000 })
+  }).toPass()
+  const sent = (reference: string) => page.locator("dl", { hasText: reference }).locator("xpath=..")
+  await expect(sent("7003")).toContainText("Compute savings plan")
+  await expect(sent("7003")).toContainText("$960.00")
+  await expect(sent("7003")).toContainText("Example Bank, account 12345")
+  await expect(sent("5002")).toContainText("Other Bank, account 67890")
+  await expect(sent("5001")).toHaveCount(0)
+  await expect(page.getByText(/email/i)).toHaveCount(0)
+
+  await page.getByRole("navigation", { name: "Billing sections" }).getByRole("link", { name: "Funds" }).click()
+  await expect(sent("5001")).toContainText("Other Bank, account 67890")
+  await expect(sent("5001")).not.toContainText("Compute savings plan")
+})

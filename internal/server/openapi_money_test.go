@@ -61,6 +61,7 @@ func TestOpenAPIMoneyShapes(t *testing.T) {
 		"accountCreditTransactionId": "tx1", "billingProfileId": "bp1", "fullName": "Ada Lovelace",
 		"grossAmount": "12.00", "currency": "EUR", "createdAt": now, "billId": "bill1",
 		"invoiceNumber": "INV-2026-1", "submittedAt": now, "transferredAt": now,
+		"savingsContractId": "sc1", "savingsPlanName": "Compute",
 		"bankReference": "REF", "note": "note", "proof": proofFilled, "cancelledAt": now,
 	}
 	updateFilled := map[string]any{

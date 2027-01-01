@@ -71,13 +71,14 @@ export function BankTransferPanel({
     onError: (e: Error) => toast.error(e.message),
   })
 
+  const title = shown.invoiceNumber ?? (shown.savingsContractId ? (shown.savingsPlanName ?? "Savings contract") : undefined)
   const pending = shown.status === "PENDING"
   if (cancelled) return null
   return (
     <div className="space-y-3 border bg-muted/30 p-4 text-sm">
       <div className="flex items-center justify-between gap-2 font-medium">
         <span className="flex items-center gap-2">
-          <Landmark className="size-4 text-primary" /> Bank transfer{shown.invoiceNumber ? ` · ${shown.invoiceNumber}` : ""}
+          <Landmark className="size-4 text-primary" /> Bank transfer{title ? ` · ${title}` : ""}
         </span>
         {shown.createdAt ? <span className="text-xs font-normal text-muted-foreground">{fmtDate(shown.createdAt)}</span> : null}
       </div>
@@ -163,8 +164,8 @@ export function BankTransferPanel({
       ) : null}
 
       <p className="text-muted-foreground">
-        Quote the reference number in your transfer. We credit your account once the transfer is
-        confirmed — these details were also sent to your billing email.
+        Quote the reference number in your transfer.{" "}
+        {shown.savingsContractId ? "The contract starts" : "We credit your account"} once the transfer is confirmed.
       </p>
     </div>
   )
@@ -182,18 +183,23 @@ export function WaitingTransferWarning({ bp, billId }: { bp: string; billId?: st
   )
 }
 
-// Every still-PENDING transfer of the profile (optionally only those paying `billId`), each with
-// its submit form — so a customer who closed the deposit dialog can still report the transfer.
+// Every still-PENDING transfer of the profile (optionally only those paying `billId` or one of
+// `savingsContractIds`), each with its submit form — so a customer who closed the deposit dialog can
+// still report the transfer. The bank details are those of the gateway it was registered with.
 export function PendingBankTransfers({
-  bp, billId, gateway, currency, exclude, className,
-}: { bp: string; billId?: string; gateway?: Gateway; currency?: string; exclude?: string; className?: string }) {
+  bp, billId, savingsContractIds, gateways, currency, exclude, className,
+}: {
+  bp: string; billId?: string; savingsContractIds?: string[]; gateways?: Gateway[]; currency?: string; exclude?: string; className?: string
+}) {
   const { data } = useBankTransfers(bp)
-  const pending = waitingTransfers(data, billId).filter((t) => t.id !== exclude)
+  const pending = waitingTransfers(data, billId).filter(
+    (t) => t.id !== exclude && (!savingsContractIds || savingsContractIds.includes(t.savingsContractId ?? "")),
+  )
   if (!pending.length) return null
   return (
     <div className={className ? `space-y-3 ${className}` : "space-y-3"}>
       {pending.map((t) => (
-        <BankTransferPanel key={t.id} transfer={t} gateway={gateway} bp={bp} currency={currency} />
+        <BankTransferPanel key={t.id} transfer={t} gateway={gateways?.find((g) => g.id === t.paymentGatewayId)} bp={bp} currency={currency} />
       ))}
     </div>
   )

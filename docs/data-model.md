@@ -597,6 +597,8 @@ struct).
 | `billingProfileId` | string FK → `billingProfile` | |
 | `paymentGatewayId` | string FK → `thirdPartyIntegration` | |
 | `referenceNumber` | int | transfer reference |
+| `billId`, `invoiceNumber` | string | the bill it pays, if any |
+| `savingsContractId`, `savingsPlanName` | string | the upfront savings contract it pays, if any |
 | `fullName`, `grossAmount`, `currency`, `comments` | string/decimal | |
 
 ---

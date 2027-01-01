@@ -513,6 +513,22 @@ func TestRentalReturnIsRecordedBeforeItsJob(t *testing.T) {
 	b.back(l, r, 1)
 }
 
+// A customer returns a rental that a port fault has cut off, before the sweep came to it: the charge ends at the fault.
+func TestRentalReturnedAfterAPortFault(t *testing.T) {
+	b := rentalBench(t)
+	l := b.order("order")
+	b.delivered(l)
+	if _, err := b.store.SavePort(b.ctx, l.ID, metal.PortCheck{Seen: metal.PortClosed, Fault: "changed", Drift: true}); err != nil {
+		t.Fatal(err)
+	}
+	r := b.giveBack(l)
+	var ended, fault time.Time
+	if err := b.db.Pool.QueryRow(b.ctx, `SELECT (SELECT ended FROM rental_rows WHERE lease=$1),(SELECT min(recorded_at) FROM metal_receipts WHERE lease_id=$1 AND state='quarantined')`, l.ID).Scan(&ended, &fault); err != nil ||
+		!ended.Equal(fault) || !fault.Before(r.RecordedAt) {
+		t.Fatalf("the charge ended at %s, the fault was at %s, the return at %s: %v", ended, fault, r.RecordedAt, err)
+	}
+}
+
 // The engine lost its database. The rental gets its record back while it runs, and nothing else goes on until then.
 func TestRentalAdoptedAfterTheEngineLostIt(t *testing.T) {
 	b := rentalBench(t)

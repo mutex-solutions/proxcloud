@@ -6,9 +6,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -708,4 +710,296 @@ func TestBillBelowTheMinimumChargeFromBefore(t *testing.T) {
 		}
 		f.wantProfile("after the try", billing.StatusActive)
 	})
+}
+
+// Before v0.20.0 the Admin API suspended a profile and left its open warning as it was. A payment ends that suspension, and
+// nothing else does.
+func TestPaymentEndsASuspensionWithAnOpenWarning(t *testing.T) {
+	ctx := context.Background()
+	f := newFollowFixture(t)
+	if err := f.repo.SaveSuspensionProcess(ctx, &billing.SuspensionProcess{BillingProfileID: f.profile.ID, Status: billing.SuspensionInProgress}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.C("billingProfile").SetByID(ctx, f.profile.ID, pgdoc.M{"status": billing.StatusSuspended}, nil); err != nil {
+		t.Fatal(err)
+	}
+	open := pgdoc.M{"status": billing.SuspensionInProgress}
+	billing.ReviewAfterPayment(billing.WithoutNewPayment(ctx), f.job, f.wantProfile("suspended", billing.StatusSuspended))
+	f.pass()
+	p := f.wantProfile("no payment", billing.StatusSuspended)
+	if n := f.count("suspension", open); n != 1 {
+		t.Fatalf("%d open warnings without a payment, want 1", n)
+	}
+	billing.ReviewAfterPayment(ctx, f.job, p)
+	f.wantProfile("paid", billing.StatusActive)
+	if n := f.count("suspension", open); n != 0 {
+		t.Fatalf("%d open warnings after the payment", n)
+	}
+}
+
+// A resume or a suspend whose profile cannot be written leaves the process as it was: a payment can still end the suspension.
+func TestStatusAndSuspensionProcessChangeTogether(t *testing.T) {
+	ctx := context.Background()
+	f := newFollowFixture(t)
+	act := billing.NewActivationService(f.repo, nil, nil)
+	refuse := func(on bool) {
+		t.Helper()
+		sql := `DROP TRIGGER refuse ON "billingProfile"`
+		if on {
+			sql = `CREATE OR REPLACE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+CREATE TRIGGER refuse BEFORE UPDATE ON "billingProfile" FOR EACH ROW EXECUTE FUNCTION refuse()`
+		}
+		if _, err := f.db.Pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.repo.SaveSuspensionProcess(ctx, &billing.SuspensionProcess{BillingProfileID: f.profile.ID, Status: billing.SuspensionInProgress}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		change        func(context.Context, *billing.BillingProfile, string) error
+		profile, proc string
+	}{{act.Suspend, billing.StatusActive, billing.SuspensionInProgress}, {act.Unsuspend, billing.StatusSuspended, billing.SuspensionSuspended}} {
+		p := f.wantProfile("before", c.profile)
+		refuse(true)
+		if err := c.change(ctx, p, billing.SourceAdmin); err == nil || p.Status != c.profile {
+			t.Fatalf("the refused write: %v, profile %s", err, p.Status)
+		}
+		f.wantProfile("refused", c.profile)
+		if n := f.count("suspension", pgdoc.M{"status": c.proc}); n != 1 {
+			t.Fatalf("%d processes %s after the refused write, want 1", n, c.proc)
+		}
+		refuse(false)
+		if err := c.change(ctx, p, billing.SourceAdmin); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.wantProfile("resumed", billing.StatusActive)
+}
+
+// race starts first and then second while the profile's row is locked, each up to where it waits for it, and lets them go on.
+func (f *followFixture) race(first, second func()) {
+	f.t.Helper()
+	ctx := context.Background()
+	var both sync.WaitGroup
+	err := f.db.WithTx(ctx, func(held context.Context) error {
+		if _, err := f.db.C("billingProfile").GetForUpdate(held, f.profile.ID, &pgdoc.M{}); err != nil {
+			return err
+		}
+		for i, run := range []func(){first, second} {
+			both.Go(run)
+			for n, end := 0, time.Now().Add(20*time.Second); n <= i; time.Sleep(10 * time.Millisecond) {
+				if err := f.db.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`).Scan(&n); err != nil || time.Now().After(end) {
+					return fmt.Errorf("%d connections wait for a lock, want %d: %v", n, i+1, err)
+				}
+			}
+		}
+		return nil
+	})
+	both.Wait()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// An operator suspends the profile while a pass that read it as ACTIVE is about to open a warning. Without a warning from
+// before, no payment ends the suspension. With one, it has the operator's mark.
+func TestWarningAndAnOperatorsSuspensionAtOnce(t *testing.T) {
+	ctx := context.Background()
+	for name, operatorFirst := range map[string]bool{"the operator is first": true, "the pass is first": false} {
+		t.Run(name, func(t *testing.T) {
+			f := newFollowFixture(t)
+			if _, err := f.db.C("billingConfiguration").SetFieldsOne(ctx, pgdoc.M{"baseCurrency": "USD"}, pgdoc.M{"suspensionConfiguration": pgdoc.M{
+				"enabled": true, "type": "DUE_DATE", "notifications": []any{pgdoc.M{"days": 1}}, "suspendedAt": pgdoc.M{"days": 14}}}, nil); err != nil {
+				t.Fatal(err)
+			}
+			bill := f.bill("20", 5)
+			operators := f.wantProfile("before", billing.StatusActive)
+			var suspendErr, passErr error
+			suspend := func() {
+				suspendErr = billing.NewActivationService(f.repo, nil, nil).Suspend(ctx, operators, billing.SourceAdmin)
+			}
+			pass := func() { _, passErr = f.job.ExecuteDunning(ctx) }
+			want, marked := billing.StatusSuspended, int64(0)
+			if operatorFirst {
+				f.race(suspend, pass)
+			} else {
+				f.race(pass, suspend)
+				want, marked = billing.StatusActive, 1
+			}
+			if suspendErr != nil || passErr != nil {
+				t.Fatal(suspendErr, passErr)
+			}
+			p := f.wantProfile("after both", billing.StatusSuspended)
+			if n := f.count("suspension", pgdoc.M{}); n != marked || f.count("suspension", pgdoc.M{"status": billing.SuspensionSuspended, "suspendedBy": billing.SourceAdmin}) != marked {
+				t.Fatalf("%d processes, want %d, each with the operator's mark", n, marked)
+			}
+			if _, err := f.db.C("bill").SetByID(ctx, bill, pgdoc.M{"status": "PAID"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			billing.ReviewAfterPayment(ctx, f.job, p)
+			f.wantProfile("paid", want)
+		})
+	}
+}
+
+// A customer pays while a pass that read the unpaid bill is about to suspend the profile. Whoever is first, the profile ends
+// ACTIVE without an open process, and a pass that lost says nothing to the customer.
+func TestPaymentWhileAPassSuspends(t *testing.T) {
+	ctx := context.Background()
+	for name, paidFirst := range map[string]bool{"the payment is first": true, "the pass is first": false} {
+		t.Run(name, func(t *testing.T) {
+			f := newFollowFixture(t)
+			if _, err := f.db.C("billingConfiguration").SetFieldsOne(ctx, pgdoc.M{"baseCurrency": "USD"}, pgdoc.M{"suspensionConfiguration": pgdoc.M{
+				"enabled": true, "type": "DUE_DATE", "notifications": []any{pgdoc.M{"days": 1}}, "suspendedAt": pgdoc.M{"days": 14}}}, nil); err != nil {
+				t.Fatal(err)
+			}
+			bill := f.bill("20", 20)
+			var payErr, passErr error
+			suspended, suspendedMails := 0, 0
+			pay := func() { _, _, payErr = f.pay.RecordManualPayment(ctx, bill, billing.ManualPayment{}) }
+			pass := func() { suspended, passErr = f.job.ExecuteDunning(ctx) }
+			f.job.SetNotifier(mailStep(func(key string) {
+				switch key {
+				case "notify_customer_before_suspension": // the last step before the pass suspends
+					if paidFirst {
+						pay()
+					}
+				case "notify_customer_is_suspended":
+					suspendedMails++
+				}
+			}))
+			want := 0
+			if paidFirst {
+				pass()
+			} else {
+				if err := f.repo.SaveSuspensionProcess(ctx, &billing.SuspensionProcess{BillingProfileID: f.profile.ID, Status: billing.SuspensionInProgress}); err != nil {
+					t.Fatal(err)
+				}
+				f.race(pass, pay)
+				want = 1
+			}
+			if payErr != nil || passErr != nil {
+				t.Fatal(payErr, passErr)
+			}
+			if suspended != want || suspendedMails != want {
+				t.Fatalf("%d suspended, %d mails about it, want %d", suspended, suspendedMails, want)
+			}
+			f.wantBill("after both", bill, pricing.BillStatusPaid)
+			f.wantProfile("after both", billing.StatusActive)
+			if all, resolved := f.count("suspension", pgdoc.M{}), f.count("suspension", pgdoc.M{"status": billing.SuspensionResolved}); all != 1 || resolved != 1 {
+				t.Fatalf("%d processes, %d resolved, want 1 and 1", all, resolved)
+			}
+		})
+	}
+}
+
+// An operator suspends the profile while a review that read it before is about to end its process: the suspension and its
+// mark stay, unless a payment has just been made.
+func TestReviewKeepsASuspensionMadeMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name, profile, proc string
+		review              context.Context
+		want                string
+	}{
+		{"a repeat after a warning", billing.StatusActive, billing.SuspensionInProgress, billing.WithoutNewPayment(ctx), billing.StatusSuspended},
+		{"a repeat after a suspension by the job", billing.StatusSuspended, billing.SuspensionSuspended, billing.WithoutNewPayment(ctx), billing.StatusSuspended},
+		{"a payment after a warning", billing.StatusActive, billing.SuspensionInProgress, ctx, billing.StatusActive},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFollowFixture(t)
+			if err := f.repo.SaveSuspensionProcess(ctx, &billing.SuspensionProcess{BillingProfileID: f.profile.ID, Status: c.proc}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.db.C("billingProfile").SetByID(ctx, f.profile.ID, pgdoc.M{"status": c.profile}, nil); err != nil {
+				t.Fatal(err)
+			}
+			operators, reviewed := f.wantProfile("before", c.profile), f.wantProfile("before", c.profile)
+			var suspendErr error
+			f.race(func() {
+				suspendErr = billing.NewActivationService(f.repo, nil, nil).Suspend(ctx, operators, billing.SourceAdmin)
+			}, func() { billing.ReviewAfterPayment(c.review, f.job, reviewed) })
+			if suspendErr != nil {
+				t.Fatal(suspendErr)
+			}
+			p := f.wantProfile("after both", c.want)
+			marked := int64(1)
+			if c.want == billing.StatusActive {
+				marked = 0
+			}
+			if n := f.count("suspension", pgdoc.M{"status": billing.SuspensionSuspended, "suspendedBy": billing.SourceAdmin}); n != marked || reviewed.Status != c.want {
+				t.Fatalf("%d processes with the operator's mark, want %d, reviewed profile %s", n, marked, reviewed.Status)
+			}
+			billing.ReviewAfterPayment(ctx, f.job, p)
+			f.wantProfile("paid", billing.StatusActive)
+		})
+	}
+}
+
+// A bank transfer for an upfront savings contract names it: a top-up of the same amount does not.
+func TestBankTransferNamesItsSavingsContract(t *testing.T) {
+	ctx := context.Background()
+	f := newFollowFixture(t)
+	contract := mustInsertID(t, f.db, "savingsContract", pgdoc.M{"status": billing.SavingsStatusPendingPayment, "billingProfileId": f.profile.ID,
+		"savingsPlanName": "Compute", "paidUpfront": true, "upfrontAmount": decimalOf(t, "960")})
+	amount := decimal.NewFromInt(960)
+	for _, id := range []string{contract, ""} {
+		out, err := f.funds.AddFunds(ctx, f.profile, payment.AddFundsRequest{Amount: &amount, PaymentGatewayID: "gw-bank", SavingsContractID: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bt, err := f.repo.BankTransferByID(ctx, out.ExternalPaymentID)
+		named, _ := bt["savingsContractId"].(string)
+		plan, _ := bt["savingsPlanName"].(string)
+		if err != nil || named != id || (plan == "Compute") != (id != "") {
+			t.Fatalf("the transfer for %q: %+v %v", id, bt, err)
+		}
+	}
+}
+
+// The deposit of a contract cannot be saved with its transfer: no transfer is listed or mailed, as an approval would give
+// credit for it. The next try works, and its approval starts the contract.
+func TestBankTransferIsNotListedWithoutItsDeposit(t *testing.T) {
+	ctx := context.Background()
+	f := newFollowFixture(t)
+	contract := mustInsertID(t, f.db, "savingsContract", pgdoc.M{"status": billing.SavingsStatusPendingPayment, "billingProfileId": f.profile.ID,
+		"savingsPlanName": "Compute", "paidUpfront": true, "upfrontAmount": decimalOf(t, "960")})
+	mails := 0
+	f.funds.SetNotifier(mailStep(func(string) { mails++ }))
+	if err := f.db.C("accountCreditTransaction").Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.Pool.Exec(ctx, `CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+CREATE TRIGGER refuse BEFORE UPDATE ON "accountCreditTransaction" FOR EACH ROW EXECUTE FUNCTION refuse()`); err != nil {
+		t.Fatal(err)
+	}
+	req := payment.AddFundsRequest{PaymentGatewayID: "gw-bank", SavingsContractID: contract}
+	if _, err := f.funds.AddFunds(ctx, f.profile, req); err == nil {
+		t.Fatal("the interrupted deposit succeeded")
+	}
+	listed, err := f.repo.ListBankTransfers(ctx, f.profile.ID)
+	if err != nil || len(listed) != 0 || mails != 0 {
+		t.Fatalf("listed %+v, %d mails: %v", listed, mails, err)
+	}
+	if n := f.count("accountCreditTransaction", pgdoc.M{"metadata.savingsContractId": contract}); n != 1 {
+		t.Fatalf("%d deposits name the contract from their first save, want 1", n)
+	}
+	if _, err := f.db.Pool.Exec(ctx, `DROP TRIGGER refuse ON "accountCreditTransaction"`); err != nil {
+		t.Fatal(err)
+	}
+	out, err := f.funds.AddFunds(ctx, f.profile, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if txn, err := f.repo.AccountCreditTransactionByID(ctx, out.TransactionID); err != nil || txn == nil || txn.ExternalID == "" || txn.ExternalID != out.ExternalPaymentID {
+		t.Fatalf("the deposit of transfer %q: %+v %v", out.ExternalPaymentID, txn, err)
+	}
+	if _, err := f.funds.ProcessBankTransfer(ctx, out.TransactionID, "APPROVED", ""); err != nil {
+		t.Fatal(err)
+	}
+	c, err := f.repo.SavingsContractByID(ctx, contract)
+	if err != nil || c == nil || c.Status != billing.SavingsStatusActive || f.count("accountCredit", pgdoc.M{}) != 0 {
+		t.Fatalf("after the approval: %+v %v", c, err)
+	}
 }

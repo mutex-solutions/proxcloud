@@ -101,7 +101,7 @@ func (r CloudRows) ResumeRow(ctx context.Context, l Lease, m Machine, b NetworkB
 	return err
 }
 
-// EndRow ends the charge at the first authorized return and archives the row, in the transaction of that checkpoint. It
+// EndRow ends the charge at a port fault or the first authorized return and archives the row, in the transaction of that checkpoint. It
 // does nothing on a repeat, or for a rental that was never delivered.
 func (r CloudRows) EndRow(ctx context.Context, l Lease, at time.Time) error {
 	if _, err := r.Cloud.DB().Tx(ctx); err != nil {

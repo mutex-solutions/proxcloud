@@ -279,7 +279,7 @@ function DepositCard({
         )}
 
         {/* Earlier transfers still awaiting the customer's "I have transferred" / our confirmation. */}
-        <PendingBankTransfers bp={bp} gateway={bankGw} currency={currency} exclude={bankResult?.externalPaymentId} />
+        <PendingBankTransfers bp={bp} gateways={gateways} currency={currency} exclude={bankResult?.externalPaymentId} />
 
         {newCardGws.length ? (
           <NewCardDepositDialog

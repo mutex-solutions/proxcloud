@@ -7,7 +7,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 )
 
-// A cancelled, expired or unpaid contract covering the cycle discounts nothing.
+// A cancelled, unpaid or early expired contract covering the cycle discounts nothing.
 func TestOnlyActiveContractsDiscount(t *testing.T) {
 	start := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	end := start.AddDate(0, 1, 0)
@@ -44,5 +44,22 @@ func TestUnpaidUpfrontContractDiscountsNothing(t *testing.T) {
 		if c.ID == "unpaid" {
 			t.Fatalf("the unpaid contract discounts: %+v", c)
 		}
+	}
+}
+
+// The term ends at midnight and the closing passes of its last month run after the contract was set to EXPIRED. One that
+// was set to EXPIRED before its end discounts nothing.
+func TestExpiredContractDiscountsItsLastCycle(t *testing.T) {
+	start := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	end := start.AddDate(0, 1, 0)
+	expired := func(id string, at time.Time) billing.SavingsContract {
+		return billing.SavingsContract{ID: id, Status: billing.SavingsStatusExpired, StartDate: &start, EndDate: &end, UpdatedAt: &at}
+	}
+	in := []billing.SavingsContract{expired("ended", end.Add(time.Millisecond)), expired("forced", end.Add(-time.Hour))}
+	if got := savingsAdjOf(in, start, end); len(got) != 1 || got[0].ID != "ended" {
+		t.Fatalf("discounting contracts in the last cycle = %+v", got)
+	}
+	if got := savingsAdjOf(in, end, end.AddDate(0, 1, 0)); len(got) != 0 {
+		t.Fatalf("discounting contracts after the term = %+v", got)
 	}
 }

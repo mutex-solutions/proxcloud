@@ -138,9 +138,21 @@ func (r *Repo) applySuspension(ctx context.Context, sp *SuspensionProcess, bp *B
 		return r.setFields(tc, bp, pgdoc.M{"status": status})
 	})
 	if err == nil && claimed {
-		bp.Status = status
+		bp.Status, sp.Status = status, SuspensionSuspended
 	}
 	return claimed, err
+}
+
+// endWarning resolves a warning as it was reviewed. It takes its turn with a suspension of the profile.
+func (r *Repo) endWarning(ctx context.Context, sp *SuspensionProcess) (ok bool, err error) {
+	err = r.profiles.DB().WithTx(ctx, func(tc context.Context) error {
+		if _, err := r.lockStatus(tc, sp.BillingProfileID); err != nil {
+			return err
+		}
+		ok, err = r.setSuspension(tc, sp, pgdoc.M{"status": SuspensionResolved})
+		return err
+	})
+	return ok, err
 }
 
 // setSuspension updates only the process the job reviewed. During a warning or resume an operator can suspend

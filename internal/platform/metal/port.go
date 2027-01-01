@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
 
@@ -227,8 +229,9 @@ type PortCheck struct {
 	Drift                    bool
 }
 
-// SavePort records a pass. Drift closes the port for good and quarantines the lease in the same commit. The answer is
-// the port as it is wanted now, which may have changed while the pass ran.
+// SavePort records a pass. Drift closes the port for good, quarantines the lease and ends the charge of a rental in the
+// same commit: a month that begins before the next sweep would be charged in full. It needs no rental job for that, as the
+// ports are watched without one too. The answer is the port as it is wanted now, which may have changed while the pass ran.
 func (s *Store) SavePort(ctx context.Context, id string, c PortCheck) (Port, error) {
 	l, err := s.Lease(ctx, id)
 	if err != nil {
@@ -254,6 +257,11 @@ wanted=CASE WHEN $7 THEN 'closed' ELSE wanted END WHERE lease_id=$1`, id, c.Seen
 		if c.Drift {
 			if err := quarantinePort(ctx, tx, l); err != nil {
 				return err
+			}
+			if l.Mode == Rental {
+				if err := s.endCharge(ctx, id, CloudRows{Cloud: cloud.NewRepo(s.db)}); err != nil {
+					return err
+				}
 			}
 		}
 		out, err = scanPort(tx.QueryRow(ctx, ports, id))

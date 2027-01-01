@@ -61,6 +61,9 @@ func (s *Service) ResolveByProfileID(ctx context.Context, profileID, timeUnit st
 		Catalog:        billingresource.Catalog(),
 	}
 
+	if err := s.settleRentalEnds(ctx, profileID, timeUnit); err != nil {
+		return req, err
+	}
 	projects, err := s.activeProjectsWithServices(ctx, profileID)
 	if err != nil {
 		return req, err

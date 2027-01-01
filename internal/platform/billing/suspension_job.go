@@ -351,21 +351,38 @@ func (j *SuspensionJob) ReviewBillingProfile(ctx context.Context, profile *Billi
 	if err != nil || proc == nil {
 		return err
 	}
-	if NoNewPayment(ctx) && proc.Status == SuspensionSuspended && proc.SuspendedBy != "" {
+	// A suspended profile whose process is still a warning was suspended through the Admin API before v0.20.0, which left
+	// no mark on the process.
+	unmarked := profile.Status == StatusSuspended && proc.Status == SuspensionInProgress
+	if NoNewPayment(ctx) && (unmarked || proc.Status == SuspensionSuspended && proc.SuspendedBy != "") {
 		return nil
 	}
-	if proc.Status == SuspensionSuspended {
-		if ok, err := j.repo.applySuspension(ctx, proc, profile, StatusActive); err != nil || !ok {
+	resume, ok := unmarked || proc.Status == SuspensionSuspended, false
+	if resume {
+		ok, err = j.repo.applySuspension(ctx, proc, profile, StatusActive)
+	} else {
+		ok, err = j.repo.endWarning(ctx, proc)
+	}
+	if err != nil {
+		return err
+	}
+	if !ok { // changed by an operator or a pass: judge what is there now, or this payment would end nothing
+		fresh, err := j.repo.FindByID(ctx, profile.ID)
+		if err != nil || fresh == nil {
 			return err
 		}
+		profile.Status = fresh.Status
+		return j.ReviewBillingProfile(ctx, profile)
+	}
+	if resume {
 		resumeClouds(ctx, j.clouds, profile.ID, j.log)
 		j.log.Info("resumed billing profile (auto)", "id", profile.ID)
 		notify(ctx, j.notifier, "notify_customer_is_resumed", profile, map[string]any{
 			"fullName": profileFullName(profile),
 		})
-	}
-	if ok, err := j.repo.setSuspension(ctx, proc, pgdoc.M{"status": SuspensionResolved}); err != nil || !ok {
-		return err
+		if ok, err := j.repo.setSuspension(ctx, proc, pgdoc.M{"status": SuspensionResolved}); err != nil || !ok {
+			return err
+		}
 	}
 	// reviewBillingProfile → auditSystem(UNSUSPEND, ORGANIZATION, {billingProfile}).
 	j.auditEvent(audit.ActionUnsuspend, proc.ID, profile, nil)
