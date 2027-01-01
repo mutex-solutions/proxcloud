@@ -3,6 +3,7 @@ package billingresource
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -26,6 +27,17 @@ func TestVolumeBackedServerDoesNotBillFlavorRootDisk(t *testing.T) {
 	got := (&ServerProvider{}).instanceBR(cr, false)
 	if got == nil || got.Values["root_disk_gb"] != 0 {
 		t.Fatalf("root_disk_gb = %#v, want 0 for a volume-backed root", got)
+	}
+}
+
+func TestServerNetworkSpeedIsNotBilled(t *testing.T) {
+	server := map[string]any{"status": "ACTIVE", "name": "web"}
+	row := &cloud.CloudResource{Data: map[string]any{"server": server, "flavorName": "small"}}
+	p := &ServerProvider{}
+	before := p.instanceBR(row, false)
+	row.Data["pveNetworkSpeed"], server["networkMbps"] = "100", 100
+	if after := p.instanceBR(row, false); !maps.Equal(before.Values, after.Values) {
+		t.Fatalf("speed changed billing: %v", after.Values)
 	}
 }
 

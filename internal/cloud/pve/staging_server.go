@@ -50,6 +50,10 @@ func (m *Staging) ConfigureServer(ctx context.Context, req CreateServerReq, ipco
 		if mac != "" {
 			nic += "=" + mac
 		}
+		net0, err := m.Service.newServerNIC(ctx, req, nic)
+		if err != nil {
+			return err
+		}
 		v.Task = StagingTask{Action: "configure"}
 		if err := m.begin(ctx, v, cfg); err != nil {
 			return err
@@ -58,7 +62,7 @@ func (m *Staging) ConfigureServer(ctx context.Context, req CreateServerReq, ipco
 			"digest": cfg.Str("digest"), "name": req.Name, "boot": "order=virtio0", "agent": "1",
 			"cores": strconv.Itoa(req.Spec.VCPUs), "memory": strconv.Itoa(req.Spec.RAMMb),
 			"tags": JoinTags(req.vmTags(), TagMoved, v.Tag), "ipconfig0": ipconfig,
-			"net0": nic + ",bridge=" + req.Bridge + ",firewall=1",
+			"net0": net0,
 		})
 		if err := m.submitted(ctx, up, err); err != nil {
 			return err

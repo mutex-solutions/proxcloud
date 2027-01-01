@@ -301,11 +301,15 @@ func (h *Handler) flavorsAll(w http.ResponseWriter, r *http.Request) {
 				if name == "" {
 					name = fls[i].Slug
 				}
-				out = append(out, map[string]any{
+				row := map[string]any{
 					"id": fls[i].Slug, "name": name, "vcpus": fls[i].VCPUs,
 					"ram": fls[i].RAMMb, "disk": fls[i].DiskGb,
 					"extraSpecs": fls[i].ExtraSpecs(),
-				})
+				}
+				if speed := fls[i].NetworkMbps; speed != nil && *speed > 0 {
+					row["networkMbps"] = *speed
+				}
+				out = append(out, row)
 			}
 		}
 	}

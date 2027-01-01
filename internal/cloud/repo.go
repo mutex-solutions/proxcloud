@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -573,6 +574,26 @@ func (r *Repo) SetBackupRestoreProof(ctx context.Context, res *CloudResource, pr
 // task, whatever clock stamped the row last); a sync carries it over (pve.CarryServerFault).
 func (r *Repo) SetServerFault(ctx context.Context, id, task, message string) (bool, error) {
 	return r.resources.SetFieldsOne(ctx, pgdoc.M{"_id": id, "powerTask": task}, pgdoc.M{"data.server.fault": map[string]any{"message": message}}, nil)
+}
+
+// SetNetworkSpeed updates only the two speed observations on the identified VM's server row. Empty removes both.
+func (r *Repo) SetNetworkSpeed(ctx context.Context, rowID, vmUUID, observed string) (bool, error) {
+	if vmUUID == "" {
+		return false, nil
+	}
+	set := pgdoc.M{}
+	var unset []string
+	if observed == "" {
+		unset = append(unset, "data.pveNetworkSpeed")
+	} else {
+		set["data.pveNetworkSpeed"] = observed
+	}
+	if n, err := strconv.Atoi(observed); err == nil && n > 0 {
+		set["data.server.networkMbps"] = n
+	} else {
+		unset = append(unset, "data.server.networkMbps")
+	}
+	return r.resources.SetFieldsOne(ctx, pgdoc.M{"_id": rowID, "type": TypeServer, "data.pveUUID": vmUUID}, set, unset)
 }
 
 // SetPowerTask records task ("" for a no-op: unset) as the last accepted power task of a server row, by its id, and

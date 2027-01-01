@@ -144,7 +144,7 @@ func TestMediaCatalogCannotBeSelectedForNewInstall(t *testing.T) {
 
 func TestMediaInstallReadbackNeverUndoesNamedVM(t *testing.T) {
 	b := &buildCluster{}
-	cfg, published, err := runMediaInstall(t, b, false)
+	cfg, published, err := runMediaInstall(t, b, false, nil)
 	var left *VMLeftError
 	if !errors.As(err, &left) || !published || b.started != 1 || b.deleted != 0 || b.stopped != 0 {
 		t.Fatalf("err=%v, published=%v, started=%d deleted=%d stopped=%d", err, published, b.started, b.deleted, b.stopped)
@@ -156,7 +156,7 @@ func TestMediaInstallReadbackNeverUndoesNamedVM(t *testing.T) {
 
 func TestMediaInstallNeverStartsWithAnotherBootOrder(t *testing.T) {
 	b := &buildCluster{}
-	cfg, published, err := runMediaInstall(t, b, true)
+	cfg, published, err := runMediaInstall(t, b, true, nil)
 	if err == nil || published || b.started != 0 {
 		t.Fatalf("err=%v, published=%v, started=%d, boot=%q", err, published, b.started, cfg.Str("boot"))
 	}
@@ -165,7 +165,7 @@ func TestMediaInstallNeverStartsWithAnotherBootOrder(t *testing.T) {
 // runMediaInstall creates a server from an ISO on a node that stores the boot
 // order as Proxmox does at its worst: a new CD in a call puts the old order
 // plus that CD over the order the call asks for. ignoreBoot keeps it for ever.
-func runMediaInstall(t *testing.T, b *buildCluster, ignoreBoot bool) (VMConfig, bool, error) {
+func runMediaInstall(t *testing.T, b *buildCluster, ignoreBoot bool, speeds func(context.Context) (SpeedLookup, error)) (VMConfig, bool, error) {
 	t.Helper()
 	cfg := VMConfig{"digest": "digest", "smbios1": "uuid=known-uuid", "scsi0": "disk:vm-500-disk-0,size=20G"}
 	var recorded, published bool
@@ -211,6 +211,7 @@ func runMediaInstall(t *testing.T, b *buildCluster, ignoreBoot bool) (VMConfig, 
 		return nil
 	}
 	req.Publish = func(context.Context) error { published = true; return nil }
+	s.NetworkSpeeds = speeds
 	_, err := s.CreateServer(t.Context(), req)
 	return cfg, published, err
 }

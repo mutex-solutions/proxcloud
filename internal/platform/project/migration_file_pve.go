@@ -89,6 +89,7 @@ func (m *Migration) planFiles(keys *textcrypt.BlobKeys, data map[string]any) ([]
 			Start    *bool        `json:"start"`
 		} `json:"import"`
 	}
+	delete(data, "networkMbps") // read-only, as on a create from an image
 	b, err := json.Marshal(data)
 	if err != nil || json.Unmarshal(b, &request, json.RejectUnknownMembers(true)) != nil || len(request.Import.Disks) < 1 || len(request.Import.Disks) > 16 || len(request.NetworkIDs)+len(request.NICs) != 1 || request.Flavor == "" {
 		return nil, httpx.BadRequest("Choose a CPU flavor, one private network and 1 to 16 disk files instead of an image")

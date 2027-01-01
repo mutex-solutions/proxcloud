@@ -6,11 +6,14 @@ package admin
 // side. Gate: admin:service:manage (flavors are provider-shaping config).
 
 import (
+	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pveflavor"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -41,22 +44,55 @@ func (h *Handler) pveFlavorList(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
+	counts := h.networkServers(r.Context(), fls)
+	type row struct {
+		pveflavor.Flavor
+		NetworkServers *project.NetworkServers `json:"networkServers,omitempty"`
+	}
 	out := make([]any, len(fls))
 	for i := range fls {
-		out[i] = fls[i]
+		o := row{Flavor: fls[i]}
+		if n := counts[fls[i].Slug]; counts != nil && fls[i].NetworkMbps != nil {
+			o.NetworkServers = &n
+		}
+		out[i] = o
 	}
 	httpx.List(w, r, out)
+}
+
+// networkServers counts the servers of the flavors with a network speed: nil without such a flavor, and after a failed
+// count, which does not keep the catalog from opening.
+func (h *Handler) networkServers(ctx context.Context, fls []pveflavor.Flavor) map[string]project.NetworkServers {
+	speeds := map[string]int{}
+	for _, f := range fls {
+		if f.NetworkMbps != nil {
+			speeds[f.Slug] = *f.NetworkMbps
+		}
+	}
+	if len(speeds) == 0 || h.cloud == nil {
+		return nil
+	}
+	counts, err := project.NetworkSpeedServers(ctx, h.cloud.DB(), speeds)
+	if err != nil {
+		slog.Warn("flavors: count the servers that follow a network speed", "err", err)
+		return nil
+	}
+	return counts
 }
 
 func (h *Handler) pveFlavorUpsert(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, "admin:service:manage") || !h.pveFlavorsReady(w) {
 		return
 	}
-	var f pveflavor.Flavor
-	if err := json.NewDecoder(r.Body).Decode(&f); err != nil {
+	var body struct {
+		pveflavor.Flavor
+		DeletedAt json.RawMessage `json:"deletedAt"` // only DELETE can set this
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
+	f := body.Flavor
 	// PUT names the slug in the path; a mismatched body slug is a client bug.
 	if slug := chi.URLParam(r, "slug"); slug != "" {
 		if f.Slug == "" {

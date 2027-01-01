@@ -13,6 +13,8 @@ import (
 )
 
 func (h *Handler) routeCloudResourceMut(r chi.Router) {
+	r.Get("/cloud-resource/{id}/network-speed", h.getNetworkSpeed)
+	r.Put("/cloud-resource/{id}/network-speed", h.putNetworkSpeed)
 	r.Post("/cloud-resource/{id}/sync", h.cloudResourceSync)
 	r.Delete("/cloud-resource/{id}", h.cloudResourceDelete)
 }

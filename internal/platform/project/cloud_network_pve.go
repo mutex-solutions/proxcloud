@@ -771,11 +771,7 @@ func (h *Handler) pvePlugPublic(ctx context.Context, ps *pve.Service, es *extern
 		return ip, seeded && changed, nil
 	}
 	fresh := ip == nil
-	if fresh {
-		if ip, err = h.pveTakePublicIP(ctx, proj, es, cr.ExternalID, pn, h.publicIPs.Allocate); err != nil {
-			return nil, false, err
-		}
-	} else {
+	if !fresh {
 		if ip.NetworkID != netID {
 			return nil, false, httpx.NewError(409, 409, "Server already has a public network — detach it first")
 		}
@@ -791,6 +787,15 @@ func (h *Handler) pvePlugPublic(ctx context.Context, ps *pve.Service, es *extern
 			return nil, false, httpx.NewError(409, 409, "The server is already attached to this public network, with address "+ip.IP)
 		}
 	}
+	nic, err := ps.NewNIC(ctx, proj.ID, vm.Node, vm.VMID, pve.MediaNIC(vm.Tags)+",bridge="+netID+",firewall=1")
+	if err != nil {
+		return nil, false, pveVolumeErr(err)
+	}
+	if fresh {
+		if ip, err = h.pveTakePublicIP(ctx, proj, es, cr.ExternalID, pn, h.publicIPs.Allocate); err != nil {
+			return nil, false, err
+		}
+	}
 	// Anti-spoof first (VMs made before the firewall default get it here), then
 	// pin net1 to its /32, then plug the NIC: it never comes up unfiltered.
 	// Lab-verified (PVE 9.2): the NIC hot-plugs, but ipconfig1 reaches the guest only when
@@ -803,7 +808,7 @@ func (h *Handler) pvePlugPublic(ctx context.Context, ps *pve.Service, es *extern
 		ipcfg += ",gw=" + pn.Gateway
 	}
 	cfgParams := map[string]string{
-		"net1":      pve.MediaNIC(vm.Tags) + ",bridge=" + netID + ",firewall=1",
+		"net1":      nic,
 		"ipconfig1": ipcfg,
 	}
 	if net0IP != nil && pn.Gateway != "" {

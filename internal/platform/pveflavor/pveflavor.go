@@ -25,6 +25,8 @@ type Flavor struct {
 	StorageProfile string     `json:"storageProfile,omitempty"`
 	GPUModel       string     `json:"gpuModel,omitempty"` // normalized alias ("nvidia-4090")
 	GPUCount       int        `json:"gpuCount,omitempty"`
+	NetworkMbps    *int       `json:"networkMbps,omitempty"` // nil leaves hand-set rates alone; 0 removes the limit
+	DeletedAt      *time.Time `json:"deletedAt,omitempty"`
 	Active         bool       `json:"active"`
 	OrderNumber    int        `json:"orderNumber,omitempty"`
 	CreatedAt      *time.Time `json:"createdAt,omitempty"`
@@ -44,6 +46,9 @@ func (f *Flavor) Validate() error {
 	}
 	if f.DiskGb < 0 || f.GPUCount < 0 {
 		return fmt.Errorf("diskGb and gpuCount cannot be negative")
+	}
+	if f.NetworkMbps != nil && (*f.NetworkMbps < 0 || *f.NetworkMbps > 100000) {
+		return fmt.Errorf("networkMbps must be between 0 and 100000")
 	}
 	if (f.GPUModel == "") != (f.GPUCount == 0) {
 		return fmt.Errorf("gpuModel and gpuCount go together")
@@ -67,21 +72,25 @@ func (f *Flavor) LiveShape(serviceID, region string) map[string]any {
 	if name == "" {
 		name = f.Slug
 	}
+	data := map[string]any{
+		"id":          f.Slug,
+		"name":        name,
+		"vcpus":       f.VCPUs,
+		"ram":         f.RAMMb,
+		"disk":        f.DiskGb,
+		"ephemeral":   0,
+		"swap":        0,
+		"extra_specs": f.ExtraSpecs(),
+	}
+	if f.NetworkMbps != nil && *f.NetworkMbps > 0 {
+		data["networkMbps"] = *f.NetworkMbps
+	}
 	return map[string]any{
 		"externalId": f.Slug,
 		"serviceId":  serviceID,
 		"region":     region,
 		"type":       "SERVER",
-		"data": map[string]any{
-			"id":          f.Slug,
-			"name":        name,
-			"vcpus":       f.VCPUs,
-			"ram":         f.RAMMb,
-			"disk":        f.DiskGb,
-			"ephemeral":   0,
-			"swap":        0,
-			"extra_specs": f.ExtraSpecs(),
-		},
+		"data":       data,
 	}
 }
 
@@ -104,14 +113,41 @@ func (r *Repo) Save(ctx context.Context, f *Flavor) error {
 		now := time.Now().UTC()
 		f.CreatedAt = &now
 	}
-	return r.col.Upsert(ctx, f.ID, f)
+	return r.change(ctx, f.Slug, func(ctx context.Context, old Flavor) error {
+		f.DeletedAt = nil
+		if f.NetworkMbps == nil {
+			f.NetworkMbps = old.NetworkMbps
+			if old.DeletedAt != nil {
+				f.NetworkMbps = new(int) // a reused slug starts without the former limit
+			}
+		}
+		return r.col.Upsert(ctx, f.ID, f)
+	})
+}
+
+// Serialize the read and write even when this is the first save of a slug.
+func (r *Repo) change(ctx context.Context, slug string, write func(context.Context, Flavor) error) error {
+	if err := r.Ensure(ctx); err != nil {
+		return err
+	}
+	db := r.col.DB()
+	return db.WithTx(ctx, func(ctx context.Context) error {
+		if err := db.LockXact(ctx, "flavor/"+slug); err != nil {
+			return err
+		}
+		var old Flavor
+		if _, err := r.col.Get(ctx, slug, &old); err != nil {
+			return err
+		}
+		return write(ctx, old)
+	})
 }
 
 // Get loads one flavor by slug (nil when absent).
 func (r *Repo) Get(ctx context.Context, slug string) (*Flavor, error) {
 	var f Flavor
 	found, err := r.col.Get(ctx, slug, &f)
-	if err != nil || !found {
+	if err != nil || !found || f.DeletedAt != nil {
 		return nil, err
 	}
 	return &f, nil
@@ -120,7 +156,7 @@ func (r *Repo) Get(ctx context.Context, slug string) (*Flavor, error) {
 // List returns the whole catalog (activeOnly filters client-facing reads).
 func (r *Repo) List(ctx context.Context, activeOnly bool) ([]Flavor, error) {
 	var out []Flavor
-	filter := pgdoc.M{}
+	filter := pgdoc.M{"deletedAt": nil}
 	if activeOnly {
 		filter["active"] = true
 	}
@@ -130,9 +166,30 @@ func (r *Repo) List(ctx context.Context, activeOnly bool) ([]Flavor, error) {
 	return out, nil
 }
 
-// Delete removes a flavor (idempotent). Existing VMs keep billing by their tag —
-// the flavor block is denormalized onto the VM at create time.
+// Delete removes a flavor from the catalog. Keep a managed speed for VMs still carrying the tag.
 func (r *Repo) Delete(ctx context.Context, slug string) error {
-	_, err := r.col.DeleteByID(ctx, slug)
-	return err
+	return r.change(ctx, slug, func(ctx context.Context, old Flavor) error {
+		if old.DeletedAt != nil {
+			return nil
+		}
+		if old.NetworkMbps == nil {
+			_, err := r.col.DeleteByID(ctx, slug)
+			return err
+		}
+		_, err := r.col.SetByID(ctx, slug, pgdoc.M{"active": false, "deletedAt": time.Now().UTC()}, nil)
+		return err
+	})
+}
+
+// Speeds includes inactive and deleted flavors, and explicit zeroes.
+func (r *Repo) Speeds(ctx context.Context) (map[string]int, error) {
+	var flavors []Flavor
+	if err := r.col.Find(ctx, pgdoc.M{"networkMbps": pgdoc.M{"$ne": nil}}, &flavors); err != nil {
+		return nil, err
+	}
+	out := make(map[string]int, len(flavors))
+	for _, f := range flavors {
+		out[f.Slug] = *f.NetworkMbps
+	}
+	return out, nil
 }

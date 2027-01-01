@@ -483,16 +483,26 @@ func (s *Service) reconcileMedia(ctx context.Context, project string, vm *Cluste
 	return nil
 }
 
+// HoldServer takes the admission lock that customer actions on a server and its migration run under, across replicas.
+// The work ends with the release or with the lock. It is not re-entrant: nothing inside such an action may call it.
+// A queued rebuild works outside it and has a row of its own.
+func (s *Service) HoldServer(ctx context.Context, vmid int, wait time.Duration) (work context.Context, release func(), held bool, err error) {
+	if s.FirewallLock == nil {
+		return nil, nil, false, conflictf("Server admission is unavailable")
+	}
+	return s.FirewallLock(ctx, "pve-rebuild-admission/"+s.ServiceID+"/"+strconv.Itoa(vmid), time.Minute, wait)
+}
+
 // Migration is an admin operation, outside the project HTTP action handler.
 // Join its renewable admission lock rather than using a second lock namespace.
 func (s *Service) migrationAdmission(ctx context.Context, vmid int) (context.Context, func(), error) {
 	if s.Media == nil {
 		return ctx, func() {}, nil
 	}
+	work, release, held, err := s.HoldServer(ctx, vmid, time.Minute)
 	if s.FirewallLock == nil {
-		return nil, nil, conflictf("Server admission is unavailable")
+		return nil, nil, err
 	}
-	work, release, held, err := s.FirewallLock(ctx, "pve-rebuild-admission/"+s.ServiceID+"/"+strconv.Itoa(vmid), time.Minute, time.Minute)
 	if err != nil || !held {
 		return nil, nil, conflictf("Another server operation is in progress")
 	}

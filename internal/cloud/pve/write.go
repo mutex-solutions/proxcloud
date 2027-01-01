@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"net/url"
 	"reflect"
@@ -196,9 +197,12 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 			return nil
 		}
 	}
+	net0, err := s.newServerNIC(ctx, req, MediaNIC(req.vmTags()))
+	if err != nil {
+		return nil, err
+	}
 	var vmid int
 	var upid UPID
-	var err error
 	if req.Install != nil {
 		vmid, upid, err = s.blankInstall(ctx, req, clone)
 	} else {
@@ -297,7 +301,7 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 		params["cipassword"] = req.Password
 	}
 	if req.Bridge != "" {
-		params["net0"] = MediaNIC(req.vmTags()) + ",bridge=" + req.Bridge + ",firewall=1"
+		params["net0"] = net0
 	}
 	if req.Install != nil {
 		if err := req.SourceOK(ctx); err != nil {
@@ -663,6 +667,7 @@ func (s *Service) readBackServer(ctx context.Context, node string, vmid int, req
 	}
 	r := ClusterResource{
 		VMID: vmid, Name: st.Name, Node: node, Status: st.Status, Lock: st.Lock,
+		Pool:   s.PoolFor(req.ProjectID),
 		Tags:   req.vmTags(),
 		MaxCPU: float64(req.Spec.VCPUs), MaxMem: int64(req.Spec.RAMMb) << 20,
 		MaxDisk: int64(req.Spec.DiskGb) << 30,
@@ -676,6 +681,7 @@ func (s *Service) readBackServer(ctx context.Context, node string, vmid int, req
 	now := nowUTC()
 	data := s.ReadServerData(ctx, r)
 	s.StampMedia(ctx, r, data)
+	s.StampNetworkSpeed(ctx, r, nil, data)
 	if req.GPU != nil {
 		data["server"].(map[string]any)["gpu"] = req.GPU
 	}
@@ -1356,6 +1362,30 @@ func (s *Service) ResizeServer(ctx context.Context, projectID, externalID string
 			return conflictf("The server's host does not have enough free RAM for this size. Choose a smaller size or ask your operator")
 		}
 	}
+	// Read policy before even the disk grow. Rebuild the tags again after shutdown
+	// so an unrelated tag added in the meantime survives the config write.
+	tagsForSize := func(cfg VMConfig) string {
+		var tags []string
+		for _, t := range strings.Split(cfg.Str("tags"), ";") {
+			if t != "" && !strings.HasPrefix(t, tagFlavorPref) {
+				tags = append(tags, t)
+			}
+		}
+		return JoinTags(append(tags, FlavorTag(spec.Slug))...)
+	}
+	lookup, err := s.speeds(ctx)
+	if err != nil {
+		return err
+	}
+	var speed *int
+	if lookup != nil {
+		uuid := vmConfigUUID(live)
+		previous := lookup(projectID, vm.VMID, uuid, live.Str("tags"))
+		speed = lookup(projectID, vm.VMID, uuid, tagsForSize(live))
+		if speed == nil && previous != nil {
+			speed = new(int) // leaving a managed flavor must not leave its limit behind
+		}
+	}
 	// Grow first: an unverified/full storage must not stop the VM or change its
 	// flavor. ExtendVolume joins this holder session and preserves R1 intent and
 	// effect checks; failures (including uncertain backend effects) propagate.
@@ -1406,29 +1436,34 @@ func (s *Service) ResizeServer(ctx context.Context, projectID, externalID string
 			return fmt.Errorf("pve resize: shutdown: %w", err)
 		}
 	}
-	// Swap the flavor tag in place; other tags survive.
 	var resizedTags string
+	var cards map[string]string
 	cfg, err = s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
 	if err == nil && HasTag(vm.Tags, TagGateway) {
 		if err := sameVM(ctx, vm, cfg); err != nil {
 			return err
 		}
 	}
+	if err == nil && speed != nil && vmConfigUUID(cfg) != vmConfigUUID(live) {
+		return ErrOtherVM
+	}
 	if err == nil {
-		var tags []string
-		for _, t := range strings.Split(cfg.Str("tags"), ";") {
-			if t != "" && !strings.HasPrefix(t, tagFlavorPref) {
-				tags = append(tags, t)
-			}
-		}
-		resizedTags = JoinTags(append(tags, FlavorTag(spec.Slug))...)
-		var up UPID
-		up, err = s.C.SetVMConfig(ctx, vm.Node, vm.VMID, map[string]string{
+		resizedTags = tagsForSize(cfg)
+		params := map[string]string{
 			"cores":  strconv.Itoa(spec.VCPUs),
 			"memory": strconv.Itoa(spec.RAMMb),
 			"tags":   resizedTags,
 			"digest": cfg.Str("digest"),
-		})
+		}
+		if speed != nil {
+			cards, err = speedParams(cfg, *speed)
+			if err != nil {
+				slog.Warn("pve resize: leaving network cards unchanged", "vmid", vm.VMID, "err", err)
+			}
+			maps.Copy(params, cards)
+		}
+		var up UPID
+		up, err = s.C.SetVMConfig(ctx, vm.Node, vm.VMID, params)
 		if err == nil {
 			err = s.C.WaitTask(ctx, up)
 		}
@@ -1467,6 +1502,16 @@ func (s *Service) ResizeServer(ctx context.Context, projectID, externalID string
 			for k, value := range old {
 				if value == "" {
 					unset = append(unset, k)
+				}
+			}
+			// Undo only our rate, on the card as it is now. Never replay an old NIC string.
+			for key, written := range cards {
+				val := now.Str(key)
+				rate, had := nicRate(val)
+				sent, set := nicRate(written)
+				if rate == sent && had == set && nicBridge(val) != "" && nicMAC(val) != "" {
+					previous, _ := nicRate(cfg.Str(key))
+					old[key] = nicWithRate(val, previous)
 				}
 			}
 			old["digest"] = now.Str("digest")

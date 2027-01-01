@@ -41,6 +41,7 @@ type gpuFake struct {
 	listed, nodes, task, posted func()
 	back                        string   // hostpci0 in the backup and the snapshot of a VM
 	archiveUUID                 string   // optional UUID in a legacy backup
+	nic, archiveNIC, startedNIC string   // optional card, the archived card, and the card at start
 	id, model                   string   // the PCI id of the cards ("" = 10de:2204) and the name the node has for them
 	ids                         []string // ids of the next reads of the mappings, one each, before id
 	far                         string   // the PCI id of each mapping's entry on another node, pve2 ("" = there is none)
@@ -89,6 +90,9 @@ func (f *gpuFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if f.vms[101] == cutDown {
 			f.vms[101] = f.back
+			if f.archiveNIC != "" {
+				f.nic = f.archiveNIC
+			}
 		}
 		say(map[string]any{"status": "stopped", "exitstatus": "OK"})
 	case p == "/nodes/pve1/storage/nas/content":
@@ -97,6 +101,9 @@ func (f *gpuFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		cfg := "scsi0: local:vm-disk-0,size=10G\nhostpci0: " + f.back + "\n"
 		if f.archiveUUID != "" {
 			cfg += "smbios1: uuid=" + f.archiveUUID + "\n"
+		}
+		if f.archiveNIC != "" {
+			cfg += "net0: " + f.archiveNIC + "\n"
 		}
 		say(cfg)
 	case r.Method == http.MethodPost && p == "/nodes/pve1/qemu":
@@ -181,10 +188,23 @@ func (f *gpuFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			rows = append(rows, map[string]any{"type": "qemu", "vmid": id, "node": "pve1", "pool": "pc-p1", "name": fmt.Sprint("g-", id), "status": "running"})
 		}
 		say(rows)
+	case f.nic != "" && r.Method == http.MethodPost && p == "/nodes/pve1/qemu/101/config" && r.FormValue("net0") != "":
+		if r.FormValue("digest") != f.nic {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		f.nic = r.FormValue("net0")
+		say(upid)
+	case f.nic != "" && r.Method == http.MethodPost && p == "/nodes/pve1/qemu/101/status/start":
+		f.startedNIC = f.nic
+		say(upid)
 	case r.Method == http.MethodGet && strings.HasSuffix(p, "/config") && strings.HasPrefix(p, "/nodes/pve1/qemu/"):
 		var id int
 		_, _ = fmt.Sscanf(p, "/nodes/pve1/qemu/%d/config", &id)
 		cfg := map[string]any{"scsi0": "local:vm-disk-0,size=10G", "smbios1": fmt.Sprintf("uuid=11111111-1111-4111-8111-%012d", id)}
+		if id == 101 && f.nic != "" {
+			cfg["net0"], cfg["digest"] = f.nic, f.nic
+		}
 		if id == 9000 {
 			cfg["template"] = 1
 		}
@@ -298,9 +318,12 @@ func TestServerCreatePlacesGPUs(t *testing.T) {
 		ids    string
 		groups string
 	}{{3, "gpu-85 gpu-86 gpu-87", "[[0 1 2]]"}, {4, "gpu-03 gpu-04 gpu-85 gpu-86", "[[0 1] [2 3]]"}} {
-		plan, release, err := create(tt.n, nil)
+		plan, release, err := create(tt.n, map[string]any{"networkMbps": 999})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if doc, err := json.Marshal(plan); err != nil || strings.Contains(strings.ToLower(string(doc)), "networkmbps") {
+			t.Fatalf("customer network speed reached the create job: %v", err)
 		}
 		if got := strings.Join(plan.Req.GPUMappingIDs, " "); got != tt.ids || fmt.Sprint(plan.Req.GPU["groups"]) != tt.groups {
 			t.Fatalf("%d GPUs: %s, %v", tt.n, got, plan.Req.GPU)
@@ -721,6 +744,34 @@ func TestNoServerGoesBackToAKubernetesGPU(t *testing.T) {
 				t.Errorf("%s, %s: %d holds %v", tt.when, action, n, err)
 			}
 		}
+	}
+}
+
+func TestRestoreKeepsOwnNetworkSpeed(t *testing.T) {
+	ctx := t.Context()
+	const uuid = "11111111-1111-4111-8111-000000000101"
+	const nic = "virtio=BC:24:11:00:00:01,bridge=v1,firewall=1"
+	fake := &gpuFake{vms: map[int]string{101: ""}, nic: nic + ",rate=23.841858", archiveNIC: nic + ",rate=11.920929"}
+	g := newGPUPortal(ctx, t, fake)
+	g.ps.NetworkSpeeds = NetworkSpeeds(g.db, g.h.pveFlavors, g.es.ID)
+	rec := serverSpeed{ID: speedID(g.es.ID, "101"), ServiceID: g.es.ID, ProjectID: "p1", ServerID: "101", VMUUID: uuid,
+		Mbps: 200, At: time.Now().UTC(), By: "operator"}
+	if err := speedStore(g.db).Upsert(ctx, rec.ID, rec); err != nil {
+		t.Fatal(err)
+	}
+	row, err := g.h.cloud.Insert(ctx, &cloud.CloudResource{ServiceID: g.es.ID, ProjectID: "p1", Type: cloud.TypeServer, ExternalID: "101",
+		Data: map[string]any{"pveUUID": uuid, "server": map[string]any{"name": "g", "status": "ACTIVE"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, r := httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil)
+	if !g.h.pveBackupAction(w, r, &user.User{ID: "u"}, g.proj, g.es, row, "RESTORE_BACKUP", map[string]any{"id": "nas:backup/a"}) || w.Code != http.StatusOK {
+		t.Fatal(w.Code, w.Body)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.startedNIC != nic+",rate=23.841858" {
+		t.Fatalf("restored server started with %q", fake.startedNIC)
 	}
 }
 

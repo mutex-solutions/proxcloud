@@ -30,6 +30,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
+	"github.com/mutex-solutions/proxcloud/internal/platform/pveflavor"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
@@ -45,8 +46,10 @@ type netPVE struct {
 	booting bool
 	waiting map[string]string
 	// onConfig, when set, is asked about each write of a config, without the lock held. True refuses the write.
-	onConfig func(form url.Values) bool
-	sdn      *sdnSite
+	onConfig          func(form url.Values) bool
+	sdn               *sdnSite
+	beforeConfigWrite func(int, map[string]string)
+	unreadable        int
 }
 
 func (f *netPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +60,21 @@ func (f *netPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch path {
+	case "/cluster/nextid":
+		text := r.URL.Query().Get("vmid")
+		id, _ := strconv.Atoi(text)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.vms[id] == nil {
+			write(text)
+		} else {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"errors": map[string]string{"vmid": "VM " + text + " already exists"}})
+		}
+		return
+	case "/nodes":
+		write([]any{map[string]any{"node": "n1", "status": "online", "maxcpu": 16, "maxmem": int64(48 << 30)}})
+		return
 	case "/cluster/firewall/options":
 		write(map[string]any{"enable": 1})
 		return
@@ -107,12 +125,31 @@ func (f *netPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case rest == "status/stop":
 		f.vms[id].power = "stopped"
 		write(fmt.Sprintf("UPID:n1:00000001:00000002:00000003:qmstop:%d:t@pve:", id))
+	case rest == "status/current" && r.Method == http.MethodGet:
+		vm := f.vms[id]
+		status, qmp := vm.power, vm.power
+		if status == "" || status == "paused" {
+			status = "running"
+		}
+		if qmp == "" {
+			qmp = status
+		}
+		write(map[string]any{"name": fmt.Sprintf("vm-%d", id), "tags": vm.tags, "lock": vm.lock,
+			"status": status, "qmpstatus": qmp, "cpus": 2, "maxmem": int64(2 << 30), "maxdisk": int64(8 << 30)})
 	case rest == "config" && r.Method == http.MethodGet:
+		if f.unreadable == id {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		out := map[string]any{"name": fmt.Sprintf("vm-%d", id), "smbios1": fmt.Sprintf("uuid=11111111-1111-4111-8111-%012d", id), "tags": f.vms[id].tags,
 			"template": 0, "scsi0": fmt.Sprintf("z:vm-%d-disk-0,size=8G", id)}
+		if lock := f.vms[id].lock; lock != "" {
+			out["lock"] = lock
+		}
 		for k, v := range cfg {
 			out[k] = v
 		}
+		out["digest"] = fmt.Sprint(f.vms[id].tags, cfg)
 		write(out)
 	case rest == "pending":
 		out := []any{}
@@ -121,6 +158,14 @@ func (f *netPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		write(out)
 	case rest == "config":
+		if hook := f.beforeConfigWrite; hook != nil {
+			f.beforeConfigWrite = nil
+			hook(id, cfg)
+		}
+		if d := r.PostForm.Get("digest"); d != "" && d != fmt.Sprint(f.vms[id].tags, cfg) {
+			write(fmt.Sprintf("UPID:n1:00000001:00000002:00000003:qmconfig:%d:stale@pve:", id))
+			return
+		}
 		for _, k := range strings.Split(r.PostForm.Get("revert"), ",") {
 			delete(f.waiting, k)
 		}
@@ -192,6 +237,7 @@ type restoredSite struct {
 	db  *pgdoc.DB
 	ips *project.PublicIPRepo
 	job *syncjob.Job
+	ps  *pve.Service
 	h   *project.Handler
 	do  func(method, projectID, path, body string) (int, string)
 }
@@ -231,11 +277,15 @@ func newRestoredSite(t *testing.T) *restoredSite {
 	pveFor := func(*externalservice.ExternalService) (*pve.Service, error) { return ps, nil }
 	ips := project.NewPublicIPRepo(db)
 	h.SetProxmox(pveFor)
+	flavors := pveflavor.New(db)
+	h.SetPVEFlavors(flavors)
+	ps.NetworkSpeeds = project.NetworkSpeeds(db, flavors, "s")
+	ps.FirewallLock = locks.HoldWork
 	h.SetSDNLock(locks)
 	h.SetPublicIPs(ips)
 	router := chi.NewRouter()
 	h.Routes(router)
-	s := &restoredSite{t: t, f: f, db: db, ips: ips, h: h,
+	s := &restoredSite{t: t, f: f, db: db, ips: ips, ps: ps, h: h,
 		job: syncjob.New(project.NewRepo(db), services, rows, nil).WithProxmoxFactory(pveFor).WithSDNLock(locks).WithAudit(audits).
 			WithPublicIPs(ips.ForProject, ips.ReleaseNIC).WithPublicIPInventory(ips),
 		do: func(method, projectID, path, body string) (int, string) {

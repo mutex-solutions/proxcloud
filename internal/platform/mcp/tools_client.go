@@ -220,7 +220,7 @@ var clientComputeTools = []toolDef{
 	listOf("list_load_balancers", "List the project's load balancers.", "LOAD_BALANCER"),
 	{
 		name:   "list_flavors",
-		desc:   "List the compute flavors (hardware sizes) available to the project. A flavor's id is the flavorId of create_server. One with a GPU says in gpuFor what can get it: server, kubernetes (a node group), both or none.",
+		desc:   "List the compute flavors (hardware sizes) available to the project. A flavor's id is the flavorId of create_server. When present, networkMbps limits each network card in each direction. One with a GPU says in gpuFor what can get it: server, kubernetes (a node group), both or none.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/cloud/action",
 		params: []param{projectID, computeServiceParam, {name: "action", in: "body", fixed: "LIST_FLAVORS"}},

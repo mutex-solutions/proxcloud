@@ -113,7 +113,7 @@ var adminPlatformTools = []toolDef{
 	},
 	{
 		name:   "list_live_flavors",
-		desc:   "The Proxmox flavor catalog (id, name, vcpus, ram, disk, extraSpecs — GPU flavors carry pci_passthrough:alias).",
+		desc:   "The Proxmox flavor catalog (id, name, vcpus, ram, disk, networkMbps when limited, extraSpecs — GPU flavors carry pci_passthrough:alias).",
 		method: "GET",
 		path:   "/api/v1/admin/flavor-categories/flavors",
 	},

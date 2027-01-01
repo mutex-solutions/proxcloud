@@ -181,6 +181,7 @@ func (s *Service) RollbackServerSnapshot(ctx context.Context, projectID, externa
 		return err
 	}
 	tagErr := s.keepProtectionTags(ctx, vm, cfg.Str("tags"))
+	s.speedBeforeStart(ctx, projectID, vm)
 	if err := s.beforeMediaStart(ctx, projectID, vm, true); err != nil {
 		return err
 	}
