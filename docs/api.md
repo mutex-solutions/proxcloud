@@ -2324,7 +2324,7 @@ the outbound rules of its security groups name leaves it, plus DNS.
   `SET_EGRESS_POLICY`, then start the server. A server set to `allow` is never
   read or written by the check. The check is skipped for a project whose server
   inventory is not trusted in that pass, which is the case while one of its
-  servers holds a VM id with an unknown seed record
+  servers has a start-up CD write without a known end
   ([server-seed-safety.md](server-seed-safety.md#operator-status-and-recovery)):
   its filtered servers are then neither read nor repaired, and keep the
   `egressEnforced` of their last check.

@@ -881,7 +881,7 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 			if errors.As(err, &untrusted) {
 				untrustedHere = true
 				markInventoryFailure(ctx, es.ID, p.ID)
-				j.log.Warn("syncjob: provider visibility unverified; cached inventory preserved, the error names the cause (docs/vm-inventory-safety.md)", "project", p.ID, "serviceId", es.ID, "region", region, "type", prov.Type(), "err", err)
+				j.log.Warn("syncjob: provider inventory unverified; cached inventory preserved, the error names the cause (docs/vm-inventory-safety.md)", "project", p.ID, "serviceId", es.ID, "region", region, "type", prov.Type(), "err", err)
 			} else if errors.Is(err, errNetworkChanging) {
 				j.log.Info("syncjob: networks left for the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
 			} else {

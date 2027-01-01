@@ -25,11 +25,12 @@ Every delete or empty-CD fallback goes through one gate:
    and verifies and records SHA-256 if the store lists it. Each scan must match this original evidence.
    Missing evidence or a different file at the same path requires operator inspection, not a new grace period.
 2. No uncertain upload/attach/delete task. Journal `mutationPending=true` is committed before mutation, and the
-   task Proxmox answers with is recorded for an upload and for a write to the VM's config. A request that Proxmox
+   task Proxmox answers with is recorded for an upload, for a write to the VM's config and for the removal of a CD. A request that Proxmox
    refuses (401, 403, or 400 with parameter errors) started no task and ends the fence at once. Sync ends the fence
    of a recorded task that has stopped once the original VM is proven gone, or, for a config write, once the unlocked
-   VM's config names the CD neither in effect nor as a pending change. This only lets the next seed of that VMID go on: the ISO stays until the other
-   conditions here hold. An answer that was lost, without a task, remains operator-reconciliation work, not a
+   VM's config names the CD neither in effect nor as a pending change. This only lets the next seed of that VM go on: the ISO stays until the other
+   conditions here hold. A removal touches the CD alone, so sync needs only the end of its task: it records the CD as
+   deleted or emptied, or starts the 24 hours again if the task failed. An answer that was lost, without a task, remains operator-reconciliation work, not a
    timer-based delete.
 3. Same site and storage definition as at creation. A named cluster must still have quorum and the same
    name, members and addresses. A standalone node has no cluster row. Both `/cluster/status` and `/nodes`
@@ -86,7 +87,10 @@ in two cases, and a holder that still runs then starts no further write:
   The API logs `ended the claim of an operation whose process is gone`.
 
 The claim of a server rebuild stays for the rebuild's next run. A claim with a write whose end is unknown stays for an
-operator. An unknown seed task also blocks other artifacts/generations of that VMID.
+operator. An unknown seed task also blocks the other CDs of the same VM, and the inventory of its project waits
+([vm-inventory-safety.md](vm-inventory-safety.md#a-start-up-cd-write-without-a-known-end)). It does not hold another VM that
+Proxmox gave the same number later: the journal records the SMBIOS UUID of the VM with the write. An entry without `vmUuid`
+holds every VM of its number, as before v0.20.0.
 A backup, a restore and a server's delete do not hold the lock or a claim while they run, so other servers' creates and
 deletes go on. The delete takes both only to release the server's own seed. A version before v0.20.0 held them for the
 complete action. A claim that such a version left ends in the second way at the first sync after the upgrade.
@@ -171,6 +175,14 @@ artifacts; it never inventories/adopts arbitrary `pcseed-*` files on a shared st
 - **Unknown mutation:** inspect the exact PVE task/actual+pending configs on the original cluster and all
   references. After proving every matching task finished and original ownership/backing unchanged, an
   operator may reconcile that artifact's `mutationPending` and status in the DB under the seed lock.
+  This lists the open writes for a VM number. One without a UUID holds each VM that gets the number:
+
+  ```sql
+  SELECT id, doc->>'vmUuid' AS vm, doc->>'projectId' AS project, doc->>'state' AS state, doc->>'volume' AS volume
+    FROM "pveSeedArtifact" WHERE doc->>'serverId' = '<number>' AND doc->>'mutationPending' = 'true'
+      AND doc->>'state' NOT IN ('deleted', 'emptied');
+  ```
+
   There is intentionally no automatic age-based escape or force-delete API.
 - **Stuck operation claim:** pause competing seed operations, prove the original process and all its PVE
   tasks have ended, then reconcile the exact `pveSeedOperation` row under the seed lock. Never clear a live

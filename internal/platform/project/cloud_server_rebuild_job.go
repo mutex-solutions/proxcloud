@@ -563,7 +563,7 @@ func (h *Handler) reseedRebuild(ctx context.Context, ps *pve.Service, es *extern
 		if cd.InstanceID == want {
 			return nil
 		}
-		unknown, err := repo.SettleSeed(ctx, ps.C, es.ID, b.ExternalID, seed.ID)
+		unknown, err := repo.SettleSeed(ctx, ps.C, es.ID, b.ExternalID, b.State.UUID, seed.ID)
 		if err != nil {
 			return err
 		}
@@ -572,7 +572,7 @@ func (h *Handler) reseedRebuild(ctx context.Context, ps *pve.Service, es *extern
 		}
 		seed.InstanceID, seed.Node = want, node
 		if err := h.pveWriteSeedLocked(ctx, ps, es, seed, ""); err != nil {
-			if unknown, uerr := repo.ServerMutationUnknown(ctx, es.ID, b.ExternalID); unknown || uerr != nil {
+			if unknown, uerr := repo.ServerMutationUnknown(ctx, es.ID, b.ExternalID, b.State.UUID); unknown || uerr != nil {
 				return errors.Join(err, uerr) // the next run looks at how that write ended
 			}
 			return gaveUp(ctx, err)

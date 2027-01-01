@@ -48,6 +48,12 @@ func vmInventoryError(typ, id, reason string, cause error) error {
 	return &cloud.InventoryUntrustedError{Type: typ, ExternalID: id, Reason: reason, Err: cause}
 }
 
+// seedMutationError: the provider shows the VM, but the seed journal has a write to its CD without an end.
+func seedMutationError(typ, id, reason string, cause error) error {
+	return &cloud.InventoryUntrustedError{Type: typ, ExternalID: id, Reason: reason, Err: cause,
+		Repair: "check the VM's pending entry in the seed journal (pveSeedArtifact)"}
+}
+
 type passReadsKey struct{}
 
 // passReads holds the answers one pass has read once (see WithPassReads).
@@ -307,6 +313,9 @@ func vmConfigUUID(cfg VMConfig) string {
 	return ""
 }
 
+// UUID is the SMBIOS UUID of the VM ("" = none set): the VM itself, where its number can be another VM's later.
+func (cfg VMConfig) UUID() string { return vmConfigUUID(cfg) }
+
 // KeepRowIdentity copies into fresh, a SERVER row's data built by ServerData, what only the sync reads from the VM's
 // config and stored already holds: the VM's smbios uuid, and the identity taken from `meta` for a VM without a stamp
 // tag. A refresh of the row after an action (or a look at the server) used to drop both until the next full sync:
@@ -539,9 +548,9 @@ func (v *vmInventory) verify(ctx context.Context, typ string, cached, listed []c
 			continue // not listed and not retired
 		}
 		if v.svc.SeedArtifacts != nil {
-			pending, err := v.svc.SeedArtifacts.ServerMutationUnknown(ctx, v.svc.ServiceID, strconv.Itoa(id))
+			pending, err := v.svc.SeedArtifacts.ServerMutationUnknown(ctx, v.svc.ServiceID, strconv.Itoa(id), vmRowUUID(cr))
 			if err != nil || pending {
-				return bad(cr.ExternalID, "unresolved seed mutation", err)
+				return seedMutationError(typ, cr.ExternalID, "unresolved seed mutation", err)
 			}
 		}
 		if cur := fresh[cr.ExternalID]; cur != nil {

@@ -4,6 +4,7 @@ package pve
 // replaced CD or removed project must not make a plaintext file unaccountable.
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -12,6 +13,8 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -49,6 +52,8 @@ type SeedArtifact struct {
 	UploadTask UPID `json:"uploadTask,omitempty"`
 	// The last write to the VM's config for this CD, while its end is not recorded.
 	ConfigTask UPID `json:"configTask,omitempty"`
+	// The task that deletes or empties the CD, while its end is not recorded.
+	RemoveTask UPID `json:"removeTask,omitempty"`
 	// The seed operation that the pending write belongs to: settle ends it together with that write.
 	Claim string `json:"claim,omitempty"`
 	// The file observed when the upload task completed, not just its reusable path.
@@ -294,8 +299,12 @@ func (r *SeedArtifactRepo) artifact(ctx context.Context, service, volume string)
 	}
 	return &a, nil
 }
+
+// status records why a CD waits. It writes nothing if another replica, after this one lost its lock, recorded how the
+// removal ended: a CD that is gone stays gone, and a write that is over needs no operator.
 func (r *SeedArtifactRepo) status(ctx context.Context, a *SeedArtifact, state, reason string, absent *time.Time) error {
-	_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"state": state, "lastReason": reason, "noRefsAt": absent}, nil)
+	_, err := r.col.SetFieldsOne(ctx, pgdoc.M{"_id": a.ID, "state": pgdoc.M{"$nin": []string{"deleted", "emptied"}}, "mutationPending": pgdoc.M{"$ne": !a.MutationPending}},
+		pgdoc.M{"state": state, "lastReason": reason, "noRefsAt": absent}, nil)
 	return err
 }
 
@@ -313,15 +322,19 @@ func (r *SeedArtifactRepo) deferRemoval(ctx context.Context, a *SeedArtifact, re
 
 // mutation records that a write to Proxmox is about to begin, or that its end is known. None begins under a claim
 // that another run took over (LockedBy). The task of an earlier write goes with it: it says nothing about this one.
+// The VM is recorded with the write: one without an end holds that VM alone, and not the next one with its number.
 func (r *SeedArtifactRepo) mutation(ctx context.Context, a *SeedArtifact, pending bool) error {
-	set, unset := pgdoc.M{"mutationPending": pending}, []string{"uploadTask", "configTask"}
+	set, unset := pgdoc.M{"mutationPending": pending}, []string{"uploadTask", "configTask", "removeTask"}
+	if pending && a.VMUUID != "" {
+		set["vmUuid"] = a.VMUUID
+	}
 	claim := ctx.Value(seedClaimKey{})
 	if pending && claim != nil {
 		set["claim"] = claim
 	} else {
 		unset = append(unset, "claim")
 	}
-	return r.db.WithTx(ctx, func(ctx context.Context) error {
+	err := r.db.WithTx(ctx, func(ctx context.Context) error {
 		if pending && claim != nil {
 			if err := r.db.LockXact(ctx, "pve-seed-claim:"+a.ServiceID); err != nil {
 				return err
@@ -337,6 +350,10 @@ func (r *SeedArtifactRepo) mutation(ctx context.Context, a *SeedArtifact, pendin
 		_, err := r.col.SetByID(ctx, a.ID, set, unset)
 		return err
 	})
+	if err == nil {
+		a.MutationPending = pending
+	}
+	return err
 }
 
 // deadClaimAfter is how long a claim is left alone before EndDeadClaim looks at it: longer than one seed takes.
@@ -381,7 +398,8 @@ func (r *SeedArtifactRepo) EndDeadClaim(ctx context.Context, service string) err
 // settle records that the write a names is over, which the caller proved, and ends the claim of the operation that began
 // it. A holder that still runs without its lock begins no write from then on (mutation); one that began another write
 // since the proof keeps both. A durable operation (LockedBy) keeps its claim, which its next run takes over.
-func (r *SeedArtifactRepo) settle(ctx context.Context, a *SeedArtifact) error {
+// state is that of the CD from then on ("" = as it was).
+func (r *SeedArtifactRepo) settle(ctx context.Context, a *SeedArtifact, state, reason string) error {
 	if err := r.operations.Ensure(ctx); err != nil {
 		return err
 	}
@@ -391,7 +409,7 @@ func (r *SeedArtifactRepo) settle(ctx context.Context, a *SeedArtifact) error {
 		}
 		var now SeedArtifact
 		if found, err := r.col.Get(ctx, a.ID, &now); err != nil || !found || !now.MutationPending ||
-			now.UploadTask != a.UploadTask || now.ConfigTask != a.ConfigTask || now.Claim != a.Claim {
+			now.UploadTask != a.UploadTask || now.ConfigTask != a.ConfigTask || now.RemoveTask != a.RemoveTask || now.Claim != a.Claim {
 			return err
 		}
 		if a.Claim != "" {
@@ -399,16 +417,21 @@ func (r *SeedArtifactRepo) settle(ctx context.Context, a *SeedArtifact) error {
 				return err
 			}
 		}
-		_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"mutationPending": false}, []string{"uploadTask", "configTask", "claim", "noRefsAt", "lastReason"})
-		return err
+		return r.ended(ctx, a, cmp.Or(state, now.State), reason)
 	})
+}
+
+func (r *SeedArtifactRepo) ended(ctx context.Context, a *SeedArtifact, state, reason string) error {
+	_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"mutationPending": false, "state": state, "lastReason": reason},
+		[]string{"uploadTask", "configTask", "removeTask", "claim", "noRefsAt"})
+	return err
 }
 
 // SettleSeed ends the writes that a dead run left to the CDs of a seed, where Proxmox shows how they ended. The caller
 // holds the claim, saw no task at work on the VM and took over the CD its config names. A CD that is uploaded but not
 // in the config was not attached: the write of the config carried a digest, so it cannot land after the next one.
-// unknown: an upload whose answer was lost, or another seed's write. An operator has to look at that.
-func (r *SeedArtifactRepo) SettleSeed(ctx context.Context, c *Client, service, server, seedID string) (unknown bool, err error) {
+// unknown: an upload whose answer was lost, or another seed's write, to the VM of uuid. An operator has to look at that.
+func (r *SeedArtifactRepo) SettleSeed(ctx context.Context, c *Client, service, server, uuid, seedID string) (unknown bool, err error) {
 	var rows []SeedArtifact
 	if err := r.col.Find(ctx, pgdoc.M{"serviceId": service, "serverId": server, "seedId": seedID, "mutationPending": true}, &rows); err != nil {
 		return false, err
@@ -431,7 +454,7 @@ func (r *SeedArtifactRepo) SettleSeed(ctx context.Context, c *Client, service, s
 			return false, err
 		}
 	}
-	return r.ServerMutationUnknown(ctx, service, server)
+	return r.ServerMutationUnknown(ctx, service, server, uuid)
 }
 func (r *SeedArtifactRepo) uploadStarted(ctx context.Context, a *SeedArtifact, up UPID) error {
 	_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"uploadTask": up, "vmUuid": a.VMUUID}, nil)
@@ -440,6 +463,11 @@ func (r *SeedArtifactRepo) uploadStarted(ctx context.Context, a *SeedArtifact, u
 
 func (r *SeedArtifactRepo) configStarted(ctx context.Context, a *SeedArtifact, up UPID) error {
 	_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"configTask": up}, nil)
+	return err
+}
+
+func (r *SeedArtifactRepo) removeStarted(ctx context.Context, a *SeedArtifact, up UPID) error {
+	_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"removeTask": up}, nil)
 	return err
 }
 
@@ -475,11 +503,16 @@ func (r *SeedArtifactRepo) Pending(ctx context.Context, service string, active .
 	return out, err
 }
 
-// ServerMutationUnknown vetoes every generation while any asynchronous seed
-// mutation on this VMID may still finish. No expiry guesses task completion.
-func (r *SeedArtifactRepo) ServerMutationUnknown(ctx context.Context, service, server string) (bool, error) {
-	var a SeedArtifact
-	return r.col.FindOne(ctx, pgdoc.M{"serviceId": service, "serverId": server, "mutationPending": true, "state": pgdoc.M{"$nin": []string{"deleted", "emptied"}}}, &a)
+// ServerMutationUnknown vetoes every generation of a VM while any asynchronous seed mutation of it may still finish. No
+// expiry guesses task completion. A write for an earlier VM of the number says nothing about this one: a config write
+// carries the digest of the config it read, and an upload or a removal touches only its own CD. An entry without a UUID
+// vetoes every VM of the number, and so does a question without one (uuid "").
+func (r *SeedArtifactRepo) ServerMutationUnknown(ctx context.Context, service, server, uuid string) (bool, error) {
+	var rows []SeedArtifact
+	err := r.col.Find(ctx, pgdoc.M{"serviceId": service, "serverId": server, "mutationPending": true, "state": pgdoc.M{"$nin": []string{"deleted", "emptied"}}}, &rows)
+	return slices.ContainsFunc(rows, func(a SeedArtifact) bool {
+		return uuid == "" || a.VMUUID == "" || strings.EqualFold(a.VMUUID, uuid)
+	}), err
 }
 
 // PinRecovery commits before a backup or restore can resurrect an older CD. It waits for a cleanup under way, which
@@ -523,7 +556,7 @@ func (r *SeedArtifactRepo) Report(ctx context.Context, service string) (map[stri
 			emptied++
 		default:
 			// Internal evidence, not part of the operator response.
-			a.VMUUID, a.UploadTask, a.ConfigTask, a.Claim, a.ISOSize, a.ISOCTime, a.ISOSHA256 = "", "", "", "", 0, 0, ""
+			a.VMUUID, a.UploadTask, a.ConfigTask, a.RemoveTask, a.Claim, a.ISOSize, a.ISOCTime, a.ISOSHA256 = "", "", "", "", "", 0, 0, ""
 			pending = append(pending, a)
 		}
 	}

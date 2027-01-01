@@ -60,6 +60,16 @@ unlocked VM: from the page, the pool and the config, which must carry the same l
 
 Tests only: not run on a lab. How a project that waits is billed: [billing.md](billing.md#metering-staleness).
 
+## A start-up CD write without a known end
+
+A write of a server's start-up CD, or its removal, that has no recorded end holds the SERVER, VOLUME and IMAGE rows of that
+VM, and with them its project on that provider. The warning reads `unresolved seed mutation` and names the seed journal. The
+sync ends it once Proxmox shows how the task ended. A lost answer needs an operator:
+[server-seed-safety.md](server-seed-safety.md#operator-status-and-recovery).
+
+Only the VM with the SMBIOS UUID in the journal waits. Before v0.20.0 the entry of a deleted server also held the next
+server that got its number, often another customer's. An entry without a UUID still does.
+
 ## A volume operation that is open
 
 A type change, attach, detach, extend, delete or create of a volume, a server resize that grows the disk and a server's

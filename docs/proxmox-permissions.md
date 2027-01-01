@@ -59,7 +59,7 @@ the portal does not take it for gone: a delete of the server or the load balance
 project waits, with the VM number as the reason. The VM keeps its row, its bill and its addresses until the token sees it
 again. [A VM the portal cannot see](vm-inventory-safety.md#a-vm-the-portal-cannot-see) has the steps.
 
-If a sync warns **provider visibility unverified / cached inventory preserved** for a NETWORK row:
+If a sync warns **provider inventory unverified / cached inventory preserved** for a NETWORK row:
 
 1. Keep the cached NETWORK rows and share exports. Do not manually delete them to
    silence the warning; they preserve ownership, billing history and NAS access.
