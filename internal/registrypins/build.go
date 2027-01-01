@@ -40,7 +40,7 @@ func (s *Store) PinsForOperation(ctx context.Context, op Operation) ([]Pin, erro
 // BuildProof is an unforgeable, in-process single-use envelope for a caller that
 // already won its durable application dispatch CAS. Receipts alone never decide
 // whether a build may be redispatched; that decision belongs to the owner record.
-type proofState struct{ used atomic.Bool }
+type proofState struct{ used, refused atomic.Bool }
 type BuildProof struct {
 	operation, nonce, project, base, dest string
 	state                                 *proofState // shallow copies share the sole use/cancel bit

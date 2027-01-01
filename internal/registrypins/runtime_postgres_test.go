@@ -229,6 +229,24 @@ func TestRuntimePostgresUnusedCancelCopiesRaceAndAmbiguity(t *testing.T) {
 	if known, err := a.RuntimeTerminalKnown(ctx, op); err != nil || !known {
 		t.Fatal(known, err)
 	}
+	// A consumed proof cancels once, and only after the cluster refused its apply.
+	op = runtimePGOperation()
+	pin = importPGPins(t, a, op, spec.Image)[0]
+	proof = runtimePGAuthorize(t, a, op, spec)
+	proof.Refuse() // before the apply it means nothing
+	runtimePGConsume(t, proof, op, spec)
+	importPGConflict(t, a.CancelUnusedRuntimeDispatch(ctx, proof))
+	clone = *proof
+	clone.Refuse()
+	if err = b.CancelUnusedRuntimeDispatch(ctx, proof); err != nil {
+		t.Fatal(err)
+	}
+	importPGConflict(t, a.CancelUnusedRuntimeDispatch(ctx, &clone))
+	_, _, err = clone.Consume(op.ProjectID, spec)
+	importPGConflict(t, err)
+	if _, err = a.ReleaseKnownNoEffect(ctx, pin); err != nil {
+		t.Fatal(err)
+	}
 	for range 8 {
 		op := runtimePGOperation()
 		pin := importPGPins(t, a, op, spec.Image)[0]

@@ -321,9 +321,22 @@ func (r *registryRig) login(letter string) string {
 	return dir
 }
 
+func (r *registryRig) freeShare() float64 {
+	r.t.Helper()
+	var u registryfront.Usage
+	res, body := r.raw("GET", "/usage", r.sign("", "portal", "", nil), nil)
+	if res.StatusCode != http.StatusOK || json.Unmarshal([]byte(body), &u) != nil || u.Volume.SizeBytes == 0 {
+		r.t.Fatalf("could not measure registry storage: /usage returned %d", res.StatusCode)
+	}
+	return u.Volume.FreeShare
+}
+
 // Docker itself and the real Zot behind the front: login, push, pull, the refusals as Docker prints them.
 func TestRegistryFrontWithDockerAndZot(t *testing.T) {
 	r := newRegistryRig(t, t.TempDir())
+	if share := r.freeShare(); share < 0.10 {
+		t.Fatalf("the host filesystem backing the test registry has %.2f%% free (bytes or inodes); new pushes need at least 10%%. Set GOTMPDIR to a filesystem with more space", 100*share)
+	}
 	a, b, pull := r.login("a"), r.login("b"), r.login("c")
 	r.login("f") // a login nobody knows
 
@@ -499,13 +512,6 @@ func TestRegistryFrontOnAVolumeThatFills(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = exec.Command("docker", "volume", "rm", "-f", volume).Run() })
 	r := newRegistryRig(t, volume)
-	free := func() float64 {
-		var u registryfront.Usage
-		if _, body := r.raw("GET", "/usage", r.sign("", "portal", "", nil), nil); json.Unmarshal([]byte(body), &u) != nil {
-			t.Fatal(body)
-		}
-		return u.Volume.FreeShare
-	}
 	// The portal has no quota, so its pass fills the volume.
 	fill := r.sign("", "portal", "", []any{registryAccess(regC+"/fill", "pull", "push")})
 	res, body := r.raw("POST", "/v2/"+regC+"/fill/blobs/uploads/", fill, nil)
@@ -520,11 +526,11 @@ func TestRegistryFrontOnAVolumeThatFills(t *testing.T) {
 	app, theirs := r.host+"/"+regA+"/app:v1", r.host+"/"+regB+"/app:v1"
 	r.image(app, 5<<20)
 	r.image(theirs, 1<<20)
-	if share := free(); share < 0.10 {
+	if share := r.freeShare(); share < 0.10 {
 		t.Fatalf("%.3f of the volume is free before the push", share)
 	}
 	r.must("--config", a, "push", app)
-	if share := free(); share >= 0.10 || share < 0.05 {
+	if share := r.freeShare(); share >= 0.10 || share < 0.05 {
 		t.Fatalf("%.3f of the volume is free after the push, want between 0.05 and 0.10", share)
 	}
 	if out, err := r.docker("--config", b, "push", theirs); err == nil || !strings.Contains(out, "the registry's storage is almost full") {

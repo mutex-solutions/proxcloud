@@ -185,9 +185,11 @@ dashboard APIs. They answer 404 with E2B's error body.
 2. **Named filesystem snapshots** remain supported separately. They do not preserve
    processes, RAM, connections or whiteouts. A ready named image is started through
    the already-pinned ordinary CREATE protocol, not the held saved-runtime path.
-3. **Slow named-snapshot CREATE** waits at most SnapshotRequestWait and can answer
-   503 while assembly continues. Retrying that named CREATE does not recapture; fork
-   itself is held403 and creates no retry snapshot or children.
+3. **Slow named-snapshot CREATE** waits up to 60 seconds for assembly, including a
+   replacement of the default build. If the replacement fails or no assembly pod exists
+   after the wait, CREATE can use the previous ready build. A `503` while assembly
+   continues asks you to retry CREATE, not the capture.
+   Fork itself returns `403` and creates no retry snapshot or children.
 4. **Recovery prerequisites** are still incomplete: trusted source/capture/provider
    lineage and enforceable exclusion of old issued Apply/controller recreation. A
    missing CR, lease age or new operation/head CAS does not supply either proof.

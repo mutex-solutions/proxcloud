@@ -1026,7 +1026,8 @@ location. It does not replace the stored public key. To introduce a replacement,
 | `FREE` | No retained record for this caller and project. Only within the original 24-hour window, on a fully upgraded site and with the same principal, can a client retry the same bytes, key and service. Never retry with a fresh key on that basis. |
 
 An unfinished or explicitly uncertain record has no automatic expiry. Validation before dispatch and a known
-first-write firewall lock refusal release the key. So does every refusal of a database or Kubernetes cluster create
+first-write firewall lock refusal release the key. So does a sandbox that the cluster refused to create, for example
+over its quota, unless the create had to write the project's image pull credential first. So does every refusal of a database or Kubernetes cluster create
 before its first write, for example a restore while the backup store does not answer, or a cluster that no machine has
 room for: repeat the request with the same key. A provider's `Retry-After` alone does not release it. Provider
 failures without positive refusal evidence can therefore require operator review. Wait for every API replica to
@@ -1343,6 +1344,17 @@ that would fit one machine more is not refused at once: the platform adds a mach
 then answers `503 sandbox startup scheduling: no sandbox machine has room yet; one more was asked for and can take up to
 45 minutes to open. Try again later`. Send the create again after 25 to 45 minutes, not at once. At the maximum number
 of machines, and for a GPU, the answer is the `409`.
+
+### Starting from a named sandbox snapshot
+
+Native and E2B creates by snapshot name or ID (with no tag or with `:default`) wait up to 60 seconds for a
+replacement. If the capture fails or there is no assembly pod at the end of the wait, the previous ready build
+can start instead. If assembly is still running, `503` asks you to retry the create, not the capture.
+
+A template change before launch can also return `503` asking you to retry. A quota refusal returns `429` for
+templates and snapshots just as for built-ins. That includes the cluster's own quota, which can still count a sandbox
+you just deleted: send the create again a moment later. Both responses leave no unused image reference behind.
+A reference hold with an operation ID still needs operator recovery.
 
 ### Discarding a paused sandbox
 

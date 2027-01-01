@@ -12587,7 +12587,8 @@
       "409": {"$ref": "#/components/responses/Error"},
       "413": {"$ref": "#/components/responses/Error"},
       "422": {"$ref": "#/components/responses/Error"},
-      "503": {"$ref": "#/components/responses/Error"},
+      "429": {"$ref": "#/components/responses/Error", "description": "The sandbox would exceed a concurrency, project or GPU limit or the cluster's quota, including when started from a template or snapshot."},
+      "503": {"$ref": "#/components/responses/Error", "description": "For SANDBOX, retry the create if a named snapshot is still assembling after 60 seconds or the start was cancelled before launch. If a replacement has no assembly pod after the wait, the previous ready default can start instead. A held runtime reference requires operator recovery."},
      "default": {
       "$ref": "#/components/responses/Error"
      }

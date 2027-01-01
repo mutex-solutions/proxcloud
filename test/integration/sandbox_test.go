@@ -56,6 +56,8 @@ type sbxCluster struct {
 	lostReads int
 	// nodes replaces the one roomy node ListNodes answers (nil = the default), for the capacity tests.
 	nodes []map[string]any
+	// refuse is what the cluster answers the create of a sandbox, which it then does not store.
+	refuse error
 }
 
 func newSbxCluster() *sbxCluster {
@@ -125,6 +127,9 @@ func (c *sbxCluster) ApplyCR(_ context.Context, _, _, plural string, obj map[str
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.refuse != nil {
+		return c.refuse
+	}
 	m := obj["metadata"].(map[string]any)
 	m["creationTimestamp"] = time.Now().UTC().Format(time.RFC3339)
 	m["uid"] = "sandbox-uid-" + m["name"].(string)

@@ -23,6 +23,7 @@ import (
 const runtimeStartCollection = "sandbox_runtime_start"
 
 var errRuntimePinState = errors.New("sandbox runtime reference held; operator recovery required")
+var errRuntimeStartRetry = errors.New("sandbox start cancelled before launch; retry the create")
 
 // The only variable public diagnostic is a server-generated operation UUID.
 // Neither raw payloads, environment, credentials nor DB errors reach this error.
@@ -215,8 +216,7 @@ func (h *Handler) prepareRuntimeCreate(ctx context.Context, proj *Project, es *e
 	}
 	o.Pins = runtimeReceipts(pins)
 	if err = h.validateRuntimeCandidate(ctx, o, ss.Config(), spec); err != nil {
-		h.runtimeFailUnused(ctx, store, o)
-		return o, store, &runtimePinHold{operation: o.ID}
+		return o, store, h.runtimeFailUnused(ctx, store, o, nil)
 	}
 	o.State = buildPinned
 	proof, err := store.AuthorizeRuntimeDispatch(ctx, o.Operation, envelope)
@@ -229,7 +229,7 @@ func (h *Handler) prepareRuntimeCreate(ctx context.Context, proj *Project, es *e
 		defer cancel()
 		// Positive local UNUSED cancellation must precede any no-effect release.
 		if store.CancelUnusedRuntimeDispatch(cleanup, proof) == nil {
-			h.runtimeFailUnused(cleanup, store, o)
+			return o, store, h.runtimeFailUnused(cleanup, store, o, nil)
 		}
 		return o, store, &runtimePinHold{operation: o.ID}
 	}
@@ -312,19 +312,21 @@ func (h *Handler) validateRuntimeCandidate(ctx context.Context, o *runtimeStartO
 
 // Only used BEFORE a factory exists, or AFTER positive cancellation of its
 // UNUSED proof. Commit a non-reusable tombstone before exact Pending release.
-func (h *Handler) runtimeFailUnused(ctx context.Context, store *registrypins.Store, o *runtimeStartOwner) {
+func (h *Handler) runtimeFailUnused(ctx context.Context, store *registrypins.Store, o *runtimeStartOwner, refusal error) error {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
-	if h.runtimeWrite(cleanup, o, o.State, func(cur *runtimeStartOwner) error { cur.State, cur.Pins = buildPinFailed, o.Pins; return nil }) != nil {
-		return
-	}
-	for _, p := range o.Pins {
-		if p.State == registrypins.Pending && p.BindingUID == "" {
-			_, _ = store.ReleaseKnownNoEffect(cleanup, p.pin())
+	err := h.runtimeWrite(cleanup, o, o.State, func(cur *runtimeStartOwner) error { cur.State, cur.Pins = buildPinFailed, o.Pins; return nil })
+	if err == nil && len(o.Pins) == 1 {
+		if _, err := store.ReleaseKnownNoEffect(cleanup, o.Pins[0].pin()); err == nil {
+			if refusal != nil {
+				return refusal
+			}
+			return errRuntimeStartRetry
 		}
 	}
-	o.State = buildPinFailed
+	return &runtimePinHold{operation: o.ID}
 }
+
 func (h *Handler) runtimeUnknownDetached(ctx context.Context, store *registrypins.Store, o *runtimeStartOwner) {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()

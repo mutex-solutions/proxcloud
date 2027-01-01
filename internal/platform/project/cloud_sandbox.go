@@ -211,7 +211,7 @@ func sandboxHTTPError(err error) (status int, msg string, ok bool) {
 	switch {
 	case errors.Is(err, sandbox.ErrManagedSavedStartHeld):
 		return http.StatusForbidden, sandbox.ErrManagedSavedStartHeld.Error(), true
-	case errors.Is(err, errRuntimePinState):
+	case errors.Is(err, errRuntimePinState), errors.Is(err, errRuntimeStartRetry), errors.Is(err, errSnapshotNotReady):
 		return http.StatusServiceUnavailable, err.Error(), true
 	case errors.As(err, &forbidden):
 		return http.StatusForbidden, "Cannot start a sandbox: " + err.Error(), true
@@ -273,6 +273,10 @@ func (h *Handler) sandboxCreate(w http.ResponseWriter, r *http.Request, u *user.
 	c, err := h.callerOn(r.Context(), u, proj, es, ss)
 	if err != nil {
 		h.fail(w, err)
+		return
+	}
+	if err := h.awaitIfSnapshot(r.Context(), c, spec.Template, time.Now().Add(SnapshotRequestWait)); err != nil {
+		h.sandboxFail(w, err)
 		return
 	}
 	custom, customName, source, err := h.resolveRuntimeCreateTemplate(r.Context(), c.templates(), spec.Template)
@@ -391,28 +395,51 @@ func (h *Handler) createSandboxResource(ctx context.Context, proj *Project, es *
 }
 
 func (h *Handler) startSandboxResource(ctx context.Context, proj *Project, es *externalservice.ExternalService, ss *sandbox.Service, caller, spec *sandbox.Spec) (*cloud.CloudResource, error) {
-	markCreateDispatch(ctx, es.ID, cloud.TypeSandbox, "")
 	owner, pinStore, err := h.prepareRuntimeCreate(ctx, proj, es, ss, spec)
 	caller.ID = spec.ID
 	if err != nil {
+		if errors.Is(err, errRuntimePinState) {
+			markCreateDispatch(ctx, es.ID, cloud.TypeSandbox, "")
+		}
 		return nil, err
 	}
 	// Preserve the trusted frozen identity/defaults used by the later CREATE-only
 	// readiness check, not the pre-freeze alias or caller-owned map pointers.
 	*caller = sandbox.CloneCreateSpec(*spec)
 	var data map[string]any
-	err = h.withSandboxStart(ctx, es.ID, func(tc context.Context) error { var e error; data, e = ss.CreateSandbox(tc, spec); return e })
+	var createErr error
+	attempt, _ := ctx.Value(createAttemptKey{}).(*createAttempt)
+	dispatched := attempt != nil && attempt.dispatched
+	err = h.withSandboxStart(ctx, es.ID, func(tc context.Context) error {
+		before := spec.BeforeCreate
+		spec.BeforeCreate = func(id string) error {
+			if before != nil {
+				if err := before(id); err != nil {
+					return err
+				}
+			}
+			markCreateDispatch(tc, es.ID, cloud.TypeSandbox, "")
+			return nil
+		}
+		data, createErr = ss.CreateSandbox(tc, spec)
+		return createErr
+	})
 	caller.ID = spec.ID
 	if err != nil {
 		if owner != nil {
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 			defer cancel()
 			if pinStore.CancelUnusedRuntimeDispatch(cleanup, spec.RuntimePins) == nil {
-				h.runtimeFailUnused(cleanup, pinStore, owner)
+				// A rotation refusal never entered CreateSandbox. Otherwise preserve
+				// its error (notably quota) after releasing the exact pin.
+				err = h.runtimeFailUnused(cleanup, pinStore, owner, createErr)
 			} else {
 				h.runtimeUnknownDetached(cleanup, pinStore, owner)
+				err = &runtimePinHold{operation: owner.ID}
 			}
-			return nil, &runtimePinHold{operation: owner.ID}
+		}
+		if attempt != nil && errors.Is(err, sandbox.ErrCreateRefused) {
+			attempt.dispatched = dispatched // nothing was created: the idempotency key is free again
 		}
 		return nil, err
 	}

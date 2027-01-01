@@ -123,6 +123,19 @@ func (s *Service) ownsManagedBuild(pod map[string]any, project, build string) bo
 	return s.ownsBuild(pod, project, build) && digStr(pod, "metadata", "labels", LabelService) == s.serviceID && digStr(pod, "metadata", "labels", LabelImport) != "true"
 }
 
+// clusterRefused: the API server answered the write with a refusal, so it stored nothing. A lost answer, a timeout or
+// a 5xx proves nothing.
+func clusterRefused(err error) bool {
+	var ae *kamajik8s.APIError
+	if errors.As(err, &ae) {
+		switch ae.Status {
+		case 400, 401, 403, 404, 413, 422, 429:
+			return true
+		}
+	}
+	return false
+}
+
 // A managed pod is create-only. It cannot start before the recipe and writer
 // exist. Bind all its inputs to the UID read back from the cluster.
 func (s *Service) startManagedBuild(ctx context.Context, req BuildRequest) error {
@@ -152,12 +165,8 @@ func (s *Service) startManagedBuild(ctx context.Context, req BuildRequest) error
 		pod["metadata"].(map[string]any)["labels"].(map[string]any)[LabelService] = s.serviceID
 		var createErr error
 		uid, createErr = api.CreateCoreUID(ctx, "pods", pod)
-		var ae *kamajik8s.APIError
-		if errors.As(createErr, &ae) {
-			switch ae.Status {
-			case 400, 401, 403, 404, 413, 422, 429:
-				return registrypins.ErrBuildRejected
-			}
+		if clusterRefused(createErr) {
+			return registrypins.ErrBuildRejected
 		}
 		return createErr
 	})

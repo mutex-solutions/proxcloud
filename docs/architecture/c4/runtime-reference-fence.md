@@ -2,8 +2,8 @@
 
 ## Status and boundary
 
-This is a **dormant database engine**, not runtime caller integration or permission
-to prune. Native and E2B create/resume/fork do not use this proof yet. The existing
+This page describes the database engine. [Native and E2B CREATE](runtime-create-pins.md)
+use this proof; resume and fork do not. The existing
 scheduled/global registry deletion path **and** project-teardown deletion path
 remain unconditional HOLD. No deletion route, operator clear, TTL cleanup, or
 coverage switch is added.
@@ -14,7 +14,7 @@ the whole running incarnation, not release it when startup succeeds.
 
 ## C4 context and containers
 
-- **Future trusted application caller** owns the current billing/runtime owner row,
+- **Trusted application caller** owns the current billing/runtime owner row,
   stable operation UUID, fresh immutable spec nonce and external dispatch CAS.
 - **Registry pin Store** is a DB-only library with one trusted canonical registry
   host and one writable PostgreSQL PRIMARY. There are no network callbacks.
@@ -45,7 +45,9 @@ owner generation is retired and old external effects/recreation are excluded.
 - `RuntimeCreate`, `RuntimeResume`, `RuntimeFork` (`create`, `resume`, `fork`).
 - `RuntimePodEvidence{UID, CRUID, Operation, Nonce string; Spec RuntimeSpec; Phase string}`
 - `AuthorizeRuntimeDispatch(ctx, op, spec) (*RuntimeProof, error)`
+- `proof.Check(project, spec) error` checks the unused proof and exact envelope for preflight. It cannot authorize an apply.
 - `proof.Consume(project, spec) (operation, nonce string, err error)`
+- `proof.Refuse()` records that the cluster definitely refused the one apply of a consumed proof.
 - `CancelUnusedRuntimeDispatch(ctx, proof) error`
 - `RecordRuntimePod(ctx, op, evidence) error`
 - `RuntimeTerminalKnown(ctx, op) (bool, error)`
@@ -98,8 +100,9 @@ after restart. A lost proof retains the hold; it does not grant redispatch.
 
 Cancel invalidates that shared bit **before** any DB attempt. Only an exact unused,
 never-observed authorized marker can become known_no_effect. The existing
-ReleaseKnownNoEffect then releases its pending receipt. Used/lost proofs and DB
-ambiguity cannot cancel; failed/ambiguous cancellation burns the proof and retains
+ReleaseKnownNoEffect then releases its pending receipt. A consumed proof can cancel
+once, only after `Refuse`: the caller must hold a definite refusal of that very apply.
+Other used/lost proofs and DB ambiguity cannot cancel; failed/ambiguous cancellation burns the proof and retains
 the nonexpiring reference.
 
 RecordRuntimePod separately commits independently observed pod UID, CR UID,
@@ -119,8 +122,7 @@ UNKNOWN cannot be reopened even by late positive evidence and never expires.
 
 ## What remains before real GC
 
-The engine provides **cooperative** DB exclusion only. Remaining P2-B work includes
-native and E2B caller admission/owner CAS and low-level dispatch proof plumbing,
+The engine provides **cooperative** DB exclusion only. Remaining work includes
 consumer lifetime/CR retirement and controller exclusion, snapshot/base/destination
 writers, pause/paused image ownership, catalog/admin/provider writers and image
 replacement hooks. Legacy full PRIMARY DB + live CR/pod/image provenance adoption,

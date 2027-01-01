@@ -388,7 +388,7 @@ func (h *Handler) snapshotSandboxWork(ctx context.Context, c *e2bCaller, id, nam
 	go func() {
 		bctx, cancel := context.WithTimeout(context.Background(), snapshotWait)
 		defer cancel()
-		if _, err := h.awaitSnapshot(bctx, c, t.ID); err != nil && !errors.Is(err, errSnapshotGone) { // gone: deleted meanwhile
+		if _, err := h.awaitSnapshot(bctx, c, t.ID, buildID); err != nil && !errors.Is(err, errSnapshotGone) { // gone: deleted meanwhile
 			slog.Error("e2b: snapshot assembly", "template", t.ID, "err", err)
 		}
 	}()
@@ -485,10 +485,14 @@ func snapshotHash(buildID string) string { return "snapshot-" + buildID }
 
 var errSnapshotCapturing = e2bStatusErr{http.StatusConflict, "the snapshot is still being taken; delete it again in a few moments"}
 
-// snapshotCapturing: the build's layer is still being uploaded (its size is recorded after that). The upload ends with
-// snapshotWait, so a build older than that lost its API process.
+// Both the upload and StartSnapshot run under the same capture deadline. Allow a minute
+// of grace before a missing pod means the capture was abandoned, even with a stored size.
+func snapshotCaptureExpired(b *templateBuild) bool {
+	return b.CreatedAt != nil && time.Since(*b.CreatedAt) >= snapshotWait+time.Minute
+}
+
 func snapshotCapturing(b *templateBuild) bool {
-	return b.Status == sandbox.BuildBuilding && b.SizeBytes == 0 && b.CreatedAt != nil && time.Since(*b.CreatedAt) < snapshotWait+time.Minute
+	return b.Status == sandbox.BuildBuilding && b.SizeBytes == 0 && b.CreatedAt != nil && !snapshotCaptureExpired(b)
 }
 
 // dropLayer deletes the layer a snapshot staged in the bucket and takes it off the template's StagedLayers, which reserve
@@ -570,12 +574,13 @@ func (c *countReader) Read(p []byte) (int, error) {
 }
 
 // failSnapshot records a failed snapshot build. The project reads the reason: it gets the public text, the log the cause.
-func (h *Handler) failSnapshot(ctx context.Context, projectID, templateID, buildID string, cause error) {
+func (h *Handler) failSnapshot(ctx context.Context, projectID, templateID, buildID string, cause error) error {
 	slog.Warn("e2b: snapshot failed", "template", templateID, "build", buildID, "err", cause)
 	_, reason := e2bError(cause)
-	_, _, _ = h.finishBuild(ctx, projectID, templateID, buildID, func(_ *sandboxTemplateDoc, b *templateBuild) {
+	_, _, err := h.finishBuild(ctx, projectID, templateID, buildID, func(_ *sandboxTemplateDoc, b *templateBuild) {
 		b.Status, b.Reason = sandbox.BuildError, reason
 	})
+	return err
 }
 
 // awaitSnapshot waits until the snapshot template's latest build is ready (or failed), finishing it from the assembly
@@ -583,7 +588,7 @@ func (h *Handler) failSnapshot(ctx context.Context, projectID, templateID, build
 // sandboxBuildSync (after an API restart) may all finish it; only the one that records the result bills it. A failed
 // read or record (the store, the cluster) is retried until ctx ends (errSnapshotNotReady): only a missing record is
 // errSnapshotGone, and only a failed build is an error of its own.
-func (h *Handler) awaitSnapshot(ctx context.Context, c *e2bCaller, templateID string) (*sandboxTemplateDoc, error) {
+func (h *Handler) awaitSnapshot(ctx context.Context, c *e2bCaller, templateID, startedBuildID string) (*sandboxTemplateDoc, error) {
 	for {
 		t, err := h.loadTemplate(ctx, c.templates(), templateID)
 		if err == nil && (t == nil || len(t.Builds) == 0) {
@@ -597,32 +602,32 @@ func (h *Handler) awaitSnapshot(ctx context.Context, c *e2bCaller, templateID st
 			case sandbox.BuildError:
 				return nil, fmt.Errorf("snapshot failed: %s", b.Reason)
 			}
-			if done, err := h.finishSnapshot(ctx, c, t, b, true); err == nil && done {
+			// Only the follower of this exact build knows the pod was already created.
+			if done, err := h.finishSnapshot(ctx, c, t, b, startedBuildID != "" && b.BuildID == startedBuildID); err == nil && done {
 				continue
 			}
 		}
 		select {
 		case <-ctx.Done():
-			return nil, errSnapshotNotReady
+			return t, errSnapshotNotReady
 		case <-time.After(2 * time.Second):
 		}
 	}
 }
 
 // finishSnapshot records a snapshot build once its assembly pod has finished (done = recorded, by this call or another
-// one). markGone: a missing pod means the assembly failed. The finisher that records a ready build starts the storage
-// billing; whichever records the result deletes the pod and the layer in the bucket.
-func (h *Handler) finishSnapshot(ctx context.Context, c *e2bCaller, t *sandboxTemplateDoc, b *templateBuild, markGone bool) (bool, error) {
+// one). Until StartSnapshot returns or the capture expires, the pod may still be about to start.
+func (h *Handler) finishSnapshot(ctx context.Context, c *e2bCaller, t *sandboxTemplateDoc, b *templateBuild, started bool) (bool, error) {
 	st, err := c.ss.BuildPodState(ctx, t.ProjectID, b.BuildID)
 	switch {
 	case err != nil:
 		return false, nil // the cluster may answer next time
-	case st == nil && (!markGone || snapshotCapturing(b)): // no pod before the capture is stored
+	case st == nil && !started && !snapshotCaptureExpired(b):
 		return false, nil
 	case st == nil:
 		h.dropLayer(ctx, c.ss.Config(), t.ProjectID, t.ID, b.BuildID)
-		h.failSnapshot(ctx, t.ProjectID, t.ID, b.BuildID, e2bStatusErr{http.StatusInternalServerError, "the snapshot assembly disappeared"})
-		return true, nil
+		err := h.failSnapshot(ctx, t.ProjectID, t.ID, b.BuildID, e2bStatusErr{http.StatusInternalServerError, "the snapshot assembly disappeared"})
+		return err == nil, err
 	case st.Status != sandbox.BuildReady && st.Status != sandbox.BuildError:
 		return false, nil
 	}
@@ -988,7 +993,7 @@ func (h *Handler) finishPause(c *e2bCaller, d *pauseDrive) {
 	rctx, stopRenew := context.WithCancel(ctx)
 	defer stopRenew()
 	go h.renewPause(rctx, c, d, moved)
-	ready, err := h.awaitSnapshot(held, c, templateID)
+	ready, err := h.awaitSnapshot(held, c, templateID, "")
 	if err == nil && ready.defaultBuild() == nil {
 		err = errors.New("no ready build")
 	}
@@ -1378,7 +1383,7 @@ func (h *Handler) resumePaused(ctx context.Context, c *e2bCaller, p *pausedSandb
 	if !waitGone(ctx, c, p.ID, 30*time.Second) {
 		return release(errSandboxBusy)
 	}
-	t, err := h.awaitSnapshot(ctx, c, p.TemplateID)
+	t, err := h.awaitSnapshot(ctx, c, p.TemplateID, "")
 	if err != nil {
 		if errors.Is(err, errSnapshotNotReady) {
 			return release(err)
@@ -1612,7 +1617,7 @@ func (h *Handler) e2bFork(w http.ResponseWriter, r *http.Request) {
 	// Answer within the SDK's request timeout: a snapshot not ready by then is kept for a retry (job sandboxBuildSync
 	// drops it past ForkReuseWindow) and the call answers 503; a failed one is dropped.
 	wctx, cancel := context.WithDeadline(ctx, arrived.Add(SnapshotRequestWait))
-	ready, err := h.awaitSnapshot(wctx, c, t.ID)
+	ready, err := h.awaitSnapshot(wctx, c, t.ID, "")
 	cancel()
 	if err == nil && ready.defaultBuild() == nil {
 		err = errSnapshotNotReady
@@ -1754,21 +1759,32 @@ func (h *Handler) AutoPauseSandboxes(ctx context.Context) {
 	}
 }
 
-// awaitIfSnapshot lets a create from a snapshot that is still being assembled wait for it until deadline, instead of
-// failing with "no ready build"; still not ready then: errSnapshotNotReady (503, retry), and the assembly goes on. A
-// failed or deleted snapshot is left to the create's own template check.
+// Wait for the latest capture before resolving the default. During a retake the old default is still ready,
+// but assembly can replace it between resolution and pinning. A failed retake leaves the old default usable.
 func (h *Handler) awaitIfSnapshot(ctx context.Context, c *e2bCaller, ref string, deadline time.Time) error {
 	if h.sbTemplates == nil {
 		return nil
 	}
-	name, _ := splitNameTag(ref)
-	t, err := h.loadTemplate(ctx, c.templates(), name)
-	if err != nil || t == nil || t.Kind != "snapshot" || t.defaultBuild() != nil {
+	name, tag := splitNameTag(ref)
+	if tag != "" && tag != "default" {
 		return nil
+	}
+	t, err := h.loadTemplate(ctx, c.templates(), name)
+	if err != nil || t == nil || t.Kind != "snapshot" || len(t.Builds) == 0 || buildTerminal(&t.Builds[len(t.Builds)-1]) {
+		return err
 	}
 	wctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	if _, err := h.awaitSnapshot(wctx, c, t.ID); errors.Is(err, errSnapshotNotReady) {
+	if last, err := h.awaitSnapshot(wctx, c, t.ID, ""); errors.Is(err, errSnapshotNotReady) {
+		// An API restart can leave a capture with no pod. At the deadline, confirm
+		// absence before using the previous default. Do not fail a young capture.
+		if last != nil && last.defaultBuild() != nil && ctx.Err() == nil {
+			probe, stop := context.WithTimeout(ctx, 2*time.Second)
+			defer stop()
+			if pod, e := c.ss.BuildPodState(probe, last.ProjectID, last.Builds[len(last.Builds)-1].BuildID); e == nil && pod == nil {
+				return nil
+			}
+		}
 		return err
 	}
 	return nil
