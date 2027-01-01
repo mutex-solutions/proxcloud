@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -75,6 +76,13 @@ func (h *Handler) BindMetalNetwork(ctx context.Context, id string, in metal.Netw
 	}
 	if !pool.Offers(in.IP) {
 		return metal.NetworkBinding{}, false, metal.ErrConflict
+	}
+	shown, err := h.shownAddresses(ctx, in.ServiceID, pool.ID)
+	if err != nil {
+		return metal.NetworkBinding{}, false, err
+	}
+	if slices.ContainsFunc(shown, func(a pve.GuestAddress) bool { return a.IP == in.IP }) {
+		return metal.NetworkBinding{}, false, metal.ErrAddressTaken
 	}
 	return s.BindNetwork(ctx, id, in, pool.Gateway, actor, current)
 }

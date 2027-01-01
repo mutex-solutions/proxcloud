@@ -380,6 +380,10 @@ func (h *Handler) placeBareMetal(ctx context.Context, u *user.User, proj *Projec
 
 func (h *Handler) commitBareMetal(ctx context.Context, u *user.User, proj *Project, order metal.RentalSelection, requestID, node string, pool externalservice.PVEPublicNetwork, current func(context.Context) error) (l metal.Lease, err error) {
 	db, s := h.cloud.DB(), h.metalNetwork
+	inUse, err := h.publicIPs.inUse(ctx, h.metalSite.ServiceID, pool.ID, "")
+	if err != nil {
+		return l, err
+	}
 	for range publicIPAllocAttempts {
 		err = db.WithTx(ctx, func(ctx context.Context) error {
 			// The order of BindNetwork and of every writer of a provider: this lock, then the project.
@@ -395,9 +399,9 @@ func (h *Handler) commitBareMetal(ctx context.Context, u *user.User, proj *Proje
 			if err != nil {
 				return err
 			}
-			used := make([]string, len(rows))
-			for i, a := range rows {
-				used[i] = a.IP
+			used := slices.Clone(inUse)
+			for _, a := range rows {
+				used = append(used, a.IP)
 			}
 			ip, _, herr := pickPublicIP(pool, used)
 			if herr != nil {

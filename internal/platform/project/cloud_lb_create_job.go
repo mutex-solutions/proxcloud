@@ -191,7 +191,11 @@ func (h *Handler) buildTenantLB(ctx context.Context, jobs *durablejobs.Store, j 
 			if err != nil || len(held) != 0 {
 				return errors.Join(errors.New("the load balancer's VIP allocation cannot be identified"), err)
 			}
-			vip, err := h.pveTakePublicIP(ctx, proj, es, LBAddressOwner(lb.ID), pn, func(ctx context.Context, service, project, owner, nic string, network externalservice.PVEPublicNetwork) (vip *PublicIP, err error) {
+			look, err := h.publicIPs.lookFirst(ctx, es.ID, pn.ID)
+			if err != nil {
+				return err
+			}
+			vip, err := h.pveTakePublicIP(look, proj, es, LBAddressOwner(lb.ID), pn, func(ctx context.Context, service, project, owner, nic string, network externalservice.PVEPublicNetwork) (vip *PublicIP, err error) {
 				err = jobs.Checkpoint(ctx, j, func(tc context.Context) error {
 					vip, err = h.publicIPs.Allocate(tc, service, project, owner, nic, network)
 					return err
@@ -287,6 +291,10 @@ func (h *Handler) buildTenantLBSlot(ctx context.Context, jobs *durablejobs.Store
 		plan.Req.Publish = func(ctx context.Context) error { return jobs.Checkpoint(ctx, j, nil) }
 		ap.assignIP = func(ctx context.Context, vmid int, pool externalservice.PVEPublicNetwork) (*PublicIP, error) {
 			owner := strconv.Itoa(vmid)
+			ctx, err := h.publicIPs.lookFirst(ctx, es.ID, pool.ID)
+			if err != nil {
+				return nil, err
+			}
 			hold := func(tc context.Context) (err error) {
 				a.Private, err = h.publicIPs.Allocate(tc, es.ID, proj.ID, owner, privateNIC, pool)
 				return err
@@ -300,7 +308,10 @@ func (h *Handler) buildTenantLBSlot(ctx context.Context, jobs *durablejobs.Store
 				})
 				return a.Private, err
 			}
-			_, err := h.pveTakePublicIP(ctx, proj, es, owner, pn, func(ctx context.Context, service, project, owner, nic string, network externalservice.PVEPublicNetwork) (*PublicIP, error) {
+			if ctx, err = h.publicIPs.lookFirst(ctx, es.ID, pn.ID); err != nil {
+				return nil, err
+			}
+			_, err = h.pveTakePublicIP(ctx, proj, es, owner, pn, func(ctx context.Context, service, project, owner, nic string, network externalservice.PVEPublicNetwork) (*PublicIP, error) {
 				err := jobs.Checkpoint(ctx, j, func(tc context.Context) (err error) {
 					if err := hold(tc); err != nil {
 						return err

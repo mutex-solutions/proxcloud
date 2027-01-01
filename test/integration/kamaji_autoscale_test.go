@@ -171,6 +171,8 @@ func newScaleRig(t *testing.T, quota pgdoc.M) *scaleRig {
 			http.Error(w, "the cluster is not ready", http.StatusInternalServerError)
 		case req.Method == http.MethodGet && ok:
 			fmt.Fprintf(w, `{"data":%s}`, body)
+		case req.Method == http.MethodGet && strings.Contains(path, "/qemu/") && strings.HasSuffix(path, "/config"):
+			fmt.Fprint(w, `{"data":{"net0":"virtio=BC:24:11:00:00:01,bridge=v1"}}`)
 		case req.Method == http.MethodPost && strings.HasPrefix(path, "/access/users/capmox@pve/token/"):
 			fmt.Fprintf(w, `{"data":{"full-tokenid":"capmox@pve!%s","value":"secret"}}`, path[strings.LastIndex(path, "/")+1:])
 		case req.Method == http.MethodDelete && strings.Contains(path, "/token/"), req.Method == http.MethodPut && path == "/access/acl":

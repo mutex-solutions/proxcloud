@@ -21,6 +21,8 @@ type RunnerNetworkQualification interface {
 	Settings(context.Context, runners.Pool, runners.VM) (RunnerNetworkSettings, error)
 	// ProjectNetwork is the network of a pool that names one, read live and qualified for its address mode.
 	ProjectNetwork(context.Context, runners.Pool, runners.VM) (pve.RunnerNetwork, error)
+	// ShownAddresses is what the VMs of the provider have on a network by Proxmox's word (PublicIPRepo.shown).
+	ShownAddresses(ctx context.Context, serviceID, networkID string) ([]pve.GuestAddress, error)
 }
 type RunnerNetworkSettings struct{ CIDR, Gateway, Resolver, Deny string }
 type runnerLeases struct {
@@ -67,6 +69,7 @@ func runnerAddressOwner(slot string) string { return "runner:" + slot }
 // clusters use, so no two of them get the same. A slot asks alone, under its VM lock, and gets one address.
 func (l *runnerLeases) projectAddress(ctx context.Context, p runners.Pool, v runners.VM, n pve.RunnerNetwork, allocate bool) (string, error) {
 	ips, owner := NewPublicIPRepo(l.db), runnerAddressOwner(v.ID)
+	ips.shown = l.site.ShownAddresses
 	rows, err := ips.ForServer(ctx, p.ServiceID, owner)
 	if err != nil {
 		return "", err
@@ -130,6 +133,12 @@ func (l *runnerLeases) Resolve(ctx context.Context, p runners.Pool, v runners.VM
 	if e = store.Ensure(ctx); e != nil {
 		return a, e
 	}
+	var shown []pve.GuestAddress
+	if live.VNet == "" && v.Runtime == runners.LeaseIntent && v.Attachment.Lease == "" { // a new lease on the runner network
+		if shown, e = l.site.ShownAddresses(ctx, p.ServiceID, pve.RunnerVNet); e != nil {
+			return a, runners.Refused("the addresses in use on the runner network could not be read", e)
+		}
+	}
 	e = l.db.WithTx(ctx, func(tc context.Context) error {
 		if e := l.db.LockXact(tc, "runner-address:"+v.Cluster); e != nil {
 			return e
@@ -163,6 +172,11 @@ func (l *runnerLeases) Resolve(ctx context.Context, p runners.Pool, v runners.VM
 			macs[at.MAC] = true
 			if at.VNet == "" {
 				used[at.IP] = true
+			}
+		}
+		for _, g := range shown {
+			if g.VMID != v.VMID {
+				used[g.IP] = true
 			}
 		}
 		if live.VNet == "" {

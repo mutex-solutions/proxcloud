@@ -142,6 +142,11 @@ func (h *Handler) runnerSite(c runners.Config) (runnerSiteProof, bool) {
 	return g.reviewed(c.ServiceID, c.Organization)
 }
 
+// ShownAddresses is RunnerNetworkQualification.ShownAddresses.
+func (g *qualifiedRunnerSite) ShownAddresses(ctx context.Context, serviceID, networkID string) ([]pve.GuestAddress, error) {
+	return g.h.shownAddresses(ctx, serviceID, networkID)
+}
+
 // ProjectNetwork is the pool's network on the node of a placed VM, while the site offers its address mode.
 func (g *qualifiedRunnerSite) ProjectNetwork(ctx context.Context, p runners.Pool, v runners.VM) (pve.RunnerNetwork, error) {
 	site, ok := g.reviewed(p.ServiceID, p.Organization)

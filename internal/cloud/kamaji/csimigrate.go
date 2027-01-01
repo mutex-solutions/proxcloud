@@ -185,6 +185,7 @@ type ClusterNetwork struct {
 	Bridge        string   // the workers' vnet
 	Workers       []string // the worker addresses reserved for the cluster
 	LoadBalancers []string // its MetalLB addresses, as the chart takes them ("<address>/32")
+	Prefix        int      // of the workers' subnet
 	// ComputeServiceID is ClusterCSI.ComputeServiceID.
 	ComputeServiceID string
 }
@@ -213,5 +214,6 @@ func (s *Service) ClusterNetwork(ctx context.Context, clusterID string) (*Cluste
 	}
 	out.Workers, out.LoadBalancers = strs("network", "addresses"), strs("metallb", "addresses")
 	out.Bridge = digStr(app, "spec", "source", "helm", "valuesObject", "proxmox", "network", "bridge")
+	out.Prefix, _ = intAt(app, "spec", "source", "helm", "valuesObject", "proxmox", "network", "prefix")
 	return out, nil
 }

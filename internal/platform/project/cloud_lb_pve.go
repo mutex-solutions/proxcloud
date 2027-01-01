@@ -28,6 +28,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -1357,6 +1358,53 @@ func (h *Handler) lbGiveBack(ctx context.Context, es *externalservice.ExternalSe
 		return err
 	}
 	return h.lbDropAddressRows(ctx, es, proj, owner)
+}
+
+// lbReleaseLeftAddress gives back one address of a balancer that has no row: the services sync claimed it off the
+// balancer's VMs after a restore of an older database, and there is no balancer to delete it with. The caller archives
+// its FLOATING_IP row. A SERVER row counts like a VM: it goes only when its VM is proved gone, and the list of VMs may
+// leave out one that the token does not see.
+func (h *Handler) lbReleaseLeftAddress(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, lbID, network, ip string) error {
+	conflict := func(msg string) error { return httpx.NewError(http.StatusConflict, http.StatusConflict, msg) }
+	ctx, release, ok, err := h.lbLock(ctx, "lb-"+lbID, lbLockWait) // a cluster makes its balancer again under the same id
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return conflict("This load balancer is being changed. Try again in a moment")
+	}
+	defer release()
+	lb, err := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, "lb-"+lbID)
+	if err != nil {
+		return err
+	}
+	if lb != nil {
+		return conflict("This belongs to a load balancer. Change or delete the load balancer instead")
+	}
+	rows, err := h.cloud.FindByServiceProjectAndType(ctx, es.ID, proj.ID, cloud.TypeServer)
+	if err != nil {
+		return err
+	}
+	vms, err := lbVMs(ctx, ps)
+	if err != nil {
+		return err
+	}
+	var left []string
+	for i := range rows {
+		if srv, _ := rows[i].Data["server"].(map[string]any); strAny(srv["loadBalancerId"]) == lbID {
+			left = append(left, rows[i].ExternalID)
+		}
+	}
+	for id, vm := range vms {
+		if vm.Pool == ps.PoolFor(proj.ID) && vm.Template != 1 && pve.LBOfTags(vm.Tags) == lbID && !slices.Contains(left, id) {
+			left = append(left, id)
+		}
+	}
+	if len(left) > 0 {
+		slices.Sort(left)
+		return conflict("Servers of a load balancer still use this address. Delete them first: " + strings.Join(left, ", "))
+	}
+	return h.publicIPs.release(ctx, pgdoc.M{"serviceId": es.ID, "projectId": proj.ID, "serverId": LBAddressOwner(lbID), "networkId": network, "ip": ip})
 }
 
 // lbDropAddressRows archives the FLOATING_IP rows of the addresses owner held and holds no more, which would bill until

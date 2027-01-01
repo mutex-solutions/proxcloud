@@ -222,6 +222,35 @@ cluster operators should expect retained addresses, not assume global absence of
 one VM is IP non-use. Finite read proofs do not fence external PVE administrators;
 there is no distributed PVE CAS claim.
 
+## Addresses that the sync claims
+
+The table of addresses (`pvePublicIp`) can be older than the VMs, after a [restore of an older
+database](portal-database-backup.md#after-a-restore-of-an-older-database). So a full sync, once a project's server
+inventory is proved, writes an allocation for every address that a server's configuration shows and the table does not
+have: the private address in a network without DHCP, the public one if the provider's public network offers it, and
+for a load balancer pair the address in the ip filter of its public NIC. The reserved addresses of a Kubernetes
+cluster come from its Argo CD Application. The VM is read once more after the write, and an address that has left it
+meanwhile is given back. An allocation of the same server and NIC that names another address and is older than an
+hour goes. The quota is not asked.
+
+An allocation also asks Proxmox first: an address on a VM is skipped, whoever the VM belongs to. When the list of VMs
+or the configuration of a VM on an online node cannot be read, the request is refused and nothing is allocated.
+A node that does not answer within 10 seconds is the exception, also when the cluster still lists it as online: its VMs
+are left out with a warning in the log.
+
+### An address that two servers claim
+
+If the table gives the address to somebody else, the sync changes nothing, on either server or in the table. It
+writes one `ERROR` line with `alert=pve_address_conflict` and one audit event `ADDRESS_CONFLICT` on the provider,
+with both servers and projects. They come once for each API replica while the conflict lasts, and again after a restart.
+
+1. Look at both VMs in Proxmox. If only the one named in `server` has the address, the allocation is a leftover: the
+   holder gave the address back after the backup. If the holder is a server, detach its public network in the portal,
+   which frees the address, and run the sync again. If the holder does not exist any more, nothing has to be
+   done: the address stays held, and nobody else gets it.
+2. If both have it, one of them has to change. Agree with its customer, detach its public network and attach it
+   again: it gets another address. Then run the sync again.
+
 ## Operator repair
 
 1. Inspect the warning's provider/project/type and preserve its cache/history/IP

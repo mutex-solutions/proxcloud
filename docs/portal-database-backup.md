@@ -167,7 +167,43 @@ This procedure proves that a backup can be restored and lets you read the data i
    ```
 
    Check representative project and bill IDs and known writes after the base backup to verify WAL replay (and absence of known later writes for point-in-time recovery). If Keycloak used this same CNPG cluster, also check its database and expected realms; if not, it needs a restore of its own.
-4. Stop here and delete the recovery cluster when you are done. **Do not start an API or Keycloak on this copy, and do not point the original portal at it.** Its pending jobs may have finished on the original portal since and would run a second time, and bills or payments written since would be missing. Moving a portal to a restored database needs a plan of its own, which this page does not give: writes on the original stopped before the last WAL is archived, or the gap identified and reconciled if the original is lost; and every address of the old database changed, including those in the API's Secret and in Keycloak's settings. With physical servers, Metal stays closed for changes after such a move until an operator [has compared the records](metal-delivery.md#when-the-engine-or-the-portal-lost-its-database).
+4. Stop here and delete the recovery cluster when you are done. **Do not start an API or Keycloak on this copy, and do not point the original portal at it.** Its pending jobs may have finished on the original portal since and would run a second time, and bills or payments written since would be missing. Moving a portal to a restored database needs a plan of its own, of which this page gives only [the part after the start](#after-a-restore-of-an-older-database): writes on the original stopped before the last WAL is archived, or the gap identified and reconciled if the original is lost; and every address of the old database changed, including those in the API's Secret and in Keycloak's settings. With physical servers, Metal stays closed for changes after such a move until an operator [has compared the records](metal-delivery.md#when-the-engine-or-the-portal-lost-its-database).
+
+## After a restore of an older database
+
+A portal that starts on an older copy of its database does not know what was made since. The machines and data stay where they are, on Proxmox, on the management cluster and in the object store. The portal finds most of it again with the services sync, which runs every 15 minutes while the job scheduler is on.
+
+**Until the first full sync has ended, let no timed job and no customer write run.** Start the API with the scheduler and the maintenance jobs off (`--no-scheduler --no-maintenance` with Compose, `api.jobs.schedulerEnabled: false` and `api.jobs.maintenanceEnabled: false` with the chart), and keep customers out in front of the portal, for example by closing its address to everybody but the operators. The portal has no switch of its own that refuses customer creates. Work that was already queued in the copy still runs. Then:
+
+1. Start one sync by hand: `POST /api/v1/admin/job/external-service/sync` ([operator job API](jobs-scheduling.md#operator-job-api)). It works with the scheduler off, and answers when it has gone through every project.
+2. Look at the API log for projects it could not read (`provider visibility unverified`) and for `alert=pve_address_conflict`, or for `ADDRESS_CONFLICT` in the audit log. Repair those first ([addresses that two servers claim](vm-inventory-safety.md#an-address-that-two-servers-claim)), and run the sync again.
+3. Compare the list below, turn the jobs on again and let the customers in.
+
+| Made after the backup | After the first sync |
+|---|---|
+| Servers, their volumes, networks, security groups and images of a project the copy knows | Listed again, from Proxmox |
+| Public and private addresses of these servers, and the public address of a load balancer pair | Allocated to the server or balancer that has them again. An address outside the ranges of the public network is not |
+| Kubernetes clusters | Listed again with the addresses they reserved, from their Argo CD Applications. Not one that was created on a provider with `lifecycle` set: it runs on, and the portal does not list it |
+| Managed databases | Listed again, from their Argo CD Applications |
+| Load balancers | Not listed. Their VMs come back as servers. The public address of a pair stays allocated to it, and the project is charged for the servers and the address: see [below](#a-load-balancer-that-is-no-longer-listed) |
+| Projects, organizations, users and memberships | Not brought back. The machines of such a project stay on Proxmox in a pool that no project names |
+| API keys, access tokens, and settings that only the portal keeps, such as quotas and prices | Not brought back. An API key that was revoked after the backup works again: revoke it once more |
+| Bills, charges and payments | Not brought back. Compare them with the payment provider. What the sync lists again is charged from then on and not for the time before |
+| Rented physical servers and GitHub runners | Not brought back; for physical servers see [when the portal lost its database](metal-delivery.md#when-the-engine-or-the-portal-lost-its-database) |
+
+What was deleted after the backup is in the copy still. The sync takes it out of the lists once the provider proves that it is gone.
+
+Also without a sync, the portal gives out no address that a VM has: before it allocates one, it reads the addresses of the VMs on that network from Proxmox and skips those in use. It cannot see an address that is set only inside a guest, that of an LXC container, or that of a VM on a node that is down or outside the rights of the portal's token.
+
+### A load balancer that is no longer listed
+
+Its VMs go on serving with the last configuration, but nobody can change it in the portal. To end it and its charges, make a new load balancer if the project still needs one, then:
+
+1. Delete its servers in the portal. The **Servers** page does not list them: open the network they are on, then its
+   **Servers** tab.
+2. If it was a pair, its public address is still allocated and charged. The consoles have no button for it: find the row with `POST /api/v1/project/{id}/resource?type=FLOATING_IP` (its `data.floatingIp.server_id` starts with `lb:`) and send `DELETE /api/v1/project/{id}/cloud/{resourceId}?type=FLOATING_IP` with the row's `id`. The answer is `409` while one of the servers is still there, and names it. With several addresses, delete each.
+
+The address of a load balancer with one VM goes with its server.
 
 ## What the backup does not include
 
