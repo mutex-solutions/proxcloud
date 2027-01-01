@@ -537,29 +537,39 @@ const pruneBatch = 500
 // charged again, and that stays. 1,000 billing profiles that are charged each minute leave 1.44 million rows a day.
 const KeepFinished = 24 * time.Hour
 
-// Cleanup is the maintenance job that deletes finished charges, batch after batch until none is due or ctx ends.
+// KeepFinishedOthers is how long a finished job of the kinds in prunedOthers stays.
+const KeepFinishedOthers = 7 * 24 * time.Hour
+
+// prunedOthers are the kinds besides charges and self-tests whose finished jobs are deleted: what they did is in records of
+// their own, and whoever asks for the job's state takes a missing row for an ended job. TemplateUpdateSandbox is not one:
+// a receipt can stop short of its last step, and then only the finished job says that its image is free again.
+var prunedOthers = []string{TemplateUpdateVM, TemplateUpdateSmoke, TemplateUpdateNvidia, ProviderAttach, PlatformRun, KamajiRelease, AppRun,
+	ServerCreate, ServerImport, ServerRebuild, ServerPower, LoadBalancerCreate, ImageCreate, Migration, ImageRebuild, CertificateIssue, MetalMachine, CodingTurn}
+
+// Cleanup is the maintenance job that deletes finished jobs, batch after batch until none is due or ctx ends.
 func (s *Store) Cleanup(ctx context.Context) {
-	for {
-		n, err := s.Prune(ctx, KeepFinished)
-		if err != nil {
-			if ctx.Err() == nil {
-				slog.Error("finished jobs not deleted from the queue", "err", err)
+	for _, due := range []struct {
+		keep  time.Duration
+		kinds []string
+	}{{KeepFinished, []string{Billing, Selftest}}, {KeepFinishedOthers, prunedOthers}} {
+		for n := int64(pruneBatch); n >= pruneBatch; {
+			var err error
+			if n, err = s.Prune(ctx, due.keep, due.kinds); err != nil {
+				if ctx.Err() == nil {
+					slog.Error("finished jobs not deleted from the queue", "err", err)
+				}
+				return
 			}
-			return
-		}
-		if n < pruneBatch {
-			return
 		}
 	}
 }
 
-// Prune deletes completed rows of the DB-only kinds, pruneBatch at most. Of the other kinds there are few, and their
-// runners look at finished ones. Dead letters and all billing
+// Prune deletes succeeded rows of kinds, pruneBatch at most. Dead letters and all billing
 // receipts/replay audits are deliberately retained until operator reconciliation.
-func (s *Store) Prune(ctx context.Context, keep time.Duration) (int64, error) {
+func (s *Store) Prune(ctx context.Context, keep time.Duration, kinds []string) (int64, error) {
 	if keep < 24*time.Hour {
 		return 0, errors.New("retention minimum is 24h")
 	}
-	tag, err := s.db.Pool.Exec(ctx, `WITH old AS(SELECT id FROM durable_job WHERE state='succeeded' AND kind=ANY($2) AND finished_at<statement_timestamp()-$1*interval '1 microsecond' ORDER BY finished_at LIMIT $3 FOR UPDATE SKIP LOCKED) DELETE FROM durable_job j USING old WHERE j.id=old.id`, keep.Microseconds(), []string{Billing, Selftest}, pruneBatch)
+	tag, err := s.db.Pool.Exec(ctx, `WITH old AS(SELECT id FROM durable_job WHERE state='succeeded' AND kind=ANY($2) AND finished_at<statement_timestamp()-$1*interval '1 microsecond' ORDER BY finished_at LIMIT $3 FOR UPDATE SKIP LOCKED) DELETE FROM durable_job j USING old WHERE j.id=old.id`, keep.Microseconds(), kinds, pruneBatch)
 	return tag.RowsAffected(), err
 }

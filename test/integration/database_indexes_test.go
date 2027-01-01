@@ -240,7 +240,7 @@ func TestClaimReadsThePartialIndexes(t *testing.T) {
 	}
 }
 
-func TestFinishedChargesLeaveTheQueue(t *testing.T) {
+func TestFinishedJobsLeaveTheQueue(t *testing.T) {
 	ctx, db := t.Context(), freshPG(t)
 	jobs := durablejobs.New(db)
 	if err := jobs.Ensure(ctx); err != nil {
@@ -256,13 +256,19 @@ func TestFinishedChargesLeaveTheQueue(t *testing.T) {
 	add(1201, durablejobs.Billing, "succeeded", "25 hours") // more than two batches
 	add(3, durablejobs.Billing, "succeeded", "23 hours")
 	add(2, durablejobs.Billing, "dead", "25 hours")
+	add(501, durablejobs.CodingTurn, "succeeded", "8 days")
+	add(2, durablejobs.CodingTurn, "succeeded", "6 days")
+	add(1, durablejobs.CodingTurn, "dead", "8 days")
+	add(1, durablejobs.ServerCreate, "succeeded", "8 days")
 	add(1, durablejobs.ServerCreate, "succeeded", "25 hours")
+	add(1, durablejobs.TemplateUpdateSandbox, "succeeded", "8 days") // its receipt is read with it
 	jobs.Cleanup(ctx)
 	var left string
 	if err := db.Pool.QueryRow(ctx, `SELECT string_agg(kind||' '||state||' '||n,', ' ORDER BY kind,state) FROM (SELECT kind,state,count(*) n FROM durable_job GROUP BY 1,2) x`).Scan(&left); err != nil {
 		t.Fatal(err)
 	}
-	if left != "billing.charge/v1 dead 2, billing.charge/v1 succeeded 3, pve.server.create/v1 succeeded 1" {
+	if left != "billing.charge/v1 dead 2, billing.charge/v1 succeeded 3, coding.turn/v1 dead 1, coding.turn/v1 succeeded 2, "+
+		"pve.server.create/v1 succeeded 1, templateupdate.sandbox/v1 succeeded 1" {
 		t.Errorf("left: %s", left)
 	}
 }
