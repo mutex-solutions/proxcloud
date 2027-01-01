@@ -33,11 +33,15 @@ func (s *Service) FetchAndSaveUsageMetrics(ctx context.Context, f MeasureFetcher
 	if server.Type != cloud.TypeServer {
 		return nil
 	}
+	// The minute, hourly and manual passes can overlap. Lock before reading the
+	// live counters: an older response arriving second looks like a tap reset.
+	return s.repo.col.DB().WithAdvisoryLockWait(ctx, "usage-metrics:"+server.ID, false, 10*time.Second, func(ctx context.Context) error {
+		return s.fetchAndSave(ctx, f, server, ports, publicNets, startAt, endAt)
+	})
+}
+
+func (s *Service) fetchAndSave(ctx context.Context, f MeasureFetcher, server *cloud.CloudResource, ports, publicNets []cloud.CloudResource, startAt, endAt time.Time) error {
 	ifaces, err := f.SearchInstanceInterfaces(ctx, server.ExternalID)
-	if err != nil {
-		return err
-	}
-	m, err := s.repo.GetMetric(ctx, server, startAt, endAt)
 	if err != nil {
 		return err
 	}
@@ -56,6 +60,10 @@ func (s *Service) FetchAndSaveUsageMetrics(ctx context.Context, f MeasureFetcher
 		} else {
 			inPriv, outPriv = inPriv.Add(inc), outPriv.Add(out)
 		}
+	}
+	m, err := s.repo.GetMetric(ctx, server, startAt, endAt)
+	if err != nil {
+		return err
 	}
 	m.Details.IncomingPrivateTrafficMb = inPriv
 	m.Details.OutgoingPrivateTrafficMb = outPriv

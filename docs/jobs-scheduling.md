@@ -349,7 +349,7 @@ Each is `POST /debug/<name>` and returns a small JSON result:
 | `run-registry-prune` | preview/HOLD as configured; `?grace=10m` lowers only the candidate age floor, never enables real DELETE |
 | `run-pve-tasks` | one Proxmox task poll |
 | `run-pve-traffic` | one Proxmox public-NIC sample |
-| `run-metrics` | one metrics ingestion pass (prometheus per provider config) |
+| `run-metrics` | one metrics ingestion pass using each provider's configured source (`pve`, `prometheus` or `none`) |
 | `run-charge?timeUnit=minute\|hour\|month` | one charge pass (defaults to `minute`) |
 | `run-savings-expire` | expire savings contracts |
 | `run-expiry-reminders` | schedule expiry reminder docs |

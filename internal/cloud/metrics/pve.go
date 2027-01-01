@@ -7,6 +7,7 @@ package metrics
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -23,6 +24,8 @@ const (
 	metricIn  = "network.incoming.bytes"
 	metricOut = "network.outgoing.bytes"
 )
+
+var errNewerCounter = errors.New("pve metrics: NIC counter has already advanced to a later month")
 
 // NICCounter is one public NIC's traffic state (collection nicCounter, id = <row id>/<public IP
 // row's externalId>): last raw counters plus the current month's accumulated bytes. Keying on the
@@ -131,6 +134,9 @@ func (f *PVEFetcher) sample(ctx context.Context, row *cloud.CloudResource) error
 		if _, err := f.counters.Get(ctx, id, &c); err != nil {
 			return err
 		}
+		if c.Month > month {
+			return errNewerCounter
+		}
 		c.apply(month, sample.NetIn, sample.NetOut)
 		if err := f.counters.Upsert(ctx, id, &c); err != nil {
 			return err
@@ -192,8 +198,8 @@ func (f *PVEFetcher) vm(ctx context.Context, vmid string) (*pve.ClusterResource,
 	return nil, nil
 }
 
-// MeasuresMBForCurrentMonth reads a counter's accumulated total, 0 when it last moved in another
-// month.
+// MeasuresMBForCurrentMonth counts older (e.g. detached) NICs as zero. A newer
+// counter means the sample crossed the month boundary: keep the closing total.
 func (f *PVEFetcher) MeasuresMBForCurrentMonth(ctx context.Context, metricID string, start time.Time) (decimal.Decimal, error) {
 	id, dir, ok := strings.Cut(metricID, "#")
 	if !ok {
@@ -201,8 +207,12 @@ func (f *PVEFetcher) MeasuresMBForCurrentMonth(ctx context.Context, metricID str
 	}
 	var c NICCounter
 	found, err := f.counters.Get(ctx, id, &c)
-	if err != nil || !found || c.Month != start.UTC().Format("2006-01") {
+	month := start.UTC().Format("2006-01")
+	if err != nil || !found || c.Month < month {
 		return decimal.Zero, err
+	}
+	if c.Month > month {
+		return decimal.Zero, errNewerCounter
 	}
 	bytes := c.InBytes
 	if dir == "out" {
