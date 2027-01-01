@@ -63,7 +63,11 @@ func (a *awxServer) handler(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/v1/pa/payment_intents/int_1/cancel":
 		write(200, map[string]any{"status": "CANCELLED"})
 	case r.URL.Path == "/api/v1/pa/payment_intents/int_1":
-		write(200, map[string]any{"id": "int_1", "status": a.status, "currency": "USD"})
+		intent := map[string]any{"id": "int_1", "status": a.status, "currency": "USD"}
+		if a.status == "SUCCEEDED" {
+			intent["captured_amount"] = json.Number(strings.Trim(a.amount, `"`))
+		}
+		write(200, intent)
 	default:
 		write(404, map[string]any{"code": "not_found", "message": r.URL.Path})
 	}
@@ -170,6 +174,7 @@ func TestPaymentConfirmationReportsTransactionStatus(t *testing.T) {
 		{"card", "creditCardTransaction", "REQUIRES_CAPTURE", "FAILED"}, // authorized, but no reusable consent
 		{"funds", "accountCreditTransaction", "PENDING", "PENDING"},
 		{"funds", "accountCreditTransaction", "CANCELLED", "CANCELLED"},
+		{"funds", "accountCreditTransaction", "SUCCEEDED", "PENDING"}, // of another amount: held for an operator
 	} {
 		srv.set(tc.intent)
 		id := mustInsertID(t, f.db, tc.collection, pgdoc.M{"billingProfileId": "bp", "paymentGatewayId": "gw", "status": "PENDING", "externalId": "int_1", "gatewayMessage": "private detail"})

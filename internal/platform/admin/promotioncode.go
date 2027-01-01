@@ -22,6 +22,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/promotion"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -65,7 +66,7 @@ func (req promotionCodeReq) amountDecimal() (decimal.Decimal, bool, error) {
 	if req.Amount == nil {
 		return decimal.Decimal{}, false, nil
 	}
-	d, err := decimal.NewFromString(req.Amount.String())
+	d, err := billing.ParseAmount(req.Amount.String())
 	if err != nil {
 		return decimal.Decimal{}, false, err
 	}

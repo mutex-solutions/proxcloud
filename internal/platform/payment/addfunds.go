@@ -200,6 +200,58 @@ func (s *AddFundsService) notify(ctx context.Context, key string, profile *billi
 	_ = s.notifier.SendTemplate(ctx, key, to, vars)
 }
 
+// MaxDeposit is the largest deposit a customer can ask for, in units of the profile's currency. It is one number for every
+// currency, so it is high enough for those with a small unit (VND, IDR); a gateway's own limit is often lower and is its
+// to say (ErrAmountTooLarge). A bill, an order and a contract have their own price.
+var MaxDeposit = decimal.NewFromInt(1_000_000_000)
+
+// checkDeposit refuses a deposit whose amount the customer chose and that is out of bounds, or that a charge in the currency
+// cannot carry: the credit would be another amount than the charge.
+func checkDeposit(amount decimal.Decimal, currency string) error {
+	if err := billing.CheckAmount(&amount); err != nil {
+		return err
+	}
+	if rounded := ChargeableAmount(amount, currency); !rounded.IsPositive() {
+		return ErrCreditAmount
+	} else if !rounded.Equal(amount) {
+		return httpx.BadRequest(fmt.Sprintf("Invalid amount: a deposit in %s can have at most %d decimals.", currencyCode(currency), ChargeExponent(currency)))
+	}
+	if amount.GreaterThan(MaxDeposit) {
+		return httpx.BadRequest("The amount is more than the maximum deposit of " + MaxDeposit.String() + ".")
+	}
+	return nil
+}
+
+const metaAmountMismatch = billing.MetaAmountMismatch
+
+// chargeKnown reports that both the gateway's answer and the transaction have an amount and a currency to compare.
+func chargeKnown(pi PaymentIntentResult, gross *decimal.Decimal, currency string) bool {
+	return pi.CapturedAmount.IsPositive() && grossOrZero(gross).IsPositive() && currencyCode(pi.Currency) != "" && currencyCode(currency) != ""
+}
+
+// chargeDiffers says how a payment that went through differs from its transaction's gross amount and currency; "" when it
+// does not. Nothing may settle on one that does, or that cannot be compared (chargeKnown).
+func chargeDiffers(pi PaymentIntentResult, gross *decimal.Decimal, currency string) string {
+	if chargeKnown(pi, gross, currency) && currencyCode(pi.Currency) == currencyCode(currency) && pi.CapturedAmount.Equal(*gross) {
+		return ""
+	}
+	return fmt.Sprintf("The gateway took %s %s and this payment is of %s %s. Nothing was credited or paid with it: an operator has to check it.",
+		pi.CapturedAmount, currencyCode(pi.Currency), grossOrZero(gross), currencyCode(currency))
+}
+
+// markMismatch puts the mark on the transaction's metadata, and logs the operator's alert the first time.
+func markMismatch(metadata map[string]any, pi PaymentIntentResult, flow, transactionID, billingProfileID string) map[string]any {
+	if metadata == nil {
+		metadata = map[string]any{}
+	}
+	if metadata[metaAmountMismatch] == nil {
+		slog.Error("payment: the gateway took another amount than the transaction asked for, nothing was settled",
+			"alert", "payment_amount_mismatch", "flow", flow, "transactionId", transactionID, "billingProfileId", billingProfileID)
+	}
+	metadata[metaAmountMismatch] = map[string]any{"capturedAmount": pi.CapturedAmount.String(), "currency": currencyCode(pi.Currency)}
+	return metadata
+}
+
 func (s *AddFundsService) AddFunds(ctx context.Context, profile *billing.BillingProfile, req AddFundsRequest) (*AddFundsResponse, error) {
 	// KYC: if the profile has verifications, ALL must be verified.
 	if !allVerified(profile.Verifications) {
@@ -235,9 +287,12 @@ func (s *AddFundsService) AddFunds(ctx context.Context, profile *billing.Billing
 	if gw == nil {
 		return nil, httpx.NotFound("Payment gateway not found")
 	}
-	// minDeposit guard (skipped when paying a specific bill, contract or order: each has its own price).
+	// The bounds of a deposit (skipped when paying a specific bill, contract or order: each has its own price).
 	if req.BillID == "" && contract == nil && order == nil {
-		if min := gw.MinDeposit(); min > 0 && req.Amount.LessThan(decimal.NewFromFloat(min)) {
+		if err := checkDeposit(*req.Amount, profile.Currency); err != nil {
+			return nil, err
+		}
+		if req.Amount.LessThan(gw.MinDeposit()) {
 			return nil, httpx.BadRequest("The amount is less than the minimum deposit.")
 		}
 	}
@@ -292,6 +347,9 @@ func (s *AddFundsService) AddFunds(ctx context.Context, profile *billing.Billing
 	// The gross is what the gateway is asked for: rounded to what a charge in the currency can carry
 	// (whole yen, two decimals of a dinar), so the transaction records the amount that is charged.
 	gross = ChargeableAmount(gross, profile.Currency)
+	if !gross.IsPositive() {
+		return nil, ErrCreditAmount
+	}
 
 	// Persist the PENDING transaction (invoiceGatewayId falls back to the payment gateway until
 	// a default invoice gateway is configured — invoice generation lands with the callback).
@@ -413,7 +471,8 @@ func (s *AddFundsService) AddFunds(ctx context.Context, profile *billing.Billing
 
 // ProcessAddFunds is the redirect-callback confirm —
 // retrieve the PaymentIntent, map its status, and on SUCCESS create the spendable AccountCredit
-// + mark the transaction SUCCESS (idempotent). PENDING leaves it; FAILED marks it failed.
+// + mark the transaction SUCCESS (idempotent). PENDING leaves it; FAILED marks it failed. A payment of another amount or
+// currency than the transaction's settles nothing and stays PENDING for an operator (chargeDiffers).
 // (order/savingsContract branches + invoice/affiliate/suspension/saveCard downstream deferred.)
 func (s *AddFundsService) ProcessAddFunds(ctx context.Context, txnID string) (*billing.AccountCreditTransaction, error) {
 	txn, err := s.billing.AccountCreditTransactionByID(ctx, txnID)
@@ -455,6 +514,12 @@ func (s *AddFundsService) ProcessAddFunds(ctx context.Context, txnID string) (*b
 
 	switch mapStatus(pi.Status) {
 	case "SUCCESS":
+		if txn.Status == "PENDING" { // the only state that settles: see settleSuccess for the others
+			if note := chargeDiffers(pi, txn.GrossAmount, txn.Currency); note != "" {
+				txn.GatewayMessage, txn.Metadata = note, markMismatch(txn.Metadata, pi, "deposit", txn.ID, txn.BillingProfileID)
+				return s.billing.HoldAccountCreditTransaction(ctx, txn)
+			}
+		}
 		return s.settleSuccess(ctx, txn)
 	case "FAILED":
 		// failed transaction: status FAILED + gatewayMessage = gatewayStatus.message.
@@ -467,7 +532,7 @@ func (s *AddFundsService) ProcessAddFunds(ctx context.Context, txnID string) (*b
 	default: // PENDING (requires_*/processing) → no state change
 		return txn, nil
 	}
-	return s.billing.SaveAccountCreditTransaction(ctx, txn)
+	return s.billing.EndPendingAccountCreditTransaction(ctx, txn)
 }
 
 // settleSuccess handles a successful transaction (+ the not-already-processed guard):
@@ -491,15 +556,20 @@ func (s *AddFundsService) settleSuccess(ctx context.Context, txn *billing.Accoun
 	}
 	// Atomic claim: concurrent callbacks (two tabs, a retry racing the scanner) all read PENDING;
 	// only the one that flips the row to PROCESSING may mint the credit.
-	won, err := s.billing.ClaimAccountCreditTransaction(ctx, txn.ID)
+	won, err := s.billing.ClaimAccountCreditTransaction(ctx, txn)
 	if err != nil {
 		return nil, err
 	}
 	if !won {
-		if cur, _ := s.billing.AccountCreditTransactionByID(ctx, txn.ID); cur != nil && cur.Status == "SUCCESS" {
+		if cur, _ := s.billing.AccountCreditTransactionByID(ctx, txn.ID); cur != nil &&
+			(cur.Status == "SUCCESS" || cur.Status == "PENDING" && cur.Metadata[metaAmountMismatch] != nil) { // settled or held meanwhile
 			return cur, nil
 		}
 		return nil, httpx.BadRequest(fmt.Sprintf("Transaction %s is being processed", txn.ID))
+	}
+	if txn.Metadata[metaAmountMismatch] != nil { // it was held and matches by now
+		delete(txn.Metadata, metaAmountMismatch)
+		txn.GatewayMessage = ""
 	}
 	saved, err := s.settleClaimed(ctx, txn)
 	if err != nil {

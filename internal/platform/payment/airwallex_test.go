@@ -273,7 +273,7 @@ func TestAirwallexStatusMapping(t *testing.T) {
 	if mapStatus("requires_capture") != "PENDING" || mapStatus("succeeded") != "SUCCESS" {
 		t.Fatal("normalized statuses must flow through mapStatus")
 	}
-	for _, c := range []struct{ amount, currency, want string }{{"12.34", "USD", "12.34"}, {"1", "usd", "1"}, {"1000", "JPY", "1000"}, {"1000.4", "JPY", "1000"}, {"5.126", "KWD", "5.13"}} {
+	for _, c := range []struct{ amount, currency, want string }{{"12.34", "USD", "12.34"}, {"1", "usd", "1"}, {"1000", "JPY", "1000"}, {"5.13", "KWD", "5.13"}} {
 		if got, err := wireAmount(decimal.RequireFromString(c.amount), c.currency); err != nil || got.String() != c.want {
 			t.Fatalf("wireAmount(%s %s) = %s, %v; want %s", c.amount, c.currency, got, err, c.want)
 		}

@@ -184,6 +184,7 @@ func TestSettleNeverActivatesAContractItCannotPay(t *testing.T) {
 	ctx := context.Background()
 	f := newMoneyFixture(t)
 	seed := func(amount string, contract string) string {
+		f.gw.captured, f.gw.currency = decimalOf(t, amount), "USD"
 		return mustInsertID(t, f.db, "accountCreditTransaction", pgdoc.M{"status": "PENDING", "billingProfileId": "bp-a", "paymentGatewayId": "gw1",
 			"externalId": "pi_fake", "currency": "USD", "amount": decimalOf(t, amount), "grossAmount": decimalOf(t, amount),
 			"metadata": pgdoc.M{"savingsContractId": contract}})

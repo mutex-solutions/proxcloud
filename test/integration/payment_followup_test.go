@@ -112,6 +112,7 @@ func (f *followFixture) bill(net string, overdueDays int) string {
 func (f *followFixture) deposit(billID, gateway, status string, age time.Duration) string {
 	f.t.Helper()
 	at := time.Now().UTC().Add(-age)
+	f.gw.captured, f.gw.currency = decimal.NewFromInt(20), "USD"
 	return mustInsertID(f.t, f.db, "accountCreditTransaction", pgdoc.M{"billingProfileId": f.profile.ID, "status": status, "billId": billID,
 		"paymentGatewayId": gateway, "externalId": "pi_fake", "currency": "USD", "amount": decimalOf(f.t, "20"), "grossAmount": decimalOf(f.t, "20"),
 		"createdAt": at, "updatedAt": at})
@@ -230,7 +231,9 @@ type unconfirmedGW struct {
 }
 
 func (g *unconfirmedGW) RetrievePaymentIntent(context.Context, string) (payment.PaymentIntentResult, error) {
-	return payment.PaymentIntentResult{ID: "pi_collect", Status: g.status}, nil
+	res := g.paid("pi_collect")
+	res.Status = g.status
+	return res, nil
 }
 
 func (g *unconfirmedGW) CancelPaymentIntent(context.Context, string) error {

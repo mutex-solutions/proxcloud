@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/shopspring/decimal"
+
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -84,7 +86,26 @@ func CheckConfiguration(doc map[string]any) error {
 			return httpx.BadRequest("The billing configuration holds a value that cannot be read: " + err.Error())
 		}
 	}
-	return nil
+	var amounts []*decimal.Decimal
+	if s := rest.SuspensionConfiguration; s != nil {
+		if s.SuspendedAt != nil {
+			amounts = append(amounts, s.SuspendedAt.Balance)
+		}
+		for _, n := range s.Notifications {
+			amounts = append(amounts, n.Balance)
+		}
+	}
+	for i := range rest.ProvisioningSettings.Promotionals {
+		amounts = append(amounts, &rest.ProvisioningSettings.Promotionals[i].Amount)
+	}
+	if rest.AutoActivationFlow != nil {
+		minimum, ok := rest.AutoActivationFlow.minimumDeposit()
+		if !ok {
+			return httpx.BadRequest("autoActivationFlow.minimumDepositAmount must be a number")
+		}
+		amounts = append(amounts, &minimum)
+	}
+	return CheckAmount(amounts...)
 }
 
 // FinanceEmail is the operator mailbox (`company.financeEmail`) that receives customer bank-transfer

@@ -209,7 +209,7 @@ func TestStuckChargeBlocksUntilResolved(t *testing.T) {
 		t.Fatalf("%+v %v", row, err)
 	}
 	// Then it answers: the money moved, so the bill is paid by that charge and no other.
-	gw = &fakeGW{}
+	gw = &fakeGW{captured: decimalOf(t, "30"), currency: "USD"}
 	row, err = scanner.RecheckCollect(ctx, stuck)
 	if err != nil || row.Status != pricing.CollectTransactionStatusSuccess {
 		t.Fatalf("%+v %v", row, err)
@@ -235,7 +235,7 @@ func TestCloseUnreferencedCharge(t *testing.T) {
 	profile, cardID := seedPostpaid(t, db, billing.PaymentModePostpaid)
 	billID := mustInsertID(t, db, "bill", pgdoc.M{"billingProfileId": profile.ID, "status": "SENT", "invoiceCurrency": "USD",
 		"items": []any{pgdoc.M{"netAmount": decimalOf(t, "30")}}})
-	fg := &fakeGW{}
+	fg := &fakeGW{captured: decimalOf(t, "30"), currency: "USD"}
 	factory := func(*billing.Gateway) payment.Gateway { return fg }
 	collect := payment.NewCollectService(repo, pricingRepo, factory)
 	scanner := payment.NewTransactionScanner(repo, payment.NewAddFundsService(repo, pricingRepo, factory), collect, nil)
@@ -316,7 +316,7 @@ func TestStuckChargeGatewayAnswers(t *testing.T) {
 		}
 	}
 	// So does an answer that is final (re-check records it) and no answer at all.
-	for _, g := range []payment.Gateway{&statusGW{status: "succeeded"}, &statusGW{status: "canceled"}, &flakyGW{err: errors.New("connection reset by peer")}} {
+	for _, g := range []payment.Gateway{&statusGW{status: "succeeded", fakeGW: fakeGW{captured: decimalOf(t, "30"), currency: "USD"}}, &statusGW{status: "canceled"}, &flakyGW{err: errors.New("connection reset by peer")}} {
 		gw = g
 		if _, err := scanner.CloseCollect(ctx, stuck); err == nil {
 			t.Fatalf("close with %#v must be refused", g)
@@ -339,6 +339,7 @@ func TestStuckChargeGatewayAnswers(t *testing.T) {
 	if row, err = scanner.CloseCollect(ctx, stuck); err != nil || row.Status != pricing.CollectTransactionStatusCancelled || !strings.Contains(row.ErrorMessage, "requires_payment_method") {
 		t.Fatalf("%+v %v", row, err)
 	}
+	gw = &unknownOutcomeGW{}
 	if _, err := collect.CollectBill(ctx, profile, billID, payment.CollectBillRequest{CardID: cardID}); err != nil {
 		t.Fatalf("the bill is free again, whatever this charge answers: %v", err)
 	}

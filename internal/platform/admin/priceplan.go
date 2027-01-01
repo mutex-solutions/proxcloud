@@ -32,10 +32,12 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/shopspring/decimal"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -104,6 +106,9 @@ func (h *Handler) pricePlanCreate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
+	if httpx.WriteError(w, req.checkServiceProviders()) {
+		return
+	}
 	doc := req.doc()
 	// A null accessMode defaults to PUBLIC.
 	if req.AccessMode != nil && *req.AccessMode != "" {
@@ -146,6 +151,9 @@ func (h *Handler) pricePlanUpdate(w http.ResponseWriter, r *http.Request) {
 	var req pricePlanReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
+		return
+	}
+	if httpx.WriteError(w, req.checkServiceProviders()) {
 		return
 	}
 	var before, existing pgdoc.M
@@ -415,6 +423,9 @@ func validatePricePlanRule(req *pricePlanRuleReq) *httpx.HTTPError {
 		return err
 	}
 	req.ResourceType = resourceType
+	if err := checkPriceAmounts(req); err != nil {
+		return err
+	}
 	if req.Prices != nil {
 		if err := validateTiers(*req.Prices); err != nil {
 			return err
@@ -536,6 +547,66 @@ func validateTiers(pricesJSON json.RawMessage) *httpx.HTTPError {
 				return httpx.BadRequest("Price tier 'to' must be greater than or equal to 'from'")
 			}
 		}
+	}
+	return nil
+}
+
+// checkPriceAmounts refuses prices, filters or modifiers that the engine cannot decode, since one such rule stops the
+// billing of every profile on the plan, and checks the size of every price and modifier. It checks what the request says
+// and what is stored of it (storedJSON).
+func checkPriceAmounts(req *pricePlanRuleReq) *httpx.HTTPError {
+	var prices []pricing.PricePlanRulePrice
+	var filters []pricing.PricePlanRuleFilter
+	var modifiers []pricing.PricePlanRuleModifier
+	read := func(f json.RawMessage, name string, out any) *httpx.HTTPError {
+		if err := json.Unmarshal(f, out); err != nil {
+			return httpx.BadRequest("Invalid " + name + ": a value cannot be read")
+		}
+		amounts := []*decimal.Decimal{}
+		for _, p := range prices {
+			for _, t := range p.Tiers {
+				amounts = append(amounts, t.From, t.To, t.Value)
+			}
+		}
+		for i := range modifiers {
+			amounts = append(amounts, &modifiers[i].Value)
+		}
+		if err := billing.CheckAmount(amounts...); err != nil {
+			return httpx.BadRequest(err.Error())
+		}
+		prices, filters, modifiers = nil, nil, nil
+		return nil
+	}
+	for _, f := range []struct {
+		name string
+		raw  *json.RawMessage
+		out  any
+	}{{"prices", req.Prices, &prices}, {"filters", req.Filters, &filters}, {"modifiers", req.Modifiers, &modifiers}} {
+		if f.raw == nil {
+			continue
+		}
+		if err := read(*f.raw, f.name, f.out); err != nil {
+			return err
+		}
+		if err := read(storedJSON(*f.raw), f.name, f.out); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// storedJSON is the JSON that the store has of a value written through rawJSON: with the fields no type here knows, its
+// numbers as float64, and a string when it has a number that no float64 can hold.
+func storedJSON(raw json.RawMessage) json.RawMessage {
+	b, _ := json.Marshal(rawJSON(raw)) // decoded JSON or a string: neither fails
+	return b
+}
+
+// checkServiceProviders refuses providers of a plan that cannot be read back: a public plan like that stops all billing.
+func (req pricePlanReq) checkServiceProviders() error {
+	var providers []pricing.PricePlanServiceProvider
+	if req.ServiceProviders != nil && json.Unmarshal(storedJSON(*req.ServiceProviders), &providers) != nil {
+		return httpx.BadRequest("Invalid serviceProviders: a value cannot be read")
 	}
 	return nil
 }

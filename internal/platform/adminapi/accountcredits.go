@@ -116,7 +116,7 @@ func (h *Handler) creditCreate(w http.ResponseWriter, r *http.Request) {
 		seam(w, "account credit exchange-rate lookup not implemented")
 		return
 	}
-	amt, err := decimal.NewFromString(req.Amount.String())
+	amt, err := billing.ParseAmount(req.Amount.String())
 	if err != nil || !amt.IsPositive() {
 		badRequest(w, "Invalid amount")
 		return

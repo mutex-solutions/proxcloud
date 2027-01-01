@@ -153,5 +153,5 @@ func decimalFromNumber(n numberString) (decimal.Decimal, error) {
 	if s == "" {
 		s = "0"
 	}
-	return decimal.NewFromString(s)
+	return billing.ParseAmount(s)
 }

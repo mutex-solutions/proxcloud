@@ -20,6 +20,32 @@ import (
 type fakeGW struct {
 	lastAmountCents int64
 	released        []string // ReleaseSetupIntent calls (the 1.00 verification hold voids)
+	// captured and currency are what the gateway says it took: what it was last asked for, unless a test sets them.
+	captured decimal.Decimal
+	currency string
+}
+
+// paid is the answer about a payment that went through. A gateway that was asked for nothing took 10 USD.
+func (g *fakeGW) paid(id string) payment.PaymentIntentResult {
+	res := payment.PaymentIntentResult{ID: id, Status: "succeeded", CapturedAmount: g.captured, Currency: g.currency}
+	if g.currency == "" {
+		res.CapturedAmount, res.Currency = decimal.NewFromInt(10), "usd"
+	}
+	return res
+}
+
+// rowGW answers that it took what the card charge with that reference asks for.
+type rowGW struct {
+	fakeGW
+	db *pgdoc.DB
+}
+
+func (g *rowGW) RetrievePaymentIntent(ctx context.Context, id string) (payment.PaymentIntentResult, error) {
+	var row pricing.CollectTransaction
+	if ok, err := g.db.C("collectTransaction").FindOne(ctx, pgdoc.M{"externalId": id}, &row); err != nil || !ok || row.GrossAmount == nil {
+		return g.paid(id), err
+	}
+	return payment.PaymentIntentResult{ID: id, Status: "succeeded", CapturedAmount: *row.GrossAmount, Currency: row.Currency}, nil
 }
 
 func (g *fakeGW) GetOrCreateCustomer(context.Context, payment.CustomerInput) (string, error) {
@@ -27,10 +53,11 @@ func (g *fakeGW) GetOrCreateCustomer(context.Context, payment.CustomerInput) (st
 }
 func (g *fakeGW) CreatePaymentIntent(_ context.Context, in payment.PaymentIntentInput) (payment.PaymentIntentResult, error) {
 	g.lastAmountCents = in.Amount.Shift(2).IntPart()
+	g.captured, g.currency = in.Amount, in.Currency
 	return payment.PaymentIntentResult{ID: "pi_fake", ClientSecret: "cs_fake", Status: "requires_payment_method"}, nil
 }
 func (g *fakeGW) RetrievePaymentIntent(context.Context, string) (payment.PaymentIntentResult, error) {
-	return payment.PaymentIntentResult{ID: "pi_fake", Status: "succeeded"}, nil
+	return g.paid("pi_fake"), nil
 }
 func (g *fakeGW) CreateSetupIntent(_ context.Context, in payment.SetupIntentInput) (payment.SetupIntentResult, error) {
 	return payment.SetupIntentResult{ID: "seti_fake", ClientSecret: "seti_cs", Status: "requires_payment_method", Hold: in.Amount}, nil
@@ -52,7 +79,8 @@ func (g *fakeGW) CollectPaymentIntent(_ context.Context, in payment.CollectInput
 		return payment.PaymentIntentResult{}, payment.ErrAmountTooSmall
 	}
 	g.lastAmountCents = in.Amount.Shift(2).IntPart()
-	return payment.PaymentIntentResult{ID: "pi_collect", Status: "succeeded"}, nil
+	g.captured, g.currency = in.Amount, in.Currency
+	return g.paid("pi_collect"), nil
 }
 
 // RetrieveCard answers for a card the bank did not renew.

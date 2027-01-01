@@ -2,12 +2,15 @@ package payment
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/shopspring/decimal"
+	stripe "github.com/stripe/stripe-go/v82"
 )
 
 // TestStripeGatewaySendsTheCurrencysUnits reads what the Stripe gateway puts on the wire for an
@@ -62,5 +65,38 @@ func TestStripeGatewaySendsTheCurrencysUnits(t *testing.T) {
 	amounts = nil
 	if _, err := g.CreatePaymentIntent(ctx, PaymentIntentInput{CustomerID: "cus_1", Amount: dec("0.4"), Currency: "jpy"}); err == nil || len(amounts) != 0 {
 		t.Fatalf("0.4 JPY must be refused before the gateway: err=%v wire=%v", err, amounts)
+	}
+}
+
+// What a gateway says it took is read in major units of its currency: a payment settles only for that.
+func TestGatewayCapturedAmount(t *testing.T) {
+	for _, c := range []struct {
+		units          int64
+		currency, want string
+	}{{1050, "usd", "10.5"}, {50000, "vnd", "50000"}, {1000, "jpy", "1000"}, {5120, "kwd", "5.12"}, {500, "isk", "5"}} {
+		want := decimal.RequireFromString(c.want)
+		got := stripeIntentResult(&stripe.PaymentIntent{AmountReceived: c.units, Amount: 7, Currency: stripe.Currency(c.currency)})
+		if chargeDiffers(got, &want, " "+strings.ToUpper(c.currency)) != "" {
+			t.Errorf("Stripe's %d %s = %s %s, want %s", c.units, c.currency, got.CapturedAmount, got.Currency, c.want)
+		}
+		var pi awxIntent
+		if err := json.Unmarshal([]byte(`{"status":"SUCCEEDED","amount":7,"captured_amount":`+c.want+`,"currency":"`+strings.ToUpper(c.currency)+`"}`), &pi); err != nil {
+			t.Fatal(err)
+		}
+		if got := intentResult(pi); chargeDiffers(got, &want, c.currency) != "" {
+			t.Errorf("Airwallex's %s %s = %s %s", c.want, c.currency, got.CapturedAmount, got.Currency)
+		}
+	}
+	ten := decimal.NewFromInt(10)
+	for _, pi := range []PaymentIntentResult{{CapturedAmount: ten}, {Currency: "USD"}, {CapturedAmount: ten, Currency: "EUR"}, {CapturedAmount: decimal.NewFromInt(9), Currency: "USD"}} {
+		if chargeDiffers(pi, &ten, "USD") == "" {
+			t.Errorf("%s %s settles 10 USD", pi.CapturedAmount, pi.Currency)
+		}
+	}
+	if chargeDiffers(PaymentIntentResult{Currency: "USD"}, nil, "USD") == "" {
+		t.Error("no captured amount settles a transaction without a gross amount")
+	}
+	if chargeDiffers(PaymentIntentResult{CapturedAmount: ten}, &ten, "") == "" {
+		t.Error("a transaction without a currency settles")
 	}
 }

@@ -13,11 +13,41 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
+// ErrAmountSize refuses an amount with more digits than money here can hold.
+var ErrAmountSize = httpx.BadRequest("Invalid amount: a number can have at most 34 digits.")
+
+// CheckAmount answers ErrAmountSize for an amount of a request with more than 34 digits (the decimal128 precision of the
+// stored amounts) or an exponent that only a mistake has. Call it before any arithmetic, whose cost grows with both. A nil
+// amount is fine.
+func CheckAmount(amounts ...*decimal.Decimal) error {
+	for _, a := range amounts {
+		if a != nil && (a.Exponent() < -64 || a.Exponent() > 34 || a.NumDigits() > 34) {
+			return ErrAmountSize
+		}
+	}
+	return nil
+}
+
+// ParseAmount reads an amount of a request and checks it (CheckAmount).
+func ParseAmount(s string) (decimal.Decimal, error) {
+	d, err := decimal.NewFromString(s)
+	if err == nil {
+		err = CheckAmount(&d)
+	}
+	if err != nil {
+		return decimal.Zero, err
+	}
+	return d, nil
+}
+
 // ErrCreditDecimals refuses an account credit an operator grants or edits with a fraction of a cent, which no bill can use.
 var ErrCreditDecimals = httpx.BadRequest("Invalid amount: a credit can have at most 2 decimals.")
 
 // CheckCreditDecimals answers ErrCreditDecimals for an amount of more than 2 decimals; trailing zeros do not count.
 func CheckCreditDecimals(amount decimal.Decimal) error {
+	if err := CheckAmount(&amount); err != nil {
+		return err
+	}
 	if !amount.Equal(amount.Truncate(2)) {
 		return ErrCreditDecimals
 	}
@@ -233,12 +263,87 @@ func (r *Repo) CreditCardByToken(ctx context.Context, bpID, tokenID string) (*Cr
 	return &c, nil
 }
 
-// UpdatePendingCollectTransaction sets the status and message of a charge still PENDING. A settle that
-// won meanwhile is left alone, which a replace of the row read earlier would undo.
-func (r *Repo) UpdatePendingCollectTransaction(ctx context.Context, id string, status pricing.CollectTransactionStatus, message string) error {
-	_, err := r.collects.SetFieldsOne(ctx, pgdoc.M{"_id": id, "status": string(pricing.CollectTransactionStatusPending)},
+// UpdatePendingCollectTransaction is how the scanner writes the status and message of a charge still PENDING, and reports
+// whether it did. A settle or a hold (RecordCollectAnswer) that won meanwhile is left alone: the scanner's answer is older.
+func (r *Repo) UpdatePendingCollectTransaction(ctx context.Context, id string, status pricing.CollectTransactionStatus, message string) (bool, error) {
+	return r.collects.SetFieldsOne(ctx, pendingNotHeld(id),
 		pgdoc.M{"status": string(status), "errorMessage": message, "updatedAt": time.Now().UTC()}, nil)
-	return err
+}
+
+// EndPendingCollectTransaction writes the end of a charge that took no money, or that an operator closes, and returns the
+// row as it then stands and whether this call ended it. A settle or a hold that won since t was read is left alone
+// (pendingHeldAs).
+func (r *Repo) EndPendingCollectTransaction(ctx context.Context, t *pricing.CollectTransaction) (row *pricing.CollectTransaction, won bool, err error) {
+	return r.updateCollectTransaction(ctx, pendingHeldAs(t.ID, t.Metadata), t)
+}
+
+// RecordCollectAnswer writes what the gateway said about a charge that it took money for, or still may: PENDING, its
+// reference, and the hold if t has one. It returns the row as it then stands and whether this call wrote it. One that was
+// settled or cancelled meanwhile is left alone, and without a hold in t one that was held too. FAILED is not final here
+// (pendingOrFailed).
+func (r *Repo) RecordCollectAnswer(ctx context.Context, t *pricing.CollectTransaction) (row *pricing.CollectTransaction, won bool, err error) {
+	where := pgdoc.M{"_id": t.ID}
+	if t.Metadata[MetaAmountMismatch] == nil {
+		where = pendingNotHeld(t.ID)
+	}
+	where["status"] = pendingOrFailed
+	t.Status = pricing.CollectTransactionStatusPending
+	return r.updateCollectTransaction(ctx, where, t)
+}
+
+// updateCollectTransaction writes what a gateway's answer changes on t, if the row still matches.
+func (r *Repo) updateCollectTransaction(ctx context.Context, where pgdoc.M, t *pricing.CollectTransaction) (*pricing.CollectTransaction, bool, error) {
+	now := time.Now().UTC()
+	t.UpdatedAt = &now
+	set := pgdoc.M{"status": string(t.Status), "errorMessage": t.ErrorMessage, "externalId": t.ExternalID, "updatedAt": now}
+	if t.Metadata != nil {
+		set["metadata"] = t.Metadata
+	}
+	if won, err := r.collects.SetFieldsOne(ctx, where, set, nil); err != nil || won {
+		return t, won, err
+	}
+	row, err := r.CurrentCollectTransaction(ctx, t)
+	return row, false, err
+}
+
+// CurrentCollectTransaction is the row of t as it stands now, or t when it is gone.
+func (r *Repo) CurrentCollectTransaction(ctx context.Context, t *pricing.CollectTransaction) (*pricing.CollectTransaction, error) {
+	cur, err := r.CollectTransactionByID(ctx, t.ID)
+	if err != nil || cur == nil {
+		return t, err
+	}
+	return cur, nil
+}
+
+// SettleCollectTransaction runs pay, which gives the customer what the charge paid for, and saves t, all or nothing and
+// under the profile's credit lock. It does neither when the charge was settled, cancelled or held since t was read: the
+// caller's answer is older. It returns the row as it then stands, and whether this call settled it. A hold that t was read
+// with ends here; after an error t no longer has it and the row still does.
+func (r *Repo) SettleCollectTransaction(ctx context.Context, t *pricing.CollectTransaction, pay func(ctx context.Context) error) (row *pricing.CollectTransaction, won bool, err error) {
+	asRead := pendingHeldAs(t.ID, t.Metadata)
+	asRead["status"] = pendingOrFailed
+	delete(t.Metadata, MetaAmountMismatch)
+	err = r.WithProfileLock(ctx, t.BillingProfileID, func(ctx context.Context) error {
+		// The row stays locked until the commit, so a hold waits and then finds the charge settled.
+		_, found, err := r.collects.FindOneForUpdate(ctx, asRead, &pricing.CollectTransaction{})
+		if err != nil || !found {
+			return err
+		}
+		if err := pay(ctx); err != nil {
+			return err
+		}
+		won = true
+		_, err = r.SaveCollectTransaction(ctx, t)
+		return err
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if won {
+		return t, true, nil
+	}
+	row, err = r.CurrentCollectTransaction(ctx, t)
+	return row, false, err
 }
 
 // SaveCollectTransaction upserts a collect transaction (insert on a blank id, else replace
@@ -312,9 +417,13 @@ func (r *Repo) CreateAccountCredit(ctx context.Context, ac *pricing.AccountCredi
 }
 
 // CreateAccountCreditForTxn mints the credit of one money movement. Its id is the transaction's, so a
-// settle retried after a failure further on hits the primary key instead of minting a second credit.
+// settle retried after a failure further on finds it instead of minting a second credit. It looks first: inside a
+// transaction a duplicate insert would abort everything else. Outside one, the primary key decides a race.
 func (r *Repo) CreateAccountCreditForTxn(ctx context.Context, txnID string, ac *pricing.AccountCredit) error {
 	ac.ID = txnID
+	if there, err := r.acctCredits.Exists(ctx, pgdoc.M{"_id": txnID}); err != nil || there {
+		return err
+	}
 	if _, err := r.acctCredits.InsertOne(ctx, ac); err != nil && !pgdoc.IsDup(err) {
 		return err
 	}

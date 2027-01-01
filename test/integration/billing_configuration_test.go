@@ -323,7 +323,8 @@ func TestActivationByDeposit(t *testing.T) {
 	// The second one is charged to a saved card.
 	mustInsert(t, db, "creditCard", pgdoc.M{"_id": "card", "billingProfileId": id, "tokenId": "pm", "paymentGatewayId": "gw1", "tokenExpirationDate": "2099-01-01T00:00:00Z"})
 	bp, _ := repo.FindByID(ctx, id)
-	collect := payment.NewCollectService(repo, pricing.NewRepo(db), func(*billing.Gateway) payment.Gateway { return &fakeGW{} })
+	gw := &fakeGW{}
+	collect := payment.NewCollectService(repo, pricing.NewRepo(db), func(*billing.Gateway) payment.Gateway { return gw })
 	if _, err := collect.CollectByCard(ctx, bp, payment.CollectRequest{CardID: "card", Amount: &six}); err != nil {
 		t.Fatal(err)
 	}

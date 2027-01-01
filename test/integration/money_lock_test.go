@@ -30,6 +30,7 @@ func TestBillWritersShareTheCreditLock(t *testing.T) {
 	// Stuck card charges of 5 each, which two scanners settle at the same time.
 	const charges, manuals = 8, 8
 	five, one := decimal.NewFromInt(5), decimal.NewFromInt(1)
+	f.gw.captured, f.gw.currency = five, "USD"
 	old := time.Now().UTC().Add(-time.Hour)
 	for range charges {
 		saved, err := f.repo.SaveCollectTransaction(ctx, &pricing.CollectTransaction{

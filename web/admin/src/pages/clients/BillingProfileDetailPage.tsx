@@ -1767,9 +1767,10 @@ function TransactionsTab({ bpId }: { bpId: string }) {
   })
 
   const sync = useMutation({
-    mutationFn: (txnId: string) => apiFetch(`/admin/account-credit-transactions/${txnId}/sync`),
-    onSuccess: () => {
-      toast.success("Transaction synced with the gateway")
+    mutationFn: (txnId: string) => apiFetch<Doc>(`/admin/account-credit-transactions/${txnId}/sync`),
+    onSuccess: (txn) => {
+      if (txn?.status === "PENDING" && txn.gatewayMessage) toast.warning(String(txn.gatewayMessage))
+      else toast.success("Transaction synced with the gateway")
       invalidate()
     },
     onError: (e: Error) => toast.error(e.message),
@@ -1925,10 +1926,10 @@ function TransactionsTab({ bpId }: { bpId: string }) {
                           <Button
                             variant="outline"
                             size="sm"
-                            title={t.externalId ? "The gateway is asked first: closes only if it says the charge did not succeed." : `No gateway reference. Look for ${t.id} at the gateway first (a Stripe charge from before 0.20.0 does not carry it: compare customer, amount and time). Close it only if nothing was charged.`}
+                            title={t.externalId ? "The gateway is asked first: closes only if it says the charge did not succeed, or took another amount than the charge asked for." : `No gateway reference. Look for ${t.id} at the gateway first (a Stripe charge from before 0.20.0 does not carry it: compare customer, amount and time). Close it only if nothing was charged.`}
                             disabled={closeCharge.isPending}
                             onClick={() => {
-                              if (window.confirm(t.externalId ? `Close charge ${t.id}? The gateway is asked first, and a charge that may still complete stays open.` : `Close charge ${t.id}? Look for this reference at the gateway first. A Stripe charge from before 0.20.0 does not carry it: compare customer, amount and time. Close it only if nothing was charged.`)) {
+                              if (window.confirm(t.externalId ? `Close charge ${t.id}? The gateway is asked first, and a charge that may still complete stays open. If the gateway took another amount, refund or credit it first: the bill can be charged again after this.` : `Close charge ${t.id}? Look for this reference at the gateway first. A Stripe charge from before 0.20.0 does not carry it: compare customer, amount and time. Close it only if nothing was charged.`)) {
                                 closeCharge.mutate(t.id)
                               }
                             }}

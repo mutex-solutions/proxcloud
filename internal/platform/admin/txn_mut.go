@@ -159,6 +159,6 @@ func toDecimalVal(v any) (decimal.Decimal, bool) {
 	default:
 		return decimal.Decimal{}, false
 	}
-	d, err := decimal.NewFromString(s)
+	d, err := billing.ParseAmount(s)
 	return d, err == nil
 }

@@ -778,7 +778,7 @@
     "properties": {
      "billId": {"type": "string"},
      "orderId": {"type": "string"},
-     "amount": {"oneOf": [{"type": "number"}, {"type": "string"}], "description": "Deposit amount; must be positive."},
+     "amount": {"oneOf": [{"type": "number"}, {"type": "string"}], "description": "Deposit amount; must be positive and at most 1000000000, with no more decimals than a charge in the currency of the billing profile can carry. The price of a bill, an order or a savings contract is used instead when one is named."},
      "paymentGatewayId": {"type": "string"},
      "savingsContractId": {"type": "string"}
     }
@@ -821,7 +821,7 @@
     "properties": {
      "cardId": {"type": "string"},
      "orderId": {"type": "string"},
-     "amount": {"oneOf": [{"type": "number"}, {"type": "string"}], "description": "Amount to charge; required unless orderId supplies the order price."}
+     "amount": {"oneOf": [{"type": "number"}, {"type": "string"}], "description": "Amount to charge; required unless orderId supplies the order price. The bounds of a deposit apply: positive, at most 1000000000, with no more decimals than a charge in the currency of the billing profile can carry."}
     }
    },
    "CollectBillRequest": {
