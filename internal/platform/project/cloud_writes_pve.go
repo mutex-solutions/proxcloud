@@ -115,6 +115,15 @@ func (h *Handler) pveCreateServer(w http.ResponseWriter, r *http.Request, u *use
 	var err error
 	status := http.StatusOK
 	if _, importing := data["import"]; importing {
+		gateway, herr := gatewayRequested(es, data)
+		if herr != nil {
+			h.fail(w, herr)
+			return
+		}
+		if gateway {
+			h.fail(w, httpx.BadRequest("A gateway server must be installed from an ISO"))
+			return
+		}
 		if _, hasSource := data["source"]; hasSource {
 			h.fail(w, httpx.BadRequest("Choose only one server source"))
 			return
@@ -233,9 +242,21 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 		if egress, herr = egressPolicyOf(data, false); herr != nil {
 			return nil, nil, nil, herr
 		}
-		if egress == egressDeny && egressRefused(es) {
-			return nil, nil, nil, errEgressNotEnforcing()
+	}
+	gateway, gatewayErr := gatewayRequested(es, data)
+	if gatewayErr != nil {
+		return nil, nil, nil, gatewayErr
+	}
+	if gateway {
+		if _, hasSource := data["source"]; !hasSource || ap != nil {
+			return nil, nil, nil, httpx.BadRequest("A gateway server must be installed from an ISO")
 		}
+		if egress == egressDeny {
+			return nil, nil, nil, httpx.BadRequest("A gateway server cannot use egressPolicy deny")
+		}
+	}
+	if egress == egressDeny && egressRefused(es) {
+		return nil, nil, nil, errEgressNotEnforcing()
 	}
 	if h.pveFlavors == nil {
 		return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "flavor catalog not configured")
@@ -258,6 +279,21 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	install, herr := parseMediaInstall(data)
 	if herr != nil {
 		return nil, nil, nil, herr
+	}
+	var bridge string
+	var pool *externalservice.PVEPublicNetwork
+	if gateway {
+		bridge, herr = h.pveResolveBridge(ctx, es, proj, data)
+		if herr != nil {
+			return nil, nil, nil, herr
+		}
+		if !pve.IsCustomerGatewayVNet(bridge) {
+			return nil, nil, nil, httpx.BadRequest("Select one of this project's networks with its own gateway")
+		}
+		pool, err = h.gatewayServerPool(ctx, ps, es.ID, bridge, pveWantedSubnet(data))
+		if err != nil {
+			return nil, nil, nil, err
+		}
 	}
 	tpl := &externalservice.PVETemplate{}
 	var installNodes map[string]bool
@@ -285,12 +321,14 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	// A server must sit on one of the project's vnets: the template's own NIC is an
 	// admin bridge with no anti-spoof set, so ipfilter would leave it dead (and
 	// without ipfilter it would be an open L2 foothold).
-	bridge, herr := h.pveResolveBridge(ctx, es, proj, data)
-	if herr != nil {
-		return nil, nil, nil, herr
-	}
-	if bridge == "" {
-		return nil, nil, nil, httpx.BadRequest("Select one of this project's networks for the server")
+	if !gateway {
+		bridge, herr = h.pveResolveBridge(ctx, es, proj, data)
+		if herr != nil {
+			return nil, nil, nil, herr
+		}
+		if bridge == "" {
+			return nil, nil, nil, httpx.BadRequest("Select one of this project's networks for the server")
+		}
 	}
 	rootGiB, rootType := 0, ""
 	if rv, ok := data["rootVolume"].(map[string]any); ok {
@@ -543,12 +581,14 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 		return nil, nil, nil, upstreamErr(computeBackend, gerr)
 	}
 	// A vnet whose zone has no DHCP (EVPN, VLAN): the platform allocates net0's address.
-	plan := &pveServerPlan{ReservationID: reservation, By: u.Sub, ByName: u.FullName(), ByServiceAccount: u.ServiceAccount, Credential: u.Credential}
-	plan.Pool, err = h.serverIPPool(ctx, ps, bridge, pveWantedSubnet(data))
-	if err != nil {
-		return nil, nil, nil, err
+	if !gateway {
+		pool, err = h.serverIPPool(ctx, ps, bridge, pveWantedSubnet(data))
+		if err != nil {
+			return nil, nil, nil, err
+		}
 	}
-	static := plan.Pool != nil
+	plan := &pveServerPlan{Pool: pool, ReservationID: reservation, By: u.Sub, ByName: u.FullName(), ByServiceAccount: u.ServiceAccount, Credential: u.Credential}
+	static := pool != nil
 	if ap != nil && !static {
 		return nil, nil, nil, httpx.BadRequest("A load balancer needs a network whose addresses the platform assigns (a network without DHCP)")
 	}
@@ -586,6 +626,7 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	}
 	plan.Req = pve.CreateServerReq{
 		Install:        install,
+		Gateway:        gateway,
 		SpreadGroup:    spreadGroup,
 		LoadBalancerID: lbID,
 		ProjectID:      proj.ID,
@@ -612,6 +653,57 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	}
 	planned = true
 	return plan, ps, releaseQuota, nil
+}
+
+func gatewayRequested(es *externalservice.ExternalService, data map[string]any) (bool, *httpx.HTTPError) {
+	v, present := data["gateway"]
+	if !present {
+		return false, nil
+	}
+	gateway, ok := v.(bool)
+	if !ok {
+		return false, httpx.BadRequest("gateway must be true or false")
+	}
+	if gateway && !es.PVENetworkConfig().CustomerGateway {
+		return false, httpx.NewError(http.StatusConflict, http.StatusConflict, "Customer gateway servers are not enabled on this provider")
+	}
+	return gateway, nil
+}
+
+func gatewayTaken() *httpx.HTTPError {
+	return httpx.NewError(http.StatusConflict, http.StatusConflict, "This network already has a gateway server")
+}
+
+// GatewayPool is the one-address pool of a customer gateway, separate from the pool used by clients.
+func GatewayPool(vnet, cidr string) *externalservice.PVEPublicNetwork {
+	p, err := netip.ParsePrefix(cidr)
+	if !pve.IsCustomerGatewayVNet(vnet) || err != nil || !p.Addr().Is4() || p.Bits() > 30 {
+		return nil
+	}
+	ip := p.Masked().Addr().Next().String()
+	return &externalservice.PVEPublicNetwork{ID: vnet, CIDR: cidr, Ranges: []string{ip + "-" + ip}}
+}
+
+func (h *Handler) gatewayServerPool(ctx context.Context, ps *pve.Service, serviceID, bridge, subnet string) (*externalservice.PVEPublicNetwork, error) {
+	clientPool, err := h.serverIPPool(ctx, ps, bridge, subnet)
+	if err != nil {
+		return nil, err
+	}
+	if clientPool == nil {
+		return nil, httpx.BadRequest("A gateway server needs a network with static addresses")
+	}
+	pool := GatewayPool(bridge, clientPool.CIDR)
+	if pool == nil || !pool.Offers(clientPool.Gateway) {
+		return nil, httpx.BadRequest("The network must use its first IPv4 address for the gateway")
+	}
+	held, err := h.publicIPs.InNetwork(ctx, serviceID, bridge)
+	if err != nil {
+		return nil, err
+	}
+	if slices.ContainsFunc(held, func(a PublicIP) bool { return a.IP == clientPool.Gateway }) {
+		return nil, gatewayTaken()
+	}
+	return pool, nil
 }
 
 // pveSecurityGroupIDs parses the optional data.securityGroupIds field of a server create.
@@ -709,6 +801,10 @@ func (h *Handler) pveRunPlan(ctx context.Context, ps *pve.Service, es *externals
 				a, err = h.publicIPs.Allocate(ctx, es.ID, proj.ID, strconv.Itoa(vmid), "net0", pool)
 			}
 			if err != nil {
+				var he *httpx.HTTPError
+				if req.Gateway && errors.As(err, &he) && he.Status == http.StatusConflict {
+					return "", 0, "", gatewayTaken()
+				}
 				return "", 0, "", err
 			}
 			return a.IP, a.Prefix, pool.Gateway, nil
@@ -1858,6 +1954,13 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 			}
 			defer release()
 			ctx, r = work, r.WithContext(work)
+		}
+	}
+	switch action {
+	case "START", "REBOOT", "SOFTREBOOT", "REBOOT_SOFT", "HARDREBOOT", "REBOOT_HARD", "RESIZE", "ROLLBACK_SNAPSHOT", "RESTORE_BACKUP", "ATTACH_PUBLIC_NETWORK", "DETACH_PUBLIC_NETWORK":
+		if cr.Type == cloud.TypeServer {
+			ctx = pve.WithGatewayRow(ctx, cr)
+			r = r.WithContext(ctx)
 		}
 	}
 	// A group edit or a start (including through HA) must not race restore recovery.

@@ -70,6 +70,10 @@ the organization's billing profile.
 - **Vnet / SDN zone** — a project network is a Proxmox SDN vnet with one subnet
   carved from the provider's `cidrPool`, inside an SDN zone (one shared zone, or
   one EVPN zone per project).
+- **Gateway server** — a customer's own server, installed from an ISO, that is the router
+  and firewall of one network (`gatewayMode: customer`). The platform gives it the first
+  address of the network; the node has no address there. Not a *load balancer*, which the
+  platform runs, and not the *CSI gateway* or the *payment gateway*.
 - **Public network** — an operator-designated bridge with an IPv4 pool. A server
   reaches the internet inbound through a public NIC with one address from it;
   there are no floating IPs.

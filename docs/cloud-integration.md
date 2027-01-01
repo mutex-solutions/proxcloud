@@ -169,6 +169,7 @@ The shape is documented in the header of `proxmox.go`:
       "platformBlockedCidrs": [],                        // written by ProxCloud, not by you: the entries of blockedCidrs a save of the managed-services installation added (managed-services.md)
       "sandboxCidrs": ["198.51.100.0/24"],               // sandbox cluster workers: fenced off tenants and the blocked networks, both ways
       "isolation": "shared",                             // or "evpn-per-project"
+      "customerGateway": true,                           // customers may run their own gateway; left out = no. Needs the node rules first: "Networks with the customer's own gateway"
       "evpnController": "proxcloud",
       "applyGuard": "on"                                 // "off": apply SDN also where it removes a leg added to a node by hand, or activates an edit nobody applied
     },
@@ -1385,6 +1386,88 @@ are left. Running it again replaces the script and the pools. An installer run s
 To check a node: `systemctl list-timers proxcloud-snat-cleanup.timer`, and `journalctl -u proxcloud-snat-cleanup` for what it
 deleted. To remove it, run `systemctl disable --now proxcloud-snat-cleanup.timer`, then delete the script and the two
 `proxcloud-snat-cleanup` files in `/etc/systemd/system`.
+
+#### Networks with the customer's own gateway
+
+With `config.network.customerGateway`, a customer can make a private network whose router and firewall is a server of their
+own, for example OPNsense. It is off by default. **Install the node rules below on every Proxmox node before you switch it
+on.** They are the real boundary between customers for these networks. The portal cannot see the rules of a node, so it does
+not check them.
+
+Why the rules are needed:
+
+1. A router sends packets with addresses that are not its own, so the address filter on its private card has to be open.
+2. All networks of a node share one table of known connections, and Proxmox accepts a known connection before every other rule.
+3. Such a gateway can forge packets that make a connection between its own server and another customer's server look known.
+4. Without the node rules, that server could then reach the other customer's server, and no firewall rule would stop it.
+5. The node rules drop everything between the node and these networks, and keep their connections apart from all others.
+
+The rules are one nftables table, `bridge proxcloud_xfw`. They match bridges named `xfw*`, the names ProxCloud gives to
+these networks, and nothing else. On a node without such a network they do nothing.
+
+**Install on all nodes**, from the root of a checkout of the release, with the names of your nodes:
+
+```sh
+for node in pve1 pve2 pve3; do
+  ssh "root@$node" 'bash -s install' < installer/playbooks/files/proxcloud-gateway-nodes.sh
+done
+```
+
+Each node must answer `ok, the gateway rules are loaded`. The script writes `/etc/proxcloud/gateway-nodes.nft`, a copy of
+itself in `/usr/local/sbin`, and the systemd unit `proxcloud-gateway-nodes.service`, which loads the rules at every boot
+before the guests start. It changes no other rule and no file of Proxmox. Running it again is safe. The installer does not
+run it for you.
+
+**Check** a node at any time. The exit code is 0 only when the rules are loaded and the unit is enabled and active; each
+problem has a line of its own:
+
+```sh
+ssh root@pve1 proxcloud-gateway-nodes.sh check
+```
+
+Run it after you work on the firewall of a node by hand. The unit follows a restart or a reload of `nftables.service`. It does
+not see `nft flush ruleset`, or the first start of an `nftables.service` that was off: both remove the rules. Run `install`
+again then.
+
+**After a node joins the cluster**, install the rules on it before it takes servers. `make add-node` prints a reminder when
+the setting is on.
+
+**Switch it on** in the admin console: the provider's page, *Connection*, the box **Customers may run their own gateway** under
+*Tenant network isolation*. It needs an EVPN default zone and the isolation `shared`. When you **switch it off**, customers
+can make no new networks of this kind. Those that exist go on and can be used and deleted, so leave the node rules in place.
+Only the box changes the setting: the network JSON further down the page does not show it, and a save there keeps it. A save
+from a page that was opened before somebody else changed the setting is refused: reload the page.
+
+**Remove the rules** only when no such network is left on the cluster. First switch the box off and save, and wait until
+networks that are being created or deleted are finished. Then run this as root on one node. It also counts a network whose
+deletion Proxmox has not applied yet:
+
+```sh
+vnets=$(pvesh get /cluster/sdn/vnets --pending 1 --output-format json) && python3 -c '
+import json, sys
+vnets = json.load(sys.stdin)
+if type(vnets) is not list or not all(type(v) is dict and type(v.get("vnet")) is str and v["vnet"] for v in vnets):
+    sys.exit("This is not a list of networks.")
+left = [v["vnet"] for v in vnets if v["vnet"].startswith("xfw")]
+print("STOP, still there: " + " ".join(left) if left else "No network with its own gateway is left.")
+' <<<"$vnets"
+```
+
+Go on only when it prints `No network with its own gateway is left.` **Stop** on anything else. An error or no output means
+that the list could not be read, not that it is empty. For a network that is still there, finish its deletion and run the
+command again.
+
+Then, on each node:
+
+```sh
+systemctl disable --now proxcloud-gateway-nodes.service
+nft delete table bridge proxcloud_xfw
+rm /etc/systemd/system/proxcloud-gateway-nodes.service /etc/proxcloud/gateway-nodes.nft /usr/local/sbin/proxcloud-gateway-nodes.sh
+systemctl daemon-reload
+```
+
+**Not covered:** the number of connections. A customer's gateway can fill the node's table of connections
+(`nf_conntrack_max`), which all servers of the node share, as any server can today. Watch `nf_conntrack_count` on the nodes.
 
 ### Project provisioning
 

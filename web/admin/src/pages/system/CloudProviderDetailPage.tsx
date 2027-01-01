@@ -33,7 +33,7 @@ import { chartAtLeast } from "@/pages/platform/model"
 import { SNAT_SOURCES_HELP, type CloudProvider } from "./CloudProvidersPage"
 import { parseSNATSources } from "./parseSNATSources"
 import { CheckRows } from "@/pages/setup/common"
-import { type PVECheck } from "@/pages/setup/shared"
+import { readProvider, type PVECheck } from "@/pages/setup/shared"
 import { ProviderISOCatalog } from "./ProviderISOCatalog"
 import { ProviderISOCopies } from "./ProviderISOCopies"
 import { ProviderISOSettings } from "./ProviderISOSettings"
@@ -317,14 +317,16 @@ function ProxmoxConfigCard({ id, provider }: TabProps) {
     const out: Record<string, string> = {}
     for (const b of blocks) {
       const value = cfg[b.key] ?? {}
-      // The opt-in belongs to New resources, not the CD form.
-      out[b.key] = JSON.stringify(value, (key, v) => b.key === "migration" && key === "customerFiles" ? undefined : v, 2)
+      // These belong to other controls: the opt-in to New resources, the own gateway to its box in the connection form.
+      const elsewhere = ({ migration: "customerFiles", network: "customerGateway" } as Record<string, string>)[b.key]
+      out[b.key] = JSON.stringify(value, (key, v) => key && key === elsewhere ? undefined : v, 2)
     }
     return out
   })
   const save = useEsSave(id)
-  const submit = (key: string) => {
+  const submit = async (key: string) => {
     let parsed: unknown
+    let expectedCustomerGateway: boolean | undefined
     try {
       parsed = JSON.parse(drafts[key] || "{}")
     } catch {
@@ -340,7 +342,30 @@ function ProxmoxConfigCard({ id, provider }: TabProps) {
         return
       }
     }
-    save.mutate({ path: `/admin/service/${id}`, body: { config: { [key]: parsed } } })
+    if (key === "network" && parsed === asObj(parsed)) {
+      const network = asObj(parsed)
+      if ("customerGateway" in network) {
+        toast.error("Leave customerGateway out here. Set it with the box \"Customers may run their own gateway\".")
+        return
+      }
+      // The block replaces the stored one, so the box's setting goes along as it is stored now.
+      let stored: Obj
+      try {
+        stored = asObj((await readProvider(id)).config?.network)
+      } catch (e) {
+        toast.error(errMsg(e))
+        return
+      }
+      expectedCustomerGateway = stored.customerGateway === true // the API refuses the save when it changes before the PUT
+      if (expectedCustomerGateway) {
+        if (network.isolation === "evpn-per-project") {
+          toast.error("First clear the box \"Customers may run their own gateway\" and save it: it needs the shared zone.")
+          return
+        }
+        parsed = { ...network, customerGateway: true }
+      }
+    }
+    save.mutate({ path: `/admin/service/${id}`, body: { ...(expectedCustomerGateway === undefined ? {} : { expectedCustomerGateway }), config: { [key]: parsed } } })
   }
   return (
     <Card>
@@ -360,7 +385,7 @@ function ProxmoxConfigCard({ id, provider }: TabProps) {
             {b.key === "storageProfiles" ? <CapacityProfileNotes cfg={cfg} /> : null}
             <div className="flex items-center justify-between">
               <p className="truncate pr-4 font-mono text-[10px] text-muted-foreground" title={b.hint}>{b.hint}</p>
-              <Button size="sm" variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left" onClick={() => submit(b.key)} disabled={save.isPending}>Save {b.label.toLowerCase()}</Button>
+              <Button size="sm" variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left" onClick={() => void submit(b.key)} disabled={save.isPending}>Save {b.label.toLowerCase()}</Button>
             </div>
           </div>
         ))}
@@ -395,6 +420,8 @@ function CapacityProfileNotes({ cfg }: { cfg: Record<string, any> }) {
 // sent whole: the stored block with the form's isolation keys merged in.
 function ProxmoxConnectionTab({ id, provider }: TabProps) {
   const [form, setForm] = useState<ProxmoxFormState>(() => proxmoxFormFromService(provider))
+  // The setting the operator saw, not a later background refresh: a save from an old page must not switch it back.
+  const [expectedCustomerGateway, setExpectedCustomerGateway] = useState(form.customerGateway)
   const save = useEsSave(id)
   const qc = useQueryClient()
   const submit = () => {
@@ -410,6 +437,7 @@ function ProxmoxConnectionTab({ id, provider }: TabProps) {
       path: `/admin/service/${id}`,
       body: {
         name: form.name.trim(),
+        expectedCustomerGateway,
         config: {
           apiUrl, tokenId, fingerprint, apiUrls, caCert, insecureTls, poolPrefix,
           network,
@@ -421,6 +449,7 @@ function ProxmoxConnectionTab({ id, provider }: TabProps) {
       },
     }, {
       onSuccess: () => {
+        setExpectedCustomerGateway(network.customerGateway === true)
         setForm((f) => ({
           ...f,
           ...(dnsChanged && f.guestDns === form.guestDns ? { guestDns: (guestDns ?? []).join("\n") } : {}),

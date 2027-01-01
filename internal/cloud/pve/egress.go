@@ -47,6 +47,9 @@ func (s *Service) EgressTarget(ctx context.Context, projectID, serverExtID strin
 	if err != nil {
 		return EgressServer{}, err
 	}
+	if HasTag(cfg.Str("tags"), TagGateway) {
+		return EgressServer{}, conflictf("A gateway server filters by itself: set outbound rules in its firewall software")
+	}
 	return EgressServer{Node: vm.Node, VMID: vm.VMID, UUID: vmConfigUUID(cfg)}, nil
 }
 

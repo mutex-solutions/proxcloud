@@ -7,6 +7,7 @@
 
 import { useState } from "react"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -14,6 +15,8 @@ import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { apiFetch } from "@/lib/api"
 import { authBody, hasNewAddress, replacesGatewayToken, type ProxmoxFormState, type PVEIsolation } from "./proxmoxForm"
+
+const GATEWAY_DOCS = "https://github.com/mutex-solutions/proxcloud/blob/main/docs/cloud-integration.md#networks-with-the-customers-own-gateway"
 
 type PVEAuthResponse = {
   version?: string
@@ -178,6 +181,29 @@ export function ProxmoxProviderForm({
             </p>
           </div>
         ) : null}
+      </div>
+      <div className="grid gap-2 border p-3">
+        <div className="flex items-center gap-2">
+          <Checkbox id="pve-customer-gateway" aria-describedby="pve-customer-gateway-help" disabled={form.isolation !== "shared"}
+            checked={form.isolation === "shared" && form.customerGateway} onCheckedChange={(on) => setForm({ ...form, customerGateway: on === true })} />
+          <Label htmlFor="pve-customer-gateway">Customers may run their own gateway</Label>
+        </div>
+        <div id="pve-customer-gateway-help" className="grid gap-2 text-xs text-muted-foreground">
+          {form.isolation !== "shared" ? <p>Not available with an EVPN zone per project. Choose the shared zone to use it.</p> : null}
+          <p>
+            A customer can make a network whose router and firewall is their own server, for example OPNsense. Needs an EVPN default zone.
+          </p>
+          <p className="text-warning-text">
+            First run the command below on <strong>every</strong> Proxmox node, and later on each node that joins. Without these node rules
+            a customer&apos;s gateway can open a way to the servers of another customer. The portal cannot check that the rules are there.
+          </p>
+          <code className="break-all">ssh root@NODE &apos;bash -s install&apos; &lt; installer/playbooks/files/proxcloud-gateway-nodes.sh</code>
+          <p>
+            <a className="underline underline-offset-2 hover:text-foreground" href={GATEWAY_DOCS} target="_blank" rel="noopener noreferrer">
+              How to install and check the node rules
+            </a>
+          </p>
+        </div>
       </div>
       <div className="flex items-center gap-3">
         <Button type="button" variant="outline" onClick={() => void test()} disabled={testing || !form.apiUrl.trim() || !form.tokenId.trim() || (!form.tokenSecret.trim() && (!serviceId || secretAgain))}>

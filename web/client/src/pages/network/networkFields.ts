@@ -3,6 +3,12 @@ import type { CloudResource } from "@/lib/types"
 export function networkName(r: CloudResource): string {
   return (r.data?.networkName as string) || (r.data?.network?.name as string) || r.name || r.id
 }
+export function isCustomerGatewayNetwork(r: CloudResource | undefined): boolean {
+  return r?.data?.network?.gatewayMode === "customer"
+}
+
+export const ownGatewayGuide = "/docs/guides/networks#own-gateway"
+
 export function networkStatus(r: CloudResource): string | undefined {
   return (r.data?.network?.status as string) ?? r.status
 }

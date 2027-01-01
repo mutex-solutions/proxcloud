@@ -24,14 +24,15 @@ import { Label } from "@/components/ui/label"
 import { apiFetch } from "@/lib/api"
 import { createOnce } from "@/lib/create-key"
 import { timeAgo } from "@/lib/format"
-import { useCloudCursorList, useCloudScope, useProject, useProjectId, useCanCreate } from "@/lib/hooks"
+import { useCloudCursorList, useCloudFeatures, useCloudScope, useProject, useProjectId, useCanCreate } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
-import { networkName, networkStatus, isPrivateNetwork } from "./networkFields"
+import { networkName, networkStatus, isPrivateNetwork, ownGatewayGuide } from "./networkFields"
 
 export default function NetworksPage() {
   const pid = useProjectId()
   const canCreate = useCanCreate("NETWORK")
   const scope = useCloudScope(pid)
+  const canUseOwnGateway = useCloudFeatures(pid).has("customerGateway")
   const navigate = useNavigate()
   const qc = useQueryClient()
   const {
@@ -50,6 +51,8 @@ export default function NetworksPage() {
   const [name, setName] = useState("")
   const [cidr, setCidr] = useState("") // blank = the next free range of the provider's pool
   const [snat, setSnat] = useState(true)
+  const [ownGateway, setOwnGateway] = useState(false)
+  const customerGateway = canUseOwnGateway && ownGateway
 
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["cloud", pid, "NETWORK"] })
 
@@ -60,7 +63,7 @@ export default function NetworksPage() {
         cloud: scope,
         // snat is sent only to turn it off: a ticked box takes the provider's default, which is off where the networks
         // are VLANs of the site (the API refuses snat: true there).
-        body: { type: "NETWORK", data: { name, ...(snat ? {} : { snat: false }), ...(cidr.trim() ? { cidr: cidr.trim() } : {}) } },
+        body: { type: "NETWORK", data: { name, ...(customerGateway ? { gatewayMode: "customer" } : snat ? {} : { snat: false }), ...(cidr.trim() ? { cidr: cidr.trim() } : {}) } },
       }),
     onSuccess: () => {
       toast.success(`Network "${name}" created`)
@@ -68,6 +71,7 @@ export default function NetworksPage() {
       setName("")
       setCidr("")
       setSnat(true)
+      setOwnGateway(false)
       invalidate()
     },
     onError: (e: Error) => toast.error(e.message),
@@ -225,7 +229,7 @@ export default function NetworksPage() {
         </>
       )}
 
-      <Dialog open={createOpen} onOpenChange={setCreateOpen} hasDraft={!!(name || cidr || !snat)}>
+      <Dialog open={createOpen} onOpenChange={setCreateOpen} hasDraft={!!(name || cidr || !snat || customerGateway)}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Create network</DialogTitle>
@@ -241,14 +245,36 @@ export default function NetworksPage() {
               <Input id="net-cidr" className="font-mono" value={cidr} onChange={(e) => setCidr(e.target.value)} placeholder="Next free range" />
               <p className="text-xs text-muted-foreground">Must sit inside the range your operator set for networks.</p>
             </div>
-            <div className="flex items-center gap-2">
-              <Checkbox id="net-snat" checked={snat} onCheckedChange={(v) => setSnat(v === true)} />
-              <Label htmlFor="net-snat">Outbound internet access (SNAT)</Label>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Where your operator's own router serves the networks (VLANs), there is no SNAT and no DHCP: the router
-              decides on outbound access, and the network's details show it as off.
-            </p>
+            {canUseOwnGateway && (
+              <fieldset className="grid gap-2">
+                <legend className="mb-2 text-sm font-medium">Gateway</legend>
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="radio" name="gateway-mode" checked={!ownGateway} onChange={() => setOwnGateway(false)} />
+                  Provided by the platform
+                </label>
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="radio" name="gateway-mode" checked={ownGateway} onChange={() => setOwnGateway(true)} />
+                  My own server (OPNsense, pfSense)
+                </label>
+              </fieldset>
+            )}
+            {customerGateway ? (
+              <p className="text-xs text-muted-foreground">
+                Servers have no internet access until your gateway is running and forwarding traffic. Load balancers,
+                Kubernetes, runners and file shares cannot use this network. <Link className="underline" to={ownGatewayGuide}>Learn about your own gateway</Link>.
+              </p>
+            ) : (
+              <>
+                <div className="flex items-center gap-2">
+                  <Checkbox id="net-snat" checked={snat} onCheckedChange={(v) => setSnat(v === true)} />
+                  <Label htmlFor="net-snat">Outbound internet access (SNAT)</Label>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Where your operator's own router serves the networks (VLANs), there is no SNAT and no DHCP: the router
+                  decides on outbound access, and the network's details show it as off.
+                </p>
+              </>
+            )}
           </div>
           {create.isPending && (
             <p className="text-sm text-muted-foreground" role="status" data-testid="network-create-progress">

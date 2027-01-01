@@ -12,9 +12,94 @@ Creating a network can take up to about 20 seconds: the request returns only aft
 
 ![The Create network dialog](/docs-img/create-network.png)
 
-Your networks can talk to each other. They are isolated from every other project's networks: traffic towards another tenant's range is dropped.
+Your networks can talk to each other, except a network with its [own gateway](#own-gateway). They are isolated from every other project's networks: traffic towards another tenant's range is dropped.
 
 A network can only be deleted once no server has an interface on it.
+
+## Own gateway
+
+A network can have a server of yours as its router and firewall, for example with OPNsense or pfSense. The other servers of the network reach the internet through it, as long as they have no public IP of their own. Choose this when you want to set the firewall rules, the NAT or the VPN of a network yourself. For a few open ports, [security groups](#firewalling-with-security-groups) and a public IP are less work.
+
+The choice **Gateway** in **Create network** shows only on locations where your operator offers it. You choose it when you create the network: an existing network cannot be changed to it or back.
+
+You install, update and secure the firewall software yourself. The portal does not support it and cannot tell whether it forwards traffic.
+
+### What such a network does not have
+
+- Load balancers, Kubernetes clusters, GitHub runners, physical servers and servers imported from disk files cannot use it.
+- It has one subnet, one gateway server, and no outbound internet switch (SNAT) of the platform.
+- It is not connected to the other networks of your project.
+- File shares and other services on private addresses of the platform cannot be reached from it.
+
+### Set up the gateway
+
+You need the ISO of the firewall in **Compute → ISO media**, and a public network that your project may use. This public network must have a working IPv4 gateway. The portal does not show this before you attach it: ask your operator which one to use, or check in step 3.
+
+1. **Create the network.** Under **Network → Networks → Create network**, choose **My own server (OPNsense, pfSense)**.
+2. **Create the gateway server.** Open the network and press **Create gateway server**. Choose the ISO, a size and a disk, and leave **This server is the network's gateway** ticked. The server gets the first address of the network. This role cannot be given to a server later.
+3. **Attach a public IP** on the server's **Network** tab, before you install. Then look at **Set these in the guest**: the public adapter must show a gateway. If it says **None configured**, stop here. Your firewall would have no way to the internet. Detach the public IP and choose another public network, or ask your operator for one with a gateway. If a gateway is shown, choose **More actions → Hard reboot**, so that the installer starts with both network cards. Nothing is installed yet, so nothing is lost. If the installer still shows one card, stop and start the server.
+4. **Install** the firewall on the disk in the **Graphical (VNC)** console. OPNsense and pfSense differ here, see below.
+5. **Stop** the server, press **Eject ISO**, then **Start** it. Until you eject the ISO, the server starts the installer again.
+6. **Set the two cards** as described in the next section.
+7. **Test the way out:** choose **Ping host** in the console menu of the firewall and enter an address on the internet.
+8. **Create the other servers** in the network, not earlier: a new server needs the internet for its first updates. Do not attach a public IP to them: a server with its own public IP sends its internet traffic out there, past the gateway and its firewall.
+9. **Check the firewall** in its web interface: outbound NAT, DNS and DHCP, see below.
+
+### The two network cards
+
+The server's page shows the values under **Set these in the guest**. Match each card by its **MAC address**. The names in the firewall, such as `vtnet0`, do not tell you which card is which.
+
+| In the firewall | In the portal | Address | Gateway |
+|---|---|---|---|
+| LAN | Private adapter `net0` | Static: the address and prefix shown | None |
+| WAN | Public adapter `net1` | Static: the address and prefix shown | The gateway shown |
+
+If the portal shows an **MTU** for a card, set the same value in the firewall. With a larger one, small packets pass and large ones are lost.
+
+**OPNsense.** The ISO starts a system that runs without installation. Log in to it as `installer` with the password `opnsense` to install it on the disk. After step 5, log in on the console as `root`. Choose **Assign interfaces** to set LAN and WAN, then **Set interface IP address** for each card. For LAN, give no upstream gateway and do not enable the DHCP server. For WAN, answer no to DHCP and enter the gateway.
+
+**pfSense.** The current installer downloads the system while it runs. It asks for the WAN card and its settings first, so the public IP must be attached by then. After step 5, the console menu has **Assign Interfaces** and **Set interface(s) IP address**, with the same answers as above. With VirtIO devices, also tick **Disable hardware checksum offloading** under **System → Advanced → Networking** and restart pfSense. Without it, the other servers can have no or very slow connections.
+
+The menus can change with the version. The documentation of the publisher is right where it differs from this page.
+
+### Check the firewall
+
+Open the web interface at `https://` and the LAN address, from a server on the same network. A server from an image with a desktop can do this in its **Graphical (VNC)** console. Change the default password first.
+
+- **Outbound NAT must be on for WAN.** Both products do this by themselves when WAN has its gateway set: leave the mode on automatic. Without NAT nothing leaves, because the public card can send only from its own public address.
+- **The DNS resolver must answer on LAN.** The other servers use the LAN address of the gateway as their default route and as their DNS server. Both products have a resolver that is on by default.
+- **No DHCP server is needed.** The portal gives every server of the network its fixed address. Switch off a DHCP server on LAN.
+- **Outbound rules are yours.** The gateway has no **Filter outbound traffic** switch: set such rules in the firewall.
+
+### Open a port to a server
+
+A connection from the internet to a server behind the gateway passes three places. All three must allow it:
+
+1. The **security group of the gateway**: an inbound rule for the port. Security groups count only for the public card of the gateway. They do not filter what comes from your network.
+2. The **firewall software**: a port forward from WAN to the private address of the server, with its firewall rule.
+3. The **security group of the server**: an inbound rule for the port. A port forward keeps the address of the sender, so the source of this rule is the real address on the internet and not the gateway. The group `default` lets in only your project's own networks.
+
+The gateway can send into its network from any address. On this network, a [rule by group](#rules-by-group) therefore also trusts your gateway.
+
+### When it does not work
+
+| What you see | What to check |
+|---|---|
+| A server does not use the gateway | It has a public IP of its own. Detach it and reboot the server. |
+| Servers have no internet | The gateway runs and has its public IP. WAN has the address and gateway that the portal shows. If the portal shows no gateway for WAN, ask your operator. Outbound NAT is on. |
+| An address on the internet answers, names do not | The DNS resolver of the firewall is on and answers on LAN. |
+| Nothing passes at all | LAN and WAN are swapped: compare the MAC addresses. |
+| Small requests work, downloads stop | The MTU of both cards, and on pfSense the setting for checksum offloading. |
+| A server was created before the gateway worked | It could not finish its first updates. Run them yourself, or delete the server and create it again. |
+| Trouble after a restore or a rollback of the gateway | The firewall has its old settings again: compare them with **Set these in the guest**. If the gateway is stopped, start it in the portal. |
+
+### What it costs
+
+The gateway server, its disk and the public IP with its traffic cost what they always cost. An ISO that you uploaded or imported is charged as storage. An ISO from your provider's catalog is free. Forwarding and private traffic cost nothing.
+
+### Delete it
+
+Delete the other servers first, then the gateway server, then the network. If you delete only the gateway, the other servers stay without internet until you create a new one. The new gateway gets the same private address. An ISO that you uploaded or imported stays in **ISO media**, and is charged, until you delete it there and the deletion is complete. An ISO from the catalog needs no cleanup.
 
 ## Reaching the internet
 
@@ -81,7 +166,8 @@ With no group ticked when you create a server, the group `default` applies. Unle
 ## Subnets and routing
 
 A network can hold several subnets (**Subnets** tab), and a server picks one at create. All networks and
-subnets of a project route to each other without a router to set up; other projects cannot reach them. Each
+subnets of a project route to each other without a router to set up; other projects cannot reach them. A network
+with its [own gateway](#own-gateway) is the exception: it has one subnet and no route to the others. Each
 subnet has its own outbound internet switch. Switched off, it takes up to a minute until the subnet's servers have
 no way out, and their open connections end. This needs a clean-up script on the site's Proxmox nodes, which ProxCloud
 cannot see from here: if a server still reaches the internet after a minute, ask your operator

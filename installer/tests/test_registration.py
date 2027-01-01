@@ -698,6 +698,23 @@ class StageRenderTests(unittest.TestCase):
                 if api.get("method") == "PUT":
                     self.assertNotIn("confirmPeerBlockedCidrs", api["body"])
 
+    def test_a_rerun_keeps_the_switch_for_customers_own_gateways(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, initial = self.render(directory)
+            self.assertNotIn("customerGateway", initial["config"]["network"])
+            initial["config"]["network"].update(customerGateway=True, blockedCidrs=["192.0.2.128/25"])
+            row = {"id": "fixture-provider", **initial}
+            templar, _ = self.render(directory, row=row, pin=None)
+            task = TASKS["Keep the configuration of an existing provider in line"]
+            self.assertTrue(templar.template("{{ " + task["when"] + " }}"))  # blockedCidrs is the inventory's
+            network = templar.template(task["proxcloud_api"]["body"])["config"]["network"]
+            self.assertEqual(network["blockedCidrs"], [])
+            self.assertIs(network["customerGateway"], True)
+            # The switch alone is no reason to write.
+            row["config"]["network"]["blockedCidrs"] = []
+            templar, _ = self.render(directory, row=row, pin=None)
+            self.assertFalse(templar.template("{{ " + task["when"] + " }}"))
+
     def test_kubernetes_provider_names_the_registered_proxmox(self):
         # Without it the portal has to guess in a project with two Proxmox providers.
         providers = {item["config"]["provider"]: item for item in TASKS["Register the managed-service providers"]["loop"]}

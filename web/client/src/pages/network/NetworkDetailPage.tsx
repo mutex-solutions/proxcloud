@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { Link, useParams } from "react-router-dom"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { Plus, Trash2 } from "lucide-react"
 import { DetailItem, DetailList } from "@/components/detail-list"
@@ -9,6 +9,7 @@ import { StatusBadge } from "@/components/status-badge"
 import {
   Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -20,10 +21,10 @@ import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { apiFetch } from "@/lib/api"
-import { useCloudFeatures, useCloudResource, useCloudScope, useProjectId } from "@/lib/hooks"
+import { apiFetch, type CloudScope } from "@/lib/api"
+import { useCloudResource, useCloudScope, useLocations, useNetworkServers, useProjectId, useServiceScope, useUIMenu } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
-import { networkName, networkStatus } from "./networkFields"
+import { isCustomerGatewayNetwork, networkName, networkStatus } from "./networkFields"
 
 function NetworkBreadcrumb({ pid, name }: { pid: string; name?: string }) {
   return (
@@ -49,10 +50,18 @@ function NetworkBreadcrumb({ pid, name }: { pid: string; name?: string }) {
 
 export default function NetworkDetailPage() {
   const pid = useProjectId()
-  // Subnets are a separate resource only on providers that serve them (/init features).
-  const features = useCloudFeatures(pid)
   const { resourceId = "" } = useParams()
   const { data: network, isLoading, error } = useCloudResource(pid, resourceId)
+  const customerGateway = isCustomerGatewayNetwork(network)
+  const scope = useCloudScope(pid)
+  const ownScope = useServiceScope(pid, network?.serviceId)
+  const { data: init } = useUIMenu(pid)
+  const canShowSubnets = !customerGateway && !!scope && init?.features?.[scope.serviceId]?.includes("subnets")
+  const gatewayScope = ownScope?.serviceId === network?.serviceId ? ownScope : undefined
+  const servers = useNetworkServers(pid, customerGateway ? resourceId : undefined, gatewayScope)
+  const locations = useLocations(pid)
+  const canCreateGateway = !!gatewayScope && init?.features?.[gatewayScope.serviceId]?.includes("customerGateway") &&
+    locations.data?.some((l) => l.serviceId === gatewayScope.serviceId && l.resourceTypes?.includes("SERVER"))
 
   if (isLoading || (!network && !error)) {
     return (
@@ -98,7 +107,7 @@ export default function NetworkDetailPage() {
           <TabsList variant="line" className="w-max">
             <TabsTrigger value="overview">Overview</TabsTrigger>
             <TabsTrigger value="servers">Servers</TabsTrigger>
-            {features.has("subnets") && <TabsTrigger value="subnets">Subnets</TabsTrigger>}
+            {canShowSubnets && <TabsTrigger value="subnets">Subnets</TabsTrigger>}
           </TabsList>
         </div>
 
@@ -114,25 +123,41 @@ export default function NetworkDetailPage() {
                     <span className="grid gap-0.5">{subnets.map((sn) => <span key={sn}>{sn}</span>)}</span>
                   ) : "—"}
                 </DetailItem>
-                <DetailItem label="Gateway" mono={!!net.gateway} copy={(net.gateway as string) || undefined}>
-                  {(net.gateway as string) || "—"}
+                <DetailItem label="Gateway" mono={!!net.gateway && !customerGateway} copy={(net.gateway as string) || undefined}>
+                  {customerGateway ? <>Your own server{net.gateway ? `, ${net.gateway}` : ""}</> : (net.gateway as string) || "—"}
                 </DetailItem>
-                <DetailItem label="Outbound internet">{net.snat ? "Yes, through the gateway (SNAT)" : "No"}</DetailItem>
-                {/* The router is the project's own; the name its operator gave the zone behind it is not the customer's to read. */}
-                <DetailItem label="Routing">Project router</DetailItem>
+                {customerGateway ? (
+                  <DetailItem label="Outbound internet">Managed by your gateway server</DetailItem>
+                ) : (
+                  <>
+                    <DetailItem label="Outbound internet">{net.snat ? "Yes, through the gateway (SNAT)" : "No"}</DetailItem>
+                    <DetailItem label="Routing">Project router</DetailItem>
+                  </>
+                )}
               </DetailList>
-              <p className="mt-4 text-xs text-muted-foreground">
-                The project router routes between all of this project's networks and subnets. Other projects cannot reach them.
-              </p>
+              {customerGateway ? (
+                servers.isSuccess && servers.data.result && !servers.data.result.some((s) => s.data?.server?.gateway === true) && (
+                  <div className="mt-4 grid justify-items-start gap-2 border-t pt-4 text-sm">
+                    <p>No gateway server is attached. Servers on this network cannot reach the internet without one.</p>
+                    {canCreateGateway && <Button size="sm" asChild>
+                      <Link to={`/p/${pid}/servers/new?gatewayNetwork=${encodeURIComponent(resourceId)}`}>Create gateway server</Link>
+                    </Button>}
+                  </div>
+                )
+              ) : (
+                <p className="mt-4 text-xs text-muted-foreground">
+                  The project router routes between all of this project's networks and subnets. Other projects cannot reach them.
+                </p>
+              )}
             </div>
           </Card>
         </TabsContent>
 
         <TabsContent value="servers" className="mt-4">
-          <NetworkServers pid={pid} resourceId={resourceId} />
+          <NetworkServers pid={pid} resourceId={resourceId} scope={customerGateway ? gatewayScope : scope} />
         </TabsContent>
 
-        {features.has("subnets") && (
+        {canShowSubnets && (
           <TabsContent value="subnets" className="mt-4">
             <SubnetsTab pid={pid} network={network} />
           </TabsContent>
@@ -143,18 +168,8 @@ export default function NetworkDetailPage() {
 }
 
 // Servers attached to this network — cloud action GET_SERVERS → data.result: CloudResource[].
-function NetworkServers({ pid, resourceId }: { pid: string; resourceId: string }) {
-  const scope = useCloudScope(pid)
-  const { data, isLoading, error } = useQuery({
-    queryKey: ["network-servers", pid, resourceId],
-    queryFn: () =>
-      apiFetch<{ result?: CloudResource[] }>(`/project/${pid}/cloud/${resourceId}/action`, {
-        method: "POST",
-        body: { action: "GET_SERVERS" },
-        cloud: scope,
-      }),
-    enabled: !!pid && !!resourceId && !!scope,
-  })
+function NetworkServers({ pid, resourceId, scope }: { pid: string; resourceId: string; scope: CloudScope | undefined }) {
+  const { data, isLoading, error } = useNetworkServers(pid, resourceId, scope)
 
   if (isLoading) return <Skeleton className="h-40" />
   if (error || !data) {
@@ -169,11 +184,14 @@ function NetworkServers({ pid, resourceId }: { pid: string; resourceId: string }
         {servers.length ? (
           <ul className="grid gap-2 text-sm">
             {servers.map((s) => (
-              <li key={s.id} className="flex items-center justify-between border-b pb-2 last:border-0">
+              <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 border-b pb-2 last:border-0">
                 <Link className="inline-block py-1 font-medium hover:underline" to={`/p/${pid}/servers/${s.id}`}>
                   {(s.data?.server?.name as string) ?? s.id}
                 </Link>
-                <StatusBadge status={(s.data?.server?.status as string) ?? s.status} />
+                <div className="flex flex-wrap items-center gap-2">
+                  {s.data?.server?.gateway === true && <Badge variant="secondary">Gateway server</Badge>}
+                  <StatusBadge status={(s.data?.server?.status as string) ?? s.status} />
+                </div>
               </li>
             ))}
           </ul>

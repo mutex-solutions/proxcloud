@@ -121,6 +121,7 @@ func (s *Service) RollbackServerSnapshot(ctx context.Context, projectID, externa
 	if err != nil {
 		return err
 	}
+	rememberGateway(vm, cfg)
 	target, err := s.C.SnapshotConfig(ctx, vm.Node, vm.VMID, name)
 	if err != nil {
 		return err

@@ -2,6 +2,7 @@ package pve
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"reflect"
 	"strings"
@@ -22,6 +23,11 @@ func TestISOInstallerNetworkReadbackAndInventory(t *testing.T) {
 		map[string]any{"slot": "net0", "role": "private", "mac": "02:00:00:00:00:01", "mode": "static", "address": "192.0.2.12", "prefix": 24, "dns": []any{"203.0.113.53", "203.0.113.54"}, "mtu": 1450},
 		map[string]any{"slot": "net1", "role": "public", "mac": "02:00:00:00:00:02", "mode": "static", "address": "198.51.100.21", "prefix": 27, "gateway": "198.51.100.1", "dns": []any{"203.0.113.53", "203.0.113.54"}, "mtu": 1500},
 	}
+	// A public network can have no gateway: the public adapter then shows none.
+	noGateway := maps.Clone(static)
+	noGateway["ipconfig1"] = "ip=198.51.100.21/27"
+	noGatewayWAN := maps.Clone(staticNICs[1].(map[string]any))
+	delete(noGatewayWAN, "gateway")
 	const (
 		privateReport   = `{"name":"ens18","hardware-address":"02:00:00:00:00:01","ip-addresses":[{"ip-address-type":"ipv4","ip-address":"192.0.2.12","prefix":24}]}`
 		publicIP        = `"ip-addresses":[{"ip-address-type":"ipv4","ip-address":"198.51.100.21","prefix":27}]`
@@ -50,6 +56,7 @@ func TestISOInstallerNetworkReadbackAndInventory(t *testing.T) {
 		{"public IP reported on private adapter", reply(`{"name":"ens18","hardware-address":"02:00:00:00:00:01",`+publicIP+`}`, publicAdapter+`,"ip-addresses":[]}`), static, staticNICs, publicGuest + "," + privateReserved, publicReserved, true},
 		{"public IP reported without MAC", reply(privateReport, `{"name":"ens19",`+publicIP+`}`), static, staticNICs, privateGuest + "," + publicGuest, publicReserved, true},
 		{"public IP reported on public adapter", reply(privateReport, `{"name":"ens19","hardware-address":"02-00-00-00-00-02",`+publicIP+`}`), static, staticNICs, privateGuest, publicGuest, true},
+		{"public network without a gateway", "", noGateway, []any{staticNICs[0], noGatewayWAN}, privateReserved, publicReserved, false},
 		{"DHCP", "", dhcp, []any{map[string]any{"slot": "net0", "role": "private", "mac": "02:00:00:00:00:03", "mode": "dhcp"}}, "", "", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

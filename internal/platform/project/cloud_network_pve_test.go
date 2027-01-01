@@ -13,6 +13,58 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
+func TestCustomerGatewayNetworkRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		mode             any
+		off, firewallOff bool
+		flag             string
+		status           int
+		message          string
+	}{
+		{"unknown", "other", false, false, "", 400, "gatewayMode"},
+		{"empty", "", false, false, "", 400, "gatewayMode"},
+		{"null", nil, false, false, "", 400, "gatewayMode"},
+		{"wrong type", true, false, false, "", 400, "gatewayMode"},
+		{"disabled", "customer", true, false, "", 409, "does not offer"},
+		{"not enforcing", "customer", false, true, "", 409, "operator"},
+		{"SNAT", "customer", false, false, "snat", 400, "SNAT"},
+		{"DHCP", "customer", false, false, "enableDhcp", 400, "DHCP"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			network := map[string]any{"zones": map[string]any{"z": map[string]any{"kind": "evpn"}}}
+			if !tc.off {
+				network["customerGateway"] = true
+			}
+			es := &externalservice.ExternalService{ID: "svc", Config: map[string]any{"network": network}}
+			if tc.firewallOff {
+				es.Config["firewallEnforced"] = map[string]any{"ok": false, "at": "2026-12-31T00:00:00Z"}
+			}
+			data := map[string]any{"name": "web", "gatewayMode": tc.mode}
+			if tc.flag != "" {
+				data[tc.flag] = true
+			}
+			w := httptest.NewRecorder()
+			(&Handler{}).pveCreateNetwork(t.Context(), w, httptest.NewRequest(http.MethodPost, "/", nil), nil, &Project{ID: "p1"}, es, data)
+			if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.message) {
+				t.Fatalf("%d: %s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
+func TestCustomerGatewaySubnetActionsBeforeLock(t *testing.T) {
+	// A row last synced by an older version, with no gatewayMode. The provider switch is off again.
+	cr := &cloud.CloudResource{Type: cloud.TypeNetwork, ExternalID: "xfw12345", Data: map[string]any{"network": map[string]any{"vnet": "xfw12345"}}}
+	for _, action := range []string{"ADD_SUBNET", "REMOVE_SUBNET", "SET_SNAT"} {
+		w := httptest.NewRecorder()
+		handled := (&Handler{}).pveSubnetAction(t.Context(), w, httptest.NewRequest(http.MethodPost, "/", nil), nil, &Project{}, &externalservice.ExternalService{}, cr, action, nil)
+		if !handled || w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "own gateway server") {
+			t.Errorf("%s: %d %s", action, w.Code, w.Body)
+		}
+	}
+}
+
 func TestPVEPickCIDR(t *testing.T) {
 	const pool = "10.100.0.0/16"
 	tests := []struct {

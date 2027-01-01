@@ -201,12 +201,19 @@ func (s *Service) ChangeMedia(ctx context.Context, project, external string, cha
 // beforeMediaStart is also called after a successful rollback or restore of
 // a stopped VM. A later ordinary START retries an interrupted reconciliation.
 func (s *Service) beforeMediaStart(ctx context.Context, project string, vm *ClusterResource, recovery bool) error {
-	if mediaHolder(vm.Tags) == "" && (s.Media == nil || s.MediaStore == "" && !recovery) {
+	checkMedia := mediaHolder(vm.Tags) != "" || s.Media != nil && (s.MediaStore != "" || recovery)
+	if !checkMedia && !HasTag(vm.Tags, TagGateway) {
 		return nil
 	}
 	current, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
 	if err != nil || len(current) == 0 {
+		if HasTag(vm.Tags, TagGateway) {
+			return gatewayStartError(ctx, err)
+		}
 		return conflictf("Could not verify the server configuration before boot")
+	}
+	if err := s.beforeGatewayStart(ctx, vm, current, recovery); err != nil || !checkMedia {
+		return err
 	}
 	refs, err := customerSlots(current)
 	if err != nil {

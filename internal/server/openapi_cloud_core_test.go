@@ -186,6 +186,10 @@ func TestOpenAPICloudServerExactGroups(t *testing.T) {
 		{`{"securityGroupIds":["gweb0002","gweb0002"]}`, false},
 		{`{"securityGroupIds":["gweb0002"],"securityGroupNames":[]}`, false},
 		{`{"securityGroupIds":["gweb0002"],"import":{}}`, false},
+		{`{"gateway":false,"imageId":"debian"}`, true},
+		{`{"gateway":true,"imageId":"debian"}`, false},
+		{`{"gateway":"true"}`, false},
+		{`{"gateway":true,"name":"fw","flavorId":"small","networkIds":["n"],"source":{"type":"media","mediaId":"0123456789abcdef01234567"},"hardware":{"profile":"bios"},"rootVolume":{"sizeGiB":32}}`, true},
 	} {
 		var data map[string]any
 		if err := json.Unmarshal([]byte(tc.data), &data); err != nil {
@@ -193,6 +197,24 @@ func TestOpenAPICloudServerExactGroups(t *testing.T) {
 		}
 		if err := schema.Validate(map[string]any{"type": "SERVER", "data": data}); (err == nil) != tc.ok {
 			t.Errorf("%s: valid=%t, want %t (%v)", tc.data, err == nil, tc.ok, err)
+		}
+	}
+}
+
+func TestOpenAPICloudGatewayNetwork(t *testing.T) {
+	doc := cloudCoreDocument(t)
+	post := cloudCoreObject(t, doc, "paths", cloudCorePath, "post")
+	request := cloudCoreSchema(t, doc, cloudCoreObject(t, post, "requestBody", "content", "application/json", "schema"))
+	answer := cloudCoreSchema(t, doc, cloudCoreObject(t, post, "responses", "200", "content", "application/json", "schema"))
+	for mode, ok := range map[string]bool{"platform": true, "customer": true, "server": false} {
+		if err := request.Validate(map[string]any{"type": "NETWORK", "data": map[string]any{"gatewayMode": mode}}); (err == nil) != ok {
+			t.Errorf("create with gatewayMode %s: valid=%t, want %t (%v)", mode, err == nil, ok, err)
+		}
+		// The row names only the customer's gateway.
+		network := map[string]any{"gatewayMode": mode, "gateway": "192.0.2.1"}
+		err := answer.Validate(map[string]any{"data": map[string]any{"type": "NETWORK", "data": map[string]any{"network": network}}})
+		if (err == nil) != (mode == "customer") {
+			t.Errorf("row with gatewayMode %s: %v", mode, err)
 		}
 	}
 }

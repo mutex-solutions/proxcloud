@@ -76,8 +76,16 @@ func addressPool(es *externalservice.ExternalService, networks []cloud.CloudReso
 			sub, _ := s.(map[string]any)
 			cidr, _ := sub["cidr"].(string)
 			gateway, _ := sub["gateway"].(string)
+			if sub["staticPool"] != true {
+				continue
+			}
+			if a.IP == gateway {
+				if pool := project.GatewayPool(a.Network, cidr); pool != nil && pool.Offers(a.IP) {
+					return pool
+				}
+			}
 			pool := externalservice.PVEPublicNetwork{ID: a.Network, CIDR: cidr, Gateway: gateway}
-			if sub["staticPool"] == true && pool.Offers(a.IP) {
+			if pool.Offers(a.IP) {
 				return &pool
 			}
 		}

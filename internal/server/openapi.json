@@ -84,6 +84,7 @@
    "ProviderConnection": {
     "type": "object", "properties": {
      "name": {"type": "string"},
+     "expectedCustomerGateway": {"type": "boolean", "writeOnly": true, "description": "Update only, optional: config.network.customerGateway as last read, false when it is absent. 409 when the stored setting differs."},
      "prometheusAuth": {
       "type": "object", "writeOnly": true,
       "description": "Re-enter or clear each stored Prometheus credential when changing the URL scheme, host or port. Omitted or empty values keep the stored credential; a single hyphen clears it.",
@@ -2451,7 +2452,12 @@
         "roles": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "flavorId": {"type": "string"}, "diskGiB": {"type": "integer"}, "serverRowId": {"type": "string"}, "serverId": {"type": "string"}, "privateIp": {"type": "string"}, "publicIp": {"type": "string"}}}},
         "todo": {"type": ["array", "null"], "items": {"$ref": "#/components/schemas/ProjectDNSTodoItem"}}, "updatedAt": {"type": "string", "format": "date-time"}
        }},
+       "network": {"type": "object", "additionalProperties": true, "properties": {
+        "gatewayMode": {"const": "customer", "description": "Proxmox NETWORK only: a server of the customer is the gateway. Absent when the platform is the gateway."},
+        "gateway": {"type": "string", "description": "Default route of the servers on the network that have no public NIC. With gatewayMode customer this is the first host of the subnet, the address of the customer's gateway server, whether that server exists or not."}
+       }},
        "server": {"type": "object", "additionalProperties": true, "properties": {
+        "gateway": {"const": true, "description": "Present when this server is the gateway of its network. Set at the create only. Absent while the server is in BUILD."},
         "guestInstallNetwork": {"type": "array", "items": {"$ref": "#/components/schemas/GuestInstallNIC"}, "description": "Optional installer settings for a server created from ISO."},
         "addressMode": {"type": "string", "description": "Reserved on ISO servers when no guest-reported address is shown, even when the agent is enabled."},
         "capabilities": {"type": "object", "additionalProperties": true, "properties": {
@@ -3269,6 +3275,7 @@
      },
      "features": {
       "type": "object",
+      "description": "Optional features by provider ID. customerGateway: a NETWORK create takes data.gatewayMode customer and a SERVER create from an ISO takes data.gateway. It is present when the operator allows it and the provider offers ISO installs and a public network. Existing networks of this kind work without the flag. The flag does not say that a public network has an IPv4 gateway, which the gateway server needs to reach the internet. The fields need API level 10 on every replica: an older API ignores them. The level header speaks only for the API process that answered: an old pod that answers no more requests can still build servers, so the upgrade must be complete, with all old API pods ended, before a gateway server is created.",
       "additionalProperties": {
        "type": "array",
        "items": {
@@ -10818,12 +10825,19 @@
       "allOf": [{
        "if": {"properties": {"type": {"const": "SERVER"}}},
        "then": {"properties": {"data": {
-        "properties": {"securityGroupIds": {"type":"array", "minItems":1, "uniqueItems":true, "items":{"type":"string","pattern":"^g[0-9a-z]{7}$"}, "description":"Exact project-owned external group IDs on the selected Proxmox service. No name or default fallback. Verify support on every replica before use."}},
+        "properties": {"securityGroupIds": {"type":"array", "minItems":1, "uniqueItems":true, "items":{"type":"string","pattern":"^g[0-9a-z]{7}$"}, "description":"Exact project-owned external group IDs on the selected Proxmox service. No name or default fallback. Verify support on every replica before use."},
+         "gateway": {"type": "boolean", "description": "True makes this server the gateway of a network with gatewayMode customer, with the network's first host as its address. Needs the customerGateway feature and source with an ISO; egressPolicy deny is refused. 409 when the network already has a gateway server. Do not go on with an ACTIVE server whose row lacks data.server.gateway true: an API pod from before level 10 built it, and it is not a gateway."}},
+        "if": {"required": ["gateway"], "properties": {"gateway": {"const": true}}}, "then": {"required": ["source"]},
         "not": {"required":["securityGroupIds"], "anyOf":[{"required":["securityGroupNames"]},{"required":["import"]}]}
        }}}
       }, {
        "if": {"properties": {"type": {"const": "APP"}}},
        "then": {"required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/AppOrder"}}}
+      }, {
+       "if": {"properties": {"type": {"const": "NETWORK"}}},
+       "then": {"properties": {"data": {"properties": {
+        "gatewayMode": {"enum": ["platform", "customer"], "default": "platform", "description": "Proxmox with the customerGateway feature: customer leaves the first host of the subnet to the customer's gateway server. The network then has one subnet and no platform SNAT or DHCP; true for snat or enableDhcp returns 400, and ADD_SUBNET, REMOVE_SUBNET and SET_SNAT return 409."}
+       }}}}
       }],
       "if": {"required": ["data"], "properties": {"type": {"const": "SERVER"}, "data": {"required": ["source"]}}},
       "then": {"properties": {"data": {
@@ -18637,7 +18651,7 @@
     "summary": "Save a provider connection without provisioning (admin:service:manage)",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProviderConnection"}}}},
-    "responses": {"200": {"description": "Updated provider without credentials."}, "400": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"200": {"description": "Updated provider without credentials."}, "400": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/admin/service/proxmox/auth": {
@@ -18665,7 +18679,7 @@
     "description": "On a Proxmox location, set the complete config.platformAccess block. Empty cidrs stays empty. Existing databases pick up changes, including removals, at the next eligible services sync.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProviderConnection"}}}},
-    "responses": {"200": {"$ref": "#/components/responses/Success"}, "400": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"200": {"$ref": "#/components/responses/Success"}, "400": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/admin/service/{id}/block-volumes": {

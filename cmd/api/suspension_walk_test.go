@@ -45,6 +45,7 @@ type walkPVE struct {
 	late    string
 	lateVM  int
 	noTasks bool // the node's task list answers 500
+	gateway bool // VM 101 routes a customer network
 }
 
 var walkQemu = regexp.MustCompile(`/nodes/n1/qemu/(\d+)/status/(\w+)`)
@@ -58,7 +59,25 @@ func (f *walkPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "gone", http.StatusInternalServerError)
 		return
 	}
+	const vm = "/nodes/n1/qemu/101/"
 	switch {
+	case f.gateway && path == vm+"config":
+		reply(map[string]string{"tags": "proxcloud;pc-gateway", "smbios1": "uuid=gateway-uuid", "net0": "virtio,bridge=xfw12345,firewall=1"})
+	case f.gateway && path == "/cluster/sdn/vnets/xfw12345/subnets":
+		reply([]map[string]string{{"cidr": "192.0.2.0/24"}})
+	case f.gateway && path == vm+"firewall/rules":
+		if f.refuse["firewall"] {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		fmt.Fprint(w, `{"data":[{"type":"in","action":"ACCEPT","iface":"net0","source":"192.0.2.0/24","enable":1,"comment":"proxcloud:gateway"},
+			{"type":"out","action":"ACCEPT","iface":"net0","dest":"192.0.2.0/24","enable":1,"comment":"proxcloud:gateway"},
+			{"type":"out","action":"DROP","iface":"net0","enable":1,"comment":"proxcloud:gateway"}]}`)
+	case f.gateway && strings.HasPrefix(path, vm+"firewall/ipset"):
+		reply([]any{})
+	case f.gateway && path == vm+"firewall/options":
+		f.calls = append(f.calls, "options 101")
+		reply(nil)
 	case strings.HasPrefix(path, "/cluster/resources"):
 		if r.URL.Query().Get("type") == "node" {
 			reply([]map[string]any{{"type": "node", "node": "n1", "status": "online"}})
@@ -107,7 +126,11 @@ func (f *walkPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if st == "paused" {
 				power = "running"
 			}
-			reply(map[string]any{"status": power, "qmpstatus": st, "name": fmt.Sprint("vm", id)})
+			row := map[string]any{"status": power, "qmpstatus": st, "name": fmt.Sprint("vm", id)}
+			if id == 101 && f.gateway {
+				row["tags"] = "proxcloud;pc-gateway"
+			}
+			reply(row)
 			return
 		}
 		f.calls = append(f.calls, fmt.Sprintf("%s %d", verb, id))
@@ -264,6 +287,33 @@ func (e *walkEnv) projectStatus(id string) string {
 		e.t.Fatalf("project %s: %v %v", id, p, err)
 	}
 	return p.Status
+}
+
+func TestGatewaySuspensionWaitsForFirewall(t *testing.T) {
+	e := newWalkEnv(t)
+	e.project("p1", project.StatusEnabled, 101)
+	e.pve.set(func() { e.pve.gateway = true })
+	if _, err := e.db.C("cloudResource").SetByID(t.Context(), "r101", pgdoc.M{"data": pgdoc.M{"server": pgdoc.M{"gateway": true}, "pveUUID": "gateway-uuid"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	e.suspend()
+	if !e.marked(101) || e.pve.st(101) != "paused" {
+		t.Fatal("gateway not paused")
+	}
+	e.pve.set(func() { e.pve.refuse["firewall"] = true })
+	e.unsuspend(t.Context())
+	if !e.marked(101) || e.pve.st(101) != "paused" {
+		t.Fatal("resumed without the firewall")
+	}
+	e.pve.set(func() { delete(e.pve.refuse, "firewall") })
+	e.pass()
+	if calls := e.pve.take(); e.marked(101) || e.pve.st(101) != "running" || !slices.Equal(calls, []string{"options 101", "resume 101"}) {
+		t.Fatalf("gateway did not resume after firewall recovery: %v", calls)
+	}
+	e.pass()
+	if calls := e.pve.take(); len(calls) != 0 {
+		t.Fatalf("running gateway changed: %v", calls)
+	}
 }
 
 // A VM whose resume is refused stays paused for now, and a later pass brings it back; then the pass has nothing to do.

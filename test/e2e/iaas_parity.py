@@ -10,7 +10,8 @@ Inside-the-guest checks run with `qm guest exec` when E2E_SSH is set.
 
 Optional: E2E_PUBLIC_NETWORK (attach a public IP), E2E_PASSWORD_PRIV=1 (the token holds
 VM.GuestAgent.Unrestricted), E2E_ISO_PRIV=1 (it holds Datastore.AllocateTemplate: user-data on a vnet
-without DHCP).
+without DHCP), E2E_CUSTOMER_GATEWAY=1 (the provider lets customers run their own gateway: a network of that
+kind, without a gateway server).
 
 A server create on Proxmox answers 202 with the row in BUILD (docs/api.md, "A server create answers 202"):
 the script reads the row until it leaves BUILD. A refusal that the build meets (the seed's privilege) is
@@ -34,6 +35,7 @@ SSH = os.environ.get("E2E_SSH", "")  # a command template, {node} = the VM's nod
 PUBLIC = os.environ.get("E2E_PUBLIC_NETWORK", "")
 PASSWORD_PRIV = os.environ.get("E2E_PASSWORD_PRIV") == "1"
 ISO_PRIV = os.environ.get("E2E_ISO_PRIV") == "1"
+CUSTOMER_GATEWAY = os.environ.get("E2E_CUSTOMER_GATEWAY") == "1"
 PREFIX = "e2e-" + hex(int(time.time()))[-5:]
 BUILD_TIMEOUT = 1200  # a full clone of a large image takes up to 15 minutes
 POLL = float(os.environ.get("E2E_POLL", "5"))
@@ -233,6 +235,8 @@ def run():
         check("detach it", st == 200, (st, res))
 
     seed_server(netid)
+    if CUSTOMER_GATEWAY:
+        customer_gateway()
 
 
 def seed_server(netid):
@@ -250,6 +254,21 @@ def seed_server(netid):
         # A refusal of the request (409) or, once the create answered 202, of its build (the row's fault).
         why = json.dumps(res) if st == 409 else (fault(res) or "") if st == 202 else ""
         check("user-data without the privilege says so", "Datastore.AllocateTemplate" in why, (st, res))
+
+
+def customer_gateway():
+    """A network whose gateway is the customer's own server: its mark, what it refuses, and its deletion."""
+    net = create("NETWORK", name=f"{PREFIX}-gw", gatewayMode="customer")
+    got = net["data"]["network"]
+    check("the network has its own gateway", got.get("gatewayMode") == "customer" and got.get("snat") is False, got)
+    st, res = action(net["id"], "ADD_SUBNET")
+    check("it takes no second subnet", st == 409, (st, res))
+    st, res = action(net["id"], "SET_SNAT", cidr=got["cidr"], snat=True)
+    check("it takes no platform SNAT", st == 409, (st, res))
+    st, res = call("DELETE", f"/project/{PID}/cloud/{net['id']}")
+    check("it can be deleted", st == 202, (st, res))
+    if st == 202:
+        made.remove(net["id"])
 
 
 def cleanup():

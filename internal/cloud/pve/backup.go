@@ -739,6 +739,7 @@ func (s *Service) RestoreServerBackup(ctx context.Context, projectID, externalID
 		if msg := restoreConflict(cur, backup, owned.CreatedAt, vols); msg != "" {
 			return conflictf("%s", msg)
 		}
+		rememberGateway(vm, cur)
 		before, slotOf = cur, archivedSlots(cur, backup, owned.CreatedAt, vols)
 		return nil
 	}
@@ -766,6 +767,7 @@ func (s *Service) RestoreServerBackup(ctx context.Context, projectID, externalID
 	} else if err := json.Unmarshal([]byte(lost.Groups), &groups); err != nil { // the file can be that of the failed restore's archive
 		return time.Time{}, err
 	}
+	scopeGatewayGroups(vm, groups)
 	if running {
 		if err := s.keepStartAgain(ctx, &cloud.StartAgain{Groups: groupsKey(groups)}); err != nil {
 			return time.Time{}, err
@@ -864,6 +866,12 @@ func (s *Service) RestoreServerBackup(ctx context.Context, projectID, externalID
 	err = s.waitKeepingGroups(ctx, vm, up, groups)
 	if err == nil { // on record before anything else can fail: the config alone may not tell it later
 		_ = settle(cloud.RestoreDone, nil, true)
+	}
+	if checkErr := s.checkRestoredGateway(groupsWork, vm); checkErr != nil {
+		if err != nil {
+			return time.Time{}, checkErr
+		}
+		return archivedAt, checkErr
 	}
 	groupsErr := s.setServerGroups(groupsWork, vm, groups)
 	if groupsErr != nil { // the sync still takes out a group that is gone (CheckFirewall)
@@ -1064,6 +1072,12 @@ func (s *Service) SettleVolumeRestore(ctx context.Context, repo *cloud.Repo, ser
 	}
 	var repairErr error
 	if end == cloud.RestoreDone || end == cloud.RestoreNotBegun {
+		// A restore interrupted before tag repair can still be identified by its original row and UUID.
+		srv, _ := server.Data["server"].(map[string]any)
+		rememberGateway(vm, cfg)
+		if end == cloud.RestoreDone && srv["gateway"] == true && expected != "" && expected == vmRowUUID(server) {
+			vm.Tags = addTag(vm.Tags, TagGateway)
+		}
 		// The archive's firewall file is there from the start of the task, with the outbound policy of its time.
 		repairErr = errors.Join(s.repairRestoredVM(work, vm, cfg, expected, rec.Groups, end == cloud.RestoreDone), s.restoreEgress(work, vm))
 	}
@@ -1081,10 +1095,18 @@ func (s *Service) repairRestoredVM(ctx context.Context, vm *ClusterResource, cfg
 		if err != nil {
 			return err
 		}
+		scopeGatewayGroups(vm, want)
 		fixGroups = !slices.Equal(groupRules(rules), want)
 	}
 	// A protected server cannot be a restore target. Any protection tags in the restored config came from the archive.
-	fixTags := restored && withoutProtectionTags(cfg.Str("tags")) != cfg.Str("tags")
+	tags := cfg.Str("tags")
+	if restored {
+		tags = withoutProtectionTags(tags)
+		if HasTag(vm.Tags, TagGateway) {
+			tags = addTag(tags, TagGateway)
+		}
+	}
+	fixTags := tags != cfg.Str("tags")
 	if !fixGroups && !fixTags {
 		return nil
 	}
@@ -1095,7 +1117,7 @@ func (s *Service) repairRestoredVM(ctx context.Context, vm *ClusterResource, cfg
 		return conflictf("The server must be stopped before its restore can be recovered")
 	}
 	if fixTags {
-		if err := s.putProtectionTags(ctx, vm, cfg, ""); err != nil {
+		if err := s.putVMTags(ctx, vm, cfg, tags); err != nil {
 			return err
 		}
 	}
@@ -1103,6 +1125,18 @@ func (s *Service) repairRestoredVM(ctx context.Context, vm *ClusterResource, cfg
 		return s.setServerGroups(ctx, vm, want)
 	}
 	return nil
+}
+
+// The restore replaces the config before group and egress repair, not just before boot.
+func (s *Service) checkRestoredGateway(ctx context.Context, vm *ClusterResource) error {
+	if gatewayRow(ctx, vm, nil) == nil {
+		return nil
+	}
+	cfg, err := s.C.GetVMConfigCurrent(ctx, vm.Node, vm.VMID)
+	if err != nil || vmConfigUUID(cfg) == "" {
+		return gatewayStartError(ctx, err)
+	}
+	return sameVM(ctx, vm, cfg)
 }
 
 // restoreGroupsEvery is how often a running restore is held to the server's groups (a variable so tests can shrink it).
@@ -1118,7 +1152,9 @@ func (s *Service) waitKeepingGroups(ctx context.Context, vm *ClusterResource, up
 		for sleepCtx(waiting, restoreGroupsEvery) {
 			rules, err := s.C.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
 			if err == nil && !slices.Equal(groupRules(rules), groups) {
-				err = s.setServerGroups(ctx, vm, groups)
+				if err = s.checkRestoredGateway(ctx, vm); err == nil {
+					err = s.setServerGroups(ctx, vm, groups)
+				}
 			}
 			if err != nil {
 				slog.Warn("pve restore: security groups not set yet", "vmid", vm.VMID, "err", err)

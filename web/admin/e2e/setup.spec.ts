@@ -225,6 +225,7 @@ test("Network save sends the whole block and keeps the stored public networks", 
   const [put] = await calls(page, "PUT", "/admin/service/svc-proxmox-01")
   const net = put.body.config.network
   expect(Object.keys(put.body.config)).toEqual(["network"])
+  expect(put.body.expectedCustomerGateway).toBe(false)
   expect(net.publicNetworks).toEqual(storedPublic)
   expect(net).toMatchObject({ defaultZone: "overlay", cidrPool: "10.100.0.0/16", isolation: "shared", blockedCidrs: ["198.51.100.0/24"] })
   expect(net.zones.overlay).toMatchObject({ kind: "evpn", peers: ["10.0.0.1"], exitNodes: ["pve1"] })

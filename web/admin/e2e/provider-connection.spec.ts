@@ -1,3 +1,4 @@
+import { AxeBuilder } from "@axe-core/playwright"
 import { expect, test } from "@playwright/test"
 import { kamajiConfigBlocks, kamajiFormFromService } from "../src/pages/system/kamajiForm.ts"
 import { calls, navigate, recordCalls } from "./mock-calls.ts"
@@ -41,6 +42,92 @@ test("provider Connection Save sends the failover URLs and the cluster CA", asyn
   expect.soft(preview.body.apiUrls).toEqual(put.body.config.apiUrls)
   expect(put.body).not.toHaveProperty("confirmPeerBlockedCidrs")
   await expect(page.getByRole("button", { name: "Fence these addresses" })).toHaveCount(0)
+})
+
+test("the box for customers' own gateways sends true or no key, and needs the shared zone", async ({ page }) => {
+  const network = { defaultZone: "overlay", zones: { overlay: { kind: "evpn" } }, cidrPool: "10.100.0.0/16", isolation: "shared", blockedCidrs: ["192.0.2.0/24"], applyGuard: "on" }
+  const svc = (more: object) => ({
+    id: "svc-gw", name: "Site one", type: "CLOUD", status: "PUBLIC",
+    config: { provider: "proxmox", apiUrl: "https://pve1.example:8006", tokenId: "a@pve!b", region: "az1", regions: { az1: { name: "az1" } }, network: { ...network, ...more } },
+  })
+  const box = page.getByRole("checkbox", { name: "Customers may run their own gateway" })
+  const open = async (more: object) => {
+    await page.goto("/system/cloud-providers")
+    await expect(page.getByRole("button", { name: "Add provider" })).toBeVisible()
+    await recordCalls(page, { "GET /admin/service/svc-gw": svc(more), "PUT /admin/service/svc-gw": svc(more) })
+    await navigate(page, "/system/cloud-providers/svc-gw")
+    await expect(box).toBeVisible()
+  }
+  // The save says what the page showed when it was opened, so the API can refuse one that is out of date.
+  const saved = async (opened: boolean, nth = 0) => {
+    await page.getByRole("button", { name: "Save", exact: true }).click()
+    await expect.poll(() => calls(page, "PUT", "/admin/service/svc-gw")).toHaveLength(nth + 1)
+    const { body } = (await calls(page, "PUT", "/admin/service/svc-gw"))[nth]
+    expect(body.expectedCustomerGateway).toBe(opened)
+    return body.config.network
+  }
+
+  await open({})
+  await expect(box).not.toBeChecked()
+  await expect(box).toHaveAccessibleDescription(/every Proxmox node.*another customer.*cannot check.*proxcloud-gateway-nodes\.sh/)
+  const { violations } = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze()
+  expect(violations.map((v) => [v.id, v.nodes.map((n) => n.target.join(" "))])).toEqual([])
+  await box.click()
+  expect(await saved(false)).toEqual({ ...network, customerGateway: true })
+  await box.click() // the same page again: what it saved is what it knows now
+  expect(await saved(true, 1)).toEqual(network)
+
+  await open({ customerGateway: true })
+  await expect(box).toBeChecked()
+  await box.click()
+  expect(await saved(true)).toEqual(network)
+
+  // A zone per project: not available, with the reason, and a stored setting goes.
+  await open({ customerGateway: true })
+  await page.getByLabel("Tenant network isolation").click()
+  await page.getByRole("option", { name: "EVPN zone per project" }).click()
+  await expect(box).toBeDisabled()
+  await expect(box).not.toBeChecked()
+  await expect(box).toHaveAccessibleDescription(/Not available with an EVPN zone per project/)
+  expect(await saved(true)).toEqual({ ...network, isolation: "evpn-per-project" })
+})
+
+test("the network JSON beside the box never changes the setting for own gateways", async ({ page }) => {
+  const path = "/admin/service/svc-gw"
+  const network = { defaultZone: "overlay", zones: { overlay: { kind: "evpn" } }, isolation: "shared" }
+  const svc = (more: object) => ({
+    id: "svc-gw", name: "Site one", type: "CLOUD", status: "PUBLIC",
+    config: { provider: "proxmox", apiUrl: "https://pve1.example:8006", tokenId: "a@pve!b", region: "az1", regions: { az1: { name: "az1" } }, network: { ...network, ...more } },
+  })
+  const on = { customerGateway: true }
+  const box = page.getByRole("checkbox", { name: "Customers may run their own gateway" })
+  const json = page.getByRole("textbox", { name: /config\.network$/ })
+  const saveJSON = page.getByRole("button", { name: "Save network", exact: true })
+  const sent = async () => (await calls(page, "PUT", path)).map((c) => c.body.config.network)
+  for (const [before, after] of [[on, {}], [{}, on]]) {
+    await page.goto("/system/cloud-providers")
+    await expect(page.getByRole("button", { name: "Add provider" })).toBeVisible()
+    await recordCalls(page, { [`GET ${path}`]: svc(before) })
+    await navigate(page, "/system/cloud-providers/svc-gw")
+    await expect(json).toHaveValue(JSON.stringify(network, null, 2))
+    // The box is saved, and then another key of the same block on the page that was open all the time.
+    await recordCalls(page, { [`GET ${path}`]: svc(after), [`PUT ${path}`]: svc(after) })
+    await box.click()
+    await page.getByRole("button", { name: "Save", exact: true }).click()
+    await expect.poll(sent).toEqual([{ ...network, ...after }])
+    await json.fill(JSON.stringify({ ...network, applyGuard: "off" }))
+    await saveJSON.click()
+    await expect.poll(sent).toEqual([{ ...network, ...after }, { ...network, applyGuard: "off", ...after }])
+    expect((await calls(page, "PUT", path)).map((c) => c.body.expectedCustomerGateway)).toEqual([before === on, after === on])
+  }
+  // The setting is on now. The JSON can neither name it nor take the shared zone away under it.
+  await json.fill(JSON.stringify({ ...network, customerGateway: false }))
+  await saveJSON.click()
+  await expect(page.getByText(/Leave customerGateway out here/)).toBeVisible()
+  await json.fill(JSON.stringify({ ...network, isolation: "evpn-per-project" }))
+  await saveJSON.click()
+  await expect(page.getByText(/First clear the box/)).toBeVisible()
+  expect(await sent()).toHaveLength(2)
 })
 
 test("peer fence confirmation sends only the displayed list and shows a replacement after a conflict", async ({ page }) => {

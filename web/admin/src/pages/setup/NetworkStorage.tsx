@@ -148,7 +148,7 @@ function NetworkForm({ serviceId, cfg, peers: others }: { serviceId: string; cfg
         const added = { id: pub.id, name: pub.name.trim() || pub.id, cidr: pub.cidr.trim(), gateway: pub.gateway.trim(), ...(list(pub.ranges).length ? { ranges: list(pub.ranges) } : {}) }
         network.publicNetworks = [...((fresh.publicNetworks ?? []) as Doc[]).filter((p) => p.id !== pub.id), added]
       }
-      return saveProvider(`/admin/service/${serviceId}`, { method: "PUT", body: { config: { network } } })
+      return saveProvider(`/admin/service/${serviceId}`, { method: "PUT", body: { expectedCustomerGateway: fresh.customerGateway === true, config: { network } } })
     },
     onSuccess: () => {
       toast.success("Network saved")

@@ -44,6 +44,7 @@ type sdnSite struct {
 	mu         sync.Mutex
 	vnets      []map[string]any            // tenants' and the platform's
 	subnets    map[string][]map[string]any // by vnet
+	zoneType   string                      // pcm0, simple unless specified
 	leg        bool                        // plat140 has a leg that was added by hand
 	stale      bool                        // the node has not loaded the running SDN configuration
 	unreadable bool                        // the node's networks answer 500
@@ -149,7 +150,7 @@ func (s *sdnSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/cluster/firewall/options":
 		write(map[string]any{"enable": 1})
 	case path == "/cluster/sdn/zones":
-		write([]any{map[string]any{"zone": "pcm0", "type": "simple"}, map[string]any{"zone": "lan", "type": "vlan"}})
+		write([]any{map[string]any{"zone": "pcm0", "type": cmp.Or(s.zoneType, "simple")}, map[string]any{"zone": "lan", "type": "vlan"}})
 	case path == "/cluster/sdn/vnets" && s.staged && r.Form.Get("pending") == "1":
 		write(append([]map[string]any{{"vnet": "plat140", "zone": "lan", "tag": 140, "state": "changed", "pending": map[string]any{"tag": 141}}}, s.vnets[1:]...))
 	case path == "/cluster/sdn/vnets" && r.Form.Get("pending") == "1": // as applied, with the staged alias beside it

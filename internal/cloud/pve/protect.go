@@ -668,6 +668,11 @@ func (s *Service) keepProtectionTags(ctx context.Context, vm *ClusterResource, b
 	if err != nil {
 		return err
 	}
+	if HasTag(vm.Tags, TagGateway) {
+		if err := sameVM(ctx, vm, cfg); err != nil {
+			return err
+		}
+	}
 	return s.putProtectionTags(ctx, vm, cfg, before)
 }
 
@@ -683,6 +688,10 @@ func (s *Service) putProtectionTags(ctx context.Context, vm *ClusterResource, cf
 	if since := TagValue(before, tagProtectedSince); since != "" {
 		tags = addTag(tags, tagProtectedSince+since)
 	}
+	return s.putVMTags(ctx, vm, cfg, tags)
+}
+
+func (s *Service) putVMTags(ctx context.Context, vm *ClusterResource, cfg VMConfig, tags string) error {
 	params := map[string]string{"tags": tags}
 	if digest := cfg.Str("digest"); digest != "" {
 		params["digest"] = digest
@@ -1007,7 +1016,7 @@ func (s *Service) waitStopped(ctx context.Context, vm *ClusterResource) error {
 		select {
 		case <-wait.Done():
 			rctx := context.WithoutCancel(ctx)
-			if cfg, err := s.C.GetVMConfig(rctx, vm.Node, vm.VMID); err != nil || s.mediaMayFailOver(rctx, vm, cfg) != nil {
+			if cfg, err := s.C.GetVMConfig(rctx, vm.Node, vm.VMID); err != nil || s.mediaMayFailOver(rctx, vm, cfg) != nil || s.beforeGatewayStart(rctx, vm, cfg, false) != nil {
 				return conflictf("Could not safely restart this protected server")
 			}
 			if up, err := s.C.StartVM(rctx, vm.Node, vm.VMID); err == nil {

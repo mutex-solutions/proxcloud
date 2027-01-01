@@ -289,6 +289,16 @@ export function useCloudResource(pid: string, resourceId?: string, pollWhile?: (
   })
 }
 
+export function useNetworkServers(pid: string, resourceId: string | undefined, scope: CloudScope | undefined) {
+  return useQuery({
+    queryKey: ["network-servers", pid, resourceId, scope?.serviceId],
+    queryFn: () => apiFetch<{ result: CloudResource[] }>(`/project/${pid}/cloud/${resourceId}/action`, {
+      method: "POST", body: { action: "GET_SERVERS" }, cloud: scope,
+    }),
+    enabled: !!pid && !!resourceId && !!scope,
+  })
+}
+
 export function useCostInfo(pid: string) {
   return useQuery({
     queryKey: ["cost-info", pid],
@@ -404,6 +414,7 @@ export type CloudFeature =
   | "createDataVolumes"
   | "ports"
   | "subnets"
+  | "customerGateway"
   | "serverEvents"
   | "consoleLog"
   | "volumeSnapshots"
@@ -428,10 +439,11 @@ export function useUIMenu(pid: string) {
 
 // The compute scope's feature flags. Empty while loading, so an unsupported action never
 // flashes into view.
-export function useCloudFeatures(pid: string): Set<CloudFeature> {
+export function useCloudFeatures(pid: string, serviceId?: string): Set<CloudFeature> {
   const scope = useCloudScope(pid)
   const { data } = useUIMenu(pid)
-  return new Set(scope ? (data?.features?.[scope.serviceId] ?? []) : [])
+  const id = serviceId ?? scope?.serviceId
+  return new Set(id ? (data?.features?.[id] ?? []) : [])
 }
 
 // The public networks the operator has made available to this project (GET /project/{pid}/public-networks). None

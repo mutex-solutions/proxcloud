@@ -149,6 +149,7 @@ before relying on it, even if the first response already says so.
 | 7 | [Create-key lookup](#creating-a-resource-once-idempotency-key) for the same caller and project. An unconfirmed registered cluster or database is `UNCERTAIN`, even when the response already includes a row ID. |
 | 8 | `data.securityGroupIds` on a Proxmox server create picks groups by exact ID; `ifServerUUID` with `ifNoBackups` on a server delete refuses a VM that is not the one you read ([IaC contract](iac.md)) |
 | 9 | [Scoped lifecycle reads](iac.md#deletion-and-adoption) distinguish registered cluster and database rows from final release; [project locations](#project-locations) advertise eligible load balancer offers. |
+| 10 | `data.gatewayMode` on a Proxmox network create and `data.gateway` on a server create from an ISO ([Networks with your own gateway server](#networks-with-your-own-gateway-server)). The provider must also offer it. |
 
 The [customer ISO media routes](customer-iso.md#project-api) and [server installation actions](customer-iso.md#install-a-server) are provider-gated. API level 6 alone does not indicate that a provider can import or boot media. `SERVER` accepts `data.source.type: "media"` instead of `imageId` only with qualified media and a bootable storage profile. The stopped-server actions are `ATTACH_MEDIA`, `BOOT_FROM_MEDIA`, `EJECT_MEDIA` and `SET_GUEST_AGENT`.
 
@@ -245,6 +246,119 @@ For a Proxmox server detail, `data.server.capabilities.ejectMedia` is present wh
 An ISO server's `data.server.guestInstallNetwork`, when available, lists its adapters by slot (`net0`, `net1`, …). Each item has `slot`, `role` (`private` or `public`) and `mode` (`dhcp`, `static` or `unknown`), plus `mac` when known. Static settings include `address` and the integer `prefix`, and may include `gateway` and a `dns` array. `mtu` is present only when known. A missing gateway is not a default route. These are manual settings, not a report of guest state.
 
 The entries in `data.server.addresses` on an ISO server have `source: "reserved"` for configuration fallback or `source: "guest"` for an address reported by the guest agent. Both can appear on the same server. A guest report replaces a reservation only when the address and the adapter's MAC both match. `addressMode: "reserved"` means no guest-reported addresses are shown, even if the agent device has been enabled. `ATTACH_PUBLIC_NETWORK` and `DETACH_PUBLIC_NETWORK` return `data.result.rebootRequired: false` for ISO servers; apply the network change in the guest manually.
+
+### Networks with your own gateway server
+
+On a Proxmox provider that offers it, a server of the customer can be the router and firewall of a network. Check two
+things before you send the fields below:
+
+- **The API knows them.** Wait until every replica answers with [API level](#api-level) 10 or higher. An older one ignores
+  the fields and makes an ordinary network or server. The header speaks only for the API process that answered. Servers are
+  built by a job, and during an upgrade an old API pod that answers no more requests can still take that job. Only the
+  operator can see this: the upgrade is complete when all old API pods have ended, and the operator allows such gateways
+  only after that. Step 2 has the check for a client.
+- **The provider offers it.** `features` of `GET /api/v1/init/{projectId}` lists `customerGateway` under the ID of each
+  provider where the operator allows such gateways and that also offers ISO installs and a public network. This route needs
+  a signed-in member of the project: a project token gets `404`. With a token, read `installEnabled` and the public networks
+  of the provider (below). Whether the operator allows such gateways shows at the first create: if not, it answers `409` and
+  makes nothing.
+
+The [customer guide](../web/client/src/docs/content/guides/networks.md#own-gateway) has the steps inside the firewall software,
+and [cloud integration](cloud-integration.md#networks-with-the-customers-own-gateway) what the operator does first.
+
+The complete path. Creates go to `POST /api/v1/project/{id}/cloud`, actions to
+`POST /api/v1/project/{id}/cloud/{resourceId}/action`.
+
+**Name the provider on every create and lookup**, with the header `x-service-id: <provider id>` or `?serviceId=<provider id>`.
+`GET /api/v1/project/{id}/resource-types` lists the IDs as `serviceId`. Without one, a project with several Proxmox
+providers gets the first, which may not offer this. An action runs on the provider of its resource. The other IDs that the
+steps need:
+
+- `GET /api/v1/project/{id}/media?serviceId=<provider id>`: the ISO files, for `mediaId`.
+  `GET /api/v1/project/{id}/media/capabilities?serviceId=<provider id>` has `installEnabled` and the `hardware` choices.
+- `GET /api/v1/project/{id}/public-networks?serviceId=<provider id>`: the public networks, for step 3.
+
+1. Make the network. `cidr` is optional, as for every network.
+
+   ```json
+   {"type": "NETWORK", "data": {"name": "edge", "gatewayMode": "customer"}}
+   ```
+
+   The `200` has the row: `data.network.gatewayMode` is `customer`, and `data.network.gateway` is the first address of the
+   range, for example `192.0.2.1` in `192.0.2.0/24`. `snat` and `dhcp` are `false`. A row without `gatewayMode` is an
+   ordinary network.
+
+2. Make the gateway server: an [ISO install](customer-iso.md#install-a-server) with `gateway: true`, on that network.
+
+   ```json
+   {
+     "type": "SERVER",
+     "data": {
+       "name": "firewall",
+       "flavorId": "small",
+       "networkIds": ["<network id>"],
+       "gateway": true,
+       "source": {"type": "media", "mediaId": "0123456789abcdef01234567"},
+       "hardware": {"profile": "bios", "compatible": false},
+       "rootVolume": {"sizeGiB": 32, "type": "standard"}
+     }
+   }
+   ```
+
+   The `202` has the row in `BUILD`, without `data.server.gateway`: read it until it is `ACTIVE`. `data.server.gateway` is
+   then `true`. **If it is missing, stop here:** an old API pod built the server, and it is not a gateway, even if it has the
+   gateway's address. Delete it, and create it again when the operator confirms that the upgrade is complete. Do the same when
+   the create ends in `ERROR` during an upgrade. The gateway server has the network's gateway address on `net0` and no
+   default route there. The role cannot be added to a server or taken from it later. An image made from the server is an
+   ordinary image.
+
+3. Give it a public address: `{"action": "ATTACH_PUBLIC_NETWORK", "data": {"networkId": "<public network id>"}}`. Read the
+   server again: `data.server.guestInstallNetwork` has the settings of both cards ([fields](#iso-server-networking)).
+   **The entry of `net1` must have a `gateway`.** The operator can offer a public network without one: `customerGateway` and
+   the list of public networks do not show this, and the attach succeeds. Without it the guest has no way to the
+   internet. Send `{"action": "DETACH_PUBLIC_NETWORK", "data": {}}`, then attach another public network, or ask the operator
+   for one with a working IPv4 gateway.
+
+   The server's security groups count for this card (`net1`) alone, also when it was attached later. The card can send only
+   from its one address, so the guest has to do NAT.
+4. Install the firewall software in the console of the server and give the cards those settings.
+5. `{"action": "STOP"}`, then `{"action": "EJECT_MEDIA", "data": {}}` once the server is stopped, then
+   `{"action": "START"}`.
+6. Make the other servers as usual, without `gateway`:
+
+   ```json
+   {
+     "type": "SERVER",
+     "data": {"name": "web-1", "flavorId": "small", "imageId": "<image id>", "networkIds": ["<network id>"]}
+   }
+   ```
+
+   Each gets a fixed address, and the gateway's address as its default route and DNS server. Do not attach a public network
+   to a server that must go through the gateway: `ATTACH_PUBLIC_NETWORK` is not refused there, and it moves the server's
+   default route to its own public card, past the gateway and its firewall. The API does not wait for the
+   gateway and does not know whether it forwards: until then these servers have no internet.
+
+What is refused:
+
+| Request | Status | When |
+|---|---|---|
+| `NETWORK` create | `400` | `gatewayMode` is neither `platform` (the same as leaving it out) nor `customer` |
+| `NETWORK` create, `customer` | `400` | `snat` or `enableDhcp` is `true` |
+| | `409` | The provider does not allow it, its firewall is not enforcing, its default zone in Proxmox is not an EVPN zone without DHCP, or its settings changed during the create |
+| `ADD_SUBNET`, `REMOVE_SUBNET`, `SET_SNAT` on such a network | `409` | Always |
+| `SERVER` create with `gateway` | `400` | The value is not a boolean |
+| `SERVER` create, `gateway: true` | `409` | The provider does not allow it, or the network already has a gateway server |
+| | `400` | No ISO in `source` (an image or `import`), `egressPolicy: deny`, or the network has no gateway of its own |
+| `SET_EGRESS_POLICY` on a gateway server | `409` | Always: its outbound rules belong in the firewall software |
+| Load balancer, Kubernetes cluster, or server import on such a network | `400` | Always |
+| GitHub runner pool on such a network | `409` | Always |
+| `DELETE` of the network | `409` | A server is still on it, the gateway included |
+
+Two creates of a gateway at the same moment can both answer `202`. One of them then ends in `ERROR`, with
+`This network already has a gateway server` in `data.server.fault.message`.
+
+When the operator switches the offer off, the flag goes and new networks and gateways of this kind are refused. Those that
+exist go on: you can still add servers, attach and detach the public address, and delete them.
 
 ### Project tokens
 
@@ -1017,7 +1131,8 @@ amounts are in, whatever a bill's invoice currency; it is empty when no billing 
 bill answers `0` and `0`. Nothing else reads these numbers: deleting or changing a rule does not.
 
 Networks on a Proxmox provider: `POST /api/v1/project/{id}/cloud` with
-`{type: NETWORK, data: {name, cidr?, enableDhcp?, snat?}}`. `snat` defaults to
+`{type: NETWORK, data: {name, cidr?, enableDhcp?, snat?, gatewayMode?}}`. For `gatewayMode` see
+[Networks with your own gateway server](#networks-with-your-own-gateway-server). `snat` defaults to
 `true`, except in a `vlan` zone, where Proxmox does no DHCP and no SNAT: both
 flags default to `false` there, the answer says `dhcp: false` and `snat: false`,
 and `true` for either is a `400` (so are the actions `ADD_SUBNET` and `SET_SNAT`
@@ -1619,8 +1734,9 @@ the outbound rules of its security groups name leaves it, plus DNS.
   against that. IPv4 only: no IPv6 leaves a server the platform makes.
 - `409`: `deny` while the site's firewall is not enforcing
   (`firewallEnforced.ok: false` on the service); either value on a worker node
-  of a Kubernetes cluster or on a load balancer's server. Opening a server is
-  never refused.
+  of a Kubernetes cluster, on a load balancer's server or on a
+  [gateway server](#networks-with-your-own-gateway-server). Opening any other server
+  is never refused.
 - Server rows carry `server.egressPolicy` (`allow` or `deny`, what was asked)
   and, on a `deny` server, `server.egressEnforced`: `false` when the last check
   found the server not filtered. The provider sync checks every `deny` server on
@@ -2611,6 +2727,11 @@ stored value keeps what is stored, unless it changes `config.cluster.pveApiUrl`:
 new address, or `""` when that cannot be told, and the answer has it. `configNotes` of `GET /api/v1/admin/service/{id}` says when
 another Proxmox provider than the named one has the address, or none of several has it. It also says when the control planes of
 customers' clusters can reach the site's private network ([managed-k8s.md](managed-k8s.md#where-a-control-plane-may-connect-to)).
+
+On a Proxmox provider a `PUT /api/v1/admin/service/{id}` with `config.network` replaces the whole block. It answers `409` and
+stores nothing when another save changed the block at the same time. Send `expectedCustomerGateway` (`true` or `false`, the
+`config.network.customerGateway` you read, `false` when it is absent) to get `409` also when that setting changed since you read
+it. Without `customerGateway` in the block the setting is off.
 
 Opening a project: `POST /api/v1/project/{id}/init` provisions an ENABLED
 project on its services, and enables a DISABLED one nothing holds any more.

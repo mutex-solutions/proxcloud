@@ -140,8 +140,19 @@ func pveNetFlags(zoneKind string, zoneDHCP bool, data map[string]any) (dhcp, sna
 	return dhcp, snat, nil
 }
 
+func customerGatewayErr(es *externalservice.ExternalService, network externalservice.PVENetwork) *httpx.HTTPError {
+	zone, ok := network.Zones[network.DefaultZone]
+	if !network.CustomerGateway || !ok || zone.Type() != "evpn" || network.Isolation != pve.IsolationShared {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, "This provider does not offer networks with your own gateway server")
+	}
+	if egressRefused(es) {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, "The site firewall is not enforcing its rules. Ask the operator to fix it before creating a network with your own gateway server")
+	}
+	return nil
+}
+
 // pveCreateNetwork handles POST /project/{id}/cloud {type:NETWORK} on a proxmox
-// provider. Body: {name, cidr?, enableDhcp?, snat?} — cidr blank auto-carves a
+// provider. Body: {name, cidr?, gatewayMode?, enableDhcp?, snat?} — cidr blank auto-carves a
 // /24 from the provider's cidrPool; a given cidr must sit inside the pool and
 // overlap no subnet on the cluster (any project). client: see withSDNLock.
 func (h *Handler) pveCreateNetwork(client context.Context, w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, data map[string]any) {
@@ -163,7 +174,23 @@ func (h *Handler) pveCreateNetwork(client context.Context, w http.ResponseWriter
 		h.fail(w, httpx.BadRequest("name is too long. A name of up to 40 characters always fits"))
 		return
 	}
+	mode, set := data["gatewayMode"]
+	if set && mode != "platform" && mode != "customer" {
+		h.fail(w, httpx.BadRequest("gatewayMode must be platform or customer"))
+		return
+	}
+	customerGateway := mode == "customer"
 	netCfg := es.PVENetworkConfig()
+	if customerGateway {
+		if herr := customerGatewayErr(es, netCfg); herr != nil {
+			h.fail(w, herr)
+			return
+		}
+		if data["snat"] == true || data["enableDhcp"] == true {
+			h.fail(w, httpx.BadRequest("A network with your own gateway server cannot use platform SNAT or DHCP. Leave snat and enableDhcp out or send false"))
+			return
+		}
+	}
 	zone, ok := netCfg.Zones[netCfg.DefaultZone]
 	if !ok {
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "No network zone is configured on this provider")
@@ -185,15 +212,19 @@ func (h *Handler) pveCreateNetwork(client context.Context, w http.ResponseWriter
 		// the network goes into the project's own EVPN zone, whatever the default zone is
 		live = pve.ZoneConfig{Key: pve.ZoneIDFor(proj.ID), Kind: "evpn"}
 	}
-	zoneDHCP, err := ps.ZoneDHCP(ctx, live)
-	if err != nil {
-		h.fail(w, pveVolumeErr(err))
-		return
-	}
-	dhcp, snat, herr := pveNetFlags(live.Kind, zoneDHCP, data)
-	if herr != nil {
-		h.fail(w, herr)
-		return
+	var zoneDHCP, dhcp, snat bool
+	if !customerGateway {
+		var err error
+		zoneDHCP, err = ps.ZoneDHCP(ctx, live)
+		if err != nil {
+			h.fail(w, pveVolumeErr(err))
+			return
+		}
+		dhcp, snat, herr = pveNetFlags(live.Kind, zoneDHCP, data)
+		if herr != nil {
+			h.fail(w, herr)
+			return
+		}
 	}
 	var result *pve.NetworkResult
 	stillWanted := h.stillWanted(proj.ID)
@@ -202,6 +233,32 @@ func (h *Handler) pveCreateNetwork(client context.Context, w http.ResponseWriter
 		if stillWanted != nil {
 			if err := stillWanted(ctx); err != nil {
 				return err
+			}
+		}
+		if customerGateway {
+			// The operator may have switched the feature off while we waited for the lock.
+			current, err := h.esSvc.Get(ctx, es.ID)
+			if err != nil {
+				return err
+			}
+			if current.ObservationGeneration != es.ObservationGeneration {
+				return httpx.NewError(409, 409, "The provider changed. Retry the network creation")
+			}
+			es, netCfg = current, current.PVENetworkConfig()
+			if herr := customerGatewayErr(es, netCfg); herr != nil {
+				return herr
+			}
+			zone = netCfg.Zones[netCfg.DefaultZone]
+			live = zone
+			// EnsureZone leaves an existing zone as it is, even if it differs from the provider's settings.
+			zones, err := ps.C.ListSDNZones(ctx)
+			if err != nil {
+				return err
+			}
+			for _, z := range zones {
+				if z.Zone == zone.Key && (z.Type != "evpn" || z.DHCP != "") {
+					return httpx.NewError(409, 409, "A network with your own gateway server needs an EVPN zone without DHCP. Ask the operator to check the default zone")
+				}
 			}
 		}
 		// CIDR pick under the lock: the live subnet list then includes every staged
@@ -223,7 +280,7 @@ func (h *Handler) pveCreateNetwork(client context.Context, w http.ResponseWriter
 			return fmt.Errorf("ensure zone: %w", err)
 		}
 		res, err := ps.CreateNetwork(ctx, pve.CreateNetworkReq{
-			ProjectID: proj.ID, Name: name, Zone: zone, CIDR: cidr, DHCP: dhcp, SNAT: snat,
+			ProjectID: proj.ID, Name: name, Zone: zone, CIDR: cidr, DHCP: dhcp, SNAT: snat, CustomerGateway: customerGateway,
 		})
 		if err != nil {
 			return err
@@ -491,7 +548,7 @@ func (h *Handler) pveDetachPublicNIC(ctx context.Context, ps *pve.Service, es *e
 	if err := ps.SetIPFilter(ctx, vm.Node, vm.VMID, "net1", nil); err != nil {
 		return err
 	}
-	// net0 takes the default route back (see the attach below).
+	// net0 takes the default route back (see the attach below), except on a gateway server.
 	restore := map[string]string{}
 	held, err := h.publicIPs.ForServer(ctx, es.ID, serverID)
 	if err != nil {
@@ -503,11 +560,15 @@ func (h *Handler) pveDetachPublicNIC(ctx context.Context, ps *pve.Service, es *e
 			address = row.IP
 		}
 		if row.NIC == "net0" && row.ProjectID == proj.ID {
-			_, gateway, _, _, _, gerr := ps.VnetStaticPoolFor(ctx, row.NetworkID, row.IP)
-			if gerr != nil {
-				return gerr
+			address := fmt.Sprintf("ip=%s/%d", row.IP, row.Prefix)
+			if !pve.HasTag(vm.Tags, pve.TagGateway) {
+				_, gateway, _, _, _, gerr := ps.VnetStaticPoolFor(ctx, row.NetworkID, row.IP)
+				if gerr != nil {
+					return gerr
+				}
+				address += ",gw=" + gateway
 			}
-			restore["ipconfig0"] = fmt.Sprintf("ip=%s/%d,gw=%s", row.IP, row.Prefix, gateway)
+			restore["ipconfig0"] = address
 		}
 	}
 	if err := ps.SetLiveConfig(ctx, vm.Node, vm.VMID, nil, "net1"); err != nil {
@@ -753,7 +814,7 @@ func (h *Handler) pvePlugPublic(ctx context.Context, ps *pve.Service, es *extern
 		}
 		return ps.SetIPFilter(ctx, vm.Node, vm.VMID, nic, []string{ip + "/32"})
 	}
-	if err == nil && net0IP != nil { // SecureVM widened net0 to its subnet
+	if err == nil && net0IP != nil && !pve.HasTag(vm.Tags, pve.TagGateway) { // pin ordinary servers to their address
 		err = pin("net0", net0IP.IP)
 	}
 	if err == nil {
@@ -817,6 +878,10 @@ func (h *Handler) pveNetworkServers(w http.ResponseWriter, r *http.Request, proj
 func (h *Handler) pveSubnetAction(client context.Context, w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, action string, data map[string]any) bool {
 	if cr.Type != cloud.TypeNetwork || (action != "ADD_SUBNET" && action != "REMOVE_SUBNET" && action != "SET_SNAT") {
 		return false
+	}
+	if pve.IsCustomerGatewayVNet(cr.ExternalID) {
+		httpx.Err(w, http.StatusConflict, http.StatusConflict, "This network has its own gateway server. It keeps one subnet and cannot use platform SNAT")
+		return true
 	}
 	ctx := context.WithoutCancel(r.Context()) // see pveCreate
 	ps, ok := h.pveService(w, es)
