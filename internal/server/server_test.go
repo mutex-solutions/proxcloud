@@ -70,7 +70,7 @@ func TestAPILevelOnlyForAuthenticatedCallers(t *testing.T) {
 		status       int
 		level        string
 	}{
-		{"project token", known, http.StatusOK, "11"},
+		{"project token", known, http.StatusOK, "12"},
 		{"no credential", "", http.StatusUnauthorized, ""},
 		{"unknown token", "pct_" + strings.Repeat("b", 40), http.StatusUnauthorized, ""},
 	} {

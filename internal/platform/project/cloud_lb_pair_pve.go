@@ -616,6 +616,9 @@ func LBPushOrder(states []pve.VRRPState) []int {
 // read, and an appliance an earlier pass had started read down for all that time, while it served.
 func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, lb *loadBalancer) error {
 	lb.Converged = false
+	if !lb.validHTTPPolicy() {
+		return nil
+	}
 	h.lbEndReplace(ctx, cr.ExternalID, lb)
 	if lb.Cluster != nil {
 		lb.Cluster.DrainAck = ""
@@ -623,11 +626,11 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 	}
 	ps, err := h.pveFor(es)
 	if err != nil {
-		return err
+		return lb.applianceErr(err)
 	}
 	vms, err := lbVMs(ctx, ps)
 	if err != nil {
-		return err // nothing is known, so nothing changes
+		return lb.applianceErr(err) // nothing is known, so nothing changes
 	}
 	lbLeftUnseen(ctx, ps, vms, lb)
 	pool := ps.PoolFor(proj.ID)
@@ -635,12 +638,12 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		if len(lb.Appliances) >= 2 {
 			defer func() { // after the appliances that serve
 				if err := h.lbSweepLeft(ctx, es, proj, ps, cr.ExternalID); err != nil {
-					slog.Warn("load balancer: remove what a build left", "project", proj.ID, "lb", lb.ID, "err", err)
+					slog.Warn("load balancer: remove what a build left", "project", proj.ID, "lb", lb.ID, "err", lb.applianceErr(err))
 				}
 			}()
 		} else if lb.Cluster == nil {
 			if _, err := h.lbTakeBack(ctx, es, proj, ps, cr.ExternalID, lb); err != nil {
-				slog.Warn("load balancer: take back or remove what its row does not name", "project", proj.ID, "lb", lb.ID, "err", err)
+				slog.Warn("load balancer: take back or remove what its row does not name", "project", proj.ID, "lb", lb.ID, "err", lb.applianceErr(err))
 			}
 		}
 	}
@@ -689,13 +692,13 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			}
 			a.State, a.HoldsVIP, a.Reason = lbAppDown, false, lbReasonStarting
 			if up, serr := ps.C.StartVM(ctx, vm.Node, vm.VMID); serr != nil {
-				slog.Warn("load balancer: start appliance", "lb", lb.ID, "vm", vm.VMID, "err", serr)
+				slog.Warn("load balancer: start appliance", "lb", lb.ID, "vm", vm.VMID, "err", lb.applianceErr(serr))
 			} else if ps.C.WaitTask(ctx, up) == nil {
 				lb.started = true
 			}
 			continue
 		case st.Status != "running":
-			a.State, a.Reason = lbAppDown, "its VM is "+st.Status
+			a.State, a.Reason = lbAppDown, "its VM is "+lb.applianceDetail(st.Status, "not running")
 			continue
 		}
 		if a.TenantIface == "" || a.PublicIface == "" {
@@ -734,6 +737,9 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		push = nil
 	}
 	haproxy := lbRender(lb)
+	if !lb.httpConfigFits(haproxy) {
+		return nil
+	}
 	hhash := lbHash(haproxy)
 	lvs := pve.RenderLVS(lb.LBSpec, lb.VIPs) // "" without a UDP listener
 	pn := pveAllowedPublicNetwork(es, proj, lb.PublicNetworkID)
@@ -746,7 +752,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 	leftover := map[*lbAppliance][]string{} // set entries of VIPs no longer served, removed after keepalived let go
 	for _, a := range push {
 		vmid, _ := strconv.Atoi(a.ServerID)
-		rules := pve.LBListenerRules(lb.Listeners, lb.VIPs)
+		rules := lb.listenerRules(lb.VIPs)
 		if peer := lbPeerOf(lb, a); peer != nil {
 			rules = append(rules, pve.LBVRRPRule(peer.PrivateIP))
 		}
@@ -817,8 +823,8 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 	}
 	pushed := map[*lbAppliance]bool{}
 	keepalivedCurrent := map[*lbAppliance]bool{}
-	// refuse records a push an appliance did not take. The reason is the guest's own words, which may quote a line
-	// of a config: it goes into the row's message for the tenant and not into the log.
+	// The log carries only the class. For tenant HTTP policy lbPushErr has
+	// also removed guest diagnostics from the reason that goes into the row.
 	var refusedBy *lbAppliance
 	refuse := func(a *lbAppliance, what string, err error) {
 		refused, refusedBy = err, a
@@ -898,6 +904,11 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		// still serves from memory, and the push writes the file again before its next start would refuse the
 		// whole config. The standby comes first here too (lbPushOrder).
 		reloadHAProxy := known && a.HAProxyHash != "" && (!st.Serving || differs(st.HAProxySum, a.HAProxyHash) || st.CertFiles != "")
+		// A repair writes the desired file. If its hash changed, that would roll
+		// out a new HTTP configuration past a standby's refusal or hold.
+		if lb.tenantHTTPPolicy() && configHash != a.HAProxyHash && (refused != nil || behind) {
+			reloadHAProxy = false
+		}
 		reloadLVS := known && a.LVSHash != "" && lvs != "" && (!st.LVS || differs(st.LVSSum, a.LVSHash))
 		// The UDP service serves its listeners and the kernel's table holds a figure the config has differently (a
 		// connection limit keepalived's reload left behind until v0.11.1-rc.2, a table changed by hand). That is a
@@ -910,7 +921,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		if restartKeepalived || reloadHAProxy || reloadLVS {
 			slog.Warn("load balancer: an appliance does not run what its row records; pushing it again", "lb", lb.ID, "vm", a.ServerID,
 				"keepalived", st.State, "haproxyServing", st.Serving, "haproxyFile", !differs(st.HAProxySum, a.HAProxyHash),
-				"udpServing", st.LVS || a.LVSHash == "", "udpFiles", !differs(st.LVSSum, a.LVSHash), "certificateFilesFault", st.CertFiles)
+				"udpServing", st.LVS || a.LVSHash == "", "udpFiles", !differs(st.LVSSum, a.LVSHash), "certificateFilesFault", lb.applianceDetail(st.CertFiles, "certificate files need repair"))
 		}
 		// keepalived on every appliance, with a peer or without: it is what holds the addresses and what lets HAProxy
 		// bind them (ip_nonlocal_bind is one of its files). An appliance with no peer in the row, the first of a
@@ -945,7 +956,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 					return err
 				}
 				pushed[a] = true
-				if err := lbPushErr(lb.ID, a.ServerID, ps.PushKeepalived(ctx, a.Node, vmid, conf, a.PublicIface)); err != nil {
+				if err := lbPushErr(lb, a.ServerID, ps.PushKeepalived(ctx, a.Node, vmid, conf, a.PublicIface)); err != nil {
 					if errors.Is(err, pve.ErrLBNotReady) {
 						hold(a, "keepalived", err)
 						continue
@@ -984,9 +995,8 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		if behind && st.State == "MASTER" && st.HoldsVIP && !waitFor.HoldsVIP && keepalivedCurrent[a] && !lb.CertsHeld && restoring {
 			behind = false
 		}
-		// A config an appliance refused goes to no other one in this pass: the standby comes first (lbPushOrder), so
-		// what HAProxy does not take there never reaches the appliance that holds the address. One that does not
-		// serve at all has nothing to lose and is pushed.
+		// A standby refusal stops the rollout for this pass (lbPushOrder), but
+		// does not prevent a peer from reloading its recorded configuration.
 		// After a lost reply even a return to the recorded hash needs a confirmed reload.
 		pushHAProxy := ((configHash != a.HAProxyHash || len(a.PendingProjectCerts) != 0) && refused == nil && !behind) || reloadHAProxy
 		// The UDP listeners: their firewall rules are in, and a member change reloads this service alone.
@@ -1050,7 +1060,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			})
 		}
 		both.Wait()
-		herr, uerr = lbPushErr(lb.ID, a.ServerID, herr), lbPushErr(lb.ID, a.ServerID, uerr)
+		herr, uerr = lbPushErr(lb, a.ServerID, herr), lbPushErr(lb, a.ServerID, uerr)
 		if pushHAProxy {
 			pushed[a] = true
 			if wrote > 0 { // before the config, as on the appliance
@@ -1298,7 +1308,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			lb.Cluster.DrainReadAt = time.Time{}
 		}
 	}
-	return fault
+	return lb.applianceErr(fault)
 }
 
 // lbWaitsPrefix opens the reason of an appliance that is up, serves the config its row records, and has a change
@@ -1325,14 +1335,15 @@ func lbHeldWhy(err error) string {
 
 // lbPushErr makes a push whose call to Proxmox got no answer or a 5xx one the appliance could not take now: nobody refused
 // the change, so it is held and tried again. A 4xx (a missing privilege) stays a refusal.
-func lbPushErr(lbID, vm string, err error) error {
+func lbPushErr(lb *loadBalancer, vm string, err error) error {
 	var call net.Error
 	var answer *pve.APIError
+	safe := lb.applianceErr(err)
 	if errors.Is(err, pve.ErrLBNotReady) || (!errors.As(err, &call) && (!errors.As(err, &answer) || answer.Status < 500)) {
-		return err
+		return safe
 	}
-	slog.Warn("load balancer: a push did not reach its appliance", "lb", lbID, "vm", vm, "err", err)
-	return fmt.Errorf("%w: %w", pve.ErrLBNotReady, err)
+	slog.Warn("load balancer: a push did not reach its appliance", "lb", lb.ID, "vm", vm, "err", safe)
+	return fmt.Errorf("%w: %w", pve.ErrLBNotReady, safe)
 }
 
 // lbPushWhy is, for the row, why an appliance did not take a push: the guest's own words. An error of the call to
@@ -1606,13 +1617,13 @@ func (h *Handler) lbPairHealth(ctx context.Context, es *externalservice.External
 			return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, lbNoHAProxyMsg)
 		}
 		if err != nil {
-			slog.Warn("load balancer: health", "project", proj.ID, "lb", lb.ID, "err", err)
+			slog.Warn("load balancer: health", "project", proj.ID, "lb", lb.ID, "err", lb.applianceErr(err))
 			return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, "The load balancer's active appliance did not answer")
 		}
 		if lb.HasUDP() { // the UDP pools' members are in the kernel's table, not in HAProxy
 			udp, udpNotLoaded, err := ps.LVSHealth(ctx, s.vm.Node, s.vm.VMID, lb.LBSpec, lb.VIPs)
 			if err != nil {
-				slog.Warn("load balancer: udp health", "project", proj.ID, "lb", lb.ID, "err", err)
+				slog.Warn("load balancer: udp health", "project", proj.ID, "lb", lb.ID, "err", lb.applianceErr(err))
 				return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, "The load balancer's active appliance did not answer")
 			}
 			health, notLoaded = append(health, udp...), append(notLoaded, udpNotLoaded...)

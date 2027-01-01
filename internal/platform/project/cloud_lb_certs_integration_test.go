@@ -178,7 +178,7 @@ func TestLBCertificatesReachThePair(t *testing.T) {
 	if err := setLBRow(row, lb); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.cloud.Insert(ctx, row); err != nil {
+	if row, err = h.cloud.Insert(ctx, row); err != nil {
 		t.Fatal(err)
 	}
 	update := func(certs ...string) error {
@@ -456,7 +456,7 @@ func TestLBCertificatesReachThePair(t *testing.T) {
 		Appliances: []lbAppliance{{ServerID: "301", PrivateIP: "10.0.0.31"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h2.cloud.Insert(ctx, row2); err != nil {
+	if row2, err = h2.cloud.Insert(ctx, row2); err != nil {
 		t.Fatal(err)
 	}
 	third := lbcerttest.New(t, lbcerttest.RSA(t, 2048), until, "alone.example.org")
@@ -514,7 +514,7 @@ func TestLBCertificatesReachThePair(t *testing.T) {
 		ServerID: "301", PrivateIP: "10.0.0.31", PrivatePrefix: 24, PublicIP: "203.0.113.12"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h3.cloud.Insert(ctx, row3); err != nil {
+	if row3, err = h3.cloud.Insert(ctx, row3); err != nil {
 		t.Fatal(err)
 	}
 	if err := h3.pveLBUpdateConfig(ctx, es3, proj, row3, map[string]any{

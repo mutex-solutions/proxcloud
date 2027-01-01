@@ -665,7 +665,7 @@ func (h *Handler) lbApplyCerts(ctx context.Context, proj *Project, lb *loadBalan
 		lb.StatusMessage = string(later) + lbKeepsConfig + "then"
 		return nil, false
 	case err != nil:
-		slog.Warn("load balancer: certificates", "project", proj.ID, "lb", lb.ID, "err", err)
+		slog.Warn("load balancer: certificates", "project", proj.ID, "lb", lb.ID, "err", lb.applianceErr(err))
 		why = "A certificate of this load balancer cannot be read"
 	case why == "":
 		lb.certGens = lbCertGens(lb, certs)

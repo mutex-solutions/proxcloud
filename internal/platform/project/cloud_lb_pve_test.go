@@ -88,6 +88,177 @@ func TestLBSpecOfRequest(t *testing.T) {
 	}
 }
 
+// Rules and cookies are read exactly: a key the typed decoder would drop, fold or read as empty is a 400 that does not
+// repeat the input. Everything else in the body reads as it did.
+func TestLBHTTPShape(t *testing.T) {
+	const sentinel = "private-input.example.org"
+	read := func(js string) (pve.LBSpec, error) {
+		t.Helper()
+		var m map[string]any
+		if err := json.Unmarshal([]byte(js), &m); err != nil {
+			t.Fatal(err)
+		}
+		return lbSpecOfRequest(m)
+	}
+	rule := func(r string) string {
+		return `{"listeners":[{"port":80,"pool":"web","rules":[` + r + `]}],"pools":[{"name":"web"}]}`
+	}
+	cookie := func(c string) string {
+		return `{"listeners":[{"port":80,"pool":"web"}],"pools":[{"name":"web","sessionPersistence":` + c + `}]}`
+	}
+	got, err := read(`{"listeners":[{"port":80,"pool":"web","rules":[{"host":"shop.example.org","pathPrefix":"/api","action":"forward","pool":"web"},{"path":"/off","action":"fixed","status":503}]}],
+		"pools":[{"name":"web","sessionPersistence":{"type":"cookie","timeout":1800}}]}`)
+	if err != nil || !reflect.DeepEqual(got.Listeners[0].Rules, []pve.LBHTTPRule{{Host: "shop.example.org", PathPrefix: "/api", Action: "forward", Pool: "web"}, {Path: "/off", Action: "fixed", Status: 503}}) ||
+		*got.Pools[0].SessionPersistence != (pve.LBPersistence{Type: "cookie", Timeout: 1800}) {
+		t.Fatalf("a policy read as %+v %v", got, err)
+	}
+	for name, body := range map[string]string{
+		"no cookie time":    cookie(`{"type":"cookie"}`),
+		"none":              cookie(`null`),
+		"source_ip, as was": cookie(`{"type":"source_ip","other":null}`),
+		"empty rules":       rule(``),
+		"timeouts merged":   `{"listeners":[{"port":80,"pool":"web"}],"pools":[{"name":"web","SessionPersistence":{"Timeout":7},"sessionPersistence":{"type":"source_ip"}}]}`,
+		"pools merged":      `{"listeners":[{"port":80,"pool":"web"}],"Pools":[{"other":1}],"pools":[{"name":"web"}]}`,
+		"unknown elsewhere": `{"Listeners":[{"Port":80,"pool":"web","other":1}],"pools":[{"name":"web","other":null}]}`,
+	} {
+		if _, err := read(body); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, body := range map[string]string{
+		"unknown rule key":     rule(`{"path":"/","action":"fixed","status":404,"` + sentinel + `":1}`),
+		"rule key in capitals": rule(`{"Path":"/","action":"fixed","status":404}`),
+		"null condition":       rule(`{"host":null,"path":"/","action":"fixed","status":404}`),
+		"empty host":           rule(`{"host":"","path":"/test","action":"fixed","status":404}`),
+		"empty path":           rule(`{"host":"shop.example.org","path":"","action":"fixed","status":404}`),
+		"empty pathPrefix":     rule(`{"host":"shop.example.org","pathPrefix":"","action":"fixed","status":404}`),
+		"host of a wrong type": rule(`{"host":["` + sentinel + `"],"action":"fixed","status":404}`),
+		"status as text":       rule(`{"path":"/","action":"fixed","status":"404"}`),
+		"status in parts":      rule(`{"path":"/","action":"fixed","status":404.5}`),
+		"both paths":           rule(`{"path":"/","pathPrefix":"","action":"fixed","status":404}`),
+		"no action":            rule(`{"path":"/","pool":"web"}`),
+		"action of a list":     rule(`{"path":"/","action":["fixed"],"status":404}`),
+		"unknown action":       rule(`{"path":"/","action":"` + sentinel + `"}`),
+		"forward, zero status": rule(`{"path":"/","action":"forward","pool":"web","status":0}`),
+		"fixed, empty pool":    rule(`{"path":"/","action":"fixed","status":404,"pool":""}`),
+		"redirect, empty pool": rule(`{"host":"shop.example.org","action":"redirect_https","pool":""}`),
+		"rule of text":         rule(`"` + sentinel + `"`),
+		"rules null":           `{"listeners":[{"port":80,"pool":"web","rules":null}],"pools":[{"name":"web"}]}`,
+		"Rules":                `{"listeners":[{"port":80,"pool":"web","Rules":[{"path":"/","action":"fixed","status":404}]}],"pools":[{"name":"web"}]}`,
+		"a long s in rules":    `{"listeners":[{"port":80,"pool":"web","ruleſ":[{"path":"/","action":"fixed","status":404}]}],"pools":[{"name":"web"}]}`,
+		"rules in Listeners":   `{"Listeners":[{"port":80,"pool":"web","rules":[{"path":"/","action":"fixed","status":404}]}],"pools":[{"name":"web"}]}`,
+		"unknown cookie key":   cookie(`{"type":"cookie","` + sentinel + `":1}`),
+		"cookie time null":     cookie(`{"type":"cookie","timeout":null}`),
+		"cookie time as text":  cookie(`{"type":"cookie","timeout":"1800"}`),
+		"cookie Type":          cookie(`{"Type":"cookie"}`),
+		"cookie Timeout":       cookie(`{"type":"cookie","Timeout":5}`),
+		"SessionPersistence":   `{"listeners":[{"port":80,"pool":"web"}],"pools":[{"name":"web","SessionPersistence":{"type":"cookie"}}]}`,
+		"cookie in Pools":      `{"listeners":[{"port":80,"pool":"web"}],"Pools":[{"name":"web","sessionPersistence":{"type":"cookie"}}]}`,
+		"two sessions":         `{"listeners":[{"port":80,"pool":"web"}],"pools":[{"name":"web","SessionPersistence":{"Timeout":7},"sessionPersistence":{"type":"cookie"}}]}`,
+		"a later null session": `{"listeners":[{"port":80,"pool":"web"}],"pools":[{"name":"web","sessionPersistence":{"type":"cookie"},"ſessionPersistence":null}]}`,
+		"two pool lists":       `{"listeners":[{"port":80,"pool":"web"}],"Pools":[{"sessionPersistence":{"timeout":7}}],"pools":[{"name":"web","sessionPersistence":{"type":"cookie"}}]}`,
+		"two listener lists":   `{"Listeners":[{"sourceRanges":["192.0.2.0/24"]}],"listeners":[{"port":80,"pool":"web","rules":[{"path":"/","action":"fixed","status":404}]}],"pools":[{"name":"web"}]}`,
+		"host not a name":      rule(`{"host":"*.` + sentinel + `","action":"fixed","status":404}`), // LBSpec.Validate still runs
+	} {
+		_, err := read(body)
+		var he *httpx.HTTPError
+		if !errors.As(err, &he) || he.Status != http.StatusBadRequest || strings.Contains(he.Msg, sentinel) {
+			t.Errorf("%s: %v, want a 400 without the input", name, err)
+		}
+	}
+}
+
+// With the offer closed a listener keeps any of its rules in the order they had; all else is new.
+func TestLBHTTPAdds(t *testing.T) {
+	a, b, c := pve.LBHTTPRule{Host: "a.example.org", Action: "forward", Pool: "web"}, pve.LBHTTPRule{Path: "/b", Action: "fixed", Status: 404}, pve.LBHTTPRule{PathPrefix: "/c", Action: "fixed", Status: 503}
+	edited := b
+	edited.Status = 403
+	spec := func(port int, protocol string, cookie *pve.LBPersistence, rules ...pve.LBHTTPRule) pve.LBSpec {
+		return pve.LBSpec{Listeners: []pve.LBListener{{Port: port, Protocol: protocol, Pool: "web", Rules: rules}}, Pools: []pve.LBPool{{Name: "web", Protocol: "http", SessionPersistence: cookie}}}
+	}
+	hour := &pve.LBPersistence{Type: "cookie", Timeout: 3600}
+	old := spec(80, "http", hour, a, b, c)
+	members := spec(80, "http", hour, a, b, c)
+	members.Pools[0].Members = []pve.LBMember{{ServerID: "101", Port: 80}}
+	renamed := spec(80, "http", hour)
+	renamed.Listeners[0].Pool, renamed.Pools[0].Name = "api", "api"
+	for name, tc := range map[string]struct {
+		next pve.LBSpec
+		want bool
+	}{
+		"unchanged":           {spec(80, "http", hour, a, b, c), false},
+		"middle removed":      {spec(80, "http", hour, a, c), false},
+		"one kept":            {spec(80, "http", hour, b), false},
+		"all removed":         {spec(80, "http", nil), false},
+		"listener removed":    {pve.LBSpec{}, false},
+		"members changed":     {members, false},
+		"source_ip instead":   {spec(80, "http", &pve.LBPersistence{Type: "source_ip"}, a), false},
+		"reordered":           {spec(80, "http", hour, c, a), true},
+		"edited":              {spec(80, "http", hour, a, edited), true},
+		"inserted":            {spec(80, "http", hour, a, edited, c), true},
+		"twice":               {spec(80, "http", hour, a, a), true},
+		"moved to a port":     {spec(81, "http", nil, a), true},
+		"moved to a protocol": {spec(80, "https", nil, a), true},
+		"cookie retimed":      {spec(80, "http", &pve.LBPersistence{Type: "cookie"}), true},
+		"cookie to https":     {spec(443, "https", hour), true},
+		"cookie pool renamed": {renamed, true},
+	} {
+		if got := lbHTTPAdds(old, tc.next); got != tc.want {
+			t.Errorf("%s: adds = %v, want %v", name, got, tc.want)
+		}
+	}
+	if !lbHTTPAdds(spec(80, "http", nil), spec(80, "http", hour)) {
+		t.Error("a first cookie is not new")
+	}
+}
+
+// A rule whose certificate expired may stay and shift up by a removal. Put on the other side of a rule, it is asked
+// about again: ahead of a catch-all it would begin to send clients to that certificate.
+func TestLBHTTPUncoveredReorder(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	valid := pve.LBCertificate{DNSNames: []string{"shop.example.org"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour)}
+	expired := valid
+	expired.NotAfter = now.Add(-time.Minute)
+	all := pve.LBHTTPRule{PathPrefix: "/", Action: "fixed", Status: 403}
+	edited := all
+	edited.Status = 404
+	off := pve.LBHTTPRule{Path: "/off", Action: "fixed", Status: 503}
+	redirect := pve.LBHTTPRule{Host: "shop.example.org", Action: "redirect_https"}
+	forward := pve.LBHTTPRule{Host: "shop.example.org", Action: "forward", Pool: "web"}
+	// n is the named rule, a the catch-all, e the catch-all edited, o another rule.
+	for name, tc := range map[string]struct {
+		old, next string
+		refused   bool
+	}{
+		"unchanged":             {"ano", "ano", false},
+		"shifted by a removal":  {"aon", "on", false},
+		"others reordered":      {"aon", "oan", false},
+		"promoted":              {"an", "na", true},
+		"catch-all put behind":  {"aon", "ona", true},
+		"promoted over an edit": {"an", "ne", true},
+	} {
+		for protocol, named := range map[string]pve.LBHTTPRule{"http": redirect, "https": forward} {
+			spec := func(order string) pve.LBSpec {
+				var rules []pve.LBHTTPRule
+				for _, r := range order {
+					rules = append(rules, map[rune]pve.LBHTTPRule{'n': named, 'a': all, 'e': edited, 'o': off}[r])
+				}
+				if protocol == "https" {
+					return pve.LBSpec{Listeners: []pve.LBListener{{Port: 443, Protocol: "https", Certificates: []string{"shop"}, Rules: rules}}}
+				}
+				return pve.LBSpec{Listeners: []pve.LBListener{{Port: 80, Protocol: "http", Rules: rules}, {Port: 443, Protocol: "https", Certificates: []string{"shop"}}}}
+			}
+			old, next := spec(tc.old), spec(tc.next)
+			if why := lbHTTPUncovered(old, next, map[string]*lbCertificate{"shop": {LBCertificate: expired, Sealed: "present"}}, now); (why != "") != tc.refused {
+				t.Errorf("%s, %s: %q, want refused %v", name, protocol, why, tc.refused)
+			}
+			if why := lbHTTPUncovered(old, next, map[string]*lbCertificate{"shop": {LBCertificate: valid, Sealed: "present"}}, now); why != "" {
+				t.Errorf("%s, %s with a valid certificate: %q", name, protocol, why)
+			}
+		}
+	}
+}
+
 func TestLBUpdateConfigRejectsInvalidExpected(t *testing.T) {
 	for _, tc := range []struct{ name, baseline string }{
 		{"null", `null`},

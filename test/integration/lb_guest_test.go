@@ -178,4 +178,15 @@ func TestLBStepsEndTheirLoops(t *testing.T) {
 	if ctx.Err() != nil || lastMinute(ctx) {
 		t.Fatal("a step whose bound is over took the time of the next one")
 	}
+	// The HTTP checks of TestLBApplianceTLS: four minutes, and two are left for the step after them.
+	for left, want := range map[time.Duration]time.Duration{12 * time.Minute: 4 * time.Minute, 5 * time.Minute: 3 * time.Minute, time.Minute: -time.Minute} {
+		all, stop := context.WithTimeout(context.Background(), left)
+		http, cancel := lbHTTPTime(all)
+		end, _ := http.Deadline()
+		if off := time.Until(end) - want; off > time.Second || off < -10*time.Second || all.Err() != nil || (http.Err() != nil) != (want < 0) {
+			t.Errorf("with %s left the HTTP checks end in %s, want %s", left, time.Until(end), want)
+		}
+		cancel()
+		stop()
+	}
 }

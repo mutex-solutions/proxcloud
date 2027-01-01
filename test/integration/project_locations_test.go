@@ -5,14 +5,20 @@ package integration
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/admin"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
+	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -356,5 +362,143 @@ func TestProjectLocations(t *testing.T) {
 				t.Errorf("load-balancer offers: got %v, want only a/r-a", offers)
 			}
 		})
+	}
+}
+
+// A location says what this caller can do with the HTTP rules of its load balancers, by the provider's own setting.
+func TestProjectLocationsHTTPRouting(t *testing.T) {
+	s := newClusterSite(t, "a", "b")
+	set := func(col, id string, fields pgdoc.M) {
+		t.Helper()
+		if ok, err := s.db.C(col).SetByID(t.Context(), id, fields, nil); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+	}
+	// rita reads p1 and owns p2. otto is in the organization and in neither project.
+	mustInsert(t, s.db, "roleDefinition", pgdoc.M{"organizationId": "o1", "name": "READER", "permissions": []string{rbac.ProjectCloudResourceRead}})
+	mustInsert(t, s.db, "roleDefinition", pgdoc.M{"organizationId": "o1", "name": "WRITER", "permissions": []string{rbac.ProjectCloudResourceRead, rbac.ProjectCloudResourceManage, rbac.ProjectCloudResourceAPIAcc}})
+	for sub, role := range map[string]string{"rita": "READER", "walt": "WRITER", "otto": "READER"} {
+		mustInsert(t, s.db, "users", pgdoc.M{"sub": sub, "email": sub + "@example.org"})
+		mustInsert(t, s.db, "organization_members", pgdoc.M{"_id": "member-" + sub, "organizationId": "o1", "sub": sub, "roles": []string{role}})
+	}
+	for _, id := range []string{"a", "b"} {
+		set("externalService", id, pgdoc.M{"config.services": pgdoc.M{"compute": pgdoc.M{"r-" + id: true}, "network": pgdoc.M{"r-" + id: true}}})
+	}
+	// The key means nothing on another kind of provider.
+	mustInsert(t, s.db, "externalService", kamajiRow("k8s", "r-k", pgdoc.M{"proxmoxServiceId": "a"}, pgdoc.M{"lbHttpRouting": true, "services": pgdoc.M{"kubernetes": pgdoc.M{"r-k": true}}}))
+	mustInsert(t, s.db, "externalService", pgdoc.M{"_id": "s3", "name": "s3", "type": "CLOUD", "status": "PUBLIC", "config": pgdoc.M{
+		"provider": "ceph-s3", "region": "r-s", "s3Endpoint": "https://s3.example.invalid", "services": pgdoc.M{"object-store": pgdoc.M{"r-s": true}}}})
+	set("project", "p1", pgdoc.M{
+		"services":    []pgdoc.M{{"serviceId": "a", "region": "r-a"}, {"serviceId": "b", "region": "r-b"}, {"serviceId": "k8s", "region": "r-k"}, {"serviceId": "s3", "region": "r-s"}},
+		"memberships": []pgdoc.M{{"sub": "owner-sub", "role": project.RoleOwner}, {"sub": "rita", "role": project.RoleMember}, {"sub": "walt", "role": project.RoleMember}},
+	})
+	mustInsert(t, s.db, "project", pgdoc.M{"_id": "p2", "name": "p2", "status": project.StatusEnabled, "organizationId": "o1",
+		"memberships": []pgdoc.M{{"sub": "rita", "role": project.RoleOwner}}, "services": []pgdoc.M{{"serviceId": "b", "region": "r-b"}}})
+
+	get := func(rc httpx.RequestContext, path string) (int, string) {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("x-service-id", "a") // selects nothing here
+		w := httptest.NewRecorder()
+		s.router.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), &rc)))
+		return w.Code, w.Body.String()
+	}
+	// read answers the field by provider, and the locations without it.
+	read := func(rc httpx.RequestContext, pid string) (can map[string]any, rest string) {
+		t.Helper()
+		code, body := get(rc, "/project/"+pid+"/resource-types")
+		var places struct{ Data []map[string]any }
+		if code != 200 || json.Unmarshal([]byte(body), &places) != nil {
+			t.Fatalf("%s: %d %s", pid, code, body)
+		}
+		can = map[string]any{}
+		for _, place := range places.Data {
+			if v, ok := place["lbHttpRouting"]; ok {
+				can[place["serviceId"].(string)] = v
+				delete(place, "lbHttpRouting")
+			}
+			types := place["resourceTypes"].([]any) // in the order of a Go map
+			slices.SortFunc(types, func(a, b any) int { return strings.Compare(a.(string), b.(string)) })
+		}
+		out, _ := json.Marshal(places.Data)
+		return can, string(out)
+	}
+	expect := func(name string, rc httpx.RequestContext, pid string, want map[string]any) {
+		t.Helper()
+		if got, _ := read(rc, pid); !maps.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", name, got, want)
+		}
+	}
+	token := func(sub, pid, level string) httpx.RequestContext {
+		return httpx.RequestContext{Sub: sub, ProjectToken: &httpx.ProjectToken{ProjectID: pid, Level: level, ReadRequest: true, MembershipID: "member-" + sub}}
+	}
+	owner, rita, walt, none := httpx.RequestContext{Sub: "owner-sub"}, httpx.RequestContext{Sub: "rita"}, httpx.RequestContext{Sub: "walt"}, map[string]any{}
+
+	expect("never set", owner, "p1", none)
+	_, before := read(owner, "p1")
+	if strings.Count(before, cloud.TypeLoadBalancer) != 2 {
+		t.Fatalf("fixture: %s", before)
+	}
+	op := &attachRig{router: chi.NewRouter()}
+	admin.NewHandler(admin.NewRepo(s.db), nil, nil, nil, nil, nil, nil, nil, nil, nil, "r", attachIss, attachCid).Routes(op.router)
+	offer := func(id string, on bool) {
+		t.Helper()
+		if code, _ := op.do(t, "PUT", "/admin/service/"+id+"/offer", fmt.Sprintf(`{"service":"load-balancer-http","offered":%t}`, on)); code != http.StatusOK {
+			t.Fatalf("set HTTP routing for %s to %t: %d", id, on, code)
+		}
+	}
+	offer("b", false)
+	expect("closing a never-enabled location", owner, "p1", none)
+	offer("a", true)
+	expect("only a is open", owner, "p1", map[string]any{"a": "edit"})
+	expect("opening a does not reach a project on b", rita, "p2", none)
+	offer("b", true)
+	offer("b", false)
+	both := map[string]any{"a": "edit", "b": "clear"}
+	expect("owner", owner, "p1", both)
+	expect("a role that manages", walt, "p1", both)
+	expect("a role that reads", rita, "p1", none)
+	expect("the same person as owner of another project", rita, "p2", map[string]any{"b": "clear"})
+	expect("read token", token("walt", "p1", "read"), "p1", none)
+	expect("manage token", token("walt", "p1", "manage"), "p1", both)
+	expect("manage token of a reader", token("rita", "p1", "manage"), "p1", none)
+	for name, rc := range map[string]httpx.RequestContext{"not a member": {Sub: "otto"}, "a member of another project": walt, "token of another project": token("rita", "p1", "full")} {
+		if code, body := get(rc, "/project/p2/resource-types"); code != 404 && code != 403 || strings.Contains(body, "lbHttpRouting") {
+			t.Errorf("%s: %d %s", name, code, body)
+		}
+	}
+	if _, after := read(owner, "p1"); after != before {
+		t.Errorf("the setting changed what can be created:\n%s\n%s", before, after)
+	}
+
+	// A permission that could not be read is an error, never a page that says more or less.
+	fault := faultReads(t, s.db)
+	for n, reads := 1, 0; ; n++ {
+		var code int
+		var body string
+		if !fault.during("organization_members", n, func() { code, body = get(walt, "/project/p1/resource-types") }) {
+			if reads < 4 { // the project twice, manage, and the S3 endpoint
+				t.Errorf("only %d reads failed", reads)
+			}
+			break
+		}
+		if reads++; code != http.StatusServiceUnavailable {
+			t.Errorf("read %d fails: %d %s", n, code, body)
+		}
+	}
+
+	// Existing load balancers keep their rules when new ones are no longer sold.
+	set("externalService", "a", pgdoc.M{"config.notOffered": []string{"load-balancer"}})
+	expect("new load balancers closed", owner, "p1", both)
+	for _, v := range []any{nil, "true", 1, pgdoc.M{"offered": true}} {
+		set("externalService", "a", pgdoc.M{"config.lbHttpRouting": v})
+		expect(fmt.Sprintf("setting %v", v), owner, "p1", map[string]any{"b": "clear"})
+	}
+	set("externalService", "a", pgdoc.M{"config.lbHttpRouting": true, "status": "DISABLED"})
+	expect("disabled provider", owner, "p1", map[string]any{"b": "clear"})
+	set("externalService", "a", pgdoc.M{"status": "PUBLIC"})
+	expect("enabled again", owner, "p1", both)
+	for _, status := range []string{project.StatusDisabled, project.StatusScheduledForDeletion} {
+		set("project", "p1", pgdoc.M{"status": status})
+		expect(status, owner, "p1", none)
 	}
 }

@@ -122,6 +122,11 @@ on("PUT /admin/service/:id/offer", ({ params, opts }) => {
     svc.config.media = { ...svc.config.media, offered }
     return { data: svc }
   }
+  if (service === "load-balancer-http") {
+    if (svc.config.provider !== "proxmox" || typeof offered !== "boolean") throw new ApiError(400, 400, "Invalid HTTP routing offer")
+    if ((svc.config.lbHttpRouting === true) !== offered) svc.config.lbHttpRouting = offered
+    return { data: svc }
+  }
   const closed = new Set<string>(svc.config.notOffered)
   if (offered) closed.delete(service)
   else closed.add(service)

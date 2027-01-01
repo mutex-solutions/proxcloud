@@ -83,7 +83,11 @@ func (c *Client) GuestRun(ctx context.Context, node string, vmid int, timeout ti
 
 // GuestWriteFile writes a file in the guest (PVE base64-encodes it and caps it near 45 KiB).
 func (c *Client) GuestWriteFile(ctx context.Context, node string, vmid int, path, content string) error {
-	return c.post(ctx, qemuPath(node, vmid)+"/agent/file-write", url.Values{"file": {path}, "content": {content}}, nil)
+	return c.post(ctx, qemuPath(node, vmid)+"/agent/file-write", guestWriteForm(path, content), nil)
+}
+
+func guestWriteForm(path, content string) url.Values {
+	return url.Values{"file": {path}, "content": {content}}
 }
 
 // GuestReadFile reads a file in the guest (GET .../agent/file-read). truncated: PVE stopped at its own limit (16 MiB)

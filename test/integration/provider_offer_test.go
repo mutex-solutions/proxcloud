@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 func TestProviderOffer(t *testing.T) {
@@ -100,6 +102,137 @@ func TestProviderOffer(t *testing.T) {
 			}
 		}
 		return false
+	})
+}
+
+// Only the offer route may write the setting of HTTP routing.
+func TestProviderOfferLBHTTP(t *testing.T) {
+	r := newAttachRig(t)
+	if code, out := r.do(t, "POST", "/admin/service", `{"name":"North","config":{"provider":"proxmox","region":"r1","notOffered":["load-balancer-http"]}}`); code != 400 || !strings.Contains(fmt.Sprint(out), "config.notOffered") {
+		t.Errorf("HTTP routing in notOffered: %d %v", code, out)
+	}
+	// A read of the row would merge another spelling of config into it.
+	for _, body := range []string{
+		`{"name":"Alias","config":{"provider":"proxmox","region":"r1"},"Config":{"lbHttpRouting":true}}`,
+		`{"name":"Alias","config":{"provider":"proxmox","region":"r1"},"CONFIG":{"lbHttpRouting":true}}`,
+		`{"name":"Alias","conFig":{"provider":"proxmox","region":"r1","lbHttpRouting":true}}`,
+	} {
+		if code, out := r.do(t, "POST", "/admin/service", body); code != 400 || !strings.Contains(fmt.Sprint(out), "config in lower case") {
+			t.Errorf("%s: %d %v", body, code, out)
+		}
+	}
+	var rows []externalservice.ExternalService
+	if err := r.db.C("externalService").Find(t.Context(), pgdoc.M{}, &rows); err != nil {
+		t.Fatal(err)
+	}
+	for _, es := range rows {
+		if es.Name == "Alias" || es.Offered(externalservice.OfferLBHTTP) {
+			t.Errorf("a refused create was stored: %s %v", es.Name, es.Config)
+		}
+	}
+	code, out := r.do(t, "POST", "/admin/service", `{"name":"North","config":{"provider":"proxmox","region":"r1","lbHttpRouting":true},"secret":{"tokenSecret":"fixture"}}`)
+	data, _ := out["data"].(map[string]any)
+	id, _ := data["id"].(string)
+	if code != 200 || id == "" {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	check := func(name string, want any) {
+		t.Helper()
+		es, err := r.esSvc.Get(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, set := es.Config["lbHttpRouting"]; got != want || set != (want != nil) || es.Offered(externalservice.OfferLBHTTP) != (want == true) || !es.Offered("load-balancer") {
+			t.Errorf("%s: %v (set: %v), want %v", name, got, set, want)
+		}
+	}
+	check("create", nil)
+	path := "/admin/service/" + id + "/offer"
+	const open = `{"service":"load-balancer-http","offered":true}`
+	for _, caller := range []*httpx.RequestContext{
+		{Sub: "owner-sub"},
+		{Sub: "owner-sub", ProjectToken: &httpx.ProjectToken{ProjectID: "other", Level: "full"}},
+	} {
+		if code, _ := r.doAs(t, caller, "PUT", path, open); code != http.StatusForbidden {
+			t.Fatalf("non-operator offer write: %d", code)
+		}
+	}
+	mustInsert(t, r.db, "externalService", dnsRow("dns", nil))
+	if code, _ := r.do(t, "PUT", "/admin/service/dns/offer", open); code != http.StatusBadRequest {
+		t.Fatalf("non-Proxmox offer write: %d", code)
+	}
+	for _, value := range []string{`"true"`, `null`, `1`} {
+		if code, _ := r.do(t, "PUT", path, `{"service":"load-balancer-http","offered":`+value+`}`); code != http.StatusBadRequest {
+			t.Fatalf("non-boolean offer %s: %d", value, code)
+		}
+	}
+	check("refused toggles", nil)
+	for _, stored := range []any{nil, true, false} {
+		var done chan int
+		if stored == true {
+			// Closing ordinary volume orders on the same row must not lose either write.
+			done = make(chan int, 1)
+			go func() {
+				code, _ := r.do(t, "PUT", path, `{"service":"volume","offered":false}`)
+				done <- code
+			}()
+		}
+		code, out := r.do(t, "PUT", path, fmt.Sprintf(`{"service":"load-balancer-http","offered":%t}`, stored == true))
+		if done != nil {
+			if code := <-done; code != http.StatusOK {
+				t.Fatalf("close volume offer: %d", code)
+			}
+		}
+		data, _ := out["data"].(map[string]any)
+		cfg, _ := data["config"].(map[string]any)
+		got, set := cfg["lbHttpRouting"]
+		if _, secret := data["secret"]; code != http.StatusOK || data["id"] != id || secret || got != stored || set != (stored != nil) {
+			t.Fatalf("offer response for %v has wrong status or shape: %d", stored, code)
+		}
+		check("toggle", stored)
+		for n, save := range []struct{ path, body string }{
+			{"?provisioning=false", `{"name":"North","config":{"provider":"proxmox","region":"r1","lbHttpRouting":true}}`}, // a whole stale form
+			{"?provisioning=false", `{"config":{"lbHttpRouting":false}}`},
+			{"?provisioning=false", `{"config":{"lbHttpRouting":null}}`},
+			{"/update", `{"config":{"lbHttpRouting":true}}`},
+			{"/update", `{"config":{"lbHttpRouting":"true"}}`},
+			{"/update", `{"config":{"note":"partial"}}`},
+			{"/update", `{"name":"North","config":null}`},
+			{"/configuration", `{"name":"North","status":"PUBLIC"}`},
+			{"/features", `{"lbHttpRouting":true}`},
+		} {
+			if code, out := r.do(t, "PUT", "/admin/service/"+id+save.path, save.body); code != 200 {
+				t.Fatalf("save %d: %d %v", n, code, out)
+			}
+			check(fmt.Sprintf("stored %v, %s %s", stored, save.path, save.body), stored)
+		}
+	}
+	es, err := r.esSvc.Get(t.Context(), id)
+	if err != nil || !slices.Equal(es.NotOffered(), []string{"volume"}) {
+		t.Fatalf("volume offer lost or HTTP routing stored in inverse list: %v", err)
+	}
+	waitAudit(t, r.db, func(events []pgdoc.M) bool {
+		var opened, closed bool
+		for _, ev := range events {
+			if ev["resourceId"] != id {
+				continue
+			}
+			changes, _ := ev["changes"].([]any)
+			for _, raw := range changes {
+				change, _ := raw.(map[string]any)
+				if change["field"] != "offered.load-balancer-http" {
+					continue
+				}
+				old, next := change["oldValue"], change["newValue"]
+				if len(changes) != 1 || len(change) != 3 || strings.Contains(fmt.Sprint(ev), "tokenSecret") ||
+					!(old == "false" && next == "true" || old == "true" && next == "false") {
+					t.Fatal("HTTP routing audit must contain only the setting and its old and new booleans")
+				}
+				opened = opened || next == "true"
+				closed = closed || next == "false"
+			}
+		}
+		return opened && closed
 	})
 }
 

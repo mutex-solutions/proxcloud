@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
 
 const cloudCorePath = "/api/v1/project/{id}/cloud"
@@ -276,4 +278,211 @@ func TestOpenAPICloudCoreDTOWireKeys(t *testing.T) {
 		RRSet:   powerdns.RRSet{Name: "example.test.", Type: "A", TTL: 60, ChangeType: "REPLACE", Records: []powerdns.Record{{Content: "192.0.2.1"}}},
 		Managed: []dnsnames.Managed{{Owner: "another project", Values: []string{"192.0.2.1"}}},
 	})
+}
+
+// lbHTTPExample is the UPDATE_CONFIG body of docs/api.md.
+func lbHTTPExample(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile("../../docs/api.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, _ := strings.Cut(string(raw), "### HTTP rules and cookie sessions on a load balancer")
+	_, section, _ = strings.Cut(section, "```json\n")
+	example, _, found := strings.Cut(section, "```")
+	if !found {
+		t.Fatal("docs/api.md has no example of HTTP rules")
+	}
+	return example
+}
+
+func TestOpenAPICloudLoadBalancerHTTPRules(t *testing.T) {
+	doc := cloudCoreDocument(t)
+	schema := cloudCoreSchema(t, doc, map[string]any{"$ref": "#/components/schemas/LoadBalancerHTTPRule"})
+	for _, tc := range []struct {
+		rule string
+		ok   bool
+	}{
+		{`{"host":"shop.example.org","action":"forward","pool":"web"}`, true},
+		{`{"host":"shop.example.org","path":"/","action":"forward","pool":"web"}`, true},
+		{`{"path":"/a/","action":"fixed","status":200}`, true},
+		{`{"pathPrefix":"/","action":"fixed","status":403}`, true},
+		{`{"pathPrefix":"/api/v1.2/~x_y-z","action":"fixed","status":404}`, true},
+		{`{"path":"/...","action":"fixed","status":503}`, true},
+		{`{"host":"1.2.3","action":"redirect_https"}`, true},
+		{`{"host":"shop.example.org","pathPrefix":"/old","action":"redirect_https"}`, true},
+		{`{"path":"/` + strings.Repeat("a", 199) + `","action":"fixed","status":200}`, true},
+		{`{"path":"/` + strings.Repeat("a", 200) + `","action":"fixed","status":200}`, false},
+		{`{"host":"` + strings.Repeat("a", 64) + `.example.org","action":"redirect_https"}`, false},
+		{`{"host":"` + strings.Repeat("a.", 127) + `a","action":"redirect_https"}`, false},
+		{`{"host":"Shop.example.org","action":"redirect_https"}`, false},
+		{`{"host":"*.example.org","action":"redirect_https"}`, false},
+		{`{"host":"shop.example.org.","action":"redirect_https"}`, false},
+		{`{"host":"shop.example.org:80","action":"redirect_https"}`, false},
+		{`{"host":"-shop.example.org","action":"redirect_https"}`, false},
+		{`{"host":"192.0.2.1","action":"redirect_https"}`, false},
+		{`{"path":"api","action":"fixed","status":200}`, false},
+		{`{"path":"/a//b","action":"fixed","status":200}`, false},
+		{`{"path":"/a/../b","action":"fixed","status":200}`, false},
+		{`{"path":"/.","action":"fixed","status":200}`, false},
+		{`{"path":"/a%2Fb","action":"fixed","status":200}`, false},
+		{`{"pathPrefix":"/api/","action":"fixed","status":200}`, false},
+		{`{"path":"/a","pathPrefix":"/a","action":"fixed","status":200}`, false},
+		{`{"action":"forward","pool":"web"}`, false},
+		{`{"path":"/a","action":"forward"}`, false},
+		{`{"path":"/a","action":"forward","pool":""}`, false},
+		{`{"path":"/a","action":"forward","pool":"web","status":200}`, false},
+		{`{"path":"/a","action":"redirect_https"}`, false},
+		{`{"host":"shop.example.org","action":"redirect_https","pool":"web"}`, false},
+		{`{"host":"shop.example.org","action":"redirect_https","status":200}`, false},
+		{`{"path":"/a","action":"fixed"}`, false},
+		{`{"path":"/a","action":"fixed","status":302}`, false},
+		{`{"path":"/a","action":"fixed","status":200,"pool":"web"}`, false},
+		{`{"path":"/a","action":"rewrite"}`, false},
+		{`{"path":"/a"}`, false},
+	} {
+		var instance any
+		if err := json.Unmarshal([]byte(tc.rule), &instance); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Validate(instance); (err == nil) != tc.ok {
+			t.Errorf("%s: documented as valid %t, want %t (%v)", tc.rule, err == nil, tc.ok, err)
+		}
+		// The published grammar is the one the API applies.
+		var rule pve.LBHTTPRule
+		if err := json.Unmarshal([]byte(tc.rule), &rule); err != nil {
+			t.Fatal(err)
+		}
+		spec := pve.LBSpec{
+			Listeners: []pve.LBListener{{Port: 80, Protocol: "http", Pool: "web", Rules: []pve.LBHTTPRule{rule}}, {Port: 443, Protocol: "https", Pool: "web", Certificates: []string{"c1"}}},
+			Pools:     []pve.LBPool{{Name: "web", Protocol: "http"}},
+		}
+		if why := spec.Validate(); (why == "") != tc.ok {
+			t.Errorf("%s: the API says %q, want valid %t", tc.rule, why, tc.ok)
+		}
+	}
+	for _, rule := range []string{ // refused before the typed decoder would drop them
+		`{"path":"/a","action":"fixed","status":200,"header":{"name":"X-Release","value":"blue"}}`,
+		`{"path":"/a","action":"fixed","status":200,"headers":[]}`,
+		`{"path":"/a","action":"fixed","status":200,"pool":null}`,
+		`{"path":"/a","action":"fixed","status":200,"host":""}`,
+		`{"path":"/a","Action":"fixed","status":200}`,
+	} {
+		var instance any
+		if err := json.Unmarshal([]byte(rule), &instance); err != nil {
+			t.Fatal(err)
+		}
+		if schema.Validate(instance) == nil {
+			t.Errorf("%s is documented as valid", rule)
+		}
+	}
+}
+
+func TestOpenAPICloudLoadBalancerConfig(t *testing.T) {
+	doc := cloudCoreDocument(t)
+	action := cloudCoreObject(t, doc, "paths", cloudCorePath+"/{resourceId}/action", "post")
+	request := cloudCoreSchema(t, doc, cloudCoreObject(t, action, "requestBody", "content", "application/json", "schema"))
+	validate := func(raw string, ok bool) {
+		t.Helper()
+		var instance any
+		if err := json.Unmarshal([]byte(raw), &instance); err != nil {
+			t.Fatal(err)
+		}
+		if err := request.Validate(instance); (err == nil) != ok {
+			t.Errorf("%s: valid=%t, want %t (%v)", raw, err == nil, ok, err)
+		}
+	}
+	update := func(data string) string { return `{"action":"UPDATE_CONFIG","data":` + data + `}` }
+
+	example := lbHTTPExample(t)
+	validate(example, true)
+	var body struct{ Data pve.LBSpec }
+	if err := json.Unmarshal([]byte(example), &body); err != nil {
+		t.Fatal(err)
+	}
+	if why := body.Data.Validate(); why != "" || !body.Data.HasHTTPPolicy() {
+		t.Errorf("the API refuses the example of docs/api.md: %q", why)
+	}
+
+	const (
+		pools = `"pools":[{"name":"web"}]`
+		ruled = `"listeners":[{"port":80,"pool":"web","rules":[{"path":"/off","action":"fixed","status":503}]}]`
+		fresh = `"expected":{"listeners":null,"pools":null}`
+		read  = `{"listeners":[{"port":80,"pool":"web","rules":[{"path":"/off","action":"fixed","status":503}]},{"port":443,"protocol":"https","pool":"web","certificates":["c1"],"certFiles":["c1.pem"]}],` +
+			`"pools":[{"name":"web","protocol":"http","algorithm":"roundrobin","members":[{"serverId":"101","port":80,"weight":1,"address":"10.0.0.5","stamp":"1"}],"sessionPersistence":{"type":"cookie"}},{"name":"old","protocol":"http","algorithm":"source","members":null}]}`
+	)
+	for _, tc := range []struct {
+		data string
+		ok   bool
+	}{
+		{`{"listeners":[{"port":80,"pool":"web"}],` + pools + `}`, true}, // as before rules: no protocol, no baseline
+		{`{"listeners":[{"port":80,"pool":"web","rules":[]}],"pools":[{"name":"web","sessionPersistence":null}]}`, true},
+		{`{"listeners":null,"pools":null}`, true},
+		{`{"listeners":[],"pools":[{"name":"web","sessionPersistence":{"type":"source_ip","timeout":60}}]}`, true},
+		{`{` + ruled + `,` + pools + `,` + fresh + `}`, true},
+		{`{` + ruled + `,` + pools + `}`, false}, // rules need the baseline
+		{`{"listeners":[],"pools":[{"name":"web","sessionPersistence":{"type":"cookie"}}]}`, false},
+		{`{"listeners":[],"pools":[],"expected":` + read + `}`, true}, // a removal sends what was read
+		{`{"listeners":[],"pools":[],"expected":{"pools":null}}`, false},
+		{`{"listeners":[],"pools":[],"expected":` + strings.Replace(read, `"algorithm":"source",`, ``, 1) + `}`, false},
+		{`{"listeners":[],"pools":[],"expected":` + strings.Replace(read, `"certFiles"`, `"files"`, 1) + `}`, false},
+		{`{"listeners":[],"pools":[],"expected":` + strings.Replace(read, `"members":null`, `"members":null,"extra":1`, 1) + `}`, false},
+		{`{` + strings.Replace(ruled, `"pool":"web"`, `"protocol":"tcp","pool":"web"`, 1) + `,` + pools + `,` + fresh + `}`, false},
+		{`{` + strings.Replace(ruled, `"status":503`, `"status":503,"headers":{}`, 1) + `,` + pools + `,` + fresh + `}`, false},
+		{`{"listeners":[{"port":443,"protocol":"https","pool":"web","rules":[{"host":"shop.example.org","action":"redirect_https"}]}],` + pools + `,` + fresh + `}`, false},
+		{`{"listeners":[{"port":80,"pool":"web","rules":[` + strings.TrimSuffix(strings.Repeat(`{"path":"/off","action":"fixed","status":503},`, 17), ",") + `]}],` + pools + `,` + fresh + `}`, false},
+		{`{"listeners":[],"pools":[{"name":"web","sessionPersistence":{"type":"cookie","timeout":86401}}],` + fresh + `}`, false},
+		{`{"listeners":[],"pools":[{"name":"web","sessionPersistence":{"type":"cookie","name":"SID"}}],` + fresh + `}`, false},
+	} {
+		validate(update(tc.data), tc.ok)
+	}
+	// The listeners and pools of other actions are not this one's.
+	validate(`{"action":"SOMETHING_ELSE","data":{"listeners":[{"rules":"any"}],"pools":"any"}}`, true)
+
+	// The row reads the same on the detail route and in the action's answer.
+	row := `{"data":{"id":"row","type":"LOAD_BALANCER","data":{"loadbalancer":` + strings.Replace(read, `{`, `{"status":"ACTIVE","converged":false,"flavorId":"small",`, 1) + `}}}`
+	for name, schema := range map[string]map[string]any{
+		"detail": cloudCoreObject(t, doc, "paths", cloudCorePath+"/{resourceId}", "get", "responses", "200", "content", "application/json", "schema"),
+		"action": cloudCoreObject(t, action, "responses", "200", "content", "application/json", "schema"),
+	} {
+		resolved := cloudCoreSchema(t, doc, schema)
+		for raw, ok := range map[string]bool{
+			row: true,
+			`{"data":{"id":"row","type":"LOAD_BALANCER","data":{"loadbalancer":{"listeners":null,"pools":null}}}}`: true,
+			strings.Replace(row, `"status":503`, `"status":500`, 1):                                                false,
+			strings.Replace(row, `"converged":false`, `"converged":"no"`, 1):                                       false,
+		} {
+			var instance any
+			if err := json.Unmarshal([]byte(raw), &instance); err != nil {
+				t.Fatal(err)
+			}
+			if err := resolved.Validate(instance); (err == nil) != ok {
+				t.Errorf("%s %s: valid=%t, want %t (%v)", name, raw, err == nil, ok, err)
+			}
+		}
+	}
+}
+
+func TestOpenAPICloudLoadBalancerWireKeys(t *testing.T) {
+	doc := cloudCoreDocument(t)
+	rule := pve.LBHTTPRule{Host: "h", Path: "/", PathPrefix: "/", Action: "fixed", Pool: "p", Status: 200}
+	checkOpenAPISchemaShape(t, doc, "LoadBalancerHTTPRule", pve.LBHTTPRule{}, rule)
+	checkOpenAPISchemaShape(t, doc, "LoadBalancerSessionPersistence", pve.LBPersistence{}, pve.LBPersistence{Type: "cookie", Timeout: 1})
+	checkOpenAPISchemaShape(t, doc, "LoadBalancerMember", pve.LBMember{}, pve.LBMember{Weight: 1, Address: "a", Stamp: "s", Missing: true, Node: true})
+	checkOpenAPISchemaShape(t, doc, "LoadBalancerListener", pve.LBListener{}, pve.LBListener{Protocol: "http", Rules: []pve.LBHTTPRule{rule},
+		Certificates: []string{"c"}, CertFiles: []string{"f"}, SourceRanges: []string{"r"}, VIP: "v", ConnectionLimit: 1, TimeoutClientData: 1000})
+	// A request may leave out the type of a check and everything of a pool but its name, which reads always have.
+	for name, filled := range map[string]any{
+		"LoadBalancerHealthCheck": pve.LBHealthCheck{Port: 1, Path: "/", Interval: 1, Timeout: 1, Rise: 1, Fall: 1, Payload: "00", RequireReply: true},
+		"LoadBalancerPool": pve.LBPool{HealthCheck: &pve.LBHealthCheck{}, ProxyProtocol: true, ProxyVersion: 2, SessionPersistence: &pve.LBPersistence{},
+			TimeoutMemberConnect: 1000, TimeoutMemberData: 1000},
+	} {
+		if got, want := slices.Sorted(maps.Keys(cloudCoreObject(t, openAPISchemaAt(t, doc, name), "properties"))), sortedJSONKeys(t, filled); !slices.Equal(got, want) {
+			t.Errorf("%s: documented properties %v, serialized %v", name, got, want)
+		}
+	}
+	location := cloudCoreObject(t, openAPISchemaAt(t, doc, "ProjectUsageResourceLocation"), "properties", "lbHttpRouting")
+	if modes, _ := location["enum"].([]any); !slices.Equal(modes, []any{"edit", "clear"}) {
+		t.Errorf("lbHttpRouting: %v", location)
+	}
 }

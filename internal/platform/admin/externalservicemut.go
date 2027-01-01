@@ -304,7 +304,7 @@ func (h *Handler) externalServiceCreate(w http.ResponseWriter, r *http.Request) 
 		es := externalservice.ExternalService{Config: cfg}
 		names, ok := raw.([]any)
 		if !ok || slices.ContainsFunc(names, func(name any) bool {
-			return str(name) == "server-import" || str(name) == externalservice.OfferServerMedia || !es.CanSetOffer(str(name))
+			return str(name) == "server-import" || str(name) == externalservice.OfferServerMedia || str(name) == externalservice.OfferLBHTTP || !es.CanSetOffer(str(name))
 		}) {
 			httpx.WriteError(w, httpx.BadRequest("config.notOffered must list services of this provider"))
 			return
@@ -352,6 +352,9 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 		if k == "id" || k == "_id" || k == "_class" || k == "prometheusAuth" {
 			continue
 		}
+		if k != "config" && strings.EqualFold(k, "config") { // a typed read would merge it into config, past every check below
+			return nil, httpx.BadRequest("Unknown field " + k + ": write config in lower case")
+		}
 		doc[k] = v
 	}
 	if _, ok := doc["type"]; !ok {
@@ -372,6 +375,7 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 	if media, _ := cfg["media"].(map[string]any); media != nil {
 		delete(media, "offered") // only the offer route can open customer media
 	}
+	delete(cfg, "lbHttpRouting") // not a setting of a new provider either (externalservice.OfferLBHTTP)
 	if _, supplied := cfg["platformAccess"]; supplied {
 		if err := h.esSvc.NormalizePlatformAccess(ctx, &externalservice.ExternalService{Config: cfg}); err != nil {
 			return nil, httpx.BadRequest(err.Error())
@@ -997,6 +1001,11 @@ func (h *Handler) externalServiceOffer(w http.ResponseWriter, r *http.Request) {
 			_, err = store.SetByID(ctx, id, pgdoc.M{"config.media": cfg}, nil)
 			return err
 		}
+		if body.Service == externalservice.OfferLBHTTP {
+			es.Config["lbHttpRouting"] = *body.Offered
+			_, err = store.SetByID(ctx, id, pgdoc.M{"config.lbHttpRouting": *body.Offered}, nil)
+			return err
+		}
 		names := es.NotOffered()
 		if *body.Offered {
 			names = slices.DeleteFunc(names, func(name string) bool { return name == body.Service })
@@ -1557,9 +1566,10 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 // console sends a config block back as it read it, which may have been before the run. The same goes for
 // networkApplied and tenantPath, written at a network apply and by the state sync after it: without them nobody looks for the
 // tenants' path any more. And for the room for a MariaDB backup that a run wrote, by which the next one knows its own figure
-// (keepStaging). Only a confirmed peer fence can change peerBlockedCidrs, and only the offer route notOffered. A form can carry an old copy.
+// (keepStaging). Only a confirmed peer fence can change peerBlockedCidrs, and only the offer route notOffered and
+// lbHttpRouting. A form can carry an old copy.
 // The last three keys record what a run removed and what it does not own.
-var runOwnedConfig = [][]string{{"migration", "customerFiles"}, {"media", "offered"}, {"notOffered"}, {"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}, {"networkApplied"}, {"tenantPath"}, {externalservice.PVESDNReloadFailuresKey},
+var runOwnedConfig = [][]string{{"migration", "customerFiles"}, {"media", "offered"}, {"notOffered"}, {"lbHttpRouting"}, {"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}, {"networkApplied"}, {"tenantPath"}, {externalservice.PVESDNReloadFailuresKey},
 	{"database", platformlife.StagingRunKey}, {"network", "peerBlockedCidrs"}, {"sandbox", externalservice.SandboxOffSinceKey},
 	{statusBeforeRemove}, {externalservice.DataGoneKey}, {platformlife.ProviderReplaced}}
 

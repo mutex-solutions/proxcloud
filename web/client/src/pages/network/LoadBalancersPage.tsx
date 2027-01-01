@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { hashKey, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { ArrowLeft, Plus, RefreshCcw, RefreshCw, Scale, Trash2, TriangleAlert } from "lucide-react"
@@ -20,21 +20,21 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { apiFetch, type CloudScope } from "@/lib/api"
+import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import { createOnce } from "@/lib/create-key"
 import { fmtDate, timeAgo } from "@/lib/format"
 import { isCustomerGatewayNetwork } from "./networkFields"
-import { sameService, useCloudList, useCloudScope, useProjectId, useCanCreate, useLocationForm } from "@/lib/hooks"
+import { sameService, useCloudList, useCloudScope, useProjectId, useCanCreate, useLocationForm, useLocations, useServiceScope } from "@/lib/hooks"
 import { ExpiryNote } from "./CertificatesPage"
 import { CertificateDialog } from "./CertificateDialog"
 import { ReverseNames } from "./ReverseName"
 import { useReverseNames } from "./reverse-names"
 import { type LBCertificate, MAX_LISTENER_CERTIFICATES, certificateNames, certificatesKey, fetchCertificates } from "./certificates"
+import { LBHTTPRules, type HTTPRule } from "./LBHTTPRules"
 import type { CloudResource } from "@/lib/types"
-import { useOnChange } from "@/lib/use-on-change"
 
 // node: a worker of a Kubernetes cluster, named by its address alone.
-interface Member { serverId: string; port: number; weight?: number; address?: string; missing?: boolean; node?: boolean }
+interface Member { serverId: string; port: number; weight?: number; address?: string; stamp?: string; missing?: boolean; node?: boolean }
 // interval and timeout in seconds, rise and fall in checks; absent = the load balancer's own (3 s, 2 and 2).
 // payload (hexadecimal digits) and requireReply belong to a UDP pool's own check, "udp-connect".
 interface HealthCheck {
@@ -52,7 +52,8 @@ interface Pool {
 interface Listener {
   port: number; protocol?: string; pool: string; sourceRanges?: string[] | null; vip?: string
   // certificates: the ids of the certificates a tls or https listener presents, the first one by default.
-  certificates?: string[]
+  certificates?: string[]; certFiles?: string[]
+  rules?: HTTPRule[]
   connectionLimit?: number; timeoutClientData?: number
 }
 // One VM of a load balancer with high availability, as the last apply saw it.
@@ -62,7 +63,7 @@ interface ClusterService { uid: string; namespace?: string; name?: string; vip?:
 export interface LB {
   id: string; name: string; status: string; statusMessage?: string; serverId?: string; networkId: string
   publicIp?: string; privateIp?: string; listeners?: Listener[] | null; pools?: Pool[] | null
-  ha?: boolean; appliances?: Appliance[] | null; replacing?: string
+  ha?: boolean; appliances?: Appliance[] | null; replacing?: string; converged?: boolean
   // Why the last replace stopped before its end, until the next one starts.
   replaceFault?: string
   // The balancer of a Kubernetes cluster's Services: made and changed by the cluster, deleted with it.
@@ -406,59 +407,115 @@ function CreateDialog({ open, onOpenChange, pid, scope, onCreated }: {
   )
 }
 
+type Config = Pick<LB, "listeners" | "pools">
+type Draft = { expected: Config; listeners: Listener[]; pools: Pool[] }
+// The baseline of a save keeps a null list as null: the API refuses one that is missing.
+const configOf = ({ listeners, pools }: Config): Config => ({ listeners: listeners ?? null, pools: pools ?? null })
+const hasPolicy = (c?: Config) => !!(c?.listeners?.some((l) => l.rules?.length) || c?.pools?.some((p) => p.sessionPersistence?.type === "cookie"))
+const listenerProtocol = (l: Listener, pools: Pool[]) => l.protocol || pools.find((p) => p.name === l.pool)?.protocol || "http"
+const isHTTP = (protocol: string) => protocol === "http" || protocol === "https"
+const forwardsTo = (l: Listener, pool: string) => l.rules?.some((r) => r.action === "forward" && r.pool === pool)
+const references = (l: Listener, pool: string) => l.pool === pool || forwardsTo(l, pool)
+const schemesOf = (pool: string, listeners: Listener[], pools: Pool[]) =>
+  new Set(listeners.filter((l) => references(l, pool)).map((l) => listenerProtocol(l, pools)))
+const https443 = (listeners: Listener[], pools: Pool[]) => listeners.some((l) => l.port === 443 && listenerProtocol(l, pools) === "https")
+
+// These fields belong to the platform, not to a desired write. They can also change while that write is being applied.
+const desiredConfig = (c: Config) => ({
+  listeners: (c.listeners ?? []).map(({ certFiles: _files, vip: _vip, ...l }) => ({ ...l,
+    rules: l.rules?.length ? l.rules : undefined, sourceRanges: (l.sourceRanges ?? []).filter(Boolean),
+  })),
+  pools: (c.pools ?? []).map((p) => ({ ...p, members: (p.members ?? []).map(({ address: _address, stamp: _stamp, missing: _missing, node: _node, ...m }) => m) })),
+})
+const desiredKey = (c: Config) => hashKey([desiredConfig(c)])
+
+// What a provider with a closed offer still accepts: an ordered subset on the same listener, or an unchanged cookie.
+function reducesPolicy({ expected, listeners, pools }: Draft) {
+  const oldPools = expected.pools ?? []
+  const oldListeners = expected.listeners ?? []
+  return listeners.every((l) => {
+    if (!l.rules?.length) return true
+    const old = oldListeners.find((x) => x.port === l.port && listenerProtocol(x, oldPools) === listenerProtocol(l, pools))
+    let kept = 0
+    for (const rule of old?.rules ?? []) if (hashKey([rule]) === hashKey([l.rules[kept]])) kept++
+    return kept === l.rules.length
+  }) && pools.every((p) => {
+    if (p.sessionPersistence?.type !== "cookie") return true
+    const old = oldPools.find((x) => x.name === p.name)?.sessionPersistence
+    const [scheme] = schemesOf(p.name, listeners, pools)
+    // An orphan is a permissible draft while the user removes its cookie; it cannot be saved.
+    return old?.type === "cookie" && (old.timeout ?? 0) === (p.sessionPersistence.timeout ?? 0) &&
+      (!scheme || schemesOf(p.name, oldListeners, oldPools).has(scheme))
+  })
+}
+
 export function LoadBalancerDetailPage() {
   const pid = useProjectId()
-  const scope = useCloudScope(pid)
   const { resourceId = "" } = useParams()
+  return <LoadBalancerDetail key={`${pid}/${resourceId}`} pid={pid} resourceId={resourceId} />
+}
+
+function LoadBalancerDetail({ pid, resourceId }: { pid: string; resourceId: string }) {
   const navigate = useNavigate()
   const qc = useQueryClient()
+  const rowKey = ["cloud-resource", pid, resourceId]
+  const [saved, setSaved] = useState<string>()
   const row = useQuery({
-    queryKey: ["cloud-resource", pid, resourceId],
-    queryFn: () => apiFetch<CloudResource>(`/project/${pid}/cloud/${resourceId}`, { cloud: scope }),
+    queryKey: rowKey,
+    queryFn: () => apiFetch<CloudResource>(`/project/${pid}/cloud/${resourceId}`),
     enabled: !!pid && !!resourceId,
     refetchInterval: (q) => {
-      const cur = lbOf((q.state.data ?? {}) as CloudResource)
+      const cur = q.state.data && lbOf(q.state.data)
+      if (!cur || (q.state.error instanceof ApiError && q.state.error.status === 404)) return false
+      if (!cur.cluster && (hasPolicy(cur) || saved) && cur.converged !== true) return 5000
       return BUSY.has(cur.status) ? 10000 : cur.ha ? 15000 : false
     },
   })
   const lb = row.data ? lbOf(row.data) : undefined
+  const serviceId = row.data?.serviceId
+  const locations = useLocations(pid, { all: true })
+  const own = locations.data?.find((l) => !!serviceId && l.serviceId === serviceId && l.provider === "proxmox")
+  const capability = locations.isError ? undefined : own?.lbHttpRouting
+  const legacyScope = useServiceScope(pid, serviceId)
+  const region = row.data?.region || own?.region
+  const scope = serviceId ? (region ? { serviceId, region } : undefined) : legacyScope
   const health = useQuery({
     queryKey: ["lb-health", pid, resourceId],
     queryFn: async () => (await action<{ result?: Health[] }>(pid, resourceId, scope, "GET_HEALTH")).result ?? [],
-    enabled: !!scope && lb?.status === "ACTIVE",
+    enabled: (!!serviceId || !!scope) && lb?.status === "ACTIVE",
     refetchInterval: 10000,
     retry: false,
   })
   // A cluster's balancer has an address for each Service, and those it keeps for one.
   const reverse = useReverseNames(pid, row.data,
     [lb?.publicIp, ...(lb?.cluster?.services ?? []).map((s) => s.vip), ...(lb?.cluster?.kept ?? [])].filter((ip) => !!ip) as string[])
-  const servers = useCloudList(pid, "SERVER")
-  // Only what can be a member: the balancer's own VM never can, nor can another balancer's, nor a server of another
-  // location (a member is a VM number of the balancer's own).
-  const serviceId = row.data?.serviceId
+  const servers = useCloudList(pid, "SERVER", "", false, scope ?? "all")
+  // A member VM number only means something within the balancer's own location.
   const candidates = useMemo(
-    () => ((servers.data ?? []) as CloudResource[]).filter((s) => !s.data?.server?.loadBalancerId && sameService(s, { serviceId })),
+    () => (servers.data ?? []).filter((s) => !s.data?.server?.loadBalancerId && sameService(s, { serviceId })),
     [servers.data, serviceId],
   )
   const certs = useQuery({ queryKey: certificatesKey(pid), queryFn: () => fetchCertificates(pid), enabled: !!pid })
-  const [listeners, setListeners] = useState<Listener[]>([])
-  const [pools, setPools] = useState<Pool[]>([])
-  const [expected, setExpected] = useState<Pick<LB, "listeners" | "pools">>({})
-  const [dirty, setDirty] = useState(false)
-  useLocationForm(dirty)
+  const [draft, setDraft] = useState<Draft | null>(null)
+  const [editError, setEditError] = useState<string>()
+  const [reloading, setReloading] = useState(false)
+  const listeners = draft?.listeners ?? lb?.listeners ?? []
+  // Normalize only the editable copy. The compare-and-save copy keeps every field and null as read.
+  const pools = draft?.pools ?? (lb?.pools ?? []).map((p) => p.members ? p : { ...p, members: [] })
+  const policy = hasPolicy(lb) || hasPolicy(draft?.expected) || hasPolicy(draft ?? undefined)
+  const readOnly = !capability && policy
+  const showPolicy = capability === "edit" || policy
+  useLocationForm(!!draft)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [confirmReplace, setConfirmReplace] = useState(false)
   const [newCertFor, setNewCertFor] = useState<{ port: number; protocol: string } | null>(null) // the listener a new certificate is for
-  useOnChange(() => {
-    if (lb && !dirty) {
-      // Preserve null lists in the baseline. Only the editable copy needs arrays, including empty pools.
-      setExpected({ listeners: lb.listeners ?? null, pools: lb.pools ?? null })
-      setListeners(lb.listeners ?? [])
-      setPools((lb.pools ?? []).map((p) => ({ ...p, members: p.members ?? [] })))
-    }
-  }, [row.data, dirty])
-  const edit = (fn: () => void) => { fn(); setDirty(true) }
-  const setPool = (i: number, patch: Partial<Pool>) => edit(() => setPools(pools.map((p, j) => (j === i ? { ...p, ...patch } : p))))
+  const edit = (next: Partial<Pick<Draft, "listeners" | "pools">>) => {
+    if (!lb || lb.cluster || readOnly || save.isPending || reloading) return
+    setEditError(undefined)
+    save.reset()
+    setDraft({ expected: draft?.expected ?? structuredClone(configOf(lb)), listeners, pools, ...next })
+  }
+  const setPool = (i: number, patch: Partial<Pool>) => edit({ pools: pools.map((p, j) => (j === i ? { ...p, ...patch } : p)) })
   const setMember = (i: number, k: number, patch: Partial<Member>) =>
     setPool(i, { members: pools[i].members.map((m, j) => (j === k ? { ...m, ...patch } : m)) })
   // A pool's own check (TCP, or a datagram for a UDP pool) on the member's own port with no figure of its own is the
@@ -476,30 +533,63 @@ export function LoadBalancerDetailPage() {
   // The API's rule for a UDP pool: its member is down after 2 to 10 failed checks, never 1, since the load balancer
   // tries a failed check again at least once. The form says so and does not send what would be refused.
   const udpFallTooLow = (p: Pool) => p.protocol === "udp" && p.healthCheck?.fall === 1
-  const setListener = (i: number, patch: Partial<Listener>) => edit(() => setListeners(listeners.map((x, j) => (j === i ? { ...x, ...patch } : x))))
-  const protocolOf = (l: Listener) => l.protocol ?? pools.find((p) => p.name === l.pool)?.protocol ?? "http"
-  // A pool speaks one protocol to its servers, the one its listeners need (plain TCP behind TLS, HTTP behind HTTPS):
-  // the pool follows, and so do its other listeners that need another one.
-  const setProtocol = (i: number, protocol: string) => edit(() => {
+  const protocolOf = (l: Listener) => listenerProtocol(l, pools)
+  const hasHTTPS = https443(listeners, pools)
+  const httpPools = pools.filter((p) => p.protocol === "http").map((p) => p.name)
+  const cookieProblem = (p: Pool) => {
+    if (p.sessionPersistence?.type !== "cookie") return
+    const schemes = schemesOf(p.name, listeners, pools)
+    if (!schemes.size) return "Keep a listener or forward rule for this pool, or remove its cookie persistence."
+    if (schemes.size > 1) return "A cookie pool can receive HTTP or HTTPS, not both. Change its routes or remove cookie persistence."
+    const timeout = p.sessionPersistence.timeout ?? 0
+    if (!Number.isInteger(timeout) || timeout < 0 || timeout > 86400) return "Use whole seconds from 1 to 86400, or 0 for the default."
+  }
+  const structuralEdit = (next: Listener[], targets = pools) => {
+    const httpTargets = targets.filter((p) => p.protocol === "http").map((p) => p.name)
+    const redirects = next.some((l) => l.rules?.some((r) => r.action === "redirect_https"))
+    if (redirects && !https443(next, targets)) return setEditError("Remove HTTPS redirect rules before changing or removing the HTTPS listener on port 443.")
+    if (next.some((l) => l.rules?.length && (!isHTTP(listenerProtocol(l, targets)) || l.rules.some((r) =>
+      r.action === "forward" ? !httpTargets.includes(r.pool ?? "") : r.action === "redirect_https" && listenerProtocol(l, targets) !== "http"))))
+      return setEditError("Update or remove affected routing rules before changing their listener or target pool.")
+    if (targets.some((p) => p.sessionPersistence?.type === "cookie" && (p.protocol !== "http" || schemesOf(p.name, next, targets).size > 1)))
+      return setEditError("A cookie pool must receive only HTTP or only HTTPS. Change its routes or remove cookie persistence first.")
+    // Check against the draft's read baseline even after a cookie temporarily loses its last reference.
+    if (capability === "clear" && !reducesPolicy({ expected: draft?.expected ?? configOf(lb ?? {}), listeners: next, pools: targets }))
+      return setEditError("The offer is closed. Remove affected rules or cookie persistence before moving them.")
+    edit({ listeners: next, pools: targets })
+  }
+  const setListener = (i: number, patch: Partial<Listener>, structural = false) => {
+    const next = listeners.map((x, j) => j === i ? { ...x, ...patch } : x)
+    if (structural) structuralEdit(next)
+    else edit({ listeners: next })
+  }
+  const renamePool = (i: number, name: string) => {
+    const pool = pools[i].name
+    if (name === pool) return
+    if (!/^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/.test(name) || pools.some((p) => p.name === name))
+      return setEditError("Use a unique pool name, up to 32 lowercase letters, digits and inner dashes.")
+    structuralEdit(listeners.map((l) => ({ ...l, pool: l.pool === pool ? name : l.pool,
+      rules: l.rules?.map((r) => r.action === "forward" && r.pool === pool ? { ...r, pool: name } : r),
+    })), pools.map((p, j) => j === i ? { ...p, name } : p))
+  }
+  // Changing a listener can change its pool and every other listener using it. Check the whole change before keeping it.
+  const setProtocol = (i: number, protocol: string) => {
     const pool = listeners[i].pool
     const speaks = POOL_PROTOCOL[protocol]
-    // UDP and the TCP family share no option but the algorithm, persistence and the members: what the other side
-    // does not take (PROXY, the timeouts, its kind of check) goes with the change.
     const crosses = (from: string) => (from === "udp") !== (protocol === "udp")
-    setListeners(listeners.map((x, j) => {
+    structuralEdit(listeners.map((x, j) => {
       if (j !== i && (x.pool !== pool || POOL_PROTOCOL[protocolOf(x)] === speaks)) return x
       const next = { ...x, protocol: j === i ? protocol : speaks }
       if (crosses(protocolOf(x))) delete next.timeoutClientData
       if (!endsTLS(next.protocol)) delete next.certificates
       else next.certificates ??= []
       return next
-    }))
-    setPools(pools.map((p) => {
+    }), pools.map((p) => {
       if (p.name !== pool) return p
       if (!crosses(p.protocol)) return { ...p, protocol: speaks }
       return { name: p.name, protocol: speaks, algorithm: p.algorithm, members: p.members, sessionPersistence: p.sessionPersistence, healthCheck: null, proxyProtocol: false }
     }))
-  })
+  }
 
   const certsFull = (l: Listener) => (l.certificates ?? []).length >= MAX_LISTENER_CERTIFICATES
   // The listeners may have changed while the certificate was made: the balancer is read again as long as the draft is untouched.
@@ -510,20 +600,37 @@ export function LoadBalancerDetailPage() {
   }
 
   const save = useMutation({
-    mutationFn: () => action<CloudResource>(pid, resourceId, scope, "UPDATE_CONFIG", {
-      expected,
-      listeners: listeners.map((l) => ({ ...l, sourceRanges: (l.sourceRanges ?? []).filter(Boolean) })),
-      pools,
+    mutationFn: (config: Draft) => action<CloudResource>(pid, resourceId, scope, "UPDATE_CONFIG", {
+      ...desiredConfig(config),
+      expected: config.expected,
     }),
-    onSuccess: () => {
+    onSuccess: async (fresh) => {
+      // A poll begun before the save can still carry the old row.
+      await qc.cancelQueries({ queryKey: rowKey, exact: true })
+      const current = qc.setQueryData<CloudResource>(rowKey, fresh) ?? fresh
+      if (showPolicy || saved) setSaved(desiredKey(lbOf(current)))
+      setDraft(null)
       toast.success("Configuration saved")
-      setDirty(false)
       void qc.invalidateQueries({ queryKey: certificatesKey(pid) }) // which balancer uses which certificate changed
-      void qc.invalidateQueries({ queryKey: ["cloud-resource", pid, resourceId] })
       void qc.invalidateQueries({ queryKey: ["lb-health", pid, resourceId] })
     },
-    onError: (e: Error) => toast.error(e.message),
   })
+  const conflict = save.error instanceof ApiError && save.error.status === 409
+  const saveUnconfirmed = !(save.error instanceof ApiError) || save.error.status >= 500
+  const discard = async () => {
+    setReloading(true)
+    try {
+      await Promise.all([row.refetch({ throwOnError: true }), locations.refetch()])
+      setDraft(null)
+      setSaved(undefined)
+      setEditError(undefined)
+      save.reset()
+    } catch {
+      setEditError("Could not reload the configuration. Your draft is still here.")
+    } finally {
+      setReloading(false)
+    }
+  }
   const del = useMutation({
     mutationFn: () => apiFetch(`/project/${pid}/cloud/${resourceId}`, { method: "DELETE", cloud: scope }),
     onSuccess: () => {
@@ -549,6 +656,9 @@ export function LoadBalancerDetailPage() {
   const statusOf = (pool: string, m: Member) =>
     health.data?.find((h) => h.pool === pool && h.serverId === m.serverId && h.port === m.port)?.status
   const ready = !!lb?.privateIp
+  const closedChange = capability === "clear" && draft && !reducesPolicy(draft)
+  const delivery = saved && lb && desiredKey(lb) !== saved ? "Configuration changed since your save"
+    : lb?.converged === true ? "Configuration applied" : "Configuration saved — pending on the load balancer"
 
   return (
     <>
@@ -569,6 +679,7 @@ export function LoadBalancerDetailPage() {
             <StatusBadge status={lb?.status} />
             {lb?.status === "BUILD" && <span className="text-muted-foreground">Its VM is booting and installing HAProxy, usually a few minutes.</span>}
             {lb?.statusMessage && <span className="text-muted-foreground" data-testid="lb-status-message">{lb.statusMessage}</span>}
+            {!managed && (saved || (hasPolicy(lb) && lb?.converged !== undefined)) && <span role="status">{delivery}</span>}
           </CardContent>
         </Card>
 
@@ -615,27 +726,41 @@ export function LoadBalancerDetailPage() {
         )}
 
         {!managed && <>
+        {readOnly && <p className="text-sm text-muted-foreground">HTTP routing and cookie persistence are read-only at this location.</p>}
+        {capability === "clear" && policy && <p className="text-sm text-muted-foreground">The HTTP routing offer is closed. You can remove individual rules and cookie persistence, but not expand or move policy.</p>}
+        <fieldset className="grid min-w-0 gap-4" disabled={readOnly || save.isPending || reloading}>
         <Card>
           <CardHeader className="flex flex-row items-center justify-between">
             <CardTitle className="text-base">Pools</CardTitle>
-            <Button variant="outline" size="sm" onClick={() => edit(() => setPools([...pools, { name: `pool-${pools.length + 1}`, protocol: "http", algorithm: "roundrobin", members: [] }]))}>
+            <Button variant="outline" size="sm" onClick={() => {
+              let n = pools.length + 1
+              while (pools.some((p) => p.name === `pool-${n}`)) n++
+              edit({ pools: [...pools, { name: `pool-${n}`, protocol: "http", algorithm: "roundrobin", members: [] }] })
+            }}>
               <Plus className="size-4" /> Add pool
             </Button>
           </CardHeader>
           <CardContent className="grid gap-6">
             {!pools.length && <p className="text-sm text-muted-foreground">A pool is the set of servers a listener forwards to.</p>}
-            {pools.map((p, i) => (
-              <div key={i} className="grid gap-3 border p-3">
+            {pools.map((p, i) => {
+              const cookie = p.sessionPersistence?.type === "cookie"
+              const problem = cookieProblem(p)
+              const forwardTarget = listeners.some((l) => forwardsTo(l, p.name))
+              const used = forwardTarget || (showPolicy && listeners.some((l) => l.pool === p.name))
+              const renameLocked = capability === "clear" && (cookie || forwardTarget)
+              return (
+              <div key={i} className="grid gap-3 border p-3" data-testid={`pool-${i}`}>
                 <div className="flex flex-wrap items-end gap-2">
                   <div className="grid gap-1">
                     <Label htmlFor={`pool-${i}`}>Name</Label>
-                    <Input id={`pool-${i}`} className="w-44" value={p.name} onChange={(e) => {
-                      const next = e.target.value
-                      edit(() => {
-                        setListeners(listeners.map((l) => (l.pool === p.name ? { ...l, pool: next } : l)))
-                        setPools(pools.map((x, j) => (j === i ? { ...x, name: next } : x)))
-                      })
-                    }} />
+                    <Input key={p.name} id={`pool-${i}`} className="w-44" defaultValue={p.name} disabled={renameLocked}
+                      title={renameLocked ? "Remove affected rules or cookie persistence before renaming this pool." : undefined}
+                      onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur() }}
+                      onBlur={(e) => {
+                        const name = e.currentTarget.value
+                        e.currentTarget.value = p.name
+                        renamePool(i, name)
+                      }} />
                   </div>
                   <div className="grid gap-1">
                     <Label>Algorithm</Label>
@@ -650,16 +775,25 @@ export function LoadBalancerDetailPage() {
                   </div>
                   <div className="grid gap-1">
                     <Label>Session persistence</Label>
-                    <Select value={p.sessionPersistence ? "source_ip" : "none"} onValueChange={(v) => setPool(i, { sessionPersistence: v === "source_ip" ? { type: "source_ip" } : null })}>
+                    <Select value={p.sessionPersistence?.type ?? "none"} onValueChange={(v) => setPool(i, { sessionPersistence: v === "none" ? null : { type: v } })}>
                       <SelectTrigger className="w-40" aria-label="Session persistence"><SelectValue /></SelectTrigger>
-                      <SelectContent><SelectItem value="none">None</SelectItem><SelectItem value="source_ip">Source address</SelectItem></SelectContent>
+                      <SelectContent>
+                        <SelectItem value="none">None</SelectItem>
+                        <SelectItem value="source_ip">Source address</SelectItem>
+                        {(cookie || (capability === "edit" && p.protocol === "http")) &&
+                          <SelectItem value="cookie" disabled={capability !== "edit"}>Cookie</SelectItem>}
+                      </SelectContent>
                     </Select>
                   </div>
                   {p.sessionPersistence && (
                     <div className="grid gap-1">
-                      <Label htmlFor={`persist-${i}`}>Kept for (s)</Label>
-                      <Input id={`persist-${i}`} className="w-28" type="number" min={1} max={86400} placeholder="10800" value={p.sessionPersistence.timeout ?? ""}
-                        onChange={(e) => setPool(i, { sessionPersistence: { type: "source_ip", timeout: numberOf(e.target.value) } })} />
+                      <Label htmlFor={`persist-${i}`}>{cookie ? "Cookie idle (s)" : "Kept for (s)"}</Label>
+                      <Input id={`persist-${i}`} className="w-28" type="number" min={cookie ? 0 : 1} max={86400} placeholder="10800" value={p.sessionPersistence.timeout ?? ""}
+                        disabled={cookie && capability !== "edit"} aria-invalid={!!problem || undefined}
+                        aria-describedby={cookie ? `cookie-note-${i}` : undefined}
+                        onChange={(e) => setPool(i, { sessionPersistence: { type: p.sessionPersistence!.type,
+                          timeout: cookie && e.target.value !== "" ? Number(e.target.value) : numberOf(e.target.value),
+                        } })} />
                     </div>
                   )}
                   {p.protocol !== "udp" && <div className="grid gap-1">
@@ -670,11 +804,11 @@ export function LoadBalancerDetailPage() {
                       <SelectContent><SelectItem value="off">Off</SelectItem><SelectItem value="1">v1</SelectItem><SelectItem value="2">v2</SelectItem></SelectContent>
                     </Select>
                   </div>}
-                  <Button variant="ghost" size="sm" onClick={() => edit(() => {
-                    setPools(pools.filter((_, j) => j !== i))
-                    setListeners(listeners.filter((l) => l.pool !== p.name))
-                  })}>Remove pool</Button>
+                  <Button variant="ghost" size="sm" disabled={used} onClick={() => structuralEdit(listeners.filter((l) => l.pool !== p.name), pools.filter((_, j) => j !== i))}>Remove pool</Button>
                 </div>
+                {used && <p className="text-xs text-muted-foreground">Change the listeners and rules that use this pool before removing it.</p>}
+                {cookie && <p id={`cookie-note-${i}`} className="text-xs text-muted-foreground">Idle time: 0 or empty means 10800 seconds; maximum 86400. Use one scheme per pool. HTTPS cookies are Secure.</p>}
+                {problem && <p role="alert" className="text-xs text-destructive">{problem}</p>}
                 <div className="flex flex-wrap items-end gap-2">
                   <div className="grid gap-1">
                     <Label>Health check</Label>
@@ -764,14 +898,19 @@ export function LoadBalancerDetailPage() {
                   </Button>
                 </div>
               </div>
-            ))}
+              )
+            })}
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader className="flex flex-row items-center justify-between">
             <CardTitle className="text-base">Listeners</CardTitle>
-            <Button variant="outline" size="sm" disabled={!pools.length} onClick={() => edit(() => setListeners([...listeners, { port: 80, protocol: pools[0].protocol, pool: pools[0].name }]))}>
+            <Button variant="outline" size="sm" disabled={!pools.length} onClick={() => {
+              const pool = pools.find((p) => p.sessionPersistence?.type !== "cookie") ?? pools[0]
+              const protocol = pool.sessionPersistence?.type === "cookie" ? [...schemesOf(pool.name, listeners, pools)][0] ?? pool.protocol : pool.protocol
+              structuralEdit([...listeners, { port: 80, protocol, pool: pool.name }])
+            }}>
               <Plus className="size-4" /> Add listener
             </Button>
           </CardHeader>
@@ -779,20 +918,23 @@ export function LoadBalancerDetailPage() {
             {!listeners.length && <p className="text-sm text-muted-foreground">A listener opens a port on the public address.</p>}
             {lb && !lb.ha && <p className="text-xs text-muted-foreground" data-testid="lb-udp-needs-ha">UDP listeners need a load balancer with high availability: this one runs on one VM.</p>}
             {listeners.map((l, i) => (
-              <div key={i} className="flex flex-wrap items-center gap-2">
-                <Select value={protocolOf(l)} onValueChange={(v) => setProtocol(i, v)}>
+              <div key={i} className="flex flex-wrap items-center gap-2" data-testid={`listener-${i}`}>
+                <Select value={protocolOf(l)} disabled={capability === "clear" && !!l.rules?.length} onValueChange={(v) => setProtocol(i, v)}>
                   <SelectTrigger className="w-24" aria-label="Listener protocol"><SelectValue /></SelectTrigger>
                   <SelectContent>{(lb?.ha ? [...PROTOCOLS, UDP] : PROTOCOLS).map((x) => <SelectItem key={x.value} value={x.value}>{x.label}</SelectItem>)}</SelectContent>
                 </Select>
-                <Input className="w-24" type="number" aria-label="Listener port" value={l.port} onChange={(e) => setListener(i, { port: Number(e.target.value) })} />
-                <span className="text-sm text-muted-foreground">forwards to</span>
+                <Input className="w-24" type="number" aria-label="Listener port" value={l.port} disabled={capability === "clear" && !!l.rules?.length}
+                  onChange={(e) => setListener(i, { port: Number(e.target.value) }, true)} />
+                <LBHTTPRules rules={l.rules ?? []} pools={httpPools} protocol={protocolOf(l)} hasHTTPS={hasHTTPS} mode={capability ?? "view"}
+                  onChange={(rules) => setListener(i, { rules: rules.length ? rules : undefined })} />
+                <span className="text-sm text-muted-foreground">{showPolicy && isHTTP(protocolOf(l)) ? "Default pool" : "forwards to"}</span>
                 <Select value={l.pool} onValueChange={(v) => {
                   // The listener keeps its protocol when the new pool speaks what it needs, and takes the pool's otherwise.
                   const speaks = pools.find((p) => p.name === v)?.protocol
                   const keeps = POOL_PROTOCOL[protocolOf(l)] === speaks
-                  setListener(i, { pool: v, protocol: keeps ? protocolOf(l) : speaks, certificates: keeps ? l.certificates : undefined })
+                  setListener(i, { pool: v, protocol: keeps ? protocolOf(l) : speaks, certificates: keeps ? l.certificates : undefined }, true)
                 }}>
-                  <SelectTrigger className="w-44" aria-label="Pool"><SelectValue /></SelectTrigger>
+                  <SelectTrigger className="w-44" aria-label={showPolicy && isHTTP(protocolOf(l)) ? "Default pool" : "Pool"}><SelectValue /></SelectTrigger>
                   <SelectContent>{pools.map((p) => <SelectItem key={p.name} value={p.name}>{p.name}</SelectItem>)}</SelectContent>
                 </Select>
                 <span className="text-sm text-muted-foreground">from</span>
@@ -807,7 +949,8 @@ export function LoadBalancerDetailPage() {
                   <Input className="w-24" type="number" min={1} max={86400} aria-label="Client idle timeout in seconds" placeholder="60" value={l.timeoutClientData ? l.timeoutClientData / 1000 : ""}
                     onChange={(e) => setListener(i, { timeoutClientData: numberOf(e.target.value, 1000) })} />
                 </>}
-                <Button variant="ghost" size="sm" onClick={() => edit(() => setListeners(listeners.filter((_, j) => j !== i)))}>Remove</Button>
+                <Button variant="ghost" size="sm" disabled={!!l.rules?.length}
+                  onClick={() => structuralEdit(listeners.filter((_, j) => j !== i))}>Remove listener</Button>
                 {endsTLS(protocolOf(l)) && (
                   <div className="flex basis-full flex-wrap items-center gap-2 pl-1" data-testid={`listener-certificates-${i}`}>
                     <span className="text-sm text-muted-foreground">presents</span>
@@ -847,11 +990,26 @@ export function LoadBalancerDetailPage() {
         </Card>
 
         <div className="flex items-center gap-3">
-          <Button onClick={() => save.mutate()} disabled={!dirty || !ready || save.isPending || pools.some(udpFallTooLow)}>
+          <Button onClick={() => { if (draft) save.mutate(draft) }} disabled={!draft || !ready || !!closedChange || pools.some((p) => udpFallTooLow(p) || cookieProblem(p))}>
             {save.isPending ? "Saving…" : "Save configuration"}
           </Button>
           <p className="text-sm text-muted-foreground">Security groups of the servers behind it must let the load balancer in. The default group does.</p>
         </div>
+        </fieldset>
+        {editError && <p role="alert" className="text-sm text-destructive">{editError}</p>}
+        {closedChange && <p role="alert" className="text-sm text-destructive">This draft changes retained policy on a closed offer. Remove the affected rules or cookies, or reload to discard the draft.</p>}
+        {save.error && (
+          <Alert variant="destructive">
+            <AlertTitle>{saveUnconfirmed ? "Configuration not confirmed" : "Save refused"}</AlertTitle>
+            <AlertDescription>
+              {save.error.message}
+              {saveUnconfirmed && " The save could not be confirmed. Reload before trying again if you are unsure whether it was saved."}
+              {conflict && " Your draft is still here. If the configuration changed, reload before reapplying your changes."}
+            </AlertDescription>
+          </Alert>
+        )}
+        {(closedChange || (readOnly && draft) || save.error) &&
+          <div><Button variant="outline" disabled={reloading} onClick={() => void discard()}>{reloading ? "Reloading…" : "Reload and discard draft"}</Button></div>}
         </>}
       </div>
 

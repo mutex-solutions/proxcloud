@@ -46,6 +46,37 @@ func TestOffered(t *testing.T) {
 	}
 }
 
+func TestOfferedLBHTTPIsOptInOnProxmox(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  map[string]any
+		want bool
+	}{
+		{"missing", map[string]any{"provider": "proxmox"}, false},
+		{"not in notOffered", map[string]any{"provider": "proxmox", "notOffered": []any{"compute"}}, false},
+		{"off", map[string]any{"provider": "proxmox", "lbHttpRouting": false}, false},
+		{"null", map[string]any{"provider": "proxmox", "lbHttpRouting": nil}, false},
+		{"string", map[string]any{"provider": "proxmox", "lbHttpRouting": "true"}, false},
+		{"number", map[string]any{"provider": "proxmox", "lbHttpRouting": 1}, false},
+		{"object", map[string]any{"provider": "proxmox", "lbHttpRouting": map[string]any{"offered": true}}, false},
+		{"another provider", map[string]any{"provider": "kamaji", "lbHttpRouting": true}, false},
+		{"no provider", map[string]any{"lbHttpRouting": true}, false},
+		{"on", map[string]any{"provider": "proxmox", "lbHttpRouting": true}, true},
+		{"on without new load balancers", map[string]any{"provider": "proxmox", "lbHttpRouting": true, "notOffered": []any{"load-balancer"}}, true},
+	} {
+		es := ExternalService{Config: tc.cfg}
+		if got, want := es.CanSetOffer(OfferLBHTTP), tc.cfg["provider"] == "proxmox"; got != want {
+			t.Errorf("%s: CanSetOffer = %v, want %v", tc.name, got, want)
+		}
+		if got := es.Offered(OfferLBHTTP); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+		if closed := len(es.NotOffered()) > 0 && es.NotOffered()[0] == "load-balancer"; es.Offered("load-balancer") == closed {
+			t.Errorf("%s: the offer of load balancers changed", tc.name)
+		}
+	}
+}
+
 func TestOfferedServerMediaIsSeparateAndOptIn(t *testing.T) {
 	es := &ExternalService{Config: map[string]any{"provider": "proxmox"}}
 	m := map[string]any{"storage": "pc-media"}

@@ -1,6 +1,7 @@
 package project
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -282,13 +283,17 @@ func (h *Handler) resourceTypes(w http.ResponseWriter, r *http.Request) {
 		httpx.List(w, r, []any{})
 		return
 	}
-	// Look up the extra permission at most once, and only for projects with an S3 location.
+	// Look up each extra permission at most once, and only for projects with a location that needs it.
 	var unchecked error
+	may := func(permKey string) bool {
+		allowed, err := h.policy.HasProjectPermission(r.Context(), u.Sub, p, permKey)
+		unchecked = cmp.Or(unchecked, err)
+		return err == nil && allowed
+	}
 	canShowS3 := sync.OnceValue(func() bool {
-		var may bool
-		may, unchecked = h.policy.HasProjectPermission(r.Context(), u.Sub, p, rbac.ProjectCloudResourceAPIAcc)
-		return may && !slices.Contains(h.svc.HiddenServices(r.Context()), "object-store")
+		return may(rbac.ProjectCloudResourceAPIAcc) && !slices.Contains(h.svc.HiddenServices(r.Context()), "object-store")
 	})
+	canManage := sync.OnceValue(func() bool { return may(rbac.ProjectCloudResourceManage) })
 	providers, err := h.projectProviders(r, p)
 	if err != nil {
 		h.fail(w, err)
@@ -392,6 +397,16 @@ func (h *Handler) resourceTypes(w http.ResponseWriter, r *http.Request) {
 			}
 			if endpoint, signing := s3LocationEndpoint(es, p, h.defaultRegion, regionName, types, canShowS3); endpoint != "" {
 				location["s3Endpoint"], location["s3Region"] = endpoint, signing
+			}
+			// What a caller with project:cloud_resource:manage can do with the HTTP rules and cookie sessions of the load
+			// balancers on this provider: "edit" them, or only "clear" them once the operator has closed the offer. Left out
+			// for other callers and where it was never offered. It is for display: a save checks the offer itself. Closing
+			// the offer of new load balancers does not change it.
+			if open, set := es.Config["lbHttpRouting"].(bool); set && es.IsProxmox() && canManage() {
+				location["lbHttpRouting"] = "clear"
+				if open {
+					location["lbHttpRouting"] = "edit"
+				}
 			}
 			if es.IsKamaji() {
 				// The Proxmox of the workers: sizes, quota and networks of a cluster belong to it. Left out when the

@@ -169,14 +169,15 @@ func TestLBUpdateConfigExpectedPostgres(t *testing.T) {
 	cur, concurrent := read()
 	requests, providers = calls.Load(), factories.Load()
 
-	// Two writers of the same snapshot cannot both proceed to member lookup and save.
+	// Two writers of the same snapshot, in two processes, cannot both proceed to member lookup and save.
+	h2 := &Handler{cloud: cloud.NewRepo(db), sdnLock: lock.New(db), svc: h.svc, esSvc: h.esSvc, pveFor: h.pveFor}
 	start, results := make(chan struct{}), make(chan error, 2)
-	for _, port := range []int{84, 85} {
+	for port, replica := range map[int]*Handler{84: h, 85: h2} {
 		go func() {
 			data := config(port)
 			data["expected"] = concurrent
 			<-start
-			results <- h.pveLBUpdateConfig(ctx, es, proj, cur, data)
+			results <- replica.pveLBUpdateConfig(ctx, es, proj, cur, data)
 		}()
 	}
 	close(start)
@@ -197,5 +198,55 @@ func TestLBUpdateConfigExpectedPostgres(t *testing.T) {
 	if accepted != 1 || conflicts != 1 || factories.Load() != providers+1 || calls.Load() != requests+2 {
 		t.Fatalf("concurrent updates: %d successes, %d conflicts, %d Proxmox clients and %d inventory calls; want 1, 1, 1 and 2",
 			accepted, conflicts, factories.Load()-providers, calls.Load()-requests)
+	}
+
+	// With HTTP rules before or after a change the baseline is required, and is compared as read.
+	if _, err := db.Pool.Exec(ctx, `UPDATE "externalService" SET doc = jsonb_set(doc, '{config,lbHttpRouting}', 'true') WHERE id = 'svc'`); err != nil {
+		t.Fatal(err)
+	}
+	ruled := config(80)
+	ruled["listeners"].([]pve.LBListener)[0].Rules = []pve.LBHTTPRule{{Path: "/off", Action: "fixed", Status: 503}}
+	refused := func(data map[string]any, message string) {
+		t.Helper()
+		before, _ := read()
+		requests := calls.Load()
+		update(data, http.StatusConflict, message)
+		if after, _ := read(); calls.Load() != requests || !reflect.DeepEqual(after, before) {
+			t.Fatal("a refused policy change wrote the row or reached Proxmox")
+		}
+	}
+	refused(ruled, "as expected")
+	_, plain := read()
+	ruled["expected"] = plain
+	update(ruled, http.StatusOK, "")
+	_, saved := read()
+	refused(ruled, "changed since it was read") // the answer was lost, and the client sends the same request again
+	if _, now := read(); !reflect.DeepEqual(now, saved) || len(now["listeners"].([]any)[0].(map[string]any)["rules"].([]any)) != 1 {
+		t.Fatalf("a repeated request changed the saved policy: %+v", now)
+	}
+	// What a client froze stays its baseline: a resolved certificate file, an address or a null that differs is stale.
+	if _, err := h.lbEdit(ctx, es, row.ExternalID, func(lb *loadBalancer) {
+		lb.Pools[0].Members = []pve.LBMember{{ServerID: "101", Port: 80, Weight: 1, Address: "10.0.0.23", Stamp: "1"}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	clear := config(80)
+	refused(clear, "as expected")
+	clear["expected"] = saved
+	refused(clear, "changed since it was read")
+	_, clear["expected"] = read()
+	update(clear, http.StatusOK, "")
+	update(config(80), http.StatusOK, "") // without a policy on either side the baseline is optional again
+
+	// The row is the project's own: another project, or another row under the same external id, finds nothing.
+	_, baseline := read()
+	clear["expected"] = baseline
+	for name, err := range map[string]error{
+		"another project": h.pveLBUpdateConfig(ctx, es, &Project{ID: "p2", Status: StatusEnabled}, cur, clear),
+		"another row":     h.pveLBUpdateConfig(ctx, es, proj, &cloud.CloudResource{ID: "gone", ExternalID: cur.ExternalID}, clear),
+	} {
+		if statusOf(err) != http.StatusNotFound {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
