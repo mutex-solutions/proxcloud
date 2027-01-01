@@ -17,7 +17,7 @@ const refuse = (message: string, status = 409) => ({ apiError: { status, message
 const card = (page: Page) => page.getByRole("region", { name: "Network connections", exact: true })
 const others = (page: Page) => card(page).getByRole("region", { name: "Other locations" })
 const button = (page: Page, name: string) => card(page).getByRole("button", { name, exact: true })
-const toggle = (page: Page) => card(page).getByRole("switch", { name: "Customers can connect private networks at this location" })
+const toggle = (page: Page) => card(page).getByRole("switch", { name: "Enable network peering at this location" })
 const bodies = async (page: Page, method: string, url = path) => (await calls(page, method, url)).map((c) => c.body)
 
 async function open(page: Page, answer: unknown, more: Record<string, unknown> = {}) {
@@ -56,6 +56,31 @@ test("a location that cannot do it says why and cannot be switched on", async ({
   await expect(card(page)).toContainText("The datacenter firewall is off.")
   await expect(toggle(page)).toBeDisabled()
   await expect(card(page).getByRole("alert")).toHaveCount(0)
+})
+
+test("a disabled provider shows its saved switch and still allows drain", async ({ page }) => {
+  const disabled = { ...view, providerDisabled: true }
+  await open(page, disabled)
+  await expect(toggle(page)).not.toBeChecked()
+  await expect(toggle(page)).toBeDisabled()
+  await expect(card(page)).toContainText("This provider is disabled. Customers cannot start new peerings here.")
+
+  await open(page, { ...on, providerDisabled: true, livePeerings: 2 })
+  await expect(toggle(page)).toBeChecked()
+  await expect(toggle(page)).toBeEnabled()
+  const saved = { ...disabled, livePeerings: 2, drained: false, tunnelRefreshFailed: true }
+  await recordCalls(page, { [`GET ${path}`]: refuse("The database is busy.", 503), [`POST ${path}/drain`]: saved })
+  page.once("dialog", (d) => d.accept())
+  await button(page, "End all and switch off").click()
+  await expect(card(page)).toContainText("Change saved. Live tunnel status could not be refreshed.")
+  await expect(card(page)).not.toContainText("The connections were not ended")
+  await expect(card(page)).not.toContainText("Drained: no connection is left.")
+
+  // The card keeps polling until a read confirms the drain.
+  await recordCalls(page, { [`GET ${path}`]: disabled })
+  await expect(toggle(page)).not.toBeChecked()
+  await expect(card(page)).toContainText("Drained: no connection is left.")
+  await expect(card(page)).not.toContainText("Live tunnel status could not be refreshed.")
 })
 
 test("switching off with live connections is refused, then ends all until drained", async ({ page }) => {

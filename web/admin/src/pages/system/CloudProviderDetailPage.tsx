@@ -2440,7 +2440,7 @@ export default function CloudProviderDetailPage() {
       />
       {p.config?.provider === "proxmox" ? <PeerFences serviceId={id} /> : null}
       {/* By key: a root command made for one location must not stay on the page of the next. */}
-      {p.config?.provider === "proxmox" ? <NetworkPeering key={id} serviceId={id} /> : null}
+      {p.config?.provider === "proxmox" ? <NetworkPeering key={id} serviceId={id} disabled={p.status === "DISABLED"} /> : null}
       {p.provisionError ? (
         <p role="alert" className="mb-4 border border-destructive/40 p-3 text-sm text-destructive">
           Project <span className="font-mono">{p.provisionError.projectId}</span> could not be provisioned on this

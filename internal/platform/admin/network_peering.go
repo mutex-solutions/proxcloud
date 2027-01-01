@@ -29,13 +29,15 @@ type peeringCheck struct {
 }
 
 type peeringView struct {
-	Enabled       bool                               `json:"enabled"`
-	Gateway       *externalservice.PVEPeeringGateway `json:"gateway"`
-	SameLocation  peeringCheck                       `json:"sameLocation"`
-	Enforced      peeringCheck                       `json:"enforced"`
-	LivePeerings  int                                `json:"livePeerings"`
-	RemovalErrors []string                           `json:"removalErrors,omitempty"`
-	Drained       bool                               `json:"drained"`
+	Enabled             bool                               `json:"enabled"`
+	ProviderDisabled    bool                               `json:"providerDisabled"`
+	Gateway             *externalservice.PVEPeeringGateway `json:"gateway"`
+	SameLocation        peeringCheck                       `json:"sameLocation"`
+	Enforced            peeringCheck                       `json:"enforced"`
+	LivePeerings        int                                `json:"livePeerings"`
+	RemovalErrors       []string                           `json:"removalErrors,omitempty"`
+	Drained             bool                               `json:"drained"`
+	TunnelRefreshFailed bool                               `json:"tunnelRefreshFailed,omitempty"`
 	*peertunnel.View
 }
 
@@ -186,8 +188,12 @@ func (h *Handler) providerPeering(w http.ResponseWriter, r *http.Request) {
 	}
 	enable := change.enabled != nil && *change.enabled
 	ctx, id := r.Context(), es.ID
-	v := peeringView{Enabled: es.PVENetworkConfig().Peering.Enabled, Gateway: es.PVENetworkConfig().Peering.Gateway}
+	var v peeringView
 	if enable {
+		if es.IsDisabled() {
+			httpx.WriteError(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "This provider is disabled. Enable it before switching on peering."))
+			return
+		}
 		h.peeringChecks(ctx, es, &v)
 		for _, check := range []peeringCheck{v.SameLocation, v.Enforced} {
 			if !check.OK {
@@ -253,6 +259,7 @@ func (h *Handler) providerPeering(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
+	v.ProviderDisabled = es.IsDisabled()
 	var wg sync.WaitGroup
 	if !enable {
 		wg.Go(func() { h.peeringChecks(ctx, es, &v) })
@@ -260,11 +267,18 @@ func (h *Handler) providerPeering(w http.ResponseWriter, r *http.Request) {
 	if h.peerTunnels != nil {
 		var tunnels peertunnel.View
 		tunnels, err = h.peerTunnels.View(ctx, id, h.tunnelConflicts)
-		v.View = &tunnels
+		if err == nil {
+			v.View = &tunnels
+		}
 	}
 	wg.Wait()
-	if httpx.WriteError(w, err) {
-		return
+	if err != nil {
+		if !write {
+			httpx.WriteError(w, err)
+			return
+		}
+		// The write has committed. A failed refresh does not undo it or establish a tunnel count.
+		v.TunnelRefreshFailed = true
 	}
 	v.Drained = !v.Enabled && v.LivePeerings == 0
 	if drain {

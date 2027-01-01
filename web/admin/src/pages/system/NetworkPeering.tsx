@@ -17,12 +17,15 @@ import { CopyBlock, ErrorNote, LINK } from "@/pages/setup/common"
 const GUIDE = "https://github.com/mutex-solutions/proxcloud/blob/main/docs/cloud-integration.md#remove-or-change-a-tunnel"
 const POLL_FOR = 120_000
 const NOT_VERIFIED = "Drain status not verified. Wait until it was read again."
+const TUNNEL_REFRESH_FAILED = "Change saved. Live tunnel status could not be refreshed."
 
 type Check = { ok: boolean; reason: string }
 type Gateway = { node: string; address: string; port: number; draining?: boolean }
 type Peer = { serviceId: string; name: string; state: string; reason?: string; where?: string[]; handshakeAt?: string }
 type View = {
   enabled: boolean
+  providerDisabled?: boolean
+  tunnelRefreshFailed?: boolean
   gateway: Gateway | null
   sameLocation: Check
   enforced: Check
@@ -38,7 +41,7 @@ type View = {
 const count = (n: number) => `${n} ${n === 1 ? "connection" : "connections"}`
 const keyOf = (id: string) => ["es-live", id, "peering"]
 
-export function NetworkPeering({ serviceId }: { serviceId: string }) {
+export function NetworkPeering({ serviceId, disabled }: { serviceId: string; disabled: boolean }) {
   const { data: me } = useAdminMe()
   const canManage = hasPermission(me?.permissions, "admin:service:manage")
   const path = `/admin/service/${serviceId}/peering`
@@ -50,7 +53,7 @@ export function NetworkPeering({ serviceId }: { serviceId: string }) {
     queryFn: ({ signal }) => apiFetch<View>(path, { signal }),
     staleTime: 0,
     refetchOnWindowFocus: true,
-    refetchInterval: ({ state }) => (Date.now() < poll.until && !(state.data && poll.done?.(state.data)) ? 5000 : false),
+    refetchInterval: ({ state }) => (Date.now() < poll.until && !(state.status === "success" && state.data && poll.done?.(state.data)) ? 5000 : false),
   })
   const watch = (done?: (v: View) => boolean) => setPoll({ until: Date.now() + POLL_FOR, done })
   // "Drained" clears the way back to an older version, so an answer from the cache, or from before a failed read, does not
@@ -60,12 +63,12 @@ export function NetworkPeering({ serviceId }: { serviceId: string }) {
   const busy = useIsMutating({ mutationKey: keyOf(serviceId) }) > 0
   const turn = useMutation({
     mutationKey: keyOf(serviceId),
-    mutationFn: (enabled: boolean) => apiFetch(path, { method: "PUT", body: { enabled } }),
+    mutationFn: (enabled: boolean) => apiFetch<View>(path, { method: "PUT", body: { enabled } }),
     onSettled: () => view.refetch(),
   })
   const drain = useMutation({
     mutationKey: keyOf(serviceId),
-    mutationFn: () => apiFetch(`${path}/drain`, { method: "POST", body: { scope: "all" } }),
+    mutationFn: () => apiFetch<View>(`${path}/drain`, { method: "POST", body: { scope: "all" } }),
     onSuccess: () => { turn.reset(); watch((v) => v.drained) },
     onSettled: () => view.refetch(),
   })
@@ -80,6 +83,7 @@ export function NetworkPeering({ serviceId }: { serviceId: string }) {
   if (!v) return unread ? <div className="mb-4">{unread}</div> : null
 
   const live = v.livePeerings
+  const providerDisabled = v.providerDisabled ?? disabled
   const notInForce = !v.enforced.ok && live > 0
   const reasons = [v.sameLocation, ...(notInForce ? [] : [v.enforced])].filter((c) => !c.ok).map((c) => c.reason)
   const endAll = () => {
@@ -94,9 +98,10 @@ export function NetworkPeering({ serviceId }: { serviceId: string }) {
         {unread}
         <div className="flex items-center gap-2">
           <Switch id="network-peering" checked={v.enabled} onCheckedChange={(on) => { drain.reset(); turn.mutate(on) }}
-            disabled={!canManage || busy || (!v.enabled && reasons.length + Number(notInForce) > 0)} />
-          <Label htmlFor="network-peering">Customers can connect private networks at this location</Label>
+            disabled={!canManage || busy || (!v.enabled && (providerDisabled || reasons.length > 0 || notInForce))} />
+          <Label htmlFor="network-peering">Enable network peering at this location</Label>
         </div>
+        {providerDisabled ? <p className="text-warning-text">This provider is disabled. Customers cannot start new peerings here.</p> : null}
         {reasons.map((r) => <p key={r} className="text-warning-text">This location cannot connect networks now: {r}</p>)}
         {notInForce ? (
           <Alert variant="destructive"><AlertDescription>
@@ -115,9 +120,10 @@ export function NetworkPeering({ serviceId }: { serviceId: string }) {
             {v.removalErrors.map((reason) => <p key={reason} className="whitespace-pre-line">{reason}</p>)}
           </AlertDescription></Alert>
         ) : null}
+        {!verified && (turn.data?.tunnelRefreshFailed || drain.data?.tunnelRefreshFailed) ? <p role="status">{TUNNEL_REFRESH_FAILED}</p> : null}
         <ErrorNote title={turn.variables ? "Not switched on" : "Not switched off"} error={turn.error} />
         <ErrorNote title="The connections were not ended" error={drain.error} />
-        {canManage && live > 0 && (v.enabled ? turn.variables === false && turn.isError : !v.drained) ? (
+        {canManage && live > 0 && (v.enabled ? providerDisabled || (turn.variables === false && turn.isError) : !v.drained) ? (
           <Button variant="outline" className="justify-self-start" disabled={busy} onClick={endAll}>{v.enabled ? "End all and switch off" : "End all again"}</Button>
         ) : null}
         <p className="text-xs text-muted-foreground">
@@ -152,14 +158,14 @@ function OtherLocations({ serviceId, path, v, verified, canManage, busy, refresh
   const save = useMutation({
     mutationKey,
     // Without "enabled": this page may be old, and the switch another operator turned off since must stay off.
-    mutationFn: (gateway: Omit<Gateway, "draining"> | null) => apiFetch(path, { method: "PUT", body: { gateway } }),
+    mutationFn: (gateway: Omit<Gateway, "draining"> | null) => apiFetch<View>(path, { method: "PUT", body: { gateway } }),
     onSuccess: dropCommand,
     onSettled: refresh,
   })
   const drain = useMutation({
     mutationKey,
-    mutationFn: () => apiFetch(`${path}/drain`, { method: "POST", body: { scope: "locations" } }),
-    onSuccess: () => watch((v) => !!v.gateway?.draining && !v.tunnelConnections),
+    mutationFn: () => apiFetch<View>(`${path}/drain`, { method: "POST", body: { scope: "locations" } }),
+    onSuccess: () => watch((v) => !!v.gateway?.draining && v.tunnelConnections === 0),
     onSettled: refresh,
   })
   const apply = useMutation({
@@ -229,6 +235,7 @@ function OtherLocations({ serviceId, path, v, verified, canManage, busy, refresh
           <Button type="submit" className="justify-self-start" disabled={busy}>Save gateway</Button>
         </form>
       ) : <p>Gateway node: <span className="font-mono">{node}</span>, not set up yet.</p>}
+      {!verified && (save.data?.tunnelRefreshFailed || drain.data?.tunnelRefreshFailed) ? <p role="status">{TUNNEL_REFRESH_FAILED}</p> : null}
       <ErrorNote title={save.variables === null ? "The gateway was not taken away" : "The gateway was not saved"} error={save.error} />
       <ErrorNote title="The connections between locations were not ended" error={drain.error} />
 

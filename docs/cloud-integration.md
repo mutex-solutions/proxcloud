@@ -1452,6 +1452,31 @@ its rules too. Positions can change, so verify the rule before editing it. Repai
 restore read access, or narrow your rule so it no longer covers the pair. The portal retries every minute.
 Wait for **Drained** at every location before rolling back.
 
+#### Operating network peering
+
+On a Proxmox provider's **Network connections between projects and locations** card, the switch shows the saved peering
+setting. A disabled provider cannot accept new peerings, even if the saved switch is on. Enable the provider before turning
+peering on. You can turn peering off or drain it while the provider stays disabled.
+
+If the card says a change was saved but live tunnel status could not be refreshed, retry the read instead of resubmitting
+the change. Before rolling back to an older release, drain every location and wait for each card to confirm **Drained**
+from a fresh read. Before removing a gateway, confirm that no cross-location peering remains; an unavailable count is not zero.
+
+<details>
+<summary>Tiếng Việt: Vận hành kết nối ngang hàng</summary>
+
+Trên thẻ **Network connections between projects and locations** của nhà cung cấp Proxmox, công tắc hiển thị cấu hình
+kết nối ngang hàng đã lưu. Nhà cung cấp đang tắt không tiếp nhận yêu cầu kết nối mới, kể cả khi công tắc đã lưu ở trạng
+thái bật. Hãy bật nhà cung cấp trước khi bật kết nối ngang hàng. Bạn vẫn có thể tắt tính năng hoặc yêu cầu kết thúc các
+kết nối khi nhà cung cấp đang tắt.
+
+Nếu thẻ báo đã lưu thay đổi nhưng không thể làm mới trạng thái đường hầm, hãy đọc lại trạng thái thay vì gửi lại thay đổi.
+Trước khi quay về phiên bản cũ hơn, hãy kết thúc các kết nối ở mọi địa điểm và đợi từng thẻ xác nhận **Drained** sau khi
+đọc lại thành công. Trước khi gỡ cổng kết nối, hãy xác nhận không còn kết nối ngang hàng liên địa điểm. Không đọc được số
+lượng không có nghĩa là số lượng bằng không.
+
+</details>
+
 #### Networks with the customer's own gateway
 
 With `config.network.customerGateway`, a customer can make a private network whose router and firewall is a server of their
@@ -1541,7 +1566,7 @@ systemctl daemon-reload
 
 Network peering is off by default. Enable it only after **both API replicas** are running the new
 version. In **System → Cloud providers**, open the Proxmox provider and find **Network connections
-between projects and locations**. Turn on **Customers can connect private networks at this location**.
+between projects and locations**. Turn on **Enable network peering at this location**.
 Customers see **Connections** on their eligible network pages. This switch does not connect any networks.
 Leave API maintenance jobs running so the peering job can retry changes, check tunnel health and finish withdrawals.
 
@@ -1685,7 +1710,7 @@ To change a gateway, set up the new one once removal is complete. Customers must
 
 If there have been no connections, no peering-specific rollback action is needed. Otherwise:
 
-1. At **every** location, turn off **Customers can connect private networks at this location**. If live
+1. At **every** location, turn off **Enable network peering at this location**. If live
    connections prevent that, choose **End all and switch off** (the API equivalent is the provider
    peering drain with `scope: all`). Wait until each location reports **Drained: no connection is left**.
    Repair firewall failures rather than proceeding without confirmed withdrawal.
