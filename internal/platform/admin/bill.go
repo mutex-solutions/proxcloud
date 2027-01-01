@@ -255,11 +255,13 @@ func isValidBillStatus(s string) bool {
 
 // billRecordPaymentReq is the record-payment body. amount is a decimal (string or number);
 // omitted → the bill's full unpaid amount, also one so small that it shows as 0. paidAt is RFC3339; omitted → now.
+// operationId (optional) names the receipt: a request sent again with the same one is not recorded twice.
 type billRecordPaymentReq struct {
-	Amount    json.Number `json:"amount"`
-	Method    string      `json:"method"` // BANK_TRANSFER | OTHER
-	Reference string      `json:"reference"`
-	PaidAt    string      `json:"paidAt"`
+	Amount      json.Number `json:"amount"`
+	Method      string      `json:"method"` // BANK_TRANSFER | OTHER
+	Reference   string      `json:"reference"`
+	PaidAt      string      `json:"paidAt"`
+	OperationID string      `json:"operationId"`
 }
 
 // billRecordPayment handles POST /admin/bill/{id}/record-payment: an accountant confirms an
@@ -285,6 +287,12 @@ func (h *Handler) billRecordPayment(w http.ResponseWriter, r *http.Request) {
 	p := billing.ManualPayment{
 		Method:    strings.ToUpper(strings.TrimSpace(req.Method)),
 		Reference: strings.TrimSpace(req.Reference),
+
+		OperationID: strings.TrimSpace(req.OperationID),
+	}
+	if len(p.OperationID) > 100 {
+		httpx.WriteError(w, httpx.BadRequest("operationId can have at most 100 characters"))
+		return
 	}
 	if p.Method != "BANK_TRANSFER" && p.Method != "OTHER" {
 		httpx.WriteError(w, httpx.BadRequest("method must be BANK_TRANSFER or OTHER"))

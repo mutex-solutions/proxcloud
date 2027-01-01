@@ -206,6 +206,7 @@ func TestRefundDue(t *testing.T) {
 		"checked today":           {map[string]any{"status": "SUCCEEDED", "settledAt": ago(20), "checkedAt": ago(0)}, false},
 		"returned after 30 days":  {map[string]any{"status": "SUCCEEDED", "settledAt": ago(31), "checkedAt": ago(1)}, true},
 		"no bank returns it now":  {map[string]any{"status": "SUCCEEDED", "settledAt": ago(36), "checkedAt": ago(2)}, false},
+		"succeeded a second time": {map[string]any{"status": "SUCCEEDED", "settledAt": ago(40), "succeededAt": ago(10), "checkedAt": ago(1)}, true},
 		"from before settledAt":   {map[string]any{"status": "SUCCEEDED", "requestedAt": ago(3)}, true},
 		"a record without a time": {map[string]any{"status": "SUCCEEDED"}, false},
 	} {

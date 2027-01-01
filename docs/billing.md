@@ -1060,10 +1060,13 @@ Applied credits are embedded on the bill as `AppliedAccountCredit` /
   − Σ scaleTotal(unpaid) )` over the profile's `SENT`/`OPEN` bills. Positive =
   credit on hand; negative = owed.
 - **`CurrentDue`** = `Σ scaleTotal(unpaid)` over the same `SENT`/`OPEN` bills — so
-  `balance = credits − due` reconciles exactly.
+  `balance = credits − due` reconciles exactly. A bill whose payments make up its invoice total owes nothing, also when an
+  earlier version left a cent of its net open (`outstandingNet`); paying it from credit closes it and takes no credit. A rest
+  that nobody paid counts, also where the currency shows it as 0.
 - **`DueBills`** = the `dueAt` instants of `SENT` bills whose `dueAt` has passed
-  (the dunning trigger inputs). A bill the card gateway refused as below its smallest
-  charge is left out ([Deposit / collect by card](#deposit--collect-by-card)).
+  (the dunning trigger inputs). Two kinds of bill the customer cannot pay are left out: one the card gateway
+  refused as below its smallest charge ([Deposit / collect by card](#deposit--collect-by-card)), and one whose
+  page shows 0 to pay, because the rest is less than half a unit of a currency without cents (0.30 JPY).
 
 **`billing.PayableAmount`** is what is left to pay with tax on `SENT` bills only, in
 the profile's currency: the sum of the `unpaidGrossAmount` of those bills
@@ -1101,16 +1104,27 @@ and flips the bill `PAID` when nothing is left unpaid.
 When account credit and a card split a bill, each part's tax is rounded separately, so their gross amounts can add up
 to a cent more or less than the invoice total.
 
+What is left to pay after card charges and recorded payments (`UnpaidGross`) is the gross of what they and the rest pay
+together, less the gross received, so the payments of a bill add up to its invoice total: 50 received of 110 (net 100,
+10% tax) leaves 60. Where a received gross does not match the net it paid (an overpayment that became credit, another
+exchange rate, a payment stored without its gross), the rest of the net is taxed instead.
+
 An operator's recorded payment (`RecordManualPayment`) settles the bill at the unpaid amount
-that the bill page shows and the bill mail asks for (`unpaidGross`), the one a card is charged.
+that the bill page shows and the bill mail asks for (`UnpaidGross`), the one a card is charged.
 In a currency without cents that is a whole amount: a JPY bill of net 100.05 with 9% tax asks
 for 109, and recording 109, or no amount, closes it. A received amount is taken at the currency's
 own decimals (109.05 JPY is recorded as 109). A rest of less than half a unit shows as 0: a
 payment without an amount closes the bill, is recorded as 0 received and gives no credit. A
 payment above that amount pays the bill and the rest becomes spendable account credit, net of tax
 (`metadata.overpaymentCredited` on the transaction). The rest is counted from what the bill owes before it is
-rounded to whole units: 1000 JPY for a bill of net 1.49 without tax, which shows 1, gives 998.51. A third decimal
+rounded to whole units: 1000 JPY for a bill of net 1.49 without tax, which shows 1, gives 998.51, and 100 and then 2 JPY for
+one of net 100.50 give 1.50. A third decimal
 received above the shown amount (KWD) is not credited.
+
+The request can name the receipt with an `operationId` (up to 100 characters, kept as `metadata.operationId`; the operator
+console makes one for each opened form). The same id on the same bill again, also while the first request still runs, answers
+with the payment already recorded and changes nothing. With another amount it is a `409`. Without an id every request is a
+payment of its own.
 
 Client pay-by-credit is `billing.PayService.PayBillWithCredits`: the bill must be
 `SENT`, the credit balance must cover the **full** unpaid amount (no partial), then
@@ -1133,8 +1147,8 @@ crediting, so a replayed or concurrent callback credits once. There is no webhoo
 endpoint. A **bank transfer** manual gateway is also supported: the customer reports
 the transfer (date, bank reference, optional proof up to 2 MiB), finance is mailed,
 and an operator approves or rejects it; an operator can also record an offline
-payment against a SENT bill (`POST /admin/bill/{id}/record-payment`, MCP tool
-`record_bill_payment`). Issued bills carry a sequential invoice number
+payment against a SENT bill (`POST /admin/bill/{id}/record-payment`, body `amount`, `method`, `reference`, `paidAt`,
+`operationId`; MCP tool `record_bill_payment`). Issued bills carry a sequential invoice number
 (`INV-<year>-<seq>`); refunds produce a credit note.
 
 Payment gateways are `thirdPartyIntegration` docs (`billing/gateway.go`);
@@ -1224,6 +1238,11 @@ Airwallex `request_id`, so asking again finds the first refund instead of making
 refunded in the gateway's own console is taken over the same way. A refusal puts the credit back and answers
 `400` with the gateway's reason. When the gateway does not answer, the deposit stays `REFUNDED` with the refund
 `PENDING`, and [the scanner](#the-stuck-transaction-scanner) asks again until there is an answer.
+
+The customer's deposit history (`GET /account-credit-transactions`) lists `SUCCESS`, `FAILED` and `REFUNDED` deposits. A
+refunded one offers its credit note, dated the day the refund first settled; while the refund is `PENDING` the download answers
+`409`. The receipt of a `SUCCESS` deposit says where the money went: to the account balance, to a savings contract or to
+an order.
 
 **Credit concurrency.** Every read-check-write of a profile's credit (pay a bill from
 credit, bill issue, refund, an operator's edit or delete of an account credit) runs in one
@@ -1322,13 +1341,14 @@ instead (`GET /admin/account-credit-transactions/{id}/sync`).
 every 20 min) re-drives `PENDING` transactions in the window `(now−24h, now−20min)`
 through the same idempotent `Process` paths the callbacks use — so a deposit whose
 callback never landed, or a collect a pod died mid-processing, eventually resolves.
-It also pays the `SENT` bill of a deposit that became `SUCCESS` in that window.
+It also pays the `SENT` bill of a deposit that became `SUCCESS` in that window, and it repeats the activation of a `NEW`
+profile whose deposit settled or whose card was saved in that window ([What activates a profile](#what-activates-a-profile)).
 A stuck charge on an already-`PAID` bill never settles it again: if the gateway says it
 succeeded it becomes spendable credit, otherwise it is `CANCELLED`.
 
 Each pass also asks about refunds. A `PENDING` one is asked about however old it is: Stripe holds a card refund for up to 45
 days when the account's balance is short, and then fails it. One that succeeded is read again once a day for 35 days, since
-the customer's bank can still return the money for up to 30. A refund that fails, early or late, gives the
+the customer's bank can still return the money for up to 30 (counted anew when the gateway sends it a second time). A refund that fails, early or late, gives the
 credit back, returns the deposit to `SUCCESS` and mails the customer and the finance mailbox.
 
 A failed re-check says nothing about the payment. Only the gateway answering 404 (no such
@@ -1633,7 +1653,10 @@ and the Admin API activate whatever the constraints say.
 | `billingProfileValidation` | an operator approved a `billingProfileValidation` of the profile. A save of the details that leaves the profile `NEW` queues one, unless one is `PENDING` or `APPROVED` (`Repo.requestValidation`) |
 
 They are checked at the first save of the billing details, when a card is saved or a deposit settles
-(`Repo.ActivateOnPayment`), and when a validation is approved. A change of the constraints activates nobody by itself.
+(`Repo.ActivateOnPayment`), and when a validation is approved. When the API stops between the payment and the activation,
+[the scanner](#the-stuck-transaction-scanner) checks them again for a deposit or card of the last 24 hours. A customer who
+was left `NEW` longer ago is activated by an operator. A change of the constraints activates nobody by itself, except a
+customer who paid or saved a card in those 24 hours.
 
 ### Sign-up & provisioning promotional credits
 
@@ -1674,7 +1697,7 @@ min).
 
 - **`BALANCE`** — eligible when `balance ≤ limit.balance`.
 - **`DUE_DATE`** — eligible when any due bill is at least `limit.days` past its
-  `dueAt`. A bill too small for the card gateway to charge is not one (`DueBills`).
+  `dueAt`. A bill too small for the card gateway to charge, or that shows 0 to pay, is not one (`DueBills`).
 
 `StartAtSuspensionLimit` picks the notification "entry" limit (BALANCE → max
 balance threshold; DUE_DATE → min days), falling back to `suspendedAt`.

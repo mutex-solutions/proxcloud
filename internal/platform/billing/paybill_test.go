@@ -33,8 +33,8 @@ func TestSplitReceived(t *testing.T) {
 		unit := decimal.New(1, -exp)
 		for name, rates := range taxes {
 			for _, net := range nets {
-				bill := &pricing.Bill{Items: []pricing.BillItem{{NetAmount: net}}}
-				due := unpaidGross(bill, rates, one, currency)
+				bill := &pricing.Bill{Status: pricing.BillStatusSent, Items: []pricing.BillItem{{NetAmount: net}}}
+				due := UnpaidGross(bill, rates, one, currency)
 				gross := pricing.CalculateGrossAmount(net, rates)
 
 				payments := []decimal.Decimal{due}
@@ -47,7 +47,7 @@ func TestSplitReceived(t *testing.T) {
 					if !received.IsPositive() {
 						continue // refused before the split
 					}
-					taken, credit := splitReceived(received, due, gross, net)
+					taken, credit := splitReceived(bill, rates, one, currency, received)
 					bad := func(what string) {
 						t.Fatalf("%s %s, net %s, owed %s, shown %s, received %s: the bill takes %s, credit %s: %s",
 							currency, name, net, gross, due, received, taken, credit, what)
@@ -79,6 +79,40 @@ func TestSplitReceived(t *testing.T) {
 							bad("want the plain share " + share.String())
 						}
 					}
+				}
+			}
+		}
+	}
+}
+
+// However a bill is paid in parts, the amounts received add up to the total on its invoice, and the last one closes it.
+func TestInstallmentsAddUpToTheInvoice(t *testing.T) {
+	one := decimal.NewFromInt(1)
+	for _, currency := range []string{"USD", "JPY"} {
+		for _, rates := range [][]pricing.TaxRate{nil, gst9, {{RateLevels: []pricing.TaxLevel{{Level: 1, Percentage: 10}}}}} {
+			for cents := int64(300); cents < 30000; cents += 997 {
+				bill := goldenBill(pricing.BillStatusSent, decimal.New(cents, -2).String())
+				total, paid := UnpaidGross(bill, rates, one, currency), decimal.Zero
+				for part := 0; bill.Status == pricing.BillStatusSent; part++ {
+					unpaid, due := pricing.GetUnpaidAmountBillProductCurrency(bill), UnpaidGross(bill, rates, one, currency)
+					if !due.IsPositive() {
+						t.Fatalf("%d %s: 0 due on a bill of %s with %s net open", cents, currency, total, unpaid)
+					}
+					received := due
+					if part < 5 { // a third of the rest, then all of it
+						if third := pricing.ChargeableAmount(due.Div(decimal.NewFromInt(3)), currency); third.IsPositive() {
+							received = third
+						}
+					}
+					net, excess := splitReceived(bill, rates, one, currency, received)
+					if !excess.IsZero() {
+						t.Fatalf("%d %s: %s of %s due leaves %s over", cents, currency, received, due, excess)
+					}
+					paid = paid.Add(received)
+					pricing.ApplyPaidCollectOnBill(bill, &pricing.CollectTransaction{Amount: &net, GrossAmount: &received, ExchangeRate: &one, Currency: currency}, "USD")
+				}
+				if !paid.Equal(total) {
+					t.Errorf("%d %s: paid %s of %s", cents, currency, paid, total)
 				}
 			}
 		}

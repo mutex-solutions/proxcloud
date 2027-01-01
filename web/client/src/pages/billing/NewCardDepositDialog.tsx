@@ -60,7 +60,7 @@ export function NewCardDepositDialog({
   const [gwId, setGwId] = useState(() => defaultGatewayId(gateways, preferredGatewayId))
   const gateway = gateways.find((g) => g.id === gwId)
   const el = useCardElement(gateway, open)
-  const [intent, setIntent] = useState<{ txnId: string; intentId: string; clientSecret: string } | null>(null)
+  const [intent, setIntent] = useState<{ txnId: string; intentId: string; clientSecret: string; charge: string } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [paying, setPaying] = useState(false)
 
@@ -80,7 +80,11 @@ export function NewCardDepositDialog({
         })
         const clientSecret = typeof resp?.metadata === "string" ? resp.metadata : undefined
         if (!resp?.transactionId || !clientSecret) throw new Error("Gateway did not return a payment secret")
-        if (!cancelled) setIntent({ txnId: resp.transactionId, intentId: resp.externalPaymentId ?? "", clientSecret })
+        if (!cancelled) setIntent({
+          txnId: resp.transactionId, intentId: resp.externalPaymentId ?? "", clientSecret,
+          // What the gateway takes: `amount` plus tax, or the unpaid total of the bill.
+          charge: fmtMoney(resp.grossAmount ?? amount, resp.invoiceCurrency ?? currency),
+        })
       } catch (e) {
         if (!cancelled) setError(errMsg(e))
       }
@@ -88,7 +92,7 @@ export function NewCardDepositDialog({
     return () => {
       cancelled = true
     }
-  }, [open, bp, gwId, amount, billId, savingsContractId])
+  }, [open, bp, gwId, amount, currency, billId, savingsContractId])
 
   const pay = async () => {
     if (!intent) return
@@ -97,7 +101,7 @@ export function NewCardDepositDialog({
     try {
       await el.confirm({ clientSecret: intent.clientSecret, intentId: intent.intentId })
       await apiFetch(`/callbacks/payment/${gatewaySlug(gateway)}/funds/confirm/${intent.txnId}`)
-      toast.success(billId ? "Bill paid" : savingsContractId ? "Savings contract activated" : `Deposit of ${fmtMoney(amount, currency)} succeeded`)
+      toast.success(billId ? "Bill paid" : savingsContractId ? "Savings contract activated" : `Deposit succeeded — charged ${intent.charge} (incl. tax)`)
       onDone()
       onOpenChange(false)
     } catch (e) {
@@ -124,13 +128,19 @@ export function NewCardDepositDialog({
         <div className="border bg-muted/30 p-3">
           <div ref={el.mountRef} />
         </div>
+        {intent ? (
+          <p className="text-sm">
+            Your card is charged <span className="font-mono font-medium tabular-nums">{intent.charge}</span> (incl. tax).
+            {billId || savingsContractId ? null : <> {fmtMoney(amount, currency)} of it becomes account credit.</>}
+          </p>
+        ) : null}
         {shownError ? <p className="text-sm text-destructive">{shownError}</p> : null}
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
           <Button onClick={() => void pay()} disabled={!intent || !el.ready || paying}>
-            {paying ? "Paying…" : "Pay"}
+            {paying ? "Paying…" : intent ? `Pay ${intent.charge}` : "Pay"}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -10,11 +10,11 @@ import { Label } from "@/components/ui/label"
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select"
-import { apiFetch } from "@/lib/api"
+import { apiFetch, newOperationId } from "@/lib/api"
 import { useAdminGet } from "@/lib/hooks"
 import { fmtMoney } from "@/lib/format"
 
-// POST /admin/bill/{id}/record-payment {amount, method, reference, paidAt} (admin/bill.go
+// POST /admin/bill/{id}/record-payment {amount, method, reference, paidAt, operationId} (admin/bill.go
 // billRecordPayment, permission admin:bill:manage). The accountant confirms an offline payment on a
 // SENT bill: amount = the GROSS figure received in the invoice currency (default: the full unpaid
 // amount → the bill flips PAID; a partial amount leaves it SENT with the collected amount recorded).
@@ -54,6 +54,8 @@ function RecordPaymentForm({ bill, onClose }: { bill: RecordPaymentBill; onClose
   const [method, setMethod] = useState<Method>("BANK_TRANSFER")
   const [reference, setReference] = useState("")
   const [paidAt, setPaidAt] = useState(localNow)
+  // One per opened form: when the answer is lost and the form is sent again, the API records the payment once.
+  const [operationId] = useState(newOperationId)
   const shownAmount = amount ?? (unpaid !== undefined ? String(unpaid) : "")
   const amt = parseFloat(shownAmount)
   // A bill can be unpaid by less than half a unit of a currency without cents: it shows 0, and only a payment without
@@ -64,7 +66,7 @@ function RecordPaymentForm({ bill, onClose }: { bill: RecordPaymentBill; onClose
     mutationFn: () =>
       apiFetch<Record<string, any>>(`/admin/bill/${bill.id}/record-payment`, {
         method: "POST",
-        body: { amount: closesRest ? undefined : shownAmount, method, reference, paidAt: new Date(paidAt).toISOString() },
+        body: { amount: closesRest ? undefined : shownAmount, method, reference, paidAt: new Date(paidAt).toISOString(), operationId },
       }),
     onSuccess: (res) => {
       toast.success(res?.status === "PAID" ? "Payment recorded — bill is paid" : "Partial payment recorded")

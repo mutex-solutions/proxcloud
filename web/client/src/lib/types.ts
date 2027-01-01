@@ -319,6 +319,8 @@ export type Bill = {
   invoiceNumber?: string
   netAmount?: number
   grossAmount?: number
+  /** The tax lines of the invoice, added up. grossAmount - netAmount - taxAmount is rounding. */
+  taxAmount?: number
   unpaidGrossAmount?: number
   invoiceCurrency?: string
   createdAt?: string

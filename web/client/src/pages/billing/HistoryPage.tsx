@@ -325,6 +325,8 @@ function AccountCreditsTab({ bp }: { bp: string }) {
           const t = row.original
           if (t.status !== "SUCCESS" && t.status !== "REFUNDED") return null
           const creditNote = t.status === "REFUNDED"
+          // The API has no credit note until the gateway has confirmed the refund.
+          if (creditNote && (t.metadata as { refund?: { status?: string } } | undefined)?.refund?.status === "PENDING") return null
           return (
             <div className="text-right" onClick={(e) => e.stopPropagation()}>
               <Button

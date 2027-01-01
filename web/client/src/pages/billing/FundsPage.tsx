@@ -272,6 +272,9 @@ function DepositCard({
                 Deposit with new card
               </Button>
             </div>
+            <p className="text-xs text-muted-foreground">
+              The amount becomes account credit. Tax, if your account is charged any, is added to what the card pays.
+            </p>
             {!gw && gateways ? (
               <p className="text-xs text-muted-foreground">No payment gateway is configured for deposits.</p>
             ) : null}

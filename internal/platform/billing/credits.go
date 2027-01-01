@@ -164,6 +164,35 @@ func (r *Repo) SettledBillDeposits(ctx context.Context, from, to time.Time) ([]A
 	})
 }
 
+// RecentPayers maps each profile with a deposit that settled or a card that was stored between from and to, to the source
+// of an activation it can have waited for (ActivateOnPayment). The card itself counts, not its registration, which is
+// closed in a later write.
+func (r *Repo) RecentPayers(ctx context.Context, from, to time.Time) (map[string]string, error) {
+	out := map[string]string{}
+	settled := func() pgdoc.M {
+		return pgdoc.M{"status": "SUCCESS", "updatedAt": pgdoc.M{"$gt": from, "$lt": to}}
+	}
+	stored := pgdoc.M{"createdAt": pgdoc.M{"$gt": from, "$lt": to}}
+	byCard := settled() // a charge with a bill is no deposit
+	byCard["billId"] = pgdoc.M{"$exists": false}
+	for _, q := range []struct {
+		store  *pgdoc.Store
+		filter pgdoc.M
+		source string
+	}{{r.cards, stored, SourceCard}, {r.credits, settled(), SourceDeposit}, {r.collects, byCard, SourceDeposit}} {
+		rows, err := findTyped[struct {
+			BillingProfileID string `json:"billingProfileId"`
+		}](ctx, q.store, q.filter)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			out[row.BillingProfileID] = q.source
+		}
+	}
+	return out, nil
+}
+
 // collectBelowMinimum is the metadata.failure of a charge below what the gateway charges at all.
 const collectBelowMinimum = "below_minimum"
 

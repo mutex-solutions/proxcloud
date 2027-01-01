@@ -96,22 +96,18 @@ test("the summary strip shows a dash for figures that could not be read", async 
   await expect(page.getByRole("button", { name: "Deposit", exact: true })).toBeVisible()
 })
 
-for (const [status, net, gross, tax, rounding] of [
-  [undefined, 9.405, 10.25, "$0.85", "-$0.005"],
-  ["OPEN", 9.405, 10.25, "$0.85", "-$0.005"],
-  ["OPEN", -9.405, -10.25, "-$0.85", "$0.005"],
-  ["OPEN", 100.055, 109.06, "$9.01", "-$0.005"],
-  ["OPEN", 9.405, 9.41, "$0.00", "$0.005"],
-  ["SENT", 9.405, 10.26, "$0.85", "$0.005"],
-  ["SENT", -9.405, -10.26, "-$0.85", "-$0.005"],
-  ["PAID", 9.405, 10.26, "$0.85", "$0.005"],
-  ["PAID", 9.404999999, 10.25, "$0.85", "-$0.005"],
-  ["PAID", 100.055, 109.07, "$9.01", "$0.005"],
-  ["PAID", -9.405, -10.26, "-$0.85", "-$0.005"],
+for (const [currency, net, gross, taxAmount, tax, rounding] of [
+  ["USD", 9.405, 10.25, 0.85, "$0.85", "-$0.005"],
+  ["USD", -9.405, -10.26, -0.85, "-$0.85", "-$0.005"],
+  ["USD", 9.405, 9.41, 0, "$0.00", "$0.005"],
+  ["USD", 100.055, 109.07, 9.01, "$9.01", "$0.005"],
+  // A currency without cents: the total is whole, the rest of it is rounding and no tax.
+  ["JPY", 100.4, 100, 0, "¥0", "-¥0.40"],
+  ["JPY", 100.6, 101, 0, "¥0", "¥0.40"],
 ] as const) {
-  test(`${status ?? "Missing status"} bill tax and rounding match the PDF for ${net} net and ${gross} gross`, async ({ page }) => {
+  test(`bill tax and rounding match the PDF for ${net} net and ${gross} gross ${currency}`, async ({ page }) => {
     await page.addInitScript((bill) => { Object.assign(globalThis, { __mockBill: bill }) }, {
-      id: "discounted", status, invoiceCurrency: "USD", netAmount: net, grossAmount: gross,
+      id: "discounted", status: "SENT", invoiceCurrency: currency, netAmount: net, grossAmount: gross, taxAmount,
       items: [{ name: "Server", netAmount: 10.45 }], adjustments: [{ amount: net - 10.45 }],
     })
     await page.goto(`${base}/history/bills/discounted`)
@@ -119,6 +115,38 @@ for (const [status, net, gross, tax, rounding] of [
     await expect(page.getByText("Rounding", { exact: true }).locator("..")).toHaveText(`Rounding${rounding}`)
   })
 }
+
+test("the card dialog says what the card is charged before Pay", async ({ page }) => {
+  await page.goto(`${base}/funds`)
+  await page.getByLabel("Amount", { exact: true }).fill("100")
+  await page.getByRole("button", { name: "Deposit with new card" }).click()
+  const dialog = page.getByRole("dialog")
+  await expect(dialog.getByText("Your card is charged $110.00 (incl. tax). $100.00 of it becomes account credit.")).toBeVisible()
+  await expect(dialog.getByRole("button", { name: "Pay $110.00" })).toBeVisible()
+
+  // The unpaid amount of a bill has its tax already.
+  await page.goto(`${base}/history/bills/bill-2026-05`)
+  await page.getByRole("button", { name: "Pay with new card" }).click()
+  await expect(dialog.getByText("Your card is charged $563.20 (incl. tax).", { exact: true })).toBeVisible()
+  await expect(dialog.getByRole("button", { name: "Pay $563.20" })).toBeVisible()
+})
+
+test("a refunded deposit offers its credit note once the refund is confirmed", async ({ page }) => {
+  await page.addInitScript(() => {
+    const row = { status: "REFUNDED", amount: 25, grossAmount: 25, currency: "USD", createdAt: "2026-07-01T00:00:00Z" }
+    Object.assign(globalThis, { __mockDeposits: [
+      { ...row, id: "d-pending", externalId: "pi_pending", metadata: { refund: { status: "PENDING" } } },
+      { ...row, id: "d-done", externalId: "pi_done", metadata: { refund: { status: "SUCCEEDED" } } },
+      { ...row, id: "d-older", externalId: "pi_older" }] })
+  })
+  await page.goto(`${base}/history`)
+  await page.getByRole("tab", { name: "Account credits" }).click()
+  const note = (externalId: string) => page.getByRole("row", { name: externalId }).getByRole("button", { name: "Download credit note" })
+  await expect(note("pi_done")).toBeVisible()
+  await expect(note("pi_older")).toBeVisible()
+  await expect(page.getByRole("row", { name: "pi_pending" })).toBeVisible()
+  await expect(note("pi_pending")).toHaveCount(0)
+})
 
 // The issue and due dates are UTC days, as on the bill's PDF: the fixtures send at 00:30 UTC and are due at 00:00 UTC,
 // still the day before in Los Angeles, and create the bill on another day.

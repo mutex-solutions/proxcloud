@@ -29,15 +29,17 @@ type BillItemDto struct {
 }
 
 type BillDto struct {
-	ID                        string                             `json:"id,omitempty"`
-	Status                    string                             `json:"status,omitempty"`
-	Items                     []BillItemDto                      `json:"items"`
-	BillingCycle              *pricing.BillBillingCycle          `json:"billingCycle,omitempty"`
-	InvoiceNumber             string                             `json:"invoiceNumber,omitempty"`
-	InvoiceCurrency           string                             `json:"invoiceCurrency,omitempty"`
-	BillingProfileID          string                             `json:"billingProfileId,omitempty"`
-	GrossAmount               json.Number                        `json:"grossAmount"`
-	NetAmount                 json.Number                        `json:"netAmount"`
+	ID               string                    `json:"id,omitempty"`
+	Status           string                    `json:"status,omitempty"`
+	Items            []BillItemDto             `json:"items"`
+	BillingCycle     *pricing.BillBillingCycle `json:"billingCycle,omitempty"`
+	InvoiceNumber    string                    `json:"invoiceNumber,omitempty"`
+	InvoiceCurrency  string                    `json:"invoiceCurrency,omitempty"`
+	BillingProfileID string                    `json:"billingProfileId,omitempty"`
+	GrossAmount      json.Number               `json:"grossAmount"`
+	NetAmount        json.Number               `json:"netAmount"`
+	// TaxAmount is the sum of the tax lines on the PDF. Gross less net less tax is the PDF's rounding.
+	TaxAmount                 json.Number                        `json:"taxAmount"`
 	UnpaidGrossAmount         json.Number                        `json:"unpaidGrossAmount"`
 	AppliedAccountCredits     []pricing.AppliedAccountCredit     `json:"appliedAccountCredits,omitempty"`
 	CollectedAmounts          []pricing.AppliedCollectedCredit   `json:"collectedAmounts,omitempty"`
@@ -75,12 +77,16 @@ func ToBillDto(profile *BillingProfile, bill *pricing.Bill, rates []pricing.TaxR
 	}
 	// The gross is rounded to what a card charge in the currency can carry, as settlement rounds it,
 	// so the invoice's total and tax equal what the card is charged.
-	taxBase := pricing.BillTaxBase(bill.Status, netBase)
-	grossAmount := pricing.ChargeableAmount(pricing.CalculateGrossAmount(rate.Mul(taxBase), rates), currency)
+	taxBase := rate.Mul(pricing.BillTaxBase(bill.Status, netBase))
+	grossAmount := pricing.ChargeableAmount(pricing.CalculateGrossAmount(taxBase, rates), currency)
+	taxAmount := decimal.Zero
+	for _, line := range taxAmounts(taxBase, rates, grossAmount.Sub(taxBase)) {
+		taxAmount = taxAmount.Add(line.Round(pdfPlaces))
+	}
 
 	unpaid := decimal.Zero
 	if bill.Status == pricing.BillStatusSent {
-		unpaid = unpaidGross(bill, rates, rate, currency)
+		unpaid = UnpaidGross(bill, rates, rate, currency)
 	}
 
 	// Items, adjustments and applied credits are stored in the base currency; the net and gross above are in the profile's. Every amount
@@ -140,6 +146,7 @@ func ToBillDto(profile *BillingProfile, bill *pricing.Bill, rates []pricing.TaxR
 		BillingProfileID:          bill.BillingProfileID,
 		GrossAmount:               num(grossAmount),
 		NetAmount:                 num(netAmount),
+		TaxAmount:                 num(taxAmount),
 		UnpaidGrossAmount:         num(unpaid),
 		AppliedAccountCredits:     accountCredits,
 		CollectedAmounts:          collected,
@@ -152,12 +159,57 @@ func ToBillDto(profile *BillingProfile, bill *pricing.Bill, rates []pricing.TaxR
 	}, nil
 }
 
-// unpaidGross is what is left to pay on an issued bill, tax included, as a card is charged for it (CollectService),
-// the mail asks for it (amountDue) and a recorded payment settles it (RecordManualPayment):
-// the unpaid net in the profile's currency, taxed, rounded to what a charge in that currency can carry.
-func unpaidGross(bill *pricing.Bill, rates []pricing.TaxRate, rate decimal.Decimal, currency string) decimal.Decimal {
-	net := rate.Mul(pricing.GetUnpaidAmountBillProductCurrency(bill))
-	return pricing.ChargeableAmount(pricing.CalculateGrossAmount(net, rates), currency)
+// UnpaidGross is what is left to pay on an issued bill, tax included, as a card is charged for it (CollectService,
+// AddFundsService), the mail asks for it (amountDue) and a recorded payment settles it (RecordManualPayment):
+// owedGross, rounded to what a charge in the profile's currency can carry.
+func UnpaidGross(bill *pricing.Bill, rates []pricing.TaxRate, rate decimal.Decimal, currency string) decimal.Decimal {
+	return pricing.ChargeableAmount(owedGross(bill, rates, rate, currency), currency)
+}
+
+// owedGross is the unpaid gross in 2 decimals, before it is rounded to whole units. After payments it is the gross of what
+// they and the rest pay together, less the gross received: a tax on the rounded rest alone asks for a cent more or less
+// (50 received of 110 leaves 54.55 net, which taxes to 60.01). Where the received gross does not match the net it paid
+// (an overpayment that became credit, another rate or currency, a payment stored without its gross), the rest is taxed.
+func owedGross(bill *pricing.Bill, rates []pricing.TaxRate, rate decimal.Decimal, currency string) decimal.Decimal {
+	unpaid := pricing.GetUnpaidAmountBillProductCurrency(bill)
+	taxed := pricing.CalculateGrossAmount(rate.Mul(unpaid), rates)
+	if len(bill.CollectedAmounts) == 0 || !unpaid.IsPositive() {
+		return taxed
+	}
+	net, received := unpaid, decimal.Zero
+	for _, c := range bill.CollectedAmounts {
+		if c.Amount == nil || c.GrossAmount == nil || c.InvoiceCurrency != currency || c.ExchangeRate != nil && !c.ExchangeRate.Equal(rate) {
+			return taxed
+		}
+		net, received = net.Add(*c.Amount), received.Add(*c.GrossAmount)
+	}
+	owed := decimal.Max(pricing.CalculateGrossAmount(rate.Mul(net), rates).Sub(received), decimal.Zero)
+	// What rounding can do: a cent of net and one unit of the currency for each payment.
+	cent := pricing.CalculateGrossAmount(rate.Mul(decimal.New(1, -2)), rates).Add(decimal.New(1, -pricing.ChargeExponent(currency)))
+	if owed.Sub(taxed).Abs().GreaterThan(cent.Mul(decimal.NewFromInt(int64(len(bill.CollectedAmounts))))) {
+		return taxed
+	}
+	return owed
+}
+
+// outstandingNet is the net a bill still owes, in the base currency. Before 0.20.0 payments that made up the invoice total
+// could leave a cent of net open (45.45 and 54.54 of 100 for 50 and 60 of 110). Such a bill is paid: the gross received on
+// it, at the rate it was received at, leaves nothing to pay. A rest that nobody paid counts, also where its currency shows
+// it as 0 (0.30 JPY).
+func outstandingNet(bill *pricing.Bill, rates []pricing.TaxRate) decimal.Decimal {
+	unpaid := pricing.GetUnpaidAmountBillProductCurrency(bill)
+	if len(bill.CollectedAmounts) == 0 || !unpaid.IsPositive() {
+		return unpaid
+	}
+	first, rate := bill.CollectedAmounts[0], decimal.NewFromInt(1)
+	if first.ExchangeRate != nil {
+		rate = *first.ExchangeRate
+	}
+	// A rest whose own gross rounds to nothing at this rate proves no payment.
+	if pricing.CalculateGrossAmount(rate.Mul(unpaid), rates).IsPositive() && owedGross(bill, rates, rate, first.InvoiceCurrency).IsZero() {
+		return decimal.Zero
+	}
+	return unpaid
 }
 
 // PayableAmount is what is left to pay, tax included, on the issued bills among a profile's `bills`: the sum of the
@@ -178,7 +230,7 @@ func PayableAmount(profile *BillingProfile, bills []pricing.Bill, taxes TaxTable
 		if err != nil {
 			return decimal.Zero, currency, err
 		}
-		total = total.Add(unpaidGross(b, taxes.ForBill(profile, b, now), rate, currency))
+		total = total.Add(UnpaidGross(b, taxes.ForBill(profile, b, now), rate, currency))
 	}
 	return total, currency, nil
 }

@@ -3,6 +3,13 @@
 // throws ApiError on errors so callers only ever see `data`.
 import { config } from "./config"
 
+// Names one action of an operator, so that a request sent again does not do it twice. crypto.randomUUID needs a secure
+// context, which a console served over plain HTTP does not have; getRandomValues works in both.
+export function newOperationId(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID()
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("")
+}
+
 export type Paging = { limit: number; offset: number; total: number }
 export type Envelope<T> = {
   data?: T

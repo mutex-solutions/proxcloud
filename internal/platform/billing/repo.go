@@ -392,26 +392,23 @@ func (r *Repo) AccountCreditTransactionByID(ctx context.Context, id string) (*Ac
 	return &doc, nil
 }
 
-// ListAccountCreditTransactions returns a profile's SUCCESS/FAILED account-credit transactions,
-// newest first (same status filter as collect: PENDING/CANCELLED excluded). Typed
-// (money → decimal codec).
+// customerDeposits is what a customer's history lists: the deposits that went through or failed, and the refunded ones,
+// whose credit note is downloaded there.
+func customerDeposits(bpID string) pgdoc.M {
+	return pgdoc.M{"billingProfileId": bpID, "status": pgdoc.M{"$in": []string{"SUCCESS", "FAILED", "REFUNDED"}}}
+}
+
+// ListAccountCreditTransactions returns a profile's account-credit transactions (customerDeposits), newest first.
+// Typed (money → decimal codec).
 func (r *Repo) ListAccountCreditTransactions(ctx context.Context, bpID string) ([]AccountCreditTransaction, error) {
-	filter := pgdoc.M{
-		"billingProfileId": bpID,
-		"status":           pgdoc.M{"$in": []string{string(pricing.CollectTransactionStatusSuccess), string(pricing.CollectTransactionStatusFailed)}},
-	}
-	return findTyped[AccountCreditTransaction](ctx, r.credits, filter,
+	return findTyped[AccountCreditTransaction](ctx, r.credits, customerDeposits(bpID),
 		pgdoc.Sort(pgdoc.DescK("createdAt", pgdoc.KTime)))
 }
 
 // ListAccountCreditTransactionsPage is the keyset-paged variant of ListAccountCreditTransactions
 // (same status filter, cursor on _id / newest-first).
 func (r *Repo) ListAccountCreditTransactionsPage(ctx context.Context, bpID string, p paging.Params) ([]AccountCreditTransaction, *string, *string, error) {
-	filter := pgdoc.M{
-		"billingProfileId": bpID,
-		"status":           pgdoc.M{"$in": []string{string(pricing.CollectTransactionStatusSuccess), string(pricing.CollectTransactionStatusFailed)}},
-	}
-	return paging.Keyset(ctx, r.credits, filter, p, func(t AccountCreditTransaction) string { return t.ID })
+	return paging.Keyset(ctx, r.credits, customerDeposits(bpID), p, func(t AccountCreditTransaction) string { return t.ID })
 }
 
 // AllAccountCreditTransactionsByProfile — a profile's account-credit transactions, newest first

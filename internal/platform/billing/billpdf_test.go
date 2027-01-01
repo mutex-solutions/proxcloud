@@ -2,6 +2,7 @@ package billing
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -436,5 +437,38 @@ func TestCollectReceiptPDF(t *testing.T) {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("receipt missing %q", want)
 		}
+	}
+}
+
+// The tax and the rounding that the bill page shows (gross less net less tax) are the PDF's lines, in whole units too.
+func TestToBillDto_TaxIsThePDFs(t *testing.T) {
+	two := []pricing.TaxRate{
+		{Name: "VAT", RateLevels: []pricing.TaxLevel{{Level: 1, Percentage: 10}}},
+		{Name: "Levy", RateLevels: []pricing.TaxLevel{{Level: 1, Percentage: 5}}},
+	}
+	for _, c := range []struct {
+		currency, net string
+		rates         []pricing.TaxRate
+		tax, rounding string
+		cells         []string
+	}{
+		{"JPY", "100.40", nil, "0", "-0.4", []string{"Subtotal", "100.40 JPY", "Rounding", "-0.40 JPY", "Total", "100.00 JPY"}},
+		{"JPY", "100.60", nil, "0", "0.4", []string{"Subtotal", "100.60 JPY", "Rounding", "0.40 JPY", "Total", "101.00 JPY"}},
+		{"JPY", "100.40", gst9, "8.6", "0", []string{"GST 9%", "8.60 JPY", "Total", "109.00 JPY"}},
+		{"USD", "100.33", two, "15.05", "0", []string{"VAT 10%", "10.03 USD", "Levy 5%", "5.02 USD", "Total", "115.38 USD"}},
+	} {
+		bill := goldenBill(pricing.BillStatusSent, c.net)
+		bill.InvoiceCurrency = c.currency
+		dto, err := ToBillDto(&BillingProfile{Currency: c.currency}, bill, c.rates, c.currency, pricing.NewExchanger(nil), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := func(n json.Number) decimal.Decimal { return decimal.RequireFromString(n.String()) }
+		rounding := d(dto.GrossAmount).Sub(d(dto.NetAmount)).Sub(d(dto.TaxAmount))
+		if dto.TaxAmount.String() != c.tax || rounding.String() != c.rounding {
+			t.Errorf("%s %s: tax %s, rounding %s; want %s and %s", c.net, c.currency, dto.TaxAmount, rounding, c.tax, c.rounding)
+		}
+		out, _ := renderBill(t, bill, IssuerInfo{}, c.rates)
+		checkBillCells(t, out, c.cells...)
 	}
 }
