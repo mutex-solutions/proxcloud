@@ -67,6 +67,9 @@ api:
     serviceMonitor:
       enabled: false     # Requires the Prometheus Operator ServiceMonitor CRD.
       labels: {}         # Extra labels for your Prometheus serviceMonitorSelector.
+    prometheusRule:
+      enabled: false     # The alerts of files/monitoring/alerts.yaml. Requires the Prometheus Operator PrometheusRule CRD.
+      labels: {}         # Extra labels for your Prometheus ruleSelector.
   tracing:
     endpoint: ""         # OTLP HTTP/protobuf base URL, without credentials. Empty disables tracing.
     headersSecret: ""    # Optional Secret with key headers (OTEL_EXPORTER_OTLP_HEADERS).

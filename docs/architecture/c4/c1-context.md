@@ -73,7 +73,7 @@ flowchart LR
   pve -->|"NFS, SMB, iSCSI"| nas
   pc -->|"PromQL traffic counters"| prom
   scraper -->|"private GET /metrics, bearer"| pc
-  projectProm -->|"HTTPS, project token, resource states"| pc
+  projectProm -->|"HTTPS, project token, states and load of one project"| pc
   pc -.->|"OTLP/HTTP traces, opt-in"| otlp
   dns -->|"hostnames and TLS"| pc
   reg -->|"images and charts"| pc
@@ -109,8 +109,8 @@ flowchart LR
 | S3 store: RustFS | Tenant buckets and internal backups on sites without Ceph. | Implemented |
 | TrueNAS NAS | Capacity storage for Proxmox (NFS, SMB, iSCSI) and tenant file shares created through the TrueNAS WebSocket API. | Implemented (iSCSI not used) |
 | Prometheus-compatible metrics | Optional per-provider source for per-VM network traffic counters, used to bill traffic. Proxmox providers default to their own public-NIC counters instead. | Implemented |
-| Operator's Prometheus | Scrapes [operator metrics](../../monitoring.md#operator-metrics) from each API replica on its private listener with a dedicated bearer. Independent of traffic billing. | Implemented; off by default |
-| Customer's Prometheus | Scrapes [project metrics](../../api.md#project-metrics) over HTTPS with a project token. This free, optional read is separate from traffic billing. | Implemented |
+| Operator's Prometheus | Scrapes [operator metrics](../../monitoring.md#operator-metrics) from each API replica on its private listener with a dedicated bearer. The repository ships the scrape job, [alert rules](../../monitoring.md#alerts) and a Grafana dashboard for it; ProxCloud runs no Prometheus of its own. Independent of traffic billing. | Implemented; off by default |
+| Customer's Prometheus | Scrapes [project metrics](../../api.md#project-metrics) over HTTPS with a project token. This free, optional read is separate from traffic billing. | Implemented; off by default |
 | Operator's OTLP backend | Receives [traces](../../monitoring.md#traces) over HTTP/protobuf from API replicas for requests, provider calls and durable create attempts. | Implemented; off by default |
 | DNS and ACME | Hostnames and TLS certificates for the portal, the API and Keycloak, provided by the hosting cluster (the chart renders the routes, not the certificates). The sandbox domain's wildcard certificate comes from an ACME CA through cert-manager on the services cluster (or a Secret the operator provides). | Implemented |
 | PowerDNS Authoritative | Tenant DNS zones and records over its HTTP API, owned through the zone's account field. All writes to records go through one component that locks the zone (C3, "DNS names"). An operator's connection test also asks the provider's name servers for one zone's SOA over TCP 53. The sandbox domain's zone: installer stage 56 writes its wildcard record and a TSIG key that may update that zone alone, which cert-manager on the services cluster uses for the DNS-01 challenge (RFC2136). | Implemented |

@@ -320,10 +320,14 @@ continuity disk on a single pinned API replica.
 
 [Monitoring](../../monitoring.md#switch-it-on) is opt-in on both deployments.
 Helm adds a headless Service for per-pod scrapes, a NetworkPolicy for scraper peers
-and optionally a ServiceMonitor. Compose publishes TCP 9464 on a specified host
+and optionally a ServiceMonitor and a PrometheusRule with the
+[alerts](../../monitoring.md#alerts). Compose publishes TCP 9464 on a specified host
 address with mandatory TLS, outside Traefik. Both take the bearer and OTLP headers
 from Kubernetes Secrets or API-only environment files. Trace export to the operator's
 collector and customer scrapes on the regular API are independent of this listener.
+The scrape job and the Grafana dashboard are in `deploy/monitoring`, the alert rules in the
+chart (`files/monitoring/alerts.yaml`), one file for every kind of install. `promtool` plays
+the rules in CI, and a test compares every name in them with what the API reports.
 
 `vm-export-tools.yml` builds the image the VM export containers run from
 (`images/vm_export/tools/Containerfile`) and pushes it to GHCR under one tag it never replaces,

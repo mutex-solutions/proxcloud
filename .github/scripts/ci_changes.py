@@ -73,6 +73,8 @@ RULES = (
     # Helm examples and API commands in these are run by deploy/tests/test_compose_production.py, a step of go-test.
     ("docs", r"docs/(api|update-check|dns-providers|github-app-registration)\.md$", ("go_test",)),
     ("docs", r"docs/releases/|(CHANGELOG|SECURITY)\.md$", ("installer",)),
+    # deploy/tests/test_monitoring.py wants an entry for each alert in it.
+    ("docs", r"docs/monitoring\.md$", ("installer",)),
     # A release pull request (it adds docs/releases/vX.Y.Z.md) always runs the real-guest load balancer tests.
     ("docs", r"docs/releases/", ("go_guest",)),
     # Go. The installer job runs too: its script tests read Go sources (images/tests, release policy).

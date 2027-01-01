@@ -1,9 +1,18 @@
 # Monitoring ProxCloud
 
+ProxCloud brings no Prometheus, Grafana or trace store. It gives yours something to read, in three parts that are
+independent of each other and off by default:
+
+| Part | For whom | What it tells |
+|---|---|---|
+| [Operator metrics](#operator-metrics) | You | Whether the portal answers, charges and meters. With [alerts](#alerts) and a [dashboard](#dashboard). |
+| [Traces](#traces) | You | Where the time of one request or create goes. |
+| [Project metrics](api.md#project-metrics) | Your customers | The states and the load of the resources in their own project, for their own Prometheus. |
+
+Start with the operator metrics: switch them on, check the targets, load the alerts, then import the dashboard.
+
 ## Switch it on
 
-Operator metrics, [traces](#traces) and [project metrics](api.md#project-metrics)
-are independent and off by default. Use your own Prometheus and OTLP collector.
 For operator metrics, make a bearer in a private directory. It must not include
 an ending newline, even in a Kubernetes Secret:
 
@@ -49,6 +58,9 @@ api:
     serviceMonitor:
       enabled: true
       labels: {release: monitoring}
+    prometheusRule:
+      enabled: true
+      labels: {release: monitoring}
   tracing:
     endpoint: https://collector.example.org:4318
     headersSecret: collector-headers
@@ -65,15 +77,18 @@ api:
    you need no headers or the system already trusts the collector.
 4. Follow the chart's [upgrade procedure](../deploy/charts/proxcloud/README.md#upgrading)
    with your updated values. The separate headless Service exposes each pod as
-   a target. With Prometheus Operator, install the ServiceMonitor CRD first and
-   match the monitor's namespace and labels to your Prometheus selectors. The
-   monitor reads the bearer from the same Secret, verifies the Service name
-   over TLS and limits each scrape to 20,000 samples. Without the Operator,
-   omit `serviceMonitor` and [scrape each replica](#scrape-each-replica) using
-   the Service endpoints and `tls_config.server_name` set to that name.
+   a target. With Prometheus Operator, install the ServiceMonitor and
+   PrometheusRule CRDs first and match the namespace and labels of both to your
+   Prometheus selectors. The monitor reads the bearer from the same Secret,
+   verifies the Service name over TLS and limits each scrape to 20,000 samples.
+   It names the job `proxcloud-api` and gives each series the label `site` with
+   the namespace of the release. `prometheusRule` loads the [alerts](#alerts).
+   Without the Operator, omit both and [scrape each replica](#scrape-each-replica)
+   using the Service endpoints and `tls_config.server_name` set to that name.
 5. In Prometheus **Targets**, check that every ready API pod is **UP** and
    that `proxcloud_build_info` returns `1` for each. A timeout usually means
    the scraper does not match the peers. No targets? Check the monitor selectors.
+   Then import the [dashboard](#dashboard).
 
 ### Docker Compose
 
@@ -101,6 +116,7 @@ api:
    [scrape example](#scrape-each-replica) with this host's private target on
    port 9464, the token file and the issuing CA. Reload Prometheus and check
    that `up{job="proxcloud-api"}` and `proxcloud_build_info` both return `1`.
+   Then load the [alerts](#alerts) and import the [dashboard](#dashboard).
 
 ### Rotate, disable or roll back
 
@@ -156,25 +172,20 @@ changing settings, including when rotating the token or clearing the address.
 ### Scrape each replica
 
 Use a separate target per replica, not a load-balanced address. Counters and
-histograms belong to the process that handled the work. For example:
+histograms belong to the process that handled the work. The job is ready in
+[`deploy/monitoring/scrape.yaml`](../deploy/monitoring/scrape.yaml), with a variant for
+Kubernetes without the Operator. Copy the file to your Prometheus and change the
+targets, the files of the token and the CA, and `server_name`:
 
 ```yaml
-scrape_configs:
-  - job_name: proxcloud-api
-    scheme: https
-    metrics_path: /metrics
-    scrape_interval: 30s
-    scrape_timeout: 10s
-    authorization:
-      type: Bearer
-      credentials_file: /etc/prometheus/proxcloud/token
-    tls_config:
-      ca_file: /etc/prometheus/proxcloud/ca.pem
-    static_configs:
-      - targets: ["api-1.example.com:9464", "api-2.example.com:9464"]
+# prometheus.yml
+scrape_config_files: [/etc/prometheus/proxcloud/scrape.yaml]
 ```
 
-Replace the targets and CA file with yours. Keep certificate verification on.
+Keep certificate verification on. `server_name` is for certificates that have one
+name in common; remove the line when each certificate has the name of its own target.
+Keep the job name `proxcloud-api`: the alerts and the dashboard look for it. The label
+`site` tells portals apart when one Prometheus watches several, so give each its own.
 Check that `up{job="proxcloud-api"}` is `1` for every target. A `401` means
 the bearer is missing or incorrect. Other paths and methods return `404`.
 Each listener allows two concurrent scrapes with a ten-second timeout. Scrapes
@@ -255,6 +266,140 @@ No reading calls a provider, looks at finished jobs, or changes a charge.
 so a job can return and still have failed at its work. The metering clock is not
 proof of a good sample either: the first failed sample of a new provider starts
 it too. [Metering staleness](billing.md#metering-staleness) describes the rule.
+
+## Alerts
+
+The rules are in [`alerts.yaml`](../deploy/charts/proxcloud/files/monitoring/alerts.yaml). With Helm and the
+Prometheus Operator, `api.metrics.prometheusRule.enabled` loads them. Everywhere else copy the file to your
+Prometheus, name it and reload:
+
+```yaml
+# prometheus.yml
+rule_files: [/etc/prometheus/proxcloud/alerts.yaml]
+```
+
+The page **Alerts** of Prometheus then lists nine rules in the group `proxcloud`. Prometheus only evaluates them;
+your Alertmanager tells people. Each alert has the label `severity` (`critical`: act now, money or the whole portal is
+at stake; `warning`: act today), a `summary` and a `runbook` with the first thing to look at. This example calls
+somebody for a critical alert, sends the others to a chat, and holds back the warning when the same alert is critical:
+
+```yaml
+# alertmanager.yml
+route:
+  receiver: chat
+  group_by: [alertname, site]
+  routes:
+    - matchers: [severity="critical"]
+      receiver: on-call
+      repeat_interval: 1h
+inhibit_rules:
+  - source_matchers: [severity="critical"]
+    target_matchers: [severity="warning"]
+    equal: [alertname, site, provider_id]
+receivers:
+  - name: chat
+    webhook_configs: [{url_file: /etc/alertmanager/chat-url}]
+  - name: on-call
+    webhook_configs: [{url_file: /etc/alertmanager/on-call-url}]
+```
+
+To see that a message arrives, stop the scrape for a while (a wrong target is enough): `ProxCloudAbsent` comes after
+about five minutes and clears when the target is right again.
+
+An alert about metering or charges needs a replica with the scheduled jobs on
+(`PROXCLOUD_JOBS_SCHEDULER_ENABLED`). With the scheduler off everywhere these series do not exist and the alerts stay
+quiet, because nothing is meant to be charged. A new site gets ten minutes for its first charge.
+
+### ProxCloudAbsent
+
+**Critical, after 5 minutes.** No replica of a site reports metrics. Either the portal is down or only the scrape is
+broken; until it is repaired no other alert can fire.
+
+*First look:* open the console. If it does not answer, look at the API containers and their logs. If it does, read the
+error on the **Targets** page of Prometheus: `401` is the token, a timeout the network, a TLS error the certificate or
+`server_name`. *Clears* with the next good scrape of any replica. One replica of several that is gone does not fire:
+the dashboard shows how many answer. If one Prometheus watches several sites and finds its targets by itself, a site
+whose targets have all disappeared is not noticed; list the targets of such sites by hand.
+
+### ProxCloudHighErrorRate
+
+**Warning, after 10 minutes.** More than 5 % of the requests from outside get a `5xx` answer, at more than one request a
+second.
+
+*First look:* **Server errors by route** on the dashboard, then the failed requests of that path in the API log. If all
+routes fail, look at the database first. *Clears* when the share over five minutes is at 5 % or below.
+
+### ProxCloudDatabaseDown
+
+**Critical, after 2 minutes.** No replica can open a new connection to the primary database. The portal cannot charge,
+and customers see errors. One replica that still can keeps the alert quiet: look at the network of the others.
+
+*First look:* does PostgreSQL run, and has it connections and disk space left? Then the network between the two.
+*Clears* with the first connection, tried every 30 seconds.
+
+### ProxCloudDatabasePoolFull
+
+**Warning, after 10 minutes.** One replica, named in the label `instance`, uses more than 90 % of its connections.
+Requests and jobs begin to wait for one.
+
+*First look:* long queries and waits for locks of that replica in `pg_stat_activity`. Only when there are none, raise
+the [size of the pool](configuration.md). *Clears* when the use drops to 90 %.
+
+### ProxCloudMeteringStale
+
+**Warning at 15 minutes, critical at 25.** The servers of a provider, or of one project on it, were not metered for that
+long. After 30 minutes they are [no longer billed](billing.md#metering-staleness), and that time is never billed later.
+
+*First look:* open the provider in the operator console. It names the projects that wait and the cause, such as a locked
+VM or an offline node. If all projects wait, check that the API reaches Proxmox and that `pveStateSync` runs. The label
+`provider_id` is in the address of the provider's page, and the dashboard has the names. *Clears* with the next good
+sample, taken every minute.
+
+### ProxCloudChargeNotRunning
+
+**Critical, after 2 minutes.** No replica has finished the charge of a minute for over 10 minutes, or five charges
+within 10 minutes could not hand over their work.
+
+*First look:* `charge job` and `scheduled job` in the log of every replica. Then the database, which holds the lock of
+the job and its queue, or your external rating service. *Clears* with the next charge that runs, and after failures
+when fewer than five are left in the last 10 minutes.
+
+### ProxCloudBillingJobsDead
+
+**Critical, after 5 minutes.** Charge jobs gave up. Each holds back the invoice of its customer until somebody acts.
+
+*First look:* the error of each job in the [status of the durable jobs](durable-jobs.md#status-selftest-and-replay).
+Repair the cause, then replay the job. Never delete one. *Clears* when none is left.
+
+### ProxCloudJobsWaiting
+
+**Warning, after 5 minutes.** A create of a server, a load balancer or an image, or a charge, has been due for over 15
+minutes and no worker took it. The label `kind` says which.
+
+*First look:* **Durable jobs** on the dashboard. Jobs that wait while none runs mean that the workers fail: read the API
+log. If jobs run, all workers are busy: find out what they wait for. *Clears* when the oldest job is taken.
+
+## Dashboard
+
+Import [`deploy/monitoring/dashboard.json`](../deploy/monitoring/dashboard.json) in Grafana (**Dashboards**, **New**,
+**Import**) or put it into a folder that Grafana provisions. Choose your Prometheus under **Data source** at the top and,
+if it watches several portals, the **Site**. It shows one site at a time, so that a portal that works never hides
+another that has stopped. The list of sites is empty when no target has the label `site`; the dashboard then shows them all.
+
+The first row says whether the portal works: replicas, versions, failed requests, the time since the last charge, the
+oldest metering clock and the charges that gave up. The rows below show the API, the jobs, each provider by name, the
+database and the process. A value that the API does not report reads **not reported** and never `0`: no scheduled jobs,
+no charge since the replicas started, a reading that failed or a provider that has no sample yet.
+
+The dashboard and the alerts hold nothing of a customer. Only the names and regions of your providers are in them.
+
+## Prove it on a lab
+
+`test/observability-drill` checks all of this page on a test installation with two API replicas: the switches, the
+listener, the facts against the database, an alert that fires and clears, the traces of a create, the project metrics
+and that no charge depends on them. It makes its own server, project and tokens and removes them. Its
+[README](../test/observability-drill/README.md) says what it needs. Never run it on a site with customers: it blocks a
+provider and restarts the API.
 
 ## Traces
 

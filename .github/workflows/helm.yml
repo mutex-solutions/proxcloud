@@ -57,6 +57,7 @@ on:
       # The chart's tests render the values that these pages show.
       - 'web/*/src/docs/content/**'
       - 'docs/cloud-integration.md'
+      - 'docs/monitoring.md'
       - 'docs/postgres-jobs-migration.md'
       - 'installer/**'
 

@@ -336,6 +336,17 @@ class PortalChart(unittest.TestCase):
         endpoint, = monitor["endpoints"]
         self.assertEqual(endpoint["scheme"], "http")
         self.assertNotIn("tlsConfig", endpoint)
+        # The alerts and the dashboard look for these, as scrape.yaml sets them.
+        self.assertEqual({r["targetLabel"]: r["replacement"] for r in endpoint["relabelings"]}, {"job": "proxcloud-api", "site": "pc-test"})
+
+    def test_monitoring_rules_are_the_shipped_file(self):
+        metrics = {"enabled": True, "existingSecret": "scrape-token"}
+        plain = test_durable_jobs.render({"api": {"metrics": metrics}})
+        docs = test_durable_jobs.render({"api": {"metrics": {**metrics, "prometheusRule": {"enabled": True, "labels": {"release": "monitoring"}}}}})
+        rule, = (d for d in docs if d["kind"] == "PrometheusRule")
+        self.assertEqual([d for d in docs if d != rule], plain)
+        self.assertEqual(rule["metadata"]["labels"]["release"], "monitoring")
+        self.assertEqual(rule["spec"], yaml.safe_load((CHART / "files/monitoring/alerts.yaml").read_text()))
 
     def test_monitoring_volumes_can_be_the_only_mount(self):
         for name, api in (("metrics-tls", {"metrics": {"enabled": True, "existingSecret": "scrape-token", "tlsSecret": "scrape-tls"}}),
@@ -416,6 +427,7 @@ class PortalChart(unittest.TestCase):
                 ({"metrics": {"enabled": True}}, "api.metrics.existingSecret"),
                 ({"metrics": {"enabled": "false"}}, "api.metrics.enabled"),
                 ({"metrics": {**metrics, "serviceMonitor": {"enabled": "false"}}}, "api.metrics.serviceMonitor.enabled"),
+                ({"metrics": {**metrics, "prometheusRule": {"enabled": "false"}}}, "api.metrics.prometheusRule.enabled"),
                 ({"projectMetrics": {"enabled": "false"}}, "api.projectMetrics.enabled"),
                 ({"tracing": {"headersSecret": "collector"}}, "api.tracing.endpoint"),
                 ({"tracing": {"caSecret": "collector-ca"}}, "api.tracing.endpoint"),

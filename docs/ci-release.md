@@ -63,7 +63,7 @@ counts under both names and a deleted file under its own) and matches them again
 |---|---|---|---|
 | Documentation: `docs/**/*.md`, root `*.md`, `LICENSE` | `rebrand-gate` | none | none |
 | Brand images: `docs/assets/brand/*.svg`, `docs/assets/brand/*.png` | `rebrand-gate` | none | none |
-| Documentation a test reads: `CHANGELOG.md`, `SECURITY.md` | `installer`, `rebrand-gate` | none | none |
+| Documentation a test reads: `CHANGELOG.md`, `SECURITY.md`, `docs/monitoring.md` | `installer`, `rebrand-gate` | none | none |
 | `docs/releases/**` (a release pull request) | `installer`, `go-guest`, `rebrand-gate` | none | none |
 | `docs/managed-services.md`, `docs/proxmox-permissions.md`, `docs/vm-artifact-publishing.md`, `docs/billing.md`, `docs/update-check.md` | `go-test`, `rebrand-gate` | none | none |
 | `docs/examples/vault-kubernetes-eso.yaml` (a Go test reads it) | `go-test`, `rebrand-gate` | none | none |
@@ -495,6 +495,14 @@ of its own below `DRILL_DIR` (or the temporary directory) with a cluster whose n
   fails when it is more than the chart allows on a machine with a system disk of 40 GiB. The backup took 8.6 of its 9 GiB,
   the restore 13.3 of its 20 GiB.
 - **Not in it**: ArgoCD itself (helm merges, prunes and stops at a refusal as its sync does), Proxmox storage, a load balancer.
+
+### The monitoring drill
+
+`bash test/observability-drill/run.sh` proves the operator metrics, the alerts, the traces and the project metrics on a test
+installation with two API replicas ([its README](../test/observability-drill/README.md)). No workflow runs it: run it by hand
+before a release that changes them. The `installer` job tests the script against a lab that the test plays. The same job runs
+`deploy/tests/test_monitoring.py`, which checks the scrape job, the alerts and the dashboard with `promtool` of the Prometheus
+image that the drill pins.
 
 ### The nightly run
 
