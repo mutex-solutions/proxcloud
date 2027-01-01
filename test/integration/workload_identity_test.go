@@ -842,9 +842,14 @@ func TestWorkloadTokenLimits(t *testing.T) {
 	limited("one address", 60, func(int) (int, string) { return f.postFrom("192.0.2.1:1", empty) })
 	f.want("owner", "DELETE", f.path(account)+"/workloads/"+rule.ID, "", 200)
 	rule = f.rule(account)
-	limited("one rule", 30, func(i int) (int, string) {
-		return f.postFrom(fmt.Sprintf("192.0.2.%d:1", 10+i), exchangeForm(rule.Audience, "garbage"))
+	limited("one rule from one address", 30, func(int) (int, string) {
+		return f.postFrom("192.0.2.2:1", exchangeForm(rule.Audience, "garbage"))
 	})
+	// The audience is no secret: whoever knows it does not use up the limit of the workload itself.
+	if _, err := f.db.C("access_tokens").DeleteByID(t.Context(), "workload-0"); err != nil {
+		t.Fatal(err)
+	}
+	f.exchange(rule, nil)
 }
 
 // At most four reviews at once at one cluster: the others wait their turn and succeed.

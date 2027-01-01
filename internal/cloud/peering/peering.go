@@ -149,6 +149,52 @@ func (r *Repo) locked(ctx context.Context, id string, fn func(ctx context.Contex
 	})
 }
 
+// keeps reports whether the row stands when p asks for its pair: Request replaces only a pending row that the requester
+// may refresh or correct. p.Requester is sorted.
+func (old Peering) keeps(p Peering, now time.Time) bool {
+	same := old.Requester.equal(p.Requester) && old.Accepter.ProjectID == p.Accepter.ProjectID && now.Before(old.ExpiresAt)
+	sameRequester := old.Requester.NetworkID == p.Requester.NetworkID && old.Requester.ProjectID == p.Requester.ProjectID
+	misaddressed := old.Accepter.NetworkID == p.Requester.NetworkID && old.Accepter.ProjectID != p.Requester.ProjectID
+	return old.State != Pending || same || (!sameRequester && !misaddressed)
+}
+
+// Standing answers what Request would without writing: the row that stays, or the limit that refuses a new one. It takes
+// no lock, so found false is no promise.
+func (r *Repo) Standing(ctx context.Context, p Peering) (row Peering, found bool, err error) {
+	p.Requester = p.Requester.sorted()
+	p.PairKey = pairKey(p.Requester.NetworkID, p.Accepter.NetworkID)
+	err = r.db.WithTx(ctx, func(ctx context.Context) error {
+		if found, err = r.rows.FindOne(ctx, pgdoc.M{"pairKey": p.PairKey}, &row); err != nil {
+			return err
+		}
+		now, err := r.now(ctx)
+		if err != nil {
+			return err
+		}
+		if found = found && row.keeps(p, now); found {
+			return nil
+		}
+		return r.checkRequestLimits(ctx, p, now)
+	})
+	if err != nil || !found {
+		return Peering{}, false, err
+	}
+	return row, true, nil
+}
+
+// checkRequestLimits leaves out the pair's own row, which a new request replaces.
+func (r *Repo) checkRequestLimits(ctx context.Context, p Peering, now time.Time) error {
+	// A blind request must not depend on the other network, including its limits.
+	if err := r.CheckLiveLimit(ctx, p.Requester.NetworkID); err != nil {
+		return err
+	}
+	open, err := r.rows.Count(ctx, pgdoc.M{"state": Pending, "requester.networkId": p.Requester.NetworkID, "expiresAt": pgdoc.M{"$gt": now}, "pairKey": pgdoc.M{"$ne": p.PairKey}})
+	if err == nil && open >= MaxOpen {
+		return ErrOpenLimit
+	}
+	return err
+}
+
 // Request stores what the requester asks for. The requester is complete, the accepter has the project and network ID as
 // typed. A pair has one row: the one that is there comes back with created false, also when the other side asked first.
 // The requester can refresh or correct its own pending request. A pending request addressed to the requester's
@@ -174,10 +220,7 @@ func (r *Repo) Request(ctx context.Context, p Peering) (row Peering, created boo
 			return err
 		}
 		if found {
-			same := old.Requester.equal(p.Requester) && old.Accepter.ProjectID == p.Accepter.ProjectID && now.Before(old.ExpiresAt)
-			sameRequester := old.Requester.NetworkID == p.Requester.NetworkID && old.Requester.ProjectID == p.Requester.ProjectID
-			misaddressed := old.Accepter.NetworkID == p.Requester.NetworkID && old.Accepter.ProjectID != p.Requester.ProjectID
-			if old.State != Pending || same || (!sameRequester && !misaddressed) {
+			if old.keeps(p, now) {
 				row = old
 				return nil
 			}
@@ -185,16 +228,8 @@ func (r *Repo) Request(ctx context.Context, p Peering) (row Peering, created boo
 				return err
 			}
 		}
-		// A blind request must not depend on the other network, including its limits.
-		if err := r.checkLiveLimit(ctx, p.Requester.NetworkID); err != nil {
+		if err := r.checkRequestLimits(ctx, p, now); err != nil {
 			return err
-		}
-		open, err := r.rows.Count(ctx, pgdoc.M{"state": Pending, "requester.networkId": p.Requester.NetworkID, "expiresAt": pgdoc.M{"$gt": now}})
-		if err != nil {
-			return err
-		}
-		if open >= MaxOpen {
-			return ErrOpenLimit
 		}
 		row = Peering{ID: pgdoc.NewID(), PairKey: p.PairKey, Requester: p.Requester, State: Pending, CreatedBy: p.CreatedBy,
 			Accepter:  Side{ProjectID: p.Accepter.ProjectID, NetworkID: p.Accepter.NetworkID},
@@ -229,10 +264,8 @@ func (r *Repo) Activate(ctx context.Context, id string, requester, accepter Side
 			case !p.Requester.equal(requester), !accepter.complete(), p.Accepter.ProjectID != accepter.ProjectID, p.Accepter.NetworkID != accepter.NetworkID:
 				return ErrChanged
 			}
-			for _, side := range []Side{requester, accepter} {
-				if err := r.checkLiveLimit(ctx, side.NetworkID); err != nil {
-					return err
-				}
+			if err := r.CheckLiveLimit(ctx, requester.NetworkID, accepter.NetworkID); err != nil {
+				return err
 			}
 			p.State, p.Accepter, p.AcceptedBy, p.AcceptedAt = Active, accepter, by, &now
 			out = *p
@@ -246,12 +279,18 @@ func (r *Repo) Activate(ctx context.Context, id string, requester, accepter Side
 	return out, nil
 }
 
-func (r *Repo) checkLiveLimit(ctx context.Context, networkID string) error {
-	n, err := r.rows.Count(ctx, live("", networkID))
-	if err == nil && n >= maxLive {
-		return ErrLimit
+// CheckLiveLimit refuses when one of the networks has no room for another live peering. Activate checks it again.
+func (r *Repo) CheckLiveLimit(ctx context.Context, networkIDs ...string) error {
+	for _, id := range networkIDs {
+		n, err := r.rows.Count(ctx, live("", id))
+		if err != nil {
+			return err
+		}
+		if n >= maxLive {
+			return ErrLimit
+		}
 	}
-	return err
+	return nil
 }
 
 // Reject must not turn into an end if another caller just accepted the request.

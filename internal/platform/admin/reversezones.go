@@ -231,9 +231,10 @@ func (h *Handler) checkReverseRepoint(ctx context.Context, before, after *extern
 			}
 			continue
 		}
-		// Ownership errors, bad API responses and bad credentials are not outages.
+		// Ownership errors, bad API responses and bad credentials are not outages. A redirect, which is not followed, is
+		// one: the operator now enters the final address.
 		f, ok := errors.AsType[powerdns.Failure](err)
-		if !ok || f.Op != http.MethodGet || f.Status != 0 && (f.Status < 500 || f.Status >= 600) || !validReverseSOA(b) {
+		if !ok || f.Op != http.MethodGet || f.Status != 0 && f.Status/100 != 3 && f.Status/100 != 5 || !validReverseSOA(b) {
 			return refuse
 		}
 		ip, err := h.reverseDNS.DifferentPTR(ask, row, b.RRSets)

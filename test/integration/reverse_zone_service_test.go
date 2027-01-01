@@ -540,7 +540,21 @@ func TestReverseProviderGuards(t *testing.T) {
 	update(old.URL, 200)
 	old.Close()
 	update(provider(account, soa, "node-new.example.org.", "different.example.org.").URL, 409)
-	update(provider(account, soa, "node-new.example.org.", "mail.example.org.").URL, 200) // the operator renamed the node
+	final := provider(account, soa, "node-new.example.org.", "mail.example.org.")
+	update(final.URL, 200) // the operator renamed the node
+
+	// The address in use now redirects, for example to https: the final address can be saved, with the same checks.
+	moved := httptest.NewServer(http.RedirectHandler(final.URL, http.StatusMovedPermanently))
+	t.Cleanup(moved.Close)
+	if ok, err := f.db.C("externalService").SetByID(ctx, id, pgdoc.M{"config.apiUrl": moved.URL}, nil); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	update(provider("proxcloud:other", soa, "node-new.example.org.", "mail.example.org.").URL, 409)
+	update(provider(account, "not an soa", "node-new.example.org.", "mail.example.org.").URL, 409)
+	if body := update(provider(account, soa, "node-new.example.org.", "different.example.org.").URL, 409); !strings.Contains(body, "192.0.2.1 ") {
+		t.Fatalf("the refusal does not name the address: %s", body)
+	}
+	update(final.URL, 200)
 }
 
 func httpStatus(err error) int {

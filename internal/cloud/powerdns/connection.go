@@ -34,6 +34,8 @@ func (s *Service) Test(ctx context.Context) (version string, checks []Check, err
 		return "", nil, fmt.Errorf("the server refuses the API key (HTTP %d)", status)
 	case status == http.StatusNotFound:
 		return "", nil, fmt.Errorf("the API has no server with the id %q", s.ServerID)
+	case status/100 == 3:
+		return "", nil, fmt.Errorf("the API answers with a redirect (HTTP %d), which is not followed: enter the final address as the API URL", status)
 	case err != nil:
 		return "", nil, err
 	case server.Version == "":

@@ -2722,8 +2722,12 @@ The same limits apply to customer edits of connected Cloudflare zones.
  "regions": {"pve": {"displayName": "Lab"}}, "services": {"dns": {"pve": true}}}
 ```
 
-The API key goes in `secret.apiKey`; a new server in `apiUrl` needs it again in the same save. The server needs `api=yes`, a backend that stores zones, and its API reachable
-from ProxCloud only. Zones are `Native`, so the operator replicates them (database replication or a second backend).
+The API key goes in `secret.apiKey`; a new server in `apiUrl` needs it again in the same save. Enter the final address of
+the API: ProxCloud follows no redirect, for example from `http` to `https`, so that the key reaches no other server. If
+the saved address starts to redirect, save the final one; a provider with managed reverse zones then needs the same zones,
+with the PTR records that the portal published, at the new address. The server needs `api=yes`, a backend that stores
+zones, and its API reachable from ProxCloud only. Zones are `Native`, so the operator replicates them (database
+replication or a second backend).
 The integration tests run against PowerDNS 4.9.18 (Debian 13) and 4.8.5.
 
 **SOA of a new zone.** PowerDNS gives a zone made without an SOA its setting `default-soa-content`, and until you set it that

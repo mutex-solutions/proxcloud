@@ -9385,7 +9385,7 @@
     "operationId": "postIamToken",
     "tags": ["iam"],
     "summary": "Exchange a workload's identity token for a project token",
-    "description": "OAuth 2.0 Token Exchange (RFC 8693). Public: subject_token is the credential. The project token acts as the service account of the workload rule and ends after one hour. At most 60 requests a minute from one address and 30 for one rule, on each API replica.",
+    "description": "OAuth 2.0 Token Exchange (RFC 8693). Public: subject_token is the credential. The project token acts as the service account of the workload rule and ends after one hour. At most 60 requests a minute from one address, and 30 for one rule from one address, on each API replica.",
     "security": [],
     "requestBody": {
      "required": true,

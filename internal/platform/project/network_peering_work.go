@@ -67,6 +67,12 @@ type peeringPlan struct {
 var errPeeringPathRead = httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable,
 	"Could not confirm the locations' network settings. Try again in a moment")
 
+// peeringSide is a network's side of a connection, as its row has it now.
+func peeringSide(network *cloud.CloudResource) peering.Side {
+	return peering.Side{ProjectID: network.ProjectID, ServiceID: network.ServiceID, NetworkID: network.ID, VNet: network.ExternalID,
+		CIDRs: slices.Sorted(slices.Values(pve.NetworkCIDRs(network)))}
+}
+
 // peeringPath reads the local rows and the path they actually have. The caller holds the SDN lock through activation.
 // The provided sides need only the project and network IDs; the caller compares the completed ranges with consent.
 // An empty second side checks only the requester, without looking up an unconfirmed destination.
@@ -95,8 +101,7 @@ func (h *Handler) peeringPath(ctx context.Context, a, b peering.Side) (peeringPl
 		if row == nil || row.Type != cloud.TypeNetwork || row.ProjectID != project.ID || !project.HasService(row.ServiceID) || row.ExternalID == "" {
 			return plan, peeringConflict("This network is no longer available")
 		}
-		*side = peering.Side{ProjectID: project.ID, ServiceID: row.ServiceID, NetworkID: row.ID, VNet: row.ExternalID,
-			CIDRs: slices.Sorted(slices.Values(pve.NetworkCIDRs(row)))}
+		*side = peeringSide(row)
 		plan.orgs[i] = project.OrganizationID
 		if i == 0 {
 			// Even when a live check fails, a repeat can identify a request already on file.

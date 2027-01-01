@@ -371,3 +371,31 @@ func TestRecordLimits(t *testing.T) {
 		t.Fatal("merged values count toward the limit:", err)
 	}
 }
+
+// The key goes to the address that the operator entered and to no other, and a change that a redirect swallowed is no success.
+func TestRedirectIsNotFollowed(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("redirected: %s, key %q", r.Method, r.Header.Get("X-API-Key"))
+		_, _ = io.WriteString(w, `{"version":"4.9.18"}`)
+	}))
+	t.Cleanup(other.Close)
+	for _, status := range []int{301, 302, 307, 308} {
+		srv := httptest.NewServer(http.RedirectHandler(other.URL, status))
+		t.Cleanup(srv.Close)
+		s, err := New(srv.URL, "", "k", []string{"ns1.example.net"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, method := range []string{http.MethodGet, http.MethodDelete} {
+			if err := s.do(t.Context(), method, "/zones/example.org.", nil, nil); apiError(err) != status {
+				t.Errorf("%s, %d: %v", method, status, err)
+			}
+		}
+		if err := s.patch(t.Context(), "example.org.", RRSet{Name: "www.example.org.", Type: "A"}); !errors.Is(err, ErrNotSent) || apiError(err) != status {
+			t.Errorf("PATCH, %d: %v", status, err)
+		}
+		if _, _, err := s.Test(t.Context()); err == nil || !strings.Contains(err.Error(), "enter the final address") {
+			t.Errorf("connection test, %d: %v", status, err)
+		}
+	}
+}
