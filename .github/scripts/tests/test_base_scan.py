@@ -32,9 +32,9 @@ def entry(os="linux", arch="amd64", variant="", digest=CHILD):
 
 class BaseTests(unittest.TestCase):
     def test_fixed_source_refs_and_scope_exclusions(self):
-        self.assertEqual(len(SCAN.TARGETS), 15)
-        self.assertEqual(len({x[0] for x in SCAN.TARGETS}), 15)
-        self.assertEqual(len({x[1] for x in SCAN.TARGETS}), 15)
+        self.assertEqual(len(SCAN.TARGETS), 16)
+        self.assertEqual(len({x[0] for x in SCAN.TARGETS}), 16)
+        self.assertEqual(len({x[1] for x in SCAN.TARGETS}), 16)
         refs = dict((x[0], x[1]) for x in SCAN.TARGETS)
         self.assertEqual(refs["go-builder"], "docker.io/library/golang:1.27.5-alpine")
         self.assertEqual(refs["external-python"], "docker.io/library/python:3.12-slim@sha256:05a994d2344eb364cc186910f4fc8786a38215f39f00d0acc25bff33a08f4177")
@@ -50,7 +50,8 @@ class BaseTests(unittest.TestCase):
         database = (root / "deploy/charts/proxcloud-ironic/templates/database.yaml").read_text(encoding="utf-8")
         self.assertIn(refs["package-mariadb"], database)
         self.assertIn(refs["package-mariadb"], compose)
-        self.assertEqual(sum("@sha256:" in x for x in refs.values()), 9)
+        self.assertEqual(sum("@sha256:" in x for x in refs.values()), 10)
+        self.assertIn("FROM " + refs["dsh-node-donor"] + " AS node24\n", (root / "deploy/templates/dsh/Dockerfile").read_text(encoding="utf-8"))
         for name, ref, role, scopes in SCAN.TARGETS:
             self.assertNotIn("gpu", name)
             self.assertNotIn("pytorch", ref)

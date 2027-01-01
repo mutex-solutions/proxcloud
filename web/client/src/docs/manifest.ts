@@ -37,6 +37,7 @@ export const sections: DocSection[] = [
       { slug: "guides/ai-agents", title: "AI agent access (MCP)" },
       { slug: "guides/sandboxes", title: "Sandboxes" },
       { slug: "guides/functions", title: "Functions" },
+      { slug: "guides/coding-tasks", title: "Coding tasks" },
       { slug: "guides/github-runners", title: "GitHub runner pools" },
       { slug: "guides/kubernetes", title: "Kubernetes clusters" },
       { slug: "guides/high-availability", title: "What stops when" },

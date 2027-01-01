@@ -1,0 +1,39 @@
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -43,10 +43,11 @@
+ 		failure ??= error;
+ 		archive.destroy(failure);
+ 	};
+-	const { t: list } = await import("tar");
+-	const parser = list({
++	const { list } = await import("tar");
++	const options = {
++		input: archive,
+ 		strict: true,
+-		onReadEntry: (entry) => {
++		onEntry: async (entry) => {
+ 			if (failure !== void 0) return;
+ 			const segments = entry.path.replace(/\/$/u, "").split("/");
+ 			if (segments.some((segment) => segment === "" || segment === "." || segment === ".." || segment.includes("\\"))) {
+@@ -75,17 +76,12 @@
+ 				fail(/* @__PURE__ */ new Error(`the kept files of the archive exceed ${String(maxBytes)} bytes`));
+ 				return;
+ 			}
+-			const chunks = [];
+-			entry.on("data", (chunk) => {
+-				chunks.push(chunk);
+-			});
+-			entry.on("end", () => {
+-				files.set(path, Buffer.concat(chunks));
+-			});
++			files.set(path, Buffer.from(await entry.arrayBuffer()));
+ 		}
+-	});
++	};
+ 	try {
+-		await pipeline(archive, parser);
++		await list(options);
++		if (failure !== void 0) throw failure;
+ 	} catch (error) {
+ 		throw failure ?? error;
+ 	}

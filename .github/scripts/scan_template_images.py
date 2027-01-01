@@ -17,7 +17,7 @@ import time
 
 
 NAMES = ("base", "mcp-gateway", "code-interpreter", "node", "browser", "desktop",
-         "codex", "opencode", "claude", "amp", "gemini")
+         "codex", "opencode", "claude", "amp", "gemini", "dsh")
 REGISTRY = "security-scan.local"
 BUDGET = 6600
 

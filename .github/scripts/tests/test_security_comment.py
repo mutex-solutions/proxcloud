@@ -60,8 +60,8 @@ class CommentTests(unittest.TestCase):
         self.assertIn("| filesystem | N/A | N/A | N/A | ⚠️ Missing / incomplete |", body)  # not listed: still missing
         self.assertIn("| base/go-builder | N/A | N/A | N/A | ⚠️ Missing", body)
         total = len(R.PRODUCTS) + len(R.TEMPLATES) + len(R.BASES)
-        # 12 not scanned = web-client (the only product in not_run without a report) + the eleven templates.
-        self.assertIn(f"Coverage: 1/{total} targets · 12 not scanned in this run", body)
+        # 13 not scanned = web-client (the only product in not_run without a report) + the twelve templates.
+        self.assertIn(f"Coverage: 1/{total} targets · 13 not scanned in this run", body)
         self.assertNotIn("not scanned in this run", self.render())
 
     def test_all_outputs_and_nested_template_paths(self):

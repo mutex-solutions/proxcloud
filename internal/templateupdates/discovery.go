@@ -167,7 +167,7 @@ func shortReason(err error) string {
 // BuiltinSandboxNames are the built-in templates the sandbox-templates workflow publishes
 // (deploy/templates/images.yaml sandbox-* entries). Discovery also covers any sandbox-<name> a
 // provider's templates pin.
-var BuiltinSandboxNames = []string{"amp", "base", "browser", "claude", "code-interpreter", "code-interpreter-gpu", "codex", "desktop", "gemini", "mcp-gateway", "node", "opencode"}
+var BuiltinSandboxNames = []string{"amp", "base", "browser", "claude", "code-interpreter", "code-interpreter-gpu", "codex", "desktop", "dsh", "gemini", "mcp-gateway", "node", "opencode"}
 
 // SandboxTagRE is the sandbox-templates workflow tag: <YYYYMMDD>-<sha7>.
 var SandboxTagRE = regexp.MustCompile(`^([0-9]{8})-([0-9a-f]{7})$`)

@@ -45,6 +45,8 @@ flowchart LR
     reg["Container registry<br/>ghcr.io"]:::impl
     upd["Update receiver<br/>newest version, counts installations"]:::impl
     pubreg["Public image registries<br/>docker.io, ghcr.io, quay.io"]:::impl
+    github["GitHub.com<br/>customers' repositories"]:::impl
+    models["Model vendors<br/>Anthropic, OpenAI, OpenRouter, DeepSeek"]:::impl
   end
 
   tenant -->|"HTTPS, OIDC"| pc
@@ -82,6 +84,8 @@ flowchart LR
   reg -->|"images and charts"| pc
   pc -->|"once a day: random id, version, install method"| upd
   pc -->|"digest of a followed tag, anonymous (functions)"| pubreg
+  pc -->|"repository choice, builds, runners; coding tasks: fetch in the sandbox, draft pull request by the portal"| github
+  pc -->|"coding tasks: the agent in the sandbox, with the customer's API key"| models
 ```
 
 ## Actors
@@ -125,4 +129,6 @@ flowchart LR
 | Container registry (ghcr.io) | CI has publication paths for six app images, built-in sandbox images and independently tagged Helm charts. Current public dev images do not imply any versioned chart/release or built-in image pin is available. The installer may mirror sandbox artifacts into its private registry; verify exact pins before deployment. | Implemented workflows; first versioned publication pending |
 | Update receiver | A service of the project, `updates.mutex.solutions`, that its apps share. Its code is private and not in this repository. `publish-update.yml` tells it the version of a stable release, with GitHub's identity token. A release asks it once a day for the newest version, with a random installation id, the version and the install method; the project counts installations by it. A copy of the counted requests goes to PostHog (US cloud) under a hash of the id. On by default, the first time at the first start, and off by a switch or, before that start, by a setting. What it gets, does and keeps: [update-check.md](../../update-check.md). | Implemented here (`internal/updatecheck`); the service is a separate project |
 | Public image registries (docker.io, ghcr.io, quay.io) | The job `functionFollow` reads the manifest digest of the tags that functions follow, with an anonymous token, from these three registries' fixed addresses only. | Implemented. Nothing is read until a member lets a function follow a tag |
+| GitHub.com | Reached through GitHub Apps that the operator registers, one for each purpose: function builds, runners and coding tasks. For a [coding task](../../coding-tasks.md) the sandbox fetches one repository with a short-lived read-only token, and the portal alone writes: a new branch and a draft pull request, after a person sent back the digest of the change. | Implemented; each purpose is off until the operator switches it on |
+| Model vendors (Anthropic, OpenAI, OpenRouter, DeepSeek) | The agent of a coding task calls its vendor from the customer's sandbox, with an API key that the customer stored. The portal itself calls no vendor, and the vendor bills the customer. | Implemented; off by default |
 | VM template pipelines | OS cloud-image/Packer builds and Kubernetes node image-builder publish templates into PVE, not a public VM-file download service. Debian/Ubuntu build+smoke canaries passed; the new static NoCloud Kubernetes ISO path has only synthetic/config validation so far. | Implemented; Kubernetes runtime acceptance pending |
