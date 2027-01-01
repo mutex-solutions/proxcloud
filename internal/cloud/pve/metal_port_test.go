@@ -603,3 +603,10 @@ check(False)
 		t.Fatalf("guest readback: %v\n%s", err, out)
 	}
 }
+
+// Newer systemd has several sockets that start networkd again right after a stop, and it puts IPv6 back on the NICs.
+func TestMetalGuestKeepsNetworkdAway(t *testing.T) {
+	if !strings.Contains(metalGuest, "'mask', '--runtime', '--now', 'systemd-networkd.service'") {
+		t.Fatal("the port guest must mask systemd-networkd, a stop alone does not hold")
+	}
+}
