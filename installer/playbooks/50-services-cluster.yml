@@ -7,6 +7,9 @@
   gather_facts: false
   vars:
     svc: "{{ pc.services }}"
+    # The old defaults were 2 cores before 0.20 and 4 GiB before 0.17. A machine template is immutable.
+    pc_keep_cores: "{{ pc_cp_size.stdout.startswith('2,') and pc.services.control_plane.cores == 4 }}"
+    pc_keep_memory: "{{ pc_cp_size.stdout.endswith(',4096') and pc.services.control_plane.memory == 6144 }}"
     kube: "{{ pc_gen }}/services.kubeconfig"
     pc_services_capi_token_id: "{{ svc.capi_token_id }}"
     pc_services_capi_token_secret: "{{ lookup('ansible.builtin.file', pc_gen ~ '/' ~ svc.capi_token_file) | trim }}"
@@ -68,22 +71,25 @@
           [ "${n:-0}" -gt 0 ] || { echo "$d has no running replica: scale it up, then run this stage again" >&2; exit 1; }
         done
       changed_when: false
-    # A machine template is immutable. The default memory of the control plane was 4 GiB before release 0.17.0: a cluster
-    # that was built with it keeps it, or this stage would fail on every site that names no size of its own.
-    - name: Read the memory of the control plane machine that is there
-      ansible.builtin.command: k3s kubectl -n pc-services get proxmoxmachinetemplate pc-services-cp --ignore-not-found -o jsonpath={.spec.template.spec.memoryMiB}
-      register: pc_cp_memory
+    - name: Read the size of the control plane machine that is there
+      ansible.builtin.command: >-
+        k3s kubectl -n pc-services get proxmoxmachinetemplate pc-services-cp --ignore-not-found
+        -o jsonpath={.spec.template.spec.numCores},{.spec.template.spec.memoryMiB}
+      register: pc_cp_size
       changed_when: false
-    - name: Say that the control plane keeps its memory
+    - name: Say that the control plane keeps its size
       ansible.builtin.debug:
         msg: >-
-          The control plane machine of the services cluster was made with 4 GiB of memory and keeps it: this stage cannot
-          change a machine. This release gives new clusters 6 GiB (docs/install.md).
-      when: pc_cp_memory.stdout == '4096' and pc.services.control_plane.memory == 6144
+          The services cluster's control plane keeps its {{ pc_cp_size.stdout.split(',')[0] }} cores and
+          {{ pc_cp_size.stdout.split(',')[1] }} MiB of memory. This stage cannot resize a machine.
+          New clusters default to 4 cores and 6 GiB (docs/install.md).
+      when: pc_keep_cores or pc_keep_memory
     - name: Apply the services cluster
       ansible.builtin.include_tasks: tasks/kube-apply.yml
       vars:
-        svc: "{{ pc.services | combine({'control_plane': {'memory': 4096}} if pc_cp_memory.stdout == '4096' and pc.services.control_plane.memory == 6144 else {}, recursive=True) }}"
+        svc: >-
+          {{ pc.services | combine({'control_plane': {'cores': 2}} if pc_keep_cores else {},
+                                   {'control_plane': {'memory': 4096}} if pc_keep_memory else {}, recursive=True) }}
         apply_name: services cluster
         apply_no_log: true
         manifest: "{{ lookup('ansible.builtin.template', 'templates/services-cluster.yml.j2') }}"

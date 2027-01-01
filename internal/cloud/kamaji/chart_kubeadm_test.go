@@ -224,6 +224,21 @@ func installerKubeVipVersion(t *testing.T) string {
 	return v.Versions.KubeVip
 }
 
+func TestChartKubeadmDefaultCores(t *testing.T) {
+	for _, cores := range []int{2, 4} {
+		values := kubeadmTestValues // an existing platform passes its saved size
+		if cores == 4 {
+			values = strings.Replace(values, "    machineCores: 2\n", "", 1)
+		}
+		docs := gatewayChartDocuments(t, helmTemplate(t, "pc-platform", "pc-platform", values))
+		kcp := gatewayFindChartDocument(t, docs, "KubeadmControlPlane", "pc-platform-cp")
+		mt := gatewayFindChartDocument(t, docs, "ProxmoxMachineTemplate", digStr(kcp, "spec", "machineTemplate", "spec", "infrastructureRef", "name"))
+		if got := dig(mt, "spec", "template", "spec", "numCores"); got != cores {
+			t.Errorf("control-plane cores = %v, want %d", got, cores)
+		}
+	}
+}
+
 // The control-plane VM's template and tags have no default: a values document that leaves one out fails the render
 // instead of cloning some other template (9210 is the docs' tenant node template) or leaving the VM without the
 // pc-platform-<id> tag a Remove after a lost seed finds it by.

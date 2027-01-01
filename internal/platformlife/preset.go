@@ -24,8 +24,8 @@ const (
 type presetSize struct{ cores, memoryMiB, diskGiB int }
 
 // A preset's figures. homelab is the smallest machine Validate takes (minCores, minMemMiB), one control plane machine
-// and one machine per group and node, with two larger ones: the control plane has the memory an upgrade needs
-// (upgradeControlPlaneMiB, as in standard), and the dbaas machine 4 cores and 8 GiB, because a database engine's operator
+// and one machine per group and node, with two larger ones: the control plane has 4 cores for its API and controllers
+// and the memory an upgrade needs (as in standard), and the dbaas machine 4 cores and 8 GiB, because a database engine's operator
 // and proxies run there beside the databases (spec.databases). standard is three control plane machines and at least two
 // machines per group, with the sizes the form has always started from.
 // Where MariaDB is on sale (spec.databases.offer), standard gives a dbaas machine a larger disk (standardMariaDBDiskGiB).
@@ -42,9 +42,9 @@ var presets = map[string]struct {
 	sandbox, sandboxSystem    presetSize
 	sandboxCount              int
 }{
-	PresetHomelab: {presetSize{minCores, minMemMiB, 30}, presetSize{minCores, upgradeControlPlaneMiB, 30}, presetSize{minCores, minMemMiB, 40}, presetSize{4, 8192, 40}, 1, 1,
+	PresetHomelab: {presetSize{minCores, minMemMiB, 30}, presetSize{4, upgradeControlPlaneMiB, 30}, presetSize{minCores, minMemMiB, 40}, presetSize{4, 8192, 40}, 1, 1,
 		SandboxShared, presetSize{minCores, minMemMiB, 40}, presetSize{}, 1},
-	PresetStandard: {presetSize{2, 6144, 30}, presetSize{2, upgradeControlPlaneMiB, 30}, presetSize{4, 8192, 40}, presetSize{4, 8192, 40}, 3, 2,
+	PresetStandard: {presetSize{2, 6144, 30}, presetSize{4, upgradeControlPlaneMiB, 30}, presetSize{4, 8192, 40}, presetSize{4, 8192, 40}, 3, 2,
 		SandboxSeparate, presetSize{4, 8192, 40}, presetSize{minCores, minMemMiB, 30}, 2},
 }
 

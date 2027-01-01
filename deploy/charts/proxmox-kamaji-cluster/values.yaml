@@ -150,7 +150,8 @@ controlPlane:
     # -- <pve node>=<template vmid>, one entry by default. With local-templates-v1, exactly three
     # comma-separated entries for distinct nodes with distinct copies of the same image.
     machineImageId: ""
-    machineCores: 2
+    # -- For new platform clusters. The portal always passes the saved core count.
+    machineCores: 4
     machineMemoryMiB: 4096
     machineRootVolume: {diskSize: 30}
     # -- PVE tags of the control-plane VM, [proxcloud, pc-platform, pc-platform-<id>]: a Remove after a lost seed finds

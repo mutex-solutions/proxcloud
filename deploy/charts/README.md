@@ -106,6 +106,8 @@ Published charts:
   0.3.7 adds a `kubeconfig-reload` sidecar to the services-side storage controller and the autoscaler. Moving to it replaces
   those pods once. Subsequent [client certificate renewals](../../docs/managed-k8s.md#downloading-the-kubeconfig) restart
   only the containers that read the kubeconfig, not the pods or any machines.
+  In kubeadm mode its default `controlPlane.kubeadm.machineCores` is 4, no longer 2. The portal passes the saved count. If you
+  render the chart yourself for an existing cluster, set its current count explicitly to avoid replacing the machines.
 
 - **`proxcloud-services-gateway`**: the opt-in S3 gateway of the managed platform, off by default; the
   platform BOM pins it for `spec.objectStore`. See [its README](proxcloud-services-gateway/README.md).

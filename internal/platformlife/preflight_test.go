@@ -286,6 +286,36 @@ func TestPreflight(t *testing.T) {
 		t.Errorf("a machine that cannot be read: %+v", c)
 	}
 	f.machines, f.seed = nil, 0
+	// A busy control plane is a warning, not an upgrade gate. The other installation, a stopped VM and a
+	// different group cannot cause it. A failed reading must not hide a busy replica.
+	f.extra = map[string]string{
+		"/cluster/resources": `[
+			{"type":"storage","storage":"local","node":"pve1","status":"available"},
+			{"type":"storage","storage":"local-lvm","node":"pve1","status":"available"},
+			{"type":"qemu","vmid":107,"node":"pve1","name":"pc-platform-cp-a","status":"running","maxcpu":2,` + tags + `},
+			{"type":"qemu","vmid":108,"node":"pve1","name":"pc-platform-cp-b","status":"running","maxcpu":4,` + tags + `},
+			{"type":"qemu","vmid":109,"node":"pve1","name":"pc-platform-cp-c","status":"running","tags":"pc-platform-other"},
+			{"type":"qemu","vmid":110,"node":"pve1","name":"pc-platform-cp-d","status":"stopped",` + tags + `},
+			{"type":"qemu","vmid":111,"node":"pve1","name":"pc-platform-kamaji-pve1-a","status":"running","maxcpu":2,` + tags + `}]`,
+		"/nodes/pve1/qemu/108/rrddata": "!",
+		"/nodes/pve1/qemu/111/rrddata": "[" + strings.Repeat(`{"cpu":0.99},`, 30) + "{}]",
+	}
+	const cpuPath = "/nodes/pve1/qemu/107/rrddata"
+	f.extra[cpuPath] = "[" + strings.Repeat(`{"cpu":0.96},`, 30) + "{}]"
+	busy := pf.Run(ctx)
+	if c := checkMap(busy)["control-plane-cpu"]; !OK(busy) || c.Status != CheckWarn || !strings.Contains(c.Message, "pc-platform-cp-a used 96% of its 2 cores") ||
+		!strings.Contains(c.Message, "4 cores") || !strings.Contains(c.Message, "Apply this release") || !strings.Contains(c.Message, "replaces") || strings.Contains(c.Message, "99%") {
+		t.Errorf("busy control plane: %+v", c)
+	}
+	f.extra[cpuPath] = "[" + strings.Repeat(`{"cpu":0.25},`, 60) + "{}]"
+	if c := checkMap(pf.Run(ctx))["control-plane-cpu"]; c.Status != CheckWarn || !strings.Contains(c.Message, "108") {
+		t.Errorf("unreadable control plane: %+v", c)
+	}
+	f.extra["/nodes/pve1/qemu/108/rrddata"] = "[" + strings.Repeat(`{"cpu":1},`, 29) + "{}]"
+	if rows := checkMap(pf.Run(ctx)); rows["control-plane-cpu"].Status != CheckOK || rows["kamaji-cpu"].Status != CheckWarn {
+		t.Errorf("idle control plane and busy kamaji: %+v, %+v", rows["control-plane-cpu"], rows["kamaji-cpu"])
+	}
+	f.extra = nil
 	// A simple default zone: tenant clusters cannot be created on it. A warning, and the preflight still passes.
 	pf.Site.DefaultZone, pf.Site.DefaultZoneKind = "pcm0", "simple"
 	warned := pf.Run(ctx)

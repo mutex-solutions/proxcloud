@@ -22255,6 +22255,22 @@
     }
    }
   },
+  "/api/v1/admin/platform/installations": {
+   "post": {
+    "summary": "Create a draft platform installation (admin:service:manage)",
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "required": ["name", "serviceId", "spec"], "properties": {
+      "name": {"type": "string"}, "serviceId": {"type": "string"},
+      "preset": {"type": "string", "enum": ["homelab", "standard", "custom"], "description": "Homelab and standard fill omitted settings, including 4 cores per control plane machine. Custom fills nothing."},
+      "spec": {"type": "object", "description": "Installation settings. An explicit clusters[].controlPlane.cores overrides the preset."}
+     }
+    }}}},
+    "responses": {
+     "200": {"description": "Draft installation with the filled settings."},
+     "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
   "/api/v1/admin/platform/installations/{id}": {
    "put": {
     "summary": "Save platform installation settings (admin:service:manage)",
@@ -22263,6 +22279,7 @@
     "requestBody": {"required": true, "content": {"application/json": {"schema": {
      "type": "object", "required": ["name", "rev", "spec"], "properties": {
       "name": {"type": "string"}, "rev": {"type": "integer"},
+      "preset": {"type": "string", "enum": ["homelab", "standard", "custom"], "description": "Homelab and standard fill omitted settings on drafts only, including 4 cores per control plane machine. Omit on installed platforms."},
       "spec": {"type": "object", "properties": {
        "sandbox": {"type": "object", "properties": {
         "functions": {"type": "object", "properties": {
@@ -22284,6 +22301,27 @@
     "responses": {
      "200": {"description": "Updated installation and settings."},
      "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/admin/platform/installations/{id}/preflight": {
+   "post": {
+    "summary": "Check the platform without changing it (admin:service:manage)",
+    "description": "The optional control-plane-cpu row warns if a running platform control plane VM averages over 80% CPU in the last hour (at least 30 minutes recorded), or Proxmox cannot be read. This warning never blocks an apply or upgrade.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "responses": {
+     "200": {"description": "Checks and whether none failed.", "content": {"application/json": {"schema": {
+      "type": "object", "required": ["data"], "properties": {"data": {
+       "type": "object", "required": ["ok", "checks"], "properties": {
+        "ok": {"type": "boolean"}, "checks": {"type": "array", "items": {
+         "type": "object", "required": ["id", "status", "message"], "properties": {
+          "id": {"type": "string"}, "status": {"enum": ["ok", "warn", "fail"]}, "message": {"type": "string"}
+         }
+        }}
+       }
+      }}
+     }}}},
+     "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}
     }
    }
   },
