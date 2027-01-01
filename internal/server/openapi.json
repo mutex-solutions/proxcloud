@@ -10926,6 +10926,8 @@
      "content": {"application/json": {"schema": {
       "type": "object", "required": ["action"],
       "allOf": [
+       {"if": {"properties": {"action": {"const": "REBUILD"}}},
+        "then": {"description": "On Proxmox, cloning from another node requires shared storage for the image and the server's boot disk. If either uses local storage and no copy of the image is on the server's node, returns 409 without queuing the rebuild.", "required": ["data"], "properties": {"data": {"required": ["imageId"], "properties": {"imageId": {"type": "string"}}}}}},
        {"if": {"properties": {"action": {"const": "ATTACH_MEDIA"}}},
         "then": {"description": "Stopped, unprotected server; no volume names. Use sata4 for installation or sata5 for drivers.", "required": ["data"], "properties": {"data": {"required": ["mediaId", "slot"], "additionalProperties": false, "properties": {"mediaId": {"type": "string", "pattern": "^[0-9a-f]{24}$"}, "slot": {"enum": ["sata4", "sata5"]}}}}}},
        {"if": {"properties": {"action": {"enum": ["EJECT_MEDIA", "BOOT_FROM_MEDIA"]}}},

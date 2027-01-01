@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -139,6 +141,15 @@ func (s *Service) PlanRebuild(ctx context.Context, req RebuildReq, vm *ClusterRe
 	image, err := s.C.GetVMConfig(ctx, req.TemplateNode, req.TemplateVMID)
 	if err != nil {
 		return st, err
+	}
+	if req.TemplateNode != vm.Node {
+		if err := s.C.CheckCrossNodeClone(ctx, image, slotStorage(cfg.Str(slot))); err != nil {
+			var refused *ConflictError
+			if errors.As(err, &refused) {
+				return st, conflictf("%s. Create a new server from the image instead", refused.Msg)
+			}
+			return st, err
+		}
 	}
 	if image.Str("bios") == "ovmf" && cfg.Str("bios") != "ovmf" {
 		return st, conflictf("This image starts with UEFI, and server %s starts with BIOS. Create a new server from the image instead", vm.Name)
@@ -459,6 +470,20 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 		}
 		return next("restore-detach")
 	}
+	faultReason := func(err error, fallback string) string {
+		var refused *ConflictError
+		if errors.As(err, &refused) {
+			return refused.Msg
+		}
+		return fallback
+	}
+	failed := func(reason string) error {
+		if taskErr != nil {
+			// Leave the provider's exit text in its task log, not in the server fault.
+			slog.Warn("pve rebuild: see failed Proxmox task", "step", st.Step, "upid", taskErr.UPID)
+		}
+		return rollback(reason + "; the original boot disk was kept")
+	}
 	config := func(changes map[string]string, remove ...string) error {
 		digest := cfg.Str("digest")
 		if digest == "" {
@@ -485,11 +510,10 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 				if errors.Is(err, ErrRebuildUnsettled) {
 					return err
 				}
-				return rollback("The image is no longer compatible with the server")
+				return rollback(faultReason(err, "The image is no longer compatible with the server"))
 			}
 		}
 	}
-	failed := func() error { return rollback("Rebuild did not complete; the original boot disk was kept") }
 	canStart := func() (bool, error) {
 		if req.CanStart == nil {
 			return true, nil
@@ -570,12 +594,14 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 			return errors.Join(ErrRebuildHAHold, next(st.Step)) // task ended, but HA has not held the VM down
 		}
 		if st.Pending && st.Step == "stop" {
-			return failed()
+			return failed("Could not stop the server for rebuild")
 		}
 		return s.retryRebuildStep(st, next, stop)
 	}
 	switch st.Step {
 	case "clone":
+		const localTarget = "can't clone to non-shared storage"
+		const placementFault = "The image is on another node and cannot be cloned here without shared storage"
 		cloneAgain := func() error {
 			st.DonorID = 0 // that number is not this job's
 			if err := next("clone"); err != nil {
@@ -594,14 +620,20 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 					st.LeftVolumes++
 					return cloneAgain()
 				}
-				return failed()
+				switch msg := strings.ToLower(taskErr.ExitStatus); {
+				case strings.Contains(msg, localTarget), strings.Contains(msg, "can't clone from non-shared storage"):
+					return failed(placementFault)
+				case strings.Contains(msg, "storage full"), strings.Contains(msg, "no space left on device"):
+					return failed("There was not enough storage space to copy the image")
+				}
+				return failed("Could not copy the image")
 			}
 			d, err := donor()
 			if err != nil {
 				return err
 			}
 			if d == nil {
-				return failed()
+				return failed("Could not copy the image")
 			}
 			st.DonorSlot = bootSlot(d)
 			if st.DonorSlot == "" {
@@ -610,7 +642,7 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 			drive := d.Str(st.DonorSlot)
 			st.DonorDisk, st.DonorSerial = diskVol(drive), driveSerial(drive)
 			if !strings.HasPrefix(st.DonorDisk, storage+":") || st.DonorSerial == st.moveSerial() {
-				return failed()
+				return failed("Could not prepare the new boot disk")
 			}
 			return next("mark-donor")
 		}
@@ -641,11 +673,18 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 			if errors.Is(srcErr, ErrRebuildUnsettled) {
 				return srcErr
 			}
-			return rollback("The image is no longer available")
+			return rollback(faultReason(srcErr, "The image is no longer available"))
 		}
 		var ae *APIError
-		if up == "" && errors.As(err, &ae) && (cloneRefused(ae) || vmidCreateRefused(ae, upID)) {
-			return cloneAgain()
+		if up == "" && errors.As(err, &ae) {
+			if cloneRefused(ae) || vmidCreateRefused(ae, upID) {
+				return cloneAgain()
+			}
+			// This exact PVE refusal is from the check before it forks the clone task.
+			if st.Pending && st.Node != req.TemplateNode && ae.Status == http.StatusInternalServerError && len(ae.Errors) == 0 && strings.EqualFold(ae.Message, localTarget) {
+				slog.Warn("pve rebuild: clone refused", "server", st.VMID, "reason", localTarget)
+				return failed(placementFault)
+			}
 		}
 		if err == nil && up != "" {
 			return ErrRebuildUnsettled
@@ -658,13 +697,13 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 		}
 		drive := d.Str(st.DonorSlot)
 		if diskVol(drive) != st.DonorDisk || d.Str("digest") == "" {
-			return failed()
+			return failed("Could not prepare the new boot disk")
 		}
 		if driveSerial(drive) == st.moveSerial() {
 			return next("stop")
 		}
 		if st.Pending || driveSerial(drive) != st.DonorSerial {
-			return failed()
+			return failed("Could not prepare the new boot disk")
 		}
 		return submit(func() (UPID, error) {
 			return s.C.SetVMConfig(ctx, st.donorNode(), st.DonorID, map[string]string{
@@ -687,14 +726,11 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 		if current == "" && unused(oldVol) != "" {
 			return next("move")
 		}
-		if vm.PoweredOn() {
-			if !st.Pending {
-				return next("stop") // started again meanwhile
-			}
-			return failed()
+		if vm.PoweredOn() && !st.Pending {
+			return next("stop") // started again meanwhile
 		}
 		if st.Pending {
-			return failed()
+			return failed("Could not detach the original boot disk")
 		}
 		snaps, err := s.C.ListSnapshots(ctx, st.Node, st.VMID)
 		if err != nil {
@@ -720,14 +756,14 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 				return next(rebuildBoot)
 			}
 			if current == "" && (taskFailed || d != nil && configHasVolume(d, st.DonorDisk)) {
-				return failed()
+				return failed("Could not prepare the new boot disk")
 			}
 			return ErrRebuildUnsettled // neither a landed move nor an intact source is proved
 		}
 		drive := d.Str(st.DonorSlot)
 		if vm.PoweredOn() || current != "" || diskVol(drive) != st.DonorDisk || driveSerial(drive) != st.moveSerial() ||
 			d.Str("digest") == "" || cfg.Str("digest") == "" {
-			return failed()
+			return failed("Could not prepare the new boot disk")
 		}
 		st.MoveDisks = diskIdentity(cfg)
 		return submit(func() (UPID, error) {
@@ -760,7 +796,7 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 				if configured {
 					return next("resize")
 				}
-				return failed()
+				return failed("Could not prepare the new boot disk")
 			}
 			if !st.movedDisk(cfg) {
 				return ErrRebuildUnsettled
@@ -771,7 +807,7 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 				return next("seed")
 			}
 			if st.Pending {
-				return failed()
+				return failed("Could not grow the new boot disk to its previous size")
 			}
 			return submit(func() (UPID, error) {
 				return s.C.ResizeDisk(ctx, st.Node, st.VMID, st.Slot, fmt.Sprintf("%dG", st.OldGiB))
@@ -792,12 +828,12 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 					if ok, err := canStart(); err != nil {
 						return err
 					} else if !ok {
-						return failed()
+						return rollback("The project no longer allows the server to start")
 					}
 					st.Starts++
 					return s.retryRebuildStep(st, next, start)
 				}
-				return failed()
+				return failed("The server did not start with the new boot disk")
 			}
 			if ok, err := canStart(); err != nil {
 				return err

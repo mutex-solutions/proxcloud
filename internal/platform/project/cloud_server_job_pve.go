@@ -792,6 +792,15 @@ func (h *Handler) pveCloneSourceErr(ctx context.Context, ps *pve.Service, es *ex
 	if vmid != req.TemplateVMID || node != req.TemplateNode {
 		return gone
 	}
+	if req.TargetNode != "" && req.TargetNode != req.TemplateNode {
+		if err := ps.C.CheckCrossNodeClone(ctx, cfg, req.Storage); err != nil {
+			var refused *pve.ConflictError
+			if errors.As(err, &refused) {
+				return httpx.NewError(http.StatusConflict, http.StatusConflict, refused.Msg)
+			}
+			return busy.WithCause(err)
+		}
+	}
 	return nil
 }
 

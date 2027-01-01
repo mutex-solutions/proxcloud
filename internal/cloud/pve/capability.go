@@ -238,6 +238,23 @@ func TemplateShared(cfg VMConfig, caps map[string]StorageCapability) bool {
 	return true
 }
 
+// CheckCrossNodeClone applies create placement's shared-storage rule to an
+// already selected source and destination. An empty destination store means
+// the clone uses the template's own stores.
+func (c *Client) CheckCrossNodeClone(ctx context.Context, image VMConfig, storage string) error {
+	caps, err := c.DetectStorage(ctx)
+	if err != nil {
+		return err
+	}
+	if !TemplateShared(image, caps) {
+		return conflictf("This image is stored on another node and cannot be cloned here because its storage is not shared")
+	}
+	if storage != "" && !caps[storage].Shared {
+		return conflictf("This image is on another node and cannot be cloned here because the destination storage is not shared")
+	}
+	return nil
+}
+
 // checkLinkedClone verifies the template's disk stores, not the requested full-clone target.
 func (c *Client) checkLinkedClone(ctx context.Context, node string, vmid int) error {
 	cfg, err := c.GetVMConfig(ctx, node, vmid)

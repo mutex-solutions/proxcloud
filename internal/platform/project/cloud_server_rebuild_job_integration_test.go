@@ -54,6 +54,14 @@ func TestServerRebuildAdmissionAndRecovery(t *testing.T) {
 		if r.Method != http.MethodGet {
 			writes.Add(1)
 		}
+		switch r.URL.Path {
+		case "/api2/json/nodes/pve2/qemu/9001/config":
+			_, _ = w.Write([]byte(`{"data":{"template":1,"scsi0":"local:base-9001-disk-0,size=8G"}}`))
+			return
+		case "/api2/json/storage":
+			_, _ = w.Write([]byte(`{"data":[{"storage":"local","type":"lvmthin"}]}`))
+			return
+		}
 		if r.URL.Path == "/api2/json/cluster/ha/resources" && denyHA.Load() {
 			http.Error(w, "cannot read HA", http.StatusForbidden)
 			return
@@ -96,6 +104,11 @@ func TestServerRebuildAdmissionAndRecovery(t *testing.T) {
 			t.Fatalf("%s: got %d %s, want %d %s", action, w.Code, w.Body.String(), code, shown)
 		}
 	}
+	if _, err := h.cloud.Insert(ctx, &cloud.CloudResource{ServiceID: "svc", ProjectID: "p1", ExternalID: "9001", Type: cloud.TypeImage,
+		Data: map[string]any{"image": map[string]any{"node": "pve2", "name": "captured"}}}); err != nil {
+		t.Fatal(err)
+	}
+	act("REBUILD", map[string]any{"imageId": "9001"}, http.StatusConflict, "Create a new server from the image instead")
 	var b serverRebuild
 	denyHA.Store(true)
 	act("REBUILD", map[string]any{"imageId": "debian"}, http.StatusConflict, "Sys.Audit on /")

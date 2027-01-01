@@ -1272,7 +1272,10 @@ level for these options. Verify support for each one on **every** API replica be
 resource when the request is accepted. `data.server.status` on that resource is `REBUILD`; GET and list show
 it until the job finishes. Poll the server rather than keeping the action request open. Validation errors
 still use their existing HTTP statuses. An image whose template uses UEFI answers `409` on a server that uses BIOS: a
-rebuild keeps the firmware. While the job runs, delete and conflicting actions answer `409`.
+rebuild keeps the firmware. A rebuild uses a copy of the image on the server's node if one exists. Otherwise, cloning
+from another node requires shared storage for the image and the server's boot disk. Without it, the API returns `409`
+before queuing the job or changing the server. Create a new server from the image instead. While the job runs, delete
+and conflicting actions answer `409`.
 A rebuild starts the server, also one that was stopped. After a failed job, the server's
 `data.server.fault.message` describes what happened, and the server is back on its old disk. If it was running
 before and does not start again, the job ends, the server is left as it is, and the message says so. The reported
