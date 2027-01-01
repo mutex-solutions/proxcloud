@@ -34,6 +34,7 @@ func TestGuardWaitEndsWithTheCaller(t *testing.T) {
 				t.Fatal(err)
 			}
 			s := NewService(nil, kc, nil, nil, nil, nil, nil, nil, nil, nil, Options{MainIssuer: issuer})
+			s.unmarked = known("person")
 			held := hold(s)
 			if err := held.lock(context.Background()); err != nil {
 				t.Fatal(err)
@@ -64,6 +65,7 @@ func TestStreamEndsWhileTheRulesAreRefreshed(t *testing.T) {
 		log := slog.New(slog.DiscardHandler)
 		s := NewService(nil, nil, nil, nil, nil, nil, nil, nil, nil, log, Options{MainIssuer: issuer})
 		s.snap.cur, s.snap.load = &snapshot{}, time.Now()
+		s.unmarked = known("person")
 		end := time.Now().Add(8 * time.Second) // the check starts at 6 s and may take 5
 		pk, sk := "pk"+strings.Repeat("a", 32), "sk"+strings.Repeat("b", 40)
 		authn := auth.New(log)

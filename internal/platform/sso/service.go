@@ -88,6 +88,7 @@ type Service struct {
 	seen     *ttlCache[bool] // de-duplicates audit events written from the request path
 	realm    *ttlCache[int]  // what the realm holds under an alias that is no organization's (realmProvider)
 	public   *ttlCache[[]PublicProvider]
+	unmarked *ttlCache[bool] // people whose account is no guest's; the mark comes only with the first row, so it stays so
 	reserved []string
 
 	mappedGroupCheck func(context.Context, string, string) error
@@ -120,6 +121,7 @@ func NewService(repo *Repo, kc *KCAdmin, crypt *textcrypt.Encryptor, orgs *org.R
 		seen:            newTTLCache[bool](time.Hour),
 		realm:           newTTLCache[int](snapshotTTL),
 		public:          newTTLCache[[]PublicProvider](snapshotTTL),
+		unmarked:        newTTLCache[bool](time.Hour),
 		reserved:        reserved,
 		missingAuthTime: rate.Sometimes{Interval: time.Hour},
 	}
@@ -479,7 +481,7 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 			return s.revokeMemberTokens(ctx, p)
 		}); err != nil {
 			if created {
-				if delErr := s.kc.DeleteIdP(ctx, p.Alias); delErr != nil {
+				if delErr := s.kc.DeleteIdP(context.WithoutCancel(ctx), p.Alias); delErr != nil {
 					s.log.Error("sso: could not undo a keycloak instance", "alias", p.Alias, "err", delErr)
 				}
 			} else if oldClaim := cmp.Or(stored.GroupsClaim, defaultGroupsClaim); oldClaim != p.GroupsClaim {
@@ -642,7 +644,7 @@ func (s *Service) push(ctx context.Context, p, stored *Provider, imported map[st
 	}
 	if err != nil {
 		if !found {
-			_ = s.kc.DeleteIdP(ctx, p.Alias)
+			_ = s.kc.DeleteIdP(context.WithoutCancel(ctx), p.Alias)
 		}
 		return false, keycloakError(err)
 	}
@@ -831,7 +833,7 @@ func (s *Service) removeGuests(ctx context.Context, actor *user.User, p *Provide
 		}
 		if removed != nil {
 			ev := s.orgEvent(actor, p.OrganizationID, audit.ActionRemoveMember,
-				org.MemberSnapshotIn(p.OrganizationID, sub, account, "oldRole", removed.Role()))
+				org.MemberSnapshot(p.OrganizationID, sub, account, "oldRole", removed.Role()))
 			ev.ResourceType = audit.ResourceOrganization
 			s.audit.LogAsync(ev)
 		}

@@ -131,6 +131,38 @@ func TestSSOGuestSessions(t *testing.T) {
 	}
 }
 
+// An older version removes the provider and leaves the guest's mark, with no Entra provider on the site any more.
+func TestSSOGuestLeftByAnOlderVersion(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx := t.Context()
+	p := e.entraProvider(t, e.org(t, "Acme", "owner"), sso.GuestsInvited)
+	e.markGuest(t, p, "guest", p.Alias)
+	if _, err := e.users.FromClaims(ctx, user.Claims{Sub: "owner", Email: "owner@acme.test"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.C("org_sso_retired_alias").Upsert(ctx, p.Alias, pgdoc.M{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.C("users").SetFields(ctx, pgdoc.M{"sub": "guest"}, pgdoc.M{}, []string{"ssoAlias"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.repo.DeleteProvider(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		rc   *httpx.RequestContext
+		want string
+	}{
+		"guest's password": {local("guest", guestEmail), sso.RefusedIdPMismatch},
+		"guest's token":    {&httpx.RequestContext{Sub: "guest", Issuer: ssoIssuer, PAT: true}, sso.RefusedDomain},
+		"anybody else":     {local("owner", "owner@acme.test"), ""},
+	} {
+		if got := e.svc.Guard(ctx, c.rc); got != c.want {
+			t.Errorf("%s: Guard = %q, want %q", name, got, c.want)
+		}
+	}
+}
+
 func TestSSOGuestRemoval(t *testing.T) {
 	e := newSSOEnv(t)
 	ctx := t.Context()
@@ -394,6 +426,7 @@ func TestSSOBrokerOnlyProof(t *testing.T) {
 				e.kc.userPutDeny = false
 				e.kc.mu.Unlock()
 			}
+			second = restartedSSOService(t, e, e.kc.URL) // its rules knew the provider for up to a minute more
 			for sub, svc := range map[string]*sso.Service{"refused": e.svc, "again": second} {
 				for _, issued := range []time.Time{old, newer} {
 					if u, got := e.firstSight(ctx, svc, session(sub, issued)); got != "" || u.EmailVerified() || e.kcUser(sub).verified {

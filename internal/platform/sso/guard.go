@@ -33,6 +33,7 @@ type snapshot struct {
 	enforcing []*Provider         // active providers with enforcement on
 	retired   map[string]struct{} // permanently retired platform-issued aliases, including when no providers remain
 	tenants   map[string]struct{} // of the configured Entra providers, including one whose removal is in progress
+	drafts    map[string]struct{} // aliases reserved for a provider that was never saved
 }
 
 // ctxLock is a mutex whose wait ends with the caller's context: its holder may be reading the database or Keycloak. The
@@ -63,15 +64,19 @@ type snapshotCache struct {
 const snapshotTTL = time.Minute
 
 func (s *Service) snapshot(ctx context.Context) (*snapshot, error) {
-	return s.readSnapshot(ctx, true)
+	return s.readSnapshot(ctx, true, false)
 }
 
-func (s *Service) readSnapshot(ctx context.Context, allowStale bool) (*snapshot, error) {
+// readSnapshot returns the kept rules, or reads them when they are a minute old. With newer, kept rules without any
+// provider do not count: the session shows that the site's first provider may be younger than they are (made through
+// another replica), and no check at all would apply to its first people.
+func (s *Service) readSnapshot(ctx context.Context, allowStale, newer bool) (*snapshot, error) {
 	if err := s.snap.mu.lock(ctx); err != nil {
 		return nil, err
 	}
 	defer s.snap.mu.unlock()
-	if s.snap.cur != nil && time.Since(s.snap.load) < snapshotTTL {
+	newer = newer && s.snap.cur != nil && len(s.snap.cur.byAlias) == 0
+	if s.snap.cur != nil && !newer && time.Since(s.snap.load) < snapshotTTL {
 		return s.snap.cur, nil
 	}
 	if s.repo == nil {
@@ -87,13 +92,17 @@ func (s *Service) readSnapshot(ctx context.Context, allowStale bool) (*snapshot,
 		retired, err = s.repo.retiredAliases(ctx)
 	}
 	if err == nil {
-		next := &snapshot{byAlias: map[string]*Provider{}, byOrg: map[string]*Provider{}, domainOrg: map[string]string{}, retired: retired, tenants: map[string]struct{}{}}
+		next := &snapshot{byAlias: map[string]*Provider{}, byOrg: map[string]*Provider{}, domainOrg: map[string]string{}, retired: retired, tenants: map[string]struct{}{}, drafts: map[string]struct{}{}}
 		for i := range providers {
 			p := &providers[i]
 			if tenant, ok := s.guestTenant(p); ok {
 				next.tenants[tenant] = struct{}{}
 			}
-			if _, gone := retired[p.Alias]; gone || !p.Configured() {
+			if !p.Configured() {
+				next.drafts[p.Alias] = struct{}{}
+				continue
+			}
+			if _, gone := retired[p.Alias]; gone {
 				continue
 			}
 			next.byAlias[p.Alias] = p
@@ -108,13 +117,19 @@ func (s *Service) readSnapshot(ctx context.Context, allowStale bool) (*snapshot,
 		s.snap.cur, s.snap.load = next, time.Now()
 		return next, nil
 	}
-	if allowStale && s.snap.cur != nil { // retain the existing stale-rule policy, including retired aliases
+	if allowStale && s.snap.cur != nil && !newer { // retain the existing stale-rule policy, including retired aliases
 		// On other replicas an outage can delay new revocations beyond the normal one-minute TTL.
 		// A fresh or locally invalidated cache has no fallback and fails closed instead.
 		s.log.Warn("sso: keeping the previous rules", "err", err)
 		return s.snap.cur, nil
 	}
 	return nil, err
+}
+
+// unknown says whether rules without any provider lack this alias of an organization's provider.
+func (n *snapshot) unknown(alias string) bool {
+	_, gone := n.retired[alias]
+	return len(n.byAlias) == 0 && user.OrgAlias(alias) != "" && !gone
 }
 
 func (s *Service) invalidate() {
@@ -149,20 +164,36 @@ func (s *Service) guard(ctx context.Context, rc *httpx.RequestContext, allowStal
 	if operatorClient && rc.IdP != "" {
 		return s.refuse(rc, "", RefusedOperator, "") // only reachable when operators share the customer realm
 	}
-	snap, err := s.readSnapshot(ctx, allowStale)
+	snap, err := s.readSnapshot(ctx, allowStale, false)
+	if err == nil && snap.unknown(rc.IdP) {
+		snap, err = s.readSnapshot(ctx, allowStale, true)
+	}
 	if err != nil {
 		return RefusedUnavailable
 	}
 	// identity_provider is a realm-wide session note: unknown aliases may be legitimate social
 	// brokers added by the operator. Revoke only aliases durably retired from our provider docs,
 	// before the no-org-providers shortcut; a prefix or an unknown alias is not a tombstone.
-	if _, gone := snap.retired[rc.IdP]; rc.IdP != "" && gone {
+	// A draft's alias is refused too: Keycloak has its instance shortly before the first save is stored, and may keep it when
+	// that save breaks off. An account made through it now would have no guest mark.
+	_, gone := snap.retired[rc.IdP]
+	_, draft := snap.drafts[rc.IdP]
+	if rc.IdP != "" && (gone || draft) {
 		return s.refuse(rc, "", RefusedIdPDisabled, "")
 	}
+	// The guest mark is read from the account and not concluded from the kept rules, which may be older than the first guest
+	// or have lost the provider to an older version.
 	var account *user.User
-	if len(snap.tenants) > 0 && !operatorClient {
+	if _, unmarked := s.unmarked.get(rc.Sub); !unmarked && !operatorClient {
 		if account, err = s.users.FindBySub(ctx, rc.Sub); err != nil {
 			return RefusedUnavailable
+		}
+		if account != nil && account.Guest == nil {
+			s.unmarked.put(rc.Sub, true)
+		} else if account == nil && rc.Entra != nil || account != nil && snap.unknown(account.SSOAlias) {
+			if snap, err = s.readSnapshot(ctx, allowStale, true); err != nil {
+				return RefusedUnavailable
+			}
 		}
 		if code := s.guestSession(snap, rc, account); code != "" {
 			orgID := ""
@@ -207,7 +238,7 @@ func (s *Service) guard(ctx context.Context, rc *httpx.RequestContext, allowStal
 	// Read fresh, not cached: a binding or membership that is a minute old is exactly the window an
 	// attacker would use. Both are indexed lookups and only happen when SSO is in play for this token.
 	// Enforcement needs the account too: which IdP provisioned it decides whose rule applies.
-	if len(snap.tenants) == 0 && (rc.IdP != "" || rc.PAT || len(snap.enforcing) > 0) {
+	if account == nil && (rc.IdP != "" || rc.PAT || len(snap.enforcing) > 0) {
 		if account, err = s.users.FindBySub(ctx, rc.Sub); err != nil {
 			return RefusedUnavailable
 		}
@@ -246,7 +277,7 @@ func (s *Service) guard(ctx context.Context, rc *httpx.RequestContext, allowStal
 		}
 		// A guest stays bound even if the provider now gives them an in-domain address.
 		if account != nil && account.Guest != nil || !rc.EmailVerified || snap.domainOrg[domainOf(email)] != p.OrganizationID {
-			if code, detail := s.guest(ctx, snap, p, account, rc); code != "" {
+			if code, detail := s.guest(ctx, p, account, rc); code != "" {
 				if p.GuestAccess != "" {
 					// Never put a guest's unproven address in the organization's audit log.
 					rc = &httpx.RequestContext{Sub: rc.Sub, IdP: p.Alias}

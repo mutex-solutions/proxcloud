@@ -5,7 +5,8 @@
 //
 //   - a domain only counts once its owner proved it with a DNS TXT record, and only one
 //     organization can hold a verified domain (unique index);
-//   - an IdP may only assert emails in its own organization's verified domains (Guard);
+//   - an IdP may only assert emails in its own organization's verified domains (Guard), except for the guests of its
+//     Microsoft Entra tenant where the organization lets them in, whose address counts in that organization only (guest);
 //   - a person stays bound to the IdP that first provisioned them, so another IdP that got linked
 //     to the same Keycloak user cannot reach their ProxCloud account (Guard);
 //   - the server behind a provider's alias is fixed: another protocol, metadata URL, client ID or issuer needs

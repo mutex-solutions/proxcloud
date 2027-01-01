@@ -263,7 +263,8 @@ func (h *Handler) orgMemberAdd(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &req) {
 		return
 	}
-	if u, _ := h.users.FindBySub(r.Context(), req.Sub); u == nil {
+	u, _ := h.users.FindBySub(r.Context(), req.Sub)
+	if u == nil {
 		apiNotFoundMsg(w, "User not found")
 		return
 	}
@@ -278,9 +279,16 @@ func (h *Handler) orgMemberAdd(w http.ResponseWriter, r *http.Request) {
 		refused(w, err)
 		return
 	}
-	m, err := h.orgs.AddMember(r.Context(), id, req.Sub, req.Role)
+	var m *org.Member
+	err = h.users.GrantToGuest(r.Context(), u, func(ctx context.Context) (err error) {
+		m, err = h.orgs.AddMember(ctx, id, req.Sub, req.Role)
+		return err
+	})
 	if errors.Is(err, org.ErrNotFound) { // deleted meanwhile
 		apiNotFound(w)
+		return
+	}
+	if refused(w, err) {
 		return
 	}
 	if err != nil {

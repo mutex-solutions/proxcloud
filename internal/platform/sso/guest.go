@@ -9,7 +9,7 @@ import (
 
 // guest checks an exception to the verified-domain rule. A guest's address
 // proves nothing outside the invitation, even with Trust Email on.
-func (s *Service) guest(ctx context.Context, _ *snapshot, p *Provider, account *user.User, rc *httpx.RequestContext) (code, detail string) {
+func (s *Service) guest(ctx context.Context, p *Provider, account *user.User, rc *httpx.RequestContext) (code, detail string) {
 	if p.GuestAccess != GuestsInvited && p.GuestAccess != GuestsAll {
 		return RefusedDomain, ""
 	}

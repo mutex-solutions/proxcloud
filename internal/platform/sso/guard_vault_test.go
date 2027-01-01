@@ -9,7 +9,7 @@ import (
 
 func TestVaultSessionProvenance(t *testing.T) {
 	const issuer, client = "https://id.test/realms/main", "console"
-	s := &Service{opt: Options{MainIssuer: issuer, OperatorClients: []string{"operator"}}}
+	s := &Service{opt: Options{MainIssuer: issuer, OperatorClients: []string{"operator"}}, unmarked: known("customer")}
 	s.snap.cur, s.snap.load = &snapshot{}, time.Now()
 	base := httpx.RequestContext{Sub: "customer", Issuer: issuer, Azp: client, SSOScope: true}
 	if s.GuardVault(t.Context(), &base, client) != "" {

@@ -453,4 +453,18 @@ func TestSSOAccessGroupsOfGuests(t *testing.T) {
 	}
 	signIn(1, "ops")
 	signIn(0)
+
+	// Added by hand, the guest's identity is in the audit log of their own organization, and in no other one.
+	other := f.org("two", map[string]string{"owner": rbac.RoleOwner, "guest": rbac.RoleMember})
+	for orgID, base := range map[string]string{id: groups, other: "/organizations/" + other + "/groups"} {
+		people := base + "/" + f.newGroup("owner", base, "By hand") + "/members"
+		f.want("owner", "POST", people, `{"sub":"guest"}`, 200)
+		f.want("owner", "DELETE", people+"/guest", "", 200)
+		for _, action := range []string{audit.ActionCreate, audit.ActionDelete} {
+			ev := orgEvents(t, f.db, orgID, action, audit.ResourceAccessGroupMember, 1)[0]
+			if _, told := ev.ResourceMetadata["member.guestObjectId"]; told != (orgID == id) || ev.ResourceMetadata["member.sub"] != "guest" {
+				t.Errorf("%s in the guest's own organization %t: %+v", action, orgID == id, ev.ResourceMetadata)
+			}
+		}
+	}
 }
