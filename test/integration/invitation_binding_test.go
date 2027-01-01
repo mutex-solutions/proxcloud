@@ -140,6 +140,7 @@ func TestInvitationBindsToTheProvenAddress(t *testing.T) {
 
 	t.Run("an unproven account and the token of a claimed-only address are refused", func(t *testing.T) {
 		mustInsert(t, f.db, "users", user.User{Sub: "claimer", Email: "nora@example.invalid"})
+		mustInsert(t, f.db, "users", user.User{Sub: "near", Email: "nora+work@example.invalid"}) // another address, the same mask
 		orgToken, projToken := orgInvite("nora@example.invalid"), projectInvite("alice", "nora@example.invalid")
 		for _, path := range []string{"/organization-invites/", "/organization-invites/accept/", "/project-invites/", "/project-invites/accept/"} {
 			method := http.MethodGet
@@ -150,8 +151,12 @@ func TestInvitationBindsToTheProvenAddress(t *testing.T) {
 			if strings.HasPrefix(path, "/project") {
 				token = projToken
 			}
-			if code, out := f.do("claimer", method, path+token, ""); code != http.StatusForbidden {
+			if code, out := f.do("claimer", method, path+token, ""); code != http.StatusForbidden || strings.Contains(out, "other_address") {
 				t.Fatalf("%s as an unproven account: %d %s", path, code, out)
+			}
+			if code, out := f.do("near", method, path+token, ""); code != http.StatusForbidden || !strings.Contains(out, `"reason":"other_address"`) ||
+				!strings.Contains(out, "n***@example.invalid") || strings.Contains(out, "nora@") {
+				t.Fatalf("%s as an unproven account with another address: %d %s", path, code, out)
 			}
 		}
 		if code, out := f.do("claimer", http.MethodGet, "/project-invites/mine", ""); code != http.StatusOK || strings.Contains(out, projToken) {

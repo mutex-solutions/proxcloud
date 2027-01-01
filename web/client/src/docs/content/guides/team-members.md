@@ -53,6 +53,8 @@ Someone who registered with a password has not shown yet that the address is the
 1. Click **Confirm email address**, then **Send verification email** on the sign-in service's page.
 2. Open the link in the mail within a few minutes, in the same browser. You come back to the invitation and can accept it.
 
+If the invitation went to another address than yours, the page says **Another account is needed** instead, and shows the first letter and the domain of that address. Click **Switch account** and sign in with it.
+
 If you opened the link on another device, go back to the invitation and click **Confirm email address** again: no second mail is sent, and you can accept. The start page has the same button. Setting a new password with **Forgot password?** does not confirm the address.
 
 Without the button, the site sends no email, or you signed in through a provider that does not vouch for the address: ask your operator to create an account for it.

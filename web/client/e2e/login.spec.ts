@@ -107,6 +107,19 @@ test("an unproven address is confirmed by mail from the invitation and from the 
   }
 })
 
+test("an unproven account hears that another one is needed before it confirms its address", async ({ page }) => {
+  // The invitation answers last, so the page already knows that this address could be confirmed.
+  await page.addInitScript(() => {
+    (globalThis as { __mockLatency?: (call: string) => number | undefined }).__mockLatency = (call) => call.includes("-invites/") ? 1000 : undefined
+  })
+  for (const kind of ["project", "organization"]) {
+    await page.goto(`/join-${kind}?invite-token=other&unproven=mail`)
+    await expect(page.getByTestId("wrong-account")).toContainText("Another account is needed")
+    await expect(page.getByTestId("wrong-account")).toContainText("This invitation was sent to k***@example.com")
+    await expect(page.getByRole("button", { name: "Confirm email address" })).toHaveCount(0)
+  }
+})
+
 test("a new person creates their organization in one click", async ({ page }) => {
   await page.goto("/?no-projects&no-org")
   await expect(page.getByLabel("Organization name")).toHaveValue("Dev User's organization")

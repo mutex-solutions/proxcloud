@@ -104,6 +104,27 @@ func TestMayTakeInvitation(t *testing.T) {
 	}
 }
 
+// An unproven account hears that it needs another address before it confirms its own, also when both have the same mask.
+func TestMayTakeInvitationBeforeTheAddressIsProven(t *testing.T) {
+	for _, tc := range []struct {
+		email string
+		other bool
+	}{
+		{"Kate@Example.com", false},
+		{"kate+work@example.com", true},
+		{"kim@example.com", true},
+		{"bob@example.com", true},
+		{"kate@example.org", true},
+		{"", true},
+	} {
+		err, _ := (&User{Email: tc.email}).MayTakeInvitation("kate@example.com", "org").(*httpx.HTTPError)
+		if err == nil || err.Status != 403 || strings.Contains(err.Msg, "kate@") ||
+			(err.Details != nil) != tc.other || strings.Contains(err.Msg, "k***@example.com") != tc.other {
+			t.Errorf("%q: %+v, want another address needed: %t", tc.email, err, tc.other)
+		}
+	}
+}
+
 func TestGuestInvitationEmail(t *testing.T) {
 	now := time.Now()
 	guest := &httpx.Guest{OrganizationID: "org", Email: "kate@example.org"}
