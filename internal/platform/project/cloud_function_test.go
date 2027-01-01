@@ -723,8 +723,8 @@ func TestFunctionHold(t *testing.T) {
 	}
 }
 
-// The function routes of this release are registered, and nothing of the later ones is: no hostnames, no builds, no
-// build log, no repository links. The two routes sandbox-proxy calls are registered beside the sandbox wake, in the
+// The function routes of this release are registered, and nothing of the later ones is: no list of hostnames, no build
+// log of a deployment, no installation routes. The two routes sandbox-proxy calls are registered beside the sandbox wake, in the
 // main router and under no other mount.
 func TestFunctionRoutes(t *testing.T) {
 	api := chi.NewRouter()
@@ -744,6 +744,9 @@ func TestFunctionRoutes(t *testing.T) {
 		{http.MethodPost, fn + "/rollback"},
 		{http.MethodPost, fn + "/action"},
 		{http.MethodGet, fn + "/logs"},
+		{http.MethodGet, fn + "/domain"},
+		{http.MethodPost, fn + "/domain"},
+		{http.MethodDelete, fn + "/domain"},
 		{http.MethodPost, "/internal/sandboxes/sbx-0123456789abcdef/wake"},
 		{http.MethodPost, "/internal/functions/fn-0123456789abcdef/wake"},
 		{http.MethodPost, "/internal/functions/activity"},

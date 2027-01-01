@@ -9,7 +9,7 @@ Functions are offered only where the operator has enabled them. You can name a c
 | | |
 |---|---|
 | Auth | A signed-in session or an API token, as for every project route. The project in the URL is authoritative |
-| Permissions | List, get, deployments and logs need `project:cloud_resource:read`. Everything else needs `project:cloud_resource:manage` |
+| Permissions | List, get, deployments, logs and reading a custom domain need `project:cloud_resource:read`. Everything else needs `project:cloud_resource:manage`; adding a custom domain also needs `project:cloud_resource:api_access` |
 | Content type | `application/json` |
 | Answers | The normal ProxCloud data envelope. The shapes below are its `data` value |
 | Ids | `{id}` is the project id. `{fn}` is the function id: `fn-` and 16 hexadecimal digits |
@@ -26,6 +26,9 @@ Functions are offered only where the operator has enabled them. You can name a c
 | `POST /project/{id}/functions/{fn}/rollback` | roll back to an earlier deployment |
 | `POST /project/{id}/functions/{fn}/action` | `suspend` or `resume` |
 | `GET /project/{id}/functions/{fn}/logs` | logs of the running instances |
+| `GET /project/{id}/functions/{fn}/domain` | the custom domain, with its status and the DNS record it needs |
+| `POST /project/{id}/functions/{fn}/domain` | add a custom domain |
+| `DELETE /project/{id}/functions/{fn}/domain` | remove it |
 | `GET /project/{id}/functions/{fn}/builds` | newest 20 builds (requires GitHub Builds) |
 | `POST /project/{id}/functions/{fn}/builds` | request the latest branch head; no body; returns `{ "requested": true }` |
 | `GET /project/{id}/functions/{fn}/builds/{build}/log` | archived attempts and stage logs for this build; an attempt has `archived: false` and no stages until it has ended and its log is stored |
@@ -45,6 +48,8 @@ Functions are offered only where the operator has enabled them. You can name a c
 ```
 
 Values are examples, not fixed platform limits. A limit that is not stated has the value shown here. `minInstances` is the location's floor (`1` keeps one instance of every function running), `maxMinInstances` the highest `minInstances` a function may ask for, and `maxInstances` the highest `maxInstances` a function may set.
+
+Where the location offers your project public access, the value also has `publicDomain`: a public function answers at `https://<first label of its host>.<publicDomain>`. Where you can also add a custom domain it has `"customDomains": true`.
 
 Where functions are not offered, every route that creates or changes something answers **403** `functions are not offered here`. The `GET` routes and `DELETE` still answer, so that a function left from before can be read and removed. Where the platform is not set up for functions at all, the routes answer **503** `functions are not configured`.
 
@@ -191,6 +196,33 @@ A function deployed by tag pulls the tag again whenever an instance starts, so a
 
 `POST …/action` takes `{ "action": "suspend" }` or `{ "action": "resume" }`. A suspended function runs no instance, is not billed, and answers its callers 503.
 
+## Custom domain
+
+A public function can have one host name of its own. `POST …/domain` takes `{ "hostname": "api.example.org" }` and nothing else, and answers **202**. Sending the same name again answers the same domain. To change the name, remove the domain first.
+
+```json
+{
+  "hostname": "api.example.org",
+  "url": "https://api.example.org",
+  "status": "PENDING_DNS",
+  "reasonCode": "DNS_MISSING",
+  "trafficRecord": { "type": "CNAME", "name": "api.example.org", "target": "xfd-<32 hexadecimal digits>.<publicDomain>" },
+  "checkedAt": "2026-12-31T09:00:00Z"
+}
+```
+
+Create `trafficRecord` at your DNS provider and keep it: it proves the name and carries its traffic. The certificate needs a DNS setup of its own, see the [guide](/docs/guides/functions#custom-domains). Checks run about once a minute, so poll `GET …/domain` no more often than every few seconds. It answers **404** when the function has no custom domain.
+
+| `status` | Meaning and `reasonCode` |
+|---|---|
+| `PENDING_DNS` | The CNAME was not seen yet: `DNS_MISSING`, or `DNS_UNAVAILABLE` when public DNS gave no usable answer. No code before the first check |
+| `ISSUING` | The name is proved and its certificate is on the way: `CERT_PENDING`, `CERT_DNS` (the platform cannot write or see the DNS-01 record), `CA_RETRY`, `DELIVERY` |
+| `ACTIVE` | The domain is served. `DNS_UNAVAILABLE` and `CA_RETRY` are warnings here. `certificateNotAfter` is when the current certificate ends |
+| `BLOCKED` | The domain is not served: `NOT_ELIGIBLE` (the function is private or suspended, the project cannot be billed, or the location no longer offers it), `IN_USE`, `EDGE_FULL`, `DNS_LOST`, `CERT_QUOTA`, `CERT_UNAVAILABLE`, `DELIVERY` |
+| `REMOVING` | The domain was removed. The name is free again after about 15 minutes |
+
+`DELETE …/domain` answers **202** without a body, and **204** when there is none. It works in every state, also for a suspended function or project. Delete the CNAME afterwards. The function's `url` and its public host stay as they are.
+
 ## Logs
 
 `GET …/logs?tail=200` answers `{ "logs": "…" }`: the newest lines the running instances wrote to standard output and standard error. An idle function has none. Members with read permission can read the logs, so a function must not print its secrets.
@@ -210,10 +242,11 @@ All functions of all projects share one parent domain. Do not set cookies with t
 | 400 | An invalid field, a field the route does not take (`<field>: unknown field`), a field sent twice, a value of the wrong type (`<field>: invalid value`), a number sent as `0`, an empty body, a renamed function, a rollback target that is not `SUPERSEDED`, an unknown action, a name that is both an environment variable and a secret, registry credentials for another registry than the image, a tag that cannot be followed |
 | 400 | A repository source is selected in a project without builds, or the selected repository is not connected |
 | 403 | No permission on the project; functions are not offered here (create, update, rollback and the actions); the project or its billing profile cannot be billed |
-| 404 | An unknown function or deployment, or another project's |
-| 409 | The name is already used in the project; a deployment of the function is already in progress; a tag is chosen before a deployment has worked; Buildpacks are not available at this location |
+| 403 | A custom domain is added to a function that cannot be public now |
+| 404 | An unknown function or deployment, or another project's; the function has no custom domain |
+| 409 | The name is already used in the project; a deployment of the function is already in progress; a tag is chosen before a deployment has worked; Buildpacks are not available at this location; the function already has another custom domain or is removing one; `PROJECT_LIMIT`: the project has five custom domains; a custom domain is added in a suspended project |
 | 429 | The project has as many functions as it may have, or its function limits are used up |
-| 503 | Functions are not configured; a secret or a registry password cannot be stored because the platform has no key for it (nothing is stored); the cluster cannot be reached |
+| 503 | Functions are not configured; a custom domain is added where no certificate authority is set up; a secret or a registry password cannot be stored because the platform has no key for it (nothing is stored); the cluster cannot be reached |
 
 No error message contains a secret value or a registry password.
 

@@ -184,6 +184,8 @@ func platformStoreErr(w http.ResponseWriter, err error) bool {
 		platformErr(w, http.StatusConflict, "rev_conflict", err.Error(), nil)
 	case errors.Is(err, platformlife.ErrRunActive):
 		platformErr(w, http.StatusConflict, "run_active", err.Error(), nil)
+	case errors.Is(err, platformlife.ErrCertificateDomain):
+		platformErr(w, http.StatusConflict, "certificate_domain_changed", err.Error(), nil)
 	case errors.Is(err, platformlife.ErrSeedRotating):
 		platformErr(w, http.StatusConflict, "seed_credential_rotating", err.Error(), nil)
 	case errors.Is(err, platformlife.ErrObjectStorePreserved):
@@ -504,6 +506,13 @@ func (h *Handler) checked(ctx context.Context, in *platformlife.Installation, pr
 			problems = append(problems, "spec.registry.host: "+why)
 		}
 	}
+	pf := platformlife.Preflight{Installation: in}
+	if err := h.publicEdgeSites(ctx, &pf); err != nil {
+		return err
+	}
+	if why := in.Spec.PublicEdgeOverlap(pf.ReservedDomains); why != "" {
+		problems = append(problems, why)
+	}
 	problems = append(problems, in.SiteProblems(platformlife.SiteOf(es))...)
 	problems = append(problems, portalProblems...)
 	if len(problems) > 0 {
@@ -637,6 +646,9 @@ func (h *Handler) platformUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := h.checked(ctx, &next, req.Preset, &old, approveDelete); err != nil {
 			return nil, err
+		}
+		if err := h.publicEdgeChange(ctx, &next, false); err != nil {
+			return nil, &invalidInstallation{status: http.StatusConflict, code: "public_edge_in_use", msg: publicEdgeConflict(err), problems: []string{"spec.sandbox.functions.publicEdge"}}
 		}
 		if why := platformlife.ControlPlaneShrink(&old, &next); why != "" {
 			return nil, &invalidInstallation{status: http.StatusConflict, code: "fixed_fields", msg: why, problems: []string{why}}
@@ -955,7 +967,13 @@ func (h *Handler) PlatformPreflight(ctx context.Context, in *platformlife.Instal
 	if err := h.setImageChecks(ctx, &pf); err != nil {
 		return nil, err
 	}
+	if err := h.publicEdgeSites(ctx, &pf); err != nil {
+		return nil, err
+	}
 	checks := pf.Run(ctx)
+	if err := h.publicEdgeChange(ctx, in, false); err != nil {
+		checks = append(checks, platformlife.Check{ID: "functions-public-change", Status: platformlife.CheckFail, Message: publicEdgeConflict(err)})
+	}
 	if in.ObjectStoreBlocked() {
 		// With no Proxmox connection, Run returns the store row alone; here it is appended to the rest.
 		if !slices.ContainsFunc(checks, func(c platformlife.Check) bool { return c.ID == platformlife.CodeObjectStorePreserved }) {
@@ -1248,6 +1266,16 @@ func (h *Handler) platformRunStart(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if req.Kind == platformlife.RunRemove {
+		in, err := h.platform.Get(r.Context(), chi.URLParam(r, "id"))
+		if platformStoreErr(w, err) {
+			return
+		}
+		if err := h.publicEdgeChange(r.Context(), in, true); err != nil {
+			platformErr(w, http.StatusConflict, "public_edge_in_use", publicEdgeConflict(err), nil)
+			return
+		}
+	}
 	run, err := h.platform.StartRun(r.Context(), h.platformJobs, chi.URLParam(r, "id"), req.Kind, adminActor(r), req.Confirm, req.TargetBOM, req.Part, backup, roll, req.RotateFunctionWakeToken, deleteData)
 	if platformStoreErr(w, h.namesRegistryFunctions(r.Context(), chi.URLParam(r, "id"), err)) {
 		return
@@ -1509,6 +1537,15 @@ func (h *Handler) PlatformRegister(ctx context.Context, body map[string]any) (id
 			if _, err := h.repo.c(externalServiceCollection).GetForUpdate(ctx, str(row["_id"]), &now); err != nil {
 				return err
 			}
+			if stored, _ := now["config"].(pgdoc.M); cfg["provider"] == "sandbox" && functionEdge(stored) != nil {
+				old := h.sandboxOf(now)
+				next := &externalservice.ExternalService{Config: cfg, Secret: body["secret"]}
+				if sandboxMoved(old, next) {
+					if err := h.withdrawFunctionEdge(ctx, str(row["_id"]), now); err != nil {
+						return err
+					}
+				}
+			}
 			if err := h.checkStorageAdoption(ctx, now, body); err != nil {
 				return err
 			}
@@ -1655,6 +1692,12 @@ func (h *Handler) PlatformDisable(ctx context.Context, in *platformlife.Installa
 		if es.IsSandbox() && sec.SeedKubeconfig == nil && !es.IsDisabled() {
 			return false, nil
 		}
+		withdraw := es.IsSandbox() && functionEdge(cfg) != nil
+		if withdraw {
+			if err := h.withdrawFunctionEdge(ctx, id, row); err != nil {
+				return false, err
+			}
+		}
 		if in.GaveConnection(h.esSvc.Decrypt(es), sec) {
 			if es.IsProxmox() {
 				if err := h.checkMetalProvider(ctx, id); err != nil {
@@ -1662,7 +1705,7 @@ func (h *Handler) PlatformDisable(ctx context.Context, in *platformlife.Installa
 				}
 			}
 			took[id] = providerConnection(row)
-			return platformlife.DisableProvider(row), nil
+			return platformlife.DisableProvider(row) || withdraw, nil
 		}
 		if kind == platformlife.FeatureVault { // nobody can point it at a Vault of his own: a run that meets another row stops
 			return false, nil

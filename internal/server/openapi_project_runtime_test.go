@@ -346,6 +346,9 @@ func TestOpenAPIProjectRuntimeOperations(t *testing.T) {
 		{"POST", "/api/v1/project/{id}/functions/{fn}/rollback", "200", "data", "#/components/schemas/FunctionView", "", "#/components/schemas/FunctionRollbackRequest", nil, nil, nil, nil},
 		{"POST", "/api/v1/project/{id}/functions/{fn}/action", "200", "data", "#/components/schemas/FunctionView", "", "#/components/schemas/FunctionActionRequest", nil, nil, nil, nil},
 		{"GET", "/api/v1/project/{id}/functions/{fn}/logs", "200", "data", "#/components/schemas/FunctionLogs", "", "", nil, nil, []string{"tail"}, nil},
+		{"GET", "/api/v1/project/{id}/functions/{fn}/domain", "200", "data", "#/components/schemas/FunctionDomainView", "", "", nil, nil, nil, nil},
+		{"POST", "/api/v1/project/{id}/functions/{fn}/domain", "202", "data", "#/components/schemas/FunctionDomainView", "", "#/components/schemas/FunctionDomainRequest", nil, nil, nil, nil},
+		{"DELETE", "/api/v1/project/{id}/functions/{fn}/domain", "202", "no-content", "", "", "", nil, nil, nil, nil},
 		{"POST", "/api/v1/project/{id}/functions/{fn}/token", "200", "data", "#/components/schemas/FunctionToken", "", "", nil, nil, nil, nil},
 		// member sandbox api keys
 		{"GET", "/api/v1/project/{id}/sandbox-api-keys", "200", "list", "#/components/schemas/SandboxAPIKey", "", "", nil, nil, []string{"location"}, nil},
@@ -390,8 +393,8 @@ func TestOpenAPIProjectRuntimeOperations(t *testing.T) {
 		{"POST", "/api/v1/project/{id}/coding/tasks/{task}/messages", "200", "data", "#/components/schemas/CodingTaskDetail", "", "#/components/schemas/CodingMessageRequest", nil, nil, nil, nil},
 		{"POST", "/api/v1/project/{id}/coding/tasks/{task}/stop", "200", "data", "#/components/schemas/CodingTaskDetail", "", "", nil, nil, nil, nil},
 	}
-	if len(cases) != 68 {
-		t.Fatalf("operation table = %d, want 68", len(cases))
+	if len(cases) != 71 {
+		t.Fatalf("operation table = %d, want 71", len(cases))
 	}
 	router := appRouter(&auth.Authenticator{}, mcp.New(slog.Default(), nil, "", "", ""))
 	for _, tc := range cases {
@@ -559,6 +562,7 @@ func TestOpenAPIProjectRuntimeOperations(t *testing.T) {
 			"":       "Project tokens cannot call this route.",
 			"read":   "Project tokens need read level.",
 			"manage": "Project tokens need manage level.",
+			"full":   "Project tokens need full level.",
 		}[level]
 		if desc, _ := op["description"].(string); wantPhrase == "" || !strings.Contains(desc, wantPhrase) {
 			t.Errorf("%s %s: description %q does not state effective auth %q", tc.method, tc.path, desc, wantPhrase)

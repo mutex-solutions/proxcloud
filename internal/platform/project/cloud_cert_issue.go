@@ -311,8 +311,10 @@ func (h *Handler) certOrderSoon(ctx context.Context, id string) {
 	if h.certOrders == nil {
 		return
 	}
-	if err := h.certOrder(context.WithoutCancel(ctx), id, false); err != nil {
-		slog.Warn("certificates: the order starts with the next pass", "certificate", id, "err", err)
+	call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := h.certOrder(call, id, false); err != nil {
+		slog.Warn("certificates: the order starts with the next pass", "certificate", id, "reason", certFault(err))
 	}
 }
 
@@ -951,6 +953,9 @@ func certNamesOf(c *lbCertificate) (names []string) {
 
 // certNotOwned refuses to a customer a change of a certificate that was made for one owner, such as an app: that one decides.
 func certNotOwned(c *lbCertificate) error {
+	if c.forFunctionDomain() {
+		return httpx.NotFound("Certificate not found")
+	}
 	if c.MadeFor == "" {
 		return nil
 	}
@@ -965,7 +970,7 @@ func (h *Handler) certRenewNow(ctx context.Context, projectID, id string) (*lbCe
 		switch {
 		case err != nil:
 			return err
-		case !found:
+		case !found || c.forFunctionDomain():
 			return httpx.NotFound("Certificate not found")
 		case c.ACME == nil:
 			return certConflict("This certificate was uploaded. Replace it, or let the portal renew it")

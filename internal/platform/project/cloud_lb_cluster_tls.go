@@ -91,7 +91,9 @@ func (h *Handler) lbClusterProjectCerts(ctx context.Context, projectID string, s
 	}
 	byID := map[string]*lbCertificate{}
 	for _, c := range rows {
-		byID[c.ID] = c
+		if !c.forFunctionDomain() {
+			byID[c.ID] = c
+		}
 	}
 	return byID, nil
 }

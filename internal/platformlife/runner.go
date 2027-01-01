@@ -126,9 +126,10 @@ type Runner struct {
 	// FunctionWakeToken stores token as secret.functionWakeToken of the provider, sealed ("" takes it away), and never
 	// touches secret.proxyWakeToken. ErrProviderConflict when the row is not the installation's sandbox provider. The
 	// admin handler implements it. Nil in tests: nothing is written.
-	FunctionsExist    func(ctx context.Context, providerID string) (bool, error)
-	EndFunctions      func(ctx context.Context, providerID string) error
-	FunctionWakeToken func(ctx context.Context, in *Installation, providerID, token string) error
+	FunctionsExist          func(ctx context.Context, providerID string) (bool, error)
+	EndFunctions            func(ctx context.Context, providerID string) error
+	FunctionWakeToken       func(ctx context.Context, in *Installation, providerID, token string) error
+	FunctionPublicWakeToken func(ctx context.Context, in *Installation, providerID, token string) error
 	//
 	// SandboxOff takes the identity of the installation's sandbox provider away and marks the row as having no
 	// placement (SandboxProviderOff), once the last sandbox machine is gone: an off, a Remove, and the off that cleans
@@ -773,8 +774,10 @@ func (x *acq) secrets() []string {
 		add(sec.SeedKubeconfig.Token)
 	}
 	add(sec.SandboxTLSKey)
-	if sec.FunctionWake != nil {
-		add(sec.FunctionWake.Token)
+	for _, wake := range []*FunctionWake{sec.FunctionWake, sec.FunctionPublicWake} {
+		if wake != nil {
+			add(wake.Token)
+		}
 	}
 	if sec.StoreACME != nil {
 		add(sec.StoreACME.CloudflareToken)

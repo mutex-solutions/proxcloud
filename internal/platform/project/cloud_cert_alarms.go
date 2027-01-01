@@ -124,7 +124,8 @@ func certAlarmsOf(c *lbCertificate, o *acme.Order, places []lbCertPlace, now tim
 		add("renewal", certAlarm{failed: true, Message: "The portal has been trying to renew certificate " + c.Name + " since " + at(*o.Since) + why + ". The one in use ends on " + at(c.NotAfter)})
 	}
 	for _, p := range places {
-		if p.State == lbPlaceCurrent || p.State == lbPlaceWaiting {
+		// The function edge publishes snapshots without acknowledging certificate versions.
+		if c.forFunctionDomain() || p.State == lbPlaceCurrent || p.State == lbPlaceWaiting {
 			continue
 		}
 		msg := p.Name + " was not seen with the current content of certificate " + c.Name + " for a day"

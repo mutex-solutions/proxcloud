@@ -86,6 +86,9 @@ GET /project/{id}/functions/{fn}/builds 404 404 in in in 404 404
 POST /project/{id}/functions/{fn}/builds 404 404 403 in in 404 404
 GET /project/{id}/functions/{fn}/builds/{build}/log 404 404 in in in 404 404
 GET /project/{id}/functions/{fn}/deployments 404 404 in in in 404 404
+DELETE /project/{id}/functions/{fn}/domain 404 404 403 in in 404 404
+GET /project/{id}/functions/{fn}/domain 404 404 in in in 404 404
+POST /project/{id}/functions/{fn}/domain 404 404 403 403 in 404 404
 GET /project/{id}/functions/{fn}/logs 404 404 in in in 404 404
 POST /project/{id}/functions/{fn}/rollback 404 404 403 in in 404 404
 POST /project/{id}/functions/{fn}/token 404 404 403 in in 404 404

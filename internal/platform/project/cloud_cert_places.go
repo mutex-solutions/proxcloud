@@ -215,7 +215,7 @@ func (h *Handler) certChosen(ctx context.Context, projectID string, ask Certific
 	if err != nil {
 		return c, err
 	}
-	if !found {
+	if !found || c.forFunctionDomain() {
 		return c, httpx.BadRequest("The certificate is not a certificate of this project")
 	}
 	valid := c.LBCertificate

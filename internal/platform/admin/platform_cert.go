@@ -7,7 +7,8 @@ package admin
 //	                                                           for use (service:manage)
 //
 // use is "sandbox" (sandbox-proxy's wildcard for *.<spec.sandbox.domain>, served once spec.sandbox.tls.mode is secret
-// and a run wrote it), "s3-gateway" (the services gateway's certificate for spec.objectStore.host, served once
+// and a run wrote it), "functions-public" (the public proxy's trusted wildcard for the saved publicEdge domain),
+// "s3-gateway" (the services gateway's certificate for spec.objectStore.host, served once
 // spec.objectStore.tls.mode is upload and a run wrote it) or "registry" and "vault" (publicly trusted, for
 // spec.registry.host and spec.vault.host respectively). A refused upload is a 400 invalid_certificate and changes
 // nothing. The answer is the installation, whose certificates list what each stored certificate says; no answer, log
@@ -53,12 +54,16 @@ func (h *Handler) platformCertificate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	use := chi.URLParam(r, "use")
-	if use != platformlife.CertSandbox && use != platformlife.CertStore && use != platformlife.CertRegistry && use != platformlife.CertVault {
-		platformErr(w, http.StatusNotFound, "not_found", "Certificate use must be sandbox, s3-gateway, registry or vault", nil)
+	if use != platformlife.CertSandbox && use != platformlife.CertFunctionsPublic && use != platformlife.CertStore && use != platformlife.CertRegistry && use != platformlife.CertVault {
+		platformErr(w, http.StatusNotFound, "not_found", "For the public function proxy, use functions-public. Otherwise the certificate use must be sandbox, s3-gateway, registry or vault", nil)
 		return
 	}
 	domain, ok := in.CertificateDomain(use)
 	if !ok {
+		if use == platformlife.CertFunctionsPublic {
+			platformErr(w, http.StatusConflict, "no_public_domain", "Save spec.sandbox.functions.publicEdge first. The certificate must name *.<domain>.", nil)
+			return
+		}
 		if use == platformlife.CertStore {
 			platformErr(w, http.StatusConflict, "no_store_host", "Save the object store settings with an enabled gateway first: the certificate is checked against its s3.<site> host", nil)
 			return
@@ -88,7 +93,7 @@ func (h *Handler) platformCertificate(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, platformlife.ErrVaultTLS):
 		platformErr(w, http.StatusConflict, "vault_tls", err.Error(), nil)
 		return
-	case httpx.WriteError(w, err):
+	case platformStoreErr(w, err):
 		return
 	}
 	audit.RecordSnapshots(r.Context(), map[string]any{"certificates": map[string]any{use: before}},

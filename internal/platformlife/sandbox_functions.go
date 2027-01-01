@@ -44,6 +44,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
@@ -75,8 +76,9 @@ const separateFunctionsRefused = "spec.sandbox.functions: this release offers fu
 
 // SandboxFunctions is spec.sandbox.functions: enabled, portalURL, portalCA.
 type SandboxFunctions struct {
-	Enabled bool                   `json:"enabled"`
-	Builds  *FunctionBuildSettings `json:"builds,omitempty"`
+	Enabled    bool                        `json:"enabled"`
+	Builds     *FunctionBuildSettings      `json:"builds,omitempty"`
+	PublicEdge *sandbox.FunctionPublicEdge `json:"publicEdge,omitempty"`
 	// PortalURL is the portal's API as sandbox-proxy reaches it, https://host[:port]: the proxy posts wakes and activity
 	// to <portalURL>/api/v1/internal/functions, with the wake token as its bearer, which is why plain http is refused.
 	// The save fills in the portal's own PROXCLOUD_SELF_API_BASE_URL when it is left empty. With placement separate
@@ -90,7 +92,8 @@ type SandboxFunctions struct {
 // FunctionsStatus is what a run built for spec.sandbox.functions: recorded once the wake token's Secret is in the
 // cluster, and cleared by the apply that took functions away.
 type FunctionsStatus struct {
-	BuildProbe *FunctionBuildProbe `json:"buildProbe,omitempty"`
+	PublicEdge *sandbox.FunctionPublicEdge `json:"publicEdge,omitempty"`
+	BuildProbe *FunctionBuildProbe         `json:"buildProbe,omitempty"`
 	// Keep infrastructure available for draining, even after consent is withdrawn.
 	BuildNamespace bool   `json:"buildNamespace,omitempty"`
 	PortalURL      string `json:"portalURL"`
@@ -114,8 +117,10 @@ type FunctionWake struct {
 
 // RenderFunctions is spec.sandbox.functions as the renderers read it.
 type RenderFunctions struct {
-	WakeURL  string // <portalURL>/api/v1/internal/functions
-	PortalCA string
+	PublicEdge         *sandbox.FunctionPublicEdge
+	PublicTokenVersion string
+	WakeURL            string // <portalURL>/api/v1/internal/functions
+	PortalCA           string
 	// TokenVersion is the version of the token whose Secret is in the cluster; "" = not written yet, and the sandbox
 	// chart is still rendered without functions.
 	TokenVersion string
@@ -239,6 +244,9 @@ func (sb *SandboxSpec) validateFunctions(bad func(string, ...any), nodeRange net
 // functionsChartProblem is why bom cannot build the functions the settings ask for, "" when it can or they ask for none.
 func functionsChartProblem(s Spec, bom *BOM) string {
 	c := bom.Feature(FeatureSandbox)
+	if s.PublicEdge() != nil && (s.sandboxMode() != SandboxShared || c == nil || !versionAtLeast(c.Chart.Version, "0.3.4") || !sha256Digest.MatchString(c.Chart.Digest)) {
+		return "spec.sandbox.functions.publicEdge needs shared placement and a pinned sandbox chart with the public proxy (0.3.4 or newer). Upgrade the platform first"
+	}
 	if s.functions() == nil || c == nil || SandboxChartHasFunctions(c.Chart.Version) {
 		return ""
 	}
@@ -427,6 +435,32 @@ func (x *acq) builtWakeToken() string {
 	return wake.Token
 }
 
+// ensureWake mints each proxy's token independently, once per explicit rotation including retries.
+func (x *acq) ensureWake(ctx context.Context, public bool) error {
+	wake := x.sec.FunctionWake
+	if public {
+		wake = x.sec.FunctionPublicWake
+	}
+	if wake != nil && (!x.run.RotateFunctionWake || wake.Version == x.run.ID) {
+		if public && (wake.Token == "" || wake.Version == "" || x.sec.FunctionWake == nil || wake.Token == x.sec.FunctionWake.Token) {
+			return permanent(CodeSandboxRefused, "The stored wake credentials are not usable. Rotate the function wake tokens.")
+		}
+		return x.check(ctx)
+	}
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return permanent(CodeSandboxRefused, "The wake token of functions could not be made: no random bytes.")
+	}
+	next := &FunctionWake{Token: hex.EncodeToString(raw), Version: x.run.ID}
+	return x.save(ctx, func(_ *Run, _ *Installation, sec *Secrets) {
+		if public {
+			sec.FunctionPublicWake = next
+		} else {
+			sec.FunctionWake = next
+		}
+	})
+}
+
 // functionWake keeps the wake token of functions on target, the cluster that runs the sandbox chart: the platform
 // cluster before the chart's wave (shared), pc-sandbox once its control plane answers (separate).
 //
@@ -468,16 +502,7 @@ func (x *acq) functionWake(ctx context.Context, target *kamajik8s.Client) error 
 			}
 		})
 	}
-	if wake := x.sec.FunctionWake; wake == nil || (x.run.RotateFunctionWake && wake.Version != x.run.ID) {
-		raw := make([]byte, 32)
-		if _, err := rand.Read(raw); err != nil {
-			return permanent(CodeSandboxRefused, "The wake token of functions could not be made: no random bytes.")
-		}
-		next := &FunctionWake{Token: hex.EncodeToString(raw), Version: x.run.ID}
-		if err := x.save(ctx, func(_ *Run, _ *Installation, sec *Secrets) { sec.FunctionWake = next }); err != nil {
-			return err
-		}
-	} else if err := x.check(ctx); err != nil {
+	if err := x.ensureWake(ctx, false); err != nil {
 		return err
 	}
 	wake := x.sec.FunctionWake
@@ -489,7 +514,7 @@ func (x *acq) functionWake(ctx context.Context, target *kamajik8s.Client) error 
 	if err := target.ApplyCore(ctx, "secrets", s); err != nil {
 		return classify(CodeWorkloadUnreachable, err)
 	}
-	built := FunctionsStatus{PortalURL: fn.PortalURL, PortalCA: portalCASum(fn.PortalCA), TokenVersion: wake.Version}
+	built := FunctionsStatus{PublicEdge: x.in.BuiltPublicEdge(), PortalURL: fn.PortalURL, PortalCA: portalCASum(fn.PortalCA), TokenVersion: wake.Version}
 	built.BuildNamespace = x.in.Spec.FunctionBuilds() || (st.Functions != nil && st.Functions.BuildNamespace)
 	if st.Functions != nil && *st.Functions == built {
 		return nil
@@ -506,6 +531,22 @@ func (x *acq) functionWake(ctx context.Context, target *kamajik8s.Client) error 
 // replaces sandbox-proxy's replicas through the chart's checksum annotation). Functions that stay as they are have no
 // row: the apply keeps the token, renders the chart as before and does not replace sandbox-proxy.
 func (in *Installation) functionsChanges() []PlanChange {
+	rows := in.privateFunctionsChanges()
+	show := func(edge *sandbox.FunctionPublicEdge) string {
+		if edge == nil {
+			return "off"
+		}
+		return edge.Domain + " (" + edge.Address + ")"
+	}
+	from, to := show(in.BuiltPublicEdge()), show(in.Spec.PublicEdge())
+	if from != to {
+		rows = append(rows, PlanChange{Cluster: ClusterName, Name: publicProxy, Class: ClassChart, Stage: stageWorkloadPlatform, From: from, To: to,
+			Impact: "The public function proxy uses two system nodes and a dedicated VIP. Changing or removing it requires public access off and all custom domains removed. The private proxy keeps its address and certificate."})
+	}
+	return rows
+}
+
+func (in *Installation) privateFunctionsChanges() []PlanChange {
 	fn, sb, built := in.Spec.functions(), in.Spec.Sandbox, (*FunctionsStatus)(nil)
 	if st := in.Status.Sandbox; st != nil {
 		built = st.Functions

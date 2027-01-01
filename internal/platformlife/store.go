@@ -33,6 +33,8 @@ var (
 	ErrRevConflict     = errors.New("the installation changed since it was read: read it again")
 	ErrRunActive       = errors.New("a run of this installation is not finished: wait for it or cancel it")
 	ErrNoEncryptionKey = errors.New("no data encryption key is configured (PROXCLOUD_ENCRYPTION_DEFAULT_KEY), so platform credentials are not stored")
+	// ErrCertificateDomain: the settings no longer name the domain an upload was checked against.
+	ErrCertificateDomain = errors.New("the saved domain of this certificate changed during the upload, so nothing was stored: read the settings again and upload a certificate for the domain they name")
 )
 
 // Secrets is one platformSecret document (id = the installation's). No route returns it and it is never passed to
@@ -47,7 +49,8 @@ type Secrets struct {
 	SandboxTLSCert string `json:"sandboxTlsCert,omitempty"`
 	SandboxTLSKey  string `json:"sandboxTlsKey,omitempty"`
 	// FunctionWake is the wake token of functions a run minted (sandbox_functions.go); its Token is sealed.
-	FunctionWake *FunctionWake `json:"functionWake,omitempty"`
+	FunctionWake       *FunctionWake `json:"functionWake,omitempty"`
+	FunctionPublicWake *FunctionWake `json:"functionPublicWake,omitempty"`
 	// StoreRoots are the managed object stores' generated root credentials (objectstore_run.go);
 	// each SecretKey is sealed. No route returns them.
 	StoreRoots     *StoreRoots     `json:"storeRoots,omitempty"`
@@ -353,8 +356,10 @@ func (s *Store) saveCredentials(ctx context.Context, id string, capi, csi *Token
 }
 
 // SaveCertificate checks an upload for the installation's use (SealCertificate) and stores it in place of the one
-// stored for that use. A refused upload is a *CertificateRefused and changes nothing. A run that is going on keeps the
-// certificate it wrote: the next apply writes this one.
+// stored for that use. A refused upload is a *CertificateRefused and changes nothing, and so is one whose domain the
+// settings no longer name once the lock is held (ErrCertificateDomain): it would take the place of the new domain's
+// certificate, or come back after a run took the edge away. A run that is going on keeps the certificate it wrote: the
+// next apply writes this one.
 func (s *Store) SaveCertificate(ctx context.Context, id, use, domain, chainPEM, keyPEM, by string) (*OperatorCertificate, error) {
 	if s.Keys == nil || !s.enc.HasKey() {
 		return nil, ErrNoCertificateKey
@@ -369,6 +374,13 @@ func (s *Store) SaveCertificate(ctx context.Context, id, use, domain, chainPEM, 
 	return c, s.DB.WithTx(ctx, func(ctx context.Context) error {
 		if err := s.DB.LockXact(ctx, "platform-run:"+id); err != nil {
 			return err
+		}
+		in, err := s.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		if saved, ok := in.CertificateDomain(use); !ok || saved != domain {
+			return ErrCertificateDomain
 		}
 		sec, err := s.Secrets(ctx, id)
 		if err != nil {
@@ -455,10 +467,12 @@ func (s *Store) seal(sec Secrets, f func(string) string) Secrets {
 		return f(v)
 	}
 	sec.SandboxTLSKey = opt(sec.SandboxTLSKey)
-	if sec.FunctionWake != nil {
-		w := *sec.FunctionWake
-		w.Token = opt(w.Token)
-		sec.FunctionWake = &w
+	for _, wake := range []**FunctionWake{&sec.FunctionWake, &sec.FunctionPublicWake} {
+		if *wake != nil {
+			w := **wake
+			w.Token = opt(w.Token)
+			*wake = &w
+		}
 	}
 	for _, t := range []**TokenCredential{&sec.CAPI, &sec.CSI, &sec.Sandbox} {
 		if *t != nil {

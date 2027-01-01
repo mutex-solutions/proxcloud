@@ -185,7 +185,7 @@ func TestSetFunctionWakeToken(t *testing.T) {
 	seal := func(secret pgdoc.M, v string) { secret["functionWakeToken"] = "sealed(" + v + ")" }
 	doc := pgdoc.M{"_id": "svc-sandbox", "type": "CLOUD", "config": map[string]any{"provider": "sandbox", platformlife.ProviderMarker: "pi-1", "sandbox": map[string]any{"mode": "shared"}},
 		"secret": map[string]any{"kubeconfig": "sealed-kubeconfig"}}
-	if !setFunctionWakeToken(doc, "pi-1", "TOKEN", seal) {
+	if !setFunctionWakeToken(doc, "pi-1", "TOKEN", "functionWakeToken", seal) {
 		t.Fatal("the installation's own sandbox provider was refused")
 	}
 	secret := doc["secret"].(map[string]any)
@@ -196,7 +196,7 @@ func TestSetFunctionWakeToken(t *testing.T) {
 	if cfg := es.SandboxConfig(); cfg.ProxyWakeToken != "" {
 		t.Fatal("the functions' token became the sandbox wake token: autoResume would no longer be refused")
 	}
-	if !setFunctionWakeToken(doc, "pi-1", "", seal) || len(secret) != 1 || secret["kubeconfig"] != "sealed-kubeconfig" {
+	if !setFunctionWakeToken(doc, "pi-1", "", "functionWakeToken", seal) || len(secret) != 1 || secret["kubeconfig"] != "sealed-kubeconfig" {
 		t.Fatalf("taking it away: %v", secret)
 	}
 	for name, other := range map[string]pgdoc.M{
@@ -204,7 +204,7 @@ func TestSetFunctionWakeToken(t *testing.T) {
 		"the installer's":        {"config": map[string]any{"provider": "sandbox"}},
 		"a Kubernetes provider":  {"config": map[string]any{"provider": "kamaji", platformlife.ProviderMarker: "pi-1"}},
 	} {
-		if setFunctionWakeToken(other, "pi-1", "TOKEN", seal) || other["secret"] != nil {
+		if setFunctionWakeToken(other, "pi-1", "TOKEN", "functionWakeToken", seal) || other["secret"] != nil {
 			t.Errorf("%s provider took the token: %v", name, other)
 		}
 	}

@@ -24,6 +24,7 @@
 // functionsready (sandboxready on that BOM, with Functions ticked and built and one function in a project: the provider's page shows the Functions group, switched off; the first check finds no sandbox-proxy report, the second finds every function gate holding and warns that no price rule exists; taking the tick away is refused while the function exists (functions_exist), and sandboxes off with the tick set is accepted, the provider being disabled) |
 // functionssaved (sandboxready on that BOM with the Functions tick saved and not applied yet: no run built functions, so status.sandbox has no functions) |
 // functionson (the same as functionsready, with functions switched on on the provider and project prj-0001 attached to it: its Quota tab shows the function quota; taking the tick away is refused as functions_block_on) |
+// functionsedge (functionsready with two system machines on a BOM that pins sandbox chart 0.3.4, the first with the public function proxy: the settings offer the public function address, and an apply builds it) |
 // onechart (nothing saved, and this release's cluster chart builds one control plane machine) |
 // spread (a saved draft, and this release's BOM can put the control plane on three nodes; under every other preset that choice is off and says why) |
 // degraded (one component out of sync) | simplezone (the check warns: no tenant cluster on a simple zone) | silent (the seed does not answer) | unread (the live read fails) | removing
@@ -64,7 +65,7 @@ export const publishAllState: Record<string, Record<string, number>> = {}
 export const mockPlatform = {
   enabled: preset !== "disabled",
   installations: [] as Doc[],
-  secrets: {} as Record<string, { capi?: boolean; csi?: boolean; enrolledAt?: number; sandboxCert?: Doc; storeCert?: Doc; storeAcme?: boolean; storeRoots?: boolean; registryCert?: Doc; registryAcme?: boolean; vaultCert?: Doc; vaultAcme?: boolean }>, // which secrets are stored (and when the last enrollment line was printed, and what the stored certificate says); never their values
+  secrets: {} as Record<string, { capi?: boolean; csi?: boolean; enrolledAt?: number; sandboxCert?: Doc; storeCert?: Doc; storeAcme?: boolean; storeRoots?: boolean; registryCert?: Doc; registryAcme?: boolean; vaultCert?: Doc; vaultAcme?: boolean; publicCert?: Doc }>, // which secrets are stored (and when the last enrollment line was printed, and what the stored certificate says); never their values
   runs: [] as Doc[],
   applies: 0,
   refuseNext: false, // the next apply is refused in stage 1
@@ -159,7 +160,7 @@ const INSTALLATION: Shape = {
     objectStore: OBJECT_STORE,
     sandbox: { placement: true, nodes: true, count: true, autoscale: AUTOSCALE, cores: true, memoryMiB: true, diskGiB: true, nodeRange: true, dns: true, proxyAddress: true, domain: true,
       tls: { mode: true }, system: { nodes: true, count: true, autoscale: AUTOSCALE, cores: true, memoryMiB: true, diskGiB: true },
-      functions: { enabled: true, portalURL: true, portalCA: true, builds: { enabled: true, acknowledgeSharedNode: true, registryMirrors: true } } },
+      functions: { enabled: true, portalURL: true, portalCA: true, builds: { enabled: true, acknowledgeSharedNode: true, registryMirrors: true }, publicEdge: { domain: true, address: true } } },
     pveApiUrl: true, storage: { boot: true, iso: true, import: true },
     network: { mode: true, bridge: true, vlan: true, prefix: true, gateway: true, dns: true, mtu: true },
     seed: { mode: true, pool: true, node: true, address: true, cores: true, memoryMiB: true, diskGiB: true, sshKeys: true, apiSources: true },
@@ -219,10 +220,11 @@ if (spreadOffered) {
 // of before the offer.
 const sandboxesOffered = preset !== "nosandboxes"
 // Functions need sandbox chart 0.2.0 (platformlife.SandboxProblems): only the function presets pin it.
-const functionsOffered = ["functions", "functionssaved", "functionsready", "functionson"].includes(preset)
-const functionsBuilt = preset === "functionsready" || preset === "functionson"
+const functionsOffered = ["functions", "functionssaved", "functionsready", "functionson", "functionsedge"].includes(preset)
+const edgeOffered = preset === "functionsedge"
+const functionsBuilt = preset === "functionsready" || preset === "functionson" || edgeOffered
 if (sandboxesOffered) {
-  bom.components.splice(bom.components.length - 1, 0, { name: "sandbox", cluster: "workload", wave: 3, group: "", feature: "sandbox", chart: { version: functionsOffered ? "0.2.0" : "0.1.0", digest: "sha256:8899aabbccddeeff0011223344556677889900aabb1122cc33dd44ee55ff6677" } } as any)
+  bom.components.splice(bom.components.length - 1, 0, { name: "sandbox", cluster: "workload", wave: 3, group: "", feature: "sandbox", chart: { version: edgeOffered ? "0.3.4" : functionsOffered ? "0.2.0" : "0.1.0", digest: "sha256:8899aabbccddeeff0011223344556677889900aabb1122cc33dd44ee55ff6677" } } as any)
 }
 // Object storage as in deploy/platform/platform-bom.yaml: this release's BOM has the stores and their gateway. A platform
 // on the BOM before it has them only after its upgrade, unless the preset says that release had them too.
@@ -266,7 +268,7 @@ const view = (in_: Doc) => {
   return { ...in_, ...(functionsBuilt ? {} : { schedulerNote: SCHEDULER_NOTE }), credentials: { ...(sec.capi ? { capi: { tokenId: "capmox@pve!capi" } } : {}), ...(sec.csi ? { csi: { tokenId: "csi@pve!csi" } } : {}) },
     ...(sec.registryAcme ? { registryAcme: { provider: "cloudflare", stored: true } } : {}),
     ...(sec.vaultAcme ? { vaultAcme: { provider: "cloudflare", stored: true } } : {}),
-    ...(sec.sandboxCert || sec.storeCert || sec.registryCert || sec.vaultCert ? { certificates: { ...(sec.vaultCert ? { vault: sec.vaultCert } : {}), ...(sec.registryCert ? { registry: sec.registryCert } : {}), ...(sec.sandboxCert ? { sandbox: sec.sandboxCert } : {}), ...(sec.storeCert ? { "s3-gateway": sec.storeCert } : {}) } } : {}),
+    ...(sec.publicCert || sec.sandboxCert || sec.storeCert || sec.registryCert || sec.vaultCert ? { certificates: { ...(sec.publicCert ? { "functions-public": sec.publicCert } : {}), ...(sec.vaultCert ? { vault: sec.vaultCert } : {}), ...(sec.registryCert ? { registry: sec.registryCert } : {}), ...(sec.sandboxCert ? { sandbox: sec.sandboxCert } : {}), ...(sec.storeCert ? { "s3-gateway": sec.storeCert } : {}) } } : {}),
     ...(storeHeldBy(in_).length ? { objectStoreHeldBy: storeHeldBy(in_) } : {}),
     ...(sec.storeAcme ? { storeAcme: { provider: "cloudflare", stored: true } } : {}) }
 }
@@ -404,6 +406,7 @@ function ready(in_: Doc) {
     return svc.id as string
   }
   seedStatus(in_)
+  const sandboxId = in_.status.providers?.sandbox
   const k8s = provider("kamaji", "Kubernetes"), dbs = provider("dbaas", "Databases")
   // Stage 10: a changed attach choice is applied once, and the BOM's version is offered where its image is published.
   const choice = in_.spec.tenants?.attach ?? "none"
@@ -422,7 +425,7 @@ function ready(in_: Doc) {
     clusters: [{ name: "pc-platform", namespace: "pc-platform", endpoint: in_.spec.clusters[0].endpoint, kubernetesVersion: bom.kubernetes.version, ...(in_.spec.clusters[0].controlPlane.replicas > 1 ? { controlPlaneReplicas: in_.spec.clusters[0].controlPlane.replicas } : {}),
       ...builtNow(in_), argocdTokenExpiresAt: new Date(Date.now() + 365 * 86_400_000).toISOString() }],
     components: bom.components.filter((c) => (in_.spec.objectStore?.enabled || !stores("").some((s) => s.name === c.name)) && (c.name !== "mariadb-operator" || asks.includes("mariadb")) && (c.name !== "registry" || in_.spec.registry?.enabled)).map((c) => ({ name: c.name, cluster: c.cluster, version: c.chart.version, managed: true })),
-    providers: { kubernetes: k8s, database: dbs },
+    providers: { kubernetes: k8s, database: dbs, ...(sandboxId ? { sandbox: sandboxId } : {}) },
   })
   if (in_.spec.objectStore?.enabled) storesBuilt(in_)
   // What a run records of a registry: the settings it was built with, its volume and its provider.
@@ -437,6 +440,13 @@ function ready(in_: Doc) {
     }
     in_.status.registry = { host: reg.host, address: reg.address, sizeGiB: reg.sizeGiB, defaultQuotaGiB: reg.defaultQuotaGiB || 10, tlsMode: reg.tls?.mode || "acme-dns-cloudflare", portalURL: reg.portalURL, imageReportClaim: reg.imageReportClaim, applied: true }
     in_.status.volumes = [...(in_.status.volumes ?? []).filter((v: Doc) => v.component !== "registry"), { component: "registry", pvc: "registry/registry-data", handle: "lab/pve1/local-zfs/vm-9999-pvc-9" }]
+  }
+  // publishPublicEdge: the record and the sandbox provider get what the apply built, or lose what it took away.
+  const fns = in_.status.sandbox?.functions, sandboxes = db.services.find((s) => s.id === sandboxId)
+  const publicEdge = in_.spec.sandbox?.functions?.publicEdge
+  if (fns && sandboxes && (publicEdge || fns.publicEdge)) {
+    fns.publicEdge = publicEdge
+    sandboxes.config.sandbox.functions = { ...sandboxes.config.sandbox.functions, publicEdge }
   }
   // Stage 9 records where the platform cluster's ArgoCD answers, and clears it with the block.
   const argo = in_.spec.access?.argocd
@@ -586,6 +596,9 @@ function checks(in_: Doc): Doc[] {
     ...(in_.spec.databases?.offer?.includes("mariadb") ? [{ id: "database-price", status: mariadbUnpriced() ? "warn" : "ok", message: mariadbUnpriced() || "A price rule matches MariaDB databases." }] : []),
     // FunctionsPortalCheck: present while the settings ask for functions.
     ...(in_.spec.sandbox?.functions?.enabled ? [row("functions-portal", true, `sandbox-proxy can verify the portal's certificate at ${in_.spec.sandbox.functions.portalURL} with the system's roots and spec.sandbox.functions.portalCA.`, "")] : []),
+    // Preflight.publicEdgeCheck: present while the settings name a public edge.
+    ...(in_.spec.sandbox?.functions?.publicEdge ? [row("functions-public", !!sec.publicCert, "The wildcard certificate and public DNS are ready. Test TCP 443 from outside the site after Apply.",
+      `Upload a trusted wildcard certificate for *.${in_.spec.sandbox.functions.publicEdge.domain} with PUT …/certificates/functions-public`)] : []),
   ]
 }
 
@@ -670,6 +683,7 @@ function refuse(name: string, spec: Doc, serviceId: string, installedBy?: Doc) {
   if (fns?.enabled && !fns.portalURL) fns.portalURL = SELF_API_URL
   if (fns?.enabled && !/^https:\/\/[^/?#@]+(\/[^?#@]*)?$/.test(fns.portalURL)) problems.push(`spec.sandbox.functions.portalURL "${fns.portalURL}" is not an https URL with a host: it is the portal's API as sandbox-proxy reaches it, https://host[:port] (the save fills in PROXCLOUD_SELF_API_BASE_URL when that is set)`)
   if (fns?.enabled && spec.sandbox.placement === "separate") problems.push("spec.sandbox.functions: this release offers functions with placement shared only. Placement separate was never built on a lab under its memory limit, so the upgrade of the sandbox chart inside pc-sandbox and a rebuild that deploys the functions again are not verified. Set placement shared for functions, or leave spec.sandbox.functions out")
+  if (fns?.publicEdge && !edgeOffered) problems.push("spec.sandbox.functions.publicEdge needs shared placement and a pinned sandbox chart with the public proxy (0.3.4 or newer). Upgrade the platform first")
   if (asks && !sandboxesOffered) problems.push(`spec.sandbox: the platform's BOM (release ${bom.release}) has no sandbox chart, so this release builds no sandboxes on the platform: leave spec.sandbox out, or set placement off`)
   // DatabaseProblems: a BOM without the engine's operator.
   if (spec?.databases?.engines?.includes("mariadb") && !enginesOffered) problems.push(`spec.databases.engines: the platform's BOM (release ${installedBy?.release ?? bom.release}) has no operator for mariadb`)
@@ -713,6 +727,7 @@ if (preset && !["disabled", "onenode", "onechart", "sandboxes", "nosandboxes", "
   if (preset === "sandboxready" || preset === "functionssaved" || functionsBuilt) {
     mockPlatform.applies = 1
     in_.spec.sandbox = structuredClone(SANDBOX_SPEC)
+    if (edgeOffered) in_.spec.clusters[0].nodeGroups[0].count = 2
     if (functionsBuilt || preset === "functionssaved") in_.spec.sandbox.functions = { enabled: true, portalURL: SELF_API_URL }
     const run = tick(newRun(in_, "apply", Date.now() - 3_600_000))
     // What the run built and registered: the group, the self-signed certificate, the provider, disabled.
@@ -954,7 +969,7 @@ on("PUT /admin/platform/installations/:id/credentials", ({ params, opts }) => {
 on("PUT /admin/platform/installations/:id/certificates/:use", ({ params, opts }) => {
   const in_ = find(params.id)
   const b = (opts.body ?? {}) as Doc
-  if (!["sandbox", "s3-gateway", "registry", "vault"].includes(params.use)) throw fail(404, "not_found", "Certificate use must be sandbox, s3-gateway, registry or vault")
+  if (!["sandbox", "functions-public", "s3-gateway", "registry", "vault"].includes(params.use)) throw fail(404, "not_found", "For the public function proxy, use functions-public. Otherwise the certificate use must be sandbox, s3-gateway, registry or vault")
   if (params.use === "vault") {
     const host = in_.spec.vault?.host
     if (!host) throw fail(409, "no_vault_host", "Save spec.vault with its host first, a DNS name in lower case: the certificate is checked against it. With enabled false the save needs no certificate yet")
@@ -980,12 +995,14 @@ on("PUT /admin/platform/installations/:id/certificates/:use", ({ params, opts })
       fingerprint: "4b7e2c1d0a9f8e7d6c5b4a3928171605f4e3d2c1b0a99887766554433221100ff", keyType: "ECDSA P-256", chainLength: 2 }
     return { data: view(in_) } // never the key
   }
-  const domain = in_.spec.sandbox?.placement && in_.spec.sandbox.placement !== "off" ? in_.spec.sandbox.domain : ""
+  const open = params.use === "functions-public"
+  const domain = open ? in_.spec.sandbox?.functions?.publicEdge?.domain : in_.spec.sandbox?.placement && in_.spec.sandbox.placement !== "off" ? in_.spec.sandbox.domain : ""
+  if (open && !domain) throw fail(409, "no_public_domain", "Save spec.sandbox.functions.publicEdge first. The certificate must name *.<domain>.")
   if (!domain) throw fail(409, "no_sandbox_domain", "Save the sandbox settings with a placement and a domain first: the certificate is checked against *.<domain>")
   if (!String(b.certificate ?? "").includes("BEGIN CERTIFICATE")) throw fail(400, "invalid_certificate", "The certificate is not PEM text: no BEGIN CERTIFICATE line was found")
   if (!String(b.privateKey ?? "").includes("PRIVATE KEY")) throw fail(400, "invalid_certificate", "The private key is not PEM text with one key in it")
   const sec = (mockPlatform.secrets[in_.id] ??= {})
-  sec.sandboxCert = { subject: `CN=*.${domain}`, issuer: "CN=Example issuer", dnsNames: [`*.${domain}`], notBefore: now(), notAfter: new Date(Date.now() + 365 * 864e5).toISOString(),
+  sec[open ? "publicCert" : "sandboxCert"] = { subject: `CN=*.${domain}`, issuer: "CN=Example issuer", dnsNames: [`*.${domain}`], notBefore: now(), notAfter: new Date(Date.now() + 365 * 864e5).toISOString(),
     fingerprint: "9f2c41d07be35a8e6c1f0d2b4a7e9c3f5b8d1a6e2c4f7093b5d8e1a2c6f4b7d9", keyType: "ECDSA P-256", chainLength: 2 }
   return { data: view(in_) } // never the key
 })

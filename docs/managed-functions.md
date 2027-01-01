@@ -42,7 +42,8 @@ refuse them while the portal's certificate at `portalURL` does not verify with t
   registry, for a tag and for a digest, but for an image of the project's own container registry
   ([below](#images-of-the-projects-own-registry)).
 - **Not offered**, and refused by name with `400` rather than taken and ignored: a GPU (`gpu`) and a
-  hostname of its own (`domains`). Their routes do not exist. To build from a repository (`source`), an operator
+  hostname in these bodies (`domains`). A public function takes a custom domain through a
+  [route of its own](#custom-domains). To build from a repository (`source`), an operator
   must [activate GitHub Builds](github-app-registration.md#activate-builds) for the project. Building
   without a Dockerfile is a [choice of its own](#functions-without-a-dockerfile). A public endpoint
   (`exposure: public`, `publicRateLimit`) is refused the same way while the provider's public block is off by
@@ -162,6 +163,7 @@ reads, `project:cloud_resource:manage` for everything else. No new permission.
 | `POST /functions/{fn}/action` | `{action: "suspend" \| "resume"}`. While it is suspended, a `PATCH` that makes a new deployment and a rollback answer `409` "the function is suspended: resume it first" (at zero instances a rollout would finish without running and serve); the scale settings may still change |
 | `GET /functions/{fn}/logs?tail=` | The newest log lines of its instances (200 by default, 5000 at most) |
 | `POST /functions/{fn}/token` | Mint the caller token of its public endpoint: `{token, tokenSetAt}`, shown in this answer only ([Public endpoints](#public-endpoints)) |
+| `GET`, `POST`, `DELETE /functions/{fn}/domain` | Read, add (`{hostname}`) and remove the custom domain of its public endpoint ([Custom domains](#custom-domains)) |
 
 A function's `status` is derived: `DEPLOYING` (a rollout is in progress), `READY` (an instance is ready),
 `IDLE` (none is), `SUSPENDED`, `FAILED` (nothing healthy was ever deployed). A later deployment that fails
@@ -358,6 +360,42 @@ call keeps it running at its owner's cost.
 
 **Audit**: a change of exposure, auth or limit is the event `CLOUD_RESOURCE_ACTION` with the verb `SET_EXPOSURE`,
 a mint the verb `SET_TOKEN`; both carry the exposure and the auth mode, never the token nor its hash.
+
+### Custom domains
+
+A public function can have one host name of its own beside its public host. The routes are
+`/api/v1/project/{id}/functions/{fn}/domain`:
+
+| Method | Permission | Answers |
+|---|---|---|
+| `GET` | `project:cloud_resource:read` | `200` with the domain, `404` without one |
+| `POST` `{hostname}` | `project:cloud_resource:manage` and `project:cloud_resource:api_access` (the certificate is ordered with the project's DNS credentials) | `202` with the domain; the same name again answers the same domain |
+| `DELETE` | `project:cloud_resource:manage` | `202` while it is being removed, `204` without one |
+
+`POST` answers `400` for a name that is not one ASCII subdomain or is reserved by a site of this portal; `403` where
+the location does not offer the function a public endpoint now (also while it is private or suspended, or while its
+billing profile is suspended); `409` while the project is suspended, while the function has another domain or is removing
+one, and `409` `PROJECT_LIMIT` at five domains of the project over all locations; `503` without a
+[certificate authority](certificates.md) or while the provider cannot be used. It does not say that another project uses
+the name: that shows as `IN_USE` once the caller has proved the name. `GET` and `DELETE` work in every one of these cases.
+
+No route asks a DNS server, a certificate authority or the cluster. The minute's pass does, and the answer shows what it
+found: `{hostname, url, status, reasonCode?, trafficRecord: {type: "CNAME", name, target}, checkedAt?,
+certificateNotAfter?}`.
+
+| `status` | `reasonCode` |
+|---|---|
+| `PENDING_DNS` | none before the first check, `DNS_MISSING` (no CNAME to `target`, or another one), `DNS_UNAVAILABLE` (no usable answer) |
+| `ISSUING` | `CERT_PENDING`, `CERT_DNS` (the DNS-01 record cannot be written or seen), `CA_RETRY`, `DELIVERY` (the public proxies' Secret could not be written) |
+| `ACTIVE` | none, or a warning: `DNS_UNAVAILABLE`, `CA_RETRY`. Published and not expired; no acknowledgment of the proxies |
+| `BLOCKED` | `NOT_ELIGIBLE` (the `403` cases above, and a suspended project), `IN_USE`, `EDGE_FULL` (32 proved names on the location), `DNS_LOST`, `CERT_QUOTA`, `CERT_UNAVAILABLE`, `DELIVERY` |
+| `REMOVING` | none. The name is free again about 15 minutes after the `DELETE` |
+
+The service a project reads (`GET /project/{id}/service`) has `functions.publicDomain`, the zone of the public hosts,
+where the location offers this project public endpoints, and `functions.customDomains: true` where it can also add a
+custom domain. The function's own `url` never changes. Adding and removing are the event `CLOUD_RESOURCE_ACTION` with
+the verbs `ADD_DOMAIN` and `REMOVE_DOMAIN`, with the host name and the ids of the function and the binding, and nothing
+else of the function.
 
 ### The public proxy
 
@@ -848,9 +886,9 @@ token and ends the functions before it deletes a cluster, and the operator's for
   ([managed-services.md](managed-services.md#functions-on-the-sandbox-machines)).
 - **A sandbox provider the installer built** (`deploy/sandbox-cluster`): its `sandbox-proxy` has no function mode,
   and only a platform run stores a function wake token, so the gate's `function-proxy` row never holds there.
-- **Hostnames of the tenant's own and GPUs**: refused by the API as not offered ([The API](#the-api)). Builds from
+- **GPUs**: refused by the API as not offered ([The API](#the-api)). Builds from
   source are off until an operator [activates GitHub Builds](github-app-registration.md#activate-builds).
-- **Public endpoints**: the pinned managed sandbox chart does not deploy the public edge
+- **Public endpoints and custom domains**: the pinned managed sandbox chart does not deploy the public edge
   ([Public endpoints](#public-endpoints)).
 - **Outbound rules that restrict egress** (`allowInternet: false` or `denyOut`): the pinned managed sandbox chart
   does not grant the portal the policy read for allow-list mode or permission to write function policies

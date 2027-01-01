@@ -49,9 +49,13 @@ export type SandboxSpec = Partial<SandboxMachines> & {
   // function exists). portalURL is where sandbox-proxy reaches this ProxCloud's API (empty: the API fills in its own
   // PROXCLOUD_SELF_API_BASE_URL), portalCA the certificate it trusts for that (empty: a publicly trusted one). Offered
   // only by a release whose BOM pins a sandbox chart that has the function objects (bomOffersFunctions).
-  functions?: { enabled: boolean; portalURL?: string; portalCA?: string; builds?: FunctionBuildSpec }
+  // publicEdge: the second proxy for public functions (sandbox.FunctionPublicEdge). A functions block without it takes
+  // the stored one away, so the form always sends back what it read.
+  functions?: { enabled: boolean; portalURL?: string; portalCA?: string; builds?: FunctionBuildSpec; publicEdge?: PublicEdge }
   templates?: { imports?: { enabled?: boolean }; builds?: { enabled?: boolean } }
 }
+// domain: a zone of its own, without "*."; address: an address of the load balancer range, not the site's Internet address.
+export type PublicEdge = { domain: string; address: string }
 type FunctionBuildSpec = { enabled: boolean; acknowledgeSharedNode: boolean; registryMirrors?: string[] | null; buildpacks?: boolean }
 export type Attach = "all" | "new" | "none"
 export const ATTACH_LABEL: Record<Attach, string> = {
@@ -89,7 +93,7 @@ export type Installation = {
     // token's Secret is in the cluster and again after the apply that took functions away.
     sandbox?: { placement: string; nodeRange: string; proxyAddress: string; count: number; certificate?: string; builtAt?: string
       autoscale?: BuiltAutoscale // the same for the separate sandbox cluster; count is then the maximum
-      functions?: { portalURL: string; portalCA?: string; tokenVersion: string; buildProbe?: { runId: string } }
+      functions?: { portalURL: string; portalCA?: string; tokenVersion: string; buildProbe?: { runId: string }; publicEdge?: PublicEdge }
       imports?: { worker: string; address: string; ready: boolean; buildsReady?: boolean } }
     tenantsAttach?: Attach // the choice the last run applied
     registryAttach?: Attach // the same for the registry's provider, which can come with a later run
@@ -198,6 +202,11 @@ export function chartAtLeast(v: string, want: number[]): boolean {
 // do not offer the tick.
 const FUNCTIONS_CHART = [0, 2, 0]
 export const bomOffersFunctions = (bom?: BOM) => chartAtLeast(bom?.components.find((c) => c.feature === "sandbox")?.chart.version ?? "", FUNCTIONS_CHART)
+// The first sandbox chart with the public function proxy, pinned by digest (platformlife.SandboxProblems).
+export const bomOffersPublicEdge = (bom?: BOM) => {
+  const chart = bom?.components.find((c) => c.feature === "sandbox")?.chart
+  return chartAtLeast(chart?.version ?? "", [0, 3, 4]) && /^sha256:[0-9a-f]{64}$/.test(chart?.digest ?? "")
+}
 // The first database chart MariaDB is sold with, and the first platform chart that lets the portal check a new password of
 // one (without it every reset is refused). Whether the release an install runs with can sell it: its BOM has the operator
 // and pins those charts or newer ones.
@@ -318,7 +327,7 @@ export type SandboxForm = {
 // The Functions tick under Sandboxes. stored: the settings read from the API hold a functions block, so the form
 // sends one back also when the tick is off (a block without it would keep the stored one).
 export type FunctionBuildForm = { enabled: boolean; acknowledgeSharedNode: boolean; mirrors: string | null; buildpacks: boolean }
-export type FunctionsForm = { enabled: boolean; portalURL: string; portalCA: string; stored: boolean; builds?: FunctionBuildForm }
+export type FunctionsForm = { enabled: boolean; portalURL: string; portalCA: string; stored: boolean; builds?: FunctionBuildForm; publicEdge?: PublicEdge }
 export const FUNCTION_BUILD_TRUST = "On this platform a build always runs on a machine of the platform cluster. gVisor is the one wall between a customer's Dockerfile and that machine."
 const FUNCTION_BUILD_MIRROR = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/
 const functionBuildMirrors = (text: string) => text.split(",").map((v) => v.trim()).filter(Boolean)
@@ -636,8 +645,9 @@ function functionsSpec(fn: FunctionsForm, buildpacksAllowed: boolean): Pick<Sand
     registryMirrors: b.mirrors === null ? null : functionBuildMirrors(b.mirrors),
     ...(buildpacksAllowed && enabled && b.acknowledgeSharedNode && b.buildpacks ? { buildpacks: true } : {}) }
   if (!fn.enabled) return fn.stored || b ? { functions: { enabled: false, ...(builds ? { builds } : {}) } } : {}
-  const ca = fn.portalCA.trim()
-  return { functions: { enabled: true, portalURL: fn.portalURL.trim(), ...(ca ? { portalCA: ca } : {}), ...(builds ? { builds } : {}) } }
+  const ca = fn.portalCA.trim(), edge = fn.publicEdge
+  return { functions: { enabled: true, portalURL: fn.portalURL.trim(), ...(ca ? { portalCA: ca } : {}), ...(builds ? { builds } : {}),
+    ...(edge ? { publicEdge: { domain: edge.domain.trim().toLowerCase(), address: edge.address.trim() } } : {}) } }
 }
 
 export function specToForm(name: string, s: Spec): Form {
@@ -681,6 +691,7 @@ function sandboxForm(sb?: SandboxSpec): SandboxForm {
         enabled: sb.functions.builds.enabled, acknowledgeSharedNode: sb.functions.builds.acknowledgeSharedNode,
         mirrors: sb.functions.builds.registryMirrors?.join(", ") ?? null, buildpacks: sb.functions.builds.buildpacks === true,
       } } : {}),
+      ...(sb.functions?.publicEdge ? { publicEdge: { ...sb.functions.publicEdge } } : {}),
     },
   }
 }
@@ -898,6 +909,19 @@ export function validate(f: Form): Problem[] {
       }
       const ca = sb.functions.portalCA.trim()
       if (ca && !/^-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----$/.test(ca)) bad("sbxFnCa", "Portal CA: one or more PEM certificates (-----BEGIN CERTIFICATE-----), or empty when the portal's certificate is publicly trusted.")
+      if (sb.functions.publicEdge) { // Spec.validatePublicEdge in internal/platformlife/sandbox_public.go
+        const domain = sb.functions.publicEdge.domain.trim().toLowerCase(), address = sb.functions.publicEdge.address.trim()
+        const own = sb.domain.trim().toLowerCase(), a = ip4(address), system = f.groups.system
+        const both = "Public function address: fill in both the domain and the internal address, or leave both empty."
+        if (!domain) bad("sbxFnEdgeDomain", both)
+        else if (!DOMAIN.test(domain) || domain.length > 200) bad("sbxFnEdgeDomain", "Public function domain: a DNS zone such as fn.example.org, without “*.”.")
+        else if (own && (`.${domain}`.endsWith(`.${own}`) || `.${own}`.endsWith(`.${domain}`))) bad("sbxFnEdgeDomain", "Public function domain: a zone apart from the sandbox domain; neither may be inside the other.")
+        const other = ([["the sandbox proxy address", sb.proxyAddress], ["the ArgoCD address", f.argoAddress], ["the S3 gateway's address", f.s3.enabled ? f.s3.gatewayIP : ""], ["the registry address", f.registry.enabled ? f.registry.address : ""]] as const).find(([, v]) => ip4(v) === a)
+        if (!address) bad("sbxFnEdgeAddress", both)
+        else if (Number.isNaN(a) || (lbs && (a < lbs.first || a > lbs.last))) bad("sbxFnEdgeAddress", "Internal address: one free IPv4 address inside the load balancer range, not the site's Internet address.")
+        else if (other) bad("sbxFnEdgeAddress", `Internal address: it is ${other[0]}; each needs its own.`)
+        if (machineRange(system).min < 2) bad(system.autoscale ? "system-min" : "system-count", "Group system: the public function address needs at least two machines, one for each copy of its proxy.")
+      }
     }
   }
 
@@ -977,6 +1001,9 @@ const RERUN = "Run the root command of step 2 again, then press Check."
 const BLOCKED = "Press Save settings in step 1: the save adds the installation's own addresses to the provider's blocked networks (or add the networks named in the message, or one network that covers them, to “Networks tenants must not reach” on the provider's page under Cloud providers)"
 const ISOLATION = `${BLOCKED}. Then press Check in step 3: its isolation row runs the provider sync that writes the rules. Check too that the datacenter firewall is on.`
 
+// What has to end before a built public function address is changed or taken away (409 public_edge_in_use).
+export const PUBLIC_EDGE_DRAIN = "On the sandbox provider's page switch Public function access off. Have every custom domain of its functions removed, and wait until the removals have ended, which takes at least 15 minutes. Then change or clear the public function address in step 1, save, Check and Apply."
+
 // One row of the preflight (POST …/preflight) → what fixes it.
 const CHECK_ACTION: Record<string, string> = {
   object_store_preserved: STORE_ACTION,
@@ -1005,6 +1032,8 @@ const CHECK_ACTION: Record<string, string> = {
   "registry-address": "Choose another free address of the load balancer range for the registry in step 1 and save, or free the one the message names.",
   "registry-space": "Before the registry is built: choose a smaller size in step 1 and save, or make room on the boot store.",
   "object-store-claims": "The message names a claim or volume in the platform cluster that a store left or that a store's disk could take, or says that the volumes could not be read. Delete one only when nothing needs its data, then press Check. Or switch the stores off in step 1 and save: no run built them yet.",
+  "functions-public": "Do what the message says: store the wildcard certificate under Public function address in step 1, or correct the DNS record at your DNS provider. Then press Check.",
+  "functions-public-change": PUBLIC_EDGE_DRAIN,
   vault: "Nothing stops an apply. Do what the message says; the actions are in the section Managed Vault of this page.",
   "block-volumes": "Nothing stops the install. Do what the message says; the button is on the Proxmox provider's page under Cloud providers. New clusters then get block volumes, and an existing one gets them with Enable block volumes on the Kubernetes provider's page.",
   images: "For a blocked image, follow the release advice above; a token cannot override the block. For a private image, a version missing from the signed catalog or a rate limit, save a classic GitHub token with read:packages under Integrations.",

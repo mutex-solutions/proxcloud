@@ -261,6 +261,9 @@ func (x *acq) renderInput() RenderInput {
 				}
 				if st := x.in.Status.Sandbox; st != nil && st.Functions != nil {
 					rf.TokenVersion = st.Functions.TokenVersion
+					if fn.PublicEdge != nil && x.sec != nil && x.sec.FunctionPublicWake != nil && sandboxProviderID(x.in) != "" {
+						rf.PublicEdge, rf.PublicTokenVersion = fn.PublicEdge, x.sec.FunctionPublicWake.Version
+					}
 					if sp.Registry.enabled() && (sp.FunctionBuilds() || st.Functions.BuildNamespace) {
 						rs.FunctionBuildAddress = sp.Registry.Address
 					}
@@ -2229,6 +2232,9 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 	// functions block is in the chart's values only once the token's Secret is on the cluster.
 	if x.in.Spec.sandboxMode() == SandboxShared {
 		if err := x.functionWake(ctx, wl); err != nil {
+			return err
+		}
+		if err := x.preparePublicEdge(ctx, wl); err != nil {
 			return err
 		}
 		if apps, err = x.apps(ClusterWorkload); err != nil {

@@ -1833,7 +1833,9 @@
       "domain": {"type": "string"}, "minInstances": {"type": "integer"}, "maxMinInstances": {"type": "integer"}, "idleSeconds": {"type": "integer"},
       "minIdleSeconds": {"type": "integer"}, "maxIdleSeconds": {"type": "integer"}, "maxCpuMillis": {"type": "integer"}, "maxMemoryMi": {"type": "integer"},
       "maxFunctions": {"type": "integer"}, "maxInstances": {"type": "integer"}, "defaultConcurrency": {"type": "integer"}, "maxConcurrency": {"type": "integer"},
-      "buildpacks": {"type": "boolean", "const": true, "description": "Present only for the attached sandbox when the project can use Buildpacks there and the caller can read its cloud resources. Not a capacity reservation."}
+      "buildpacks": {"type": "boolean", "const": true, "description": "Present only for the attached sandbox when the project can use Buildpacks there and the caller can read its cloud resources. Not a capacity reservation."},
+      "publicDomain": {"type": "string", "description": "Zone of the public function hosts. Present only where the location offers this project public access."},
+      "customDomains": {"type": "boolean", "enum": [true], "description": "Present only where this project can add a custom domain to a public function."}
      }},
      "databaseEngines": {"type": "object", "additionalProperties": {"type": "object", "required": ["versions", "replicas"], "properties": {
       "versions": {"type": ["array", "null"], "items": {"type": "string"}}, "default": {"type": "string"}, "replicas": {"type": "array", "items": {"type": "integer"}},
@@ -5200,6 +5202,98 @@
        "suspend",
        "resume"
       ]
+     }
+    }
+   },
+   "FunctionDomainRequest": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "hostname"
+    ],
+    "properties": {
+     "hostname": {
+      "type": "string",
+      "maxLength": 254,
+      "description": "One ASCII subdomain, such as api.example.org. No apex, wildcard, internationalized name, scheme, port or path."
+     }
+    }
+   },
+   "FunctionDomainView": {
+    "type": "object",
+    "required": [
+     "hostname",
+     "url",
+     "status",
+     "trafficRecord"
+    ],
+    "properties": {
+     "hostname": {
+      "type": "string"
+     },
+     "url": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "PENDING_DNS",
+       "ISSUING",
+       "ACTIVE",
+       "BLOCKED",
+       "REMOVING"
+      ],
+      "description": "ACTIVE: the route and its certificate are published and have not expired."
+     },
+     "reasonCode": {
+      "type": "string",
+      "enum": [
+       "DNS_MISSING",
+       "DNS_UNAVAILABLE",
+       "CERT_DNS",
+       "CERT_PENDING",
+       "CA_RETRY",
+       "DELIVERY",
+       "IN_USE",
+       "EDGE_FULL",
+       "CERT_QUOTA",
+       "NOT_ELIGIBLE",
+       "DNS_LOST",
+       "CERT_UNAVAILABLE"
+      ],
+      "description": "What the domain waits for. With ACTIVE, a warning. Absent before the first check and with REMOVING."
+     },
+     "trafficRecord": {
+      "type": "object",
+      "required": [
+       "type",
+       "name",
+       "target"
+      ],
+      "properties": {
+       "type": {
+        "type": "string",
+        "enum": [
+         "CNAME"
+        ]
+       },
+       "name": {
+        "type": "string"
+       },
+       "target": {
+        "type": "string",
+        "description": "Empty while the location has no public address."
+       }
+      },
+      "description": "The DNS record to create. It proves the name and carries its traffic."
+     },
+     "checkedAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "certificateNotAfter": {
+      "type": "string",
+      "format": "date-time"
      }
     }
    },
@@ -12081,7 +12175,7 @@
   "/api/v1/project/{id}/certificates": {
    "get": {
     "operationId": "getProjectByIdCertificates",
-    "description": "List the project’s certificates, newest first. Requires `project:cloud_resource:read`.",
+    "description": "List the project’s certificates, newest first, excluding certificates managed for custom function domains. Requires `project:cloud_resource:read`.",
     "parameters": [
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}
     ],
@@ -12155,7 +12249,7 @@
   "/api/v1/project/{id}/certificates/{certId}": {
    "delete": {
     "operationId": "deleteProjectByIdCertificatesByCertId",
-    "description": "Delete a certificate that is no longer used. An outstanding revocation continues. Requires `project:cloud_resource:manage`.",
+    "description": "Delete a certificate that is no longer used. Certificates managed for custom function domains are not accessible here. An outstanding revocation continues. Requires `project:cloud_resource:manage`.",
     "parameters": [
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
      {"in": "path", "name": "certId", "required": true, "schema": {"type": "string"}}
@@ -12178,7 +12272,7 @@
    },
    "get": {
     "operationId": "getProjectByIdCertificatesByCertId",
-    "description": "Read one certificate, including the places that use it. Requires `project:cloud_resource:read`.",
+    "description": "Read one certificate, including the places that use it. Certificates managed for custom function domains are not visible here. Requires `project:cloud_resource:read`.",
     "parameters": [
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
      {"in": "path", "name": "certId", "required": true, "schema": {"type": "string"}}
@@ -12199,7 +12293,7 @@
    },
    "put": {
     "operationId": "putProjectByIdCertificatesByCertId",
-    "description": "Replace uploaded content or update managed ACME settings under the same ID. Omitted ACME fields preserve the existing settings where possible. Requires `project:cloud_resource:manage`.",
+    "description": "Replace uploaded content or update managed ACME settings under the same ID. Certificates managed for custom function domains are not accessible here. Omitted ACME fields preserve the existing settings where possible. Requires `project:cloud_resource:manage`.",
     "parameters": [
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
      {"in": "path", "name": "certId", "required": true, "schema": {"type": "string"}}
@@ -12231,7 +12325,7 @@
   "/api/v1/project/{id}/certificates/{certId}/renew": {
    "post": {
     "operationId": "postProjectByIdCertificatesByCertIdRenew",
-    "description": "Send an empty JSON object to request a renewal or another try. Revocation flags also request revocation of old managed content; the result does not imply revocation has finished. Requires `project:cloud_resource:manage`.",
+    "description": "Send an empty JSON object to request a renewal or another try. Revocation flags also request revocation of old managed content; the result does not imply revocation has finished. Certificates managed for custom function domains are not accessible here. Requires `project:cloud_resource:manage`.",
     "parameters": [
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
      {"in": "path", "name": "certId", "required": true, "schema": {"type": "string"}}
@@ -14529,6 +14623,179 @@
            "items": {
             "$ref": "#/components/schemas/FunctionDeployment"
            }
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   }
+  },
+  "/api/v1/project/{id}/functions/{fn}/domain": {
+   "delete": {
+    "operationId": "deleteProjectByIdFunctionsByFnDomain",
+    "description": "Start the removal of the function's custom domain. Repeating it changes nothing. It also works for a suspended function or project and where public access is off. No response body. Project tokens need manage level.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "fn",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "202": {
+      "description": "Removal started or already under way. No response body.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      }
+     },
+     "204": {
+      "description": "The function has no custom domain. No response body.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   },
+   "get": {
+    "operationId": "getProjectByIdFunctionsByFnDomain",
+    "description": "Read the function's custom domain with its status and the DNS record it needs. 404 without one. Project tokens need read level.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "fn",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Custom domain of the function.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/FunctionDomainView"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   },
+   "post": {
+    "operationId": "postProjectByIdFunctionsByFnDomain",
+    "description": "Add a custom domain to a public function. The same name again answers the same domain. DNS, the certificate and the publication follow in the background: poll the GET. Needs project:cloud_resource:manage and project:cloud_resource:api_access. Project tokens need full level.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "fn",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/FunctionDomainRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "202": {
+      "description": "Custom domain as recorded.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/FunctionDomainView"
           }
          }
         }
@@ -21498,6 +21765,10 @@
        "sandbox": {"type": "object", "properties": {
         "functions": {"type": "object", "properties": {
          "enabled": {"type": "boolean"},
+         "publicEdge": {"type": ["object", "null"], "required": ["domain", "address"], "description": "Optional public proxy for enabled functions on shared placement. Save before uploading the functions-public wildcard. Apply does not enable public access.", "properties": {
+          "domain": {"type": "string", "format": "hostname", "description": "Dedicated public zone without the wildcard prefix."},
+          "address": {"type": "string", "format": "ipv4", "description": "Free workload MetalLB VIP, not the external NAT address."}
+         }},
          "builds": {"type": "object", "properties": {
           "enabled": {"type": "boolean"}, "acknowledgeSharedNode": {"type": "boolean"},
           "registryMirrors": {"type": ["array", "null"], "items": {"type": "string"}, "maxItems": 4},

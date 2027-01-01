@@ -2366,8 +2366,37 @@ run builds once a release offers it.
 Functions are serverless functions from container images: one Deployment per function, under
 gVisor, on the machines sandboxes run on (`shared`: the node group `sandbox` of the platform
 cluster; `separate`: `pc-sandbox`). They answer at `https://<name>-<6 hex>.<domain>` on the proxy
-address, under the sandboxes' certificate, through the same `sandbox-proxy`. There is no second
-cluster, address, certificate or DNS name.
+address, under the sandboxes' certificate, through the same `sandbox-proxy`. By default there is no
+second cluster, address, certificate or DNS name.
+
+#### Optional public function edge
+
+1. Upgrade both API replicas and the installation to a BOM with the pinned public proxy (sandbox
+   chart 0.3.4 or later). Use shared placement, with at least two schedulable `system` nodes even
+   at minimum size. Configure Secret encryption at rest and metadata-only audit for Secret requests.
+2. Reserve an unused IPv4 address in the workload MetalLB pool. Publish a DNS-only wildcard A record
+   such as `*.fn.example.org` in a dedicated zone separate from private sandbox and service names.
+   Point it at the Internet address. For NAT, forward TCP 443 to the VIP and preserve client source
+   addresses. Never forward the private proxy.
+3. Save `publicEdge: {domain: fn.example.org, address: 192.0.2.212}` inside the enabled
+   `spec.sandbox.functions` block, substituting the **VIP**, not the WAN address. Upload the trusted
+   `*.fn.example.org` chain and matching key with `PUT …/certificates/functions-public`. Repeat
+   the upload and Apply before expiry; the installer does not renew this wildcard.
+4. Run Check and Apply. Check asks public DNS about a random label. If fewer than two `system`
+   nodes are Ready and schedulable, Check warns so Apply can add or replace machines. Apply waits
+   for both nodes, then verifies the proxy image pin, two Ready replicas and the uploaded certificate
+   by SNI over the VIP. Test trusted HTTPS from outside the site as well. Apply does not turn on
+   public access. After both public proxies report, enable it on the sandbox provider and explicitly
+   allow projects.
+
+Reapplying preserves the domain snapshot and both wake tokens. `rotateFunctionWakeToken: true`
+rotates both independent tokens and rolls both proxies. For a zone or VIP change, removal or
+planned downgrade, turn off public access on the provider first, remove every binding and wait
+for retirement (including certificate cleanup). Save the changed edge or omit `publicEdge` from
+an explicitly supplied `functions` block, then Apply. Retry if the retained cluster is unreachable.
+Remove the WAN forwarding and wildcard DNS when retiring the edge. For an emergency downgrade or
+restore, isolate the VIP first, stop publishing and issuing certificates, wait for snapshot expiry
+and clear the snapshot before reopening on an upgraded system.
 
 **The settings.** `spec.sandbox.functions`:
 

@@ -255,8 +255,11 @@ func (h *Handler) projectServices(w http.ResponseWriter, r *http.Request) {
 		}
 		if h.fnBillingExternal { // functions are offered nowhere (functionsOffered): the menu entry hides with the routes
 			delete(dto, "functions")
-		} else if functions, ok := dto["functions"].(map[string]any); ok && maySeeBuildpacks && h.functionBuildpacksOffered(ctx, p, id) {
-			functions["buildpacks"] = true
+		} else if functions, ok := dto["functions"].(map[string]any); ok {
+			h.offerPublicFunctions(ctx, p.ID, es.SandboxConfig().Functions, functions)
+			if maySeeBuildpacks && h.functionBuildpacksOffered(ctx, p, id) {
+				functions["buildpacks"] = true
+			}
 		}
 		// Clusters and sandbox templates keep their location after a provider stops taking new work.
 		if es.IsKamaji() || (es.IsSandbox() && es.IsDisabled()) {

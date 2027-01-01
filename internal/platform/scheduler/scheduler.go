@@ -114,6 +114,8 @@ const (
 	CertificatesSpec = "20 * * * * *"
 	// CertificatePlacesSpec: every minute at :35, a maintenance job: places that do not run the certificate of now yet.
 	CertificatePlacesSpec = "35 * * * * *"
+	// FunctionDomainsSpec refreshes DNS proof and the public edge snapshot once a minute.
+	FunctionDomainsSpec = "42 * * * * *"
 
 	// DatabaseSweepSpec: every 15 minutes, a maintenance job: what a deleted managed database leaves on its cluster.
 	DatabaseSweepSpec = "5 4/15 * * * *"
