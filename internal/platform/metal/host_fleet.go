@@ -2,7 +2,6 @@ package metal
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/netip"
 	"strings"
@@ -35,7 +34,7 @@ func (f Fleet) Read(ctx context.Context) ([]Member, error) {
 	defer cancel()
 	services, err := f.Services.ListByType(ctx, externalservice.TypeCloud)
 	if err != nil {
-		return nil, errors.New("could not list Proxmox providers")
+		return nil, unreadHost("could not list Proxmox providers")
 	}
 	const parallel = 8
 	type cluster struct {
@@ -53,20 +52,20 @@ func (f Fleet) Read(ctx context.Context) ([]Member, error) {
 			who := fmt.Sprintf("Proxmox provider %q", es.ID)
 			client, err := pve.New(es.PVEConfig())
 			if err != nil {
-				return fmt.Errorf("%s: could not connect", who)
+				return unreadHost("%s: could not connect", who)
 			}
 			addresses, err := client.Members(read)
 			if err != nil {
-				return fmt.Errorf("%s: could not read the cluster members", who)
+				return unreadHost("%s: could not read the cluster members", who)
 			}
 			nodes, err := client.AllNodes(read)
 			if err != nil {
-				return fmt.Errorf("%s: could not read which nodes are online", who)
+				return unreadHost("%s: could not read which nodes are online", who)
 			}
 			online := make(map[string]bool, len(nodes))
 			for _, n := range nodes {
 				if _, ok := addresses[n.Node]; !ok {
-					return fmt.Errorf("%s: node %q is missing from the cluster member list", who, n.Node)
+					return unreadHost("%s: node %q is missing from the cluster member list", who, n.Node)
 				}
 				online[n.Node] = n.Status == "online"
 			}
@@ -74,10 +73,10 @@ func (f Fleet) Read(ctx context.Context) ([]Member, error) {
 			for node, address := range addresses {
 				a, err := netip.ParseAddr(address)
 				if err != nil || a.Zone() != "" || a.IsUnspecified() || node == "" {
-					return fmt.Errorf("%s: member %q has no usable address", who, node)
+					return unreadHost("%s: member %q has no usable address", who, node)
 				}
 				if !online[node] {
-					return fmt.Errorf("%s: member %q is not online", who, node)
+					return hostConflict("%s: member %q is not online", who, node)
 				}
 				members = append(members, Member{ServiceID: es.ID, Node: node, Address: a.Unmap().String()})
 			}
@@ -96,7 +95,7 @@ func (f Fleet) Read(ctx context.Context) ([]Member, error) {
 			group.Go(func() error {
 				disks, err := c.client.NodeDisks(read, m.Node)
 				if err != nil {
-					return fmt.Errorf("Proxmox provider %q: could not read disks of member %q", m.ServiceID, m.Node)
+					return unreadHost("Proxmox provider %q: could not read disks of member %q", m.ServiceID, m.Node)
 				}
 				m.Disks = disks
 				return nil

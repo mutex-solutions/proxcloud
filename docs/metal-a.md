@@ -10,7 +10,7 @@ Deploy this API version on **all replicas** before enabling Metal. Set `PROXCLOU
 
 ## Operator console
 
-The console of a signed-in operator has the page **System > Physical servers** while the ledger is on. It uses the same routes under `/api/v1/admin/metal` instead of `/admin-api/v1/metal`, with the operator permission `admin:service:manage`. Reservations by hand, offline handover, attaching a port, proofs of delivery and retirement, network addresses, GPU and BIOS profiles, worker checks and adoption after a loss of the engine database have no form there: send those to either address.
+The console of a signed-in operator has the page **System > Physical servers** while the ledger is on. It uses the same routes under `/api/v1/admin/metal` instead of `/admin-api/v1/metal`, with the operator permission `admin:service:manage`. Reservations by hand, offline handover, attaching a port, proofs of delivery and retirement, network addresses, GPU and BIOS profiles, worker checks and adoption after a loss of the engine database have no form there: send those to either address. With a `hosts` section in the site file the page also has the tab **New nodes** ([guide](metal-hosts.md)).
 
 ## Site file: wire and engine
 
@@ -77,6 +77,16 @@ The console of a signed-in operator has the page **System > Physical servers** w
 
 The image is one file for all servers. It holds a placeholder for the answer file, and the API puts the answer of one server in its place while it serves the image to the engine. A server's address in the image has a token that belongs to one installation of that server.
 
+**[New physical servers as Proxmox nodes](metal-hosts.md)** is the guide: what you need, how to switch it on, one server from the box to open, and what to do when it stops.
+
+With Metal enabled, the `hosts` section makes the [new Proxmox server routes](api.md#new-proxmox-servers)
+available on both operator APIs. You can use them without enabling rentals or configuring a wire. Put the
+prepared image on every API replica and install the engine before starting the API. When maintenance
+jobs are off, operators can list and inspect existing hosts but cannot change them. After restoring a
+database, compare the live cluster membership with the recorded closed nodes before resuming placement
+or clearing the Metal fence: a node that joined after the backup may be missing from the restored gate.
+Start the API with the maintenance jobs off until that is done: [the steps](metal-hosts.md#after-a-restored-database).
+
 Before enrolling a new node, leave the server powered off. Give ProxCloud its node name, static address, chassis serial, management MAC, and Redfish login. Use an unused address in `hosts.cidr`, not the gateway, network or broadcast address, and a separate address for Redfish. The API checks every registered Proxmox provider, including disabled providers. Its token must be able to read the member list and have `Sys.Audit` on `/` or each `/nodes/{node}` to list disks. All members must be online, and at least one member of the destination provider must have its address in `hosts.cidr`.
 
 The check boots the inspection system only if the server is off. Right before that, it gives the server a new record at the engine, because only then does the engine read the power from the BMC on request. Leave the server off until the check ends. If somebody starts it in the seconds between the two, the engine refuses the inspection, sends no power-off and no reset, and the check stops. An inspection that gets no answer leaves the server on as well. This needs the inspect interface `proxcloud-off-only` of the [engine package](ironic-packaging.md): chart `0.1.2` or later, or the Compose files of that time. An engine without it refuses the new server. The check matches the serial and MAC, rejects disk serials already reported by a cluster member or enrolled to another machine (upper and lower case count as the same), and lists what it found. It does not erase or install anything and cannot tell whether a disk is empty. If the check stops, read the reason and check the server's power at its BMC before trying again. To correct an identity or login entered incorrectly, cancel and enroll again.
@@ -91,7 +101,7 @@ After the installation, the node name is closed for placement before the server 
 
 A stopped server never installs itself again: a retry goes on with the join, or with a new check if the installation did not finish. You can cancel a server only while it is not a member of any registered cluster, and not while it is joining: wait until `make servers` has reported the end of the join or its failure. Take a node that has joined out with `make remove-node` first. Cancelling does not touch the server's power.
 
-Before going back to a version that does not support `hosts`, open or cancel any new node in progress, then remove the `hosts` section from the site file.
+Before going back to a version that does not support `hosts`, open or cancel any new node in progress, then remove the `hosts` section from the site file. Without a `wire` section the rest of the file is not valid: [put back the earlier file or unset the variable](metal-hosts.md#before-you-go-back-to-an-older-version).
 
 With the Helm chart, mount one existing Secret that holds the three files and set the variable through the values the chart already has:
 

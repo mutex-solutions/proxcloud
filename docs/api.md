@@ -5803,6 +5803,52 @@ when the lease has no port. A stale revision, a lease in another state or a fail
 check is `409`. The routes are there with `PROXCLOUD_METAL_A_ENABLED`; an attach
 also needs the site file. See the [Metal guide](metal-a.md#attach-and-detach-the-machine).
 
+### New Proxmox servers
+
+Both `/admin-api/v1/metal` and `/api/v1/admin/metal` expose these routes only when
+Metal is enabled and the site file has a [`hosts` section](metal-a.md#site-file-wire-and-engine).
+Use an Admin API credential on the first mount or `admin:service:manage` on the
+console mount. Customer and project credentials cannot use either mount.
+
+| Method and path | Body | Success |
+| --- | --- | --- |
+| `GET /hosts` | — | `200`, newest first; `limit` defaults to 50, max 500. Pass the returned `next_marker` as `marker`. |
+| `GET /hosts/{id}` | — | `200` |
+| `POST /hosts` | `node`, `serial`, `address`, `data_mac`, `bmc_address`, `system_id`, `bmc_username`, `bmc_password` | `201`, starts the check |
+| `POST /hosts/{id}/install` | `serial`, `root_disk`, `check` | `202`, starts installation on the approved disk |
+| `POST /hosts/{id}/join` | Empty | `200`, closes the node for placement before the installer host joins it |
+| `POST /hosts/{id}/test` | Empty | `202`, starts the tenant network test or returns the one already running |
+| `POST /hosts/{id}/open` | Empty | `200`, opens placement once the test and live checks pass |
+| `POST /hosts/{id}/stop` | `reason` (1–500 printable characters; do not include secrets or raw logs) | `200`, records an installer failure without reopening placement |
+| `POST /hosts/{id}/retry` | Empty | `202`, starts a new check or resumes the join |
+| `POST /hosts/{id}/cancel` | Empty | `200`, discards enrolment without touching power |
+
+Responses use the Admin API data envelope. The host includes its identity and
+state, whether it is `closed` for placement, the current maintenance `step` and
+`waiting_for` when applicable, timestamps and actor IDs, `found` (check number,
+time, hardware, MACs and disks), and `test` (state, step, message and leftovers).
+The BMC login is write-only; the root password hash and the installation media URL
+are never returned. Successful changes are audited as `PROXMOX_HOST`; repeats
+that do not change anything are not audited.
+
+The normal states are `checking`, `checked`, `installing`, `installed`, `joining`,
+`testing`, `tested`, and `open`. A server can also be `stopped` or `cancelled`.
+Invalid bodies, including unknown fields, return `400`. Unknown hosts and routes
+that are disabled return `404`. If live data cannot be read from Proxmox or the
+install engine, the API returns `502` without upstream diagnostics.
+
+`409` explains why the request cannot proceed:
+
+- **Any write:** maintenance jobs are off, or the database restore fence has not been cleared.
+- **Enrol:** another new node is in progress, the identity is already in use, or the address or name conflicts with a member. All registered clusters must be readable and online, and the destination must have a member in `hosts.cidr`.
+- **Install:** the server is not checked, the chassis serial or check number is wrong, the selected disk is invalid or changed, any disk matches a cluster member, or the prepared installer image cannot be verified. The same approval can be repeated while installing.
+- **Join:** the server is not installed or joining, or its name or address conflicts with a member. An already joined node must have been closed by the portal.
+- **Test:** the host is not joining or tested (or already running the requested test), the node is not an online member at its planned address, or the cluster lacks quorum.
+- **Open:** the host is not tested, the test did not pass since it joined, the expected live member, quorum, nftables firewall or storage check fails, or non-template VMs are visible on the node. Repeating an open succeeds without another change.
+- **Stop:** the host is not joining or tested.
+- **Retry:** the host is not stopped, or earlier work is still in progress. A retry never installs again on its own.
+- **Cancel:** the host is busy, a join may still be in flight, it is already a member, or the engine record no longer matches or is busy. Repeating a cancel succeeds without another change.
+
 ### Metal stock
 
 When a rental site is configured, operators can set machine engine parameters
@@ -5818,7 +5864,7 @@ returns `403` in its own error envelope. Otherwise both APIs use the same reques
 response and error formats. With Metal off, both return `404`.
 
 - `GET /metal/site` returns the site settings, including only the URL of the install
-  engine. Without a site file, it returns `404`.
+  engine. If present, `hosts.iso` is only a file name, not the path on the API host. Without a site file, it returns `404`.
 - `GET /metal/projects` lists each rental limit (`project_id`, `max_machines`),
   the current number of `rentals` that count against it, and in `iso` whether the
   project may install its own ISO.
@@ -5850,7 +5896,8 @@ setup](metal-delivery.md#rental-stock-setup) for request fields and stock rules.
 `GET /metal/fence` compares the ledger with the engine and with the port VMs in Proxmox: `closed`, `closed_at`,
 `reason`, `opened_at`, `opened_by`, `evidence_ref`, `engine_disagreements`, `port_differences` (lists of sentences) and
 `work` (`machine_id`, `lease_id`, `step`, `started_at`). The portal closes it by itself after a restore of its database
-or of the engine's; then nothing is changed at machines, ports and the engine. `POST /metal/fence` with `evidence_ref`
+or of the engine's; then nothing is changed at machines, ports and the engine. While the maintenance jobs are off the
+engine is not asked, and `engine_disagreements` is empty. `POST /metal/fence` with `evidence_ref`
 opens it again: `200` with the same fields, also to a repeat, `400` without the reference, and `409` with the reason
 while the engine disagrees or does not answer. Both are there with `PROXCLOUD_METAL_A_ENABLED`. See [after a lost
 database](metal-delivery.md#when-the-engine-or-the-portal-lost-its-database).

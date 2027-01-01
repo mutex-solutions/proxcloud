@@ -9,6 +9,22 @@
 /admin-api/v1/billing_profiles/{id}/suspend POST=suspend_billing_profile
 /admin-api/v1/bills GET=list_bills
 /admin-api/v1/bills/{id} GET=get_bill
+/admin-api/v1/metal/hosts GET POST
+/admin-api/v1/metal/hosts/{id} GET
+/admin-api/v1/metal/hosts/{id}/cancel POST
+/admin-api/v1/metal/hosts/{id}/install POST
+/admin-api/v1/metal/hosts/{id}/join POST
+/admin-api/v1/metal/hosts/{id}/open POST
+/admin-api/v1/metal/hosts/{id}/retry POST
+/admin-api/v1/metal/hosts/{id}/stop POST
+/admin-api/v1/metal/hosts/{id}/test POST
+/admin-api/v1/metal/leases GET POST
+/admin-api/v1/metal/leases/{id} GET
+/admin-api/v1/metal/leases/{id}/receipts GET
+/admin-api/v1/metal/leases/{id}/transitions POST
+/admin-api/v1/metal/machines GET POST
+/admin-api/v1/metal/machines/{id}/identity PUT
+/admin-api/v1/metal/machines/{id}/retire POST
 /admin-api/v1/organizations GET=list_organizations POST=create_organization
 /admin-api/v1/organizations/{id} DELETE=delete_organization GET=get_organization PUT
 /admin-api/v1/organizations/{id}/members GET=list_org_members POST
@@ -157,6 +173,22 @@
 /api/v1/admin/message-templates/placeholders GET
 /api/v1/admin/message-templates/{id} DELETE GET=get_message_template PUT=update_message_template
 /api/v1/admin/migrations GET POST
+/api/v1/admin/metal/hosts GET POST
+/api/v1/admin/metal/hosts/{id} GET
+/api/v1/admin/metal/hosts/{id}/cancel POST
+/api/v1/admin/metal/hosts/{id}/install POST
+/api/v1/admin/metal/hosts/{id}/join POST
+/api/v1/admin/metal/hosts/{id}/open POST
+/api/v1/admin/metal/hosts/{id}/retry POST
+/api/v1/admin/metal/hosts/{id}/stop POST
+/api/v1/admin/metal/hosts/{id}/test POST
+/api/v1/admin/metal/leases GET POST
+/api/v1/admin/metal/leases/{id} GET
+/api/v1/admin/metal/leases/{id}/receipts GET
+/api/v1/admin/metal/leases/{id}/transitions POST
+/api/v1/admin/metal/machines GET POST
+/api/v1/admin/metal/machines/{id}/identity PUT
+/api/v1/admin/metal/machines/{id}/retire POST
 /api/v1/admin/migrations/go-live POST
 /api/v1/admin/migrations/{id} GET
 /api/v1/admin/migrations/{id}/cancel POST

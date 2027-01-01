@@ -60,6 +60,7 @@ type Handler struct {
 	onMemberRemove   func(ctx context.Context, orgID, sub string) // may be nil
 	metal            *metal.Store                                 // nil: do not expose the Metal operator routes
 	metalStock       *config.MetalSite
+	metalHosts       *metal.HostService
 	metalBind        func(context.Context, string, metal.NetworkRequest, string) (metal.NetworkBinding, bool, error)
 	metalQualify     func(context.Context, metal.QualificationRequest, string) (metal.Qualification, error)
 	metalMaintain    MetalMaintainer

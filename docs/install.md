@@ -495,7 +495,8 @@ applicable, including on retries; if it cannot verify the setting, it warns and 
 
 ### Add a portal-installed Proxmox server
 
-Use this path for an EVPN cluster with OS templates. The new server needs the **same storage layout as the existing members**:
+Use this path for an EVPN cluster with OS templates. This is the part of the installer host; [New physical servers as Proxmox nodes](metal-hosts.md)
+has the whole way, with the console and what to do when a server stops. The new server needs the **same storage layout as the existing members**:
 the cluster's storage list replaces the server's own list at join. A matching filesystem alone does not create the same pools.
 Keep the installer's inventory, vault access and `generated/admin-api-key.json` on one installer host. List an existing member
 by its Proxmox name in `pve`, with root SSH. Verify the management and member SSH host keys for the account running the installer.
@@ -554,7 +555,7 @@ Run `systemctl daemon-reload` and `systemctl enable --now proxcloud-servers.time
 while one holds the lock. Leave `generated/server-next.json` and `generated/server-next.yml` in place after an interruption:
 the next run consults the portal and resumes, including after opening. If the portal refuses the join, look for the reason
 in the output of `make servers` or `journalctl -u proxcloud-servers.service`. For a stopped server, read the reason, correct
-it and choose **Retry** in the console. You cannot cancel a server while it is joining: the command may be adding it to the
+it and choose **Try again** in the console. You cannot cancel a server while it is joining: the command may be adding it to the
 cluster. Let `make servers` finish first. If it loses the connection to the new server during the join, it waits up to two
 minutes for the command there to end, removes the server's temporary access to the cluster, and reports the failure only when
 the existing member is not adding a node any more. If it cannot check that, the server stays in **joining** and the next run

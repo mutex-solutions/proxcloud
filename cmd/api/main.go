@@ -832,9 +832,10 @@ func run() error {
 	adminH.SetPeerTunnels(peerTunnels)
 	projectH.SetPeerTunnel(peerTunnels.Check, peerTunnels.Repair)
 	// Runner site preparation also needs the SDN lock without managed services.
-	adminH.SetPlatformSDNLock(func(ctx, client context.Context, wait time.Duration) (context.Context, func(), bool, error) {
+	platformSDNLock := func(ctx, client context.Context, wait time.Duration) (context.Context, func(), bool, error) {
 		return project.HoldSDN(ctx, client, lock.New(pg), wait)
-	})
+	}
+	adminH.SetPlatformSDNLock(platformSDNLock)
 	adminH.SetMediaCatalog(isoMedia, projectH)
 	adminH.SetGPUHolds(projectH.GPUHolds)
 	adminH.SetServerRebuilding(projectH.ServerRebuilding)
@@ -909,15 +910,20 @@ func run() error {
 		adminAPIH.SetMetalPort(projectH.ChangeMetalPort, projectH.MetalStep)
 		adminAPIH.SetMetalFence(projectH.MetalFence, projectH.OpenMetalFence)
 		if site := cfg.MetalSite; site != nil {
-			projectH.SetMetalSite(metalWiring(site))
-			adminAPIH.SetMetalQualify(projectH.QualifyMetalNode)
 			adminAPIH.SetMetalStock(site)
+			if site.Wire.Bridge != "" {
+				projectH.SetMetalSite(metalWiring(site))
+				adminAPIH.SetMetalQualify(projectH.QualifyMetalNode)
+				adminAPIH.SetMetalWireScript(func(node, port string) (string, error) {
+					return pve.WireScript(node, site.Wire.Bridge, port, site.Wire.MTU)
+				})
+			}
 			if site.Rental != nil {
 				metalStore.SetClasses(metalClasses(site.Rental.Classes))
 			}
-			adminAPIH.SetMetalWireScript(func(node, port string) (string, error) {
-				return pve.WireScript(node, site.Wire.Bridge, port, site.Wire.MTU)
-			})
+		}
+		if cfg.MetalSite != nil && cfg.MetalSite.Hosts != nil && cfg.MetalIronicSite == "" {
+			return errors.New("PROXCLOUD_METAL_SITE_FILE: hosts needs an install engine")
 		}
 		if cfg.MetalIronicSite != "" {
 			var reader *ironic.Client
@@ -941,40 +947,24 @@ func run() error {
 			if site := cfg.MetalSite; site != nil && site.Rental != nil {
 				adminH.SetMetalClasses(site.ServiceID, site.Site, metalClasses(site.Rental.Classes))
 			}
-			// A portal that looks at a restored database must not go on with a machine job: it erases disks.
-			if site := cfg.MetalSite; site != nil && site.Rental != nil && !cfg.Jobs.MaintenanceOff {
-				net := metalServiceNetwork(site.Rental.Service)
+			if site := cfg.MetalSite; site != nil && (site.Rental != nil || site.Hosts != nil) {
 				maintainer := &metal.Maintainer{
-					Store: metalStore, Jobs: jobStore, Engine: reader, Wiring: metalWiring(site), Network: net, Decrypt: enc.Decrypt,
-					Qualified: projectH.CheckMetalMachine,
-					Rows:      metal.CloudRows{Cloud: cloudRepo, Classes: metalClasses(site.Rental.Classes)},
-					Port: func(ctx context.Context, m metal.Machine, hold metal.Maintenance, off func(context.Context) error) (metal.ServicePort, error) {
-						return projectH.MetalMaintenancePort(ctx, net, m, hold, off)
-					},
-					Customer: func(ctx context.Context, _ metal.Machine, b metal.NetworkBinding, off func(context.Context) error) (metal.CustomerPort, error) {
-						return projectH.MetalRentalPort(ctx, b, off)
-					},
-					Renew:  projectH.RenewMetalPort,
-					Images: metalImages(site.Rental.Images), DNS: site.Rental.DNS, Check: time.Minute,
-					Lease: cfg.Jobs.LeaseDuration, Poll: 5 * time.Second, Wait: 10 * time.Second, Workers: 4, Log: log,
+					Store: metalStore, Jobs: jobStore, Engine: reader, Wiring: metalWiring(site), Decrypt: enc.Decrypt,
+					Check: time.Minute, Lease: cfg.Jobs.LeaseDuration, Poll: 5 * time.Second, Wait: 10 * time.Second, Workers: 4, Log: log,
 				}
-				metalStore.SetMaintainer(maintainer)
-				if base := site.Rental.ISOBaseURL; base != "" {
-					if maintainer.ISO, err = metal.NewISO(base, cfg.Self.APIBaseURL, cfg.Encryption.DefaultKey, projectH.OpenInstallISO); err != nil {
-						return err
-					}
+				hold := func(ctx context.Context) (context.Context, func(), bool, error) {
+					return platformSDNLock(ctx, ctx, 30*time.Second)
 				}
-				adminAPIH.SetMetalMaintenance(maintainer)
-				adminAPIH.SetMetalBIOS(maintainer)
-				rentals := project.MetalRentals{Runner: maintainer, Classes: metalClasses(site.Rental.Classes), Orders: cfg.MetalOrderEnabled}
-				for _, i := range site.Rental.Images {
-					rentals.Images = append(rentals.Images, project.MetalImage{ID: i.Slug, Name: i.Name, GPU: i.GPU})
+				if err := wireMetalMachines(cfg, maintainer, adminAPIH, projectH, cloudRepo, esSvc, pveWithHolderLock, hold); err != nil {
+					return err
 				}
-				projectH.SetMetalRentals(rentals)
-				mmCtx, stopMM := context.WithCancel(ctx)
-				mmDone := make(chan struct{})
-				go func() { defer close(mmDone); maintainer.Run(mmCtx) }()
-				defer func() { stopMM(); <-mmDone }()
+				if !cfg.Jobs.MaintenanceOff {
+					metalStore.SetMaintainer(maintainer)
+					mmCtx, stopMM := context.WithCancel(ctx)
+					mmDone := make(chan struct{})
+					go func() { defer close(mmDone); maintainer.Run(mmCtx) }()
+					defer func() { stopMM(); <-mmDone }()
+				}
 			}
 			if cfg.MetalDeliveryEnabled {
 				delivery, err := metal.NewDeliveryController(metalStore, cfg.MetalIronicSite, reader)

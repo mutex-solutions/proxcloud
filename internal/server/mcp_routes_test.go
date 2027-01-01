@@ -77,15 +77,19 @@ func appRoutes(t *testing.T) chi.Routes {
 }
 
 // appRouter is AppRouter with every middleware it mounts and zero-value REST handlers.
-func appRouter(authn *auth.Authenticator, mcpH *mcp.Handler) http.Handler {
-	return appRouterWithLogger(slog.Default(), authn, mcpH)
+func appRouter(authn *auth.Authenticator, mcpH *mcp.Handler, configure ...func(*admin.Handler, *adminapi.Handler)) http.Handler {
+	return appRouterWithLogger(slog.Default(), authn, mcpH, configure...)
 }
 
-func appRouterWithLogger(log *slog.Logger, authn *auth.Authenticator, mcpH *mcp.Handler) http.Handler {
+func appRouterWithLogger(log *slog.Logger, authn *auth.Authenticator, mcpH *mcp.Handler, configure ...func(*admin.Handler, *adminapi.Handler)) http.Handler {
+	console, api := &admin.Handler{}, &adminapi.Handler{}
+	for _, f := range configure {
+		f(console, api)
+	}
 	return AppRouter(log, nil, authn, &account.Handler{}, &org.Handler{}, &org.RoleHandler{},
 		&org.AuditHandler{}, &org.BillingHandler{}, &billing.ConfigHandler{}, &project.Handler{}, &platformconfig.Handler{},
 		&feature.Handler{}, &promotion.Handler{}, &affiliate.Handler{}, &catalog.Handler{}, &order.Handler{},
-		&projectinvite.Handler{}, &admin.Handler{}, &adminapi.Handler{}, &sse.Handler{}, &job.Handler{}, mcpH, &sso.Handler{})
+		&projectinvite.Handler{}, console, api, &sse.Handler{}, &job.Handler{}, mcpH, &sso.Handler{})
 }
 
 // TestMCPAnswersAreNotHeldByAProxy sends the requests of a connect to the real app router on a real listener. Every

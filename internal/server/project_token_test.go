@@ -14,7 +14,10 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/platform/admin"
+	"github.com/mutex-solutions/proxcloud/internal/platform/adminapi"
 	"github.com/mutex-solutions/proxcloud/internal/platform/mcp"
+	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
 	"github.com/mutex-solutions/proxcloud/pkg/auth"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -83,7 +86,11 @@ func TestProjectTokenRoutesAndTools(t *testing.T) {
 	// Even a development site with one shared issuer must expose only customer tools.
 	m := mcp.New(slog.Default(), nil, "customer", "customer", "")
 	m.SetRequireAudience(true)
-	router := appRouter(a, m)
+	router := appRouter(a, m, func(console *admin.Handler, api *adminapi.Handler) {
+		api.SetMetal(metal.New(nil))
+		api.SetMetalHosts(&metal.HostService{ReadOnly: true})
+		console.SetMetalRoutes(api.MetalRoutes)
+	})
 	err = chi.Walk(router.(chi.Routes), func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
 		label := method + " " + route
 		min, known := routes[label]

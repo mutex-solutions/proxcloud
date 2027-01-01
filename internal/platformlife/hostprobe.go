@@ -60,7 +60,7 @@ func (h HostProbe) prepare(ctx context.Context, p *TenantProbe) (*TenantProber, 
 	}
 	members, _, err := h.Portal.C.ClusterMembers(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("the cluster members could not be read: %w", err)
+		return nil, errors.New("the cluster members could not be read")
 	}
 	var other string
 	for _, name := range slices.Sorted(maps.Keys(members)) {
@@ -76,7 +76,7 @@ func (h HostProbe) prepare(ctx context.Context, p *TenantProbe) (*TenantProber, 
 		{Address: h.Address, Port: 8006, Expect: "closed"}, {Address: other, Port: 8006, Expect: "closed"}}
 	rows, err := h.Portal.C.ClusterResources(ctx, "vm")
 	if err != nil {
-		return nil, fmt.Errorf("the templates could not be read: %w", err)
+		return nil, errors.New("the templates could not be read")
 	}
 	// The node was empty when it joined, so every template there is this site's.
 	// The plain catalog too: a slug that config.templates pins to another node hides the copy on this one.
@@ -95,7 +95,7 @@ func (h HostProbe) prepare(ctx context.Context, p *TenantProbe) (*TenantProber, 
 	p.Storage = h.Provider.PVEStorageProfiles()[h.Provider.PVEDefaultStorageProfile()].StorageFor(h.Node)
 	p.Message = fmt.Sprintf("The test is running on %s.", h.Node)
 	return &TenantProber{Portal: h.Portal, Net: network, SDNLock: h.SDNLock, Save: h.Save, Verdict: hostVerdict,
-		Deadline: probeDeadline - hostProbeReads}, nil
+		Deadline: probeDeadline - hostProbeReads, hideErrorDetails: true}, nil
 }
 
 // hostVerdict: a server on the node must open the test target and get no answer from a management port. A reset is an

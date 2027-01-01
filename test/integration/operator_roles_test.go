@@ -25,6 +25,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/job"
+	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
@@ -56,7 +57,9 @@ func newOperatorSite(t *testing.T) *operatorSite {
 	h.SetPlatform(store)
 	h.SetPVEIncidents(nil)
 	h.SetCollectChecker(noCharges{})
-	h.SetMetalRoutes(adminapi.NewHandler(db, nil, nil, es, auditSvc, "", "").MetalRoutes)
+	metalAPI := adminapi.NewHandler(db, nil, nil, es, auditSvc, "", "")
+	metalAPI.SetMetalHosts(&metal.HostService{ReadOnly: true})
+	h.SetMetalRoutes(metalAPI.MetalRoutes)
 	r := chi.NewRouter()
 	h.Routes(r)
 	job.NewHandler(job.Runners{}, h.Require).Routes(r)
