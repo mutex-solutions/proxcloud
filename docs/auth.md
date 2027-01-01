@@ -733,10 +733,17 @@ Each write is audited (`sso.realm_mail_updated`) without the password. The opera
 `manage-realm` there would reach all of Keycloak. The steps for operators are in
 [Password reset mail](../web/client/src/docs/content/self-hosting/sso.md#password-reset-mail).
 
+**Role mapping.** `organization:manage_roles` lets a member configure single sign-on. When they
+set or change the default role, the group mappings or the claim those mappings read, they must
+hold every permission of each custom role in the resulting mapping (`org.Policy.RequireRoleWithinOwn`).
+`MEMBER` is always allowed. A member can change other settings without holding the permissions
+of the saved roles. Verifying a new domain extends the mapping to new addresses, so the same
+check applies. Removing a provider keeps the verified domains but not the mapping.
+
 **Provisioning** (`Service.Provision` in `internal/platform/sso/service.go`). With
 `autoProvision` on, the first sign-in through an organization's IdP of someone not yet in
 the organization adds them with the role the groups pick (never one that can manage
-members or roles), and adds them as project `MEMBER` to each of the provider's
+members, roles or service accounts), and adds them as project `MEMBER` to each of the provider's
 `defaultProjectIds` that is still a project of the organization (a project deleted or
 moved since is left out). This happens only at that first sign-in: someone already in the
 organization is never changed, and editing the list later neither adds members to

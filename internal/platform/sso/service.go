@@ -1,6 +1,7 @@
 package sso
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -201,6 +202,24 @@ func (s *Service) roleGrantable(ctx context.Context, orgID, role string) error {
 	return nil
 }
 
+// checkRoleMapping checks the SSO limits on every save. A new mapping or a new domain also
+// grants these roles to new people; resubmitting the same mapping on a provider edit does not.
+func (s *Service) checkRoleMapping(ctx context.Context, sub string, p *Provider, grant bool) error {
+	roles := append(slices.Collect(maps.Values(p.GroupRoleMap)), p.DefaultRole)
+	slices.Sort(roles)
+	for _, role := range slices.Compact(roles) {
+		if err := s.roleGrantable(ctx, p.OrganizationID, role); err != nil {
+			return err
+		}
+		if grant && role != rbac.RoleMember {
+			if err := s.policy.RequireRoleWithinOwn(ctx, sub, p.OrganizationID, role); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // pickRole maps groups to a role: groups in sorted order, first mapped one wins, else the default.
 func pickRole(p *Provider, groups []string) string {
 	sorted := slices.Sorted(slices.Values(groups))
@@ -283,14 +302,6 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 	if req.Protocol == protoOIDC && strings.TrimSpace(req.ClientID) == "" {
 		return nil, httpx.BadRequest("A client id is required")
 	}
-	if req.DefaultRole == "" {
-		req.DefaultRole = rbac.RoleMember
-	}
-	for _, role := range append(slices.Collect(maps.Values(req.GroupRoleMap)), req.DefaultRole) {
-		if err := s.roleGrantable(ctx, orgID, role); err != nil {
-			return nil, err
-		}
-	}
 	if len(req.BreakGlassSubs) > maxBreakGlass {
 		return nil, httpx.BadRequest("At most two break-glass owners are allowed")
 	}
@@ -304,6 +315,15 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 
 	p, err := s.Draft(ctx, orgID)
 	if err != nil {
+		return nil, err
+	}
+	req.DefaultRole = cmp.Or(req.DefaultRole, rbac.RoleMember)
+	req.GroupsClaim = cmp.Or(strings.TrimSpace(req.GroupsClaim), defaultGroupsClaim)
+	// Compare the whole rule: dropping a group can make another group or the default win.
+	changed := p.DefaultRole != req.DefaultRole || !maps.Equal(p.GroupRoleMap, req.GroupRoleMap) ||
+		len(req.GroupRoleMap) > 0 && p.GroupsClaim != req.GroupsClaim
+	p.DefaultRole, p.GroupsClaim, p.GroupRoleMap = req.DefaultRole, req.GroupsClaim, req.GroupRoleMap
+	if err := s.checkRoleMapping(ctx, actor.Sub, p, changed); err != nil {
 		return nil, err
 	}
 	if req.DefaultProjectIDs != nil && len(*req.DefaultProjectIDs) > 0 {
@@ -350,8 +370,7 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 
 	wasEnforcing := p.Active() && p.EnforceSSO
 	p.Protocol, p.DiscoveryURL, p.ClientID = req.Protocol, strings.TrimSpace(req.DiscoveryURL), strings.TrimSpace(req.ClientID)
-	p.Scopes, p.ProviderName, p.DefaultRole = strings.TrimSpace(req.Scopes), strings.TrimSpace(req.ProviderName), req.DefaultRole
-	p.GroupsClaim, p.GroupRoleMap = strings.TrimSpace(req.GroupsClaim), req.GroupRoleMap
+	p.Scopes, p.ProviderName = strings.TrimSpace(req.Scopes), strings.TrimSpace(req.ProviderName)
 	if req.DefaultProjectIDs != nil {
 		p.DefaultProjectIDs = *req.DefaultProjectIDs
 	}
@@ -359,9 +378,6 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 	p.BreakGlassSubs = req.BreakGlassSubs
 	if p.ProviderName == "" {
 		p.ProviderName = "Company SSO"
-	}
-	if p.GroupsClaim == "" {
-		p.GroupsClaim = defaultGroupsClaim
 	}
 	if p.Scopes == "" {
 		p.Scopes = defaultScopes
@@ -746,7 +762,19 @@ func (s *Service) VerifyDomain(ctx context.Context, actor *user.User, orgID, raw
 	if err != nil || !slices.Contains(records, d.Token) {
 		return nil, httpx.BadRequest("The TXT record was not found at " + challengePrefix + domain)
 	}
-	if err := s.orgs.InOrganization(ctx, orgID, func(ctx context.Context) error { return s.repo.MarkVerified(ctx, d) }); err != nil {
+	if err := s.orgs.InOrganization(ctx, orgID, func(ctx context.Context) error {
+		// A newly verified domain inherits the provider's mapping. Read it under the same lock as Put.
+		p, err := s.repo.ProviderForOrg(ctx, orgID)
+		if err != nil {
+			return err
+		}
+		if p != nil && p.Configured() {
+			if err := s.checkRoleMapping(ctx, actor.Sub, p, true); err != nil {
+				return err
+			}
+		}
+		return s.repo.MarkVerified(ctx, d)
+	}); err != nil {
 		if pgdoc.IsDup(err) {
 			return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, "This domain is already claimed")
 		}

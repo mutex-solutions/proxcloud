@@ -1861,6 +1861,14 @@ provider's alias, `local` for its password, `token` for a personal access token)
 console (`POST /api/v1/admin/organizations/{id}/member`) and the Admin API still add an
 account directly.
 
+Organization single sign-on (customer realm): `PUT /organizations/{id}/sso` requires
+`organization:manage_roles`. When setting or changing `defaultRole` (default `MEMBER`),
+`groupRoleMap` or the `groupsClaim` used by the map, the caller must hold every permission
+of each mapped custom role, including the default. `POST /organizations/{id}/sso/domains/{domain}/verify`
+applies the same check when extending the mapping to a new domain. A missing permission
+returns `403` with `errors.details.permission`. Other settings can be saved with the mapping
+unchanged. See [role mapping and provisioning](auth.md#per-organization-sso-guard).
+
 Server power actions: `START`, `STOP`, `REBOOT` (asks the guest to restart) and
 `HARDREBOOT` (resets the VM without the guest's help, for a guest that hangs;
 the console offers it under More actions). `SHOW_CONSOLE_OUTPUT` answers an
