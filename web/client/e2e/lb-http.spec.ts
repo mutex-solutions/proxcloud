@@ -129,6 +129,8 @@ test("build and apply ordered HTTP policy with a rule-only cookie pool and order
   await expect(page.getByRole("alert")).toContainText("matching certificate SAN")
   await page.evaluate(() => { delete (globalThis as Hooks).__mockFail })
   await save(page).click()
+  // The previous configuration can also be pending. Wait for this save to finish.
+  await expect(page.getByText("Configuration saved", { exact: true })).toBeVisible()
   await expect(page.getByText("Configuration saved — pending on the load balancer")).toBeVisible()
   const sent = await request(page)
   expect(sent?.expected).toEqual({ listeners: null, pools: null })
@@ -262,12 +264,48 @@ test("a closed offer permits middle and last removals but no edits or implicit c
   await expect(save(page)).toBeDisabled()
   await ruled.getByRole("button", { name: "Remove rule 1" }).press("Enter")
   await pick(page, combo(pool(page, 1), "Session persistence"), "None")
+  await page.evaluate(() => { (globalThis as Hooks).__mockLB!.converged = false })
   await save(page).click()
   await expect.poll(async () => (await request(page))?.pools[1].sessionPersistence).toBeNull()
   const cleared = await request(page)
   expect(cleared?.expected).toEqual({ listeners: reduced?.listeners, pools: reduced?.pools })
   expect(cleared?.listeners[0].rules).toBeUndefined()
   expect(cleared?.pools[1].sessionPersistence).toBeNull()
+
+  // Reopening loses the save marker. An ACTIVE single still needs to poll for the removal.
+  await reopen(page)
+  await expect(page.getByRole("region", { name: "Routing rules" })).toHaveCount(0)
+  await expect(page.getByText("Configuration saved — pending on the load balancer")).toBeVisible()
+  await page.evaluate(() => { (globalThis as Hooks).__mockLB!.converged = true })
+  await expect(page.getByText("Configuration applied")).toBeVisible({ timeout: 12_000 })
+})
+
+test("a retained balancer with a stored region uses its owned row, not a detached provider header", async ({ page }) => {
+  await page.addInitScript((offer) => { (globalThis as Hooks).__mockLocations = [offer] }, location)
+  await page.goto(list)
+  await page.evaluate(async (resource) => {
+    const { db } = await import(/* @vite-ignore */ "/src/mocks/db.ts" as string)
+    const { setMockHandler, ApiError } = await import(/* @vite-ignore */ "/src/lib/api.ts" as string)
+    const { dispatch } = await import(/* @vite-ignore */ "/src/mocks/router.ts" as string)
+    const row = db.cloud.find((r: { id: string }) => resource.endsWith(`/${r.id}`))
+    Object.assign(row, { serviceId: "detached", region: "RegionOne" })
+    setMockHandler((path: string, opts: { cloud?: unknown }) => {
+      if (path.includes(resource) && opts.cloud) throw new ApiError(400, 400, "Unexpected cloud scope")
+      return dispatch(path, opts)
+    })
+  }, resource)
+  await page.getByRole("link", { name: "web-lb" }).click()
+  await expect(pool(page, 0).getByText("up", { exact: true })).toBeVisible()
+  await listener(page, 0).getByLabel("Listener port").fill("8080")
+  await save(page).click()
+  await expect(page.getByText("Configuration saved", { exact: true })).toBeVisible()
+  const dialog = page.getByRole("dialog")
+  await page.getByRole("button", { name: "Replace appliances" }).click()
+  await dialog.getByRole("button", { name: "Replace appliances" }).click()
+  await expect(page.getByTestId("lb-replacing")).toBeVisible()
+  await page.getByRole("button", { name: "Delete", exact: true }).click()
+  await dialog.getByRole("button", { name: "Delete" }).click()
+  await expect(page).toHaveURL(list)
 })
 
 test("a different location cannot enable editing and managed rows keep their Service view", async ({ page }) => {
@@ -286,6 +324,7 @@ test("a different location cannot enable editing and managed rows keep their Ser
 
 test("an unconfigured site keeps the legacy form and can retry a busy save", async ({ page }) => {
   await open(page, undefined, { empty: true })
+  await expect(page.getByText("Configuration applied")).toHaveCount(0)
   await page.getByRole("button", { name: "Add pool" }).click()
   await page.getByRole("button", { name: "Add listener" }).click()
   await expect(page.getByRole("region", { name: "Routing rules" })).toHaveCount(0)

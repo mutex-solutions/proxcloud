@@ -3595,6 +3595,8 @@ Per pool and listener, for both kinds: `healthCheck {type, port, path, interval,
 
 Tenant `http` and `https` listeners use the first matching host/path rule, then the required default pool if none matches. Treat rules on a public listener as routing, not authorization; keep authorization in the application and make the default pool safe for unmatched requests. Cookie sessions are a routing hint, not identity or shared application state. Managed Kubernetes is separate: use [Gateway API HTTPRoutes for several hosts and paths on one public port](managed-k8s-gateway-api.md#several-hosts-and-paths-on-one-public-port). The tenant switch does not change cluster load balancers.
 
+If a certificate cannot be read during an apply, the portal logs `load balancer: certificates` with the certificate ID when known. For `certificate-open`, check that every replica and worker has the same encryption key as the process that stored the certificate. For `certificate-store-read`, check the portal's database connection. The appliances keep serving their previous configuration.
+
 #### Close the offer or roll back
 
 Closing the offer does not rewrite running configurations. Customers can keep existing rules, remove any individual rule without changing the remaining rules or their relative order, and remove cookie sessions. They cannot add, edit or reorder rules or add or change cookie sessions. Ordinary load balancer orders, reconciliation and certificate rotation are unaffected. Closing is not a kill switch or a barrier to a save already in flight.

@@ -1530,8 +1530,9 @@ on headers, methods or the query. Rules route requests; they do not decide who m
 - `"action": "fixed"` with `status` `200`, `403`, `404` or `503`: that status and one fixed word as plain text.
 - A request that no rule matches goes to the listener's `pool`, which stays required. Give it a pool without members to
   answer `503`.
-- A listener with rules sets `X-Forwarded-Proto` to its own protocol, `http` or `https`, and replaces what the client sent.
-  An `http` listener without rules passes that header on unchanged.
+- An `http` listener passes `X-Forwarded-Proto` through unchanged until you add the first rule. It then overwrites
+  the header with `http` on every forwarded request, including requests to the default pool. If a proxy terminates TLS,
+  connect it to an `https` listener to keep the scheme `https`. That listener always sets the header to `https`.
 
 **Certificates.** When you add or change an HTTPS rule with a `host`, move it, or change the certificates of its listener,
 one certificate of that listener must be issued, in date and valid for the host (`400` otherwise). For `redirect_https` it
@@ -2362,7 +2363,9 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   Missing `converged` on an older row is unknown. Cluster-managed balancers use their own per-Service readiness.
 - **`UPDATE_CONFIG`** takes `listeners` and `pools`, whole: what the body leaves out is removed. Both kinds of
   balancer take every field below; a field left out or `0` is the balancer's own value, and a body from before
-  v0.11.1 (the protocol on the pool only) is read as it was.
+  v0.11.1 (the protocol on the pool only) is read as it was. In the replacement lists, `""` is the same as omitting
+  a listener's `protocol`, a pool's `protocol` or `algorithm` (default `roundrobin`), or `healthCheck.type`
+  (default `udp-connect` for UDP pools, `tcp` otherwise). Do not substitute empty strings in `expected`.
   At API level 6, optionally send `data.expected` with **both** `listeners` and `pools` copied from the
   resource row's `data.loadbalancer`, including list order and nested fields. Use `null` when the row says
   `null`. The replacement still goes in `data.listeners` and `data.pools`. An invalid baseline, including

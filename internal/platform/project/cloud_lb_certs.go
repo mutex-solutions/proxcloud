@@ -509,6 +509,25 @@ func (h *Handler) lbCertsLocked(ctx context.Context, owner string, fn func(ctx c
 	})
 }
 
+// Apply and its follow-up check both log resolution failures. Keep store diagnostics out of
+// those logs, but preserve the cause for certNotNow and context checks.
+type lbCertReadError struct {
+	id    string
+	cause error
+}
+
+func (e lbCertReadError) Unwrap() error { return e.cause }
+
+func (e lbCertReadError) Error() string {
+	if errors.Is(e.cause, textcrypt.ErrBlob) || errors.Is(e.cause, textcrypt.ErrBlobKey) {
+		return "certificate-open: " + e.id
+	}
+	if e.id == "" { // the shared certificate watch
+		return "certificate-store-read"
+	}
+	return "certificate-store-read: " + e.id
+}
+
 // lbResolveCerts writes each tls and https listener's certificate files into the spec, from the project's
 // certificates or a cluster's Secrets, and answers them. open false leaves the files' content out (a check of a request needs the names
 // alone). certs are the certificates by id. One that is still being issued has no file: it is left out, and a listener
@@ -535,7 +554,7 @@ func (h *Handler) lbResolveCerts(ctx context.Context, projectID string, cluster 
 				}
 				found, err := h.lbCerts.FindOne(ctx, pgdoc.M{"_id": id, "projectId": owner}, c)
 				if err != nil {
-					return nil, nil, "", err
+					return nil, nil, "", lbCertReadError{id, err}
 				}
 				if !found || c.forFunctionDomain() {
 					return nil, nil, fmt.Sprintf("Listener on port %d names a certificate that is not a certificate of this project", l.Port), nil
@@ -552,7 +571,7 @@ func (h *Handler) lbResolveCerts(ctx context.Context, projectID string, cluster 
 						}
 						cluster.heldCerts[id] = true
 					case err != nil:
-						return nil, nil, "", fmt.Errorf("certificate %s cannot be opened: %w", id, err)
+						return nil, nil, "", lbCertReadError{id, err}
 					case !slices.ContainsFunc(files, func(have pve.LBCertFile) bool { return have.Name == f.Name }):
 						files = append(files, f)
 					}
@@ -564,7 +583,7 @@ func (h *Handler) lbResolveCerts(ctx context.Context, projectID string, cluster 
 		}
 	}
 	if _, err := h.certMark(ctx, slices.Collect(maps.Values(seen))...); err != nil {
-		return nil, nil, "", err
+		return nil, nil, "", lbCertReadError{cause: err}
 	}
 	for i := range spec.Listeners {
 		spec.Listeners[i].CertFiles = names[i]
@@ -665,7 +684,7 @@ func (h *Handler) lbApplyCerts(ctx context.Context, proj *Project, lb *loadBalan
 		lb.StatusMessage = string(later) + lbKeepsConfig + "then"
 		return nil, false
 	case err != nil:
-		slog.Warn("load balancer: certificates", "project", proj.ID, "lb", lb.ID, "err", lb.applianceErr(err))
+		slog.Warn("load balancer: certificates", "project", proj.ID, "lb", lb.ID, "err", err)
 		why = "A certificate of this load balancer cannot be read"
 	case why == "":
 		lb.certGens = lbCertGens(lb, certs)

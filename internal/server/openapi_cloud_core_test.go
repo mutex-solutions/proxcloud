@@ -417,6 +417,12 @@ func TestOpenAPICloudLoadBalancerConfig(t *testing.T) {
 		ok   bool
 	}{
 		{`{"listeners":[{"port":80,"pool":"web"}],` + pools + `}`, true}, // as before rules: no protocol, no baseline
+		{`{"listeners":[{"port":80,"protocol":"","pool":"web"}],"pools":[{"name":"web","protocol":"","algorithm":"","healthCheck":{"type":""}}]}`, true},
+		{`{` + strings.Replace(ruled, `"port":80`, `"port":80,"protocol":""`, 1) + `,` + pools + `,` + fresh + `}`, true},
+		{`{"listeners":[],"pools":[],"expected":` + strings.Replace(read, `"protocol":"https"`, `"protocol":""`, 1) + `}`, false},
+		{`{"listeners":[],"pools":[],"expected":` + strings.Replace(read, `"protocol":"http"`, `"protocol":""`, 1) + `}`, false},
+		{`{"listeners":[],"pools":[],"expected":` + strings.Replace(read, `"algorithm":"source"`, `"algorithm":""`, 1) + `}`, false},
+		{`{"listeners":[],"pools":[],"expected":` + strings.Replace(read, `"members":null`, `"members":null,"healthCheck":{"type":""}`, 1) + `}`, false},
 		{`{"listeners":[{"port":80,"pool":"web","rules":[]}],"pools":[{"name":"web","sessionPersistence":null}]}`, true},
 		{`{"listeners":null,"pools":null}`, true},
 		{`{"listeners":[],"pools":[{"name":"web","sessionPersistence":{"type":"source_ip","timeout":60}}]}`, true},
@@ -451,6 +457,8 @@ func TestOpenAPICloudLoadBalancerConfig(t *testing.T) {
 			row: true,
 			`{"data":{"id":"row","type":"LOAD_BALANCER","data":{"loadbalancer":{"listeners":null,"pools":null}}}}`: true,
 			strings.Replace(row, `"status":503`, `"status":500`, 1):                                                false,
+			strings.Replace(row, `"protocol":"https"`, `"protocol":""`, 1):                                         false,
+			strings.Replace(row, `"algorithm":"source"`, `"algorithm":""`, 1):                                      false,
 			strings.Replace(row, `"converged":false`, `"converged":"no"`, 1):                                       false,
 		} {
 			var instance any

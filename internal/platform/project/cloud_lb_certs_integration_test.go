@@ -161,7 +161,7 @@ func TestLBCertificatesReachThePair(t *testing.T) {
 		t.Error("a blob copied to another certificate opened")
 	}
 	otherKeys, _ := textcrypt.NewBlobKeys("default-v1", map[string]string{"default-v1": strings.Repeat("x", 32)})
-	wrong := &Handler{lbCertKeys: otherKeys}
+	wrong := &Handler{lbCerts: h.lbCerts, lbCertKeys: otherKeys}
 	if _, err := wrong.lbCertOpen(c1); err == nil {
 		t.Error("a blob opened with another key")
 	}
@@ -214,6 +214,26 @@ func TestLBCertificatesReachThePair(t *testing.T) {
 	if got := saved(); !slices.Equal(got.Listeners[0].CertFiles, []string{c1.File}) || !slices.Equal(got.Listeners[1].CertFiles, []string{c1.File}) {
 		t.Fatalf("the row's certificate files: %+v", got.Listeners)
 	}
+	t.Run("local certificate failures with HTTP rules", func(t *testing.T) {
+		got := saved()
+		got.Listeners[0].Rules = []pve.LBHTTPRule{{Path: "/off", Action: "fixed", Status: 503}}
+		check := func(ctx context.Context, class string) {
+			t.Helper()
+			start := logs.Len()
+			if files, ok := wrong.lbApplyCerts(ctx, proj, got); ok || files != nil || !lbCertsOut(got) || strings.Contains(got.StatusMessage, c1.ID) {
+				t.Fatal("the apply did not stop with a generic certificate message")
+			}
+			out := logs.String()[start:]
+			if !strings.Contains(out, class) || !strings.Contains(out, c1.ID) || strings.Contains(out, "appliance") ||
+				strings.Contains(out, "context canceled") || strings.Contains(out, "BEGIN CERTIFICATE") || holdsKey(out) {
+				t.Errorf("want only the certificate ID and local failure class %s in the warning", class)
+			}
+		}
+		check(ctx, "certificate-open")
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		check(cancelled, "certificate-store-read")
+	})
 	if status, err := h.pveLBApply(ctx, es, proj, "lb-abc"); err != nil || status != lbStatusActive {
 		t.Fatalf("apply: %s %v\n%s", status, err, strings.Join(f.log, "\n"))
 	}
