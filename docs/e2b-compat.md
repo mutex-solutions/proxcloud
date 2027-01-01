@@ -139,6 +139,10 @@ The table describes a site from the installer. On a managed platform (the platfo
 | `POST/GET /templates/{id}/prepare` | extension | Finite eligible-node N/M image-cache coverage, default-off; not workload readiness. `POST` passes the sandbox create's checks (409, 403, 503) |
 | `/v2/templates`, `PATCH /templates/{id}`, v1 builds, `/unstable/builds*` | no | Older build APIs; the SDKs from 2.x use v3 |
 
+The first `ready` or `error` response includes the build output available when the pod finished, starting at
+`logsOffset`. If a container log cannot be read, the status still returns with a warning in `diagnostics`.
+The console and SDK share the same log. To check for late output, use `nextLogsOffset` as the next `logsOffset`.
+
 `WORKDIR` expands build environment variables such as `$APP` and `${APP_HOME}`. After expansion, an absolute path
 replaces the working directory and a relative path uses the preceding image directory. A first relative path without
 variables requires a known parent template directory; otherwise the build request returns `400`. When expansion

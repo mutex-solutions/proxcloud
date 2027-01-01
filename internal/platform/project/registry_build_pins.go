@@ -379,7 +379,7 @@ func (h *Handler) observeBuildPins(ctx context.Context, store *registrypins.Stor
 
 // finishPinnedBuild publishes a terminal owner generation before converting DEST
 // to a durable template binding. BASE is released only for the exact observed pod.
-func (h *Handler) finishPinnedBuild(ctx context.Context, c *e2bCaller, t *sandboxTemplateDoc, b *templateBuild, st *sandbox.BuildState, logs []string) error {
+func (h *Handler) finishPinnedBuild(ctx context.Context, c *e2bCaller, t *sandboxTemplateDoc, b *templateBuild, st *sandbox.BuildState) error {
 	store, err := h.buildPinStore(c.ss.Config())
 	if err != nil || store == nil {
 		return errBuildPinState
@@ -414,10 +414,9 @@ func (h *Handler) finishPinnedBuild(ctx context.Context, c *e2bCaller, t *sandbo
 	}
 	op := b.Registry
 	if op.State == buildDispatching {
+		capture := terminalBuildCapture(ctx, c, t, b, st)
 		err = h.buildRegistryWrite(context.WithoutCancel(ctx), t, b.BuildID, op.Operation, buildDispatching, func(ft *sandboxTemplateDoc, fb *templateBuild) error {
-			if fb.Diagnostics == nil {
-				fb.Logs = logs
-			}
+			capture(fb)
 			fb.Status, fb.Reason, fb.Step = st.Status, st.Reason, st.Step
 			if st.Status == sandbox.BuildReady {
 				if !digestRe.MatchString(st.Digest) {
@@ -580,7 +579,7 @@ func (h *Handler) recoverPinnedBuild(ctx context.Context, c *e2bCaller, t *sandb
 		// may already be gone; replay only DB handoff, never external dispatch.
 		op := b.Registry
 		st := &sandbox.BuildState{Status: b.Status, Pod: registrypins.BuildPodEvidence{UID: op.PodUID, Operation: op.Operation.ID, Nonce: op.Operation.Generation, BaseRef: op.Base, DestinationRef: op.Destination, Phase: op.TerminalPhase}}
-		_ = h.finishPinnedBuild(ctx, c, t, b, st, b.Logs)
+		_ = h.finishPinnedBuild(ctx, c, t, b, st)
 		return
 	}
 	op := b.Registry
@@ -638,7 +637,7 @@ func (h *Handler) recoverPinnedBuild(ctx context.Context, c *e2bCaller, t *sandb
 		return
 	}
 	if st.Pod.Phase == "Succeeded" || st.Pod.Phase == "Failed" {
-		_ = h.finishPinnedBuild(ctx, c, t, b, st, b.Logs)
+		_ = h.finishPinnedBuild(ctx, c, t, b, st)
 		return
 	}
 	if err = h.observeBuildPins(ctx, store, t, b, st); err != nil {
@@ -651,7 +650,7 @@ func (h *Handler) recoverPinnedBuild(ctx context.Context, c *e2bCaller, t *sandb
 		_ = h.RevokeRegistryTokens(ctx, t.ProjectID, b.BuildID)
 		if stopped, err := c.ss.StopBuild(ctx, t.ProjectID, b.BuildID, st.Pod); err == nil && stopped {
 			st.Pod.Phase, st.Status, st.Reason = registrypins.BuildUnscheduled, sandbox.BuildError, "build stopped before scheduling"
-			_ = h.finishPinnedBuild(ctx, c, t, b, st, b.Logs)
+			_ = h.finishPinnedBuild(ctx, c, t, b, st)
 		}
 	}
 }

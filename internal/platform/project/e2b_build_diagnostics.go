@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
+	"github.com/mutex-solutions/proxcloud/internal/registrypins"
 )
 
 // Diagnostics and Logs are updated together under the template's row lock. Logs is
@@ -181,6 +182,13 @@ func foldBuildCapture(b *templateBuild, st *sandbox.BuildState, stages []sandbox
 	d.ArchivedAt = &now
 }
 
+// Older writers could publish the result with only a recent running capture.
+// Check again under the row lock so two replicas cannot confirm it twice.
+func buildCaptureDue(b *templateBuild, now time.Time) bool {
+	d := b.Diagnostics
+	return d == nil || d.ArchivedAt == nil && (d.LastCaptureAt == nil || now.Sub(*d.LastCaptureAt) >= buildCaptureRetry || buildTerminal(b) && d.TerminalCaptureAt == nil)
+}
+
 // saveBuildCapture deliberately does not invoke finishBuild: late log updates must
 // never repeat its one-shot snapshot billing/tag/cleanup side effects.
 func (h *Handler) saveBuildCapture(ctx context.Context, projectID, templateID, buildID string, st *sandbox.BuildState, stages []sandbox.BuildLogStage, captureErr bool) (*sandboxTemplateDoc, error) {
@@ -197,7 +205,7 @@ func (h *Handler) saveBuildCapture(ctx context.Context, projectID, templateID, b
 			return nil
 		}
 		now := time.Now().UTC()
-		if d := b.Diagnostics; d != nil && (d.ArchivedAt != nil || d.LastCaptureAt != nil && now.Sub(*d.LastCaptureAt) < buildCaptureRetry) {
+		if !buildCaptureDue(b, now) {
 			return nil
 		}
 		if buildTerminal(b) && b.FinishedAt == nil {
@@ -260,24 +268,51 @@ func buildLogPage(b *templateBuild, offset int) []string {
 	return page
 }
 
-// captureBuildArchive records the prefix independently of registry publication. It
+func readBuildLogs(ctx context.Context, c *e2bCaller, t *sandboxTemplateDoc, b *templateBuild, st *sandbox.BuildState) ([]sandbox.BuildLogStage, error) {
+	if st == nil || st.Pod.Phase == registrypins.BuildUnscheduled {
+		return nil, nil
+	}
+	// Share one limit across containers so even a short poll has time to save
+	// the result and warning. Retries after publication keep their full budget.
+	retry := buildTerminal(b) && b.Diagnostics != nil && b.Diagnostics.TerminalCaptureAt != nil
+	if st.Pod.Terminal() && !retry {
+		limit := 5 * time.Second
+		if deadline, ok := ctx.Deadline(); ok {
+			limit = min(limit, time.Until(deadline)/2)
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, limit)
+		defer cancel()
+	}
+	return c.ss.CaptureBuildLogs(ctx, t.ProjectID, b.BuildID)
+}
+
+// Read outside the row lock, then fold into the locked build in the same write as
+// the terminal status. Only the winning finisher counts this first capture.
+func terminalBuildCapture(ctx context.Context, c *e2bCaller, t *sandboxTemplateDoc, b *templateBuild, st *sandbox.BuildState) func(*templateBuild) {
+	stages, err := readBuildLogs(ctx, c, t, b, st)
+	return func(current *templateBuild) {
+		foldBuildCapture(current, st, stages, err != nil, time.Now().UTC())
+	}
+}
+
+// captureBuildArchive records running output and retries after publication. It
 // never finishes a pin operation or makes an UNKNOWN result usable.
 func (h *Handler) captureBuildArchive(ctx context.Context, c *e2bCaller, t *sandboxTemplateDoc, b *templateBuild) {
-	if d := b.Diagnostics; d != nil && (d.ArchivedAt != nil || d.LastCaptureAt != nil && time.Since(*d.LastCaptureAt) < buildCaptureRetry) {
+	if !buildCaptureDue(b, time.Now()) {
 		return
 	}
 	st, stateErr := c.ss.BuildPodState(ctx, t.ProjectID, b.BuildID)
-	var stages []sandbox.BuildLogStage
-	var captureErr error
+	if st != nil && st.Pod.Terminal() && !buildTerminal(b) {
+		return // the finisher owns the first terminal capture, even between retries
+	}
 	if st != nil && c.ss.Config().Import.Managed && b.Registry != nil {
 		op := b.Registry
 		if st.Pod.UID == "" || op.PodUID != "" && st.Pod.UID != op.PodUID || st.Pod.Operation != op.Operation.ID || st.Pod.Nonce != op.Operation.Generation || st.Pod.BaseRef != op.Base || st.Pod.DestinationRef != op.Destination {
 			return
 		}
 	}
-	if st != nil {
-		stages, captureErr = c.ss.CaptureBuildLogs(ctx, t.ProjectID, b.BuildID)
-	}
+	stages, captureErr := readBuildLogs(ctx, c, t, b, st)
 	saved, err := h.saveBuildCapture(ctx, t.ProjectID, t.ID, b.BuildID, st, stages, stateErr != nil || st == nil || captureErr != nil)
 	if err == nil {
 		adoptBuild(t, b, saved)
