@@ -105,6 +105,7 @@ func TestBoundOperationThatFoundNoVMRefusesALaterOne(t *testing.T) {
 	list := `{"data":[]}`
 	_, c := fakePVE(t, fakeRoutes{
 		"GET /api2/json/cluster/resources":                  func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, list) },
+		"GET /api2/json/cluster/nextid":                     nextIDOf(false),
 		"GET /api2/json/nodes/pve1/qemu/101/status/current": say(`{"data":{"status":"running","name":"new"}}`),
 		"GET /api2/json/nodes/pve1/qemu/101/config":         say(`{"data":{"name":"new","smbios1":"uuid=new"}}`),
 	})

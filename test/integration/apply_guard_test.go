@@ -126,7 +126,7 @@ func (s *sdnSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/nodes":
 		write([]any{map[string]any{"node": "pve1", "status": "online"}})
 	case path == "/cluster/resources":
-		write(s.vms)
+		write(append([]any{}, s.vms...)) // no VMs is an empty list, never null
 	case path == "/nodes/pve1/network" && s.unreadable:
 		w.WriteHeader(http.StatusInternalServerError)
 	case path == "/nodes/pve1/sdn/zones/lan/content":

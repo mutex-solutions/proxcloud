@@ -58,6 +58,8 @@ func TestRetireServerMediaPreflight(t *testing.T) {
 					} else {
 						fmt.Fprint(w, `{"data":[{"type":"qemu","vmid":101,"node":"pve1","pool":"tp-p1","status":"running"}]}`)
 					}
+				case "GET /api2/json/cluster/nextid":
+					nextIDOf(!gone)(w, r)
 				case "GET /api2/json/pools/tp-p1":
 					members := `[]`
 					if !gone {
@@ -100,7 +102,7 @@ func TestRetireServerMediaPreflight(t *testing.T) {
 			// Route writes even on a bad outcome so the test can prove none was attempted.
 			routes := fakeRoutes{}
 			for _, path := range []string{
-				"GET /api2/json/cluster/resources", "GET /api2/json/pools/tp-p1", "GET /api2/json/access/permissions",
+				"GET /api2/json/cluster/resources", "GET /api2/json/cluster/nextid", "GET /api2/json/pools/tp-p1", "GET /api2/json/access/permissions",
 				"GET /api2/json/nodes", "GET /api2/json/cluster/replication", "GET /api2/json/cluster/ha/resources",
 				"GET /api2/json/nodes/pve1/storage/nas-backup/content", "GET /api2/json/nodes/pve1/tasks/" + upID + "/status",
 				"GET " + vm + "/config", "GET " + vm + "/pending", "GET " + vm + "/status/current", "DELETE " + vm,
@@ -150,6 +152,7 @@ func TestRetireServerKeepConfirmsAbsence(t *testing.T) {
 				name, want                                string
 				omitAt, retireReads                       int
 				stableGone, alreadyBound, noUUID, unbound bool
+				held                                      bool // Proxmox still has a guest under the number
 			}{
 				{name: "known VM temporarily omitted at preflight", want: "disappeared from the VM list", omitAt: 2, retireReads: 2, alreadyBound: true},
 				{name: "known VM temporarily omitted at mover", want: "disappeared from the VM list", omitAt: 4, retireReads: 4, alreadyBound: true},
@@ -160,6 +163,8 @@ func TestRetireServerKeepConfirmsAbsence(t *testing.T) {
 				{name: "absent initially but appears on confirmation", want: "replaced by another one", omitAt: 1, retireReads: 2},
 				{name: "stable absence on fresh request", omitAt: 1, retireReads: 2, stableGone: true},
 				{name: "appears on confirmation without binding", want: "disappeared from the VM list", omitAt: 1, retireReads: 2, unbound: true},
+				{name: "known VM hidden from the token", want: "cannot see the VM", omitAt: 2, retireReads: 2, stableGone: true, alreadyBound: true, held: true},
+				{name: "VM hidden from the token on a fresh request", want: "cannot see the VM", omitAt: 1, retireReads: 1, stableGone: true, held: true},
 				{name: "stable absence without binding", omitAt: 1, retireReads: 2, stableGone: true, unbound: true},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
@@ -199,6 +204,7 @@ func TestRetireServerKeepConfirmsAbsence(t *testing.T) {
 					}
 					_, client := fakePVE(t, fakeRoutes{
 						"GET /api2/json/cluster/resources":                     request,
+						"GET /api2/json/cluster/nextid":                        nextIDOf(tc.held),
 						"GET /api2/json/nodes/pve1/storage/nas-backup/content": request,
 						"GET /api2/json/cluster/replication":                   say(`{"data":[]}`),
 						"GET /api2/json/cluster/ha/resources":                  say(`{"data":[]}`),

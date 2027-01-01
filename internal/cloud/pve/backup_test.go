@@ -78,6 +78,7 @@ func newBackupCluster(t *testing.T) *backupCluster {
 		}
 	}
 	routes := map[string]func(http.ResponseWriter, *http.Request){
+		"GET /api2/json/cluster/nextid": nextIDOf(false),
 		"GET /api2/json/cluster/resources": func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("type") == "storage" {
 				fmt.Fprint(w, `{"data":[{"type":"storage","storage":"z","node":"pve1","status":"available","maxdisk":100,"disk":1}]}`)

@@ -535,13 +535,34 @@ func lbVMUnseen(ctx context.Context, ps *pve.Service, serverID string) bool {
 }
 
 // lbLeftUnseen says that the VM of a failed build (loadBalancer.Left) is still neither listed nor known to be gone, and
-// forgets it once it is one of the two. Only such a VM is known to have been there a moment ago: any other appliance
-// the token cannot see does not hold up a delete.
+// forgets it once it is one of the two.
 func lbLeftUnseen(ctx context.Context, ps *pve.Service, vms map[string]pve.ClusterResource, lb *loadBalancer) bool {
 	if _, listed := vms[lb.Left]; listed || !lbVMUnseen(ctx, ps, lb.Left) {
 		lb.Left = ""
 	}
 	return lb.Left != ""
+}
+
+var errLBUnseen = httpx.NewError(http.StatusConflict, http.StatusConflict, "The platform cannot see a VM of this load balancer yet, so it cannot remove it. Try again in a moment. If this stays, ask your operator to check the permissions of the platform's Proxmox token")
+
+// lbUnreached names a VM of the balancer that a delete does not reach and that is not known to be gone: one of more or of
+// the appliances that is not listed while its number is held, or that is listed with the balancer's tag in another pool.
+// "" when there is none.
+func lbUnreached(ctx context.Context, ps *pve.Service, pool string, lb *loadBalancer, more ...string) (string, error) {
+	rows, err := ps.C.ClusterResources(ctx, "vm")
+	if err != nil {
+		return "", err
+	}
+	for _, a := range lb.Appliances {
+		more = append(more, a.ServerID)
+	}
+	for _, id := range more {
+		i := slices.IndexFunc(rows, func(r pve.ClusterResource) bool { return strconv.Itoa(r.VMID) == id })
+		if i < 0 && lbVMUnseen(ctx, ps, id) || i >= 0 && rows[i].Pool != pool && pve.LBOfTags(rows[i].Tags) == lb.ID {
+			return id, nil
+		}
+	}
+	return "", nil
 }
 
 // lbMemberAddress returns the address of a member's server if it may serve this balancer, "" if not.
@@ -1277,6 +1298,12 @@ func (h *Handler) lbDestroy(ctx context.Context, ps *pve.Service, es *externalse
 			return httpx.NewError(http.StatusConflict, http.StatusConflict, "The host of an appliance of this load balancer is down. Try again when it is back")
 		}
 	}
+	if id, err := lbUnreached(ctx, ps, pool, lb, lb.ServerID, lb.Left); err != nil {
+		return err
+	} else if id != "" { // before anything goes: its addresses would be given to another customer while it runs
+		slog.Warn("load balancer: the token does not see an appliance in the project's pool, and it is not known to be gone; the delete waits", "project", proj.ID, "lb", lb.ID, "vm", id)
+		return errLBUnseen
+	}
 	for id, vm := range vms {
 		if vm.Pool != pool || vm.Template == 1 || pve.LBOfTags(vm.Tags) != lb.ID {
 			continue
@@ -1287,7 +1314,7 @@ func (h *Handler) lbDestroy(ctx context.Context, ps *pve.Service, es *externalse
 	}
 	if lbLeftUnseen(ctx, ps, vms, lb) { // its address and its quota stay held, and the row stays to delete it by
 		slog.Warn("load balancer: Proxmox does not list the VM of a failed build and does not say that its id is free; the delete waits", "project", proj.ID, "lb", lb.ID, "vm", lb.Left)
-		return httpx.NewError(http.StatusConflict, http.StatusConflict, "The platform cannot see a VM of this load balancer yet, so it cannot remove it. Try again in a moment. If this stays, ask your operator")
+		return errLBUnseen
 	}
 	h.lbDropHold(ctx, es, proj, lb.ID)
 	if lb.HA {

@@ -42,6 +42,7 @@ type wfwRig struct {
 
 	mu     sync.Mutex
 	vms    string   // the qemu rows of /cluster/resources
+	hidden string   // qemu rows that are there and that the token does not see
 	writes []string // every call that is not a GET
 	// answer, when set, is asked first about each GET (path and query), with mu held. An empty body is an error.
 	answer func(read string) (body string, ok bool)
@@ -71,6 +72,14 @@ func newWFWRig(t *testing.T) *wfwRig {
 			fmt.Fprint(w, `{"data":{"enable":1}}`)
 		case path == "/cluster/resources" && r.URL.Query().Get("type") == "node":
 			fmt.Fprint(w, `{"data":[{"type":"node","node":"pve1","status":"online"}]}`)
+		case path == "/cluster/nextid": // answered from every guest, seen or not
+			id := r.URL.Query().Get("vmid")
+			if strings.Contains(g.vms+g.hidden, `"vmid":`+id+`,`) {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprintf(w, `{"errors":{"vmid":"VM %s already exists"}}`, id)
+				return
+			}
+			fmt.Fprintf(w, `{"data":%q}`, id)
 		case path == "/cluster/resources":
 			fmt.Fprintf(w, `{"data":[%s]}`, g.vms)
 		case path == "/pools/pc-p1":

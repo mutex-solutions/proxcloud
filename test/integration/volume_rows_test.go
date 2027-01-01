@@ -335,7 +335,7 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 		case path == "/cluster/replication":
 			data([]any{})
 		case path == "/cluster/nextid":
-			data("200")
+			data(cmp.Or(r.URL.Query().Get("vmid"), "200"))
 		case r.Method == http.MethodPost && len(parts) == 5 && parts[4] == "template":
 			id, _ := strconv.Atoi(parts[3])
 			f.vms[id]["template"] = "1"

@@ -79,14 +79,14 @@ func (v *bootingVM) serve(vmid int) fakeRoutes {
 			v.n++
 			up := fmt.Sprintf("UPID:pve1:%X:0:0:qmconfig:%d:u:", v.n, vmid)
 			v.exits[up] = v.exit
+			if d := r.PostForm.Get("digest"); d != "" && d != v.digest() { // before any other field changes it
+				dies("checksum mismatch (file change by other user?)")(w, r)
+				return
+			}
 			for k := range r.PostForm {
 				val := r.PostForm.Get(k)
 				switch {
 				case k == "digest":
-					if val != v.digest() {
-						dies("checksum mismatch (file change by other user?)")(w, r)
-						return
-					}
 				case k == "revert":
 					v.writes = append(v.writes, "revert="+val)
 					if v.exits[up] = "OK"; v.noRevert {

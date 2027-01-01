@@ -20,6 +20,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/cephcred"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/providers"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
@@ -535,6 +536,14 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 			if pool == "" {
 				pool = es.PoolFor(p.ID) // pre-pool-stamp bindings: re-derive
 			}
+			// Before anything goes: the rows, the addresses and the networks below are given back on the pool's word, and
+			// neither the pool nor the list says anything of a VM that was moved away or hidden from the token.
+			if gerr := pveRowsGone(ctx, ps, svcID, pool, remaining); gerr != nil {
+				slog.Error("teardown: a VM of the project is not known to be gone", "project", p.ID, "serviceId", svcID, "err", gerr)
+				pveTeardownFailed = true
+				h.noteNotDeleted(ctx, p, svcID, gerr)
+				continue
+			}
 			// Archives first: PVE only lets the token delete one while its VM exists.
 			if store := es.PVEBackupStorage(); store != "" {
 				if berr := ps.DeleteProjectBackups(ctx, p.ID, store); berr != nil {
@@ -546,8 +555,10 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 			if terr := ps.TeardownProjectPool(ctx, pool); terr != nil {
 				slog.Error("teardown: pve pool", "project", p.ID, "pool", pool, "err", terr)
 				pveTeardownFailed = true
+				h.noteNotDeleted(ctx, p, svcID, terr)
 				continue
 			}
+			h.noteNotDeleted(ctx, p, svcID, nil)
 			if err := h.releaseProjectDiscs(ctx, svcID, p.ID); err != nil {
 				slog.Error("teardown: release ISO claims", "project", p.ID, "serviceId", svcID, "err", err)
 				pveTeardownFailed = true
@@ -896,6 +907,38 @@ func (h *Handler) noteNotDeleted(ctx context.Context, p *Project, serviceID stri
 	if err := h.svc.repo.SetProvisionFailures(ctx, p.ID, failures); err != nil {
 		slog.Warn("teardown: record why a provider's data is still there", "project", p.ID, "serviceId", serviceID, "err", err)
 	}
+}
+
+// pveServersSeen refuses while the VM of a server of the project is neither listed in its pool nor proved gone: such a VM
+// may use the network or the security group that the caller is about to delete.
+func (h *Handler) pveServersSeen(ctx context.Context, ps *pve.Service, serviceID, projectID string) error {
+	rows, err := h.cloud.FindByServiceProjectAndType(ctx, serviceID, projectID, cloud.TypeServer)
+	if err != nil {
+		return err
+	}
+	return ps.RowsGone(ctx, ps.PoolFor(projectID), rows)
+}
+
+// pveRowsGone is nil once every VM that the provider's rows name is one the token lists in the project's pool, which the
+// teardown destroys, or is proved gone.
+func pveRowsGone(ctx context.Context, ps *pve.Service, serviceID, pool string, rows []cloud.CloudResource) error {
+	rows = slices.DeleteFunc(slices.Clone(rows), func(r cloud.CloudResource) bool { return r.ServiceID != serviceID })
+	errs := []error{ps.RowsGone(ctx, pool, rows)}
+	for i := range rows {
+		if rows[i].Type != cloud.TypeLoadBalancer {
+			continue
+		}
+		lb, err := lbOfRow(&rows[i])
+		if err != nil {
+			return err
+		}
+		id, err := lbUnreached(ctx, ps, pool, lb, lb.ServerID, lb.Left)
+		if err == nil && id != "" {
+			err = fmt.Errorf("VM %s of load balancer %s is not in the project's pool as the portal's token sees it, and it is not known to be gone", id, lb.Name)
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }
 
 // teardownOutcome sets the status one teardown pass leaves. After DELETED the deletion job only removes the document, so a
