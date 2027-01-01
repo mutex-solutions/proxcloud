@@ -1180,6 +1180,8 @@ The row answered with keeps its `id`. Until the server exists:
 
 - `data.server.status` is `BUILD` and `externalId` is `pc-build-<unix>-<nonce>`, not a vmid; `data.jobId` names the
   job. The row is not billed and does not count in the quota twice (the create's reservation holds it).
+  While pending, `info.createdAt` records the request and `createdAt` is absent. Once the worker
+  reads back the finished VM, `createdAt` records its creation time for billing and history.
 - Actions and a delete answer `409` "The server is still being created. Try again in a moment", with
   `Retry-After: 10`, as for a VM still being built. So does a volume create, an image or a volume attach that names
   the row's `id` as its `serverId`.

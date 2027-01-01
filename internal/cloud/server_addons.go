@@ -309,19 +309,15 @@ func (r *Repo) settleAddons(ctx context.Context, cur *CloudResource, next map[st
 	return nil
 }
 
-// withStoredAddons is res, a server about to be archived from an earlier read of its row, with the add-ons the row has now.
-func (r *Repo) withStoredAddons(ctx context.Context, res *CloudResource) (*CloudResource, error) {
-	server, ok := res.Data["server"].(map[string]any)
-	if res.Type != TypeServer || !ok {
-		return res, nil
-	}
-	var cur CloudResource
-	if found, err := r.resources.GetForUpdate(ctx, res.ID, &cur); err != nil || !found {
-		return res, err
-	}
+// Keep the locked row's creation time and server add-ons, but allow the
+// caller to archive terminal data not yet present on the row.
+func withStoredArchiveFields(res, cur *CloudResource) *CloudResource {
 	out := *res
-	out.Data = maps.Clone(res.Data)
-	out.Data["server"] = maps.Clone(server)
-	CopyServerAddons(cur.Data, out.Data)
-	return &out, nil
+	out.CreatedAt = cur.CreationTime()
+	if server, ok := res.Data["server"].(map[string]any); res.Type == TypeServer && ok {
+		out.Data = maps.Clone(res.Data)
+		out.Data["server"] = maps.Clone(server)
+		CopyServerAddons(cur.Data, out.Data)
+	}
+	return &out
 }

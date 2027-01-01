@@ -27,7 +27,7 @@ func TestStampResourceValues(t *testing.T) {
 	info := time.Date(2026, 6, 1, 8, 0, 0, 0, time.UTC)
 	doc := time.Date(2026, 5, 20, 0, 0, 0, 0, time.UTC)
 
-	// Info.CreatedAt preferred over doc createdAt; region/service_id stamped + attrs declared.
+	// A refresh can replace Info, but not the row timestamp that history will use.
 	withType := &billingapi.BillingResource{BillingResourceType: &billingapi.BillingResourceType{ResourceType: "instance"}}
 	noType := &billingapi.BillingResource{}
 	cr := &cloud.CloudResource{Region: "RegionOne", ServiceID: "svc-x", CreatedAt: &doc, Info: &cloud.Info{CreatedAt: &info}}
@@ -37,8 +37,8 @@ func TestStampResourceValues(t *testing.T) {
 	if withType.Values["region"] != "RegionOne" || withType.Values["service_id"] != "svc-x" {
 		t.Errorf("region/service_id not stamped: %#v", withType.Values)
 	}
-	if withType.CreatedAt == nil || !withType.CreatedAt.Equal(info) {
-		t.Errorf("CreatedAt = %v, want Info.CreatedAt %v", withType.CreatedAt, info)
+	if withType.CreatedAt == nil || !withType.CreatedAt.Equal(doc) || withType.Values["createdAt"] != doc {
+		t.Errorf("CreatedAt = %v, metadata = %v, want row time %v", withType.CreatedAt, withType.Values["createdAt"], doc)
 	}
 	if got := attrTypeByName(withType.BillingResourceType, "region"); got != "string" {
 		t.Errorf("region attr not declared as string, got %q", got)
@@ -63,10 +63,10 @@ func TestStampResourceValues(t *testing.T) {
 		t.Errorf("region attr duplicated: count=%d", n)
 	}
 
-	// Fallback to doc createdAt when Info is absent.
-	noInfo := &billingapi.BillingResource{BillingResourceType: &billingapi.BillingResourceType{}}
-	stampResourceValues([]*billingapi.BillingResource{noInfo}, &cloud.CloudResource{CreatedAt: &doc})
-	if noInfo.CreatedAt == nil || !noInfo.CreatedAt.Equal(doc) {
-		t.Errorf("fallback CreatedAt = %v, want doc %v", noInfo.CreatedAt, doc)
+	// Older rows may have only info.createdAt.
+	legacy := &billingapi.BillingResource{}
+	stampResourceValues([]*billingapi.BillingResource{legacy}, &cloud.CloudResource{Type: cloud.TypeServer, Info: cr.Info})
+	if legacy.CreatedAt == nil || !legacy.CreatedAt.Equal(info) {
+		t.Errorf("fallback CreatedAt = %v, want %v", legacy.CreatedAt, info)
 	}
 }

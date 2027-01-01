@@ -373,7 +373,13 @@ flowchart TD
 
 Each cadence tick **accumulates** onto a per-resource `BillItem`:
 
-- Find-or-create the item (keyed by `resourceId` + `resourceType`).
+- Find or create the item (keyed by `resourceId` + `resourceType`). For a new Proxmox server,
+  `createdAt` is when the worker reads back the finished VM, not when the API accepted the request.
+  A pending `pc-build-…` row opens no bill item. A build rolled back before publication costs
+  nothing. A VM that exists but could not start is a stopped server and is billed.
+  The instance and traffic lines use the same creation time as the server row and its history.
+  A refresh, rebuild or move of the same resource does not restart either clock. Imported servers
+  and disks still start billing at confirmed handover.
 - Skip if the resource is `NotEligibleForBilling` (its watermark stays, so a `BUILD`
   VM is back-billed when it comes up; `SkipInterval` advances it instead, see below), or if this
   time unit's share of the item is already at its cap (share ≥ `getTotalCap` = Σ `timeUnitLimit ×

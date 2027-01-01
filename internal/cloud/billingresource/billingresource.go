@@ -115,13 +115,14 @@ func archivedEnd(provider, archived *time.Time) *time.Time {
 // stampResourceValues runs after each provider builds its BillingResources:
 // inject `region` + `service_id` into
 // the resource Values (so a price-plan rule FILTERED by region/service_id can match) and stamp
-// `createdAt` from handover, else the cloud resource's info or row time, onto both Values and the
+// `createdAt` from handover, a meter-specific start or the immutable row time onto both Values and the
 // BillingResource.CreatedAt — the latter drives mid-month proration in the rating engine
 // (getTierValue). Without this, region/service_id filters never match and a `month`-timeUnit rule
 // never prorates a mid-month resource (it rates the full month).
 func stampResourceValues(brs []*billingapi.BillingResource, cr *cloud.CloudResource) {
-	created := cr.CreatedAt
-	if cr.Info != nil && cr.Info.CreatedAt != nil {
+	created := cr.CreationTime()
+	// Sandbox meters supply their own running or storage interval in Info.
+	if (cr.Type == cloud.TypeSandbox || cr.Type == cloud.TypeSandboxSnapshot) && cr.Info != nil && cr.Info.CreatedAt != nil {
 		created = cr.Info.CreatedAt
 	}
 	for _, b := range brs {

@@ -862,10 +862,13 @@ func (h *Handler) finishServerJob(ctx context.Context, jobs *durablejobs.Store, 
 		if row != nil {
 			err := h.cloud.ChangeExternalID(tc, row, cr.ExternalID)
 			if err == nil {
-				if _, err = h.cloud.Insert(tc, cr); err == nil {
-					published = true
-					err = h.cloud.StampCreatedAtIfNull(tc, cr.ServiceID, cr.ExternalID, time.Now().UTC())
-				}
+				// Replace the request time before refreshing the row. Use the VM
+				// readback, as a synchronous create does, not a second clock read.
+				err = h.cloud.StampCreatedAtIfNull(tc, cr.ServiceID, cr.ExternalID, *cr.CreatedAt)
+			}
+			if err == nil {
+				_, err = h.cloud.Insert(tc, cr)
+				published = err == nil
 			}
 			if err != nil && !errors.Is(err, cloud.ErrRowGone) {
 				return err
