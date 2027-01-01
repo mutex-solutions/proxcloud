@@ -292,6 +292,11 @@ func (a *Authenticator) verifyJWT(r *http.Request, raw string) (*httpx.RequestCo
 			Scope         string `json:"scope"`
 			IdP           string `json:"idp"`
 			IdPGroups     any    `json:"idp_groups"`
+			EntraTid      any    `json:"entra_tid"`
+			EntraOid      any    `json:"entra_oid"`
+			EntraIdP      any    `json:"entra_idp"`
+			EntraEmail    any    `json:"entra_email"`
+			EntraEdov     any    `json:"entra_edov"`
 		}
 		if err := tok.Claims(&claims); err != nil {
 			continue
@@ -322,12 +327,14 @@ func (a *Authenticator) verifyJWT(r *http.Request, raw string) (*httpx.RequestCo
 			IdP:            claims.IdP,
 			IdPGroups:      stringList(claims.IdPGroups),
 			SSOScope:       slices.Contains(strings.Fields(claims.Scope), ssoScope),
+			Entra: httpx.NewEntraClaims(oneString(claims.EntraTid), oneString(claims.EntraOid), oneString(claims.EntraIdP),
+				oneString(claims.EntraEmail), one(claims.EntraEdov)),
 		}, true
 	}
 	return nil, false
 }
 
-// ssoScope is the client scope that carries the idp and idp_groups claims.
+// ssoScope is the client scope that carries the idp, idp_groups and entra_* claims.
 const ssoScope = "proxcloud-sso"
 
 // stringList reads a claim Keycloak renders as a string or a list depending on how many values it has.
@@ -345,6 +352,19 @@ func stringList(v any) []string {
 		return out
 	}
 	return nil
+}
+
+// one reads a claim with a single value, which may come as a list of one. A longer list stays a list.
+func one(v any) any {
+	if l, ok := v.([]any); ok && len(l) == 1 {
+		return l[0]
+	}
+	return v
+}
+
+func oneString(v any) string {
+	s, _ := one(v).(string)
+	return s
 }
 
 // claimTrue reads a boolean claim. Keycloak sends a JSON bool; some IdPs send the

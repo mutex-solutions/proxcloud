@@ -8,6 +8,7 @@ import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable } from "@/components/data-table"
 import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
@@ -32,7 +33,7 @@ import { AccessTokens, type ProjectToken, type ServiceAccount } from "./AccessTo
 import { MemberTokens, ServiceAccounts } from "./ServiceAccounts"
 import { holds, useOrg } from "./useOrg"
 
-type Member = { sub: string; firstName?: string; lastName?: string; email?: string; role?: string }
+type Member = { sub: string; firstName?: string; lastName?: string; email?: string; role?: string; guest?: { homeTenantId: string } }
 
 // GET /project/{id}/members → project.ProjectUser.
 type ProjectMember = { userId?: string; sub: string; firstName?: string; lastName?: string; email?: string; role?: string }
@@ -395,7 +396,12 @@ function Members({ org, roles, members, isLoading, err, mayOwn, orgProjects, man
         id: "name",
         accessorFn: (m) => memberName(m),
         header: sortableHeader("Name"),
-        cell: ({ getValue }) => <span className="font-medium">{getValue()}</span>,
+        cell: ({ getValue, row }) => (
+          <span className="font-medium">
+            {getValue()}
+            {row.original.guest && <Badge className="ml-2" variant="outline" title="Account of another Microsoft tenant">Guest</Badge>}
+          </span>
+        ),
       },
       {
         id: "email",

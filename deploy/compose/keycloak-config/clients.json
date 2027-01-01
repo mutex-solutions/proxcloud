@@ -246,6 +246,71 @@
           "name": "idp_groups",
           "protocol": "openid-connect",
           "protocolMapper": "oidc-usermodel-attribute-mapper"
+        },
+        {
+          "config": {
+            "access.token.claim": "true",
+            "claim.name": "entra_tid",
+            "id.token.claim": "false",
+            "jsonType.label": "String",
+            "user.attribute": "entra_tid",
+            "userinfo.token.claim": "false"
+          },
+          "name": "entra_tid",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper"
+        },
+        {
+          "config": {
+            "access.token.claim": "true",
+            "claim.name": "entra_oid",
+            "id.token.claim": "false",
+            "jsonType.label": "String",
+            "user.attribute": "entra_oid",
+            "userinfo.token.claim": "false"
+          },
+          "name": "entra_oid",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper"
+        },
+        {
+          "config": {
+            "access.token.claim": "true",
+            "claim.name": "entra_idp",
+            "id.token.claim": "false",
+            "jsonType.label": "String",
+            "user.attribute": "entra_idp",
+            "userinfo.token.claim": "false"
+          },
+          "name": "entra_idp",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper"
+        },
+        {
+          "config": {
+            "access.token.claim": "true",
+            "claim.name": "entra_email",
+            "id.token.claim": "false",
+            "jsonType.label": "String",
+            "user.attribute": "entra_email",
+            "userinfo.token.claim": "false"
+          },
+          "name": "entra_email",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper"
+        },
+        {
+          "config": {
+            "access.token.claim": "true",
+            "claim.name": "entra_edov",
+            "id.token.claim": "false",
+            "jsonType.label": "String",
+            "user.attribute": "entra_edov",
+            "userinfo.token.claim": "false"
+          },
+          "name": "entra_edov",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper"
         }
       ]
     }
@@ -487,6 +552,71 @@
         "displayName": "IdP groups",
         "multivalued": true,
         "name": "idp_groups",
+        "permissions": {
+          "edit": [
+            "admin"
+          ],
+          "view": [
+            "admin"
+          ]
+        }
+      },
+      {
+        "displayName": "Entra tenant",
+        "multivalued": false,
+        "name": "entra_tid",
+        "permissions": {
+          "edit": [
+            "admin"
+          ],
+          "view": [
+            "admin"
+          ]
+        }
+      },
+      {
+        "displayName": "Entra object",
+        "multivalued": false,
+        "name": "entra_oid",
+        "permissions": {
+          "edit": [
+            "admin"
+          ],
+          "view": [
+            "admin"
+          ]
+        }
+      },
+      {
+        "displayName": "Entra home tenant",
+        "multivalued": false,
+        "name": "entra_idp",
+        "permissions": {
+          "edit": [
+            "admin"
+          ],
+          "view": [
+            "admin"
+          ]
+        }
+      },
+      {
+        "displayName": "Entra email",
+        "multivalued": false,
+        "name": "entra_email",
+        "permissions": {
+          "edit": [
+            "admin"
+          ],
+          "view": [
+            "admin"
+          ]
+        }
+      },
+      {
+        "displayName": "Entra email domain owner verified",
+        "multivalued": false,
+        "name": "entra_edov",
         "permissions": {
           "edit": [
             "admin"

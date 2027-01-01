@@ -43,6 +43,7 @@ type User struct {
 	EmailConfirmedAt *time.Time     `json:"emailConfirmedAt,omitempty"`
 	EmailClaimAt     *time.Time     `json:"emailClaimAt,omitempty"` // issue time of the newest token that told of the address
 	SSOAlias         string         `json:"ssoAlias,omitempty"`     // the org IdP this person belongs to; no other IdP may reach this account. Read it through OrgAlias
+	Guest            *httpx.Guest   `json:"guest,omitempty"`        // set only at first sign-in, for the life of the binding
 	Tags             []string       `json:"tags,omitempty"`
 	Identities       []Identity     `json:"identities,omitempty"`
 	Metadata         map[string]any `json:"metadata,omitempty"`
@@ -97,6 +98,15 @@ type Claims struct {
 	FamilyName    string
 	Issuer        string
 	IdP           string // alias of the identity provider the session came through, an organization's or the realm's
+	Guest         *httpx.Guest
+}
+
+// ClaimsOf takes the validated sign-in claims, including the guard's guest decision.
+func ClaimsOf(rc *httpx.RequestContext) Claims {
+	return Claims{
+		Sub: rc.Sub, Email: rc.Email, EmailVerified: rc.EmailVerified, IssuedAt: rc.SignInIssuedAt,
+		GivenName: rc.GivenName, FamilyName: rc.FamilyName, Issuer: rc.Issuer, IdP: rc.IdP, Guest: rc.Guest,
+	}
 }
 
 // OrgIdPPrefix starts every alias ProxCloud issues for an organization's identity provider
@@ -143,8 +153,7 @@ func IsAddress(s string) bool {
 	return err == nil && a.Name == "" && a.Address == s && strings.IndexFunc(s, unicode.IsSpace) < 0
 }
 
-// ProvenEmail is the address the account's invitations are matched on: blank, which matches
-// nothing, until the identity provider has verified it.
+// ProvenEmail is the account's verified address, blank when it has no proof valid across organizations.
 func (u *User) ProvenEmail() string {
 	if !u.EmailVerified() {
 		return ""
@@ -162,13 +171,25 @@ func MaskEmail(s string) string {
 	return s[:n] + "***" + s[at:]
 }
 
-// MayTakeInvitation is nil when the account may take an invitation sent to invited: its proven
-// address is the invited one. The token alone admits nobody. The refusal masks the address.
-func (u *User) MayTakeInvitation(invited string) error {
-	if !u.EmailVerified() {
+// InvitationEmail is the address to look up. A guest's is fixed at first sign-in
+// and counts only in the organization checked by MayTakeInvitation.
+func (u *User) InvitationEmail() string {
+	if u.Guest != nil {
+		return u.Guest.Email
+	}
+	return u.ProvenEmail()
+}
+
+// MayTakeInvitation checks both the organization and the address. The token alone admits nobody.
+func (u *User) MayTakeInvitation(invited, orgID string) error {
+	if g := u.Guest; g != nil {
+		if orgID == "" || orgID != g.OrganizationID {
+			return httpx.Forbidden("You are signed in as a guest of another organization. Ask the organization that invited you to invite another address.")
+		}
+	} else if !u.EmailVerified() {
 		return httpx.Forbidden("Verify your email address before accepting an invitation")
 	}
-	if u.ProvenEmail() != NormalEmail(invited) {
+	if email := u.InvitationEmail(); email == "" || email != NormalEmail(invited) {
 		return httpx.Forbidden("This invitation was sent to " + MaskEmail(invited) + ". Sign in with that address to accept it.")
 	}
 	return nil
@@ -254,7 +275,7 @@ func (r *Repo) FindVerifiedByEmail(ctx context.Context, email string) (*User, er
 		return nil, err
 	}
 	for i := range users {
-		if NormalEmail(users[i].Email) == email {
+		if users[i].ProvenEmail() == email {
 			return &users[i], nil
 		}
 	}
@@ -288,7 +309,9 @@ func (r *Repo) MemberHasEmail(ctx context.Context, subs []string, email string) 
 }
 
 // EmailVerified reports whether the IdP has confirmed the user's current email.
-func (u *User) EmailVerified() bool { return u.Email != "" && u.EmailConfirmedAt != nil }
+func (u *User) EmailVerified() bool {
+	return u.Guest == nil && u.Email != "" && u.EmailConfirmedAt != nil
+}
 
 func (r *Repo) FindBySub(ctx context.Context, sub string) (*User, error) {
 	var u User
@@ -394,10 +417,7 @@ func (r *Repo) Require(ctx context.Context, sub string) (*User, error) {
 		if rc.PAT { // only a sign-in makes a person: a key's was there when the key was made
 			return nil, ErrDeleted
 		}
-		return r.FromClaims(ctx, Claims{
-			Sub: rc.Sub, Email: rc.Email, EmailVerified: rc.EmailVerified, IssuedAt: rc.SignInIssuedAt,
-			GivenName: rc.GivenName, FamilyName: rc.FamilyName, Issuer: rc.Issuer, IdP: rc.IdP,
-		})
+		return r.FromClaims(ctx, ClaimsOf(rc))
 	}
 	return nil, httpx.BadRequest("User is not initialized")
 }
@@ -445,6 +465,7 @@ func (r *Repo) FromClaims(ctx context.Context, c Claims) (*User, error) {
 			ModelVersion: 1,
 			Identities:   []Identity{{Sub: c.Sub, Issuer: c.Issuer}},
 			SSOAlias:     bind,
+			Guest:        c.Guest,
 			CreatedAt:    &now,
 			UpdatedAt:    &now,
 		}
@@ -514,6 +535,9 @@ func (u *User) apply(c Claims, now time.Time) (set pgdoc.M, unset []string) {
 // the confirmation instead: the token that confirmed it was issued before that.
 func (u *User) applyEmail(c Claims, now time.Time) (set pgdoc.M, unset []string) {
 	set = pgdoc.M{}
+	if u.Guest != nil || c.Guest != nil {
+		c.EmailVerified = false // a guest's proof is never valid across organizations
+	}
 	issued := c.IssuedAt
 	if issued.IsZero() {
 		issued = now // an identity provider that does not say
@@ -541,10 +565,36 @@ func (u *User) applyEmail(c Claims, now time.Time) (set pgdoc.M, unset []string)
 	return set, unset
 }
 
-// ClearSSOAlias releases every user from an IdP that no longer exists.
+// GuestSubs lists the accounts marked as guests of this provider.
+func (r *Repo) GuestSubs(ctx context.Context, alias string) ([]string, error) {
+	if alias == "" {
+		return nil, nil
+	}
+	var rows []struct {
+		Sub string `json:"sub"`
+	}
+	if err := r.col.Find(ctx, pgdoc.M{"ssoAlias": alias, "guest": pgdoc.M{"$ne": nil}}, &rows); err != nil {
+		return nil, err
+	}
+	subs := make([]string, 0, len(rows))
+	for _, row := range rows {
+		subs = append(subs, row.Sub)
+	}
+	return subs, nil
+}
+
+// ClearSSOAlias releases users from an IdP that no longer exists. A former guest's
+// address must be verified again; tokens issued before removal cannot confirm it.
 func (r *Repo) ClearSSOAlias(ctx context.Context, alias string) error {
-	_, err := r.col.SetFields(ctx, pgdoc.M{"ssoAlias": alias}, pgdoc.M{"updatedAt": time.Now().UTC()}, []string{"ssoAlias"})
-	return err
+	return r.col.DB().WithTx(ctx, func(ctx context.Context) error {
+		now := time.Now().UTC()
+		if _, err := r.col.SetFields(ctx, pgdoc.M{"ssoAlias": alias, "guest": pgdoc.M{"$ne": nil}},
+			pgdoc.M{"updatedAt": now, "emailClaimAt": now}, []string{"guest", "ssoAlias", "emailConfirmedAt"}); err != nil {
+			return err
+		}
+		_, err := r.col.SetFields(ctx, pgdoc.M{"ssoAlias": alias, "guest": nil}, pgdoc.M{"updatedAt": now}, []string{"ssoAlias"})
+		return err
+	})
 }
 
 // UpdateName applies firstName/lastName only when non-blank.

@@ -29,6 +29,7 @@ type snapshot struct {
 	domainOrg map[string]string   // verified domain -> org
 	enforcing []*Provider         // active providers with enforcement on
 	retired   map[string]struct{} // permanently retired platform-issued aliases, including when no providers remain
+	entra     bool                // a configured Entra provider, including one whose removal is in progress
 }
 
 // ctxLock is a mutex whose wait ends with the caller's context: its holder may be reading the database or Keycloak. The
@@ -86,6 +87,9 @@ func (s *Service) readSnapshot(ctx context.Context, allowStale bool) (*snapshot,
 		next := &snapshot{byAlias: map[string]*Provider{}, byOrg: map[string]*Provider{}, domainOrg: map[string]string{}, retired: retired}
 		for i := range providers {
 			p := &providers[i]
+			if !next.entra {
+				_, next.entra = s.guestTenant(p)
+			}
 			if _, gone := retired[p.Alias]; gone || !p.Configured() {
 				continue
 			}
@@ -152,6 +156,19 @@ func (s *Service) guard(ctx context.Context, rc *httpx.RequestContext, allowStal
 	if _, gone := snap.retired[rc.IdP]; rc.IdP != "" && gone {
 		return s.refuse(rc, "", RefusedIdPDisabled)
 	}
+	var account *user.User
+	if snap.entra && !operatorClient {
+		if account, err = s.users.FindBySub(ctx, rc.Sub); err != nil {
+			return RefusedUnavailable
+		}
+		if code := s.guestSession(snap, rc, account); code != "" {
+			orgID := ""
+			if account != nil && account.Guest != nil {
+				orgID = account.Guest.OrganizationID
+			}
+			return s.refuse(rc, orgID, code)
+		}
+	}
 	// An alias that is no organization's may be a provider the operator added to the realm for
 	// everybody. One the operator turned off or deleted is refused here, before the shortcut below:
 	// Keycloak starts no new session through it, but the ones it already gave out keep refreshing.
@@ -184,8 +201,7 @@ func (s *Service) guard(ctx context.Context, rc *httpx.RequestContext, allowStal
 	// Read fresh, not cached: a binding or membership that is a minute old is exactly the window an
 	// attacker would use. Both are indexed lookups and only happen when SSO is in play for this token.
 	// Enforcement needs the account too: which IdP provisioned it decides whose rule applies.
-	var account *user.User
-	if rc.IdP != "" || rc.PAT || len(snap.enforcing) > 0 {
+	if !snap.entra && (rc.IdP != "" || rc.PAT || len(snap.enforcing) > 0) {
 		if account, err = s.users.FindBySub(ctx, rc.Sub); err != nil {
 			return RefusedUnavailable
 		}

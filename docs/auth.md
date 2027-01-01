@@ -657,6 +657,39 @@ address who never signed in through the IdP therefore keeps password sign-in and
 tokens; an organization that wants every member behind its IdP gives them addresses in
 a verified domain or has them sign in through the IdP once.
 
+**Claims of Microsoft Entra.** When the OIDC provider of an organization has guest access
+(`guestAccess` in its row) and its issuer is one Entra tenant
+(`https://login.microsoftonline.com/<GUID>/v2.0`, `entraTenant` in `entra.go`), ProxCloud adds five
+mappers to the provider in Keycloak. At every sign-in they copy claims of the ID token to user
+attributes that only an administrator sees and edits, and the scope `proxcloud-sso` puts these in
+the access token, not in the ID token or UserInfo. A claim that is missing at a later sign-in empties
+its attribute, and an empty attribute gives no claim. Other providers get no such mapper.
+
+| Claim of the access token | From the ID token | Says |
+|---|---|---|
+| `entra_tid` | `tid` | the tenant the person signed in to |
+| `entra_oid` | `oid` | the person's object in that tenant |
+| `entra_idp` | `idp` | the tenant the account lives in, as an issuer URL; normally missing for the tenant's own people |
+| `entra_email` | `email` | the address in the ID token; `email` itself may come from UserInfo |
+| `entra_edov` | `xms_edov` | whether the home tenant owns the domain of that address (an optional claim of the app registration) |
+
+The API reads them into `RequestContext.Entra` (`httpx.NewEntraClaims`): IDs only when they are
+GUIDs, and no home tenant for personal accounts or an account that is not in Entra. The claims
+are never logged.
+
+**Guest sessions.** A guest must sign in through the organization's provider, even when the
+organization does not enforce SSO for its other members. Password sessions and sessions from
+another provider are refused with `sso_idp_mismatch`. A guest's personal tokens are refused with
+`sso_domain_not_allowed` while guest access is off, the organization or operator has disabled the
+provider, or the provider is being removed. This restriction applies to all of the guest's work,
+not just requests for resources in the organization that brought them in.
+
+**Guest sign-in discovery.** The console can look up the guest sign-in provider from an
+organization invitation link or the organization's `/sso/<alias>` sign-in address. Only an
+active Entra provider with guest access enabled can be found this way. An invitation to an
+address in any verified or reserved domain does not offer guest sign-in. Email discovery
+continues to look up verified domains only; it does not identify a guest's provider.
+
 **Providers of the realm** (`realmProvider` in `guard.go`). The `idp` claim names
 whatever provider the Keycloak session came through, and the operator may add
 providers to the customer realm for everybody (Google, Microsoft, GitHub). An alias
@@ -768,6 +801,17 @@ The same holds when they turn on provisioning, or enable a provider that has it 
 mapping takes effect then. `MEMBER` is always allowed. A member can change other settings without holding the permissions
 of the saved roles. Verifying a new domain extends the mapping to new addresses, so the same
 check applies. Removing a provider keeps the verified domains but not the mapping.
+
+**Removing an Entra provider with guests.** Make somebody who is not one of its guests an owner
+before removing the provider. Removal revokes the guests' API, registry and access tokens,
+removes them from the organization and its projects, and clears their email verification in
+Keycloak and ProxCloud. Other members keep their access and tokens. Former guests keep their
+accounts, but must verify their addresses again before those addresses can be used for invitations.
+If removal fails after the provider is retired, retry **Remove single sign-on** to finish cleanup.
+The retired provider and the remaining guest bindings stay blocked during cleanup.
+
+The foreign-user sweep skips Keycloak accounts created less than ten minutes ago so it does not
+remove a guest who is still completing their first sign-in.
 
 **Provisioning** (`Service.Provision` in `internal/platform/sso/service.go`). With
 `autoProvision` on, the first sign-in through an organization's IdP of someone not yet in

@@ -97,6 +97,9 @@ const SSO_REFUSALS: Record<string, string> = {
   sso_domain_not_allowed: "Your identity provider cannot sign in this email address. Ask your administrator to verify the domain.",
   sso_idp_mismatch: "This account belongs to a different identity provider. Sign in through your organization's provider.",
   sso_idp_disabled: "The identity provider you signed in with is turned off. Contact your administrator.",
+  sso_guest_not_proven: "Your organization's Microsoft sign-in did not say who you are well enough to let you in as a guest. Ask the organization that invited you to check its guest settings.",
+  sso_guest_not_invited: "There is no open invitation for this address. Ask the organization for a new one.",
+  sso_guest_has_account: "This address already has an account here. Sign out and sign in the way you did before.",
   sso_unavailable: "The sign-in rules could not be checked just now. Try again in a minute.",
   sso_operator_refused: "Single sign-on accounts cannot use this console.",
 }

@@ -335,12 +335,26 @@ func (h *Handler) discover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Email string `json:"email"`
+		Email      *string `json:"email"`
+		Invitation *string `json:"invitation"`
+		Provider   *string `json:"provider"`
 	}
 	if !httpx.DecodeOptional(w, r, &req) {
 		return
 	}
-	httpx.OK(w, h.svc.Discover(r.Context(), req.Email))
+	ctx := r.Context()
+	switch {
+	case req.Invitation != nil && req.Provider != nil || req.Email != nil && (req.Invitation != nil || req.Provider != nil):
+		fail(w, httpx.BadRequest("Use only one of email, invitation or provider"))
+	case req.Invitation != nil:
+		httpx.OK(w, h.svc.DiscoverGuest(ctx, *req.Invitation, ""))
+	case req.Provider != nil:
+		httpx.OK(w, h.svc.DiscoverGuest(ctx, "", *req.Provider))
+	case req.Email != nil:
+		httpx.OK(w, h.svc.Discover(ctx, *req.Email))
+	default:
+		httpx.OK(w, h.svc.Discover(ctx, ""))
+	}
 }
 
 // ClientIP takes the last X-Forwarded-For hop, the one our own ingress added; earlier ones are

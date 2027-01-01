@@ -118,10 +118,7 @@ func (h *Handler) requireUser(w http.ResponseWriter, r *http.Request) (*user.Use
 func (h *Handler) getCustomer(w http.ResponseWriter, r *http.Request) {
 	rc := httpx.RC(r.Context())
 	if r.PostFormValue("init") != "" || r.PostFormValue("id_token") != "" {
-		u, err := h.users.FromClaims(r.Context(), user.Claims{
-			Sub: rc.Sub, Email: rc.Email, EmailVerified: rc.EmailVerified, IssuedAt: rc.SignInIssuedAt,
-			GivenName: rc.GivenName, FamilyName: rc.FamilyName, Issuer: rc.Issuer, IdP: rc.IdP,
-		})
+		u, err := h.users.FromClaims(r.Context(), user.ClaimsOf(rc))
 		if err == user.ErrNotCustomer || err == user.ErrDeleted {
 			httpx.WriteError(w, err)
 			return
@@ -180,7 +177,7 @@ func (h *Handler) accountDetails(w http.ResponseWriter, r *http.Request) {
 // account's own password. What a provider's sign-in proves stays the provider's rule (docs/auth.md). Keycloak is asked
 // for an unproven address only; no answer means no.
 func (h *Handler) canConfirmEmail(ctx context.Context, u *user.User) bool {
-	if h.kc == nil || u.Email == "" || u.EmailVerified() || user.OrgAlias(u.SSOAlias) != "" || user.SignInMethod(httpx.RC(ctx)) != "local" {
+	if h.kc == nil || u.Email == "" || u.Guest != nil || u.EmailVerified() || user.OrgAlias(u.SSOAlias) != "" || user.SignInMethod(httpx.RC(ctx)) != "local" {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)

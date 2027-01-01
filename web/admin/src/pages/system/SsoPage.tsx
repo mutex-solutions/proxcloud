@@ -20,6 +20,7 @@ type SsoRow = {
   providerName: string
   enabled: boolean
   enforceSso: boolean
+  guestAccess?: "" | "invited" | "all"
   operatorDisabled: boolean
   domains: string[]
 }
@@ -30,6 +31,7 @@ export default function SsoPage() {
   const qc = useQueryClient()
   const { data, isLoading, error } = useAdminList<SsoRow>(PATH)
   const items = data?.data ?? []
+  const hasGuestAccess = items.some((r) => r.guestAccess !== undefined)
   const refresh = () => qc.invalidateQueries({ queryKey: ["admin-list", PATH] })
 
   const toggle = useMutation({
@@ -75,6 +77,11 @@ export default function SsoPage() {
           </div>
         ),
       },
+      ...(hasGuestAccess ? [{
+        id: "guestAccess",
+        header: "Guests",
+        accessorFn: (r: SsoRow) => r.guestAccess === "all" ? "All" : r.guestAccess === "invited" ? "Invited" : "Off",
+      }] : []),
       {
         id: "domains",
         accessorFn: (r) => r.domains.join(" "),
@@ -112,7 +119,7 @@ export default function SsoPage() {
       },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [toggle.isPending],
+    [hasGuestAccess, toggle.isPending],
   )
 
   return (

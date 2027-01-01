@@ -1927,7 +1927,7 @@ sequenceDiagram
   KC->>IDP: OIDC or SAML brokering
   IDP-->>KC: assertion with email and groups
   KC->>KC: proxcloud first login (stock flow until the realm has it), no silent account linking
-  KC-->>SPA: tokens with idp, idp_groups, email_verified, scope proxcloud-sso
+  KC-->>SPA: tokens with idp, idp_groups, email_verified, scope proxcloud-sso, and entra_* for an Entra provider with guest access
   SPA->>API: POST /user
   API->>API: guard: IdP active, verified email in its org's domains, account not bound elsewhere
   alt refused

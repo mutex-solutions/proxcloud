@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { useLocation } from "react-router-dom"
+import { useLocation, useParams } from "react-router-dom"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { BookOpen } from "lucide-react"
 import { signinFailed, useAuth } from "@/lib/auth"
@@ -11,6 +11,7 @@ import { Label } from "@/components/ui/label"
 
 // GET /auth/providers: the sign-in providers for everybody that get a button here.
 type Provider = { alias: string; name: string; kind: string }
+type Discovery = { found: boolean; alias?: string; providerName?: string }
 
 // Kinds whose sign-in proves the address. A sign-in that started from an invitation link offers only these (and a
 // password account, which only the operator makes on a site without mail).
@@ -23,6 +24,7 @@ const PROVING_KINDS = new Set(["google"])
 export function LoginPage() {
   const auth = useAuth()
   const location = useLocation()
+  const { alias: guestProvider } = useParams()
   const [email, setEmail] = useState("")
   const [busy, setBusy] = useState(false)
   // The address of the email step when no organization SSO covers it: the page stays and offers the buttons for it.
@@ -33,10 +35,26 @@ export function LoginPage() {
   }, [])
 
   // Where the sign-in comes back to: the page that asked for it, or the invitation a "Switch account" left.
-  const returnTo = rememberedReturnPath() ?? safeReturnPath(location.pathname + location.search + location.hash)
+  const returnTo = guestProvider ? "/" : rememberedReturnPath() ?? safeReturnPath(location.pathname + location.search + location.hash)
   const invitation = isInvitationPath(returnTo)
+  const returnUrl = new URL(returnTo, window.location.origin)
+  const guestInvite = /^\/join-organization\/?$/i.test(returnUrl.pathname) ? returnUrl.searchParams.get("invite-token") : null
+  const guestLookup = useQuery({
+    // Keep the invitation token out of the query cache key.
+    queryKey: ["guest-sign-in", location.key],
+    queryFn: () => apiFetch<Discovery>("/auth/sso/discover", {
+      method: "POST",
+      body: guestProvider ? { provider: guestProvider } : { invitation: guestInvite },
+    }),
+    enabled: !!(guestProvider || guestInvite),
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  })
+  const guest = guestLookup.data
+  const guestAlias = guest?.found && guest.providerName ? guest.alias : undefined
 
-  // Aliases come from the API only, never from this page's URL. No answer (SSO off: 404) = no buttons.
+  // Sign-in hints come from the API only. No answer (SSO off: 404) = no provider buttons.
   const queryClient = useQueryClient()
   const providersQuery = {
     queryKey: ["auth-providers"],
@@ -59,7 +77,7 @@ export function LoginPage() {
     const address = email.trim()
     if (!address) return void signIn()
     setBusy(true)
-    const found = await apiFetch<{ found: boolean; alias?: string }>("/auth/sso/discover", {
+    const found = await apiFetch<Discovery>("/auth/sso/discover", {
       method: "POST",
       body: { email: address },
     }).catch(() => ({ found: false, alias: undefined }))
@@ -83,6 +101,18 @@ export function LoginPage() {
         Continue with {p.name}
       </Button>
     ))
+
+  const guestButton = guestAlias && (
+    <Button
+      variant="outline"
+      size="lg"
+      className="h-auto min-h-10 w-full whitespace-normal [overflow-wrap:anywhere]"
+      disabled={auth.isLoading}
+      onClick={() => void signIn({ kc_idp_hint: guestAlias })}
+    >
+      Sign in as a guest with {guest?.providerName}
+    </Button>
+  )
 
   return (
     <main className="flex min-h-screen w-full gap-3 bg-background p-3 text-foreground md:gap-5 md:p-5">
@@ -123,7 +153,15 @@ export function LoginPage() {
             </p>
           ) : null}
 
-          {hinted ? (
+          {guestProvider && !guestLookup.isLoading && !guestAlias && (
+            <p role="status" className="text-sm text-muted-foreground">
+              {guestLookup.isSuccess ? "This sign-in address is not in use. Ask the organization that invited you."
+                : "Couldn't check this sign-in address. Try again, or choose another way to sign in."}
+            </p>
+          )}
+          {guestProvider && guestLookup.isLoading ? (
+            <p role="status" className="text-sm text-muted-foreground">Checking sign-in address…</p>
+          ) : guestProvider && guestAlias ? guestButton : hinted ? (
             <div className="flex w-full flex-col gap-3" data-testid="email-step">
               <p className="text-sm text-muted-foreground">
                 Continue as <span className="font-medium text-foreground">{hinted}</span> with
@@ -184,6 +222,12 @@ export function LoginPage() {
               {invitation ? null : (
                 <p className="mt-1 text-xs text-muted-foreground">New here? Create your account from the sign-in page.</p>
               )}
+            </div>
+          )}
+          {guestInvite && guestAlias && (
+            <div className="flex w-full flex-col gap-2">
+              {guestButton}
+              <p className="text-sm text-muted-foreground">Only if this organization added your Microsoft account as a guest.</p>
             </div>
           )}
         </div>

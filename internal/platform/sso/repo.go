@@ -43,6 +43,7 @@ type Provider struct {
 	DefaultProjectIDs []string          `json:"defaultProjectIds,omitempty"`
 	AutoProvision     bool              `json:"autoProvision"`
 	TrustEmail        bool              `json:"trustEmail"`
+	GuestAccess       string            `json:"guestAccess,omitempty"` // guests of the organization's Entra tenant: "" (none), GuestsInvited or GuestsAll
 	Enabled           bool              `json:"enabled"`
 	EnforceSSO        bool              `json:"enforceSso"`
 	BreakGlassSubs    []string          `json:"breakGlassSubs,omitempty"`
@@ -50,6 +51,12 @@ type Provider struct {
 	CreatedAt         *time.Time        `json:"createdAt,omitempty"`
 	UpdatedAt         *time.Time        `json:"updatedAt,omitempty"`
 }
+
+// Values of Provider.GuestAccess.
+const (
+	GuestsInvited = "invited" // a guest whom the organization invited
+	GuestsAll     = "all"     // every guest of the tenant
+)
 
 // Configured reports whether the provider is more than a draft.
 func (p *Provider) Configured() bool { return p.Protocol != "" }
@@ -124,8 +131,12 @@ func (r *Repo) EnsureIndexes(ctx context.Context) error {
 
 // ProviderForOrg returns the org's provider or nil.
 func (r *Repo) ProviderForOrg(ctx context.Context, orgID string) (*Provider, error) {
+	return r.findProvider(ctx, pgdoc.M{"organizationId": orgID})
+}
+
+func (r *Repo) findProvider(ctx context.Context, filter pgdoc.M) (*Provider, error) {
 	var p Provider
-	found, err := r.providers.FindOne(ctx, pgdoc.M{"organizationId": orgID}, &p)
+	found, err := r.providers.FindOne(ctx, filter, &p)
 	if err != nil || !found {
 		return nil, err
 	}

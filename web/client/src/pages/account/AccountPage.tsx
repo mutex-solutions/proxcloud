@@ -34,6 +34,7 @@ type AccountDetails = {
   email?: string
   language?: string
   gravatarUrl?: string
+  guestSignInPath?: string
 }
 
 type AuditEvent = {
@@ -193,6 +194,7 @@ export default function AccountPage() {
     }
   }
 
+  const guestAddress = details?.guestSignInPath ? window.location.origin + details.guestSignInPath : undefined
   const customInfo = Object.entries(details?.customInfo ?? {})
   const fullName = [details?.firstName, details?.lastName].filter(Boolean).join(" ")
   const avatarInitial = (details?.firstName || details?.email || details?.sub || "?").charAt(0).toUpperCase()
@@ -274,6 +276,15 @@ export default function AccountPage() {
                   <dt className="text-muted-foreground">Email</dt>
                   <dd className="font-medium">{details?.email ?? "—"}</dd>
                 </div>
+                {guestAddress && (
+                  <div className="min-w-0 sm:col-span-2">
+                    <dt className="text-muted-foreground">Sign in as a guest</dt>
+                    <dd className="flex items-center gap-1.5">
+                      <span className="min-w-0 break-all">{guestAddress}</span>
+                      <CopyButton value={guestAddress} label="guest sign-in address" />
+                    </dd>
+                  </div>
+                )}
                 <div>
                   <dt className="text-muted-foreground">User ID</dt>
                   <dd className="flex items-center gap-1.5 font-mono text-xs">

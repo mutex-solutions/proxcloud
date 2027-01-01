@@ -112,9 +112,13 @@ on("GET /auth/providers", () => ({
         { alias: "github", name: "GitHub", kind: "github" },
       ],
 }))
-on("POST /auth/sso/discover", ({ opts }) => ({
-  data: (opts.body as { email?: string })?.email?.endsWith("@orgco.test") ? { found: true, alias: "org-orgco" } : { found: false },
-}))
+on("POST /auth/sso/discover", ({ opts }) => {
+  const { email, invitation, provider } = opts.body as { email?: string; invitation?: string; provider?: string }
+  if (invitation === "tok-guest" || provider === "org-x" || provider === "org-3f9a1c2b7d4e") {
+    return { data: { found: true, alias: "org-3f9a1c2b7d4e", providerName: "Partner sign-in" } }
+  }
+  return { data: email?.endsWith("@orgco.test") ? { found: true, alias: "org-orgco" } : { found: false } }
+})
 on("GET /organizations/self-service", () => ({ data: { canCreateOrganization: true } }))
 on("POST /organizations", ({ opts }) => ({
   data: { id: db.nextId("org"), name: (opts.body as { name?: string })?.name ?? "new-org" },

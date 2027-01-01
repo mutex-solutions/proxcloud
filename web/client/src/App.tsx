@@ -21,9 +21,9 @@ const lazyPage = (loader: () => Promise<{ default: React.ComponentType }>) => {
   )
 }
 
-function Protected({ children }: { children: React.ReactNode }) {
+function Protected({ children, interactiveOnly }: { children: React.ReactNode; interactiveOnly?: boolean }) {
   const auth = useAuth()
-  const signingIn = useSigninWithoutInteraction()
+  const signingIn = useSigninWithoutInteraction(!interactiveOnly)
   if (auth.isLoading || signingIn) {
     return <div className="flex min-h-screen items-center justify-center text-muted-foreground">Checking session…</div>
   }
@@ -164,6 +164,7 @@ const router = createBrowserRouter([
           <Route path="account" element={lazyPage(() => import("@/pages/account/AccountPage"))} />
         </Route>
         <Route path="/github/callback" element={lazyPage(() => import("@/pages/platform/GitHubCallback"))} />
+        <Route path="/sso/:alias" element={<Protected interactiveOnly><Navigate to="/" replace /></Protected>} />
         {/* Invite accept/decline (email deep-links: /join-project and /join-organization ?invite-token=…) */}
         <Route
           path="/join-project"

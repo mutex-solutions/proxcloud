@@ -24,6 +24,7 @@ type AccountDetailsDTO struct {
 	Email            string          `json:"email,omitempty"`
 	EmailConfirmedAt *time.Time      `json:"emailConfirmedAt,omitempty"`
 	CanConfirmEmail  bool            `json:"canConfirmEmail,omitempty"` // see Handler.canConfirmEmail
+	GuestSignInPath  string          `json:"guestSignInPath,omitempty"`
 	Tags             []string        `json:"tags,omitempty"`
 	Identities       []user.Identity `json:"identities,omitempty"`
 	Language         string          `json:"language"`
@@ -39,7 +40,7 @@ func toAccountDetails(u *user.User) AccountDetailsDTO {
 	if ci == nil {
 		ci = map[string]any{}
 	}
-	return AccountDetailsDTO{
+	out := AccountDetailsDTO{
 		ID:               u.ID,
 		Sub:              u.Sub,
 		CreatedAt:        u.CreatedAt,
@@ -54,6 +55,13 @@ func toAccountDetails(u *user.User) AccountDetailsDTO {
 		Language:         language(ci),
 		GravatarURL:      gravatar(u.Email),
 	}
+	if u.Guest != nil {
+		out.EmailConfirmedAt = nil
+		if alias := user.OrgAlias(u.SSOAlias); alias != "" {
+			out.GuestSignInPath = "/sso/" + alias
+		}
+	}
+	return out
 }
 
 // gravatar = https://www.gravatar.com/avatar/<md5(lower(trim(email)))>?d=mp

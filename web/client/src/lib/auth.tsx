@@ -68,10 +68,11 @@ export const useAuth: typeof useOidcAuth = MOCK_ENABLED
 
 // A tab without a session of its own (a new tab, a bookmark) signs in once through the identity provider's session,
 // with no page shown there (prompt=none): the provider answers with the user, or with login_required and the login
-// page shows. An invitation link keeps its own sign-in page. True while that sign-in starts.
-export function useSigninWithoutInteraction(): boolean {
+// page shows. Invitations and guest sign-in addresses keep their own sign-in page. True while that sign-in starts.
+export function useSigninWithoutInteraction(allowed: boolean): boolean {
   const auth = useAuth()
   const start =
+    allowed &&
     !!userManager &&
     !auth.isLoading &&
     !auth.isAuthenticated &&
