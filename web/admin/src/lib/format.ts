@@ -59,6 +59,11 @@ export function fmtBytes(n: number): string {
   return `${i === 0 ? n : n.toFixed(1).replace(/\.0$/, "")} ${units[i]}`
 }
 
+// A network speed the API gives in Mbps, decimal: 100 → "100 Mbps", 2500 → "2.5 Gbps".
+export function fmtMbps(mbps: number): string {
+  return mbps >= 1000 ? `${mbps / 1000} Gbps` : `${mbps} Mbps`
+}
+
 // status → dot flavor used across resource tables
 export function statusKind(status?: string): "ok" | "warn" | "error" | "muted" {
   const s = (status ?? "").toUpperCase()

@@ -17,6 +17,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useAdminGet } from "@/lib/hooks"
 import { fmtDateTime } from "@/lib/format"
+import { NetworkSpeedCard } from "./NetworkSpeedCard"
 import {
   projectOf, resourceCreatedAt, resourceDiskUse, resourceMessage, resourceName, resourceStatus, resourceStored, useResourceCluster, type CloudResourceRow,
 } from "./resourceFields"
@@ -172,6 +173,8 @@ export default function CloudResourceDetailPage() {
             </dl>
           </CardContent>
         </Card>
+
+        <NetworkSpeedCard key={id} row={res} path={path} />
 
         <Card>
           <CardHeader className="flex flex-row items-center justify-between">

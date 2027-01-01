@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -118,6 +119,16 @@ func TestFlavorNetworkSpeed(t *testing.T) {
 	row, err := cloud.NewRepo(db).FindByServiceIDAndExternalID(ctx, "s", "101")
 	if err != nil || row == nil || row.Data["pveNetworkSpeed"] != "mixed" || row.Data["server"].(map[string]any)["networkMbps"] != nil {
 		t.Fatal("different private and public rates", row, err)
+	}
+	// A form opened before the delete does not bring the flavor back, whatever it sends.
+	for _, speed := range []string{``, `,"networkMbps":null`, `,"networkMbps":200`} {
+		call("PUT", item, base+`,"name":"stale"`+speed+`}`, 404)
+	}
+	if speeds, err := flavors.Speeds(ctx); err != nil || speeds["fast"] != 100 {
+		t.Fatal("a stale edit changed a deleted flavor", speeds, err)
+	}
+	if f, err := flavors.Get(ctx, "fast"); err != nil || f != nil {
+		t.Fatal("a stale edit brought the flavor back", f, err)
 	}
 	if got := call("POST", catalog, base+`}`, 200); !strings.Contains(got, `"networkMbps":0`) {
 		t.Fatal("recreated slug", got)
@@ -259,6 +270,18 @@ func TestServersFollowTheirFlavorsSpeed(t *testing.T) {
 	sample()
 	if counts("s", `"networkServers":{"total":2,"pending":0,"own":0}`); wrote() != 2 {
 		t.Fatal("a second sync wrote again", s.f.writes)
+	}
+
+	// Deleted while another operator had its form open: the late edit is refused and the servers keep their limit.
+	if err := flavors.Delete(ctx, "s"); err != nil {
+		t.Fatal(err)
+	}
+	if err := flavors.Edit(ctx, &pveflavor.Flavor{Slug: "s", Name: "stale", VCPUs: 1, RAMMb: 512, Active: true}); !errors.Is(err, pveflavor.ErrDeleted) {
+		t.Fatal("edit of a deleted flavor", err)
+	}
+	s.sync()
+	if wrote() != 2 || rates(103) != "11.920929" || rates(104) != "11.920929" {
+		t.Fatal("a stale edit took the limits off", s.f.writes, rates(103), rates(104))
 	}
 
 	// The limit taken off just before the flavor is deleted still comes off, also of a server whose project was suspended.

@@ -137,7 +137,18 @@ func SetServerSpeed(ctx context.Context, db *pgdoc.DB, ps *pve.Service, row *clo
 			ID: speedID(row.ServiceID, row.ExternalID), ServiceID: row.ServiceID, ProjectID: row.ProjectID,
 			ServerID: row.ExternalID, VMUUID: uuid, Mbps: mbps, By: by, At: time.Now().UTC(),
 		}
-		if err := speedStore(db).Upsert(ctx, rec.ID, rec); err != nil {
+		// Serialize the save with the project status change so teardown cannot leave a late override behind.
+		// ReadServerSpeed has already opened the override collection outside this transaction.
+		if err := db.WithTx(ctx, func(ctx context.Context) error {
+			proj, err := NewRepo(db).findForUpdate(ctx, row.ProjectID)
+			if err != nil {
+				return err
+			}
+			if proj == nil || proj.Deleting() {
+				return ErrProjectDeleting
+			}
+			return speedStore(db).Upsert(ctx, rec.ID, rec)
+		}); err != nil {
 			return before, "", false, err
 		}
 		after, changed = before.withPolicy(rec), true

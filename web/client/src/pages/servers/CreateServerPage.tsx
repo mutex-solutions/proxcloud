@@ -37,7 +37,7 @@ import {
   type BillingResource, type Flavor, HOURS_PER_MONTH, type VolumeType, flavorBillingResource, isDriverImage, monthlyPrice, priceError, pricesPending,
   projectImages as ownProjectImages, useBulkAction, usePricePreview, volumeBillingResource,
 } from "./serverFields"
-import { fmtBytes, fmtGiB, fmtMiB, fmtMoney, fmtRate } from "@/lib/format"
+import { fmtBytes, fmtGiB, fmtMbps, fmtMiB, fmtMoney, fmtRate } from "@/lib/format"
 import { flavorIsFor, gpuCapacityViolations, gpuFromFlavor, serverQuotaViolations, volumeBatchQuotaViolations } from "@/lib/quota"
 import type { CloudResource, Location, QuotaMetric } from "@/lib/types"
 import { isObjectProvider } from "@/lib/types"
@@ -936,6 +936,9 @@ export default function CreateServerPage() {
                               <div className="text-xs text-muted-foreground">
                                 {f.data?.disk != null ? fmtGiB(f.data.disk) : "—"} root volume
                               </div>
+                              {f.data?.networkMbps ? (
+                                <div className="text-xs text-muted-foreground">Network up to {fmtMbps(f.data.networkMbps)}</div>
+                              ) : null}
                               {price !== undefined ? (
                                 <div className="mt-2 font-mono text-sm font-medium">
                                   {fmtMoney(price, currency)} <span className="text-xs font-normal text-muted-foreground">/mo</span>

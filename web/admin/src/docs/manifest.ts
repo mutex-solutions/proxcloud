@@ -21,6 +21,7 @@ export const sections: DocSection[] = [
     pages: [
       { slug: "platform-admin/cloud/connect-a-cloud", title: "Connecting Proxmox VE" },
       { slug: "platform-admin/cloud/service-availability", title: "Service availability" },
+      { slug: "platform-admin/cloud/network-speed", title: "Network speed" },
       { slug: "platform-admin/cloud/migration", title: "Migration" },
       { slug: "platform-admin/cloud/physical-servers", title: "Physical servers" },
       { slug: "platform-admin/cloud/template-updates", title: "Template updates" },

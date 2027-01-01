@@ -23,7 +23,7 @@ import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import { createOnce } from "@/lib/create-key"
-import { fmtDate, timeAgo } from "@/lib/format"
+import { fmtDate, fmtMbps, timeAgo } from "@/lib/format"
 import { isCustomerGatewayNetwork } from "./networkFields"
 import { sameService, useCloudList, useCloudScope, useProjectId, useCanCreate, useLocationForm, useLocations, useServiceScope } from "@/lib/hooks"
 import { ExpiryNote } from "./CertificatesPage"
@@ -317,7 +317,7 @@ function CreateDialog({ open, onOpenChange, pid, scope, onCreated }: {
   const flavors = useQuery({
     queryKey: ["lb-flavors", pid, scope?.serviceId],
     queryFn: async () => {
-      const r = await apiFetch<{ result?: Array<{ data?: { id: string; name?: string } }> }>(`/project/${pid}/cloud/action`, {
+      const r = await apiFetch<{ result?: Array<{ data?: { id: string; name?: string; networkMbps?: number } }> }>(`/project/${pid}/cloud/action`, {
         method: "POST", body: { type: "SERVER", action: "LIST_FLAVORS" }, cloud: scope,
       })
       return (r.result ?? []).flatMap((f) => (f.data ? [f.data] : []))
@@ -383,7 +383,9 @@ function CreateDialog({ open, onOpenChange, pid, scope, onCreated }: {
             <Select value={flavorId} onValueChange={setFlavorId}>
               <SelectTrigger aria-label="Size"><SelectValue placeholder="Select a flavor" /></SelectTrigger>
               <SelectContent>
-                {(flavors.data ?? []).map((f) => <SelectItem key={f.id} value={f.id}>{f.name ?? f.id}</SelectItem>)}
+                {(flavors.data ?? []).map((f) => (
+                  <SelectItem key={f.id} value={f.id}>{f.name ?? f.id}{f.networkMbps ? ` · ${fmtMbps(f.networkMbps)}` : ""}</SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </div>

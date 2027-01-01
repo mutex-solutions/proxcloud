@@ -186,6 +186,13 @@ export const flavorCategories: Doc[] = [
   },
 ]
 
+// GET /admin/flavors: one never given a network speed, one with a speed that some servers still have to follow, one without limit.
+export const pveFlavors: Doc[] = [
+  { slug: "small", vcpus: 2, ramMb: 2048, diskGb: 20, active: true },
+  { slug: "medium", vcpus: 4, ramMb: 8192, diskGb: 40, active: true, networkMbps: 1000, networkServers: { total: 40, pending: 3, own: 2 } },
+  { slug: "large", vcpus: 8, ramMb: 16384, diskGb: 80, active: true, networkMbps: 0, networkServers: { total: 4, pending: 0, own: 0 } },
+]
+
 export const liveFlavors: Doc[] = [
   { id: "flv-0001", name: "m1.small", vcpus: 2, ram: 4096, disk: 40 },
   { id: "flv-0002", name: "m1.medium", vcpus: 4, ram: 8192, disk: 80 },

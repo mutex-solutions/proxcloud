@@ -8,6 +8,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 
@@ -93,8 +94,10 @@ func (h *Handler) pveFlavorUpsert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f := body.Flavor
+	save := h.pveFlavors.Save
 	// PUT names the slug in the path; a mismatched body slug is a client bug.
 	if slug := chi.URLParam(r, "slug"); slug != "" {
+		save = h.pveFlavors.Edit
 		if f.Slug == "" {
 			f.Slug = slug
 		} else if f.Slug != slug {
@@ -102,8 +105,13 @@ func (h *Handler) pveFlavorUpsert(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := h.pveFlavors.Save(r.Context(), &f); err != nil {
-		httpx.WriteError(w, httpx.BadRequest(err.Error()))
+	if err := save(r.Context(), &f); err != nil {
+		if errors.Is(err, pveflavor.ErrDeleted) {
+			err = httpx.NotFound(err.Error())
+		} else {
+			err = httpx.BadRequest(err.Error())
+		}
+		httpx.WriteError(w, err)
 		return
 	}
 	httpx.OK(w, f)

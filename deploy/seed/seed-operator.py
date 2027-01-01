@@ -120,7 +120,7 @@ def main():
     print(f"platform configuration {saved['id']} region {region}")
 
     for fl in load("flavors.json"):
-        admin("PUT", f"/flavors/{fl['slug']}", fl)
+        admin("POST", "/flavors", fl)  # also over an existing or a deleted one
     print("flavors:", ", ".join(f["slug"] for f in admin("GET", "/flavors")))
 
     bill = load("billing-configuration.json")

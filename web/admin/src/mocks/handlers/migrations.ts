@@ -28,7 +28,6 @@ const rows: Doc[] = ["checking", "copying", "repairing", "ready-one", "ready-two
   }
 })
 
-on("GET /admin/flavors", () => ({ data: [{ slug: "small", vcpus: 2, ramMb: 2048, active: true }] }))
 on(`GET ${base}`, () => ({ data: structuredClone(rows).map((m) => {
   if (m.state === "ready") {
     if (!db.projects.some((p) => p.id === m.projectId && p.status === "ENABLED")) m.projectInactive = true

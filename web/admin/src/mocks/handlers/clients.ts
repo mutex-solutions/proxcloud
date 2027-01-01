@@ -316,6 +316,20 @@ on("GET /admin/cloud-resource/:id", ({ params }) => ({
   data: db.cloudResources.find((r) => r.id === params.id) ?? notFound("Cloud resource"),
 }))
 
+// The speed of a server whose flavor has 1 Gbps, by resource id: absent = as the flavor.
+const ownSpeed: Record<string, Doc> = {}
+const networkSpeed = (id: string): Doc => {
+  const own = ownSpeed[id], mbps = own ? own.mbps : 1000
+  return { mode: !own ? "flavor" : mbps ? "own" : "unlimited", flavorMbps: 1000, appliedMbps: mbps, applied: true, mbps, ...own }
+}
+on("GET /admin/cloud-resource/:id/network-speed", ({ params }) => ({ data: networkSpeed(params.id) }))
+on("PUT /admin/cloud-resource/:id/network-speed", ({ params, opts }) => {
+  const { mbps } = opts.body as Doc
+  if (mbps === null) delete ownSpeed[params.id]
+  else ownSpeed[params.id] = { mbps, by: "kc-mock-admin", at: new Date().toISOString() }
+  return { data: networkSpeed(params.id) }
+})
+
 // ─── Billing profiles ─────────────────────────────────────────────────────────
 
 on("GET /admin/billing-profile", () => ({ data: db.billingProfiles }))
