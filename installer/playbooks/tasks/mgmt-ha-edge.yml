@@ -31,9 +31,8 @@
       changed_when: false
       no_log: true
 
-    # HelmChartConfig is a singleton, often reconciled from a site manifest. Never adopt or replace it.
-    # Extra scalar/map settings and list entries are fine. Incompatible settings need the site's source changed.
-    # The one exception is the configuration that this installer wrote before HA, upload timeouts and nothing else.
+    # Only replace the installer's exact earlier values: upload timeouts alone, or HA without them.
+    # Leave site additions alone. Incompatible settings need the site's source changed.
     - name: Check compatibility of an existing Traefik chart configuration
       when: pc_edge_config.stdout | length > 0
       ansible.builtin.command:

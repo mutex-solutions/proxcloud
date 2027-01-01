@@ -108,7 +108,7 @@ Open a bucket's menu and choose **Settings**:
 - **Object lock** — protect objects from deletion for a retention period (write-once-read-many). This can only be chosen **when the bucket is created**, and it turns on versioning. A bucket cannot be deleted while objects are in it. **Deleting the whole project deletes locked objects too**, whatever their retention: the time in which you can cancel a scheduled deletion is what protects them.
   If you set `COMPLIANCE` retention yourself with an S3 client, nobody can delete the object before it ends, and the project's deletion waits for that.
 - **Quota** — cap a bucket's size and/or object count.
-- **Lifecycle** — automatically delete objects after a number of days, optionally by key prefix. Useful for logs and temporary files — expired objects stop being billed.
+- **Lifecycle** — automatically delete objects after a number of days, optionally by key prefix. Adding or removing a rule keeps the other S3 rules intact. The table shows prefixes and expiration days, not every filter or action. Use an S3 client to inspect or change rules with tags, size limits, transitions, dates or delete markers. If the portal cannot recognize a filter, it refuses to save that rule rather than risk deleting more objects.
 - **Policy** — advanced: paste a raw S3 bucket policy for fine-grained rules.
 
 ## Public buckets and static websites

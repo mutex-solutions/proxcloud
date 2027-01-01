@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -258,11 +259,127 @@ func TestParseCustomerPolicyAcceptsRealPolicies(t *testing.T) {
 	}
 }
 
-// A wrong setting is refused with its reason before the store is asked. COMPLIANCE retention is one: it would make the
+func TestBucketLifecycleKeepsS3Rules(t *testing.T) {
+	const days = `<Expiration><Days>1</Days></Expiration>`
+	const tag = `<Tag><Key>kind</Key><Value>log</Value></Tag>`
+	original := `<Rule><ID>legacy</ID><Prefix>tmp/</Prefix><Status>Enabled</Status>` + days + `</Rule>` +
+		handXML("both", "Enabled", `<And><Prefix>logs/</Prefix>`+tag+`</And>`, days) +
+		handXML("tag", "Enabled", tag, days) + markersXML +
+		handXML("size", "Disabled", `<ObjectSizeGreaterThan>500</ObjectSizeGreaterThan>`, `<Expiration><Date>2030-01-01T00:00:00Z</Date></Expiration>`) +
+		handXML("markers", "Enabled", `<Prefix>x/</Prefix>`, `<DelMarkerExpiration><Days>5</Days></DelMarkerExpiration>`) +
+		handXML("versions", "Enabled", `<Prefix>y/</Prefix>`, `<Expiration><Days>9</Days><ExpiredObjectAllVersions>true</ExpiredObjectAllVersions></Expiration>`) +
+		handXML("archive", "Enabled", `<ArchiveZone/>`, days) +
+		handXML("other", "Enabled", `<Prefix>z/</Prefix>`, days+`<AnotherAction/>`)
+	store := &lifecycleStore{rules: document(original)}
+	b := gatewayClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("lifecycle") {
+			if !strings.Contains(r.Header.Get("Authorization"), "Credential=a/") {
+				t.Error("lifecycle request not signed with the project key")
+			}
+			const size = "x-amz-transition-default-minimum-object-size"
+			if r.Method == http.MethodGet {
+				w.Header().Set(size, "varies_by_storage_class")
+			} else if r.Header.Get(size) != "varies_by_storage_class" {
+				t.Error("lost the minimum transition size")
+			}
+			store.ServeHTTP(w, r)
+		}
+	}), "")
+	settings, err := b.s3Settings(t.Context(), "bucket")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := settings.Lifecycle
+	if len(rules) != 9 || rules[0].Prefix != "tmp/" || rules[1].Prefix != "logs/" || rules[6].ExpirationDays != 9 {
+		t.Fatalf("read back: %+v", rules)
+	}
+	added := LifecycleRule{ID: "new", Enabled: true, Prefix: "cache/", ExpirationDays: 3}
+	if err := b.SetBucketLifecycle(t.Context(), "bucket", append(rules, added)); err != nil {
+		t.Fatal(err)
+	}
+	want := original + ruleXML("new", "cache/", `<Expiration><Days>3</Days></Expiration>`)
+	if !slices.Equal(ruleSet(store.rules), ruleSet(want)) || !strings.Contains(store.rules, original) {
+		t.Fatalf("lifecycle rules changed: %s", store.rules)
+	}
+	for _, r := range rules[1:] {
+		r.ExpirationDays = 7
+		if err := b.SetBucketLifecycle(t.Context(), "bucket", []LifecycleRule{r}); !errors.Is(err, ErrInvalidBucketSetting) {
+			t.Errorf("changed %s: %v", r.ID, err)
+		}
+	}
+	// Editing a simple rule and removing the added one must keep the others too.
+	rules[0].ExpirationDays = 7
+	if err := b.SetBucketLifecycle(t.Context(), "bucket", rules); err != nil {
+		t.Fatal(err)
+	}
+	want = strings.Replace(original, "<Days>1</Days>", "<Days>7</Days>", 1)
+	if !slices.Equal(ruleSet(store.rules), ruleSet(want)) {
+		t.Fatalf("unexpected edit: %s", store.rules)
+	}
+	// Some RGW versions return a misspelling that the same store ignores on PUT.
+	for _, filter := range []string{
+		`<ObjectSizeGreaterThanw>5</ObjectSizeGreaterThanw>`,
+		`<And><Prefix>x/</Prefix><Unknown/></And>`,
+		`<Tag><Key>kind</Key><Unknown>log</Unknown></Tag>`,
+	} {
+		store.rules = document(handXML("unsafe", "Enabled", filter, days))
+		s, err := b.s3Settings(t.Context(), "bucket")
+		if err != nil || len(s.Lifecycle) != 1 {
+			t.Fatalf("read %s: %v", filter, err)
+		}
+		if err := b.SetBucketLifecycle(t.Context(), "bucket", append(s.Lifecycle, added)); !errors.Is(err, ErrInvalidBucketSetting) || store.puts != 2 {
+			t.Fatalf("unsafe filter %s: %v, puts: %d", filter, err, store.puts)
+		}
+	}
+	for _, invalid := range []string{`<LifecycleConfiguration><Rule>`, `<Error/>`, document(original + original)} {
+		store.rules = invalid
+		if err := b.SetBucketLifecycle(t.Context(), "bucket", []LifecycleRule{added}); err == nil || store.puts != 2 {
+			t.Fatalf("replaced unreadable or ambiguous configuration: %v, puts: %d", err, store.puts)
+		}
+	}
+	for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
+		store.read = status
+		if _, err := b.s3Settings(t.Context(), "bucket"); err == nil {
+			t.Errorf("read failure %d shown as an empty list", status)
+		}
+		if err := b.SetBucketLifecycle(t.Context(), "bucket", []LifecycleRule{added}); err == nil || store.puts != 2 {
+			t.Fatalf("unreadable configuration: %v, puts: %d", err, store.puts)
+		}
+	}
+}
+
+func TestBucketLifecyclePortalRule(t *testing.T) {
+	store := &lifecycleStore{}
+	b := gatewayClient(t, store, "")
+	r := LifecycleRule{ID: "x&y", Prefix: "a<b/", ExpirationDays: 4, NoncurrentDays: 6, AbortIncompleteMultipartDays: 8}
+	if err := b.SetBucketLifecycle(t.Context(), "bucket", []LifecycleRule{r}); err != nil {
+		t.Fatal(err)
+	}
+	want := handXML("x&amp;y", "Disabled", `<Prefix>a&lt;b/</Prefix>`, `<Expiration><Days>4</Days></Expiration>`+
+		`<NoncurrentVersionExpiration><NoncurrentDays>6</NoncurrentDays></NoncurrentVersionExpiration>`+
+		`<AbortIncompleteMultipartUpload><DaysAfterInitiation>8</DaysAfterInitiation></AbortIncompleteMultipartUpload>`)
+	if !slices.Equal(ruleSet(store.rules), ruleSet(want)) {
+		t.Fatalf("new rule: %s", store.rules)
+	}
+	lc, err := b.bucketLifecycle(t.Context(), "bucket")
+	if err != nil || len(lc.Rules) != 1 {
+		t.Fatalf("read back: %v", err)
+	}
+	if got, extra := lifecycleView(lc.Rules[0]); got != r || extra {
+		t.Fatalf("read back: %+v, extra: %t", got, extra)
+	}
+}
+
+// A wrong setting is refused before any write. COMPLIANCE retention is one: it would make the
 // project's RGW user un-purgeable, so the project undeletable.
 func TestInvalidBucketSettingsAreNotSent(t *testing.T) {
 	sent := 0
-	store := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Query().Has("lifecycle") {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `<Error><Code>NoSuchLifecycleConfiguration</Code></Error>`)
+			return
+		}
 		sent++
 		_, _ = io.Copy(io.Discard, r.Body)
 	}))

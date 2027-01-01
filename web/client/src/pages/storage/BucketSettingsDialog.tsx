@@ -410,8 +410,8 @@ export function BucketSettingsDialog({ pid, resourceId, bucketName, open, onOpen
             {/* --- lifecycle --- */}
             <TabsContent value="lifecycle" className="grid gap-4 pt-4">
               <p className="text-xs text-muted-foreground">
-                Automatically delete objects after a number of days. Useful for logs and temporary files — expired
-                objects stop being billed.
+                Automatically delete objects after a number of days. This table shows only prefixes and expiration days.
+                Use an S3 client to see all filters and actions.
               </p>
               {s.lifecycle.length ? (
                 <Table>
@@ -427,7 +427,7 @@ export function BucketSettingsDialog({ pid, resourceId, bucketName, open, onOpen
                     {s.lifecycle.map((r) => (
                       <TableRow key={r.id}>
                         <TableCell className="font-medium">{r.id}</TableCell>
-                        <TableCell className="font-mono text-xs">{r.prefix || "(all objects)"}</TableCell>
+                        <TableCell className="font-mono text-xs">{r.prefix || "(no prefix)"}</TableCell>
                         <TableCell>{r.expirationDays ? `${r.expirationDays} days` : "—"}</TableCell>
                         <TableCell>
                           <Button

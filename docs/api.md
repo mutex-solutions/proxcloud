@@ -577,8 +577,15 @@ What the object store itself refuses keeps its meaning from v0.20.0: `404` for a
 |---|---|---|
 | `SET_QUOTA` | `{enabled, maxSizeBytes, maxObjects}` | With `enabled: true` neither limit is above 0, or one is below -1. `0` or `-1` next to a real limit means that this one has no limit. To remove the quota, send `enabled: false`. RustFS has no `maxObjects`. |
 | `SET_OBJECT_LOCK` | `{mode: "GOVERNANCE", days}` | `days` is below 1, or the mode is another one. `COMPLIANCE` is not offered: nobody could delete the objects, or the project, before the retention ends. `GOVERNANCE` keeps an object from being deleted by mistake until its retention ends, but not beyond the end of the project: [deleting the project](managed-object-storage.md#locked-objects-at-the-end-of-a-project) deletes locked objects too. |
-| `SET_LIFECYCLE` | `{rules: [{id, prefix, enabled, expirationDays, noncurrentVersionExpirationDays, abortIncompleteMultipartUploadDays}]}` | A rule has no `id`, a number of days below 0, or none of the three above 0. An empty list removes the rules. |
+| `SET_LIFECYCLE` | `{rules: [{id, prefix, enabled, expirationDays, noncurrentVersionExpirationDays, abortIncompleteMultipartUploadDays}]}` | A rule has no `id` or a negative day count. A new or changed rule needs at least one positive day count. To change a rule with additional S3 filters or actions, use an S3 client. |
 | `SET_CORS` | `{rules: [{allowedMethods, allowedOrigins, allowedHeaders, exposeHeaders, maxAgeSeconds}]}` | A rule has no method or no origin, a method other than `GET`, `HEAD`, `PUT`, `POST` and `DELETE` (in capitals), or a `maxAgeSeconds` below 0. An empty list removes the rules. |
+
+`SET_LIFECYCLE` replaces the entire list. Copy each rule you want to keep from `GET_SETTINGS` (`result.lifecycle`)
+without changing its fields. The portal keeps the original rule XML, including tag and size filters, transitions,
+Ceph archive-zone filters and RustFS delete marker and version cleanup. An empty `prefix` does not imply that the
+rule applies to all objects. Omitted rules are removed; an empty list removes all rules. If the portal cannot read
+the configuration, it does not write a replacement. If a rule you want to keep contains an unrecognized filter,
+the save returns `400` rather than risk applying the rule to more objects. Check the filter with an S3 client.
 
 ### Who can use a bucket without a key
 
@@ -3449,11 +3456,17 @@ with GPUs ([GeForce cards](../web/admin/src/docs/content/platform-admin/cloud/co
 provider, a value that is not `true` or `false`, or any other key. `PUT /api/v1/admin/service/{id}` takes the key too.
 
 <a id="credentials-of-a-provider"></a>
-**A stored credential stays with its server** (from v0.20.0). When a save changes the scheme, host or port of
-`config.metrics.prometheus.url`, or of `config.apiUrl` of a PowerDNS or TrueNAS provider, the same request must carry the credential
-that goes there: `prometheusAuth` (or `"-"` in it, which clears the stored one), or `secret.apiKey`. Otherwise it answers `400`, "Enter the credential again for
-the new address". Another path on the same server needs nothing. This holds for `PUT /api/v1/admin/service/{id}`, its `/update` and its
-`/metrics-config`. They and `POST /api/v1/admin/service` also answer `400` for a Prometheus URL with a user name or password in it, and
+**A stored credential stays with its server** (from v0.20.0). If the scheme, host or port changes, the API will not reuse
+a stored credential for the new address. Supply it again in the same request or, for Prometheus, clear it. Otherwise
+the API returns `400`, "Enter the credential again for the new address". Changing only the path needs no new credential.
+
+- For `config.metrics.prometheus.url` on `PUT /api/v1/admin/service/{id}` and its `/update` route, send `prometheusAuth`
+  at the top level, alongside `config`. `PUT /api/v1/admin/service/{id}/metrics-config` takes the same block alongside
+  `prometheus`. For each of `bearerToken` and `basicPassword`, an omitted or empty value keeps the stored credential
+  and `"-"` clears it. `POST /api/v1/admin/service` also accepts this write-only block.
+- For `config.apiUrl` on PowerDNS and TrueNAS providers, send `secret.apiKey` with the new address.
+
+These routes also answer `400` for a Prometheus URL with a user name or password in it, and
 for a header in `config.metrics.prometheus.headers` whose name contains `cookie`, `auth`, `token`, `key`, `secret` or `password`, in any
 case: headers are not secret, every operator who can read the provider sees them. A block that is stored already keeps working.
 `POST /api/v1/admin/service/{id}/metrics-test` gives the HTTP status of a refusal and not its text.

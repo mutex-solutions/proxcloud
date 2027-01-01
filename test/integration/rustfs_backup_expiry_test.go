@@ -256,6 +256,49 @@ func TestRustFSBackupFilesLeaveTheStore(t *testing.T) {
 	}
 }
 
+// A project bucket, not a backup bucket: saving the portal's list must keep even
+// the actions that are absent from the S3 SDK's lifecycle model.
+func TestRustFSBucketLifecycleKeepsExtensions(t *testing.T) {
+	ctx, cfg := startRustFS(t, nil)
+	cfg.RGWUID = "pc-p1"
+	cc, err := client.NewRustFS(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ProjectAccessKey, cfg.ProjectSecretKey, err = cc.EnsureProjectUser(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	if cc, err = client.NewRustFS(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	b := &backupBucket{T: t, ctx: ctx, cfg: cfg, name: "logs"}
+	if _, err := cc.CreateBucket(ctx, client.CreateBucketOpts{Name: b.name}); err != nil {
+		t.Fatal(err)
+	}
+	b.setByHand(`<Rule><ID>markers</ID><Status>Enabled</Status><Filter><Prefix>x/</Prefix></Filter><DelMarkerExpiration><Days>5</Days></DelMarkerExpiration></Rule>` +
+		`<Rule><ID>versions</ID><Status>Enabled</Status><Filter><Prefix>y/</Prefix></Filter><Expiration><Days>9</Days><ExpiredObjectAllVersions>true</ExpiredObjectAllVersions></Expiration></Rule>`)
+	before := b.rules()
+	if !strings.Contains(before["markers"], "DelMarkerExpiration") || !strings.Contains(before["versions"], "ExpiredObjectAllVersions") {
+		t.Fatal("missing RustFS actions before the save")
+	}
+	settings, err := cc.GetBucketSettings(ctx, b.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	added := client.LifecycleRule{ID: "cache", Prefix: "cache/", Enabled: true, ExpirationDays: 3}
+	if err := cc.SetBucketLifecycle(ctx, b.name, append(settings.Lifecycle, added)); err != nil {
+		t.Fatal(err)
+	}
+	after := b.rules()
+	if !strings.Contains(after[added.ID], "<Days>3</Days>") {
+		t.Fatalf("missing new rule: %v", after)
+	}
+	delete(after, added.ID)
+	if !maps.Equal(after, before) {
+		t.Fatalf("existing rules changed: %v, want %v", after, before)
+	}
+}
+
 // Rules that an operator set by hand on the same store, before the portal had set its own or after it, as on every site
 // that was updated a while ago: each stays as RustFS wrote it, also what the S3 client does not know of it, keeps what it
 // promises, and leaves no gap beside it.

@@ -134,7 +134,7 @@ func TestQuotaNestsUnderProvisioning(t *testing.T) {
 // TestShapeExternalServiceStripsSecret re-asserts (against the existing handler.go helper) the
 // invariant every mutation response relies on: `_id`→`id` and `secret` dropped (never to the client).
 func TestShapeExternalServiceStripsSecret(t *testing.T) {
-	doc := pgdoc.M{"_id": "svc-1", "name": "dev", "secret": pgdoc.M{"adminPassword": "p"}}
+	doc := pgdoc.M{"_id": "svc-1", "name": "dev", "secret": pgdoc.M{"adminPassword": "p"}, "prometheusAuth": pgdoc.M{"bearerToken": "token"}}
 	shapeExternalService(doc)
 	if doc["id"] != "svc-1" {
 		t.Errorf("_id not renamed to id, doc=%#v", doc)
@@ -142,8 +142,10 @@ func TestShapeExternalServiceStripsSecret(t *testing.T) {
 	if _, ok := doc["_id"]; ok {
 		t.Errorf("_id must be removed, doc=%#v", doc)
 	}
-	if _, ok := doc["secret"]; ok {
-		t.Errorf("secret MUST be stripped, doc=%#v", doc)
+	for _, key := range []string{"secret", "prometheusAuth"} {
+		if _, ok := doc[key]; ok {
+			t.Errorf("%s must be stripped", key)
+		}
 	}
 }
 

@@ -110,6 +110,9 @@ func TestProviderDisabledBucketQuota(t *testing.T) {
 					fmt.Fprint(w, `{"policy":{"Statement":[{"Effect":"Allow","Action":["s3:*"],"Resource":["arn:aws:s3:::photos"]}]}}`)
 				case strings.HasSuffix(r.URL.Path, "/quota/photos"):
 					fmt.Fprint(w, `{"quota":100}`)
+				case r.URL.Query().Has("lifecycle"):
+					w.WriteHeader(http.StatusNotFound)
+					fmt.Fprint(w, `<Error><Code>NoSuchLifecycleConfiguration</Code></Error>`)
 				default:
 					w.WriteHeader(http.StatusNotFound)
 					fmt.Fprint(w, `<Error><Code>ObjectLockConfigurationNotFoundError</Code></Error>`)

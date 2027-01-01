@@ -142,29 +142,6 @@ func (r *rustfsBackend) lifecycle(ctx context.Context, method, bucket, rules str
 	return string(answer), err
 }
 
-// lifecycleRule is what the portal has to know of a rule, and its whole text.
-type lifecycleRule struct {
-	Text       string `xml:",innerxml"`
-	ID, Status string
-	Prefix     string // where the first version of S3 had the filter
-	Filter     struct {
-		Prefix                                         string
-		Tag, ObjectSizeGreaterThan, ObjectSizeLessThan *struct{}
-		And                                            *struct{ Prefix string }
-	}
-	Expiration                                       struct{ Date string }
-	NoncurrentVersionExpiration, DelMarkerExpiration *struct{}
-}
-
-// place is what the names of the rule's files begin with, and whether it takes only some of those.
-func (r lifecycleRule) place() (prefix string, some bool) {
-	f := r.Filter
-	if f.And != nil {
-		return f.And.Prefix, true
-	}
-	return r.Prefix + f.Prefix, f.Tag != nil || f.ObjectSizeGreaterThan != nil || f.ObjectSizeLessThan != nil
-}
-
 func ruleXML(id, prefix, action string) string {
 	return "<Rule><ID>" + id + "</ID><Status>Enabled</Status><Filter><Prefix>" + prefix + "</Prefix></Filter>" + action + "</Rule>"
 }
@@ -209,15 +186,18 @@ func backupRules(rules string, folders []string, at, now time.Time, holds func(f
 	// What says how long old versions stay: the portal's rules as it wrote them, by their place, and what somebody decided.
 	ours, byHand := map[string]lifecycleRule{}, []lifecycleRule(nil)
 	for _, rule := range have.Rules {
-		if day, err := time.Parse(time.RFC3339, rule.Expiration.Date); err == nil && strings.HasPrefix(rule.ID, deletedRule) && now.After(day) {
-			folder, _ := rule.place()
-			left, err := holds(folder)
-			if err != nil {
-				return "", "", err
-			}
-			if !left {
-				drop(rule)
-				continue
+		if rule.Expiration != nil && rule.Expiration.Date != nil && strings.HasPrefix(rule.ID, deletedRule) {
+			day, err := time.Parse(time.RFC3339, *rule.Expiration.Date)
+			if err == nil && now.After(day) {
+				folder, _ := rule.place()
+				left, err := holds(folder)
+				if err != nil {
+					return "", "", err
+				}
+				if !left {
+					drop(rule)
+					continue
+				}
 			}
 		}
 		known[rule.ID] = true

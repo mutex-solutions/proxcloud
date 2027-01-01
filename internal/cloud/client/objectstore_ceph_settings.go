@@ -12,9 +12,12 @@ package client
 //   - Index type / placement rule: fixed by the placement target at bucket creation → READ-ONLY here.
 
 import (
+	"bytes"
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -207,51 +210,206 @@ func (b *cephBackend) SetBucketQuota(ctx context.Context, bucket string, maxSize
 
 // --- lifecycle ---
 
+// Keep the project client's signing, checksums, headers and S3 errors, but handle
+// the XML ourselves. The SDK drops store extensions such as RustFS's
+// DelMarkerExpiration and RGW's ArchiveZone even on an unchanged rule.
+type lifecycleConfiguration struct {
+	XMLName     xml.Name        `xml:"LifecycleConfiguration"`
+	XMLNS       string          `xml:"xmlns,attr"`
+	Rules       []lifecycleRule `xml:"Rule"`
+	minimumSize s3types.TransitionDefaultMinimumObjectSize
+}
+
+func (lc *lifecycleConfiguration) BeforeDeserialization(_ context.Context, in *smithyhttp.InterceptorContext) error {
+	if in.Response == nil || in.Response.StatusCode/100 != 2 {
+		return nil // Leave errors for the SDK.
+	}
+	body, err := io.ReadAll(in.Response.Body)
+	if err != nil {
+		return err
+	}
+	return xml.Unmarshal(body, lc)
+}
+
+func (lc *lifecycleConfiguration) AfterSerialization(_ context.Context, in *smithyhttp.InterceptorContext) error {
+	body, err := xml.Marshal(lc)
+	if err != nil {
+		return err
+	}
+	req, err := in.Request.SetStream(bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/xml")
+	*in.Request = *req
+	return nil
+}
+
+// On read, retain both the original XML and the fields we understand. On write,
+// supply only Text for an unchanged rule, only typed fields for a portal rule.
+type lifecycleRule struct {
+	Text                           string `xml:",innerxml"`
+	ID, Status                     string `xml:",omitempty"`
+	Prefix                         string `xml:",omitempty"` // legacy S3 filter
+	Filter                         *lifecycleFilter
+	Expiration                     *lifecycleExpiration
+	NoncurrentVersionExpiration    *lifecycleNoncurrent
+	AbortIncompleteMultipartUpload *lifecycleAbort
+	DelMarkerExpiration            *struct{}
+	Other                          *struct{} `xml:",any"`
+}
+
+type lifecycleFilter struct {
+	Prefix string
+	And    *lifecycleFilter
+	Tag    *struct {
+		Key, Value string
+		Unknown    *struct{} `xml:",any"`
+	}
+	ObjectSizeGreaterThan, ObjectSizeLessThan, ArchiveZone *struct{}
+	Unknown                                                *struct{} `xml:",any"`
+}
+
+// RGW 19.2.0 writes ObjectSizeGreaterThanw but ignores it on PUT. Replaying
+// an unknown filter could expire the whole bucket.
+func (f *lifecycleFilter) unrecognized() bool {
+	for ; f != nil; f = f.And {
+		if f.Unknown != nil || f.Tag != nil && f.Tag.Unknown != nil {
+			return true
+		}
+	}
+	return false
+}
+
+type lifecycleExpiration struct {
+	Days  int32
+	Date  *string
+	Other *struct{} `xml:",any"`
+}
+
+type lifecycleNoncurrent struct {
+	NoncurrentDays int32
+	Other          *struct{} `xml:",any"`
+}
+
+type lifecycleAbort struct {
+	DaysAfterInitiation int32
+	Other               *struct{} `xml:",any"`
+}
+
+// place returns the prefix and whether the rule selects only some objects under it.
+func (r lifecycleRule) place() (prefix string, some bool) {
+	f := r.Filter
+	if f == nil {
+		return r.Prefix, false
+	}
+	if f.And != nil {
+		return f.And.Prefix, true
+	}
+	return r.Prefix + f.Prefix, f.Tag != nil || f.ObjectSizeGreaterThan != nil || f.ObjectSizeLessThan != nil || f.ArchiveZone != nil || f.Unknown != nil
+}
+
+// Only a missing configuration means there are no rules. Returning an empty list on
+// other read errors would let the next save remove rules the customer never saw.
+func (b *cephBackend) bucketLifecycle(ctx context.Context, bucket string) (*lifecycleConfiguration, error) {
+	var lc lifecycleConfiguration
+	res, err := b.s3.GetBucketLifecycleConfiguration(ctx, &s3.GetBucketLifecycleConfigurationInput{Bucket: &bucket}, func(o *s3.Options) {
+		o.Interceptors.AddBeforeDeserialization(&lc)
+	})
+	if configurationAbsent(err, "NoSuchLifecycleConfiguration") {
+		return &lifecycleConfiguration{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	lc.minimumSize = res.TransitionDefaultMinimumObjectSize
+	return &lc, nil
+}
+
+// lifecycleView reports whether rebuilding the rule would lose filters or actions.
+func lifecycleView(r lifecycleRule) (LifecycleRule, bool) {
+	prefix, some := r.place()
+	v := LifecycleRule{ID: r.ID, Enabled: r.Status == "Enabled", Prefix: prefix}
+	extra := some || r.Other != nil || r.DelMarkerExpiration != nil
+	if e := r.Expiration; e != nil {
+		v.ExpirationDays = e.Days
+		extra = extra || e.Date != nil || e.Other != nil
+	}
+	if n := r.NoncurrentVersionExpiration; n != nil {
+		v.NoncurrentDays = n.NoncurrentDays
+		extra = extra || n.Other != nil
+	}
+	if a := r.AbortIncompleteMultipartUpload; a != nil {
+		v.AbortIncompleteMultipartDays = a.DaysAfterInitiation
+		extra = extra || a.Other != nil
+	}
+	return v, extra
+}
+
 // SetBucketLifecycle replaces the bucket's lifecycle rules; an empty list removes the configuration.
 func (b *cephBackend) SetBucketLifecycle(ctx context.Context, bucket string, rules []LifecycleRule) error {
 	if err := b.needS3(); err != nil {
 		return err
 	}
-	if len(rules) == 0 {
-		_, err := b.s3.DeleteBucketLifecycle(ctx, &s3.DeleteBucketLifecycleInput{Bucket: &bucket})
-		return err
-	}
-	out := make([]s3types.LifecycleRule, 0, len(rules))
-	for i := range rules {
-		r := rules[i]
+	for i, r := range rules {
 		if r.ID == "" {
 			return fmt.Errorf("%w: lifecycle rule %d has no id", ErrInvalidBucketSetting, i+1)
 		}
 		if min(r.ExpirationDays, r.NoncurrentDays, r.AbortIncompleteMultipartDays) < 0 {
 			return fmt.Errorf("%w: lifecycle rule %q has a number of days below 0", ErrInvalidBucketSetting, r.ID)
 		}
+	}
+	lc, err := b.bucketLifecycle(ctx, bucket)
+	if err != nil {
+		return err
+	}
+	if len(rules) == 0 {
+		_, err := b.s3.DeleteBucketLifecycle(ctx, &s3.DeleteBucketLifecycleInput{Bucket: &bucket})
+		return err
+	}
+	live := make(map[string]lifecycleRule, len(lc.Rules))
+	for _, r := range lc.Rules {
+		if _, exists := live[r.ID]; exists {
+			return fmt.Errorf("%w: duplicate lifecycle rule %q; edit it with an S3 client", ErrInvalidBucketSetting, r.ID)
+		}
+		live[r.ID] = r
+	}
+	out := lifecycleConfiguration{XMLNS: "http://s3.amazonaws.com/doc/2006-03-01/"}
+	for _, r := range rules {
+		if old, ok := live[r.ID]; ok {
+			if old.Filter.unrecognized() {
+				return fmt.Errorf("%w: lifecycle rule %q has an unrecognized filter; check it with an S3 client", ErrInvalidBucketSetting, r.ID)
+			}
+			view, extra := lifecycleView(old)
+			if r == view {
+				out.Rules = append(out.Rules, lifecycleRule{Text: old.Text})
+				continue
+			}
+			if extra {
+				return fmt.Errorf("%w: lifecycle rule %q has other filters or actions; edit it with an S3 client", ErrInvalidBucketSetting, r.ID)
+			}
+		}
 		if max(r.ExpirationDays, r.NoncurrentDays, r.AbortIncompleteMultipartDays) == 0 {
 			return fmt.Errorf("%w: lifecycle rule %q does nothing; set expirationDays, noncurrentVersionExpirationDays or abortIncompleteMultipartUploadDays to 1 or more", ErrInvalidBucketSetting, r.ID)
 		}
-		status := s3types.ExpirationStatusDisabled
+		lr := lifecycleRule{ID: r.ID, Status: "Disabled", Filter: &lifecycleFilter{Prefix: r.Prefix}}
 		if r.Enabled {
-			status = s3types.ExpirationStatusEnabled
-		}
-		lr := s3types.LifecycleRule{
-			ID: awsv2.String(r.ID), Status: status,
-			Filter: &s3types.LifecycleRuleFilter{Prefix: awsv2.String(r.Prefix)},
+			lr.Status = "Enabled"
 		}
 		if r.ExpirationDays > 0 {
-			lr.Expiration = &s3types.LifecycleExpiration{Days: awsv2.Int32(r.ExpirationDays)}
+			lr.Expiration = &lifecycleExpiration{Days: r.ExpirationDays}
 		}
 		if r.NoncurrentDays > 0 {
-			lr.NoncurrentVersionExpiration = &s3types.NoncurrentVersionExpiration{NoncurrentDays: awsv2.Int32(r.NoncurrentDays)}
+			lr.NoncurrentVersionExpiration = &lifecycleNoncurrent{NoncurrentDays: r.NoncurrentDays}
 		}
 		if r.AbortIncompleteMultipartDays > 0 {
-			lr.AbortIncompleteMultipartUpload = &s3types.AbortIncompleteMultipartUpload{
-				DaysAfterInitiation: awsv2.Int32(r.AbortIncompleteMultipartDays),
-			}
+			lr.AbortIncompleteMultipartUpload = &lifecycleAbort{DaysAfterInitiation: r.AbortIncompleteMultipartDays}
 		}
-		out = append(out, lr)
+		out.Rules = append(out.Rules, lr)
 	}
-	_, err := b.s3.PutBucketLifecycleConfiguration(ctx, &s3.PutBucketLifecycleConfigurationInput{
-		Bucket: &bucket, LifecycleConfiguration: &s3types.BucketLifecycleConfiguration{Rules: out},
-	})
+	_, err = b.s3.PutBucketLifecycleConfiguration(ctx, &s3.PutBucketLifecycleConfigurationInput{
+		Bucket: &bucket, TransitionDefaultMinimumObjectSize: lc.minimumSize,
+	}, func(o *s3.Options) { o.Interceptors.AddAfterSerialization(&out) })
 	return err
 }
 
@@ -320,8 +478,8 @@ func (b *cephBackend) SetBucketTags(ctx context.Context, bucket string, tags map
 
 // --- read-back ---
 
-// GetBucketSettings reads the whole configuration panel in one shot. Every leg is best-effort: an absent
-// configuration (no lifecycle, no CORS, …) is a normal state, not an error.
+// GetBucketSettings reads the whole configuration panel in one shot. An absent
+// configuration is normal, but an unreadable lifecycle must not look empty.
 func (b *cephBackend) GetBucketSettings(ctx context.Context, bucket string) (*BucketSettings, error) {
 	s, err := b.s3Settings(ctx, bucket)
 	if err != nil {
@@ -352,21 +510,12 @@ func (b *cephBackend) objectLock(ctx context.Context, bucket string) (*ObjectLoc
 	return l, nil
 }
 
-// objectLockAbsent reports a definitive S3 404 saying the bucket has no object-lock configuration.
-func objectLockAbsent(err error) bool {
+// configurationAbsent requires a definitive S3 404 for the requested configuration, not a missing bucket.
+func configurationAbsent(err error, codes ...string) bool {
 	var reply *smithyhttp.ResponseError
-	if !errors.As(err, &reply) || reply.HTTPStatusCode() != http.StatusNotFound {
-		return false
-	}
 	var apiErr smithy.APIError
-	if !errors.As(err, &apiErr) {
-		return false
-	}
-	switch apiErr.ErrorCode() {
-	case "ObjectLockConfigurationNotFoundError", "ObjectLockConfigurationNotFound", "NoSuchObjectLockConfiguration":
-		return true
-	}
-	return false
+	return errors.As(err, &reply) && reply.HTTPStatusCode() == http.StatusNotFound &&
+		errors.As(err, &apiErr) && slices.Contains(codes, apiErr.ErrorCode())
 }
 
 // stampObjectLock runs after the ownership check, with the project's S3 client. An unavailable
@@ -378,7 +527,7 @@ func (b *cephBackend) stampObjectLock(ctx context.Context, bucket string, data m
 	}
 	if lock, err := b.objectLock(ctx, bucket); err == nil && lock != nil && lock.Enabled {
 		data["objectLockEnabled"] = true
-	} else if objectLockAbsent(err) {
+	} else if configurationAbsent(err, "ObjectLockConfigurationNotFoundError", "ObjectLockConfigurationNotFound", "NoSuchObjectLockConfiguration") {
 		data["objectLockEnabled"] = false
 	}
 }
@@ -398,23 +547,13 @@ func (b *cephBackend) s3Settings(ctx context.Context, bucket string) (*BucketSet
 	} else if !notFound(err, "ObjectLockConfigurationNotFound", "NoSuchObjectLockConfiguration", "InvalidRequest") {
 		return nil, err
 	}
-	if lc, err := b.s3.GetBucketLifecycleConfiguration(ctx, &s3.GetBucketLifecycleConfigurationInput{Bucket: &bucket}); err == nil {
-		for _, r := range lc.Rules {
-			lr := LifecycleRule{ID: awsv2.ToString(r.ID), Enabled: r.Status == s3types.ExpirationStatusEnabled}
-			if r.Filter != nil {
-				lr.Prefix = awsv2.ToString(r.Filter.Prefix)
-			}
-			if r.Expiration != nil {
-				lr.ExpirationDays = awsv2.ToInt32(r.Expiration.Days)
-			}
-			if r.NoncurrentVersionExpiration != nil {
-				lr.NoncurrentDays = awsv2.ToInt32(r.NoncurrentVersionExpiration.NoncurrentDays)
-			}
-			if r.AbortIncompleteMultipartUpload != nil {
-				lr.AbortIncompleteMultipartDays = awsv2.ToInt32(r.AbortIncompleteMultipartUpload.DaysAfterInitiation)
-			}
-			s.Lifecycle = append(s.Lifecycle, lr)
-		}
+	lc, err := b.bucketLifecycle(ctx, bucket)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range lc.Rules {
+		lr, _ := lifecycleView(r)
+		s.Lifecycle = append(s.Lifecycle, lr)
 	}
 	if cs, err := b.s3.GetBucketCors(ctx, &s3.GetBucketCorsInput{Bucket: &bucket}); err == nil {
 		for _, r := range cs.CORSRules {
