@@ -1,0 +1,185 @@
+package apps
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"os/exec"
+	"reflect"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/mutex-solutions/proxcloud/apps"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve/lbguesttest"
+)
+
+func TestCatalog(t *testing.T) {
+	catalog, err := Load(appfiles.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromDisk, err := Load(os.DirFS("../../apps"))
+	if err != nil || !reflect.DeepEqual(catalog, fromDisk) {
+		t.Fatalf("embedded apps differ from source or archive is not deterministic: %v", err)
+	}
+	if b := catalog["web-server"]; b == nil || b.Manifest.CloudNameField() != "hostname" {
+		t.Fatal("web-server must offer a cloud name")
+	}
+	for name, b := range catalog {
+		opened, err := Open(b.Archive)
+		if err != nil || !reflect.DeepEqual(opened, b) {
+			t.Fatalf("%s: archive does not round trip: %v", name, err)
+		}
+		for _, role := range b.Manifest.Roles {
+			for _, script := range []string{"apply", "health"} {
+				path := name + "/" + role.Name + "/" + script
+				raw, err := appfiles.FS.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				line, _, _ := strings.Cut(string(raw), "\n")
+				if line != "#!/bin/sh" && line != "#!/bin/bash" {
+					t.Fatalf("%s: expected sh or bash", path)
+				}
+				cmd := exec.Command(line[2:], "-n")
+				cmd.Stdin = bytes.NewReader(raw)
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("%s: %v: %s", path, err, out)
+				}
+			}
+		}
+	}
+}
+
+func TestWebServerApply(t *testing.T) {
+	raw, err := appfiles.FS.ReadFile("web-server/server/apply")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const conf = "/etc/nginx/conf.d/proxcloud-app.conf"
+	const env = "/etc/proxcloud-app/env"
+	g := lbguesttest.New(t)
+	g.Write("/etc/nginx/conf.d/other.conf", "# another site\n")
+	g.Stub("apt-update-fails", "") // the list lock is released during the first wait
+	script := `
+waits=0
+sleep() {
+    waits=$((waits + 1))
+    [ "$waits" -lt 30 ] || exit 2  # bound the test even if apply would loop forever
+    [ -e stub/hold-lock ] || rm stub/apt-update-fails
+}
+nginx() { [ "$1" = -t ] && [ ! -e stub/nginx-fails ]; }
+` + string(raw)
+	host := strings.Repeat("a", 50) + ".example.org"
+	g.Write(env, "APP_ID=app-test\nAPP_REASON=install\nFORM_HOSTNAME="+host+"\n")
+	if exit, _, stderr := g.Run("sh", script); exit != 0 {
+		t.Fatalf("install: exit %d: %s", exit, stderr)
+	}
+	calls, err := os.ReadFile(g.Path("stub/apt-calls"))
+	if err != nil || !bytes.HasPrefix(calls, []byte("update\nupdate\n-o DPkg::Lock::Timeout=600 install ")) {
+		t.Errorf("expected a retry before install: %q, %v", calls, err)
+	}
+	good, err := os.ReadFile(g.Path(conf))
+	if err != nil || !bytes.Contains(good, []byte("server_names_hash_bucket_size 512;\nserver {")) || !bytes.Contains(good, []byte("server_name "+host+";")) {
+		t.Errorf("missing long host or hash setting in http context: %s, %v", good, err)
+	}
+	g.Stub("nginx-fails", "")
+	g.Unstub("systemctl-calls")
+	g.Write(env, "APP_ID=app-test\nAPP_REASON=settings\nFORM_HOSTNAME=new.example.org\n")
+	if exit, _, _ := g.Run("sh", script); exit == 0 {
+		t.Fatal("accepted a configuration that failed nginx -t")
+	}
+	if got, err := os.ReadFile(g.Path(conf)); err != nil || !bytes.Equal(got, good) {
+		t.Errorf("did not restore the previous site: %s, %v", got, err)
+	}
+	g.Remove(conf)
+	if exit, _, _ := g.Run("sh", script); exit == 0 {
+		t.Fatal("accepted a failed first configuration")
+	}
+	for _, name := range []string{conf, "stub/systemctl-calls"} {
+		if _, err := os.Stat(g.Path(name)); !os.IsNotExist(err) {
+			t.Errorf("unexpected %s after failed nginx -t: %v", name, err)
+		}
+	}
+
+	g.Unstub("apt-calls")
+	g.Stub("apt-update-fails", "")
+	g.Stub("hold-lock", "")
+	exit, _, _ := g.Run("sh", script)
+	calls, err = os.ReadFile(g.Path("stub/apt-calls"))
+	if exit != 1 || err != nil || string(calls) != strings.Repeat("update\n", 30) {
+		t.Errorf("expected a bounded failure without install: exit %d, %q, %v", exit, calls, err)
+	}
+}
+
+func TestBundleLimits(t *testing.T) {
+	files := fstest.MapFS{}
+	for _, path := range []string{"app.yaml", "server/apply", "server/health"} {
+		data, err := appfiles.FS.ReadFile("web-server/" + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files["web-server/"+path] = &fstest.MapFile{Data: data}
+	}
+	for _, tc := range []struct {
+		path string
+		data []byte
+		mode fs.FileMode
+		want string
+	}{
+		{"web-server/server/health", nil, 0, "required script"},
+		{"web-server/server/link", nil, fs.ModeSymlink, "regular file"},
+		{"web-server/server/bad", []byte{0xff}, 0, "UTF-8"},
+		{"web-server/else/data", nil, 0, "role directory"},
+		{"web-server/server/big", make([]byte, maxFile+1), 0, "64 KiB"},
+		{"web-server/app.yaml", bytes.Replace(files["web-server/app.yaml"].Data, []byte("web-server"), []byte("other"), 1), 0, "match the app directory"},
+	} {
+		copy := maps.Clone(files)
+		copy[tc.path] = &fstest.MapFile{Data: tc.data, Mode: tc.mode}
+		if _, err := Load(copy); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: expected %q, got %v", tc.path, tc.want, err)
+		}
+	}
+	for _, tc := range []struct {
+		path        string
+		kind        byte
+		count, size int
+		want        string
+	}{
+		{"/server/file", tar.TypeReg, 1, 0, "relative"},
+		{"server/../file", tar.TypeReg, 1, 0, "relative"},
+		{"server/link", tar.TypeSymlink, 1, 0, "invalid"},
+		{"server/link", tar.TypeLink, 1, 0, "invalid"},
+		{"server/file", tar.TypeReg, 1, maxFile + 1, "64 KiB"},
+		{"server/file", tar.TypeReg, 5, maxFile, "256 KiB"},
+		{"server/file", tar.TypeReg, maxFiles + 1, 0, "64 files"},
+		{"server/file", tar.TypeReg, 1, 0, "app.yaml"},
+	} {
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gz)
+		for i := 0; i < tc.count; i++ {
+			h := tar.Header{Name: fmt.Sprint(tc.path, i), Typeflag: tc.kind, Size: int64(tc.size), Mode: 0600, Format: tar.FormatUSTAR}
+			if err := tw.WriteHeader(&h); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tw.Write(bytes.Repeat([]byte("a"), tc.size)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(buf.Bytes()); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: expected %q, got %v", tc.path, tc.want, err)
+		}
+	}
+}

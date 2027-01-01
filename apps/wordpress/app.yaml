@@ -1,0 +1,43 @@
+schema: 1
+name: wordpress
+version: 1.0.0
+title: WordPress
+summary: Publish a WordPress site with HTTPS on Debian 13.
+stability: preview
+licences:
+  - {name: wordpress, licence: GPL-2.0-or-later, url: https://wordpress.org/}
+  - {name: nginx, licence: BSD-2-Clause, url: https://nginx.org/}
+  - {name: php, licence: PHP-3.01, url: https://www.php.net/}
+  - {name: php-fpm, licence: PHP-3.01, url: https://www.php.net/}
+  - {name: php-cli, licence: PHP-3.01, url: https://www.php.net/}
+  - {name: mariadb-server, licence: GPL-2.0, url: https://mariadb.org/}
+  - {name: curl, licence: curl, url: https://curl.se/}
+  - {name: unattended-upgrades, licence: GPL-2.0-or-later, url: https://packages.debian.org/trixie/unattended-upgrades}
+downloads: [deb.debian.org, security.debian.org]
+form:
+  - {key: hostname, type: hostname, label: Site address, required: true}
+  - {key: title, type: text, label: Site title, required: true}
+  - {key: adminEmail, type: email, label: Administrator email, required: true}
+generated:
+  - {key: adminPassword, type: password, for: [server]}
+  - {key: databasePassword, type: password, for: [server]}
+roles:
+  - name: server
+    image: debian-13
+    size: {vcpu: 2, memoryMiB: 2048, diskGiB: 20}
+    public: true
+    certificate: true
+    timeoutMinutes: 20
+    allow:
+      - {from: any, protocol: tcp, port: 80}
+      - {from: any, protocol: tcp, port: 443}
+dns:
+  - {name: "${form.hostname}", type: A, value: "${role.server.publicIp}"}
+finish:
+  links:
+    - {label: Your site, url: "https://${form.hostname}/"}
+    - {label: Administration, url: "https://${form.hostname}/wp-admin/"}
+  logins: [{label: Administrator, user: admin, password: adminPassword}]
+  notes:
+    - Sign in with the initial password, then change it in WordPress. Repair and settings changes do not reset it.
+    - Public registration and outgoing mail are off. Program files are managed by Debian, not by the WordPress dashboard.

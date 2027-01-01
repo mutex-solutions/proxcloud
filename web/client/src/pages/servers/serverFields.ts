@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query"
 import { apiFetch, type CloudScope } from "@/lib/api"
 import { useListLocation } from "@/lib/hooks"
 import { fmtMiB } from "@/lib/format"
+import { gpuFromFlavor } from "@/lib/quota"
 import type { CloudResource } from "@/lib/types"
 
 // The images of the catalog with the NVIDIA driver inside, by their slug (internal/cloud/pve/nvidia.go, NvidiaImage).
@@ -131,7 +132,73 @@ export const HOURS_PER_MONTH = 720
 // the project's price plans, by the attributes billing itself reads off a server, a volume and a
 // cluster's control plane (internal/cloud/billingresource): nothing here knows a price.
 export type BillingResource = {
-  resourceId: string; resourceType: "instance" | "volume" | "kubernetes_cluster"; values: Record<string, unknown>
+  resourceId: string; resourceType: "instance" | "volume" | "kubernetes_cluster" | "floating_ip"; values: Record<string, unknown>
+}
+
+// What LIST_FLAVORS and LIST_VOLUME_TYPES answer.
+export type Flavor = {
+  externalId?: string
+  data?: {
+    id?: string
+    name?: string
+    vcpus?: number
+    ram?: number
+    disk?: number
+    ephemeral?: number
+    swap?: number
+    extra_specs?: Record<string, unknown>
+    gpuFor?: string[]
+  }
+}
+
+export type VolumeType = {
+  id?: string; name: string; displayName?: string; default?: boolean
+  extra_specs?: { bootDisk?: boolean; class?: string }
+}
+
+export function flavorBillingResource(f: Flavor): BillingResource {
+  const gpu = gpuFromFlavor(f.data?.extra_specs)
+  const ram = f.data?.ram ?? 0
+  return {
+    resourceId: `flavor:${f.externalId}`,
+    resourceType: "instance",
+    values: {
+      instance_type: f.externalId, // the slug, as on the bill: the name is only a label
+      vcpus: f.data?.vcpus ?? 0,
+      ram_mb: ram,
+      ram_gb: Math.round((ram / 1024) * 100) / 100,
+      // The server boots from a volume, which is rated as a volume below.
+      root_disk_gb: 0,
+      gpu_model: gpu?.model ?? "",
+      gpu_count: gpu?.count ?? 0,
+    },
+  }
+}
+
+export function volumeBillingResource(id: string, sizeGiB: number, type: VolumeType | undefined, typeName: string, bootable: boolean): BillingResource {
+  return {
+    resourceId: id,
+    resourceType: "volume",
+    values: {
+      size: sizeGiB, bootable, type: typeName, profile: typeName, storage_class: type?.extra_specs?.class ?? "",
+      status: "in-use",
+    },
+  }
+}
+
+// Collection-level cloud action (POST /project/{pid}/cloud/action → {result}).
+export function useBulkAction<T>(pid: string, scope: CloudScope | undefined, action: string) {
+  return useQuery({
+    queryKey: ["bulk-action", pid, action, scope?.serviceId, scope?.region],
+    queryFn: () =>
+      apiFetch<{ result?: T[] }>(`/project/${pid}/cloud/action`, {
+        method: "POST",
+        body: { action },
+        cloud: scope,
+      }),
+    enabled: !!pid && !!scope,
+    select: (d) => d?.result ?? [],
+  })
 }
 
 export function usePricePreview(pid: string, scope: CloudScope | undefined, resources: BillingResource[]) {

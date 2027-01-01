@@ -127,12 +127,12 @@ class ClassifyTests(unittest.TestCase):
             self.assertEqual(got["scan"], ["filesystem", "api", "sandbox-proxy", "sandbox-runtime", "sandbox-import", "function-fetch"])
 
     def test_guest_tests_follow_the_go_tests_on_a_pull_request(self):
-        # On a pull request the real-guest load balancer tests (job go-guest) run whenever go-test does, whatever Go
+        # On a pull request the real-guest tests (job go-guest) run whenever go-test does, whatever Go
         # file changed; a release pull request (docs/releases/) runs them too.
         for path in ("internal/platform/project/e2b.go", "internal/cloud/pve/qemu.go", "internal/cloud/lbgw/gateway.go",
                      "cmd/lb-controller/main.go", "test/integration/sandbox_test.go",
                      "deploy/platform/platform-bom.yaml", "installer/playbooks/site.yml", "internal/cloud/pve/lb.go",
-                     "test/integration/lb_udp_test.go", "go.mod", "docs/releases/v0.14.0.md"):
+                     "test/integration/lb_udp_test.go", "apps/valkey/server/apply", "go.mod", "docs/releases/v0.14.0.md"):
             self.assertIn("go_guest", run(path)["jobs"], path)
         for path in ("web/client/src/pages/network/LoadBalancersPage.tsx", "docs/ci-release.md", "images/build.py",
                      "web/Dockerfile", "CHANGELOG.md"):
@@ -167,6 +167,12 @@ class ClassifyTests(unittest.TestCase):
         # images.yaml names the external Python base and is read by Go and script tests.
         self.assertEqual(run("deploy/templates/images.yaml")["jobs"], {"go_test", "go_guest", "installer", "base_images"})
         self.assertIn("controlled-base-prototype", run("deploy/templates/common/setup-user.sh")["scan"])
+
+    def test_apps_are_checked_and_built_into_the_api(self):
+        for path in ("apps/embed.go", "apps/web-server/app.yaml", "apps/web-server/server/apply"):
+            got = run(path)
+            self.assertEqual(got["jobs"], {"go_test", "go_guest"}, path)
+            self.assertEqual(got["images"], ["proxcloud-api"], path)
 
     def test_deploy_feeds_embeds_charts_and_tests(self):
         got = run("deploy/charts/proxmox-kamaji-cluster/templates/cluster.yaml")

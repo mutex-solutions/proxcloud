@@ -21,6 +21,18 @@ comes from, how it gets to the places that use it, and how it is replaced and re
 4. **Renewal.** One third of the lifetime before the end, or earlier when the authority asks for it, always with a new key.
 5. **The end.** A certificate in use cannot be deleted. The portal does not put an expired certificate it issued into new service. A running appliance can keep serving the files it already has; clients may reject them. An expired upload can still be served; the page marks it expired.
 
+## Apps that use HTTPS
+
+Each app role that uses TLS is a separate place on the certificate. For a name assigned by this cloud,
+only the project that holds the app can prove the exact name, and only while the site holds its address record.
+
+On renewal the portal sends the chain and key to the app's server and runs the app's `apply` script with
+`APP_REASON=certificate`. Copying the files alone does not count: the place becomes `CURRENT` only after
+the script succeeds with those files. If the server is off, start it. If the project is suspended or the
+app is being changed, delivery waits. The portal checks again about once a minute and follows each role's
+existing attempt rather than starting a second copy. If a script fails, the portal retries with the current
+settings. Other roles can still renew their certificates.
+
 ## Choose or change a DNS proof
 
 On **Certificates**, add the CNAME the portal shows when one is available. It needs no DNS credential. Otherwise use a connected zone or choose **Add token** under **DNS tokens**. [Cloudflare, DigitalOcean and deSEC](dns-providers.md) are offered for certificates. Only Cloudflare can connect zones for record editing. All three drivers have been tested against fake APIs only; check the result on your own domain.

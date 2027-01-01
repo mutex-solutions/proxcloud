@@ -129,6 +129,7 @@ type Handler struct {
 	pveFlavors    *pveflavor.Repo
 	mediaCatalog  *media.Repo
 	mediaRecovery *project.Handler
+	apps          *project.Handler
 	pay           *billing.PayService // bill record-payment (nil → 501)
 	// forecaster projects the profile cost-info month-end forecast (SetForecaster; nil = the
 	// forecast stays the current cost, flagged approximate).
@@ -554,6 +555,7 @@ func (h *Handler) Routes(r chi.Router) {
 		h.routeExternalServiceMut(r)
 		h.routeProviderAttach(r)
 		h.routeMigrations(r)
+		h.routeApps(r)
 		// Platform setup: the defaults of a new install (setupdefaults.go).
 		h.routeSetup(r)
 		// The managed-services platform (platform.go).

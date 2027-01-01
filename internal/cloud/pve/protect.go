@@ -558,6 +558,18 @@ func (s *Service) disableProtectionOn(ctx context.Context, vm *ClusterResource) 
 			return err
 		}
 	}
+	// still looks at the VM once more before a change, when ctx names the one it must be (WithServerIdentity). The
+	// journaled changes of a holder prove their VM themselves.
+	still := func() error {
+		if ctx.Value(serverIdentityKey{}) == nil || holderFrom(ctx) != nil {
+			return nil
+		}
+		now, err := s.ResolveVM(ctx, strings.TrimPrefix(vm.Pool, s.PoolPrefix), strconv.Itoa(vm.VMID))
+		if err == nil && now == nil {
+			err = conflictf("The server disappeared while its protection was being removed. Reload the page and try again")
+		}
+		return err
+	}
 	jobs, err := s.C.ListReplicationJobs(ctx)
 	if err != nil {
 		return err
@@ -583,6 +595,9 @@ func (s *Service) disableProtectionOn(ctx context.Context, vm *ClusterResource) 
 	}
 	for _, j := range jobs {
 		if j.Guest == vm.VMID {
+			if err := still(); err != nil {
+				return err
+			}
 			var err error
 			if holderFrom(ctx) != nil {
 				err = s.holderProtectionDelete(ctx, vm, "replication-delete", j.ID, func(q context.Context) error { return s.C.DeleteReplicationJob(q, j.ID, !online[j.Target]) })
@@ -595,6 +610,9 @@ func (s *Service) disableProtectionOn(ctx context.Context, vm *ClusterResource) 
 		}
 	}
 	if kept := withoutProtectionTags(tags); kept != tags {
+		if err := still(); err != nil {
+			return err
+		}
 		var err error
 		if holderFrom(ctx) != nil {
 			project, e := s.holderProject(ctx)
@@ -619,7 +637,13 @@ func (s *Service) disableProtectionOn(ctx context.Context, vm *ClusterResource) 
 		}
 		return s.holderProtectionDelete(ctx, vm, "ha-delete", "vm:"+strconv.Itoa(vm.VMID), func(q context.Context) error { return s.C.RemoveHAResource(q, vm.VMID) })
 	}
+	if err := still(); err != nil {
+		return err
+	}
 	if err := s.C.DeleteHARule(ctx, vm.VMID); err != nil && !IsNotFound(err) {
+		return err
+	}
+	if err := still(); err != nil {
 		return err
 	}
 	if err := s.C.RemoveHAResource(ctx, vm.VMID); err != nil && !IsNotFound(err) {

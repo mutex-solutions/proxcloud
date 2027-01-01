@@ -526,17 +526,24 @@ func refuseNewUsage(p *Project) error {
 	return nil
 }
 
+func cloudActionName(action string, data map[string]any) string {
+	if action == "INVOKEACTION" {
+		return strings.ToUpper(strAny(data["action"]))
+	}
+	return action
+}
+
+func cloudReadAction(action string) bool {
+	return strings.HasPrefix(action, "GET_") || strings.HasPrefix(action, "LIST_") || strings.HasPrefix(action, "SHOW_") || strings.HasPrefix(action, "IS_")
+}
+
 // allowedWhileDisabled is every action a DISABLED project keeps: reads, and what lowers its usage or clears the way for a
 // delete. An allow-list, so an action added later is refused until someone decides otherwise. Reads go by name: every action
 // reading state is called GET_, LIST_, SHOW_ or IS_, and DOWNLOAD reads an object.
 func allowedWhileDisabled(action string, data map[string]any) bool {
-	if action == "INVOKEACTION" {
-		action = strings.ToUpper(strAny(data["action"]))
-	}
-	for _, read := range []string{"GET_", "LIST_", "SHOW_", "IS_"} {
-		if strings.HasPrefix(action, read) {
-			return true
-		}
+	action = cloudActionName(action, data)
+	if cloudReadAction(action) {
+		return true
 	}
 	switch action {
 	case "DOWNLOAD",
@@ -628,7 +635,7 @@ const maxCreateBody = 1 << 20
 // Only stand-alone customer creates use this policy. Cluster controllers, actions,
 // sync and billing must still work when the operator stops taking new orders.
 var createOffer = map[string]string{
-	cloud.TypeServer: "compute", cloud.TypeVolume: "volume", cloud.TypeLoadBalancer: "load-balancer",
+	cloud.TypeServer: "compute", cloud.TypeApp: "compute", cloud.TypeVolume: "volume", cloud.TypeLoadBalancer: "load-balancer",
 	cloud.TypeKubernetesCluster: "kubernetes", cloud.TypeDatabaseCluster: "database", cloud.TypeSandbox: "sandbox",
 	cloud.TypeShare: "shares", cloud.TypeBucket: "object-store", cloud.TypeDNSZone: "dns",
 }
@@ -660,9 +667,7 @@ func requireOffer(es *externalservice.ExternalService, service string) error {
 // ordersMore names the actions that make something new on the provider of a resource that is there. Those that ask for an
 // amount are judged where the amount is known: holdPVEGrowth, kamajiHydrateGroups and dbaasOrdersMore.
 func ordersMore(resourceType, action string, data map[string]any) bool {
-	if action == "INVOKEACTION" {
-		action = strings.ToUpper(strAny(data["action"]))
-	}
+	action = cloudActionName(action, data)
 	switch resourceType {
 	case cloud.TypeServer:
 		return action == "CREATE_SNAPSHOT" || action == "CREATE_BACKUP" || action == "ATTACH_PUBLIC_NETWORK"
@@ -713,14 +718,21 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Check the resource type before idempotency can replay an earlier account-scoped request.
+	var req providers.CreateRequest
+	decodeErr := json.NewDecoder(r.Body).Decode(&req)
 	if !allowsUnscopedAccess(r.Context()) {
-		var req providers.CreateRequest
-		if json.NewDecoder(bytes.NewReader(head)).Decode(&req) != nil {
+		if decodeErr != nil {
 			h.fail(w, httpx.BadRequest("invalid request body"))
 			return
 		}
 		if req.Type == cloud.TypeKeypair || req.Type == cloud.TypeServer && strAny(req.Data["keyName"]) != "" {
 			h.fail(w, httpx.Forbidden("SSH keys belong to the account."))
+			return
+		}
+	}
+	if decodeErr == nil && req.Type == cloud.TypeApp {
+		if err := h.appAccess(r.Context(), u, proj, req.Data); err != nil {
+			h.fail(w, err)
 			return
 		}
 	}
@@ -786,9 +798,12 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "cloud service not available")
 		return
 	}
-	var req providers.CreateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if decodeErr != nil {
 		h.fail(w, httpx.BadRequest("invalid request body"))
+		return
+	}
+	if req.Type == cloud.TypeApp && !es.IsProxmox() {
+		h.fail(w, httpx.BadRequest("Choose a Proxmox location for this app"))
 		return
 	}
 	// Connecting a hosted zone can also replace its token. Check the offer there,
@@ -1102,6 +1117,10 @@ func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 				h.fail(w, herr)
 				return
 			}
+			if herr := h.appGuard(r.Context(), es, proj, cr, ""); herr != nil {
+				h.fail(w, herr)
+				return
+			}
 			if err := h.pveDeleteResource(context.WithoutCancel(r.Context()), es, proj, cr, r.URL.Query().Get("deleteVolumes") == "true"); err != nil {
 				var he *httpx.HTTPError
 				if !errors.As(err, &he) {
@@ -1180,6 +1199,10 @@ func (h *Handler) cloudDeleteIfNoBackups(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if herr := h.pveApplianceGuard(ctx, es, proj, cr); herr != nil {
+		h.fail(w, herr)
+		return
+	}
+	if herr := h.appGuard(ctx, es, proj, cr, ""); herr != nil {
 		h.fail(w, herr)
 		return
 	}
@@ -1377,7 +1400,7 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, httpx.BadRequest("invalid request body"))
 		return
 	}
-	switch req.Action {
+	switch cloudActionName(req.Action, req.Data) {
 	case "DOWNLOAD", "REMOTECONTROL", "SERIAL_CONSOLE":
 		if !allowsUnscopedAccess(r.Context()) {
 			h.fail(w, httpx.Forbidden("A project token cannot issue another pass."))

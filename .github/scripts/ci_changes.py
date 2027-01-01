@@ -80,6 +80,7 @@ RULES = (
     ("go", r"cmd/sandbox-import/|internal/sandboximport/|internal/cloud/registry/|go\.(mod|sum)$", ("sandbox-import",)),
     ("go", r"cmd/function-fetch/|internal/functionarchive/|go\.(mod|sum)$", ("function-fetch",)),
     ("go", r"test/", TESTS),
+    ("apps", r"apps/", ("go_test", "go_guest", "api", "filesystem")),
     # deploy/: Go embeds (deploy/embed.go), charts rendered by Go tests, files read by the script tests.
     # The image rows are the COPY sources of each Dockerfile (test_dockerfile_copy_sources_select_their_image
     # fails when a Dockerfile copies a path that does not select its image) and the Dockerfile itself,

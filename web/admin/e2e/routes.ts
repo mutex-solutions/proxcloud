@@ -71,6 +71,7 @@ export const routes: RouteEntry[] = [
   { path: "/system/runners", name: "runners", hasTable: true, hasDialogs: true },
   { path: "/system/catalog", name: "catalog", hasTable: true, hasDialogs: true },
   { path: "/system/pve-flavors", name: "pve-flavors", hasTable: true, hasDialogs: true },
+  { path: "/system/apps", name: "apps", hasTable: true, hasDialogs: true },
   { path: "/system/templates", name: "templates", hasDialogs: true },
   { path: "/system/integrations", name: "integrations", hasDialogs: true },
   { path: "/system/configuration", name: "configuration", hasDialogs: true },

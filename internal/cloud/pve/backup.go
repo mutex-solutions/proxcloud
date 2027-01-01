@@ -1188,6 +1188,8 @@ func (s *Service) deleteArchive(ctx context.Context, node, store, volid string) 
 // DeleteServerBackups removes every archive of a pool VM, as the last step before the VM goes: nothing brings an archive
 // back, and PVE only lets the token delete one while the VM exists (see the note on top). So a locked VM, whose destroy
 // PVE would refuse, keeps them. A VM already gone has nothing that can be resolved, so nothing to do here.
+// Under WithServerIdentity only archives of the VM with that uuid go: the notes name project and provider, which a VM that
+// had the number before shares. One that cannot be read ends it before the first delete.
 func (s *Service) DeleteServerBackups(ctx context.Context, projectID, externalID, store string) error {
 	vm, err := s.ResolveVM(ctx, projectID, externalID)
 	if err != nil || vm == nil {
@@ -1210,6 +1212,21 @@ func (s *Service) DeleteServerBackups(ctx context.Context, projectID, externalID
 	backups, err := s.ListServerBackups(ctx, projectID, externalID, store)
 	if err != nil {
 		return err
+	}
+	if id, ok := ctx.Value(serverIdentityKey{}).(string); ok {
+		own := []ServerBackup{}
+		for _, b := range backups {
+			archive, err := s.C.BackupConfig(ctx, vm.Node, b.ID)
+			if err != nil {
+				return fmt.Errorf("read which VM the backup %s is of: %w", b.ID, backupDenied(err, store))
+			}
+			if id == "" || vmConfigUUID(archive) != id {
+				slog.Warn("backup: an archive that is not proven to be of this server stays", "serviceId", s.ServiceID, "vmid", vm.VMID, "archive", b.ID)
+				continue
+			}
+			own = append(own, b)
+		}
+		backups = own
 	}
 	for _, b := range backups {
 		if err := s.deleteArchive(ctx, vm.Node, store, b.ID); err != nil {

@@ -330,6 +330,12 @@ func kindOf(typ, text string) string {
 	return ""
 }
 
+// Validate checks record names, values and multiplicity without consulting a provider.
+func Validate(wants []Want) error {
+	_, err := records(wants)
+	return err
+}
+
 // records turns the wants of an owner into rows without a zone, one per record. An owner may ask for the same name and
 // type twice.
 func records(wants []Want) ([]*Name, error) {

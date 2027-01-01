@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+password=$(cat /etc/proxcloud-app/secrets/password)
+case "$password" in ''|*[!a-zA-Z0-9]*) exit 1;; esac
+# Pass AUTH over stdin, not the process list or exported environment.
+reply=$(printf 'AUTH %s\nPING\n' "$password" | timeout 15 valkey-cli --raw)
+[ "$reply" = "$(printf 'OK\nPONG')" ]

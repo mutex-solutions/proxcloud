@@ -316,6 +316,13 @@ Both routes require a signed-in operator with `admin:service:manage`. See [Recov
 - `GET /api/v1/admin/service/{id}/media-attempts` lists pending copies and removals in `data`, including the original file, destination, task scope and storage fingerprints. It does not return source URLs or raw task IDs.
 - `POST /api/v1/admin/service/{id}/media-attempts/{mediaId}/resolve` takes `{projectId, attempt, clusterKey, backing, outcome}`. Use the exact diagnostic fields and the inspected `outcome`: `present` or `absent` for a `checking` row, or `gone` for a `checking` or `deleting` row whose original storage is permanently lost. Writing off a `checking` row requires confirming the loss on the original cluster and clearing the local staging hold. If a node hosting a local store was lost, it must be removed from the cluster and the storage definition deleted. The API skips tasks only on nodes confirmed removed; a known task on a current node must be stopped, or if the task ID is unknown, all current nodes must be online and idle. `gone` removes the row (`state` is `deleted`), releases its quota, and ends any storage charge. `200` returns `{id, state}` in `data` and records the decision. Wrong scope returns `404`; busy, changed or unverified operations return `409`. No copy or file deletion is submitted.
 
+### Operator one-click app offers
+
+- `GET /api/v1/admin/apps` (`admin:service:read`) returns the release catalogue in `data`. Each app has `name`, `title`, `summary`, `version`, `stability`, `licences`, `downloads`, `needs`, `roles`, `enabled`, and `providers`. Each role has `name`, `image`, `size` (`vcpu`, `memoryMiB`, `diskGiB`), `public`, and `certificate`. Each Proxmox provider entry has `serviceId`, `name`, `missingImages`, and `unreachable`. Providers are checked in parallel for up to five seconds. `unreachable: true` means image availability is unknown, not that every image is missing.
+- `PUT /api/v1/admin/apps/{name}` (`admin:service:manage`) takes `{"enabled": true}` or `{"enabled": false}` and returns `200` with `data.enabled`. A missing or non-boolean `enabled` returns `400`; a name not in this release returns `404`. Successful writes are audited; the latest write wins. Turning an offer on does not require images to be available. Turning it off stops new installs, not changes to or deletion of installed apps.
+
+See [One-click apps](cloud-integration.md#one-click-apps) for operator setup.
+
 ### Operator disk migrations
 
 For setup, rollback and the beta status of ESXi, see [Move a VM from another site](cloud-integration.md#move-a-vm-from-another-site).
@@ -723,6 +730,70 @@ and user data of its own request, besides what is on the disk.
 `PUBLIC_IMAGES`, or `PUBLIC_IMAGES_AS_CLOUD_RESOURCE` in `action`. A successful read with no matching entries
 returns `200` with `data.result: []`, as does a missing or non-Proxmox provider. A read error for the selected
 provider record, flavor catalog, or live image inventory returns `503` with a retry message and no result.
+
+### Project apps (Proxmox)
+
+Paths below start at `/api/v1/project/{id}`. Apps are off by default. `GET /apps` requires
+`project:cloud_resource:read`. It returns `data.apps` (enabled manifests without scripts, each with
+`locations: [{serviceId, ready, why}]` and `cloudNameField`) and `data.cloudEnding`. An empty list means
+no app is offered. A nonempty ending and field let you request a name of this cloud.
+
+Send the same `data` to `POST /apps/check` with `serviceId`, then to `POST /cloud?serviceId=…` with
+`type: "APP"`. Both require `project:cloud_resource:manage` and, for apps with certificates,
+`project:cloud_resource:api_access`. For example, the create body is:
+
+```json
+{
+  "type": "APP",
+  "data": {
+    "app": "web-server", "version": "1.0.0", "name": "My site",
+    "networkId": "net1", "publicNetworkId": "internet",
+    "roles": {"server": {"flavorId": "small", "diskGiB": 12}},
+    "values": {"hostname": "www.example.org"}
+  }
+}
+```
+
+`roles` overrides the smallest suitable active non-GPU flavor and minimum disk. A public role needs a
+public network and a private network with platform-assigned addresses. Only a single private role can
+use DHCP. `keyName` is optional and cannot be used with a project token. For `cloudName: true`, omit
+the host name field. The portal chooses a name at creation and skips the DNS preview for that name.
+
+Check returns `data.problems` (`field`, `message`) and `data.items` (DNS and certificate tasks) without
+ordering anything. `data.roles` has the `flavorId`, `diskGiB`, `minDiskGiB` and `storage` that a create would use
+for each role. Use them to price the order: an image can need a larger disk than the manifest. `storage` has the
+`profile` and `class` of the disk as billing sees them. It is `null` while only the placement can decide them: the
+site has no storage profile, or the profile has storages of several classes. Such a disk has no price in advance.
+A role is missing while its image or flavor is not resolved. The limit
+is 20 checks per project per minute. Public addresses are described by role.
+A conflicting record is a task, not a refusal. To consent, send `data.replace` keyed by the item's `id`,
+with its exact `replace` array as the value. Without consent the existing record stays in place.
+
+Create accepts `Idempotency-Key` and returns `202` with the `APP` row. `400` includes validation problems
+in `errors.details.problems`; `404` means the app is not offered, `409` includes a version change or
+several roles on a simple network, and `503` includes a missing portal key. The app has no separate fee.
+
+`GET /apps/{rid}` takes the row's `id` and requires read access. It returns `resource`, `todo`, `links`
+(only after installation), `notes`, login labels and users in `logins`, `update` (a newer version or `""`),
+`elsewhere` (DNS records managed outside the portal) and `onceNeeded` (one-time fields to supply again).
+`form`, `cloudNameField` and `cloudEnding` describe the settings of the installed version. `updateForm` is the form
+of the version in `update`. An installed app keeps its settings and updates when it is no longer offered.
+`POST /apps/{rid}/reveal` requires `project:cloud_resource:api_access`. Send `{"what":"logins"}` to get
+`data.logins` with passwords or `{"what":"log"}` to get `data.log`. The response is `no-store` and the
+audit event records the caller and the selection, not the contents. Form secrets are never returned.
+
+**Actions on an app's resources.** The server, its disks and its public address appear as ordinary
+resources and are billed separately. The usual permissions and project status checks still apply.
+Read actions (`GET_`, `LIST_`, `SHOW_`, `IS_`) are allowed. On the server you can also use:
+
+- `REMOTECONTROL` and `SERIAL_CONSOLE` (not with a project token);
+- `START`, `STOP`, `SHUTOFF`, `SHUTDOWN`, `REBOOT`, `SOFTREBOOT`, `REBOOT_SOFT`, `HARDREBOOT`, `REBOOT_HARD`;
+- `ADD_SECURITY_GROUP`, `REMOVE_SECURITY_GROUP`, `CREATE_BACKUP` and `DELETE_BACKUP`.
+
+On a disk you can also use `EXTEND`. Other changes return `409`, including `RESTORE_BACKUP`,
+`SET_EGRESS_POLICY`, creating an image from the server and creating or attaching a disk on it.
+`INVOKEACTION` follows the same rules as the action it wraps. Direct deletion also returns `409`,
+even with `ifNoBackups=true` on the server. Change or delete the app instead.
 
 ### A server create answers `202` (Proxmox)
 

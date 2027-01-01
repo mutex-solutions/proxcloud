@@ -23,6 +23,7 @@ import { apiFetch, type CloudScope } from "@/lib/api"
 import { LocationContext, useCloudCursorList, useCloudFeatures, useCloudScope, useProjectId, useCanCreate } from "@/lib/hooks"
 import { timeAgo } from "@/lib/format"
 import type { CloudResource } from "@/lib/types"
+import { useServerApp } from "@/pages/platform/apps/apps"
 import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
@@ -104,6 +105,7 @@ export function ServersPage() {
   // A load balancer's VM is managed on its own page; it still bills and counts as a server.
   const data = useMemo(() => all.filter((r) => !r.data?.server?.loadBalancerId), [all])
   const clusterOf = useServerCluster(pid, data, dataUpdatedAt)
+  const appOf = useServerApp(pid)
   const [pending, setPending] = useState<PendingRow | null>(null)
   // History can reuse this list across projects at the same location.
   if (pending?.action === "DELETE" &&
@@ -169,6 +171,7 @@ export function ServersPage() {
         header: sortableHeader("Name"),
         cell: ({ row, getValue }) => {
           const cluster = clusterOf(row.original)
+          const app = appOf(row.original.id)
           return (
             <>
               <Link
@@ -179,6 +182,11 @@ export function ServersPage() {
                 {getValue()}
               </Link>
               {cluster ? <p className="text-xs text-muted-foreground"><ClusterMachine of={cluster} /></p> : null}
+              {app ? (
+                <p className="text-xs text-muted-foreground">
+                  App: <Link className="underline underline-offset-4" to={`/p/${pid}/apps/${app.id}`} onClick={(e) => e.stopPropagation()}>{app.name}</Link>
+                </p>
+              ) : null}
             </>
           )
         },
@@ -269,7 +277,7 @@ export function ServersPage() {
                   >
                     <RotateCw className="size-4" /> Reboot
                   </DropdownMenuItem>
-                  {clusterOf(r) ? null : (
+                  {clusterOf(r) || appOf(r.id) ? null : (
                     <>
                       <DropdownMenuSeparator />
                       <DropdownMenuItem
@@ -297,7 +305,7 @@ export function ServersPage() {
         },
       },
     ],
-    [pid, serviceId, region, deletingIds, clusterOf],
+    [pid, serviceId, region, deletingIds, clusterOf, appOf],
   )
 
   return (

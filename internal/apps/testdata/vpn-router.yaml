@@ -1,0 +1,15 @@
+schema: 1
+name: vpn-router
+version: 1.0.0
+title: VPN router
+summary: Join an existing network once.
+stability: preview
+form:
+  - {key: network, type: cidr, label: Network, fixed: true, required: true}
+  - {key: joinKey, type: secret, label: Join key, for: [router], once: true, required: true}
+roles:
+  - name: router
+    image: debian-13
+    size: {vcpu: 1, memoryMiB: 1024, diskGiB: 10}
+    timeoutMinutes: 10
+    allow: [{from: project, protocol: udp, port: 51820}]

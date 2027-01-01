@@ -415,6 +415,33 @@ func (e *Engine) rowsOf(ctx context.Context, projectID, owner string) (rows []*N
 	return rows, err
 }
 
+type HeldName struct {
+	Name      string   `json:"name"`
+	Type      string   `json:"type"`
+	Values    []string `json:"values"`
+	Elsewhere bool     `json:"elsewhere"`
+}
+
+// Held includes rows awaiting removal. An owner must not return its addresses
+// while a record that points to one of them can still be in use.
+func (e *Engine) Held(ctx context.Context, projectID, owner string) ([]HeldName, error) {
+	rows, err := e.rowsOf(ctx, projectID, owner)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]HeldName, 0, len(rows))
+	for _, n := range rows {
+		values := n.Want
+		if len(values) == 0 {
+			for _, v := range n.Values {
+				values = append(values, v.Text)
+			}
+		}
+		out = append(out, HeldName{n.FQDN, n.Type, values, strings.HasPrefix(n.Zone, elsewhere)})
+	}
+	return out, nil
+}
+
 // owned runs fn with the zones of a project and the rows of an owner while nothing else changes them: under the lock of the owner, of the
 // zones his rows are in, and of those that hold names. Without names the zones are not looked up before fn asks for them. by is the project
 // that asked for it. only is the one name that fn changes, "" for all of his: the zones of his other names stay free then, since a server

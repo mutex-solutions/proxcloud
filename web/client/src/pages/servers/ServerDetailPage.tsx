@@ -53,6 +53,7 @@ import { gpuFromFlavor, sameGpus } from "@/lib/quota"
 import { sameService, useCloudFeatures, useCloudList, useCloudResource, useCloudScope, useLocationForm, useFirewallNotEnforcing, useLocations, useProjectId, usePublicNetworks, useServiceScope } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
 import { ServerProtection } from "./ServerProtection"
+import { useServerApp } from "@/pages/platform/apps/apps"
 import { ClusterMachine, ServerDeleteVolumes } from "./ServersPage"
 import {
   HOURS_PER_MONTH, isDriverImage, monthlyPrice, projectImages, serverAddresses, serverBuilding, serverFault, serverFlavorParts, serverGpu,
@@ -109,9 +110,11 @@ export function ServerDetailPage() {
   // A machine of a cluster: what would take it or its disk from the cluster (delete, rebuild, restore) is not offered.
   const cluster = useServerCluster(pid, server ? [server] : [], dataUpdatedAt)
   const machineOf = server && cluster(server)
+  // The server of an app: the API refuses what would change it under the app, so none of that is offered.
+  const ofApp = useServerApp(pid)(resourceId)
   const mediaServiceId = server?.serviceId ?? ""
   const onProxmox = useLocations(pid).data?.some((l) => l.serviceId === mediaServiceId && l.provider === "proxmox") ?? false
-  const mediaCaps = useMediaCapabilities(pid, mediaServiceId, onProxmox && !machineOf)
+  const mediaCaps = useMediaCapabilities(pid, mediaServiceId, onProxmox && !machineOf && !ofApp)
   const [pending, setPending] = useState<PendingAction>(null)
   const [dialog, setDialog] = useState<FormDialog>(null)
   const [renameVal, setRenameVal] = useState("")
@@ -259,7 +262,7 @@ export function ServerDetailPage() {
   const manageReason = mediaCaps.data?.canManage === false ? "You need permission to manage this project’s cloud resources to change the installation media or the guest agent." : undefined
   const ejectReason = manageReason ?? (error ? "Refresh the server before ejecting its ISO." : mediaEjectReason(media, status, scoped))
   const mediaReason = manageReason ?? (error ? "Refresh the server before changing its installation media." : mediaChangeReason(status, scoped))
-  const canUseISO = !machineOf && mediaCaps.isSuccess && canInstallFromMedia(mediaCaps.data, mediaServiceId)
+  const canUseISO = !machineOf && !ofApp && mediaCaps.isSuccess && canInstallFromMedia(mediaCaps.data, mediaServiceId)
   const passwordReason = mediaActionReason(media, "resetPassword")
   const rebuildReason = mediaActionReason(media, "rebuild")
   const protectReason = mediaActionReason(media, "protect")
@@ -334,23 +337,27 @@ export function ServerDetailPage() {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem
-                  onClick={() => {
-                    setRenameVal(name)
-                    setDialog("rename")
-                  }}
-                >
-                  Rename
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onClick={() => {
-                    setResizeFlavor("")
-                    setDialog("resize")
-                  }}
-                >
-                  Resize
-                </DropdownMenuItem>
-                {features.has("serverRebuild") && !machineOf && (
+                {!ofApp && (
+                  <>
+                    <DropdownMenuItem
+                      onClick={() => {
+                        setRenameVal(name)
+                        setDialog("rename")
+                      }}
+                    >
+                      Rename
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onClick={() => {
+                        setResizeFlavor("")
+                        setDialog("resize")
+                      }}
+                    >
+                      Resize
+                    </DropdownMenuItem>
+                  </>
+                )}
+                {features.has("serverRebuild") && !machineOf && !ofApp && (
                   <DropdownMenuItem
                     disabled={!!rebuildReason}
                     onClick={() => {
@@ -362,7 +369,7 @@ export function ServerDetailPage() {
                     Rebuild
                   </DropdownMenuItem>
                 )}
-                {!features.has("serverRescue") ? null : status === "RESCUE" ? (
+                {!features.has("serverRescue") || ofApp ? null : status === "RESCUE" ? (
                   <DropdownMenuItem
                     onClick={() => setPending({ action: "UNRESCUE", title: "Unrescue server", label: "take this server out of rescue mode" })}
                   >
@@ -375,7 +382,7 @@ export function ServerDetailPage() {
                     Rescue
                   </DropdownMenuItem>
                 )}
-                {features.has("serverPassword") && (
+                {features.has("serverPassword") && !ofApp && (
                   <DropdownMenuItem
                     disabled={!!passwordReason}
                     onClick={() => {
@@ -401,7 +408,7 @@ export function ServerDetailPage() {
                 >
                   Hard reboot
                 </DropdownMenuItem>
-                {machineOf ? null : (
+                {machineOf || ofApp ? null : (
                   <>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem variant="destructive" onClick={() => setDeleteDraft({ ...deleteTarget, deleteVolumes: false })}>
@@ -470,6 +477,12 @@ export function ServerDetailPage() {
           upgrade; if it stays after that, contact the operator.
         </p>
       ) : null}
+      {ofApp ? (
+        <p className="mb-4 border border-border bg-muted p-3 text-sm">
+          App: <Link className="underline underline-offset-4" to={`/p/${pid}/apps/${ofApp.id}`}>{ofApp.name}</Link>. Change or delete the app on
+          its page. Here you can start, stop and back up the server, and add security groups.
+        </p>
+      ) : null}
       {status === "BUILD" ? (
         <p className="mb-4 border border-border bg-muted p-3 text-sm">
           This server is being created. Its page fills in once it is ready, usually within a few minutes.
@@ -522,11 +535,11 @@ export function ServerDetailPage() {
             <TabsTrigger value="network">Network</TabsTrigger>
             <TabsTrigger value="security">Security</TabsTrigger>
             <TabsTrigger value="volumes">Volumes</TabsTrigger>
-            <TabsTrigger value="protection">Protection</TabsTrigger>
+            {!ofApp && <TabsTrigger value="protection">Protection</TabsTrigger>}
             {features.has("serverEvents") && <TabsTrigger value="events">Events</TabsTrigger>}
-            {features.has("serverDiskSnapshots") && <TabsTrigger value="disk-snapshots">Snapshots</TabsTrigger>}
+            {features.has("serverDiskSnapshots") && !ofApp && <TabsTrigger value="disk-snapshots">Snapshots</TabsTrigger>}
             {features.has("serverBackups") && <TabsTrigger value="backups">Backups</TabsTrigger>}
-            {features.has("serverSnapshots") && <TabsTrigger value="snapshots">Images</TabsTrigger>}
+            {features.has("serverSnapshots") && !ofApp && <TabsTrigger value="snapshots">Images</TabsTrigger>}
             {features.has("consoleLog") && <TabsTrigger value="logs">Console log</TabsTrigger>}
           </TabsList>
         </div>
@@ -569,7 +582,7 @@ export function ServerDetailPage() {
               </DetailList>
             </Panel>
             <div className="grid gap-4">
-              {!fromISO && <ServerAccess pid={pid} server={server} scope={scope} canAttach={features.has("publicIp")} canSetPassword={features.has("serverPassword")} />}
+              {!fromISO && !ofApp && <ServerAccess pid={pid} server={server} scope={scope} canAttach={features.has("publicIp")} canSetPassword={features.has("serverPassword")} />}
               <ServerCost price={server.pricePlan as PricePreview | undefined} />
             </div>
           </div>
@@ -581,7 +594,7 @@ export function ServerDetailPage() {
           ) : (
             <div className="grid gap-4">
               <AddressesTab server={server} />
-              {features.has("publicIp") && (
+              {features.has("publicIp") && !ofApp && (
                 <PublicIpCard pid={pid} resourceId={resourceId} server={server} scope={scope} />
               )}
             </div>
@@ -590,7 +603,7 @@ export function ServerDetailPage() {
 
         <TabsContent value="security" className="mt-4">
           <div className="grid gap-4">
-            <OutboundCard pid={pid} resourceId={resourceId} scope={scope} server={server} />
+            {!ofApp && <OutboundCard pid={pid} resourceId={resourceId} scope={scope} server={server} />}
             <SecurityTab pid={pid} resourceId={resourceId} scope={scope} />
           </div>
         </TabsContent>
@@ -600,7 +613,7 @@ export function ServerDetailPage() {
         </TabsContent>
 
         <TabsContent value="volumes" className="mt-4">
-          <VolumesTab pid={pid} server={server} scope={scope} />
+          <VolumesTab pid={pid} server={server} scope={scope} fixed={!!ofApp} />
         </TabsContent>
 
         <TabsContent value="events" className="mt-4">
@@ -615,7 +628,7 @@ export function ServerDetailPage() {
 
         {features.has("serverBackups") && (
           <TabsContent value="backups" className="mt-4">
-            <BackupsTab pid={pid} resourceId={resourceId} scope={scope} canCreate={features.has("serverBackupCreate")} canRestore={!machineOf} />
+            <BackupsTab pid={pid} resourceId={resourceId} scope={scope} canCreate={features.has("serverBackupCreate")} canRestore={!machineOf && !ofApp} />
           </TabsContent>
         )}
 
@@ -1316,7 +1329,8 @@ function volumeIsFree(v: CloudResource): boolean {
   return cacheAtts.length === 0 && volAtts.length === 0
 }
 
-function VolumesTab({ pid, server, scope }: { pid: string; server: CloudResource; scope?: CloudScope }) {
+// fixed: its disks stay as they are, only listed here.
+function VolumesTab({ pid, server, scope, fixed }: { pid: string; server: CloudResource; scope?: CloudScope; fixed: boolean }) {
   const qc = useQueryClient()
   const volumes = useCloudList(pid, "VOLUME")
   const [attachId, setAttachId] = useState("")
@@ -1343,7 +1357,7 @@ function VolumesTab({ pid, server, scope }: { pid: string; server: CloudResource
 
   return (
     <div className="grid gap-4">
-      <div className="flex flex-wrap items-center gap-2">
+      {!fixed && <div className="flex flex-wrap items-center gap-2">
         <Select value={attachId} onValueChange={setAttachId}>
           <SelectTrigger className="w-72">
             <SelectValue placeholder={freeVols.length ? "Select an unattached volume" : "No unattached volumes"} />
@@ -1364,7 +1378,7 @@ function VolumesTab({ pid, server, scope }: { pid: string; server: CloudResource
         >
           <HardDrive className="size-4" /> Attach volume
         </Button>
-      </div>
+      </div>}
 
       {volumes.isLoading ? (
         <Skeleton className="h-40" />
@@ -1394,14 +1408,14 @@ function VolumesTab({ pid, server, scope }: { pid: string; server: CloudResource
                     <StatusBadge status={(v.data?.volume?.status as string) ?? v.status} />
                   </TableCell>
                   <TableCell className="text-right">
-                    <Button
+                    {!fixed && <Button
                       variant="ghost"
                       size="sm"
                       disabled={volAct.isPending}
                       onClick={() => volAct.mutate({ volumeId: v.id, action: "DETACH" })}
                     >
                       <X className="size-4" /> Detach
-                    </Button>
+                    </Button>}
                   </TableCell>
                 </TableRow>
               ))}

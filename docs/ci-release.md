@@ -80,6 +80,7 @@ counts under both names and a deleted file under its own) and matches them again
 | Sign-in: `internal/platform/{sso,user,org,projectinvite,account}/**`, `pkg/auth/**`, the Keycloak and realm job pins (`deploy/compose/compose.yaml`, the chart's `Chart.yaml`, `Chart.lock` and `values*.yaml`, `installer/playbooks/group_vars/all/versions.yml`, `web/client/e2e-keycloak/compose.yaml`), the realm files and seed of the Compose install, `deploy/charts/proxcloud/files/keycloak-sso.json`, `test/sso-drill/**` | also `sso-drill` | as their other rows | as their other rows |
 | `installer/**` | `go-test`, `installer` | none | filesystem |
 | `images/**` | `installer` | none | filesystem |
+| `apps/**` (embedded app manifests and guest scripts) | `go-test` | api | filesystem, api |
 | `web/client/**` (its bundled Markdown under `src/docs/content` included) | `spa-smoke (client)` | web | filesystem, web-client |
 | of which `web/client/src/lib/menu-url-placeholders.json` (a Go test reads it) | also `go-test` | as above | as above |
 | `web/admin/**` (the same) | `spa-smoke (admin)` | admin | filesystem, web-admin |
@@ -117,7 +118,7 @@ Rules behind the table:
 - **`go-test` in the table stands for the four Go jobs** `go-test`, `go-integration`, `go-platform` and `go-guest`:
   one output of `changes` (`go_test`) selects the first three, and on a pull request `go_guest` is set
   whenever `go_test` is ([The Go test jobs](#the-go-test-jobs)).
-- **`go-guest` (the nine real-guest load balancer tests, five shards of at most about 11 minutes) runs on
+- **`go-guest` (the ten real-guest tests, nine of load balancers and one of apps, five shards of at most about 11 minutes) runs on
   every pull request that runs `go-test`**, and on a release pull request (a file under
   `docs/releases/`). It always runs in the merge queue, on `main`, in a full run and every night
   (20 times, [The nightly run](#the-nightly-run)). Running it on a pull request only for the files
@@ -328,13 +329,13 @@ database, so a new CVE in a sandbox template showed up on the next pull request 
 
 The Go tests of `test.yml` run in four jobs side by side, so that a round waits for the longest
 of them and not for their sum (until 2026-12 one job, `go-test`, ran them one after the other in
-about 41 minutes, 30 of them the nine real-guest load balancer tests):
+about 41 minutes, 30 of them the ten real-guest tests):
 
 | Job | What it runs |
 |---|---|
 | `go-test` | `gofmt`, `govulncheck` (with the release toolchain), the unit tests (`go test ./...`), the Compose install test and the prepull policy module |
 | `go-integration` | the integration tests of `test/integration` that start no load balancer guest, with `cmd/api`. Then all of `internal/platform/project` once more against a disposable PostgreSQL 17 on a Unix socket (`KAMAJI_GPU_LEASE_TEST_SOCKET`): its tests that need one skip in `go-test`, and a test that skips for want of it fails this job (`go_test_report.py --no-skip`). One of them, `TestNodeLeg` (`node_leg_test.go`), runs the node leg command in a privileged container and builds its image, `test/integration/images/node-leg.Dockerfile`, in every run (`TestWireScript` runs the wire command of a Metal node in the same image): it needs the Debian mirror and `download.proxmox.com`, which it reaches over the network of the machine itself (a Docker host may have no NAT for its containers). When one of them does not answer in three tries the job is red and the build says `mirror:`. The test takes about 1 to 2 minutes. To run it many times at once, give each copy a virtual machine: all its nodes change networks under one lock of the kernel, which every other container of a shared machine needs too |
-| `go-guest (udp-stop-start)`, `go-guest (udp-a)`, `go-guest (udp-b)`, `go-guest (other-a)`, `go-guest (other-b)` | the nine real-guest load balancer tests (build tags `integration && guest`), each shard on its own runner, with the four guest images (below) |
+| `go-guest (udp-stop-start)`, `go-guest (udp-a)`, `go-guest (udp-b)`, `go-guest (other-a)`, `go-guest (other-b)` | the ten real-guest tests, nine of load balancers and one of apps (build tags `integration && guest`), each shard on its own runner, with the four guest images (below) |
 | `go-platform` | integration tests of `internal/platform/project` (function and certificate tests under `-race`), `internal/platform/admin`, `internal/cloud/syncjob` and `internal/cloud/dbaascred` (including backup credential repair and concurrent creation); one PostgreSQL per test |
 
 - **Every guest test runs in exactly one shard, by construction.** The shards are `-run` / `-skip`
@@ -1370,7 +1371,7 @@ the pull request's own tree, so it catches our mistakes. It does not stop a fork
 the approval does.
 
 [`.github/CODEOWNERS`](../.github/CODEOWNERS) asks the maintainers for a review when a pull request
-touches `.github/` or `images/`. It requests the review; no rule requires theirs today (`main` asks for one
+touches `.github/`, `images/` or `apps/`. It requests the review; no rule requires theirs today (`main` asks for one
 approval, from anybody with write access). GitHub sends no
 request for a draft until it is marked ready, and it reads the file from the base branch: a pull request
 to a branch without the file (`release/v0.14` has none) gets no request. So a missing review request

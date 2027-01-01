@@ -365,7 +365,7 @@ func (c *Client) ArmRunnerBoot(ctx context.Context, p RunnerBootProfile, admit f
 		if _, err = check(); err != nil {
 			return err
 		}
-		if err = c.AddVMIPSetEntry(ctx, w.Node, w.VMID, "ipfilter-net0", cidr); err != nil {
+		if err = c.AddVMIPSetEntry(ctx, w.Node, w.VMID, "ipfilter-net0", cidr, false); err != nil {
 			return err
 		}
 	}

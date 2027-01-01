@@ -17,11 +17,23 @@
   "scope": {
     "originalScreenshots": 11,
     "recapturedOriginalScreenshots": 11,
-    "additionalScreenshots": 12,
+    "additionalScreenshots": 13,
     "brandingSvgInspectedUnchanged": 4,
     "externalBadgesChecked": 8
   },
   "screenshots": [
+    {
+      "app": "client",
+      "file": "app-install.png",
+      "route": "/p/prj-aurora/apps/new/web-server",
+      "state": "Form to install an app with a documentation name and host name, its price and its DNS record; not submitted",
+      "documents": [
+        "web/client/src/docs/content/guides/apps.md"
+      ],
+      "width": 1440,
+      "height": 1000,
+      "sha256": "58c1e9ee94767464e5d069915ae3d4cd2114098931d07dc7c988ad67c97665ad"
+    },
     {
       "app": "client",
       "file": "create-network.png",

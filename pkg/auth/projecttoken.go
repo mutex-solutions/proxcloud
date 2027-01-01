@@ -105,6 +105,7 @@ func projectTokenRoute(r *http.Request, match *chi.Context) (string, string) {
 	id := match.URLParam("id")
 	switch r.Method + " " + suffix {
 	case "GET /resources/counts", "GET /resource-types", "GET /quota-usage", "GET /gpu-capacity", "GET /public-networks",
+		"GET /apps", "GET /apps/{rid}",
 		"GET /certificates", "GET /certificates/{certId}", "GET /certificate-options", "GET /dns-credentials", "GET /dns-names",
 		"GET /functions", "GET /functions/{fn}", "GET /functions/{fn}/deployments", "GET /functions/{fn}/logs",
 		"GET /registry", "GET /registry/repositories", "GET /registry/tags", "GET /registry/mirrors",
@@ -114,7 +115,7 @@ func projectTokenRoute(r *http.Request, match *chi.Context) (string, string) {
 		"POST /resource", "POST /cloud/action":
 		return id, rbac.ProjectCloudResourceRead
 	case "POST /cloud", "DELETE /cloud/{resourceId}", "POST /cloud/{resourceId}/action", "POST /cloud/{resourceId}/upload-bucket-file", "POST /cloud/{resourceId}/upload-server-disk/{slot}",
-		"POST /certificates", "POST /certificates/check", "POST /certificates/{certId}/renew", "PUT /certificates/{certId}", "DELETE /certificates/{certId}",
+		"POST /apps/check", "POST /certificates", "POST /certificates/check", "POST /certificates/{certId}/renew", "PUT /certificates/{certId}", "DELETE /certificates/{certId}",
 		"POST /functions", "PATCH /functions/{fn}", "DELETE /functions/{fn}", "POST /functions/{fn}/rollback", "POST /functions/{fn}/action",
 		"GET /sandbox-paused", "POST /sandbox-paused/{sandboxID}/resume", "DELETE /sandbox-paused/{sandboxID}", "DELETE /registry/tags", "PUT /registry/lifecycle",
 		"PUT /registry/mirrors/{host}", "DELETE /registry/mirrors/{host}",
@@ -126,7 +127,7 @@ func projectTokenRoute(r *http.Request, match *chi.Context) (string, string) {
 		"GET /baremetal/{server}/iso", "POST /baremetal/{server}/iso", "POST /baremetal/{server}/installed",
 		"POST /dns-lookup", "POST /dns-names/{nameId}/put-back", "POST /media", "DELETE /media/{mediaId}":
 		return id, rbac.ProjectCloudResourceManage
-	case "GET /s3-credentials", "GET /s3-keys", "DELETE /s3-keys/{keyId}", "POST /dns-credentials", "PUT /dns-credentials/{credId}",
+	case "POST /apps/{rid}/reveal", "GET /s3-credentials", "GET /s3-keys", "DELETE /s3-keys/{keyId}", "POST /dns-credentials", "PUT /dns-credentials/{credId}",
 		"DELETE /dns-credentials/{credId}", "POST /dns-credentials/{credId}/check":
 		return id, rbac.ProjectCloudResourceAPIAcc
 	}

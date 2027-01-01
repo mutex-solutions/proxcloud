@@ -1,0 +1,32 @@
+schema: 1
+name: web-server
+version: 1.0.0
+title: Web server with HTTPS
+summary: Serve a static site with nginx on Debian 13 and redirect HTTP to HTTPS.
+stability: preview
+licences:
+  - {name: nginx, licence: BSD-2-Clause, url: https://nginx.org/}
+  - {name: curl, licence: curl, url: https://curl.se/}
+  - {name: unattended-upgrades, licence: GPL-2.0-or-later, url: https://packages.debian.org/trixie/unattended-upgrades}
+downloads: [deb.debian.org, security.debian.org]
+form:
+  - key: hostname
+    type: hostname
+    label: Site address
+    help: Enter a host name such as www.example.org, without https:// or a path.
+    required: true
+roles:
+  - name: server
+    image: debian-13
+    size: {vcpu: 1, memoryMiB: 1024, diskGiB: 10}
+    public: true
+    certificate: true
+    timeoutMinutes: 15
+    allow:
+      - {from: any, protocol: tcp, port: 80}
+      - {from: any, protocol: tcp, port: 443}
+dns:
+  - {name: "${form.hostname}", type: A, value: "${role.server.publicIp}"}
+finish:
+  links: [{label: Your site, url: "https://${form.hostname}/"}]
+  notes: ["Put your pages in /var/www/site on the server. Replace index.html with your home page."]

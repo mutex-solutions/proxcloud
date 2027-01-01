@@ -57,6 +57,7 @@ class APIRuntimeContractTests(unittest.TestCase):
             ("COPY", "cmd ./cmd"),
             ("COPY", "internal ./internal"),
             ("COPY", "pkg ./pkg"),
+            ("COPY", "apps ./apps"),
             # seed.go and the default documents it embeds; .dockerignore drops the rest.
             ("COPY", "deploy/seed ./deploy/seed"),
             # deploy/embed.go, the platform BOM, the two ArgoCD health files, the sandbox image pins and the native
@@ -94,7 +95,7 @@ class APIRuntimeContractTests(unittest.TestCase):
         copied = [source for op, value in self.build if op == "COPY" for source in value.split()[:-1]]
         workflow = (ROOT / ".github/workflows/docker.yml").read_text(encoding="utf-8")
         built = re.compile(re.search(r"grep -qE '([^']+)'", workflow).group(1))
-        for folder in ("deploy", "images"):
+        for folder in ("deploy", "images", "apps"):
             for file in sorted((ROOT / folder).glob("*.go")):
                 if file.name.endswith("_test.go"):
                     continue

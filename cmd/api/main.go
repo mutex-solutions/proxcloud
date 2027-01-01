@@ -23,7 +23,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/apps"
 	"github.com/mutex-solutions/proxcloud/internal/acme"
+	"github.com/mutex-solutions/proxcloud/internal/apps"
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/cephcred"
@@ -422,6 +424,13 @@ func run() error {
 	// TLS certificates of load balancers, sealed with the portal's encryption key. blobKeys is nil when the key is
 	// missing or shorter than 32 characters: uploads then answer 503 and nothing is stored in clear.
 	projectH.SetLBCertificates(pg.C("lb_certificates"), blobKeys)
+	appCatalog, err := apps.Load(appfiles.FS)
+	if err != nil {
+		return fmt.Errorf("app catalog: %w", err)
+	}
+	if err := projectH.SetApps(ctx, appCatalog, pg, blobKeys); err != nil {
+		return fmt.Errorf("app tables: %w", err)
+	}
 	projectH.SetCertificateMail(mailSvc)
 	projectH.SetVaultReminders(mailOutbox, mailSvc, mail.DurableConfigFromStore(integrationStore, enc))
 	certEngine, err := certificateEngine(ctx, cfg, pg, jobStore, blobKeys, projectH, dnsCreds)
@@ -1368,6 +1377,7 @@ func run() error {
 		return fmt.Errorf("server create jobs: %w", err)
 	}
 	adminH.SetMigrations(projectH)
+	adminH.SetApps(projectH)
 	migrationCtx, stopMigrations := context.WithCancel(ctx)
 	migrationDone := make(chan struct{})
 	go func() { defer close(migrationDone); projectH.RunMigrations(migrationCtx) }()

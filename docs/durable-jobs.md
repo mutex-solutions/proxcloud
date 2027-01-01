@@ -107,6 +107,11 @@ of a 5-minute lease and every step may run twice. After 24 hours the job is `dea
 (`cascade_not_finished`) and is not replayed (`409`): the provider sync's sweep does
 the same release.
 
+`app.run/v1` is an external-effect job for one app run. Its key is `<app id>/<run id>` and its payload
+is `{}`. The app instance names its job, sealed inputs and exact bundle. The create queues it in the same
+transaction as the app row, instance, server builds and idempotency binding. The database-only worker does
+not claim it. Without the app runner the API offers no apps and accepts no app creates.
+
 `pve.server.create/v1` builds one Proxmox server whose create answered `202`
 ([api.md](api.md#a-server-create-answers-202-proxmox), `cloud_server_job_pve.go`). The
 request queues it in the transaction that writes the server's row in `BUILD` and the

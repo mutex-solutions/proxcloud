@@ -227,7 +227,7 @@ func (g *Guest) Listen(addrs ...string) {
 }
 
 // guestPath matches an absolute path of the guest's in a script: one that starts a word.
-var guestPath = regexp.MustCompile(`(^|[\s=<>("':])/(etc|run|proc|var|usr/local|usr/sbin)/`)
+var guestPath = regexp.MustCompile(`(^|[\s=<>("':])/(etc|run|opt|proc|var|usr/local|usr/sbin)/`)
 
 // Script is a script with the guest's paths pointed at this guest.
 func (g *Guest) Script(script string) string {

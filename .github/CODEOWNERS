@@ -13,5 +13,8 @@
 # the Packer templates, the build and export scripts, and their tests.
 /images/ @hiento09 @dinhlongviolin1 @Minh141120
 
+# App scripts run as root in a project's guest.
+/apps/ @hiento09 @dinhlongviolin1 @Minh141120
+
 # This file: a change of the owners is reviewed by the owners.
 /.github/CODEOWNERS @hiento09 @dinhlongviolin1 @Minh141120

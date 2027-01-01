@@ -1,0 +1,50 @@
+schema: 1
+name: mail-server
+version: 1.2.3
+title: Mail server
+summary: Send and receive mail for one domain.
+stability: preview
+needs: [mail]
+form:
+  - {key: domain, type: domain, label: Domain, required: true}
+  - {key: mode, type: choice, label: Delivery, options: [local, relay], default: local}
+  - {key: relay, type: hostname, label: Relay, required: true, showIf: {key: mode, equals: [relay]}}
+  - {key: auth, type: secret, label: Relay password, required: true, for: [smtp], showIf: {key: mode, equals: relay}}
+  - {key: owner, type: email, label: Owner, default: "admin@${form.domain}"}
+  - {key: admins, type: emails, label: Contacts}
+  - {key: quota, type: number, label: Quota, default: 10}
+  - {key: archive, type: boolean, label: Archive, default: false}
+  - {key: home, type: url, label: Home}
+  - {key: site-name, type: text, label: Site, pattern: '^[A-Z].*$'}
+  - {key: notice, type: note, label: "Mail for ${form.domain}"}
+generated:
+  - {key: signing, type: rsa2048, for: [smtp]}
+  - {key: login, type: password, for: [inbox]}
+  - {key: peer, type: key32, for: [smtp, inbox]}
+  - {key: token, type: token, for: [inbox]}
+roles:
+  - name: smtp
+    image: debian-13
+    size: {vcpu: 1, memoryMiB: 1024, diskGiB: 10}
+    public: true
+    certificate: true
+    timeoutMinutes: 15
+    allow: [{from: inbox, protocol: tcp, port: 587}]
+  - name: inbox
+    image: debian-13
+    size: {vcpu: 1, memoryMiB: 1024, diskGiB: 10}
+    public: true
+    certificate: true
+    timeoutMinutes: 15
+    allow: [{from: smtp, protocol: tcp, port: 24}]
+dns:
+  - {name: "smtp.${form.domain}", type: A, value: "${role.smtp.publicIp}"}
+  - {name: "mail.${form.domain}", type: A, value: "${role.inbox.publicIp}"}
+  - {name: "relay.${form.domain}", type: CNAME, value: "${form.relay}"}
+  - {name: "_imap._tcp.${form.domain}", type: SRV, value: "0 1 993 mail.${form.domain}"}
+  - {name: "${form.domain}", type: MX, value: "10 smtp.${form.domain}"}
+  - {name: "key._domainkey.${form.domain}", type: TXT, value: "v=DKIM1; k=rsa; p=${generated.signing.public}"}
+finish:
+  links: [{label: Inbox, url: "https://mail.${form.domain}/"}]
+  logins: [{label: User, user: "${form.owner}", password: login}]
+  notes: ["Mail for ${form.domain} on ${role.smtp.privateIp}"]

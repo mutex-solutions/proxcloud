@@ -1,0 +1,84 @@
+#!/bin/sh
+set -eu
+. /etc/proxcloud-app/env
+
+export DEBIAN_FRONTEND=noninteractive
+n=0
+until apt-get update; do
+    n=$((n + 1))
+    [ "$n" -lt 30 ] || exit 1
+    sleep 10
+done
+apt-get -o DPkg::Lock::Timeout=600 install -y valkey-server unattended-upgrades
+
+address=$ROLE_SERVER_PRIVATE_IP
+if [ -z "$address" ]; then
+    # A single private role may be on DHCP. This is a route lookup, not a connection.
+    route=$(ip -4 route get 192.0.2.1)
+    address=$(printf '%s\n' "$route" | awk '{ for (i=1; i<NF; i++) if ($i == "src") { print $(i+1); exit } }')
+fi
+case "$address" in ''|*[!0-9.]*) exit 1;; esac
+memory=$(awk '/^MemTotal:/ { printf "%d", $2 / 2; exit }' /proc/meminfo)
+test "$memory" -gt 0
+password=$(cat /etc/proxcloud-app/secrets/password)
+case "$password" in ''|*[!a-zA-Z0-9]*) exit 1;; esac
+hash=$(printf '%s' "$password" | sha256sum)
+unset password
+
+case "$APP_ID" in ''|*[!a-z0-9-]*) exit 1;; esac
+data=/var/lib/valkey/$APP_ID
+test ! -L "$data"
+if [ ! -e "$data" ]; then
+    install -d -m 0700 -o valkey -g valkey "$data"
+fi
+test -d "$data"
+test "$(stat -c '%U:%G:%a' "$data")" = valkey:valkey:700
+
+umask 077
+marker="# Managed by ProxCloud: $APP_ID"
+publish() {
+    path=$1
+    tmp=$(mktemp "$path.XXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    cat > "$tmp"
+    chgrp "$2" "$tmp"
+    chmod 640 "$tmp"
+    test ! -L "$path"
+    if [ -e "$path" ]; then
+        test -f "$path"
+        grep -Fxq "$marker" "$path"
+        mv -T "$tmp" "$path"
+    else
+        ln -T "$tmp" "$path"
+    fi
+    rm -f "$tmp"
+    trap - EXIT
+}
+
+publish /etc/valkey/proxcloud-app.conf valkey <<EOF
+$marker
+bind 127.0.0.1 $address
+port 6379
+protected-mode yes
+dir $data
+appendonly yes
+maxmemory ${memory}kb
+user default reset on #${hash%% *} ~* &* +@all
+EOF
+
+mkdir -p -m 0755 /etc/systemd/system/valkey-server.service.d
+publish /etc/systemd/system/valkey-server.service.d/proxcloud-app.conf root <<EOF
+$marker
+# The private address can arrive late at a boot. Valkey exits without it, so wait for it and keep trying.
+[Unit]
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+[Service]
+RestartSec=2
+ExecStart=
+ExecStart=/usr/bin/valkey-server /etc/valkey/proxcloud-app.conf --supervised systemd --daemonize no
+EOF
+systemctl daemon-reload
+systemctl enable valkey-server
+systemctl restart valkey-server

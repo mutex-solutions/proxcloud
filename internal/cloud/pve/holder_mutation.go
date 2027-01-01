@@ -115,8 +115,9 @@ func (s *Service) holderStop(ctx context.Context, project string, vm *ClusterRes
 	return s.holderTask(ctx, p, s.HolderBudgets.defaults().Config, func(q context.Context) (UPID, error) { return s.C.StopVM(q, vm.Node, vm.VMID) })
 }
 
-// holderDelete destroys vm with destroy: DeleteVM for a server, DeleteVMConfigDisks for a holder. A holder is made without
-// a disk, so it can get a number under which a volume stands that is not the portal's (PassOver); that volume stays.
+// holderDelete destroys vm with destroy: DeleteVM for a server, DeleteVMConfigDisks for a holder and under
+// WithServerIdentity. A holder is made without a disk, so it can get a number under which a volume stands that is not the
+// portal's (PassOver); that volume stays.
 func (s *Service) holderDelete(ctx context.Context, project string, vm *ClusterResource, destroy func(ctx context.Context, node string, vmid int) (UPID, error), check func(VMConfig) error) error {
 	p, err := s.holderProofForChecked(ctx, project, "delete", vm, check)
 	if err != nil {
@@ -189,6 +190,9 @@ func (s *Service) deleteFencedServer(ctx context.Context, project string, vm *Cl
 		return err
 	}
 	destroy := s.C.DeleteVM
+	if ctx.Value(serverIdentityKey{}) != nil {
+		destroy = s.C.DeleteVMConfigDisks
+	}
 	if mediaStateOf(cfg) > 0 {
 		// Firmware is part of this VM, never a retained data volume. Never
 		// sweep other files merely because they share the VM number.

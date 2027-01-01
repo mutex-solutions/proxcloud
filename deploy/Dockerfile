@@ -15,6 +15,7 @@ RUN go mod download || { sleep 10; go mod download; } || { sleep 20; go mod down
 COPY cmd ./cmd
 COPY internal ./internal
 COPY pkg ./pkg
+COPY apps ./apps
 COPY deploy/seed ./deploy/seed
 COPY deploy/embed.go ./deploy/
 COPY deploy/platform ./deploy/platform

@@ -696,12 +696,26 @@ over this table (not the filter DSL).
 | `serviceId` | string FK → `externalService` | source provider |
 | `externalId` | string | backing resource id: VMID (server, template), lease id (rented physical server), `volid` (volume), vnet name (network), firewall group (security group), bucket name, project id (container registry), zone name with the final dot (DNS zone on PowerDNS), `<zone id>/<projectId>` (DNS zone at Cloudflare) |
 | `userId` | string FK → `users` | for user-scoped resources (keypairs) |
-| `type` | string | `SERVER`, `BAREMETAL_SERVER` (a rented physical server, from its delivery to its return or the fault of its port: the shape of a `SERVER` with the machine class as flavor; no virtual machine quota), `VOLUME`, `IMAGE`, `KEYPAIR`, `NETWORK`, `SECURITY_GROUP`, `FLOATING_IP`, `LOAD_BALANCER`, `BUCKET`, `SHARE`, `DNS_ZONE`, `KUBERNETES_CLUSTER`, `DATABASE_CLUSTER`, `SANDBOX`, `SANDBOX_SNAPSHOT`, `FUNCTION`, `REGISTRY` (what the project has stored in a container registry: `{usedBytes, measuredAt, sizes: [{at, gb}]}`, `sizes` being the changes of the billed size in the last 7 days, one row per project and registry), `RUNNER_POOL` (the quota a GitHub runner pool holds: `{name, minIdle, servers, vcpus, ramMb, diskGb}` of its maximum), `RUNNER_STANDBY` (one billed window of an active pool, archived when it ends: `{name, poolId, flavorId, minIdle, vcpus, ramMb, diskGb}`, the size being that of one VM; no quota) |
+| `type` | string | `SERVER`, `BAREMETAL_SERVER` (a rented physical server, from its delivery to its return or the fault of its port: the shape of a `SERVER` with the machine class as flavor; no virtual machine quota), `VOLUME`, `IMAGE`, `KEYPAIR`, `NETWORK`, `SECURITY_GROUP`, `FLOATING_IP`, `LOAD_BALANCER`, `APP`, `BUCKET`, `SHARE`, `DNS_ZONE`, `KUBERNETES_CLUSTER`, `DATABASE_CLUSTER`, `SANDBOX`, `SANDBOX_SNAPSHOT`, `FUNCTION`, `REGISTRY` (what the project has stored in a container registry: `{usedBytes, measuredAt, sizes: [{at, gb}]}`, `sizes` being the changes of the billed size in the last 7 days, one row per project and registry), `RUNNER_POOL` (the quota a GitHub runner pool holds: `{name, minIdle, servers, vcpus, ramMb, diskGb}` of its maximum), `RUNNER_STANDBY` (one billed window of an active pool, archived when it ends: `{name, poolId, flavorId, minIdle, vcpus, ramMb, diskGb}`, the size being that of one VM; no quota) |
 | `region`, `availabilityZone` | string | placement |
 | `data` | object | type-specific resource detail. Of a DNS zone at Cloudflare: `zone {name, status (ACTIVE, PENDING, NO_ACCESS), nameservers, backend: "cloudflare", zoneId, credentialId → dnsCredential}`; a project has one such row for each `zoneId` |
 | `pausedBySuspension` | bool | a suspension walk paused this VM and no resume has read it back yet; a resume touches only these. A sync keeps it |
 | `createdAt` | time | immutable (set on insert) |
 | `updatedAt` | time | optimistic-lock compare key |
+
+### `APP` resources and app tables
+
+An `APP` cloud row has external ID `app-<12 hex digits>`. `data.app` holds the name, version, public
+form values, networks, role sizes and server row IDs, status, progress and outstanding tasks. It has no
+price or quota of its own. Its servers, disks and public addresses count as usual.
+
+- `app_offer`, keyed by manifest name, records `enabled`, `updatedAt` and `by`. A missing row means off.
+- `app_bundle`, keyed by the SHA-256 digest of the compressed archive, stores `name`, `version` and the
+  base64 archive. Installs of the same content share one immutable copy across releases.
+- `app_instance`, keyed by the app ID, links `projectId`, `serviceId`, `rowId` and `bundle`. It keeps the
+  caller, run and certificate renewal progress, DNS replacement choices and consumed one-time keys.
+  `form` (secret fields), `generated` and `log` are sealed separately with `keyId` and authenticated
+  against the project, app and field. They never enter the cloud row or its history.
 
 ### `cloudResourceHistory`
 A soft-delete archive: when a cached resource is removed, a history row is

@@ -1,0 +1,71 @@
+#!/bin/sh
+set -eu
+. /etc/proxcloud-app/env
+
+if [ "$APP_REASON" != certificate ]; then
+    export DEBIAN_FRONTEND=noninteractive
+    # The dpkg timeout does not cover the package list lock held by apt-daily.
+    n=0
+    until apt-get update; do
+        n=$((n + 1))
+        [ "$n" -lt 30 ] || exit 1
+        sleep 10
+    done
+    apt-get -o DPkg::Lock::Timeout=600 install -y nginx curl unattended-upgrades
+
+    site=/var/www/site
+    test ! -L "$site"
+    umask 022
+    mkdir -p "$site"
+    first=$(find "$site" -mindepth 1 -print -quit)
+    if [ -z "$first" ]; then
+        (set -C; printf '%s\n' '<!doctype html><title>Welcome</title><h1>Your site is ready.</h1>' > "$site/index.html")
+    fi
+
+    conf=/etc/nginx/conf.d/proxcloud-app.conf
+    tmp=$(mktemp -d "$conf.XXXXXX")
+    trap 'rm -f "$tmp/new" "$tmp/next"; rmdir "$tmp"' EXIT
+    umask 077
+    cat > "$tmp/new" <<EOF
+# Managed by ProxCloud: $APP_ID
+server_names_hash_bucket_size 512;
+server {
+    listen 80;
+    server_name $FORM_HOSTNAME;
+    return 301 https://$FORM_HOSTNAME\$request_uri;
+}
+server {
+    listen 443 ssl;
+    server_name $FORM_HOSTNAME;
+    ssl_certificate /etc/proxcloud-app/tls/fullchain.pem;
+    ssl_certificate_key /etc/proxcloud-app/tls/privkey.pem;
+    root /var/www/site;
+    index index.html;
+}
+EOF
+    # Keep both versions until nginx has checked the complete configuration.
+    test ! -L "$conf"
+    if [ -e "$conf" ]; then
+        test -f "$conf"
+        grep -Fxq "# Managed by ProxCloud: $APP_ID" "$conf"
+        ln "$conf" "$tmp/old"
+        ln "$tmp/new" "$tmp/next"
+        mv -T "$tmp/next" "$conf"
+    else
+        ln -T "$tmp/new" "$conf"
+    fi
+    if ! nginx -t; then
+        test "$conf" -ef "$tmp/new"
+        if [ -e "$tmp/old" ]; then
+            mv -T "$tmp/old" "$conf"
+        else
+            rm "$conf"
+        fi
+        exit 1
+    fi
+    rm -f "$tmp/old"
+    systemctl enable --now nginx
+else
+    nginx -t
+fi
+systemctl reload nginx

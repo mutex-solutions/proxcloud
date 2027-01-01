@@ -6,7 +6,7 @@ const image = (name: string) => path.resolve("public/docs-img", `${name}.png`)
 
 // These are test-only API fixtures. No application DOM or feature controls are fabricated.
 // All visible data is synthetic; only the actual current React components render it.
-async function demo(page: Page, extra: "default" | "billing" | "invites" = "default") {
+async function demo(page: Page, extra: "default" | "billing" | "invites" | "apps" = "default") {
   await page.clock.setFixedTime(new Date("2026-11-10T10:00:00Z"))
   await page.addInitScript(() => localStorage.setItem("proxcloud.theme", "light"))
   await page.goto("/")
@@ -48,7 +48,7 @@ async function demo(page: Page, extra: "default" | "billing" | "invites" = "defa
       { id: "standard", name: "standard", displayName: "SSD", default: true, extra_specs: { class: "standard", bootDisk: true } },
       { id: "capacity", name: "capacity", displayName: "Capacity HDD", extra_specs: { class: "capacity", bootDisk: false } },
     ]
-    const knownReads = [/^\/project$/, /^\/organizations$/, /^\/organizations\/self-service$/, /^\/project-invites\/mine$/, /^\/project-invites\/[^/]+$/, /^\/init\/[^/]+$/, /^\/features$/, /^\/project\/[^/]+\/(?:resource-types|service|public-networks|quota-usage|gpu-capacity|billing|cost-info)$/, /^\/project\/[^/]+\/cloud\/[^/]+$/, /^\/bill\/[^/]+(?:\/cost-info)?$/, /^\/savings-plans$/, /^\/savings-contracts\/[^/]+(?:\/[^/]+\/eligible)?$/, /^\/billing-profile(?:\/countries)?$/, /^\/payment\/[^/]+\/gateway$/, /^\/card\/[^/]+$/, /^\/flavor-categories$/, /^\/groups\/flavors$/, /^\/groups\/images$/, /^\/image-groups$/, /^\/image-categories$/]
+    const knownReads = [/^\/project$/, /^\/organizations$/, /^\/organizations\/self-service$/, /^\/project-invites\/mine$/, /^\/project-invites\/[^/]+$/, /^\/init\/[^/]+$/, /^\/features$/, /^\/project\/[^/]+\/(?:resource-types|service|public-networks|quota-usage|gpu-capacity|billing|cost-info|apps|baremetal)$/, /^\/project\/[^/]+\/cloud\/[^/]+$/, /^\/bill\/[^/]+(?:\/cost-info)?$/, /^\/savings-plans$/, /^\/savings-contracts\/[^/]+(?:\/[^/]+\/eligible)?$/, /^\/billing-profile(?:\/countries)?$/, /^\/payment\/[^/]+\/gateway$/, /^\/card\/[^/]+$/, /^\/flavor-categories$/, /^\/groups\/flavors$/, /^\/groups\/images$/, /^\/image-groups$/, /^\/image-categories$/]
     const safeCollections = new Set(["LIST_FLAVORS", "PUBLIC_IMAGES", "LIST_VOLUME_TYPES", "LIST_TYPES"])
     const safeActions = new Set(["LIST_SECURITY_GROUPS", "LIST_EVENTS", "LIST_BACKUPS", "LIST_RULES", "GET_SERVERS", "LIST_OBJECTS", "GET_SETTINGS", "IS_BUCKET_PUBLIC"])
     setMockHandler(async (requestPath: string, opts: { method?: string; body?: any }) => {
@@ -56,13 +56,14 @@ async function demo(page: Page, extra: "default" | "billing" | "invites" = "defa
       const method = (opts.method ?? (opts.body === undefined ? "GET" : "POST")).toUpperCase()
       if (method === "GET" && pathname === "/project-invites/documentation-invitation") return { data: { email: "dev@example.com", projectId: "prj-aurora", projectName: "docs-demo", expiresAt: "2026-11-17T10:00:00Z" } }
       if (method === "GET" && /^\/init\//.test(pathname)) return { data: { ...platform.uiMenu, features: { "svc-proxmox-1": ["serverSnapshots", "volumeRetype"] } } }
-      if (method === "GET" && /^\/project\/[^/]+\/public-networks$/.test(pathname)) return { data: [] }
+      if (method === "GET" && /^\/project\/[^/]+\/public-networks$/.test(pathname)) return { data: variant === "apps" ? [{ id: "demo-public", name: "demo-public" }] : [] }
       if (method === "POST" && /^\/project\/[^/]+\/cloud\/action$/.test(pathname)) {
         const action = opts.body?.action
         if (!safeCollections.has(action)) { console.error("[docs-capture] refused unknown collection action"); throw new ApiError(403, 403, "Documentation capture refused unknown action") }
         if (action === "LIST_VOLUME_TYPES" || action === "LIST_TYPES") return { data: { result: types } }
+        // The check of an app's form (src/mocks/handlers/apps.ts) orders flv-small.
         if (action === "LIST_FLAVORS") return { data: { result: [
-          { externalId: "demo-small", data: { id: "demo-small", name: "s1-small", vcpus: 1, ram: 2048, disk: 20 } },
+          { externalId: variant === "apps" ? "flv-small" : "demo-small", data: { id: "demo-small", name: "s1-small", vcpus: 1, ram: 2048, disk: 20 } },
           { externalId: "demo-medium", data: { id: "demo-medium", name: "s1-medium", vcpus: 2, ram: 4096, disk: 40 } },
         ] } }
         if (action === "PUBLIC_IMAGES") return { data: { result: [{ id: "debian-13", name: "Debian 13", os_distro: "debian", min_disk: 3, status: "active" }, { id: "ubuntu-2404", name: "Ubuntu 24.04", os_distro: "ubuntu", min_disk: 3, status: "active" }] } }
@@ -74,6 +75,8 @@ async function demo(page: Page, extra: "default" | "billing" | "invites" = "defa
         // Read-only list endpoint; fixtures return PVE-shaped resources.
       } else if (method === "POST" && /^\/project\/[^/]+\/cloud\/action$/.test(pathname)) {
         // Collection reads validated above.
+      } else if (method === "POST" && /^\/(?:pricing\/[^/]+\/service\/[^/]+\/types|project\/[^/]+\/apps\/check)$/.test(pathname)) {
+        // A price preview and the check of an app's form change nothing.
       } else if (method === "POST" && /^\/user$/.test(pathname)) {
         return { data: {} }
       } else if (!(method === "GET" && knownReads.some((pattern) => pattern.test(pathname)))) {
@@ -141,6 +144,17 @@ test("capture a synthetic pending project invitation", async ({ page }) => {
   await expect(page.getByText("docs-demo", { exact: true })).toBeVisible()
   await page.evaluate(() => document.fonts.ready)
   await page.screenshot({ path: image("join-project-accept"), animations: "disabled", caret: "hide" })
+})
+
+test("capture the form to install an app", async ({ page }) => {
+  await demo(page, "apps")
+  await open(page, `${project}/apps/new/web-server`)
+  await page.getByLabel("Name", { exact: true }).fill("demo-site")
+  await page.getByLabel("Site address").fill("www.example.org")
+  await page.getByLabel("Site address").blur()
+  await expect(page.getByText("A record www.example.org", { exact: true })).toBeVisible()
+  await expect(page.getByText("Total", { exact: true })).toBeVisible()
+  await capture(page, "app-install")
 })
 
 test("recapture existing client documentation images with synthetic current PVE UI", async ({ page }) => {

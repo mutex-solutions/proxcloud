@@ -87,6 +87,8 @@ func (h *Handler) pveCreate(w http.ResponseWriter, r *http.Request, u *user.User
 	client := r.Context()
 	r = r.WithContext(context.WithoutCancel(client))
 	switch reqType {
+	case cloud.TypeApp:
+		h.pveCreateApp(w, r, u, proj, es, data)
 	case cloud.TypeServer:
 		h.pveCreateServer(w, r, u, proj, es, data)
 	case cloud.TypeKeypair:
@@ -1829,8 +1831,10 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 			return true
 		}
 	}
-	if action == "INVOKEACTION" {
-		action = strings.ToUpper(strAny(data["action"]))
+	action = cloudActionName(action, data)
+	if herr := h.appGuard(ctx, es, proj, cr, action); herr != nil {
+		h.fail(w, herr)
+		return true
 	}
 	if (cr.Type == cloud.TypeServer || cr.Type == cloud.TypeVolume) && !isRebuildRead(action) {
 		vms := h.rebuildVMs(ctx, cr, strAny(data["serverId"]))
@@ -2638,9 +2642,22 @@ func displayName(v any, what string) (string, *httpx.HTTPError) {
 // create failed, answers its 409 (pendingServerErr): it has no VM yet.
 func (h *Handler) pveServerRef(r *http.Request, proj *Project, es *externalservice.ExternalService, ref string) (string, *httpx.HTTPError) {
 	ctx := r.Context()
-	cr := h.projectRow(ctx, proj, cloud.TypeServer, ref)
-	if cr == nil {
-		return ref, h.ambiguousVMID(r, proj, es, ref)
+	if ref == "" {
+		return "", nil
+	}
+	cr, err := h.cloud.FindByID(ctx, ref)
+	if err != nil {
+		return "", errAppsUnreadable
+	}
+	// The only callers create an image or volume on this server, or attach a disk to it.
+	if !resourceOwnedBy(cr, proj.ID) || cr.Type != cloud.TypeServer {
+		if herr := h.ambiguousVMID(r, proj, es, ref); herr != nil {
+			return "", herr
+		}
+		if vm, err := strconv.Atoi(ref); err == nil {
+			ref = strconv.Itoa(vm)
+		}
+		return ref, h.appGuard(ctx, es, proj, &cloud.CloudResource{Type: cloud.TypeServer, ExternalID: ref}, "")
 	}
 	if cr.ServiceID == "" { // stored without a provider: it says no more than its number
 		if herr := h.ambiguousVMID(r, proj, es, cr.ExternalID); herr != nil {
@@ -2653,7 +2670,7 @@ func (h *Handler) pveServerRef(r *http.Request, proj *Project, es *externalservi
 	if cr.PendingCreate() {
 		return "", pendingServerErr(cr, false)
 	}
-	return cr.ExternalID, nil
+	return cr.ExternalID, h.appGuard(ctx, es, proj, cr, "")
 }
 
 // projectRow is the row ref names by its id when it is one of this type and project, nil otherwise.

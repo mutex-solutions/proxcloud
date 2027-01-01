@@ -352,7 +352,7 @@ class ReleaseLineTests(unittest.TestCase):
                 if "cache-to:" in line and not line.lstrip().startswith("#"):
                     seen += 1
                     self.assertIn("github.ref == 'refs/heads/main' && ", line, path.name)
-        self.assertEqual(seen, 5)
+        self.assertEqual(seen, 6)  # release image cache and five guest images
 
     def test_the_issues_of_a_red_run_name_their_branch(self):
         for name, job, title in (("test.yml", "nightly-issue", "test: the nightly run of ${{ github.ref_name }} fails"),

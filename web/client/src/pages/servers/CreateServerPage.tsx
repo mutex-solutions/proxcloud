@@ -33,7 +33,10 @@ import {
 } from "@/lib/hooks"
 import type { FlavorCategory, ImageGrouping } from "@/lib/hooks"
 import { DriverImageNote } from "./DriverImageNote"
-import { type BillingResource, HOURS_PER_MONTH, isDriverImage, monthlyPrice, priceError, pricesPending, projectImages as ownProjectImages, usePricePreview } from "./serverFields"
+import {
+  type BillingResource, type Flavor, HOURS_PER_MONTH, type VolumeType, flavorBillingResource, isDriverImage, monthlyPrice, priceError, pricesPending,
+  projectImages as ownProjectImages, useBulkAction, usePricePreview, volumeBillingResource,
+} from "./serverFields"
 import { fmtBytes, fmtGiB, fmtMiB, fmtMoney, fmtRate } from "@/lib/format"
 import { flavorIsFor, gpuCapacityViolations, gpuFromFlavor, serverQuotaViolations, volumeBatchQuotaViolations } from "@/lib/quota"
 import type { CloudResource, Location, QuotaMetric } from "@/lib/types"
@@ -101,59 +104,11 @@ function quotaLeft(metric?: QuotaMetric): number | undefined {
 }
 
 type TemplateImage = Record<string, any>
-type Flavor = {
-  externalId?: string
-  data?: {
-    id?: string
-    name?: string
-    vcpus?: number
-    ram?: number
-    disk?: number
-    ephemeral?: number
-    swap?: number
-    extra_specs?: Record<string, unknown>
-    gpuFor?: string[]
-  }
-}
 
-type VolumeType = {
-  id?: string; name: string; displayName?: string; default?: boolean
-  extra_specs?: { bootDisk?: boolean; class?: string }
-}
 type DiskDraft = { id: number; format: string; link: string; upload: boolean; file?: File; checksum: string }
 const newDisk = (id: number): DiskDraft => ({ id, format: "qcow2", link: "", upload: false, checksum: "" })
 
 type DataVolumeDraft = { id: number; sizeGiB: number; type: string }
-
-function flavorBillingResource(f: Flavor): BillingResource {
-  const gpu = gpuFromFlavor(f.data?.extra_specs)
-  const ram = f.data?.ram ?? 0
-  return {
-    resourceId: `flavor:${f.externalId}`,
-    resourceType: "instance",
-    values: {
-      instance_type: f.data?.name ?? f.externalId,
-      vcpus: f.data?.vcpus ?? 0,
-      ram_mb: ram,
-      ram_gb: Math.round((ram / 1024) * 100) / 100,
-      // The server boots from a volume, which is rated as a volume below.
-      root_disk_gb: 0,
-      gpu_model: gpu?.model ?? "",
-      gpu_count: gpu?.count ?? 0,
-    },
-  }
-}
-
-function volumeBillingResource(id: string, sizeGiB: number, type: VolumeType | undefined, typeName: string, bootable: boolean): BillingResource {
-  return {
-    resourceId: id,
-    resourceType: "volume",
-    values: {
-      size: sizeGiB, bootable, type: typeName, profile: typeName, storage_class: type?.extra_specs?.class ?? "",
-      status: "in-use",
-    },
-  }
-}
 
 function imageMinimumDisk(image?: TemplateImage): number {
   if (!image) return 1
@@ -166,21 +121,6 @@ function imageMinimumDisk(image?: TemplateImage): number {
 function rootDefaultDisk(flavor?: Flavor, image?: TemplateImage): number {
   const flavorDisk = Number(flavor?.data?.disk ?? 0)
   return Math.max(imageMinimumDisk(image), Number.isFinite(flavorDisk) ? flavorDisk : 0)
-}
-
-// Collection-level cloud action (POST /project/{pid}/cloud/action → {result}).
-function useBulkAction<T>(pid: string, scope: CloudScope | undefined, action: string) {
-  return useQuery({
-    queryKey: ["bulk-action", pid, action, scope?.serviceId, scope?.region],
-    queryFn: () =>
-      apiFetch<{ result?: T[] }>(`/project/${pid}/cloud/action`, {
-        method: "POST",
-        body: { action },
-        cloud: scope,
-      }),
-    enabled: !!pid && !!scope,
-    select: (d) => d?.result ?? [],
-  })
 }
 
 export default function CreateServerPage() {

@@ -108,6 +108,7 @@ const router = createBrowserRouter([
           <Route path="system/runners" element={lazyPage(() => import("@/pages/system/RunnersPage"))} />
           <Route path="system/catalog" element={lazyPage(() => import("@/pages/system/CatalogPage"))} />
           <Route path="system/pve-flavors" element={lazyPage(() => import("@/pages/system/PVEFlavorsPage"))} />
+          <Route path="system/apps" element={lazyPage(() => import("@/pages/system/AppsPage"))} />
           <Route path="system/templates" element={lazyPage(() => import("@/pages/system/TemplatesPage"))} />
           <Route path="system/integrations" element={lazyPage(() => import("@/pages/system/IntegrationsPage"))} />
           <Route path="system/configuration" element={lazyPage(() => import("@/pages/system/ConfigurationPage"))} />

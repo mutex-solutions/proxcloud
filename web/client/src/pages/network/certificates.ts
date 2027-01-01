@@ -13,6 +13,7 @@ export type TodoItem = {
   id: string; kind: string; title: string; state: "READY" | "WAITING" | "CONFLICT" | "ERROR"
   required?: boolean // false: only an option, nothing waits for it
   message?: string; values?: { label: string; value: string }[]; checkedAt?: string
+  replace?: string[] // what stands there now, when the API takes an agreement to replace exactly that
 }
 
 // A warning about a certificate, such as "Expires in 7 days", and what became of the mail about it.
@@ -90,7 +91,7 @@ export type CertificateOptions = {
 }
 
 // An API from before these routes has nothing of it. Any other error says nothing about what there is: no data, then.
-const orWhenOlder = <T>(none: T) => (e: unknown): T => {
+export const orWhenOlder = <T>(none: T) => (e: unknown): T => {
   if (e instanceof ApiError && e.status === 404) return none
   throw e
 }

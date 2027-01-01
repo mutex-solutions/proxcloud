@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query"
 import { apiFetch } from "@/lib/api"
+import { useAuth } from "@/lib/auth"
 import { useProject } from "@/lib/hooks"
 import type { Organization } from "@/lib/types"
 
@@ -16,4 +17,14 @@ export function useOrg(pid: string) {
   })
   const org = orgs.data?.find((o) => o.id === project?.organizationId) ?? orgs.data?.[0]
   return { org, isLoading: orgs.isLoading, error: orgs.error }
+}
+
+// Whether the person holds a permission on the project: as its owner, or by their role in the organization. Undefined until
+// that is known. Only to hide or explain a control: the API decides.
+export function useProjectRight(pid: string, key: string): boolean | undefined {
+  const sub = useAuth().user?.profile.sub
+  const { project } = useProject(pid)
+  const { org } = useOrg(pid)
+  if (project?.memberships?.some((m) => m.sub === sub && m.role === "OWNER")) return true
+  return project && org && holds(org.currentUserPermissions, key)
 }

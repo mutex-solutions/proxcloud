@@ -234,7 +234,7 @@ func isQuickAction(action string) bool {
 
 func isRebuildRead(action string) bool {
 	// Console ticket creation and operations on snapshots/backups are not reads.
-	return action == "REFRESH" || strings.HasPrefix(action, "GET_") || strings.HasPrefix(action, "LIST_") || strings.HasPrefix(action, "SHOW_") || strings.HasPrefix(action, "IS_")
+	return action == "REFRESH" || cloudReadAction(action)
 }
 
 func rebuildProviderError(err error) error {
