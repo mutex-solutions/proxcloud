@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"regexp"
 	"slices"
@@ -94,8 +95,25 @@ func ExpireBackups(ctx context.Context, cfg ObjectStoreConfig, baseBucket, proje
 	if err != nil && !notFound(err, "NoSuchLifecycleConfiguration") {
 		return fmt.Errorf("rustfs: read the lifecycle rules of %s: %w", bucket, err)
 	}
+	// Old folders are looked at for half of the time. A look that began by then may go on until a fifth is left, for the
+	// write: a slow store then still gets one done in each call. A folder without an answer counts as not empty: its rule
+	// stays, what was found is written, and a later call looks at it (backupRules asks in a new order each time).
+	checks, begin := ctx, func() bool { return true }
+	if end, ok := ctx.Deadline(); ok {
+		left := time.Until(end)
+		half := end.Add(-left / 2)
+		most, cancel := context.WithDeadline(ctx, end.Add(-left/5))
+		defer cancel()
+		checks, begin = most, func() bool { return time.Now().Before(half) }
+	}
 	next, open, err := backupRules(rules, folders, at, time.Now(), func(folder string) (bool, error) {
-		out, err := r.adminS3.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: &bucket, Prefix: &folder, MaxKeys: awsv2.Int32(1)})
+		if !begin() {
+			return true, ctx.Err()
+		}
+		out, err := r.adminS3.ListObjectsV2(checks, &s3.ListObjectsV2Input{Bucket: &bucket, Prefix: &folder, MaxKeys: awsv2.Int32(1)})
+		if checks.Err() != nil {
+			return true, ctx.Err()
+		}
 		if err != nil {
 			return false, fmt.Errorf("list %s: %w", folder, err)
 		}
@@ -185,20 +203,26 @@ func backupRules(rules string, folders []string, at, now time.Time, holds func(f
 	}
 	// What says how long old versions stay: the portal's rules as it wrote them, by their place, and what somebody decided.
 	ours, byHand := map[string]lifecycleRule{}, []lifecycleRule(nil)
-	for _, rule := range have.Rules {
-		if rule.Expiration != nil && rule.Expiration.Date != nil && strings.HasPrefix(rule.ID, deletedRule) {
-			day, err := time.Parse(time.RFC3339, *rule.Expiration.Date)
-			if err == nil && now.After(day) {
-				folder, _ := rule.place()
-				left, err := holds(folder)
-				if err != nil {
-					return "", "", err
-				}
-				if !left {
-					drop(rule)
-					continue
-				}
+	// In a new order each time: when holds runs out of time, folders that still have files do not always hide the same others.
+	over := map[int]bool{}
+	for _, i := range rand.Perm(len(have.Rules)) {
+		rule := have.Rules[i]
+		if rule.Expiration == nil || rule.Expiration.Date == nil || !strings.HasPrefix(rule.ID, deletedRule) {
+			continue
+		}
+		if day, err := time.Parse(time.RFC3339, *rule.Expiration.Date); err == nil && now.After(day) {
+			folder, _ := rule.place()
+			left, err := holds(folder)
+			if err != nil {
+				return "", "", err
 			}
+			over[i] = !left
+		}
+	}
+	for i, rule := range have.Rules {
+		if over[i] {
+			drop(rule)
+			continue
 		}
 		known[rule.ID] = true
 		id, place, _ := strings.Cut(rule.ID, ":")

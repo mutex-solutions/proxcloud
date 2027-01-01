@@ -71,6 +71,9 @@ add the integration for higher limits). A token cannot override a blocked or wit
   GitHub again. Removing it switches discovery back to public VM images. **Check now** bypasses the cache
   (`?refresh=1`, which needs `admin:service:manage`). The state of the integration (`GET …/template-updates/status`) is
   kept for one minute for the same integration and token.
+- **While GitHub cannot be reached**, or refuses the token, the page shows the error and turns off the VM and sandbox
+  tabs. Imported templates (with Publish, Withdraw and Delete) and the jobs do not need GitHub and stay usable.
+  **Check now** then asks for the state of the integration again.
 
 ## 2. Discovery (read-only)
 
@@ -141,6 +144,8 @@ and every `sandbox-<name>` a sandbox provider's template uses, the newest `<YYYY
 manifest with an image config, or an index with a `linux/amd64` image; artifacts refused). *Pinned* =
 templates whose image's last path segment is `sandbox-<name>` (the ghcr source or the
 `<registry>/library/` mirror), compared by digest. The page offers the exact `images.yaml` pin line.
+A provider without a template registry or a mirror account is listed too, but its **Update** is off and says why
+(`pinned[].mirrorRefusal`): a provider from **Managed services** runs the images of the release, which move with a release.
 
 ## 2a. The signed VM catalog and operator approval (v0.15.2, v0.15.3)
 

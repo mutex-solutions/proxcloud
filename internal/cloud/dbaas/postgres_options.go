@@ -264,6 +264,9 @@ func (s *Service) optionsCanChange(ctx context.Context, app map[string]any, proj
 		return conflict("All instances of this database must be ready on the same PostgreSQL image before its options change. Wait until they are, then try again")
 	}
 	if dig(values, "backup", "enabled") != true {
+		if !s.cfg.BacksUp(EnginePostgreSQL) {
+			return conflict("This location has no backup store, and the options change only on a database with a completed backup. Ask your platform operator")
+		}
 		return conflict("Turn backups on and wait until one is completed before you change the options of this database")
 	}
 	if err := s.noBackupRuns(ctx, projectID, dbID); err != nil {

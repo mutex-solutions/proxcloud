@@ -398,6 +398,18 @@ func TestOperatorGrantChangeRevoke(t *testing.T) {
 	s.want("root", http.MethodDelete, list+"/norow", "", 404, "norow")
 }
 
+// Who may give operators a role reads the roles to choose from, without admin:role:read. Who only sees the operators does not.
+func TestOperatorManagerReadsTheRoles(t *testing.T) {
+	s := newOperatorSite(t)
+	mustInsert(t, s.db, "adminRole", pgdoc.M{"name": "STAFF", "permissions": []string{"admin:permission:*"}})
+	mustInsert(t, s.db, "adminRole", pgdoc.M{"name": "LOOKS", "permissions": []string{"admin:permission:read"}})
+	s.role("kim", "STAFF")
+	s.role("lou", "LOOKS")
+	s.want("kim", http.MethodGet, "/admin/admin-roles", "", 200, `"STAFF"`)
+	s.want("kim", http.MethodPost, "/admin/admin-roles", `{"name":"MORE","permissions":["admin:permission:read"]}`, 403, "admin:role:")
+	s.want("lou", http.MethodGet, "/admin/admin-roles", "", 403, "admin:role:read")
+}
+
 // Every operator route asks for a permission: a role with one unrelated permission gets through none, and a role that only
 // reads writes nothing. The routes are those that are registered, so a new one is in this test by itself.
 func TestEveryAdminRouteAsksForAPermission(t *testing.T) {

@@ -7,3 +7,4 @@
 
 - **Keys of users deleted earlier end with the upgrade.** The API deletes them at its first start and logs how many. If a job still uses the key of a deleted user, give it a [project service account](../api.md#project-service-accounts) before you upgrade.
 - **A deleted user stays deleted.** If you manage logins in your own identity provider, someone you deleted here no longer comes back at their next sign-in. Create the user again with the same `sub` through the Admin API.
+- **Look through the user list once after the upgrade.** Someone you deleted before it, who used the portal again right after the delete, is back in the list and keeps the keys made since then. Delete them again.

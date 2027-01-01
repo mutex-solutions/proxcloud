@@ -837,7 +837,8 @@ Two paging shapes coexist under the `paging` field:
   `paging.limit` is then 50, or the number of rows when there are more. A value that is not a number, or a negative
   `offset`, is a `400`.
 - **Cursor list** — `paging: { limit, offset, total, nextMarker?, prevMarker? }`
-  (`CursorList`); pass the returned `nextMarker` back to page forward.
+  (`CursorList`); pass the returned `nextMarker` back as `after` to page forward, and `prevMarker` as `before` to go back
+  to the page right before this one, where the route takes it.
 
 ### Route groups
 

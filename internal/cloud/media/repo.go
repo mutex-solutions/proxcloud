@@ -165,7 +165,7 @@ func (r *Repo) RecoveryPage(ctx context.Context, after, volume string, now time.
 			pgdoc.M{"stageVolume": volume, "stagedFor": pgdoc.M{"$exists": true}})
 	}
 	var rows []Row
-	err := r.col.Find(ctx, pgdoc.M{"id": pgdoc.M{"$gt": after}, "$or": work}, &rows, pgdoc.Sort(pgdoc.Asc("id")), pgdoc.Limit(limit))
+	err := r.col.Find(ctx, pgdoc.M{"id": pgdoc.M{"$gt": after}, "$or": work}, &rows, pgdoc.Sort(pgdoc.Asc("_id")), pgdoc.Limit(limit))
 	return rows, err
 }
 

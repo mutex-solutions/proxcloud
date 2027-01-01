@@ -33,6 +33,8 @@ type ProviderView struct {
 	Error     string
 	// Sandbox template images (sandbox providers only): template name → image ref.
 	SandboxImages map[string]string
+	// MirrorRefusal is why the portal cannot copy an image to this sandbox provider, "" when it can.
+	MirrorRefusal string
 }
 
 // Service is the admin-facing façade.
@@ -487,7 +489,7 @@ func MergeInstalled(d *Discovery, providers []ProviderView) {
 				if !ok || name != row.Name {
 					continue
 				}
-				row.Pinned = append(row.Pinned, PinnedSandbox{ServiceID: p.ID, ServiceName: p.Name, Template: tpl, Image: img, Digest: dig})
+				row.Pinned = append(row.Pinned, PinnedSandbox{ServiceID: p.ID, ServiceName: p.Name, Template: tpl, Image: img, Digest: dig, MirrorRefusal: p.MirrorRefusal})
 				if row.Latest != nil && dig != row.Latest.Digest {
 					row.UpdateAvailable = true
 				}

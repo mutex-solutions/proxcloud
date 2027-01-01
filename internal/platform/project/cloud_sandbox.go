@@ -589,12 +589,16 @@ func (h *Handler) sandboxAction(w http.ResponseWriter, r *http.Request, proj *Pr
 	var (
 		live map[string]any
 		err  error
+		asOf = time.Now().UTC() // from before the read of live
 	)
 	switch action {
 	case "SET_TIMEOUT":
-		live, err = ss.SetTimeout(r.Context(), proj.ID, cr.ExternalID, seconds)
+		live, err = h.moveSandboxEnd(r.Context(), es.ID, proj.ID, cr.ExternalID, func(ctx context.Context) (map[string]any, error) {
+			return ss.SetTimeout(ctx, proj.ID, cr.ExternalID, seconds)
+		})
 	case "SET_NETWORK":
 		if err = ss.SetNetwork(r.Context(), proj.ID, cr.ExternalID, network); err == nil {
+			asOf = time.Now().UTC()
 			live, err = ss.GetSandbox(r.Context(), proj.ID, cr.ExternalID)
 		}
 	default:
@@ -608,14 +612,55 @@ func (h *Handler) sandboxAction(w http.ResponseWriter, r *http.Request, proj *Pr
 		h.sandboxFail(w, err)
 		return true
 	}
-	cr.Data = live
-	now := time.Now().UTC()
-	cr.UpdatedAt = &now
-	if _, err := h.cloud.Update(r.Context(), cr); err != nil {
-		slog.Warn("sandbox: cache update after action", "sandbox", cr.ExternalID, "err", err)
+	cr.Data, cr.UpdatedAt = live, &asOf
+	if action != "SET_TIMEOUT" { // that one has written the row
+		if _, err := h.cloud.Update(r.Context(), cr); err != nil {
+			slog.Warn("sandbox: cache update after action", "sandbox", cr.ExternalID, "err", err)
+		}
 	}
 	httpx.OK(w, map[string]any{"result": *cr})
 	return true
+}
+
+// endLockWait is how long a call waits for others that move the end of the same sandbox.
+const endLockWait = 30 * time.Second
+
+// moveSandboxEnd runs move, which changes the end of a sandbox, and writes what the cluster answered to the sandbox's row.
+// Calls for one sandbox run one after another, on all replicas: billing reads the end from the row when the sandbox is
+// gone, so the row has to get the ends in the order in which the cluster got them. A caller that leaves stops neither.
+func (h *Handler) moveSandboxEnd(ctx context.Context, serviceID, projectID, id string, move func(context.Context) (map[string]any, error)) (live map[string]any, err error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*endLockWait)
+	defer cancel()
+	err = h.underSandboxLock(ctx, h.cloud.DB(), "sandbox-end:"+serviceID+":"+projectID+":"+id, endLockWait, func(ctx context.Context) error {
+		if live, err = move(ctx); err != nil {
+			return err
+		}
+		if err := h.saveSandboxEnd(ctx, serviceID, projectID, id, live); err != nil {
+			slog.Warn("sandbox: cache update after its end was moved", "sandbox", id, "err", err)
+		}
+		return nil
+	})
+	return live, err
+}
+
+// saveSandboxEnd writes live to the row of a sandbox that still has one. A refresh can write the row at the same moment, or
+// with a clock that is ahead: what it read is not newer than live, so the write is tried again on top of it.
+func (h *Handler) saveSandboxEnd(ctx context.Context, serviceID, projectID, id string, live map[string]any) error {
+	for range 5 {
+		row, err := h.cloud.FindByServiceIDAndExternalID(ctx, serviceID, id)
+		if err != nil || row == nil || row.ProjectID != projectID || row.Data["status"] == sandbox.StatusDeleted {
+			return err
+		}
+		asOf := time.Now().UTC()
+		if row.UpdatedAt != nil && row.UpdatedAt.After(asOf) {
+			asOf = *row.UpdatedAt
+		}
+		row.Data, row.UpdatedAt = live, &asOf
+		if saved, err := h.cloud.Update(ctx, row); err != nil || saved != nil {
+			return err
+		}
+	}
+	return errors.New("the row changes all the time")
 }
 
 // sandboxExec runs one command in the sandbox (EXEC action). `cmd` is a shell string run with
@@ -685,9 +730,9 @@ func (h *Handler) sandboxExec(w http.ResponseWriter, r *http.Request, proj *Proj
 		h.sandboxFail(w, err)
 	default:
 		// The exec ran, so the sandbox is Ready: record it now (runningSince) rather than at the next read.
+		asOf := time.Now().UTC()
 		if live, err := ss.GetSandbox(r.Context(), proj.ID, cr.ExternalID); err == nil {
-			now := time.Now().UTC()
-			cr.Data, cr.UpdatedAt = live, &now
+			cr.Data, cr.UpdatedAt = live, &asOf
 			if _, err := h.cloud.Update(r.Context(), cr); err != nil {
 				slog.Warn("sandbox: cache update after exec", "sandbox", cr.ExternalID, "err", err)
 			}

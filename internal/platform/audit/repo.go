@@ -126,7 +126,7 @@ func (r *Repo) Query(ctx context.Context, f Filter, after, before string, limit 
 		}
 		hasMore := len(docs) > limit
 		if hasMore {
-			docs = docs[len(docs)-limit:] // keep the `limit` closest to the cursor
+			docs = docs[:limit] // ascending: the extra row is the last one, farthest from the cursor
 		}
 		reverse(docs)
 		f.redact(docs)

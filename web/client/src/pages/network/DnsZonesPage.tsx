@@ -19,7 +19,7 @@ import {
 import { apiFetch } from "@/lib/api"
 import { createOnce } from "@/lib/create-key"
 import { timeAgo } from "@/lib/format"
-import { useCloudList, useLocations, useProjectId } from "@/lib/hooks"
+import { NO_PROVIDER_HINT, useCloudList, useLocations, useProjectId } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
 import { useOnChange } from "@/lib/use-on-change"
 
@@ -57,7 +57,8 @@ export default function DnsZonesPage() {
   const pid = useProjectId()
   const qc = useQueryClient()
   const { data, isLoading, refetch, isFetching } = useCloudList(pid, "DNS_ZONE")
-  const locations = useLocations(pid).data ?? []
+  const { data: attached, isSuccess } = useLocations(pid)
+  const locations = attached ?? []
   // A dns-hosted location makes no zone: it connects one with a token.
   const serving = locations.filter((l) => l.resourceTypes?.includes("DNS_ZONE"))
   const location = serving.find((l) => l.provider !== "dns-hosted")
@@ -233,7 +234,7 @@ export default function DnsZonesPage() {
         }
       />
       {rows.length === 0 && !isLoading ? (
-        <EmptyState icon={Globe} title="No DNS zones" hint={connects && !location ? "A domain you have at Cloudflare can be connected with the API. The guide DNS zones says how." : "Create a zone for a domain you own."} />
+        <EmptyState icon={Globe} title="No DNS zones" hint={isSuccess && !serving.length ? NO_PROVIDER_HINT : connects && !location ? "A domain you have at Cloudflare can be connected with the API. The guide DNS zones says how." : "Create a zone for a domain you own."} />
       ) : (
         <DataTable columns={columns} data={rows} isLoading={isLoading} />
       )}

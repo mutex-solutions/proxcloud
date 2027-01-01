@@ -682,20 +682,24 @@ const contextUploads = "sandbox_context_uploads"
 // contextUpload is one upload in progress: the bytes it may store count for its project until it ends, at Until at the
 // latest.
 type contextUpload struct {
-	ID        string    `json:"id,omitempty"`
-	ProjectID string    `json:"projectId"`
-	Bytes     int64     `json:"bytes"`
-	Until     time.Time `json:"until"`
+	ID         string    `json:"id,omitempty"`
+	ProjectID  string    `json:"projectId"`
+	TemplateID string    `json:"templateId"`
+	Bytes      int64     `json:"bytes"`
+	Until      time.Time `json:"until"`
 }
+
+// errTemplateDeleting: a context stored now would outlive its template.
+var errTemplateDeleting = e2bStatusErr{http.StatusConflict, "the template is being deleted"}
 
 // errTooManyContexts: the project has maxContextUploads uploads in progress.
 var errTooManyContexts = fmt.Errorf("the project already uploads %d build contexts; wait until one has ended", maxContextUploads)
 
 // reserveContext takes want bytes (0 or less = unknown: all that one context may still have) out of the project's cap
 // for an upload, or returns nil when they do not fit. The caller stores nothing after Until and then calls
-// releaseContext. Uploads of one project are checked one after another; one that waits its turn holds no database
-// session, so that many of them leave the lock sessions to other work.
-func (h *Handler) reserveContext(ctx context.Context, bs *buildStore, projectID string, want int64) (*contextUpload, error) {
+// releaseContext. A template that is being deleted takes no upload. Uploads of one project are checked one after
+// another; one that waits its turn holds no database session, so that many of them leave the lock sessions to other work.
+func (h *Handler) reserveContext(ctx context.Context, bs *buildStore, projectID, templateID string, want int64) (*contextUpload, error) {
 	db := h.sbTemplates.DB()
 	uploads := db.C(contextUploads)
 	var out *contextUpload
@@ -726,12 +730,22 @@ func (h *Handler) reserveContext(ctx context.Context, bs *buildStore, projectID 
 		if want > 0 {
 			limit = want
 		}
-		up := &contextUpload{ProjectID: projectID, Bytes: limit, Until: now.Add(contextUploadTime)}
-		if up.ID, err = uploads.InsertOne(ctx, up); err != nil {
+		up := &contextUpload{ProjectID: projectID, TemplateID: templateID, Bytes: limit, Until: now.Add(contextUploadTime)}
+		// The template's row is locked, as freezeTemplateDeletion does: its deletion sees this upload, or this sees the deletion.
+		err = db.WithTx(ctx, func(tc context.Context) error {
+			var t sandboxTemplateDoc
+			if found, err := h.sbTemplates.GetForUpdate(tc, templateID, &t); err != nil {
+				return err
+			} else if !found || t.Deleting {
+				return errTemplateDeleting
+			}
+			up.ID, err = uploads.InsertOne(tc, up)
 			return err
+		})
+		if err == nil {
+			out = up
 		}
-		out = up
-		return nil
+		return err
 	}
 	for deadline := time.Now().Add(contextLockWait); ; {
 		if err := db.WithTryAdvisoryLock(ctx, "sandbox-context:"+projectID, check); err != nil || checked {
@@ -757,18 +771,30 @@ func (h *Handler) releaseContext(ctx context.Context, up *contextUpload) {
 	}
 }
 
-// deletePrefix removes a template's contexts (best effort; at most one listing page).
-func (bs *buildStore) deletePrefix(ctx context.Context, prefix string) {
-	out, err := bs.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: &bs.bucket, Prefix: &prefix})
-	if err != nil {
-		slog.Warn("e2b: list template contexts", "prefix", prefix, "err", err)
-		return
-	}
-	for _, o := range out.Contents {
-		if _, err := bs.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &bs.bucket, Key: o.Key}); err != nil {
-			slog.Warn("e2b: delete template context", "key", awsv2.ToString(o.Key), "err", err)
+// deletePrefix removes a template's contexts, each page of the listing before the next is read: what ends it early, an
+// error or the end of ctx, leaves less for the next try. A bucket that is not there holds none.
+func (bs *buildStore) deletePrefix(ctx context.Context, prefix string) error {
+	var failed error
+	p := s3.NewListObjectsV2Paginator(bs.client, &s3.ListObjectsV2Input{Bucket: &bs.bucket, Prefix: &prefix})
+	for p.HasMorePages() {
+		page, err := p.NextPage(ctx)
+		var gone *s3types.NoSuchBucket
+		if errors.As(err, &gone) {
+			return nil
+		}
+		if err != nil {
+			return errors.Join(failed, fmt.Errorf("list template contexts: %w", err))
+		}
+		for _, o := range page.Contents {
+			if _, err := bs.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &bs.bucket, Key: o.Key}); err != nil && failed == nil {
+				failed = fmt.Errorf("delete template context %s: %w", awsv2.ToString(o.Key), err)
+			}
+			if err := ctx.Err(); err != nil {
+				return errors.Join(failed, err)
+			}
 		}
 	}
+	return failed
 }
 
 var filesHashRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{8,128}$`)
@@ -786,6 +812,10 @@ func (h *Handler) e2bTemplateFile(w http.ResponseWriter, r *http.Request) {
 	t, err := h.loadTemplate(r.Context(), c.templates(), chi.URLParam(r, "templateID"))
 	if err != nil || t == nil {
 		e2bErr(w, http.StatusNotFound, "template not found")
+		return
+	}
+	if t.Deleting {
+		e2bFail(w, errTemplateDeleting)
 		return
 	}
 	hash := chi.URLParam(r, "hash")
@@ -914,7 +944,11 @@ func (h *Handler) e2bTemplateUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	var up *contextUpload
 	if err == nil {
-		up, err = h.reserveContext(r.Context(), bs, t.ProjectID, r.ContentLength)
+		up, err = h.reserveContext(r.Context(), bs, t.ProjectID, t.ID, r.ContentLength)
+	}
+	if errors.Is(err, errTemplateDeleting) {
+		e2bFail(w, err)
+		return
 	}
 	if errors.Is(err, errTooManyContexts) {
 		e2bErr(w, http.StatusTooManyRequests, err.Error())
@@ -1490,6 +1524,12 @@ func (h *Handler) e2bTemplateDelete(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// errContextRunning: an upload that began before the deletion can still store a file, until it ends or its time is up.
+var errContextRunning = e2bStatusErr{http.StatusServiceUnavailable, "an upload of a build context for this template has not ended; delete the template again later"}
+
+// errContextsLeft: the build storage still holds files of a template that is being deleted.
+var errContextsLeft = e2bStatusErr{http.StatusServiceUnavailable, "the build storage did not delete all files of the template; delete it again"}
+
 // deleteTemplate removes a template's build pods, its contexts and its record, and ends a snapshot's storage billing.
 // Its images go with the next registry prune (nothing references them any more).
 func (h *Handler) deleteTemplate(ctx context.Context, ss *sandbox.Service, t *sandboxTemplateDoc) error {
@@ -1535,7 +1575,18 @@ func (h *Handler) deleteTemplate(ctx context.Context, ss *sandbox.Service, t *sa
 		}
 	}
 	if bs, err := buildStorage(ss.Config()); !ss.Config().Import.Managed && err == nil {
-		bs.deletePrefix(ctx, t.ProjectID+"/"+t.ID+"/")
+		// Asked before the listing: an upload that ends in between is in it.
+		running, err := h.sbTemplates.DB().C(contextUploads).Exists(ctx, pgdoc.M{"projectId": t.ProjectID, "templateId": t.ID, "until": pgdoc.M{"$gt": time.Now().UTC()}})
+		if err != nil {
+			return err
+		}
+		if err := bs.deletePrefix(ctx, t.ProjectID+"/"+t.ID+"/"); err != nil { // the frozen record stays, for the next try
+			slog.Warn("e2b: delete template", "template", t.ID, "err", err)
+			return errContextsLeft
+		}
+		if running {
+			return errContextRunning
+		}
 	}
 	_, err := h.sbTemplates.DeleteOne(ctx, pgdoc.M{"_id": t.ID, "projectId": t.ProjectID})
 	return err

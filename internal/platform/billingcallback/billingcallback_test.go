@@ -30,12 +30,13 @@ type recordingNotifier struct {
 	key  string
 	to   []string
 	vars map[string]any
+	skip bool // no gateway, or the template is off
 	err  error
 }
 
-func (r *recordingNotifier) SendTemplate(_ context.Context, key string, to []string, vars map[string]any) error {
+func (r *recordingNotifier) TrySendTemplate(_ context.Context, key string, to []string, vars map[string]any) (bool, error) {
 	r.key, r.to, r.vars = key, to, vars
-	return r.err
+	return !r.skip && r.err == nil, r.err
 }
 
 func mount(t *testing.T, h *Handler) *httptest.Server {
@@ -172,27 +173,35 @@ func TestNotify(t *testing.T) {
 	}
 }
 
-// TestNotifyFailureIsNotAnError: mail is best-effort. A send failure must report sent=false with a
-// 200, never a 5xx — the engine must not retry or roll back a billing state change because an
+// TestNotifyFailureIsNotAnError: mail is best-effort. A send failure, and a mail that went nowhere, must report sent=false
+// with a 200, never a 5xx — the engine must not retry or roll back a billing state change because an
 // email bounced.
 func TestNotifyFailureIsNotAnError(t *testing.T) {
-	n := &recordingNotifier{err: fmt.Errorf("smtp down")}
-	srv := mount(t, New(nil, nil, n, testToken, nil))
-
-	resp := post(t, srv, "/internal/v1/notify", testToken, `{"key":"k","to":["a@b.c"]}`)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (mail failures must not be errors)", resp.StatusCode)
-	}
-	var env struct {
-		Data struct {
-			Sent bool `json:"sent"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
-		t.Fatal(err)
-	}
-	if env.Data.Sent {
-		t.Error("sent should be false when the mailer failed")
+	for name, c := range map[string]struct {
+		n    *recordingNotifier
+		sent bool
+	}{
+		"sent":    {&recordingNotifier{}, true},
+		"failed":  {&recordingNotifier{err: fmt.Errorf("smtp down")}, false},
+		"skipped": {&recordingNotifier{skip: true}, false},
+	} {
+		srv := mount(t, New(nil, nil, c.n, testToken, nil))
+		resp := post(t, srv, "/internal/v1/notify", testToken, `{"key":"k","to":["a@b.c"]}`)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: status = %d, want 200 (mail failures must not be errors)", name, resp.StatusCode)
+		}
+		var env struct {
+			Data struct {
+				Sent   bool   `json:"sent"`
+				Reason string `json:"reason"`
+			} `json:"data"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
+			t.Fatal(err)
+		}
+		if env.Data.Sent != c.sent || (env.Data.Reason == "") != c.sent {
+			t.Errorf("%s: %+v, want sent %v", name, env.Data, c.sent)
+		}
 	}
 }
 

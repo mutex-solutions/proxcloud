@@ -938,9 +938,14 @@ type AdminRoleDto struct {
 
 // adminRoles returns the roles (ADMIN_ROLE_READ): the 5 built-in roles PLUS
 // the custom roles persisted in the `adminRole` collection (created via POST /admin-roles from the
-// admin UI). Both are emitted as customAdminRoleDto (a superset of AdminRoleDto's fields).
+// admin UI). Both are emitted as customAdminRoleDto (a superset of AdminRoleDto's fields). Who may give operators a role
+// (admin:permission:manage) reads the list too: it is what they choose from.
 func (h *Handler) adminRoles(w http.ResponseWriter, r *http.Request) {
-	if !h.require(w, r, "admin:role:read") {
+	_, granted, _, err := h.adminContext(r)
+	if httpx.WriteError(w, err) {
+		return
+	}
+	if missingPerm(granted, []string{adminPermissionManagePerm}) != "" && !h.require(w, r, "admin:role:read") {
 		return
 	}
 	names := []string{"SUPER_ADMIN", "ADMIN", "SUPPORT", "BILLING_ADMIN", "VIEWER"}

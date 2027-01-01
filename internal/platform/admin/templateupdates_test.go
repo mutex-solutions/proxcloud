@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
@@ -396,5 +397,31 @@ func TestTemplateUpdatesErrHidesInternalErrors(t *testing.T) {
 		if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.want) || strings.Contains(w.Body.String(), "192.0.2.5") {
 			t.Errorf("%s: %d %s, want %d %q", tc.name, w.Code, w.Body, tc.status, tc.want)
 		}
+	}
+}
+
+// The console greys out the update of a sandbox image with the text the API would refuse it with.
+func TestMirrorRefusal(t *testing.T) {
+	mirrored := sandbox.Config{TemplateRegistry: "registry.example.invalid/library"}
+	mirrored.RegistryMirror.Password = "x"
+	noAccount := sandbox.Config{TemplateRegistry: "registry.example.invalid/library"}
+	for name, c := range map[string]struct {
+		cfg    sandbox.Config
+		status int
+		text   string
+	}{
+		"images of the release": {sandbox.Config{}, http.StatusBadRequest, "no template registry"},
+		"no mirror account":     {noAccount, http.StatusConflict, "no registry mirror account"},
+		"a mirror":              {mirrored, 0, ""},
+	} {
+		if status, text := mirrorRefusal(c.cfg); status != c.status || !strings.Contains(text, c.text) || (text == "") != (c.text == "") {
+			t.Errorf("%s: %d %q", name, status, text)
+		}
+	}
+	d := &templateupdates.Discovery{Sandbox: []templateupdates.SandboxRow{{Name: "base"}}}
+	image := map[string]string{"base": "ghcr.io/mutex-solutions/sandbox-base:v1@sha256:" + strings.Repeat("a", 64)}
+	templateupdates.MergeInstalled(d, []templateupdates.ProviderView{{ID: "release", SandboxImages: image, MirrorRefusal: "no"}, {ID: "mirror", SandboxImages: image}})
+	if p := d.Sandbox[0].Pinned; len(p) != 2 || p[0].MirrorRefusal != "no" || p[1].MirrorRefusal != "" {
+		t.Errorf("pinned %+v", p)
 	}
 }

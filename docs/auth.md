@@ -109,7 +109,8 @@ keeps the role with the actor of each change and of each job they run.
 **Give a role.** Name the person by the e-mail address or the ID of their account in the operator realm. The account does
 not have to exist yet. An address is matched when they sign in, and from then on the row belongs to that account, also
 after its address changes. Without `@`, enter the account ID, not a username or display name. Use the ID if people can
-change their own address in the realm.
+change their own address in the realm. It takes `admin:permission:manage`, which also reads the list of roles to choose
+from (`GET /api/v1/admin/admin-roles`).
 
 Keep one grant per person. If the list has one for the account ID and one for the address, both stay and only one of them
 applies. Revoke both to end the person's access.
@@ -303,7 +304,10 @@ address gets a new `sub` and starts with nothing. Without an identity service ac
 and a person who was deleted cannot come back under the same `sub` until you create the user again with
 `POST /admin-api/v1/users` and that `sub`.
 
-At every start the API also ends the credentials of people who were deleted before v0.20.0.
+At every start the API also ends the credentials of people who were deleted before v0.20.0. Before that version, somebody
+whose session had not expired could use the portal again right after the delete. They then have a user row again and keep
+the keys they made since. They look like everybody else, so the API does not end these: look through the user list after the
+upgrade, and delete again whoever should not be there.
 
 **Removed from an organization or project.** A personal access token keeps working for what the person may still do, and
 no more, from the next request. Project tokens, sandbox keys and registry tokens of a project they can no longer use are

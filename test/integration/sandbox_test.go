@@ -50,6 +50,10 @@ type sbxCluster struct {
 	// noBuildNamespace makes a list of pods in the build namespace answer as a managed platform's cluster does: its
 	// sandbox chart makes no such namespace, and the portal's identity holds no right outside the namespaces it bound.
 	noBuildNamespace bool
+	// after runs once, when a read ("get") or a patch ("patch") of a sandbox has its answer and before the caller sees it.
+	after map[string]func()
+	// lostReads is how many of the next reads of a sandbox get no answer.
+	lostReads int
 	// nodes replaces the one roomy node ListNodes answers (nil = the default), for the capacity tests.
 	nodes []map[string]any
 }
@@ -134,9 +138,27 @@ func (c *sbxCluster) ApplyCR(_ context.Context, _, _, plural string, obj map[str
 	}
 	return nil
 }
+
+// stall runs the test's function for a call that was just answered. It is deferred before the unlock, so the function may
+// use the cluster.
+func (c *sbxCluster) stall(call string) {
+	c.mu.Lock()
+	f := c.after[call]
+	delete(c.after, call)
+	c.mu.Unlock()
+	if f != nil {
+		f()
+	}
+}
+
 func (c *sbxCluster) GetCR(_ context.Context, _, _, _, ns, name string) (map[string]any, error) {
+	defer c.stall("get")
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.lostReads > 0 {
+		c.lostReads--
+		return nil, errors.New("connection reset")
+	}
 	obj := c.crs[ns+"/"+name]
 	if obj == nil {
 		return nil, nil
@@ -153,6 +175,7 @@ func (c *sbxCluster) DeleteCR(_ context.Context, _, _, _, ns, name string) error
 	return nil
 }
 func (c *sbxCluster) MergePatchCR(_ context.Context, _, _, _, ns, name string, patch map[string]any) (map[string]any, error) {
+	defer c.stall("patch")
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	obj := c.crs[ns+"/"+name]

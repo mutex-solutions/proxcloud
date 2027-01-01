@@ -111,7 +111,10 @@ func TestE2BSandboxAuditEvents(t *testing.T) {
 // The templates and snapshots of a project: the start of a build, a snapshot, the names and tags, and the delete.
 func TestSandboxTemplateAuditEvents(t *testing.T) {
 	f, _, key := newTemplateFixture(t)
-	bucket := httptest.NewServer(http.NotFoundHandler()) // the delete looks for the build contexts of the template
+	bucket := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { // the delete looks for the build contexts of the template
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte("<Error><Code>NoSuchBucket</Code></Error>"))
+	}))
 	defer bucket.Close()
 	if _, err := f.db.C("externalService").SetByID(t.Context(), "sbx", pgdoc.M{"config.sandbox.buildStorage.endpoint": bucket.URL}, nil); err != nil {
 		t.Fatal(err)

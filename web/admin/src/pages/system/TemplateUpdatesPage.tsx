@@ -66,7 +66,7 @@ export type VMLine = {
   latestWithdrawn?: Withdrawal
 }
 type SandboxCandidate = { name: string; package: string; tag: string; digest: string; createdAt: string; reference: string }
-type PinnedSandbox = { serviceId: string; serviceName: string; template: string; image: string; digest: string }
+type PinnedSandbox = { serviceId: string; serviceName: string; template: string; image: string; digest: string; mirrorRefusal?: string }
 type SandboxRow = { name: string; latest?: SandboxCandidate; skipped?: Skipped[]; pinned: PinnedSandbox[]; updateAvailable: boolean }
 type Discovery = {
   vm: VMLine[]
@@ -202,6 +202,9 @@ export default function TemplateUpdatesPage() {
     enabled: vmReady,
     retry: false,
   })
+  const checking = disc.isFetching || (!vmReady && status.isFetching)
+  // Imported templates and jobs come from this site, so they stay when GitHub cannot be reached.
+  const shownTab = !vmReady && (tab === "vm" || tab === "sandbox") ? "imported" : !configured && tab === "sandbox" ? "vm" : tab
   // The signed catalog reader works without the GitHub integration.
   const catalog = useTemplateCatalog(refresh)
   const history = useQuery({
@@ -239,8 +242,8 @@ export default function TemplateUpdatesPage() {
         description="Newer VM templates and sandbox images published on GitHub Packages, compared with what this site runs."
         actions={
           canManage && (
-            <Button variant="outline" disabled={!vmReady || disc.isFetching} onClick={() => setRefresh((n) => n + 1)}>
-              {disc.isFetching ? "Checking…" : "Check now"}
+            <Button variant="outline" disabled={checking} onClick={() => (vmReady ? setRefresh((n) => n + 1) : void status.refetch())}>
+              {checking ? "Checking…" : "Check now"}
             </Button>
           )
         }
@@ -252,10 +255,10 @@ export default function TemplateUpdatesPage() {
 
       <NvidiaImagesCard canManage={canManage} />
 
-      {vmReady && (
-        <Tabs value={!configured && tab === "sandbox" ? "vm" : tab} onValueChange={setTab} className="mt-4">
+      {status.data && (
+        <Tabs value={shownTab} onValueChange={setTab} className="mt-4">
           <TabsList>
-            <TabsTrigger value="vm">VM templates</TabsTrigger>
+            <TabsTrigger value="vm" disabled={!vmReady}>VM templates</TabsTrigger>
             <TabsTrigger value="imported">Imported templates</TabsTrigger>
             <TabsTrigger value="sandbox" disabled={!configured}>Sandbox templates</TabsTrigger>
             <TabsTrigger value="history">Jobs</TabsTrigger>
@@ -360,9 +363,10 @@ function GitHubCard({ status, loading }: { status?: Status; loading: boolean }) 
           </Alert>
         ) : status.error || !status.configured ? (
           <Alert variant="destructive">
-            <AlertTitle>The GitHub token does not work</AlertTitle>
+            <AlertTitle>GitHub could not be checked</AlertTitle>
             <AlertDescription>
-              {status.error || "The saved token could not be read"}. Replace it under <Link to="/system/integrations" className="underline">Integrations</Link>.
+              {status.error || "The saved token could not be read"}. Imported templates and jobs still work. Use Check now to try again. If the
+              token has expired or was revoked, replace it under <Link to="/system/integrations" className="underline">Integrations</Link>.
             </AlertDescription>
           </Alert>
         ) : (
@@ -888,6 +892,8 @@ function SandboxTab({ rows, loading, state, enabled, canManage, onUpdate, onRoll
                         const job = latestJob(r.name, serviceId)
                         const phase = sandboxPhase(st, job)
                         const busy = !!job && !["succeeded", "failed"].includes(job.step)
+                        const refusal = r.pinned.find((p) => p.serviceId === serviceId)?.mirrorRefusal
+                        const why = !enabled ? "Not enabled on this site" : !canManage ? "Needs admin:service:manage" : refusal
                         return (
                           <div key={serviceId} className="space-y-1 text-xs">
                             {providers.length > 1 && <div className="text-muted-foreground">{serviceName}</div>}
@@ -900,13 +906,13 @@ function SandboxTab({ rows, loading, state, enabled, canManage, onUpdate, onRoll
                             )}
                             <div className="flex gap-2">
                               {r.latest && (
-                                <Button size="sm" variant={r.updateAvailable ? "default" : "outline"} disabled={!enabled || !canManage || busy}
-                                  title={!enabled ? "Not enabled on this site" : !canManage ? "Needs admin:service:manage" : busy ? "An update of this image is running" : undefined}
+                                <Button size="sm" variant={r.updateAvailable ? "default" : "outline"} disabled={!!why || busy}
+                                  title={why ?? (busy ? "An update of this image is running" : undefined)}
                                   onClick={() => onUpdate(r, serviceId)}>Update…</Button>
                               )}
                               {st?.pin?.previous && (
-                                <Button size="sm" variant="outline" disabled={!enabled || !canManage || busy}
-                                  title={!enabled ? "Not enabled on this site" : !canManage ? "Needs admin:service:manage" : undefined}
+                                <Button size="sm" variant="outline" disabled={!!why || busy}
+                                  title={why}
                                   onClick={() => onRollback(st)}>Rollback…</Button>
                               )}
                               {st?.pin && (

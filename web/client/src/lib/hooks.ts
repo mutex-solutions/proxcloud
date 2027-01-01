@@ -165,6 +165,10 @@ export function useLocationSwitch(pid: string, base?: string, rowId?: string, ty
   }
 }
 
+// The hint of an empty page whose kind of resource no attached provider makes: a project gets no provider by itself that the
+// site added after it.
+export const NO_PROVIDER_HINT = "This project has no provider for this yet. Ask your platform operator to attach one."
+
 // Locations (one per attached cloud service × region) — the cloud-call scope
 // (x-service-id / x-region-id headers) comes from here.
 export function useLocations(pid: string, { all, ...options }: { all?: boolean; retryOnMount?: boolean } = {}) {

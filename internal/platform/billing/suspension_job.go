@@ -3,6 +3,9 @@ package billing
 import (
 	"context"
 	"log/slog"
+	"math"
+	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -26,7 +29,7 @@ type SuspensionJob struct {
 	balance  *BalanceService
 	now      func() time.Time
 	log      *slog.Logger
-	notifier Notifier
+	notifier WarningNotifier
 	audit    *audit.Service
 	clouds   CloudSuspender
 }
@@ -38,8 +41,8 @@ func NewSuspensionJob(repo *Repo, log *slog.Logger) *SuspensionJob {
 	return &SuspensionJob{repo: repo, balance: NewBalanceService(repo), now: func() time.Time { return time.Now().UTC() }, log: log}
 }
 
-// SetNotifier wires the email hook (suspend/resume notifications). Nil → notifications skipped.
-func (j *SuspensionJob) SetNotifier(n Notifier) { j.notifier = n }
+// SetNotifier wires the email hook (warnings, suspend/resume notifications). Nil → notifications skipped.
+func (j *SuspensionJob) SetNotifier(n WarningNotifier) { j.notifier = n }
 
 // SetAudit wires the SYSTEM audit trail (auditSystem CREATE/NOTIFY/SUSPEND/UNSUSPEND on the
 // SUSPENSION resource, ORGANIZATION context). Nil → no audit events.
@@ -60,6 +63,15 @@ type CloudSuspender interface {
 	SuspendBillingProfileClouds(ctx context.Context, billingProfileID string) error
 	ResumeBillingProfileClouds(ctx context.Context, billingProfileID string) error
 	FinishResumes(ctx context.Context) error
+}
+
+// warningTime is the longest that one warning takes: the mail service gives a mail 30 seconds, also when the pass ends before.
+const warningTime = 30 * time.Second
+
+// mayWarn says whether one more warning fits into what is left of warnFor, and leaves as much again to suspend.
+func mayWarn(ctx context.Context, warnFor time.Duration) bool {
+	end, limited := ctx.Deadline()
+	return warnFor >= warningTime && (!limited || time.Until(end) >= 2*warningTime)
 }
 
 func (j *SuspensionJob) SetCloudSuspender(cs CloudSuspender) { j.clouds = cs }
@@ -136,13 +148,20 @@ func (j *SuspensionJob) ExecuteDunning(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	// Warnings take at most half of the time that is left, and none begins that could take longer (mayWarn), so that a mail
+	// server that hangs never keeps a profile from its suspension. In a new order each time, so that it is not always the same profiles whose warning has to wait.
+	warnFor := time.Duration(math.MaxInt64)
+	if end, ok := ctx.Deadline(); ok {
+		warnFor = time.Until(end) / 2
+	}
+	rand.Shuffle(len(profiles), func(i, j int) { profiles[i], profiles[j] = profiles[j], profiles[i] })
 	suspended := 0
 	for i := range profiles {
 		// isNotReseller: a reseller profile is never auto-suspended.
 		if profiles[i].Reseller != nil && profiles[i].Reseller.Enabled {
 			continue
 		}
-		did, err := j.executeBillingProfile(ctx, global, &profiles[i], baseCurrency, now)
+		did, err := j.executeBillingProfile(ctx, global, &profiles[i], baseCurrency, now, &warnFor)
 		if err != nil {
 			j.log.Error("dunning failed for billing profile", "id", profiles[i].ID, "err", err)
 			continue
@@ -241,8 +260,9 @@ func resumeClouds(ctx context.Context, clouds CloudSuspender, id string, log *sl
 	}
 }
 
-// executeBillingProfile runs the suspension evaluation for one profile.
-func (j *SuspensionJob) executeBillingProfile(ctx context.Context, global *pricing.BillingAutomaticSuspensionConfig, profile *BillingProfile, baseCurrency string, now time.Time) (bool, error) {
+// executeBillingProfile runs the suspension evaluation for one profile. warnFor is how long the pass may still wait for the
+// mails of warnings.
+func (j *SuspensionJob) executeBillingProfile(ctx context.Context, global *pricing.BillingAutomaticSuspensionConfig, profile *BillingProfile, baseCurrency string, now time.Time, warnFor *time.Duration) (bool, error) {
 	cfg := j.suspensionConfigFor(global, profile)
 	if cfg == nil || !cfg.Enabled {
 		return false, nil
@@ -275,25 +295,38 @@ func (j *SuspensionJob) executeBillingProfile(ctx context.Context, global *prici
 		// create → auditSystem(CREATE, ORGANIZATION).
 		j.auditEvent(audit.ActionCreate, proc.ID, profile, map[string]any{"suspensionType": cfg.Type})
 	}
-	// Before-suspension dunning: mark + send each not-yet-sent notification whose limit has been
-	// crossed (setSentAt/setBalance → save → notifyCustomerBeforeSuspension).
-	if n := pricing.MarkNotificationsToSend(cfg, proc.Notifications, dueAts, balance, now); n > 0 {
-		if ok, err := j.repo.setSuspension(ctx, proc, pgdoc.M{"notifications": proc.Notifications}); err != nil || !ok {
-			return false, err
-		}
+	// Before-suspension dunning: send + mark each not-yet-sent notification whose limit has been crossed. One that did not go
+	// out (no mail gateway, the template switched off, a relay that failed, no time left for it) is not marked, and the next
+	// pass tries it again.
+	notifications := slices.Clone(proc.Notifications)
+	if n := pricing.MarkNotificationsToSend(cfg, notifications, dueAts, balance, now); n > 0 && mayWarn(ctx, *warnFor) {
 		template := "notify_customer_before_suspension" // DUE_DATE
 		if cfg.Type == pricing.SuspensionTypeBalance {
 			template = "notify_customer_before_suspension_balance"
 		}
-		notify(ctx, j.notifier, template, profile, map[string]any{
-			"fullName": profileFullName(profile), "balance": balance.StringFixed(2),
-			"currency": baseCurrency, "unpaidInvoices": len(dueAts),
-		})
-		// auditSystem(NOTIFY, ORGANIZATION, {balance, unpaidInvoices, notificationsSent, suspensionType}).
-		j.auditEvent(audit.ActionNotify, proc.ID, profile, map[string]any{
-			"balance": balance.StringFixed(2), "unpaidInvoices": len(dueAts),
-			"notificationsSent": n, "suspensionType": cfg.Type,
-		})
+		sent := false
+		if to := Recipients(profile); j.notifier != nil && len(to) > 0 {
+			began := time.Now()
+			sent, _ = j.notifier.TrySendTemplate(ctx, template, to, map[string]any{ // the mail service logs a failure
+				"fullName": profileFullName(profile), "balance": balance.StringFixed(2),
+				"currency": baseCurrency, "unpaidInvoices": len(dueAts),
+			})
+			*warnFor -= time.Since(began)
+		}
+		if sent {
+			ok, err := j.repo.setSuspension(ctx, proc, pgdoc.M{"notifications": notifications})
+			if err != nil {
+				return false, err
+			}
+			// auditSystem(NOTIFY, ORGANIZATION, {balance, unpaidInvoices, notificationsSent, suspensionType}).
+			j.auditEvent(audit.ActionNotify, proc.ID, profile, map[string]any{
+				"balance": balance.StringFixed(2), "unpaidInvoices": len(dueAts),
+				"notificationsSent": n, "suspensionType": cfg.Type,
+			})
+			if !ok { // an operator suspended the profile during the mail
+				return false, nil
+			}
+		}
 	}
 	if cfg.SuspendedAt != nil && suspensionEligible(profile, cfg, *cfg.SuspendedAt, balance, dueAts, now) {
 		return j.suspend(ctx, proc, profile, balance, baseCurrency)

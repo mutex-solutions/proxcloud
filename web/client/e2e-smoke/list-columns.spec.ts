@@ -93,3 +93,36 @@ test("the buttons at the end of a row stay in their column", async ({ page }) =>
   await page.goto("/p/p1/dns")
   expect(await outside(page, /shop/)).toEqual([])
 })
+
+const shown = (page: Page) => page.locator('[data-slot="data-table-desktop"]')
+
+// The VMs of load balancers are not in the list, and a page of the API can hold nothing else. The older servers are behind it.
+test("servers: a first page of load balancers alone leads on to the older servers", async ({ page }) => {
+  const vm = (id: string, server: object) => ({ id, ...at, projectId: "p1", externalId: id, type: "SERVER", createdAt: "2026-01-01T00:00:00Z", data: { server: { status: "ACTIVE", ...server } } })
+  await open(page, "/", "proxmox", {})
+  await page.route(`${API}/project/p1/resource?type=SERVER*`, (route) => {
+    if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers: CORS })
+    return route.fulfill({ headers: CORS, json: route.request().url().includes("after=m1")
+      ? { data: [vm("v1", { name: "orders" })], paging: {} }
+      : { data: Array.from({ length: 50 }, (_, i) => vm(`lb${i}`, { name: `lb-${i}`, loadBalancerId: "l1" })), paging: { nextMarker: "m1" } } })
+  })
+  await page.goto("/p/p1/servers")
+  const more = page.getByRole("button", { name: "Load more" })
+  await expect(more).toBeVisible()
+  await expect(page.getByText("No servers yet")).toHaveCount(0)
+  await more.click()
+  await expect(shown(page).getByRole("row", { name: /orders/ })).toBeVisible()
+  await expect(page.getByText("1 server loaded · end")).toBeVisible()
+})
+
+// The menu has every kind of resource of the site. A project that none of its providers makes one for says whom to ask.
+for (const [path, button] of [["object-storage", "Create bucket"], ["file-shares", "Create share"]]) {
+  test(`${path}: a project without a provider for it says whom to ask`, async ({ page }) => {
+    await open(page, `/p/p1/${path}`, "proxmox", {
+      "/project/p1/resource-types": [{ ...at, provider: "proxmox", resourceTypes: ["SERVER"] }], BUCKET: [], SHARE: [],
+    })
+    await expect(page.getByText("This project has no provider for this yet. Ask your platform operator to attach one.")).toBeVisible()
+    await expect(page.getByRole("button", { name: button })).toHaveCount(1) // the one of the page's head
+    await expect(page.getByRole("button", { name: button })).toBeDisabled()
+  })
+}

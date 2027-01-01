@@ -331,8 +331,8 @@ func TestDeletingProjectRefusesWrites(t *testing.T) {
 		before := e.project(t, "p1")
 		_, rename := e.svc.Rename(ctx, "owner", "p1", "after")
 		_, add := e.svc.AddMember(ctx, "p1", "new", project.RoleMember, nil)
-		_, remove := e.svc.RemoveMember(ctx, "p1", "mia", nil)
-		_, role := e.svc.UpdateMemberRole(ctx, "p1", "mia", project.RoleOwner, nil)
+		_, _, remove := e.svc.RemoveMember(ctx, "p1", "mia", nil)
+		_, _, role := e.svc.UpdateMemberRole(ctx, "p1", "mia", project.RoleOwner, nil)
 		for what, err := range map[string]error{"rename": rename, "add member": add, "remove member": remove, "member role": role} {
 			if !errors.Is(err, project.ErrProjectDeleting) {
 				t.Errorf("%s: %s = %v", status, what, err)

@@ -1368,12 +1368,12 @@ func (h *Handler) removeUserFromProject(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	sub := r.URL.Query().Get("sub")
-	p, err := h.svc.RemoveMember(r.Context(), proj.ID, sub, h.policy.OwnerCheck(u.Sub))
+	p, was, err := h.svc.RemoveMember(r.Context(), proj.ID, sub, h.policy.OwnerCheck(u.Sub))
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	h.memberAudit(r.Context(), u, p, audit.ActionRemoveMember, sub, proj.memberRole(sub), "")
+	h.memberAudit(r.Context(), u, p, audit.ActionRemoveMember, sub, was, "")
 	answerProject(w, p)
 }
 
@@ -1393,11 +1393,11 @@ func (h *Handler) updateProjectMemberRole(w http.ResponseWriter, r *http.Request
 		return
 	}
 	sub := chi.URLParam(r, "sub")
-	p, err := h.svc.UpdateMemberRole(r.Context(), proj.ID, sub, req.Role, h.policy.OwnerCheck(u.Sub))
+	p, was, err := h.svc.UpdateMemberRole(r.Context(), proj.ID, sub, req.Role, h.policy.OwnerCheck(u.Sub))
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	h.memberAudit(r.Context(), u, p, audit.ActionChangeRole, sub, proj.memberRole(sub), req.Role)
+	h.memberAudit(r.Context(), u, p, audit.ActionChangeRole, sub, was, req.Role)
 	answerProject(w, p)
 }

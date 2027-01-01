@@ -322,7 +322,7 @@ export function ServersPage() {
 
       <FirewallNotEnforcingBanner pid={pid} />
 
-      {!isLoading && !data.length ? (
+      {!isLoading && !data.length && !hasNextPage ? (
         <EmptyState
           resourceType="SERVER"
           icon={Server}

@@ -27,6 +27,13 @@ type Notifier interface {
 	SendTemplate(ctx context.Context, key string, to []string, vars map[string]any) error
 }
 
+// WarningNotifier is a Notifier that also says whether a mail went out: sent is false, without an error, where no gateway is
+// configured and where the template is switched off. A suspension warning counts as given only when it did.
+type WarningNotifier interface {
+	Notifier
+	TrySendTemplate(ctx context.Context, key string, to []string, vars map[string]any) (sent bool, err error)
+}
+
 // Attachment is a file carried by a billing mail (the invoice PDF). Mirrors mail.Attachment —
 // billing must stay free of the mail package (extraction seam), so the adapter in cmd/api maps it.
 type Attachment struct {

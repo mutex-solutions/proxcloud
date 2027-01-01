@@ -193,7 +193,7 @@ export default function NetworksPage() {
         }
       />
 
-      {!isLoading && !error && !rows.length ? (
+      {!isLoading && !error && !rows.length && !hasNextPage ? (
         <EmptyState
           resourceType="NETWORK"
           icon={Network}

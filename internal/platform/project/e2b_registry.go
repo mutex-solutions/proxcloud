@@ -113,6 +113,11 @@ func (h *Handler) SyncSandboxBuilds(ctx context.Context) {
 			}
 			h.syncBuildPod(ctx, c, t, bl, gone)
 		}
+		if t.Deleting && t.Internal { // its sandbox is gone, so nobody else tries again
+			if c := callerOf(t); c != nil {
+				h.dropSnapshot(ctx, c, t.ID)
+			}
+		}
 	}
 }
 

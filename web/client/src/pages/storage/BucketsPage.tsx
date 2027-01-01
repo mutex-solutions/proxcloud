@@ -25,7 +25,7 @@ import {
 import { apiFetch } from "@/lib/api"
 import { createOnce } from "@/lib/create-key"
 import { fmtBytes, fmtGiB, timeAgo } from "@/lib/format"
-import { useCloudCursorList, useProjectId } from "@/lib/hooks"
+import { NO_PROVIDER_HINT, useCloudCursorList, useProjectId } from "@/lib/hooks"
 import { isS3Location, useBucketLocations } from "@/lib/objectstore"
 import type { CloudResource, Location } from "@/lib/types"
 import { BucketSettingsDialog } from "./BucketSettingsDialog"
@@ -53,7 +53,8 @@ export default function BucketsPage() {
     rows: data, isLoading, refetch, isFetching, error, hasNextPage, fetchNextPage, isFetchingNextPage,
   } = useCloudCursorList(pid, "BUCKET")
   // Each attached S3 service/region holds its own bucket set — the user picks which one to create in.
-  const { locations } = useBucketLocations(pid)
+  const { locations, isSuccess } = useBucketLocations(pid)
+  const noProvider = isSuccess && !locations.length
 
   const [createOpen, setCreateOpen] = useState(false)
   const [name, setName] = useState("")
@@ -202,8 +203,8 @@ export default function BucketsPage() {
           resourceType="BUCKET"
           icon={Database}
           title="No buckets yet"
-          hint="Create a bucket to store objects and files."
-          action={
+          hint={noProvider ? NO_PROVIDER_HINT : "Create a bucket to store objects and files."}
+          action={!noProvider &&
             <Button onClick={() => setCreateOpen(true)} disabled={!locations.length}>
               <Plus className="size-4" /> Create bucket
             </Button>

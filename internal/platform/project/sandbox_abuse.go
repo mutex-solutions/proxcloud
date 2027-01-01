@@ -29,7 +29,11 @@ const (
 // of the advisory locks are eight per process, for everybody. Of the callers of one process one at a time asks the
 // database, the others wait here. The context of fn ends before another replica can have the sandbox.
 func (h *Handler) underCaptureLock(ctx context.Context, serviceID, projectID, id string, wait time.Duration, fn func(context.Context) error) error {
-	key := "sandbox-capture:" + serviceID + ":" + projectID + ":" + id
+	return h.underSandboxLock(ctx, h.sbSafety.DB(), "sandbox-capture:"+serviceID+":"+projectID+":"+id, wait, fn)
+}
+
+// underSandboxLock is underCaptureLock for any work on one sandbox, by the name of its lock.
+func (h *Handler) underSandboxLock(ctx context.Context, db *pgdoc.DB, key string, wait time.Duration, fn func(context.Context) error) error {
 	until := time.Now().Add(wait)
 	for {
 		if _, taken := h.sbCaptures.LoadOrStore(key, struct{}{}); !taken {
@@ -45,7 +49,7 @@ func (h *Handler) underCaptureLock(ctx context.Context, serviceID, projectID, id
 		}
 	}
 	defer h.sbCaptures.Delete(key)
-	locks := lock.New(h.sbSafety.DB())
+	locks := lock.New(db)
 	work, release, held, err := locks.HoldWork(ctx, key, captureLockLease, max(0, time.Until(until)))
 	if err != nil {
 		return err

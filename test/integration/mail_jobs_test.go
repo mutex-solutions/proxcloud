@@ -22,6 +22,10 @@ type captureNotifier struct {
 	}
 }
 
+func (c *captureNotifier) TrySendTemplate(ctx context.Context, key string, to []string, vars map[string]any) (bool, error) {
+	return true, c.SendTemplate(ctx, key, to, vars)
+}
+
 func (c *captureNotifier) SendTemplate(ctx context.Context, key string, to []string, vars map[string]any) error {
 	return c.SendTemplateWithAttachments(ctx, key, to, vars, nil)
 }
