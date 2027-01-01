@@ -53,6 +53,7 @@ func TestNodeGroupEditWithARetiredFlavor(t *testing.T) {
 	rows := cloud.NewRepo(db)
 	h := project.NewHandler(project.NewService(project.NewRepo(db), nil, nil, nil, nil), nil, nil, nil, nil, nil, rows, externalservice.NewService(externalservice.NewRepo(db), nil), nil, nil, "")
 	h.SetPVEFlavors(flavors)
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "k8s", "type": "CLOUD", "config": pgdoc.M{"provider": "kamaji"}})
 	compute := &externalservice.ExternalService{ID: "svc", Config: map[string]any{"provider": "proxmox"}}
 	d := kamaji.ClusterDefaults{RootVolumeGiB: 30}
 	// The quota counts an edit from the cluster's worker rows: p1 runs two workers, p2 the three of the last case.
@@ -207,6 +208,7 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 	rows := cloud.NewRepo(db)
 	h := project.NewHandler(project.NewService(project.NewRepo(db), nil, nil, nil, nil), nil, nil, nil, nil, nil, rows, externalservice.NewService(externalservice.NewRepo(db), nil), nil, nil, "")
 	h.SetPVEFlavors(flavors)
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "k8s", "type": "CLOUD", "config": pgdoc.M{"provider": "kamaji"}})
 	compute := &externalservice.ExternalService{ID: "svc", Config: map[string]any{"provider": "proxmox"}}
 	d := kamaji.ClusterDefaults{RootVolumeGiB: 30}
 
@@ -635,6 +637,7 @@ func TestNodeGroupEditOverTheCountFailsClosedWithoutTheUsage(t *testing.T) {
 	rows := cloud.NewRepo(db)
 	h := project.NewHandler(project.NewService(project.NewRepo(db), nil, nil, nil, nil), nil, nil, nil, nil, nil, rows, externalservice.NewService(externalservice.NewRepo(db), nil), nil, nil, "")
 	h.SetPVEFlavors(flavors)
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "k8s", "type": "CLOUD", "config": pgdoc.M{"provider": "kamaji"}})
 	closed, err := pgdoc.Connect(ctx, pgBase)
 	if err != nil {
 		t.Fatal(err)

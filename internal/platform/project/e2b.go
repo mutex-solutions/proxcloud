@@ -285,7 +285,7 @@ func (h *Handler) resolveE2BCaller(ctx context.Context, u *user.User, proj *Proj
 	var cfg sandbox.Config
 	if _, off := es.SandboxOffSince(); off && es.IsDisabled() {
 		if !allowOff {
-			return nil, http.StatusServiceUnavailable, sandboxDisabledMessage
+			return nil, http.StatusServiceUnavailable, errLocationOff.Msg
 		}
 		cfg = es.SandboxConfig()
 	} else {

@@ -23,6 +23,23 @@ Each provider keeps its choices through a managed services update. The upgrade d
 
 **Servers from disk files** is off by default. Set up an import store and [the Linux repair CD](migration.md) on the ISO store before turning it on. Leave **Servers** and compute sync on. Customers then see **From a disk file** on Create server. The repair CD alone does not open this option.
 
+## Disable a provider
+
+To refuse every new order on a provider at once, open its **Configuration** tab, set **Status** to **Disabled** and save. Customers get `503` with `This location takes no new work now.`
+
+| Refused | What still works |
+|---|---|
+| New servers, volumes, networks, security groups, images, load balancers, clusters, databases, buckets, shares, DNS zones and sandboxes | Everything that runs. Customers can still see, stop and delete it. |
+| Restores and clones into a new server or database, and server imports | Work that was accepted before you disabled the provider. |
+| Snapshots, backups on request and public IPs | Deleting a snapshot, detaching a volume or a public IP. |
+| Larger servers, volumes and databases, more replicas, more or larger cluster nodes | Changes to a smaller size. Running clusters still replace nodes and scale within their maximum. |
+
+Running functions are the exception: they [stop when the sandbox provider is disabled](sandboxes.md).
+
+ProxCloud does not read a disabled provider for usage. What is charged meanwhile goes by the last known state. To stop orders and keep metering, use **New resources** instead.
+
+Set **Status** back to **Public** or **Private** to accept orders again. The change takes effect immediately.
+
 ## Sync and metering
 
 **Do not use this tab to stop orders.** This is the former **Services** tab. Turning off `compute` here stops the entire Proxmox sync and the meter. After 30 minutes without a verified sample, servers stop accruing charges even if they are running. This gap is not billed later.

@@ -272,6 +272,16 @@ func (h *Handler) kamajiHydrateGroups(ctx context.Context, compute *externalserv
 		}
 		return httpx.BadRequest(fmt.Sprintf("A cluster holds at most %d workers", kamajiMaxWorkers))
 	}
+	if c.growsNodes(groups) {
+		// Both are asked: the operator may have switched off the Kubernetes service or the Proxmox provider of its workers.
+		k8s, err := h.esSvc.Get(ctx, c.ks.ServiceID())
+		if err != nil {
+			return err
+		}
+		if k8s.IsDisabled() || compute.IsDisabled() {
+			return errLocationOff
+		}
+	}
 	return h.kamajiSettleGPUs(ctx, compute, d, c, groups, fresh)
 }
 

@@ -1147,7 +1147,7 @@ func TestNoBucketIsMadeOnADisabledStore(t *testing.T) {
 	if _, err := s.db.C("externalService").SetByID(ctx, "s3", pgdoc.M{"status": externalservice.StatusDisabled}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if code, out := make("after"); code != http.StatusConflict || !strings.Contains(out, "switched off") || writes != 0 {
+	if code, out := make("after"); code != http.StatusServiceUnavailable || !strings.Contains(out, "takes no new work") || writes != 0 {
 		t.Fatalf("a store that is off: %d %s, %d writes", code, out, writes)
 	}
 	var env struct{ Data []json.RawMessage }
