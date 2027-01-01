@@ -182,9 +182,10 @@ func TestDraftReadRefusals(t *testing.T) {
 		{"/collaborators/member/permission", `{"permission":"write","user":{"id":56}}`, 200, ErrNoPush},
 		{"/collaborators/member/permission", "", 404, ErrNoPush},
 		{"/git/ref/heads/main", "", 404, ErrBranchGone},
-		{"/git/ref/heads/main", `{"ref":"refs/tags/main","object":{"type":"commit"}}`, 200, ErrBranchGone},
-		{"/git/ref/heads/main", `{"ref":"refs/heads/main","object":{"type":"tag"}}`, 200, ErrBranchGone},
-		{"/git/ref/heads/main", `{"ref":"refs/heads/main-other","object":{"type":"commit"}}`, 200, ErrBranchGone},
+		{"/git/ref/heads/main", "", 409, errNoCommit},
+		{"/git/ref/heads/main", `{"ref":"refs/tags/main","object":{"type":"commit"}}`, 200, errNoCommit},
+		{"/git/ref/heads/main", `{"ref":"refs/heads/main","object":{"type":"tag"}}`, 200, errNoCommit},
+		{"/git/ref/heads/main", `{"ref":"refs/heads/main-other","object":{"type":"commit"}}`, 200, errNoCommit},
 		{"/git/trees/", `{"sha":"%s","truncated":true,"tree":[]}`, 200, ErrIncomplete},
 		{"/git/trees/", `{"sha":"%s"}`, 200, ErrResponse},
 		{"/git/blobs/", "other bytes", 200, ErrBaseDiffers},
@@ -331,6 +332,28 @@ func TestDraftWriteFailures(t *testing.T) {
 	g.Refs[d.Branch] = g.Base
 	if _, err := publish(t, c, d); err != ErrBranchTaken || g.Refs[d.Branch] != g.Base || len(g.Pulls) != 0 {
 		t.Fatal("foreign branch not preserved", err)
+	}
+	// The new ref is refused. Only a 404 proves that no earlier try made the branch.
+	for _, tc := range []struct {
+		code int
+		body string
+		want error
+	}{
+		{404, "", ErrNoBranchMade}, {409, "", ErrResponse}, {200, `{}`, ErrResponse},
+		{200, `{"ref":"refs/heads/proxcloud/task","object":{"type":"tag"}}`, ErrResponse},
+		{200, `{"ref":"refs/heads/proxcloud/task","object":{"type":"commit"}}`, ErrResponse},
+	} {
+		g.Before = func(w http.ResponseWriter, r *http.Request) bool {
+			if !strings.HasSuffix(r.URL.Path, "/git/ref/heads/"+d.Branch) {
+				return false
+			}
+			w.WriteHeader(tc.code)
+			io.WriteString(w, tc.body)
+			return true
+		}
+		if _, err := publish(t, c, d); err != tc.want {
+			t.Fatal(tc, err)
+		}
 	}
 }
 

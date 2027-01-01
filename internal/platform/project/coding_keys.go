@@ -76,6 +76,6 @@ func (h *Handler) codingKeyDelete(w http.ResponseWriter, r *http.Request, u *use
 		return err
 	}
 	h.codingAudit(u, p, "CODING_KEY_DELETE", map[string]any{"keyId": id, "keyKind": kind})
-	httpx.OK(w, map[string]string{"message": "The key is deleted here. A run that has begun keeps it until it ends. End the key at your vendor too."})
+	httpx.OK(w, map[string]string{"message": "The key is deleted here. A run that has begun keeps it until it ends, but its change is not saved. End the key at your vendor too."})
 	return nil
 }

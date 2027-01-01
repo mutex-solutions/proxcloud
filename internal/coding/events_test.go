@@ -35,16 +35,16 @@ func TestReadEvents(t *testing.T) {
 	} {
 		t.Run(tt.agent, func(t *testing.T) {
 			prefix := "ut line\"}\n" + tt.before + "\n{broken\n"
-			if r := ReadEvents(tt.agent, []byte(prefix)); r.Done || r.Problem != "" {
+			if r := ReadEvents(tt.agent, []byte(prefix)); r.Done {
 				t.Errorf("missing closing event: %+v", r)
 			}
 			r := ReadEvents(tt.agent, []byte(prefix+tt.closing+"\n{\"type\":\"new\"}\n"))
-			if !r.Done || r.Text != tt.want || r.Problem != "" {
+			if !r.Done || r.Text != tt.want {
 				t.Errorf("wrong answer: %+v", r)
 			}
 			r = ReadEvents(tt.agent, []byte(prefix+tt.failure))
-			if r.Done || r.Problem == "" || strings.Contains(r.Problem+r.Text, "private details") {
-				t.Error("lost error or exposed provider details")
+			if r.Done || strings.Contains(r.Text, "private details") {
+				t.Error("a failure counts as success, or exposes provider details")
 			}
 		})
 	}

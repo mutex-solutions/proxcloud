@@ -254,6 +254,7 @@ type CodingTaskDetail struct {
 	CodingTask
 	Base     string           `json:"base,omitempty"` // absent until the first turn has read it
 	Messages []coding.Message `json:"messages"`
+	Error    string           `json:"error,omitempty"` // end of the agent's error output, when the last turn failed
 }
 
 func codingView(t *coding.Task) CodingTask {
@@ -271,7 +272,13 @@ func (h *Handler) answerCodingTask(ctx context.Context, w http.ResponseWriter, t
 	if err != nil {
 		return err
 	}
-	httpx.OK(w, CodingTaskDetail{codingView(t), t.Base, messages})
+	var tail []byte
+	if t.State == coding.Failed {
+		if tail, err = h.coding.store.Text(ctx, t.ProjectID, t.ID, t.Turn, coding.TextError); err != nil && !errors.Is(err, coding.ErrNotFound) {
+			return err
+		}
+	}
+	httpx.OK(w, CodingTaskDetail{codingView(t), t.Base, messages, string(tail)})
 	return nil
 }
 

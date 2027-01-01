@@ -327,14 +327,17 @@ func (a *Access) BranchHead(ctx context.Context, branch string) (string, error) 
 	}
 	var ref gitRef
 	_, err := a.do(ctx, "/git/ref/heads/"+url.PathEscape(branch), request{}, &ref)
-	if isStatus(err, 404) || isStatus(err, 409) {
+	if isStatus(err, 404) {
 		return "", ErrBranchGone
+	}
+	if isStatus(err, 409) {
+		return "", errNoCommit
 	}
 	if err != nil {
 		return "", err
 	}
 	if ref.Ref != "refs/heads/"+branch || ref.Object.Type != "commit" {
-		return "", ErrBranchGone
+		return "", errNoCommit
 	}
 	if !commitID.MatchString(ref.Object.SHA) {
 		return "", ErrResponse

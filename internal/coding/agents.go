@@ -13,21 +13,21 @@ type Agent struct {
 	Template      string   `json:"-"`
 	Keys          []string `json:"keyKinds"`
 	ModelRequired bool     `json:"modelRequired"`
+	ModelFixed    bool     `json:"modelFixed,omitempty"` // its command takes no model
 }
 
 type KeyKind struct {
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	Help     string `json:"help"`
-	Personal bool   `json:"-"`
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Help  string `json:"help"`
 }
 
 func Agents() []Agent {
 	return []Agent{
-		{"claude", "Claude Code", "claude", []string{"anthropic"}, false},
-		{"codex", "Codex", "codex", []string{"openai"}, false},
-		{"opencode", "OpenCode", "opencode", []string{"anthropic", "openai", "openrouter", "deepseek"}, true},
-		{"dsh", "DeepSeek Harness", "dsh", []string{"deepseek"}, false},
+		{"claude", "Claude Code", "claude", []string{"anthropic"}, false, false},
+		{"codex", "Codex", "codex", []string{"openai"}, false, false},
+		{"opencode", "OpenCode", "opencode", []string{"anthropic", "openai", "openrouter", "deepseek"}, true, false},
+		{"dsh", "DeepSeek Harness", "dsh", []string{"deepseek"}, false, true},
 	}
 }
 
@@ -71,6 +71,9 @@ func ValidModel(agent, model string) error {
 	a, ok := AgentByID(agent)
 	if !ok {
 		return errors.New("unknown coding agent")
+	}
+	if a.ModelFixed && model != "" {
+		return errors.New(a.Title + " chooses its model itself. Leave the model out")
 	}
 	if a.ModelRequired {
 		if _, name, ok := strings.Cut(model, "/"); !ok || name == "" {

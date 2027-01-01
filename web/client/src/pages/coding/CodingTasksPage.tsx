@@ -35,7 +35,7 @@ function CodingTasks({ pid }: { pid: string }) {
   const [addingKey, setAddingKey] = useState(false)
   const agents = options.data?.agents ?? NO_AGENTS
   const connected = !!options.data?.repositories?.length
-  const placed = !!options.data?.places?.length
+  const placed = !!options.data?.places?.some((p) => p.agents.length)
 
   const columns = useMemo<ColumnDef<CodingTask, any>[]>(() => [
     {

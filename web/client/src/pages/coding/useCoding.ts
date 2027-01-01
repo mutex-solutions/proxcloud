@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query"
 import { ApiError, apiFetch } from "@/lib/api"
 import type { ProjectService } from "@/lib/types"
 
-export type CodingAgent = { id: string; title: string; keyKinds: string[]; modelRequired: boolean }
+export type CodingAgent = { id: string; title: string; keyKinds: string[]; modelRequired: boolean; modelFixed?: boolean }
 export type CodingKeyKind = { id: string; title: string; help: string }
 export type CodingPlace = { serviceId: string; name: string; agents: string[] }
 export type CodingRepository = { id: number; fullName: string; defaultBranch: string; private: boolean }
@@ -45,6 +45,7 @@ export type CodingTaskDetail = CodingTask & {
   deadline?: string
   publishing?: boolean
   messages: CodingMessage[] | null
+  error?: string
 }
 export type CodingWarning = { code: string; path: string; line: number }
 export type CodingChange = {

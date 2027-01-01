@@ -119,6 +119,12 @@ func (r *CodingRunner) RunOnce(ctx context.Context) (bool, error) {
 	})
 }
 
+// codingTornDown says that the sandboxes belong to the teardown of the project. A scheduled deletion can still be cancelled:
+// until it begins, the turn ends as in a suspended project.
+func codingTornDown(p *Project) bool {
+	return p == nil || p.Status == StatusDeleteInProgress || p.Status == StatusDeleted
+}
+
 func codingJobKey(task string, turn int) string { return task + "/" + strconv.Itoa(turn) }
 
 const codingLiveJob = `(state='pending' OR (state='running' AND (lease_until>clock_timestamp() OR attempts<max_attempts)))`
@@ -159,7 +165,7 @@ var errCodingTurnChanged = errors.New("coding turn no longer needs this step")
 func (r *CodingRunner) sweepTurn(ctx context.Context, p codingTurnPayload) error {
 	h := r.Handler
 	proj, err := h.svc.repo.FindByID(ctx, p.ProjectID)
-	if err != nil || proj == nil || proj.Deleting() {
+	if err != nil || codingTornDown(proj) {
 		return err // teardown owns the sandbox
 	}
 	store, db := h.coding.store, h.cloud.DB()

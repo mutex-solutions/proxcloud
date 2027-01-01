@@ -15,7 +15,11 @@ var (
 	ErrBranchTaken = errors.New("GitHub branch is already in use")
 	ErrBaseDiffers = errors.New("change does not match the GitHub commit")
 	ErrNotAllowed  = errors.New("GitHub refused the write")
-	errNoDrafts    = errors.New("GitHub repository does not support drafts")
+	// ErrNoBranchMade is an ErrNotAllowed after which the new branch is known not to exist.
+	ErrNoBranchMade = fmt.Errorf("%w: no branch was made", ErrNotAllowed)
+	// errNoCommit is an ErrBranchGone that does not prove that the branch is missing.
+	errNoCommit = fmt.Errorf("%w: GitHub named no commit for it", ErrBranchGone)
+	errNoDrafts = errors.New("GitHub repository does not support drafts")
 )
 
 // DraftFile describes both sides of a reviewed change. A missing side has
@@ -81,8 +85,11 @@ func (c *Client) OpenDraft(ctx context.Context, installation int64, repo Reposit
 	retry := isStatus(err, 422)
 	if retry {
 		got, err := read.BranchHead(ctx, d.Branch)
+		if errors.Is(err, errNoCommit) {
+			return DraftResult{}, ErrResponse // the branch can be there from an earlier try
+		}
 		if errors.Is(err, ErrBranchGone) {
-			return DraftResult{}, ErrNotAllowed
+			return DraftResult{}, ErrNoBranchMade
 		}
 		if err != nil {
 			return DraftResult{}, err

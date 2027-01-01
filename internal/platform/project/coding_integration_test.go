@@ -105,33 +105,43 @@ func newCodingSite(t *testing.T) *codingSite {
 	}
 	s.must(db.C("externalService").Upsert(ctx, "svc", &externalservice.ExternalService{ID: "svc", Name: "Hanoi", Type: "CLOUD", Config: map[string]any{"provider": "sandbox",
 		"sandbox": map[string]any{"templates": map[string]any{"claude": map[string]any{"image": "c"}, "opencode": map[string]any{"image": "o"}, "my-codex": map[string]any{"image": "x"}}}}}))
+	// p and foreign are of one organization, outside is a customer of another one.
+	s.must(db.C("project").Upsert(ctx, "outside", &Project{ID: "outside", Status: StatusEnabled, OrganizationID: "org-2",
+		Memberships: []Membership{{Sub: "owner-outside", Role: RoleOwner}}, Services: []any{map[string]any{"serviceId": "svc"}}}))
+	_, err := db.C("organization_members").InsertOne(ctx, pgdoc.M{"organizationId": "org-2", "sub": "owner-outside", "roles": []string{"MEMBER"}})
+	s.must(err)
 	s.must(durablejobs.New(db).Ensure(ctx))
 	return s
 }
 
-// on switches coding tasks on for the project p and foreign, each with its own connected repository.
+// grant connects one repository to the project in the name of linker.
+func (s *codingSite) grant(project, linker string, repo int64) {
+	s.Helper()
+	g := s.h.codingLinks
+	sel := githubapp.Selection{UserID: 42, Installations: []githubapp.Installation{{ID: 12, Account: "org",
+		Repositories: []githubapp.Repository{{ID: repo, FullName: "org/" + project, DefaultBranch: "main", Private: true}}}}}
+	choices, err := g.seal(sel, g.aad("grant", githubapp.LinkScope{Project: project, Subject: linker, Generation: "g"}, ""))
+	s.must(err)
+	s.must(s.h.cloud.DB().C(codingGrants).Upsert(s.ctx, project, ghGrant{Revision: "1", Generation: "g", LinkedBy: linker, GrantedAt: time.Now(), Choices: choices}))
+}
+
+// on switches coding tasks on for the projects p, foreign and outside, each with its own connected repository.
 func (s *codingSite) on() {
 	s.Helper()
 	db := s.h.cloud.DB()
 	enc := textcrypt.New("registration-key")
 	keys, err := textcrypt.NewBlobKeys("fixture", map[string]string{"fixture": strings.Repeat("x", 32)})
 	s.must(err)
-	s.must(s.h.ConfigureCoding(s.ctx, db, keys, durablejobs.New(db), "p, foreign"))
-	s.must(s.h.ConfigureCodingLinks(s.ctx, db, enc, keys, "https://console.example.org", "p, foreign"))
+	s.must(s.h.ConfigureCoding(s.ctx, db, keys, durablejobs.New(db), "p, foreign, outside"))
+	s.must(s.h.ConfigureCodingLinks(s.ctx, db, enc, keys, "https://console.example.org", "p, foreign, outside"))
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	s.must(err)
 	app := ghRegistration{ThirdParty: "GitHubApp", Generation: "g", Config: githubapp.Config{Purpose: githubapp.Agents, AppID: 7, ClientID: "agents", Slug: "agents"}}
 	app.Secret.ClientSecret = enc.Encrypt("client-secret")
 	app.Secret.PrivateKey = enc.Encrypt(string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})))
 	s.must(db.C(ghApps).Upsert(s.ctx, "github-app-agents", app))
-	for project, repo := range map[string]int64{"p": 35, "foreign": 99} {
-		g := s.h.codingLinks
-		sel := githubapp.Selection{UserID: 42, Installations: []githubapp.Installation{{ID: 12, Account: "org",
-			Repositories: []githubapp.Repository{{ID: repo, FullName: "org/" + project, DefaultBranch: "main", Private: true}}}}}
-		scope := githubapp.LinkScope{Project: project, Subject: "owner-" + project, Generation: "g"}
-		choices, err := g.seal(sel, g.aad("grant", scope, ""))
-		s.must(err)
-		s.must(db.C(codingGrants).Upsert(s.ctx, project, ghGrant{Revision: "1", Generation: "g", LinkedBy: scope.Subject, GrantedAt: time.Now(), Choices: choices}))
+	for project, repo := range map[string]int64{"p": 35, "foreign": 99, "outside": 98} {
+		s.grant(project, "owner-"+project, repo)
 	}
 }
 
@@ -155,7 +165,8 @@ const (
 	codingMark    = "MARKERtext"
 )
 
-var codingOwner, codingStranger = httpx.RequestContext{Sub: "owner-p"}, httpx.RequestContext{Sub: "owner-foreign"}
+// codingStranger has another project of the same organization, codingOutsider one of another organization.
+var codingOwner, codingStranger, codingOutsider = httpx.RequestContext{Sub: "owner-p"}, httpx.RequestContext{Sub: "owner-foreign"}, httpx.RequestContext{Sub: "owner-outside"}
 
 func codingStartBody(key, text string) string {
 	return fmt.Sprintf(`{"repositoryId":35,"branch":"main","agent":"claude","keyId":%q,"text":%q}`, key, text)
@@ -316,12 +327,12 @@ func TestCodingTasks(t *testing.T) {
 		for _, who := range []struct {
 			rc   httpx.RequestContext
 			want int
-		}{{codingStranger, 404}, {httpx.RequestContext{Sub: "reader"}, 403}, {httpx.RequestContext{Sub: "owner-p", SigV4KeyID: "k"}, 403},
+		}{{codingStranger, 404}, {codingOutsider, 404}, {httpx.RequestContext{Sub: "reader"}, 403}, {httpx.RequestContext{Sub: "owner-p", SigV4KeyID: "k"}, 403},
 			{httpx.RequestContext{Sub: "owner-p", PAT: true, ProjectToken: &project}, 403}, {httpx.RequestContext{Sub: "owner-p", PAT: true, ProjectToken: &machine}, 403}} {
 			s.do(who.rc, route[0], path, stop, who.want, "Idempotency-Key", "stranger")
 		}
 		if strings.Contains(route[1], "ID") {
-			own, body := strings.Replace(path, "/project/p/", "/project/foreign/", 1), stop
+			body := stop
 			if strings.HasSuffix(path, "/draft") {
 				body = `{"digest":"other","title":"A change"}`
 			}
@@ -330,8 +341,20 @@ func TestCodingTasks(t *testing.T) {
 				s.do(codingOwner, route[0], path, stop, 400)
 				s.do(codingOwner, route[0], path, `{"turn":`, 400)
 			}
-			s.do(codingStranger, route[0], own, body, 404)
-			s.do(codingStranger, route[0], strings.NewReplacer(key, "none", id, "none").Replace(own), body, 404)
+			for project, who := range map[string]httpx.RequestContext{"foreign": codingStranger, "outside": codingOutsider} {
+				own := strings.Replace(path, "/project/p/", "/project/"+project+"/", 1)
+				s.do(who, route[0], own, body, 404)
+				s.do(who, route[0], strings.NewReplacer(key, "none", id, "none").Replace(own), body, 404)
+			}
+		}
+	}
+	for _, route := range [][3]string{{"GET", "?purpose=agents"}, {"GET", "/branches?purpose=agents&linkId=12&repositoryId=35"}, {"POST", "/connect", `{"purpose":"agents"}`}} {
+		s.do(codingStranger, route[0], "/project/p/github"+route[1], route[2], 404)
+		s.do(codingOutsider, route[0], "/project/p/github"+route[1], route[2], 404)
+	}
+	for project, who := range map[string]httpx.RequestContext{"p": codingOwner, "outside": codingOutsider} {
+		if got := fmt.Sprint(s.do(who, "GET", "/project/"+project+"/github?purpose=agents", "", 200)); !strings.Contains(got, "org/"+project) {
+			t.Fatalf("%s does not see its own connection: %s", project, got)
 		}
 	}
 	if got := s.do(httpx.RequestContext{Sub: "owner-p", PAT: true}, "GET", tasks+"/"+id, "", 200); got["state"] != "queued" {
@@ -463,8 +486,14 @@ func TestCodingTasks(t *testing.T) {
 		t.Fatalf("%d texts of a deleted task", n)
 	}
 
+	// The customer of the other organization works in their own project all the while.
+	own := strings.Replace(codingStartBody(addKey(codingOutsider, "outside", "anthropic", codingKeyMark, 200), "x"), ":35", ":98", 1)
+	if got := s.do(codingOutsider, "POST", "/project/outside/coding/tasks", own, 200, "Idempotency-Key", "own"); got["state"] != "queued" {
+		t.Fatalf("own task: %v", got)
+	}
+
 	// Each change has its audit row.
-	want := map[string]int{"CODING_KEY_CREATE": 3, "CODING_KEY_DELETE": 1, "CODING_TASK_CREATE": 3, "CODING_TASK_MESSAGE": 2, "CODING_TASK_STOP": 2, "CODING_TASK_DELETE": 1}
+	want := map[string]int{"CODING_KEY_CREATE": 4, "CODING_KEY_DELETE": 1, "CODING_TASK_CREATE": 4, "CODING_TASK_MESSAGE": 2, "CODING_TASK_STOP": 2, "CODING_TASK_DELETE": 1}
 	for action, n := range want {
 		for end := time.Now().Add(10 * time.Second); s.count(`SELECT count(*) FROM "auditEvent" WHERE doc->>'action'=$1`, action) != n; time.Sleep(20 * time.Millisecond) {
 			if time.Now().After(end) {

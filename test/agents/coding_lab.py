@@ -25,7 +25,7 @@ Input by environment. None of these values is printed.
   CODING_LAB_TOKEN           full-scope personal access token of a manager of the first project
   CODING_LAB_PROJECT         its ID
   CODING_LAB_STRANGER_TOKEN  the same of another customer, who manages only the other project
-  CODING_LAB_OTHER_PROJECT   its ID. Coding tasks are on for both projects, and both have the sandbox provider
+  CODING_LAB_OTHER_PROJECT   its ID, in an organization of its own. Coding tasks are on for both projects, and both have the sandbox provider
   CODING_LAB_PROJECT_TOKEN   a project access token (pct_...) of the first project, level manage
   CODING_LAB_REPOSITORY      owner/name of a throwaway repository with a first commit, where GitHub offers draft pull requests
   CODING_LAB_GITHUB_TOKEN    GitHub token for this repository: Contents and Pull requests, write
@@ -631,6 +631,8 @@ def stop(lab):
 
 
 def strangers(lab):
+    if lab.sql(f"SELECT count(DISTINCT doc->>'organizationId') FROM \"project\" WHERE id IN ('{lab.project}', '{lab.other}')") != ["2"]:
+        raise Fault("the two projects need to be of two organizations")
     task = lab.done()
     lab.ready.append(task)
     # Of the first project: a wrong body is refused only after the person is let in, so an owner gets a 400 and nothing changes.

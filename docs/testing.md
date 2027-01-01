@@ -178,8 +178,8 @@ python3 test/agents/coding_lab.py                      # lists the parts and the
 python3 test/agents/coding_lab.py run draft followup   # the parts can run alone
 ```
 
-Use two projects and a repository made for the drill, and vendor keys with a low spending limit. The script asks a person for the
-few things that it cannot do, such as ending an API process. It prints PASS or FAIL for each point with what it saw and the
+Use two projects of different organizations and a repository made for the drill, and vendor keys with a low spending limit.
+The script asks a person for the few things that it cannot do, such as ending an API process. It prints PASS or FAIL for each point with what it saw and the
 control that shows that the check can fail, never a key, a token or the text of a failed answer. At the end it removes what it
 made. It leaves a branch or a pull request that it cannot prove to be its own or that somebody changed, and names it. The part
 `suspend` needs a billing profile that pays for the first project and for no other, because a suspension deletes the sandboxes of

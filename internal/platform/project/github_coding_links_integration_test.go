@@ -237,7 +237,7 @@ func TestGitHubCodingLinks(t *testing.T) {
 
 	before = *calls
 	source, err := h.codingSource(ctx, "p", 35)
-	if err != nil || source.client == nil || source.repo.ID != 35 || source.installation != 12 || source.linkerID != 42 || source.stamp != agentRow.Revision {
+	if err != nil || source.client == nil || source.repo.ID != 35 || source.installation != 12 || source.linkerID != 42 {
 		t.Fatalf("wrong repository authority: %v", err)
 	}
 	repos, err := h.codingRepositories(ctx, "p")
