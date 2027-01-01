@@ -1,6 +1,7 @@
 package dnsnames
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -962,6 +963,19 @@ func (n *Name) todo() Item {
 		it.Replace = n.There
 	}
 	return it
+}
+
+// Items are the records that an owner wants, as the last Ensure or sweep left them. It asks no DNS server.
+func (e *Engine) Items(ctx context.Context, projectID, owner string) ([]Item, error) {
+	rows, err := e.wantedOf(ctx, &Name{ProjectID: projectID, Owner: owner})
+	slices.SortFunc(rows, func(x, y *Name) int {
+		return cmp.Or(strings.Compare(x.FQDN, y.FQDN), strings.Compare(x.Type, y.Type), strings.Compare(x.ID, y.ID))
+	})
+	items := make([]Item, len(rows))
+	for i, n := range rows {
+		items[i] = n.todo()
+	}
+	return items, err
 }
 
 // Check answers what Ensure would, and writes nothing.

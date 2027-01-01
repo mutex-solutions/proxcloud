@@ -359,7 +359,7 @@ func (h *Handler) lbCertPlaces(ctx context.Context, proj *Project, certs []lbCer
 	}
 	for i := range places {
 		if c := byID[places[i].CertificateID]; c != nil {
-			out[c.ID] = append(out[c.ID], held(c, certPlaceView(&places[i], c, proj.Status == StatusEnabled)))
+			out[c.ID] = append(out[c.ID], held(c, h.certPlaceView(ctx, &places[i], c, proj.Status == StatusEnabled)))
 		}
 	}
 	return out, nil
@@ -946,7 +946,7 @@ func (h *Handler) lbCertNewContent(ctx context.Context, projectID, id, chainPEM,
 		case c.File == info.File && c.ACME == nil: // the digest of the whole chain, whose first certificate holds the key's public half
 			return nil
 		}
-		if err := certNotOwned(c); err != nil {
+		if err := h.certNotOwned(ctx, c); err != nil {
 			return err
 		}
 		if err := h.certLoses(ctx, c, info, lossAcceptedOf); err != nil {
@@ -987,7 +987,7 @@ func (h *Handler) certLoses(ctx context.Context, c *lbCertificate, next pve.LBCe
 	}
 	for _, p := range places {
 		if lost := next.Lacks(p.Hosts); p.DeletingAt == nil && len(lost) > 0 {
-			return httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("The new certificate is not valid for %s, which %s is served under", strings.Join(lost, ", "), p.Owner))
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("The new certificate is not valid for %s, which %s is served under", strings.Join(lost, ", "), h.certPlaceName(ctx, c.ProjectID, p.Owner)))
 		}
 	}
 	return nil
@@ -1175,7 +1175,7 @@ func (h *Handler) lbCertRemove(ctx context.Context, projectID, id string) (*lbCe
 		if places, err := h.certPlacesOf(ctx, projectID, id); err != nil {
 			return err
 		} else if len(places) > 0 {
-			return httpx.NewError(http.StatusConflict, http.StatusConflict, "This certificate is used by "+places[0].Owner+". Take it off there first")
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, "This certificate is used by "+h.certPlaceName(ctx, projectID, places[0].Owner)+". Take it off there first")
 		}
 		if _, err = h.lbCerts.DeleteOne(ctx, pgdoc.M{"_id": id, "projectId": projectID}); err != nil {
 			return err

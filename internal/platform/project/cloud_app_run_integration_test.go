@@ -26,6 +26,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/acme"
 	"github.com/mutex-solutions/proxcloud/internal/apps"
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve/lbcerttest"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve/lbguesttest"
@@ -835,6 +836,34 @@ func TestAppRunDNSClash(t *testing.T) {
 	a := x.running(app)
 	if len(a.Todo) == 0 || !slices.Equal(x.zone.sets["www.example.org. A"], []string{"198.51.100.200"}) {
 		t.Fatalf("todo %+v, zone %v", a.Todo, x.zone.sets)
+	}
+	// The page tells what the sweep finds, without another run.
+	sweep := func(ip string) string {
+		t.Helper()
+		x.zone.mu.Lock()
+		x.zone.sets["www.example.org. A"] = []string{ip}
+		x.zone.mu.Unlock()
+		x.exec(`UPDATE dns_name SET doc=doc||'{"checkedAt":null}'`)
+		x.h.DNSNames().Sweep(x.ctx, dnsnames.InInternet)
+		var page struct {
+			Data struct {
+				Todo []dnsnames.Item `json:"todo"`
+			} `json:"data"`
+		}
+		x.must(json.Unmarshal([]byte(x.detail(app)), &page))
+		if len(page.Data.Todo) != 1 || page.Data.Todo[0].ID != a.Todo[0].ID {
+			t.Fatalf("the page lists %+v", page.Data.Todo)
+		}
+		return page.Data.Todo[0].State + " " + strings.Join(page.Data.Todo[0].Replace, " ")
+	}
+	if got := sweep("198.51.100.201"); !strings.HasSuffix(got, " 198.51.100.201") {
+		t.Fatalf("after another value came: %s", got)
+	}
+	if got := sweep(a.Roles[0].PublicIP); got != dnsnames.Ready+" " {
+		t.Fatalf("after the customer put the record there: %s", got)
+	}
+	if got := sweep("198.51.100.200"); !strings.HasSuffix(got, " 198.51.100.200") {
+		t.Fatalf("after the record was changed back: %s", got)
 	}
 	item := a.Todo[0]
 	x.change(app, "SET_VALUES", pgdoc.M{"values": pgdoc.M{}, "replace": pgdoc.M{item.ID: item.Replace}}, 202)

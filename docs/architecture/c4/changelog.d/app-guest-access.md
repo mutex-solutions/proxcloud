@@ -1,5 +1,0 @@
-## 2026-12-31: Scripts and firewall of an app's server
-
-The Proxmox adapter reaches into one more kind of VM through the guest agent: the server of an app, named by its record with project, VM number and SMBIOS UUID. `appguest.go` stages the app's files and secrets, runs `apply` as a transient systemd unit and `health` as a plain command, and keeps the mark of the certificate in use. `appfw.go` holds the VM's own IP set of the internet without the site's networks, named by its content, and the rules with the comment `proxcloud:app`. Each command, file and firewall change is sent only after one more look at pool and UUID. `WithServerIdentity` holds a delete to the recorded UUID from its first look, and looks again before protection, the stop and the destroy; disks that the VM's configuration does not name and backups of a VM with another UUID stay. The load balancers' rules go through the same writer as the app rules, each with its own comparison: an app rule that was switched off or narrowed in Proxmox is written again, a load balancer's stays as it is. No route, job or table calls them yet.
-
-**Diagrams updated:** None.

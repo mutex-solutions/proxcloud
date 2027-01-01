@@ -53,7 +53,7 @@ generated:
 - `default` supplies a missing value, never a secret. `required` rejects an empty value. `pattern` is a Go regular expression; use `^` and `$` to match the whole value. `fixed` prevents later changes. Single quotes, backslashes and control characters are refused so a field cannot break out of a shell assignment.
 - `showIf` compares an earlier public field `key` with `equals`, a single value or a list of alternatives. Hidden fields are neither required nor stored. They contribute no environment variable, secret file or DNS record.
 - `for` lists recipient roles. With more than one role, specify it on every secret and generated value. Only a `secret` with exactly one named role can use `once: true`. Its file goes away after that role's `apply`, even on failure. An omitted ordinary secret keeps its saved value.
-- Each `generated` entry has a `key`, `type` and optional `for`. Types are `password`, `token`, `key32` (32 random bytes in base64) and `rsa2048` (PEM private key). Existing values stay unchanged unless explicitly regenerated. Never put credentials in the manifest, script, output, arguments or URLs.
+- Each `generated` entry has a `key`, `type` and optional `for`. Types are `password`, `token`, `key32` (32 random bytes in base64) and `rsa2048` (PEM private key). Existing values stay unchanged unless explicitly regenerated. Set `fixed: true` on a value that only the first install reads, such as an initial administrator password: the portal then refuses to regenerate it. Never put credentials in the manifest, script, output, arguments or URLs.
 
 ### Servers, records and results
 
@@ -69,7 +69,7 @@ Use placeholders only in defaults, notes, DNS and finish text. Substitution is l
 
 ## Guest contract and review
 
-Source `/etc/proxcloud-app/env` with `. /etc/proxcloud-app/env`. It contains single-quoted assignments for `APP_ID`, `APP_NAME`, `APP_VERSION`, `APP_ROLE`, `APP_REASON`, `FORM_<KEY>` for visible public inputs and `ROLE_<NAME>_PRIVATE_IP`, `_PRIVATE_GATEWAY`, `_PUBLIC_IP` for every role. Unknown addresses are empty. Environment names are upper-case with hyphens replaced by underscores. Quote expansions and validate for the destination format; never `eval` a value.
+Source `/etc/proxcloud-app/env` with `. /etc/proxcloud-app/env`. It contains single-quoted assignments for `APP_ID`, `APP_NAME`, `APP_VERSION`, `APP_ROLE`, `APP_REASON`, `FORM_<KEY>` for visible public inputs and `ROLE_<NAME>_PRIVATE_IP`, `_PRIVATE_GATEWAY`, `_PUBLIC_IP` for every role. `APP_ID` is 12 lower-case hexadecimal digits and never changes, so use it in the names of accounts, databases and directories. Unknown addresses are empty. Environment names are upper-case with hyphens replaced by underscores. Quote expansions and validate for the destination format; never `eval` a value.
 
 The guest receives role files under `/opt/proxcloud-app/current/<role>/`, ordinary and generated secrets in `/etc/proxcloud-app/secrets/<key>`, one-time inputs in `/run/proxcloud-app/once/<key>` and TLS files `fullchain.pem` and `privkey.pem` under `/etc/proxcloud-app/tls/`. These paths are for root. Keep secret files private. Script output is saved for diagnosis; do not print secrets even on errors or enable shell tracing.
 

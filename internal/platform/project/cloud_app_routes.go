@@ -219,6 +219,13 @@ func (h *Handler) appView(w http.ResponseWriter, r *http.Request, reveal bool) {
 		return
 	}
 	elsewhere := slices.DeleteFunc(held, func(n dnsnames.HeldName) bool { return !n.Elsewhere })
+	todo := a.Todo
+	if a.Status == "RUNNING" { // no run is left to note what the sweep of the names finds
+		if todo, err = h.DNSNames().Items(ctx, p.ID, "app/"+a.ID); err != nil {
+			h.fail(w, err)
+			return
+		}
+	}
 	links, logins, notes := b.Manifest.Finish(a.facts(nil))
 	once := []string{}
 	if !a.Installed {
@@ -246,7 +253,7 @@ func (h *Handler) appView(w http.ResponseWriter, r *http.Request, reveal bool) {
 			update, updateForm = next.Manifest.Version, append(updateForm, next.Manifest.Form...)
 		}
 	}
-	httpx.OK(w, map[string]any{"resource": row, "todo": append([]dnsnames.Item{}, a.Todo...), "links": append([]apps.Link{}, links...),
+	httpx.OK(w, map[string]any{"resource": row, "todo": append([]dnsnames.Item{}, todo...), "links": append([]apps.Link{}, links...),
 		"notes": append([]string{}, notes...), "logins": append([]apps.Login{}, logins...), "update": update, "elsewhere": elsewhere, "onceNeeded": once,
 		"form": append([]apps.Field{}, b.Manifest.Form...), "updateForm": updateForm, "cloudNameField": b.Manifest.CloudNameField(), "cloudEnding": h.appCloudEnding(ctx)})
 }

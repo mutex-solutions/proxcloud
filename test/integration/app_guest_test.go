@@ -108,7 +108,7 @@ func appGuest(t *testing.T, bundle *apps.Bundle) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	facts := apps.Facts{ID: "app-0123456789ab", Generated: generated}
+	facts := apps.Facts{ID: "0123456789ab", Generated: generated} // as a create makes it (appCheck)
 	// No address facts: the Valkey subtest must discover its DHCP-style interface address itself.
 	var markers []string
 	var cert lbcerttest.Cert

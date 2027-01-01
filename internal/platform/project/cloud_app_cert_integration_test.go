@@ -166,6 +166,14 @@ dns:
 	if !found {
 		t.Fatal("no certificate place")
 	}
+	// A person knows the app by its name, not by the owner of its place.
+	const called = "app My site (server)"
+	if p := x.view(cert.ID).Places; len(p) != 1 || p[0].Name != called || p[0].Kind != "app" || p[0].Ref != a.ID+"/server" {
+		t.Fatalf("places %+v, want %q", p, called)
+	}
+	if _, err := x.h.lbCertRemove(ctx, "p1", cert.ID); statusOf(err) != http.StatusConflict || !strings.Contains(err.Error(), "used by "+called) {
+		t.Fatalf("delete a certificate that an app uses: %v", err)
+	}
 	deliver := func(ctx context.Context, h *Handler, done bool) {
 		t.Helper()
 		has, why, err := h.certWriters["app"].Deliver(ctx, place, cert.version())

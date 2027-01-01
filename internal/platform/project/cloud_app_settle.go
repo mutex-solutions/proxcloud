@@ -69,6 +69,12 @@ func (h *Handler) appLeftVMs(ctx context.Context, proj *Project, serviceID strin
 	return vms, nil
 }
 
+// hasRow is PublicIP.hasRow for an allocation on record.
+func (a appAddress) hasRow(serviceID string, cr *cloud.CloudResource) bool {
+	network, ip, _ := strings.Cut(strings.TrimPrefix(a.ID, serviceID+"/"), "/")
+	return PublicIP{NetworkID: network, IP: ip, CreatedAt: &a.CreatedAt}.hasRow(cr)
+}
+
 // appRelease gives the allocations in held back and ends the row that bills each public one. An address that no sample saw
 // gets that row first, whoever has the number of its VM by now. It may run again after an error.
 func (h *Handler) appRelease(ctx context.Context, es *externalservice.ExternalService, proj *Project, held []appAddress) error {
@@ -88,10 +94,7 @@ func (h *Handler) appRelease(ctx context.Context, es *externalservice.ExternalSe
 		return err
 	}
 	for i := range rows {
-		if slices.ContainsFunc(held, func(a appAddress) bool {
-			network, ip, _ := strings.Cut(strings.TrimPrefix(a.ID, es.ID+"/"), "/")
-			return PublicIP{NetworkID: network, IP: ip, CreatedAt: &a.CreatedAt}.hasRow(&rows[i])
-		}) {
+		if slices.ContainsFunc(held, func(a appAddress) bool { return a.hasRow(es.ID, &rows[i]) }) {
 			if err := h.cloud.DeleteAndArchive(ctx, &rows[i], time.Now().UTC()); err != nil {
 				return err
 			}

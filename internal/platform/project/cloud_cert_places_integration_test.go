@@ -330,7 +330,7 @@ func TestCertificateNamesOfPlaces(t *testing.T) {
 	}
 	made := x.ensure("app/a", "", a, b)
 	x.ensure("app/b", made, b)
-	refused("a name another place needs", "app/a", "app/b", CertificateAsk{Names: []string{a}})
+	refused("a name another place needs", "app/a", "app b", CertificateAsk{Names: []string{a}})
 	x.ensure("app/a", "", b, c)
 	x.ensure("app/a", "", a, b)
 
@@ -339,7 +339,7 @@ func TestCertificateNamesOfPlaces(t *testing.T) {
 		t.Error("an empty upload was taken")
 	}
 	theirs := lbcerttest.New(t, key, until, a, b)
-	if _, _, _, err := x.h.lbCertNewContent(ctx, "p1", made, theirs.Chain, theirs.Key, 0); statusOf(err) != http.StatusConflict || !strings.Contains(err.Error(), "app/a") {
+	if _, _, _, err := x.h.lbCertNewContent(ctx, "p1", made, theirs.Chain, theirs.Key, 0); statusOf(err) != http.StatusConflict || !strings.Contains(err.Error(), "app a") {
 		t.Errorf("a customer's files under the certificate of an app: %v", err)
 	}
 	first := x.issue(made, theirs)
@@ -708,7 +708,7 @@ func TestCertificateEnsureAndRelease(t *testing.T) {
 	// New content has to be valid for the names a place is served under, whatever the request accepts.
 	x.ensure("app/a", own.ID, "a.example.org")
 	lossy := lbcerttest.New(t, key, until.Add(time.Hour), "example.com")
-	if _, _, _, err := x.h.lbCertNewContent(ctx, "p1", own.ID, lossy.Chain, lossy.Key, 1); statusOf(err) != http.StatusConflict || !strings.Contains(err.Error(), "app/a") {
+	if _, _, _, err := x.h.lbCertNewContent(ctx, "p1", own.ID, lossy.Chain, lossy.Key, 1); statusOf(err) != http.StatusConflict || !strings.Contains(err.Error(), "app a") {
 		t.Errorf("content without a name in use: %v", err)
 	}
 	release("app/a")

@@ -30,6 +30,13 @@ func TestCatalog(t *testing.T) {
 	if b := catalog["web-server"]; b == nil || b.Manifest.CloudNameField() != "hostname" {
 		t.Fatal("web-server must offer a cloud name")
 	}
+	// WordPress has its first password only from the install, so the portal must not show another one.
+	if _, err := catalog["wordpress"].Manifest.Generate(nil, []string{"adminPassword"}); err == nil {
+		t.Fatal("regenerated the administrator's password of WordPress")
+	}
+	if _, err := catalog["wordpress"].Manifest.Generate(nil, []string{"databasePassword"}); err != nil {
+		t.Fatal(err)
+	}
 	for name, b := range catalog {
 		opened, err := Open(b.Archive)
 		if err != nil || !reflect.DeepEqual(opened, b) {

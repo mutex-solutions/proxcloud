@@ -201,7 +201,8 @@ func (h *Handler) certFor(ctx context.Context, projectID, owner string, ask Cert
 	}
 	for _, o := range places {
 		if lost := (pve.LBCertificate{DNSNames: ask.Names}).Lacks(o.Hosts); o.ID != p.ID && o.DeletingAt == nil && len(lost) > 0 {
-			return p, c, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("The certificate is also used by %s, which is served under %s. Keep that name, or give %s another certificate first", o.Owner, strings.Join(lost, ", "), o.Owner))
+			name := h.certPlaceName(ctx, projectID, o.Owner)
+			return p, c, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("The certificate is also used by %s, which is served under %s. Keep that name, or give %s another certificate first", name, strings.Join(lost, ", "), name))
 		}
 	}
 	return p, c, nil
@@ -586,10 +587,27 @@ func (h *Handler) certSweep(ctx context.Context) error {
 	return nil
 }
 
+// certPlaceName is what a person calls the place of owner: the role of an app by the app's name, else its kind and reference.
+func (h *Handler) certPlaceName(ctx context.Context, projectID, owner string) string {
+	if ref, ok := strings.CutPrefix(owner, "app/"); ok {
+		id, role, _ := strings.Cut(ref, "/")
+		rows, err := h.cloud.FindByProjectAndType(ctx, projectID, cloud.TypeApp)
+		if err != nil {
+			slog.Warn("certificate place: the name of its app", "project", projectID, "owner", owner, "err", err)
+		}
+		for i := range rows {
+			if a, err := appOfRow(&rows[i]); err == nil && a.ID == id {
+				return "app " + a.Name + " (" + role + ")"
+			}
+		}
+	}
+	return strings.Replace(owner, "/", " ", 1)
+}
+
 // certPlaceView is what the API says of a place that is not a load balancer. c is marked (certMark).
-func certPlaceView(p *CertificatePlace, c *lbCertificate, enabled bool) lbCertPlace {
+func (h *Handler) certPlaceView(ctx context.Context, p *CertificatePlace, c *lbCertificate, enabled bool) lbCertPlace {
 	_, ref, _ := strings.Cut(p.Owner, "/")
-	v := lbCertPlace{Kind: p.Kind, Ref: ref, Name: p.Kind + " " + ref, State: lbPlaceBehind}
+	v := lbCertPlace{Kind: p.Kind, Ref: ref, Name: h.certPlaceName(ctx, p.ProjectID, p.Owner), State: lbPlaceBehind}
 	lacks := c.Lacks(p.Hosts)
 	switch {
 	case p.DeletingAt != nil:
