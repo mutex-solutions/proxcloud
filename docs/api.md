@@ -1874,7 +1874,8 @@ account directly.
 Organization single sign-on (customer realm): `PUT /organizations/{id}/sso` requires
 `organization:manage_roles`. When setting or changing `defaultRole` (default `MEMBER`),
 `groupRoleMap` or the `groupsClaim` used by the map, the caller must hold every permission
-of each mapped custom role, including the default. `POST /organizations/{id}/sso/domains/{domain}/verify`
+of each mapped custom role, including the default. The same holds for a save that turns on
+`autoProvision`, or `enabled` while `autoProvision` is on, with the mapping unchanged. `POST /organizations/{id}/sso/domains/{domain}/verify`
 applies the same check when extending the mapping to a new domain. A missing permission
 returns `403` with `errors.details.permission`. Other settings can be saved with the mapping
 unchanged. See [role mapping and provisioning](auth.md#per-organization-sso-guard).

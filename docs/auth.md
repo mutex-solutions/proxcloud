@@ -736,7 +736,8 @@ Each write is audited (`sso.realm_mail_updated`) without the password. The opera
 **Role mapping.** `organization:manage_roles` lets a member configure single sign-on. When they
 set or change the default role, the group mappings or the claim those mappings read, they must
 hold every permission of each custom role in the resulting mapping (`org.Policy.RequireRoleWithinOwn`).
-`MEMBER` is always allowed. A member can change other settings without holding the permissions
+The same holds when they turn on provisioning, or enable a provider that has it on: the saved
+mapping takes effect then. `MEMBER` is always allowed. A member can change other settings without holding the permissions
 of the saved roles. Verifying a new domain extends the mapping to new addresses, so the same
 check applies. Removing a provider keeps the verified domains but not the mapping.
 

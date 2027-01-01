@@ -8704,7 +8704,7 @@
    },
    "put": {
     "operationId": "putOrganizationsByIdSso",
-    "description": "Requires organization:manage_roles. When setting or changing the default role, group mappings or the claim they use, the caller must hold every permission of all mapped custom roles, including the default. MEMBER is always allowed. Otherwise, the mapping may be kept unchanged.",
+    "description": "Requires organization:manage_roles. When setting or changing the default role, group mappings or the claim they use, the caller must hold every permission of all mapped custom roles, including the default. The same applies when turning on autoProvision, or enabled while autoProvision is on. MEMBER is always allowed. Otherwise, the mapping may be kept unchanged.",
     "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}],
     "responses": {
      "200": {
