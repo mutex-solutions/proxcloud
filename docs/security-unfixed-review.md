@@ -44,7 +44,7 @@ security tracker was not consulted directly.
 
 - **Blocking** (final shipped targets): the source lockfiles (`filesystem`), the seven product images
   (`api`, `web-client`, `web-admin`, `sandbox-proxy`, `sandbox-runtime`, `sandbox-import`, and
-  `function-fetch`, added after the measurements below), the eleven
+  `function-fetch`, added after the measurements below), the twelve
   non-GPU sandbox templates, the controlled-base prototype, and the VM export tool image (same CLI, in
   `vm-export-tools.yml`).
 - **Report-only**: the raw upstream bases of `scan_base_images.py` (thirteen at the time of this review; the list now also carries the two pinned digests of the standalone site package). One of them,

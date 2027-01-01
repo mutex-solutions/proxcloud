@@ -1,0 +1,11 @@
+{
+  "name": "proxcloud-dsh",
+  "private": true,
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.4.0-rc.2"
+  },
+  "overrides": {
+    "@modelcontextprotocol/server": "2.3.0",
+    "tar": "8.1.5"
+  }
+}

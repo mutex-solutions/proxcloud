@@ -924,7 +924,8 @@ the sandbox needs five extra minutes for setup and cleanup; the requested run ti
 provider's timeout.
 A turn uses the normal sandbox quota and meter, with no separate platform charge. Model use requires an API key from the
 model vendor and is billed by that vendor. There is no public ingress. The sandbox is deleted after the turn; a follow-up
-starts from the same repository commit and the last saved change.
+starts from the same repository commit and the last saved change. How to offer them, and what to look at when one hangs, is in
+[coding-tasks.md](coding-tasks.md).
 
 ### 3.4 Suspension (D9)
 
@@ -1493,6 +1494,8 @@ TAG=<tag>`, prints each reference with its digest); the `sandbox-templates` work
 | `code-interpreter-v1` | `sandbox-code-interpreter`: Jupyter and E2B's code-interpreter server on :49999 (Python, JavaScript, Bash kernels) | `"startCmd": "/root/.jupyter/start-up.sh", "startAsRoot": true, "readyCmd": "curl -fsS localhost:49999/health", "user": "user", "workdir": "/home/user"`, 2 vCPU / 2 GiB |
 
 A new sandbox provider from **Managed services** also offers `browser`, `node`, `claude`, `codex`, `gemini`, `opencode` and `amp`, pinned to the digests in `deploy/templates/images.yaml`. An upgrade does not change existing providers' lists. To add missing names, open the sandbox provider in **System → Cloud providers**, choose **Add this release's templates that are missing**, review the **Templates** list and save. This does not replace an existing entry. To undo it, remove only the added lines and save again. Customers choose a built-in template by name when starting a sandbox. Only the two default SDK images above are pulled ahead; the others pull at first start.
+
+`build.sh` also builds `dsh` (the DeepSeek Harness, for [coding tasks](coding-tasks.md)). No provider offers it until its digest is in `images.yaml`. `test/e2b-compat/catalog.py` without names leaves it out until then.
 
 The desktop build checks out noVNC and websockify at the commits in its Dockerfile, verifies both
 revisions and installs a fixed NumPy version. The CPU and GPU interpreter builds install Node.js 22

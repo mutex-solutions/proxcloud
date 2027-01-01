@@ -4,8 +4,8 @@ name: security-scan
 # Builds are disposable, local-only images: no login, push, PVE, VM build, deployment,
 # secrets or persistent runner; a run of our own code may use our own runners, one new
 # VM for each job (docs/ci-release.md, "Our own runners").
-# Covers lockfiles, seven product finals, eleven non-GPU template outputs and
-# fifteen deduplicated upstream and standalone-package bases (registry blobs only, no base execution).
+# Covers lockfiles, seven product finals, twelve non-GPU template outputs and
+# sixteen deduplicated upstream and standalone-package bases (registry blobs only, no base execution).
 # GPU/CUDA remains SOURCE_ONLY/HOLD; raw bases are not final package evidence.
 #
 # What runs (docs/ci-release.md, "What runs when"): a push to main, the daily schedule and a manual
@@ -279,7 +279,7 @@ jobs:
           cp "$TRIVY_CACHE_DIR/db/metadata.json" result/db-metadata.json
           python3 .github/scripts/check_scan_report.py --db-metadata result/db-metadata.json
 
-      - name: Build eleven non-GPU templates once and scan each emitted local image
+      - name: Build twelve non-GPU templates once and scan each emitted local image
         run: |
           set -euo pipefail
           # Fixed name/ref allowlist, PUSH=0, SHA tag; never build the GPU target.
@@ -299,7 +299,7 @@ jobs:
     name: base-images
     needs: changes
     if: needs.changes.outputs.base_images == 'true'
-    # Always GitHub's machine: it reads the manifests of eleven Docker Hub images without a login and past every mirror, and only
+    # Always GitHub's machine: it reads the manifests of twelve Docker Hub images without a login and past every mirror, and only
     # GitHub's addresses are free of Docker Hub's limit for each address.
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -350,7 +350,7 @@ jobs:
           cp "$TRIVY_CACHE_DIR/db/metadata.json" result/db-metadata.json
           python3 .github/scripts/check_scan_report.py --db-metadata result/db-metadata.json
 
-      - name: Resolve and scan fifteen upstream and standalone-package linux amd64 images without execution
+      - name: Resolve and scan sixteen upstream and standalone-package linux amd64 images without execution
         run: |
           set -euo pipefail
           # Fixed source allowlist; immutable platform refs, no pull/run/build/login/push.
@@ -578,7 +578,7 @@ jobs:
               `Scan matrix result: **${scan}**; template-images result: **${templates}**; base-images result: **${bases}**; required gate: **${gate}**.`,  '',
               'Policy: on final shipped targets any HIGH or CRITICAL with a fixed version, or an EOL OS, fails the gate; unfixed HIGH/CRITICAL are tracked until the re-review date, then block again. Raw upstream bases are report-only. There is no exception for any finding. Scanner errors, stale DB, malformed or missing reports also fail.', '',
               `[Open this run and its report artifacts](${url})`, '', coverage, '',
-              'Coverage jobs of a full run: source lockfiles, seven product final images, one explicitly nondefault controlled-base prototype, eleven locally built non-GPU template outputs and fifteen upstream and standalone-package images (including builder/donor/external Python inputs and the standalone site package pins), registry blobs only. Raw base findings are not final installed-package evidence. GPU/CUDA remains SOURCE_ONLY/HOLD. When detailed rendering is unavailable, base details remain in the base-images artifact.',
+              'Coverage jobs of a full run: source lockfiles, seven product final images, one explicitly nondefault controlled-base prototype, twelve locally built non-GPU template outputs and sixteen upstream and standalone-package images (including builder/donor/external Python inputs and the standalone site package pins), registry blobs only. Raw base findings are not final installed-package evidence. GPU/CUDA remains SOURCE_ONLY/HOLD. When detailed rendering is unavailable, base details remain in the base-images artifact.',
               'Counts, package versions and advisory details are in the JSON reports. This comment reports overall job status; it does not invent counts or claim zero vulnerabilities outside that coverage.'
             ].join('\n');
             const decorated = process.env.REPORT_BODY || '';

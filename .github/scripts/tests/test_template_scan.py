@@ -4,6 +4,7 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -20,15 +21,28 @@ IMAGE_ID = "sha256:" + "b" * 64
 
 
 class TemplateTests(unittest.TestCase):
-    def test_fixed_eleven_refs_exclude_gpu_and_external_python(self):
+    def test_fixed_twelve_refs_exclude_gpu_and_external_python(self):
         refs = SCAN.expected_refs(SHA)
-        self.assertEqual(len(refs), 11)
+        self.assertEqual(len(refs), 12)
         self.assertNotIn("code-interpreter-gpu", refs)
         self.assertNotIn("python", refs)
         seen = set()
         for name, ref in refs.items():
             self.assertEqual(SCAN.parse_ref(f"{name} {ref}", refs, seen), (name, ref))
         self.assertEqual(seen, set(SCAN.NAMES))
+
+    def test_every_list_of_the_templates_has_the_same_names(self):
+        root = BUILD.parents[2]
+        def words(path, pattern):
+            return sorted(re.findall(r"[a-z][a-z0-9-]*", re.search(pattern, (root / path).read_text(), re.S)[1]))
+        built = words("deploy/templates/build.sh", r"\|\| names=\((.*?)\)")
+        self.assertEqual(built, sorted([*SCAN.NAMES, "code-interpreter-gpu"]))
+        self.assertEqual(words(".github/scripts/render_security_comment.py", r"\nTEMPLATES = \((.*?)\)"), sorted(SCAN.NAMES))
+        self.assertEqual(words("internal/templateupdates/discovery.go", r"BuiltinSandboxNames = \[\]string\{(.*?)\}"), built)
+        tested = re.findall(r'^    "([a-z0-9-]+)": ', (root / "test/e2b-compat/catalog.py").read_text(), re.M)
+        self.assertEqual(sorted(name.removesuffix("-v1") for name in tested), built)
+        for name in built:
+            self.assertTrue((root / "deploy/templates" / name / "Dockerfile").is_file() or name == "code-interpreter-gpu", name)
 
     def test_sha_is_not_a_shell_or_ref_input(self):
         for sha in ("", "A" * 40, SHA + ";echo bad", "a" * 39, "a" * 41):

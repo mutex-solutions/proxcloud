@@ -167,6 +167,25 @@ A cell that fails in both columns is a fault of the agent or of the test, one th
 `no (*)` is a limit that the publisher documents. The memory is what is in use without the page cache; under runsc it
 includes gVisor itself. The script ends with exit code 1 when a cell says `FAIL`.
 
+## The drill of coding tasks
+
+`test/agents/coding_lab.py` checks [coding tasks](coding-tasks.md) on a running site, from outside the portal: real agents, real
+sandboxes and a real repository at GitHub. It needs Python 3 alone. It is run by hand, in no CI job; CI tests the script itself
+against a small fake portal that has one fault at a time, and each fault must fail its point.
+
+```sh
+python3 test/agents/coding_lab.py                      # lists the parts and the environment variables that they need
+python3 test/agents/coding_lab.py run draft followup   # the parts can run alone
+```
+
+Use two projects and a repository made for the drill, and vendor keys with a low spending limit. The script asks a person for the
+few things that it cannot do, such as ending an API process. It prints PASS or FAIL for each point with what it saw and the
+control that shows that the check can fail, never a key, a token or the text of a failed answer. At the end it removes what it
+made. It leaves a branch or a pull request that it cannot prove to be its own or that somebody changed, and names it. The part
+`suspend` needs a billing profile that pays for the first project and for no other, because a suspension deletes the sandboxes of
+every project that the profile pays for; it checks this before it asks you to suspend. The part `delete` needs the first project
+deleted by you, with everything in it.
+
 ## Adding a test
 
 - **Unit test:** add `X_test.go` next to the code, no build tag, package `X`.

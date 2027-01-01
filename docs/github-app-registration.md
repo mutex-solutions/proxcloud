@@ -156,6 +156,7 @@ separate from the builds selection. Saving replaces it; saving an empty list
 removes it. Reconnect if the App registration is replaced or the person who
 linked it no longer has permission to manage the project. Branch reads use a
 short-lived token restricted to read-only access to one selected repository.
+The other steps before customers can start tasks are in [coding-tasks.md](coding-tasks.md).
 
 ## Activate builds
 

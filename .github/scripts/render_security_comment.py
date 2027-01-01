@@ -19,8 +19,8 @@ from urllib.parse import urlsplit
 from check_scan_report import UNFIXED_REVIEW_BY, utc_today, validate_db, validate_report
 
 PRODUCTS = ("filesystem", "api", "web-client", "web-admin", "sandbox-proxy", "sandbox-runtime", "sandbox-import", "function-fetch", "controlled-base-prototype")
-TEMPLATES = ("base", "mcp-gateway", "code-interpreter", "node", "browser", "desktop", "codex", "opencode", "claude", "amp", "gemini")
-BASES = ("go-builder", "web-builder", "web-runtime", "alpine-runtime-donor", "proxy-distroless", "import-distroless", "template-e2b-base", "template-cpu-python", "template-node", "template-desktop-ubuntu", "template-playwright-python", "mcp-node-donor", "external-python", "metal3-ironic", "package-mariadb")
+TEMPLATES = ("base", "mcp-gateway", "code-interpreter", "node", "browser", "desktop", "codex", "opencode", "claude", "amp", "gemini", "dsh")
+BASES = ("go-builder", "web-builder", "web-runtime", "alpine-runtime-donor", "proxy-distroless", "import-distroless", "template-e2b-base", "template-cpu-python", "template-node", "template-desktop-ubuntu", "template-playwright-python", "dsh-node-donor", "mcp-node-donor", "external-python", "metal3-ironic", "package-mariadb")
 # Same as in scan_base_images.py: Trivy does not read the OS packages of these images.
 LANG_ONLY_OS = {"metal3-ironic": "centos-stream"}
 STATES = ("success", "failure", "cancelled", "skipped")
@@ -213,7 +213,7 @@ def render(reports_dir, source_sha, run_url, scan_result, template_result, gate_
     if shown > 80:
         lines += ["", "</details>"]
     lines += ["", f"Showing {shown}/{len(ordered)} package findings; {len(ordered) - shown} omitted. Full JSON reports remain available from the workflow run.", "",
-              f"Coverage: source lockfiles + seven product final images + one NONDEFAULT controlled-base prototype + eleven non-GPU template outputs + {len(BASES)} upstream/builder/donor/external-Python/site-package registry targets. The controlled prototype is evaluation only and does not change the selected SDK base. Raw base findings are not automatically shipped-final vulnerabilities; keep their role/target separate. GPU/CUDA image remains deferred, and this is not an all-clear for the whole supply chain."]
+              f"Coverage: source lockfiles + seven product final images + one NONDEFAULT controlled-base prototype + twelve non-GPU template outputs + {len(BASES)} upstream/builder/donor/external-Python/site-package registry targets. The controlled prototype is evaluation only and does not change the selected SDK base. Raw base findings are not automatically shipped-final vulnerabilities; keep their role/target separate. GPU/CUDA image remains deferred, and this is not an all-clear for the whole supply chain."]
     return "\n".join(lines) + "\n"
 
 

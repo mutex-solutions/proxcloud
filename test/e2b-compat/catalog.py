@@ -1,10 +1,13 @@
 """Built-in template catalogue check: each template starts through the stock E2B SDKs and does
 what it is for. Same setup as compat.py (E2B_API_URL, E2B_API_KEY, SSL_CERT_FILE for a private CA).
-Needs `pip install e2b e2b-code-interpreter e2b-desktop`; name the templates the location offers.
+Needs `pip install e2b e2b-code-interpreter e2b-desktop`; name the templates the location offers. Without a name it
+takes them all, but dsh only where the location offers it: a release offers dsh later than it builds it.
 
     python catalog.py [template ...]
 """
 
+import json
+import os
 import sys
 import time
 import urllib.request
@@ -130,16 +133,35 @@ TESTS = {
     "claude": lambda: t_cli("claude", "claude --version", "Claude Code"),
     "amp": lambda: t_cli("amp", "amp --version", "released"),
     "gemini": lambda: t_cli("gemini", "gemini --version", "."),
+    "dsh": lambda: t_cli("dsh", "dsh --version", "."),
     "node": lambda: t_cli("node", "node -v", "v24"),
     "browser": t_browser,
     "mcp-gateway": lambda: t_cli("mcp-gateway", "mcp-gateway list | wc -l", "47"),  # the gateway itself: mcp.py
 }
 
-for name in sys.argv[1:] or list(TESTS):
-    print(f"== {name}")
-    try:
-        TESTS[name]()
-    except Exception as e:  # keep going: report every template
-        check(f"{name}: no exception", False, repr(e)[:300])
-print("all catalogue checks passed" if not failures else f"{len(failures)} failed: {failures}")
-sys.exit(1 if failures else 0)
+
+
+def chosen(named):
+    if named:
+        return named
+    request = urllib.request.Request(os.environ["E2B_API_URL"].rstrip("/") + "/templates", headers={"X-API-Key": os.environ["E2B_API_KEY"]})
+    with urllib.request.urlopen(request, timeout=45) as response:
+        offered = {t["templateID"] for t in json.load(response) if t.get("public")}
+    if "dsh" not in offered:
+        print("skip dsh: this location does not offer it")
+    return [name for name in TESTS if name != "dsh" or name in offered]
+
+
+def main(named):
+    for name in chosen(named):
+        print(f"== {name}")
+        try:
+            TESTS[name]()
+        except Exception as e:  # keep going: report every template
+            check(f"{name}: no exception", False, repr(e)[:300])
+    print("all catalogue checks passed" if not failures else f"{len(failures)} failed: {failures}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -93,7 +93,7 @@ RULES = (
     ("deploy", r"deploy/sandbox-runtime\.Dockerfile[^/]*$", ("sandbox-runtime",)),
     ("deploy", r"deploy/sandbox-import\.Dockerfile[^/]*$", ("sandbox-import",)),
     ("deploy", r"deploy/function-fetch\.Dockerfile[^/]*$", ("function-fetch",)),
-    # The eleven sandbox templates (about 15 minutes). The gateway template compiles cmd/mcp-gateway with
+    # The twelve sandbox templates (about 15 minutes). The gateway template compiles cmd/mcp-gateway with
     # the root go.mod. images.yaml holds the published digests: it changes no template build (the API embeds it:
     # the api row above).
     ("templates", TEMPLATES + r"|cmd/mcp-gateway/|go\.(mod|sum)$", ("template_images",)),
