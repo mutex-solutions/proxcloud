@@ -105,8 +105,8 @@ func TestSetAppRules(t *testing.T) {
 		}
 		return f.writes
 	}
-	if w := again(deny, want); len(w) != 0 {
-		t.Errorf("the same again writes %v", w)
+	if w := again(append(slices.Clone(deny), "2001:db8::1/128", "2001:db8::2"), want); len(w) != 0 {
+		t.Errorf("IPv6 blocks changed the IPv4 rules: %v", w)
 	}
 	vm.status = "stopped" // the rules come before the start
 	if w := again(deny, want); len(w) != 0 {
@@ -329,7 +329,7 @@ func TestSetAppRulesOnlyOnTheRecordsVM(t *testing.T) {
 		t.Errorf("another VM: %v", err)
 	}
 	vm.cfg["smbios1"] = "uuid=" + appUUID
-	for name, deny := range map[string][]string{"no list": nil, "a list that cannot be read": {"not a network"}} {
+	for name, deny := range map[string][]string{"no list": nil, "a list that cannot be read": {"not a network"}, "invalid IPv6": {"2001:db8::/129"}} {
 		if err := s.SetAppRules(ctx, theApp, deny, nil); err == nil {
 			t.Errorf("%s was taken", name)
 		}

@@ -581,6 +581,11 @@ says what it brings back and what it cannot. A release before 0.20.0 does not cl
 finds, and can give one of them to another customer: before you let customers in, compare the public addresses in
 Proxmox with those the portal lists.
 
+If customers have [gateway servers](../../../docs/cloud-integration.md#networks-with-the-customers-own-gateway),
+keep the node rules in place. Do not attach or detach their public addresses on v0.19.1. That version can
+restrict forwarding on the private card. After returning to v0.20, stop and start each affected gateway
+through the portal to restore its filter.
+
 ```sh
 kubectl -n proxcloud scale deploy/proxcloud-api --replicas=0
 kubectl -n proxcloud wait --for=delete pod -l app.kubernetes.io/component=api --timeout=20m

@@ -1834,6 +1834,7 @@ sequenceDiagram
   opt a run that stopped left something
     J->>PS: RemoveBuild: its clone still under the build name is destroyed (locked or node down: Defer 15 s), address, seed and egress record freed
     J->>PS: ResumedServer: its vmid holds the VM of the recorded uuid under the server's name: started if needed and StillWanted passes, read back, no new clone (node down: Defer 15 s)
+    Note over J,PS: Build missing before publication: VMGone must prove absence before releasing that row's net0 allocation. The full sync checks failed creates again past the build grace period.
   end
   J->>R: Checkpoint: the run's build name
   J->>PS: CreateServer

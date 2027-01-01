@@ -2961,6 +2961,7 @@
         "sync_status": {"type": "string", "description": "Synced when the database has the requested configuration; otherwise OutOfSync, Unknown or empty."}
        }},
        "pveNetworkSpeed": {"type": "string", "readOnly": true, "pattern": "^(none|mixed|[0-9]+)$", "description": "Managed Proxmox servers only: none for no cards, mixed for inconsistent or unrecognized rates, or the common speed in Mbps (0 for unlimited)."},
+       "createFailure": {"type": "string", "readOnly": true, "description": "API level 13. Failure code on a failed Proxmox SERVER create, for example image_gone or project_refused. A code alone does not prove that no VM was created."},
        "server": {"type": "object", "additionalProperties": true, "properties": {
         "gateway": {"const": true, "description": "Present when this server is the gateway of its network. Set at the create only. Absent while the server is in BUILD."},
         "networkMbps": {"type": "integer", "minimum": 1, "readOnly": true, "description": "Observed upper bound per card in each direction, only when all managed cards have the same positive whole Mbps rate in force. Not a create or resize input."},
@@ -11710,7 +11711,7 @@
   "/api/v1/project/{id}/apps": {
    "get": {
     "operationId": "getProjectByIdApps",
-    "description": "List enabled apps, their manifests without scripts and project locations. Requires project:cloud_resource:read. For vpn-tailscale, location readiness includes an eligible private network and enforced tenant isolation. No public IPv4 pool is required. vpn-headscale also needs a private network with static addresses, a public IPv4 network that the project may use and a publicly trusted ACME authority.",
+    "description": "List enabled apps, their manifests without scripts and project locations. Wait for API level 13 on every replica before using project apps. The list is empty when no app is offered. Requires project:cloud_resource:read. For vpn-tailscale, location readiness includes an eligible private network and enforced tenant isolation. No public IPv4 pool is required. vpn-headscale also needs a private network with static addresses, a public IPv4 network that the project may use and a publicly trusted ACME authority.",
     "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}],
     "responses": {
      "200": {"description": "List enabled apps, their manifests without scripts and project locations.", "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}}, "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/AppOffers"}}}}}},

@@ -200,7 +200,12 @@ old server answers `404`. The next sync retires that row by the UUID.
 
 ## Orphan allocation safety and limits
 
-Cleanup runs **after** successful SERVER and IMAGE reconciliation. A fresh complete
+A failed server create can leave a private address even if the VM was destroyed. The create job checks
+on retry, and the full sync checks allocations older than the build grace period (25 minutes). They release
+only the `net0` allocation tied to that create's row and VM number, after proving the original VM gone.
+The sync can use the archived error row if the customer deleted it. A missing VM in the list alone is not proof.
+
+For other orphan allocations, cleanup runs **after** successful SERVER and IMAGE reconciliation. A fresh complete
 VM absence proof also scans every visible global VM/template current+pending
 configuration for allocation references. LXC, offline/locked/unreadable config,
 unknown durable operations, or **any other guest NIC** veto automatic release:

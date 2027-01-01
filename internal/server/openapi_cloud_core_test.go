@@ -58,6 +58,17 @@ func cloudCoreSchema(t *testing.T, doc, leaf map[string]any) *jsonschema.Resolve
 	return resolved
 }
 
+func TestOpenAPIAppLevel(t *testing.T) {
+	doc := cloudCoreDocument(t)
+	op := cloudCoreObject(t, doc, "paths", "/api/v1/project/{id}/apps", "get")
+	failure := cloudCoreObject(t, doc, "components", "schemas", "CloudResource", "properties", "data", "properties", "createFailure")
+	for _, section := range []map[string]any{op, failure} {
+		if desc, _ := section["description"].(string); !strings.Contains(desc, "API level 13") {
+			t.Error("project apps and server createFailure require API level 13")
+		}
+	}
+}
+
 func TestOpenAPICloudCoreOperations(t *testing.T) {
 	doc := cloudCoreDocument(t)
 	resource := "/{resourceId}"

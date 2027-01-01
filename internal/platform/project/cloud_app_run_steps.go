@@ -78,6 +78,9 @@ func (w *appWork) server(ctx context.Context) error {
 
 func (w *appWork) replaceServer(ctx context.Context, old *cloud.CloudResource, archived bool) error {
 	gone, err := w.appSettleBuild(ctx, w.ps, w.proj, old)
+	if errors.Is(err, errBuildTooEarly) {
+		return w.pause(ctx, time.Minute, "app_server_busy")
+	}
 	if errors.Is(err, pve.ErrBuildBusy) {
 		return w.pause(ctx, 10*time.Second, "app_server_busy")
 	}

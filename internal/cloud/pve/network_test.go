@@ -377,7 +377,7 @@ func TestReconcileIsolationRefusesTenantEndpoints(t *testing.T) {
 
 func TestReconcileIsolationSandbox(t *testing.T) {
 	srv, rules, _ := isolationFake(t, nil)
-	if err := srv.ReconcileIsolation(context.Background(), "p1", "10.100.0.0/16", nil, []string{"10.110.0.5/24", "10.110.0.0/24"}); err != nil {
+	if err := srv.ReconcileIsolation(context.Background(), "p1", "10.100.0.0/16", []string{"2001:db8::/64"}, []string{"10.110.0.5/24", "10.110.0.0/24"}); err != nil {
 		t.Fatal(err)
 	}
 	var drops []string

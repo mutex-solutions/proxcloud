@@ -625,9 +625,18 @@ func (s *Service) DeleteProjectZoneIfEmpty(ctx context.Context, projectID string
 	return false, nil
 }
 
-// IsolationBlocked combines the live management networks and the provider's blocked networks in firewall order.
-func IsolationBlocked(mgmt, blocked []string) []string {
-	nets := slices.Concat(mgmt, blocked)
+// IsolationBlocked combines the base and provider blocks for IPv4 isolation rules and internet sets.
+// Keep malformed entries for validation and leave the provider's dual-stack list intact for other consumers.
+func IsolationBlocked(base, blocked []string) []string {
+	nets := slices.DeleteFunc(slices.Concat(base, blocked), func(raw string) bool {
+		raw = strings.TrimSpace(raw)
+		ip, err := netip.ParseAddr(raw)
+		if err != nil {
+			p, _ := netip.ParsePrefix(raw)
+			ip = p.Addr()
+		}
+		return ip.Is6() && !ip.Is4In6() && ip.Zone() == ""
+	})
 	slices.Sort(nets)
 	return slices.Compact(nets)
 }

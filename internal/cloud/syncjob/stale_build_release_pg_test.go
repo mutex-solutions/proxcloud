@@ -11,9 +11,11 @@ import (
 	"sort"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -135,6 +137,58 @@ func TestSweptBuildAddressesFreedRightAfterTheDestroy(t *testing.T) {
 			t.Fatalf("allocations of vm 500 left = %s, want the new create's and p2's", got)
 		}
 	})
+}
+
+func TestLostBuildAddressAfterLastAttempt(t *testing.T) {
+	ctx := t.Context()
+	db := sweepPG(t)
+	repo, ips := cloud.NewRepo(db), project.NewPublicIPRepo(db)
+	old := time.Now().UTC().Add(-time.Hour)
+	const uuid = "00000000-0000-4000-8000-000000000500"
+	row, err := repo.Insert(ctx, &cloud.CloudResource{ServiceID: "s", ProjectID: "p1", Type: cloud.TypeServer, ExternalID: pve.NewBuildName(),
+		Data: map[string]any{"server": pgdoc.M{"status": "ERROR"}, "createFailure": "media_build_unsettled", "createUncertain": true,
+			"createBuild": pgdoc.M{"name": pve.NewBuildName(), "started": old, "vmid": 500, "uuid": uuid}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, ip := range map[string]string{row.ID: "192.0.2.1", "other": "192.0.2.2"} {
+		if _, err := db.C("pvePublicIp").InsertOne(ctx, project.PublicIP{ID: "s/v/" + ip, ServiceID: "s", ProjectID: "p1", NetworkID: "v",
+			IP: ip, RowID: id, ServerID: "500", NIC: "net0", CreatedAt: &old}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var free atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api2/json/cluster/nextid" {
+			if !free.Load() {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"errors":{"vmid":"VM 500 already exists"}}`)
+				return
+			}
+			fmt.Fprint(w, `{"data":"500"}`)
+			return
+		}
+		fmt.Fprint(w, `{"data":[]}`)
+	}))
+	defer srv.Close()
+	ps, err := pve.NewService(pve.Config{APIURL: srv.URL, TokenID: "t", Secret: "s"}, "s", "pc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := New(nil, nil, repo, nil).WithPublicIPInventory(ips)
+	check := func(want int) {
+		t.Helper()
+		j.removeStaleBuilds(ctx, ps, &project.Project{ID: "p1"}, &externalservice.ExternalService{ID: "s"})
+		if got, err := ips.ForServer(ctx, "s", "500"); err != nil || len(got) != want || want == 1 && got[0].RowID != "other" {
+			t.Fatalf("allocations: %v %v", got, err)
+		}
+	}
+	check(2) // not listed does not mean gone
+	if err := repo.DeleteAndArchive(ctx, row, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	free.Store(true)
+	check(1)
 }
 
 func TestSweptBuildReleasesOnlyItsInstallDiscs(t *testing.T) {

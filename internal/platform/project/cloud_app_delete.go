@@ -182,7 +182,7 @@ func (h *Handler) appDeleteServer(ctx context.Context, ps *pve.Service, es *exte
 			switch {
 			case errors.Is(err, pve.ErrBuildBusy):
 				return appConflict("An unfinished server of this app is still locked, or its host is down. Delete the app again in a few minutes")
-			case err != nil:
+			case err != nil && !errors.Is(err, errBuildTooEarly):
 				return err
 			case !gone:
 				return appConflict("It is not known yet whether an unfinished server of this app is left. Delete the app again in an hour. If that does not help, an operator has to look at this server")

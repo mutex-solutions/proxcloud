@@ -980,6 +980,12 @@ func TestAppRunFirewallOff(t *testing.T) {
 		t.Fatal("apply started with the firewall off")
 	}
 	x.fake.set(func(f *buildFake) { f.reads[options] = pgdoc.M{"enable": 1} })
+	x.set("externalService", "svc", pgdoc.M{"config.network.blockedCidrs": []string{runSetupMarker}})
+	x.step(app)
+	if !strings.Contains(x.logs(), "app_invalid_blocked_networks") || strings.Contains(x.logs(), runSetupMarker) {
+		t.Fatal("expected a safe reason for the invalid network")
+	}
+	x.set("externalService", "svc", pgdoc.M{"config.network.blockedCidrs": []string{"2001:db8::1"}})
 	x.installed(app, x.running(app))
 }
 
@@ -1207,6 +1213,46 @@ func TestAppRunServerFailed(t *testing.T) {
 		t.Fatalf("%d VMs", len(x.fake.pool("pc-p1")))
 	}
 	x.same(held) // the second server got the address that the create took
+}
+
+// A stopped job's replacement clone can get the same VMID. It must not inherit two private addresses.
+func TestAppRunResumesAfterDestroy(t *testing.T) {
+	x := newAppRunFixture(t, false, runManifest(t, "site", true, "web:public"))
+	app := x.order(runSiteValues, false)
+	server, err := x.h.cloud.FindByID(x.ctx, x.app(app).Roles[0].ServerRowID)
+	x.must(err)
+	name := pve.NewBuildName()
+	now := time.Now().UTC()
+	x.set("pveServerBuild", server.ExternalID, pgdoc.M{"buildName": name, "vmid": 500, "uuidBuild": name,
+		"uuid": "00000000-0000-4000-8000-000000000500", "started": now})
+	_, err = x.db.C("pvePublicIp").InsertOne(x.ctx, PublicIP{ID: "svc/net1/198.51.100.10", ProjectID: "p1", ServiceID: "svc", NetworkID: "net1",
+		NIC: privateNIC, IP: "198.51.100.10", CreatedAt: &now, ServerID: "500", RowID: server.ID})
+	x.must(err)
+	x.running(app)
+	x.wantCount("one private address", "pvePublicIp", pgdoc.M{"rowId": server.ID, "nic": privateNIC}, 1)
+}
+
+func TestAppRunRetryWaitsAfterCloneRefusal(t *testing.T) {
+	x := newAppRunFixture(t, false, runManifest(t, "site", true, "web:public"))
+	app := x.order(runSiteValues, false)
+	x.px.mu.Lock()
+	x.px.fail = func(r *http.Request) bool {
+		return r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/clone")
+	}
+	x.px.mu.Unlock()
+	old := x.failed(app).Roles[0].ServerRowID
+	x.px.mu.Lock()
+	x.px.fail = nil
+	x.px.mu.Unlock()
+	x.change(app, "RETRY", nil, 202)
+	if a := x.step(app); a.Status != "INSTALLING" || a.Roles[0].ServerRowID != old {
+		t.Fatalf("retry during grace: %s %q, server %s", a.Status, a.Message, a.Roles[0].ServerRowID)
+	}
+	x.set("cloudResource", old, pgdoc.M{"data.createBuild.started": time.Now().UTC().Add(-pve.BuildingGrace() - time.Minute)})
+	if a := x.step(app); a.Roles[0].ServerRowID == old {
+		t.Fatalf("no replacement after grace: %s %q", a.Status, a.Message)
+	}
+	x.running(app)
 }
 
 // The answer to a clone was lost: while the first VM may exist there is no second one.

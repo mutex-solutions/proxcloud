@@ -125,9 +125,10 @@ func (h *Handler) appMadeFor(ctx context.Context, projectID, rowID string, held 
 	return held, err
 }
 
+var errBuildTooEarly = errors.New("the previous server build may still appear")
+
 // appSettleBuild removes what a failed create of an app's server left, and says whether it is certain that nothing is left.
-// pve.ErrBuildBusy: ask again later. Not gone without an error: too early to tell, or nothing on the row says what to look
-// for (its job has not ended, or an older release failed the create). Nothing is removed on a guess.
+// errBuildTooEarly or pve.ErrBuildBusy: ask again later. Not gone without an error: the row lacks build details.
 func (h *Handler) appSettleBuild(ctx context.Context, ps *pve.Service, proj *Project, server *cloud.CloudResource) (gone bool, err error) {
 	if strAny(server.Data["createFailure"]) == "" {
 		return false, nil
@@ -165,8 +166,11 @@ func (h *Handler) appSettleBuild(ctx context.Context, ps *pve.Service, proj *Pro
 			certain, err = ps.AppVMThere(ctx, g)
 		}
 	}
-	if err != nil || !certain {
+	if err != nil {
 		return false, err
+	}
+	if !certain {
+		return false, errBuildTooEarly
 	}
 	if b.UUID != "" { // the VM may have got its name, and rows of its own from the sync, which outlast it
 		err := h.appDestroy(ctx, ps, es, proj, g, held, nil)
