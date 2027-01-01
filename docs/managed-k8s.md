@@ -175,6 +175,42 @@ include the address their connections arrive from: that of the workers, or the o
 running workers lose the control plane and new ones cannot join. The address can still be added then, because ProxCloud
 makes the change through the management cluster, not through the tenant's API.
 
+The customer does not list anything for the management cluster. What runs there reaches the API of a restricted cluster at
+its Service inside that cluster, which has no source ranges:
+
+| Caller | Address it uses |
+|---|---|
+| Cluster API, its kubeadm bootstrap provider and the add-on provider (Helm) | on a restricted cluster the Service, by the Secret `<cluster>-kubeconfig`. Up to v0.19.1 the load balancer address, where the customer's list refused them: no worker was made, scaled, replaced or upgraded |
+| Kamaji | the Service |
+| Cluster autoscaler, storage controller, load balancer controller (namespace `pc-<projectId>`) | the Service (`admin.svc`) |
+| The Kamaji and Proxmox providers of Cluster API | none: they read objects of the management cluster, and Proxmox |
+| Kubelets, pods and Konnectivity of the cluster, and a worker that joins | the load balancer address, from the workers: the customer lists it |
+| The portal | the load balancer address, from the Platform addresses |
+
+For this the portal sets `spec.network.advertiseAddress` of the KamajiControlPlane to the address the API already has. The
+Cluster API provider for Kamaji then gives Cluster API the kubeconfig with the Service. Nothing else changes: no chart pin,
+source range, worker or API server, and workers go on joining by the load balancer address, which the ConfigMap `cluster-info` of the cluster
+names. The [maintenance job](jobs-scheduling.md#maintenance-jobs) `clusterAPIAccess` does it every minute, for a new cluster
+as soon as its API has an address, for one that is restricted later and for those that exist, also of disabled projects.
+An open cluster is left alone. The portal owns the field on these clusters: when the load balancer address changes, the job writes the new one.
+
+It needs `patch` on `kamajicontrolplanes.controlplane.cluster.x-k8s.io`: `make services` brings the right on a site made by
+the installer (`make upgrade` alone does not), platform chart 0.1.12 on managed services, and on a management cluster you
+built yourself `deploy/mgmt-cluster/rbac.yaml`, applied again. Such a cluster also needs the Cluster API provider for Kamaji
+v0.20.0 or later and a Kamaji that knows the field (26.11.2-edge does). While a restricted cluster waits for it, the page of
+the Kubernetes provider says so, and the log of the API says why. To look by hand, `ADVERTISED` has to be the host of `ENDPOINT` on each
+restricted cluster:
+
+```sh
+kubectl get tenantcontrolplanes -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,ENDPOINT:.status.controlPlaneEndpoint,ADVERTISED:.spec.networkProfile.advertiseAddress,RANGES:.spec.networkProfile.loadBalancerSourceRanges'
+```
+
+Do not set the annotation `kamaji.clastix.io/kubeconfig-secret-key` for this. Kamaji reads it too and then writes the name of
+the Service into `cluster-info`. Workers cannot resolve it, so no new one joins.
+
+Do not add the pod network of the management cluster to a list instead. Customers' databases and sandboxes are pods there too,
+and they may connect to public addresses: where the load balancer addresses are public, such a range opens a restricted API to them.
+
 Existing clusters, also those of disabled projects, pick up changes, including removals, on the next services sync after
 an ongoing operation or earlier change finishes. The sync changes only the API Service's source ranges. It does not change the chart pin, replace a
 worker or restart the API server. An open cluster stays open. If the portal cannot reach a restricted cluster, check
@@ -869,8 +905,8 @@ this release has both. **A platform on an earlier BOM (0.8.x) keeps chart 0.1.2*
 upgraded to this release's BOM ([managed-services.md](managed-services.md#upgrade-between-boms)): it has neither, the
 replace action answers `502` there, and the
 Machines view shows no health check (the rest of the view works). An installer-built site gets them by applying
-`deploy/mgmt-cluster/rbac.yaml` again. `delete` on Machines is one of the portal's two writes on Cluster API objects
-(the other: [a node group that is removed](#a-node-group-that-is-removed)).
+`deploy/mgmt-cluster/rbac.yaml` again. `delete` on Machines is one of the portal's three writes on Cluster API objects
+(the others: [a node group that is removed](#a-node-group-that-is-removed) and the address for [API access](#kubernetes-api-access)).
 **The grant is cluster-wide**: the ClusterRole lets the portal's service account delete any Machine in any
 namespace of the management cluster, also a control-plane Machine of a kubeadm cluster whose Cluster API objects
 are on that cluster (whether the platform cluster's own objects are within its reach was not checked). Only the

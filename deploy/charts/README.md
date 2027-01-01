@@ -519,14 +519,14 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
 the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.8.2`, Kubernetes `0.3.6`, platform
-`0.1.11`, sandbox `0.3.3`, services gateway `0.5.5`, registry `0.3.2`, Vault `0.5.1` and Ironic `0.1.1`.
+`0.1.12`, sandbox `0.3.3`, services gateway `0.5.5`, registry `0.3.2`, Vault `0.5.1` and Ironic `0.1.1`.
 Sandbox `0.3.3` refuses tenant and build pods that tolerate the taint of the system nodes, and has newer runtime and proxy images. Ironic `0.1.1` no longer switches a machine back to its recorded power state. Registry `0.3.1` takes the front that tells a client when its pass has ended, and whose mirror
 logs in again during a long copy; `0.3.2` takes the build whose mirror ends a copy from a source that is silent or too slow. The gateway and registry can now use an existing cert-manager
 Issuer or ClusterIssuer. Services gateway `0.5.5` takes object names with a percent sign and limits the connections of one source address; `0.5.4` adds an opt-in tenant metering correlation header; `0.5.3` adds the gateway event ID and request start time to the tenant usage log; `0.5.2` takes HAProxy 3.2.31; `0.5.1` retries the reads of the AWS SDKs too, which `0.4.2` left out; `0.4.2` retries an unanswered
 object read once; `0.4.1` takes a newer build of the HAProxy image, the same HAProxy 3.2.29; `0.4.0` can serve
 pages from buckets without cookies, off by default; `0.3.3` finishes the uploads and
 downloads it holds when a pod is replaced, for up to 295 seconds; `0.3.2` takes the chunked uploads of current AWS
-clients. Platform `0.1.11` lets the Database provider read the architecture of a Node, which the check of
+clients. Platform `0.1.12` lets the portal patch KamajiControlPlanes, with which it lets Cluster API into clusters that have Allowed API CIDRs. Platform `0.1.11` lets the Database provider read the architecture of a Node, which the check of
 MariaDB startup plugins needs. Platform `0.1.10` lets the portal list MachineSets and ProxmoxMachineTemplates to check which node images are in use.
 Platform `0.1.9` lets the Database provider delete the object of a database's operator, which the removal of a
 database that is not ready needs; `0.1.8` lets the Database provider make a Connection of mariadb-operator, with which it checks a new

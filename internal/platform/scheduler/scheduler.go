@@ -122,6 +122,8 @@ const (
 	BackupExpirySpec = "5 9/15 * * * *"
 	// GPUQuotaHoldsSpec: every five minutes, a maintenance job: the GPUs that a failed create of a cluster still holds.
 	GPUQuotaHoldsSpec = "40 3/5 * * * *"
+	// ClusterAPIAccessSpec: every minute at :55, a maintenance job: Cluster API is let into clusters with Allowed API CIDRs.
+	ClusterAPIAccessSpec = "55 * * * * *"
 	// VaultSnapshotsSpec checks six-hour due times and age alarms every 15 minutes.
 	VaultSnapshotsSpec = "5 12/15 * * * *"
 	// VaultRemovalsSpec goes on with the confirmed removals of project Vaults.

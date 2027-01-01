@@ -1361,7 +1361,8 @@ func (h *Handler) kamajiAddressNote(ctx context.Context, doc pgdoc.M) error {
 }
 
 // kamajiFenceNote adds to the notes of a Kubernetes provider that its control planes can reach the site's private network
-// (kamaji.Service.FenceNote). A management cluster that does not answer adds none: the page of the provider still opens.
+// (kamaji.Service.FenceNote), and that Cluster API cannot reach restricted clusters (ControllerAccessNote). A management
+// cluster that does not answer adds none: the page of the provider still opens.
 func (h *Handler) kamajiFenceNote(ctx context.Context, id string, doc pgdoc.M) {
 	cfg, _ := doc["config"].(map[string]any)
 	if cfg["provider"] != "kamaji" || h.esSvc == nil || h.kamajiFor == nil {
@@ -1375,9 +1376,11 @@ func (h *Handler) kamajiFenceNote(ctx context.Context, id string, doc pgdoc.M) {
 	if err != nil {
 		return
 	}
-	if note := ks.FenceNote(ctx); note != "" {
-		notes, _ := doc["configNotes"].([]string)
-		doc["configNotes"] = append(notes, note)
+	for _, note := range []string{ks.FenceNote(ctx), ks.ControllerAccessNote(ctx)} {
+		if note != "" {
+			notes, _ := doc["configNotes"].([]string)
+			doc["configNotes"] = append(notes, note)
+		}
 	}
 }
 

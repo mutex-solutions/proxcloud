@@ -10,6 +10,7 @@
 #   GetSecretData / DeleteSecret     secrets: get / delete; list for the secret GC leg
 #   Apply/Get/List/DeleteApplication applications.argoproj.io (argocd ns only)
 #   Get/ListTenantControlPlanes      tenantcontrolplanes.kamaji.clastix.io: get/list
+#   MergePatchCR                     kamajicontrolplanes.controlplane.cluster.x-k8s.io: patch
 #   ListMachineDeployments           machinedeployments.cluster.x-k8s.io: get/list
 #   ListCRs (provisioning status)    machines.cluster.x-k8s.io, proxmoxmachines and proxmoxclusters
 #                                    (infrastructure.cluster.x-k8s.io): get/list
@@ -67,19 +68,24 @@ rules:
   - apiGroups: ["kamaji.clastix.io"]
     resources: ["tenantcontrolplanes"]
     verbs: ["get", "list"]
+  # One field, spec.network.advertiseAddress, on the control planes of clusters with Allowed API CIDRs: Cluster API then
+  # reaches their API inside this cluster, whatever source addresses the customer allows.
+  - apiGroups: ["controlplane.cluster.x-k8s.io"]
+    resources: ["kamajicontrolplanes"]
+    verbs: ["patch"]
   # Read-only: why a cluster is not there yet. The sync and the admin console read what Cluster API and CAPMOX report
   # on each worker (Machine, ProxmoxMachine) and on the provider access (ProxmoxCluster).
   - apiGroups: ["cluster.x-k8s.io"]
     resources: ["machinedeployments", "machines", "machinehealthchecks"]
     verbs: ["get", "list"]
-  # One of the two writes on Cluster API: replacing a worker deletes its Machine, and the MachineSet makes a new one.
+  # One of the three writes on Cluster API: replacing a worker deletes its Machine, and the MachineSet makes a new one.
   # Cluster-wide: this lets the account delete ANY Machine in any namespace, a control-plane Machine of a kubeadm
   # cluster too. Only the portal's code confines it to a worker Machine of a cluster it manages (namespace of the
   # project, the provider's label on the Application, the cluster-name and node-group labels on the Machine).
   - apiGroups: ["cluster.x-k8s.io"]
     resources: ["machines"]
     verbs: ["delete"]
-  # The other write on Cluster API: a MachineDeployment that a cluster's values no longer render (a removed node group,
+  # Another write on Cluster API: a MachineDeployment that a cluster's values no longer render (a removed node group,
   # or a node that left a kept group's image) is deleted by the portal, and Cluster API then drains and deletes its
   # machines. ArgoCD does not: Cluster API puts an owner reference on every MachineDeployment, and an owned object that
   # left the manifests is not pruned. Cluster-wide like the rule above: this lets the account delete ANY

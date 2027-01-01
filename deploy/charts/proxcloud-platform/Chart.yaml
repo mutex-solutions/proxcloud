@@ -17,4 +17,5 @@ type: application
 # is not ready.
 # 0.1.10 lets the portal check applied worker image references before deleting a node image.
 # 0.1.11 lets the Database provider read a MariaDB pod's node architecture to verify a multi-architecture image pin.
-version: 0.1.11
+# 0.1.12 lets the portal patch KamajiControlPlanes: Cluster API then reaches a cluster with Allowed API CIDRs.
+version: 0.1.12

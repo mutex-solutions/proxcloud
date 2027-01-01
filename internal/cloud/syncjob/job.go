@@ -1100,6 +1100,36 @@ func (j *Job) syncPlatformAccessOf(ctx context.Context, es *externalservice.Exte
 	})
 }
 
+// LetClusterAPIIn lets Cluster API into the clusters with Allowed API CIDRs (kamaji.SyncControllerAccess). Not in the
+// services sync: a new cluster has no worker until then, and a site with the scheduler off has no sync. Providers are asked
+// side by side, a disabled one too: its clusters go on running.
+func (j *Job) LetClusterAPIIn(ctx context.Context) {
+	services, err := j.services.ListByType(ctx, externalservice.TypeCloud)
+	if err != nil {
+		j.log.Error("syncjob: list services for the access of Cluster API", "err", err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	for i := range services {
+		es := &services[i]
+		if _, gone := es.DataGoneSince(); gone || !es.IsKamaji() {
+			continue
+		}
+		wg.Go(func() {
+			s, err := j.kamajiFor(es)
+			if err == nil {
+				err = s.SyncControllerAccess(ctx)
+			}
+			if err != nil {
+				j.log.Warn("syncjob: Cluster API may not reach some clusters with Allowed API CIDRs; the next run tries again", "serviceId", es.ID, "err", err)
+			}
+		})
+	}
+}
+
 func (j *Job) cleanupDisabledKamaji(ctx context.Context, p *project.Project, es *externalservice.ExternalService) int {
 	if es == nil || es.Type != externalservice.TypeCloud || !es.IsKamaji() {
 		return 0

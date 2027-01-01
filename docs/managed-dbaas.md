@@ -59,6 +59,8 @@ When a customer restricts **Allowed CIDRs**, the load balancer allows those netw
 [Platform addresses](configuration.md#cloud-providers) for maintenance. For example, with `192.0.2.10/32` for the
 application and `192.0.2.20/32` for the portal, both can reach the port. Both still need credentials. The same filter
 covers read endpoints, OpenSearch Dashboards and Kafka listeners. An empty customer list stays open to all sources.
+Nothing else has to be listed: the database operators, exporters and backups use the addresses inside
+the database cluster, which have no source ranges. Only the portal itself connects to the load balancer, from the Platform addresses.
 
 The Application stores the customer list in `network.clientAllowedCidrs` and the effective list in `network.allowedCidrs`,
 which the chart uses for `loadBalancerSourceRanges`. Without the first key, all existing entries belong to the customer.

@@ -1,0 +1,7 @@
+## 2026-12-31: Cluster API reaches restricted clusters inside the management cluster
+
+**What changed:** The maintenance job `clusterAPIAccess` (`syncjob.Job.LetClusterAPIIn`, `kamaji.Service.SyncControllerAccess`) sets `spec.network.advertiseAddress` of the KamajiControlPlane of each cluster with Allowed API CIDRs to the load balancer address its API already has. The Cluster API provider for Kamaji then writes the kubeconfig of Cluster API, its kubeadm bootstrap provider and the add-on provider with the API's Service in the management cluster. Kamaji's own kubeconfig, and so the `cluster-info` by which workers join, keeps the load balancer address. The portal's role on the management cluster may patch `kamajicontrolplanes` (chart `proxcloud-platform` 0.1.12).
+
+**Why:** These controllers are pods of the management cluster, and kube-proxy compares the source ranges of a load balancer with the address of the pod. A customer's Allowed API CIDRs refused them, so a restricted cluster got no workers. Allowing the pod network instead would also have admitted the databases and sandboxes of other customers wherever a load balancer address is public. The address is known only after the load balancer gave it, so the chart cannot set the field. The job runs every minute, and not in the services sync, because a new cluster has no worker until then and the sync is off on a site with the scheduler off.
+
+**Diagrams updated:** none.
