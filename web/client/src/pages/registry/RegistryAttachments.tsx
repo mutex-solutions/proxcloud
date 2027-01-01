@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Boxes, TriangleAlert } from "lucide-react"
 import { Link } from "react-router-dom"
 
+import { WhileMayManage } from "@/components/while-allowed"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -163,7 +164,7 @@ export function RegistryAttachments({ pid, target, imagePrefix, canCreate }: {
   const close = () => setMode(null)
   const savedRow = attachments.data?.find((a) => a.clusterId === saved)
   if (attachments.error instanceof ApiError && attachments.error.status === 403) return null
-  if (!canCreate && !attachments.data?.length) return null
+  if (!canCreate && !attachments.data?.length && !mode) return null
   return (
     <section aria-label="Cluster attachments" className="grid min-w-0 gap-3 border bg-card p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -198,8 +199,10 @@ export function RegistryAttachments({ pid, target, imagePrefix, canCreate }: {
           </li>
         ))}
       </ul>}
+      <WhileMayManage pid={pid}>
       {(mode === "new" || mode === "edit") && <AttachmentForm pid={pid} target={target} rows={attachments.data} edit={mode === "edit" ? edit : undefined}
         onClose={close} onSaved={(id) => { refresh(); setSaved(id); setMode("saved") }} onSecret={() => setMode("secret")} />}
+      </WhileMayManage>
       {mode === "secret" && <PullSecretDialog pid={pid} target={target} onClose={close} />}
       {mode === "saved" && <Dialog open onOpenChange={(open) => !open && close()}>
         <DialogContent>
@@ -212,6 +215,7 @@ export function RegistryAttachments({ pid, target, imagePrefix, canCreate }: {
           <DialogFooter><Button onClick={close}>Done</Button></DialogFooter>
         </DialogContent>
       </Dialog>}
+      <WhileMayManage pid={pid}>
       {detach && <Dialog open onOpenChange={(open) => !open && !change.isPending && setDetach(undefined)}>
         <DialogContent>
           <DialogHeader>
@@ -227,6 +231,7 @@ export function RegistryAttachments({ pid, target, imagePrefix, canCreate }: {
           </DialogFooter>
         </DialogContent>
       </Dialog>}
+      </WhileMayManage>
     </section>
   )
 }

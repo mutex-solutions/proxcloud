@@ -14,11 +14,15 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/access"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
+
+// projectMoved is why an account is off after its project went to another organization.
+const projectMoved = "project_moved"
 
 type serviceAccount struct {
 	ID             string    `json:"id"`
@@ -44,7 +48,7 @@ func (sa serviceAccount) covers(level string) bool {
 
 func (sa storedServiceAccount) view(p *Project) serviceAccount {
 	if sa.OrganizationID != p.OrganizationID {
-		sa.Disabled, sa.DisabledReason = true, "project_moved"
+		sa.Disabled, sa.DisabledReason = true, projectMoved
 	}
 	return sa.serviceAccount
 }
@@ -183,6 +187,12 @@ func (h *Handler) serviceAccountUpdate(w http.ResponseWriter, r *http.Request) {
 			if err := canGrantLevel(f, p, rbac.TokenPermissions(sa.Level)); err != nil {
 				return err
 			}
+			if sa.DisabledReason == projectMoved {
+				// The rules were made in another organization. An older portal moves a project without deleting them.
+				if err := dropWorkloadRules(ctx, h.accessTokens.DB(), pgdoc.M{"projectId": p.ID, "serviceAccountId": id}); err != nil {
+					return err
+				}
+			}
 			set["organizationId"] = p.OrganizationID
 			unset = []string{"disabledReason"}
 			result.DisabledReason = ""
@@ -215,6 +225,9 @@ func (h *Handler) serviceAccountDelete(w http.ResponseWriter, r *http.Request) {
 		}
 		if !deleted {
 			return httpx.NotFound("Service account not found")
+		}
+		if err := dropWorkloadRules(ctx, h.accessTokens.DB(), pgdoc.M{"projectId": p.ID, "serviceAccountId": id}); err != nil {
+			return err
 		}
 		return h.revokeAccountCredentials(ctx, p.ID, id)
 	})
@@ -340,12 +353,16 @@ func revokeServiceLogins(ctx context.Context, db *pgdoc.DB, projectID, accountID
 // DisableServiceAccounts joins the customer or operator move, after its project write took the row lock.
 func DisableServiceAccounts(ctx context.Context, db *pgdoc.DB, projectID, sourceOrg string, ev audit.AuditEvent) error {
 	accounts, tokens := db.C("service_accounts"), db.C("access_tokens")
-	for _, store := range []*pgdoc.Store{accounts, tokens} {
+	grants := access.NewStore(db)
+	for _, store := range []*pgdoc.Store{accounts, tokens, grants.Grants, db.C(workloadRules)} {
 		if err := store.Ensure(ctx); err != nil {
 			return err
 		}
 	}
-	disabled, err := accounts.SetFields(ctx, pgdoc.M{"projectId": projectID}, pgdoc.M{"disabled": true, "disabledReason": "project_moved"}, nil)
+	if err := grants.DropProject(ctx, projectID); err != nil {
+		return err
+	}
+	disabled, err := accounts.SetFields(ctx, pgdoc.M{"projectId": projectID}, pgdoc.M{"disabled": true, "disabledReason": projectMoved}, nil)
 	if err != nil {
 		return err
 	}
@@ -353,12 +370,15 @@ func DisableServiceAccounts(ctx context.Context, db *pgdoc.DB, projectID, source
 	if err != nil {
 		return err
 	}
+	if err := dropWorkloadRules(ctx, db, pgdoc.M{"projectId": projectID}); err != nil {
+		return err
+	}
 	logins, err := revokeServiceLogins(ctx, db, projectID, "", true)
 	if err != nil {
 		return err
 	}
 	ev.Action = audit.ActionUpdate
-	return auditProjectCredentials(ctx, db, ev, projectID, sourceOrg, "project_moved", disabled, revoked+logins)
+	return auditProjectCredentials(ctx, db, ev, projectID, sourceOrg, projectMoved, disabled, revoked+logins)
 }
 
 // Keep the revocation in the organization that owned the credentials, in the same transaction.

@@ -440,6 +440,21 @@ func unlockAdvisory(c *pgxpool.Conn, key string, shared bool) error {
 	return nil
 }
 
+// QueryTables runs a join on the caller's transaction or lock session. Like Store.Find,
+// it can create missing document tables and retry once outside a transaction.
+func (d *DB) QueryTables(ctx context.Context, tables []*Store, sql string, args ...any) (pgx.Rows, error) {
+	rows, err := d.q(ctx).Query(ctx, sql, args...)
+	if err == nil || len(tables) == 0 {
+		return rows, err
+	}
+	for _, table := range tables {
+		if table.db != d || !table.canAutoCreate(ctx, err) {
+			return nil, err
+		}
+	}
+	return d.q(ctx).Query(ctx, sql, args...)
+}
+
 func (d *DB) q(ctx context.Context) querier {
 	if _, ok := ctx.Value(txKey{}).(pgx.Tx); ok {
 		tx, err := d.Tx(ctx)

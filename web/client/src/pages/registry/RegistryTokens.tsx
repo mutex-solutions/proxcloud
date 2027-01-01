@@ -1,13 +1,14 @@
 // Access tokens of the container registry. The secret of a token is in the answer to its create and nowhere else.
 import { useId, useMemo, useState } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { Copy, KeyRound, Plus, Trash2, TriangleAlert } from "lucide-react"
 
 import { DataTable } from "@/components/data-table"
 import { sortableHeader } from "@/components/data-table-headers"
-import { EmptyState } from "@/components/empty-state"
+import { EmptyState, NoKeysOfYourOwn } from "@/components/empty-state"
+import { WhileAllowed } from "@/components/while-allowed"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import {
@@ -16,14 +17,14 @@ import {
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { apiFetch } from "@/lib/api"
+import { apiFetch, refused, retryUnlessRefused } from "@/lib/api"
 import { copy } from "@/lib/copy"
 import { fmtDate, timeAgo } from "@/lib/format"
-import { useProjectServices } from "@/lib/hooks"
+import { useCloudRight, useProjectServices } from "@/lib/hooks"
 import type { RegistryToken } from "@/lib/types"
 import { Snippet } from "@/pages/platform/SandboxApiKeys"
 import { RegistryAttachments } from "./RegistryAttachments"
-import { loginCommand, useRegistryInfo, type RegistryTarget } from "./useRegistry"
+import { loginCommand, useManageRegistry, useRegistryInfo, type RegistryTarget } from "./useRegistry"
 
 export function LoadError({ subject, error, retry }: { subject: string; error: Error; retry: () => void }) {
   return (
@@ -42,7 +43,7 @@ const LIFETIMES = [["never", "Does not expire"], ["30", "30 days"], ["90", "90 d
 const label = (t: RegistryToken, registry: string) => (t.name || t.hint) + (t.refId ? ` (${t.refId})` : "") + (registry ? ` — ${registry}` : "")
 const expired = (t: RegistryToken) => !!t.expiresAt && Date.parse(t.expiresAt) <= Date.now()
 
-function CreateDialog({ pid, target, onClose }: { pid: string; target: RegistryTarget; onClose: () => void }) {
+function CreateDialog({ pid, target, tokens, onClose }: { pid: string; target: RegistryTarget; tokens: UseQueryResult<RegistryToken[]>; onClose: () => void }) {
   const qc = useQueryClient()
   const registry = useRegistryInfo(pid, target)
   const host = registry.data?.host
@@ -65,7 +66,8 @@ function CreateDialog({ pid, target, onClose }: { pid: string; target: RegistryT
   })
   const secret = create.data?.token
   return (
-    // Stays open while the request runs: closed then, the token would be made and never shown.
+    <WhileAllowed answer={tokens} done={!!secret}>
+    {/* Stays open while the request runs: closed then, the token would be made and never shown. */}
     <Dialog open onOpenChange={(o) => !o && !create.isPending && onClose()}>
       {/* Nor does a click beside it take the token away. */}
       <DialogContent onInteractOutside={(e) => { if (secret) e.preventDefault() }}>
@@ -135,18 +137,25 @@ function CreateDialog({ pid, target, onClose }: { pid: string; target: RegistryT
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    </WhileAllowed>
   )
 }
 
 export function RegistryTokens({ pid, target, canCreate }: { pid: string; target: RegistryTarget; canCreate: boolean }) {
   const qc = useQueryClient()
   const registry = useRegistryInfo(pid, target, canCreate).data
+  const mayHoldCredentials = useCloudRight(pid, "api_access") // a token is a credential, an attachment is not
+  const canAttach = useManageRegistry(pid) && canCreate
   // The picker is for new tokens. Filtering by registry would hide tokens from disabled registries.
   const tokens = useQuery({
     queryKey: ["registry", pid, "tokens", target.search],
     queryFn: () => apiFetch<RegistryToken[]>(`/project/${pid}/registry/tokens${target.search}`),
     enabled: !!pid,
+    retry: retryUnlessRefused,
   })
+  // /init also counts access that was given, which does not help for a token of one's own. The list asks for the same right
+  // as the creation.
+  const canCreateToken = mayHoldCredentials && canCreate && tokens.isSuccess
   const services = useProjectServices(pid).data
   const registryName = useMemo(() => {
     const names = new Map(services?.filter((s) => s.provider === "registry").map((s) => [s.id, s.name || s.id]))
@@ -206,13 +215,14 @@ export function RegistryTokens({ pid, target, canCreate }: { pid: string; target
 
   return (
     <div className="grid min-w-0 grid-cols-1 gap-4">
+      {refused(tokens.error) ? <NoKeysOfYourOwn what="Access tokens" error={tokens.error} /> : <>
       <div className="flex items-center justify-between gap-4 max-sm:flex-wrap">
         <p className="text-sm text-muted-foreground">
           For docker login, CI and clusters. A token reaches the images of this project only and acts as the member who
           made it: it stops working when that member leaves the project. A pull Secret's token stops when its
           cluster is deleted.
         </p>
-        {canCreate && (
+        {canCreateToken && (
           <div className="flex gap-2 max-sm:flex-wrap">
             <Button onClick={() => setCreating(true)}><Plus aria-hidden="true" /> New access token</Button>
           </div>
@@ -223,12 +233,15 @@ export function RegistryTokens({ pid, target, canCreate }: { pid: string; target
       {tokens.data?.length || tokens.isPending || (tokens.isFetching && !tokens.error) ? (
         <DataTable columns={columns} data={tokens.data} isLoading={!tokens.data?.length} />
       ) : !tokens.error && (
-        <EmptyState icon={KeyRound} title="No access tokens" hint={canCreate ? "To push your first image, create one with the access Pull and push." : undefined} />
+        <EmptyState icon={KeyRound} title="No access tokens" hint={canCreateToken ? "To push your first image, create one with the access Pull and push." : undefined} />
       )}
 
-      {(canCreate || registry) && <RegistryAttachments pid={pid} target={target} canCreate={canCreate} imagePrefix={registry && `${registry.host}/${registry.prefix}`} />}
-      {creating && <CreateDialog pid={pid} target={target} onClose={() => setCreating(false)} />}
+      </>}
 
+      {(canCreate || registry) && <RegistryAttachments pid={pid} target={target} canCreate={canAttach} imagePrefix={registry && `${registry.host}/${registry.prefix}`} />}
+      {creating && <CreateDialog pid={pid} target={target} tokens={tokens} onClose={() => setCreating(false)} />}
+
+      <WhileAllowed answer={tokens}>
       <Dialog open={!!toRevoke} onOpenChange={(o) => !o && !revoke.isPending && setToRevoke(null)}>
         <DialogContent>
           <DialogHeader>
@@ -245,6 +258,7 @@ export function RegistryTokens({ pid, target, canCreate }: { pid: string; target
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      </WhileAllowed>
     </div>
   )
 }

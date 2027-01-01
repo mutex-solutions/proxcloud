@@ -1,19 +1,21 @@
 import { useEffect, useState, type ReactNode } from "react"
-import { useNavigate } from "react-router-dom"
+import { Link, useNavigate } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
-import { BookOpen, Mail, RefreshCw } from "lucide-react"
+import { BookOpen, Mail, RefreshCw, Server } from "lucide-react"
 import { ConfirmEmailButton } from "@/components/confirm-email"
 import { apiFetch } from "@/lib/api"
 import { useAuth } from "@/lib/auth"
 import { fmtDateTime, roleLabel } from "@/lib/format"
-import { useAddress, useProjects } from "@/lib/hooks"
-import type { Organization, Project } from "@/lib/types"
+import { useAddress, useProjects, useSharedServers } from "@/lib/hooks"
+import type { Organization, Project, SharedServer } from "@/lib/types"
+import { StatusBadge } from "@/components/status-badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
+import { ManagedOrganizations } from "@/pages/org/ManagedOrganizations"
 
 // "/" — route to the first project; if the user is in an organization but has no
 // project yet (e.g. added to an org, awaiting a project assignment), show a waiting
@@ -25,7 +27,7 @@ type OrgInvite = { token: string; organizationId: string; organizationName?: str
 // Brand frame shared by every "/" state. This page lives outside AppShell (it is
 // the landing that decides where to send you), so it opens like Login: design-system
 // logo + console chip over the warm background, one focused card.
-function BrandShell({ children }: { children: ReactNode }) {
+export function BrandShell({ children }: { children: ReactNode }) {
   return (
     <main className="flex min-h-screen items-center justify-center bg-background px-4 py-10 text-foreground">
       <div className="flex w-full max-w-md flex-col gap-8">
@@ -35,6 +37,7 @@ function BrandShell({ children }: { children: ReactNode }) {
           <span className="text-eyebrow border px-1.5 py-0.5">console</span>
         </div>
         {children}
+        <ManagedOrganizations />
         <UnprovenNote />
         <SignedInFooter />
       </div>
@@ -130,6 +133,7 @@ export function HomePage() {
     queryKey: ["my-org-invites"],
     queryFn: () => apiFetch<OrgInvite[]>("/organization-invites/mine"),
   })
+  const sharedQ = useSharedServers(projectsQ.data?.length === 0)
   const projects = projectsQ.data, orgs = orgsQ.data, invites = invitesQ.data, orgInvites = orgInvitesQ.data
   const navigate = useNavigate()
 
@@ -143,11 +147,52 @@ export function HomePage() {
   // What could not be read is not empty: a member must not be asked to create an organization because of it.
   const failed = queries.filter((q) => q.isLoadingError)
   if (failed.length) return <Unread error={failed[0].error as Error} retry={() => failed.forEach((q) => void q.refetch())} />
+  // Beside what the page is for, never in its way: a list that fails says so in its own place.
+  const shared = sharedQ.error ? <SharedUnread error={sharedQ.error} retry={() => void sharedQ.refetch()} />
+    : sharedQ.data?.length ? <SharedServers servers={sharedQ.data} /> : null
   // Pending invitations (logged in directly without the email link) → let them accept here.
-  if (invites?.length || orgInvites?.length) return <PendingInvites invites={invites ?? []} orgInvites={orgInvites ?? []} />
+  if (invites?.length || orgInvites?.length) return <PendingInvites invites={invites ?? []} orgInvites={orgInvites ?? []} shared={shared} />
+  const creatable = orgs?.filter(canCreateProject) ?? []
+  if (creatable.length > 0) return <FirstProject orgs={creatable} shared={shared} />
+  if (sharedQ.isLoading) return <LoadingCard />
+  // Somebody was given a server and has no place to make a project in: the server is what they came for.
+  if (sharedQ.data?.length) return <BrandShell>{shared}</BrandShell>
   // Member of an organization but no project yet → NOT the create-org onboarding.
-  if (orgs && orgs.length > 0) return <NoProjectYet orgs={orgs} />
-  return <Onboarding />
+  if (orgs && orgs.length > 0) return <NoProjectYet orgs={orgs} shared={shared} />
+  return <Onboarding shared={shared} />
+}
+
+function SharedServers({ servers }: { servers: SharedServer[] }) {
+  return (
+    <Card>
+      <BrandCardHeader
+        eyebrow="Servers"
+        title="Servers shared with you"
+        description="Somebody gave you access to these servers. You are not in their projects."
+      />
+      <CardContent className="space-y-3">
+        {servers.map((s) => (
+          <Link key={s.id} to={`/shared-servers/${s.id}`} className="flex items-center gap-3 border p-3 transition-colors hover:bg-accent/50">
+            <Server className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-medium">{s.name}</span>
+              <span className="block truncate text-xs text-muted-foreground">{s.organizationName}</span>
+            </span>
+            <StatusBadge status={s.status} />
+          </Link>
+        ))}
+      </CardContent>
+    </Card>
+  )
+}
+
+function SharedUnread({ error, retry }: { error: Error; retry: () => void }) {
+  return (
+    <div className="space-y-3 border px-3 py-2 text-sm text-muted-foreground" role="status">
+      <p>Servers shared with you could not be loaded: {error.message}</p>
+      <Button size="sm" variant="outline" onClick={retry}>Try again</Button>
+    </div>
+  )
 }
 
 function Unread({ error, retry }: { error: Error; retry: () => void }) {
@@ -171,7 +216,7 @@ function Unread({ error, retry }: { error: Error; retry: () => void }) {
 
 // Accept a pending project invitation here (no email link needed). Accepting adds the user to
 // the project + its organization, after which the projects query repopulates and routes them in.
-function PendingInvites({ invites, orgInvites }: { invites: Invite[]; orgInvites: OrgInvite[] }) {
+function PendingInvites({ invites, orgInvites, shared }: { invites: Invite[]; orgInvites: OrgInvite[]; shared: ReactNode }) {
   const qc = useQueryClient()
   const accept = useMutation({
     // An organization invitation goes to its own route; both add the user to the organization.
@@ -240,6 +285,7 @@ function PendingInvites({ invites, orgInvites }: { invites: Invite[]; orgInvites
           ))}
         </CardContent>
       </Card>
+      {shared}
     </BrandShell>
   )
 }
@@ -251,10 +297,8 @@ function PendingInvites({ invites, orgInvites }: { invites: Invite[]; orgInvites
 const canCreateProject = (o: Organization) =>
   (o.currentUserPermissions ?? []).some((p) => p === "*" || p === "project:*" || p === "project:create")
 
-function NoProjectYet({ orgs }: { orgs: Organization[] }) {
-  const creatable = orgs.filter(canCreateProject)
+function NoProjectYet({ orgs, shared }: { orgs: Organization[]; shared: ReactNode }) {
   const names = orgs.map((o) => o.name).filter(Boolean).join(", ")
-  if (creatable.length > 0) return <FirstProject orgs={creatable} />
   return (
     <BrandShell>
       <Card>
@@ -274,11 +318,12 @@ function NoProjectYet({ orgs }: { orgs: Organization[] }) {
           </Button>
         </CardContent>
       </Card>
+      {shared}
     </BrandShell>
   )
 }
 
-function FirstProject({ orgs }: { orgs: Organization[] }) {
+function FirstProject({ orgs, shared }: { orgs: Organization[]; shared: ReactNode }) {
   const [orgId, setOrgId] = useState(orgs[0].id)
   const [name, setName] = useState("")
   const navigate = useNavigate()
@@ -333,11 +378,12 @@ function FirstProject({ orgs }: { orgs: Organization[] }) {
           </form>
         </CardContent>
       </Card>
+      {shared}
     </BrandShell>
   )
 }
 
-function Onboarding() {
+function Onboarding({ shared }: { shared: ReactNode }) {
   // Filled in, so a new person creates their organization with one click (and may rename it first).
   const profile = useAuth().user?.profile
   const owner = profile?.name || profile?.given_name || profile?.email?.split("@")[0] || ""
@@ -387,6 +433,7 @@ function Onboarding() {
             </Button>
           </CardContent>
         </Card>
+        {shared}
       </BrandShell>
     )
   }
@@ -426,6 +473,7 @@ function Onboarding() {
           </form>
         </CardContent>
       </Card>
+      {shared}
     </BrandShell>
   )
 }

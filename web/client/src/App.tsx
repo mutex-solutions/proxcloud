@@ -76,6 +76,7 @@ const router = createBrowserRouter([
             </Protected>
           }
         />
+        <Route path="/shared-servers/:id" element={<Protected>{lazyPage(() => import("@/pages/servers/SharedServerPage"))}</Protected>} />
         <Route
           path="/p/:pid"
           element={
@@ -165,6 +166,8 @@ const router = createBrowserRouter([
           <Route path="org/settings" element={lazyPage(() => import("@/pages/org/OrgSettingsPage"))} />
           <Route path="account" element={lazyPage(() => import("@/pages/account/AccountPage"))} />
         </Route>
+        {/* Access and groups of an organization, for somebody who is in none of its projects. */}
+        <Route path="/organizations/:orgId/access" element={<Protected>{lazyPage(() => import("@/pages/org/OrganizationAccessPage"))}</Protected>} />
         <Route path="/github/callback" element={lazyPage(() => import("@/pages/platform/GitHubCallback"))} />
         <Route path="/sso/:alias" element={<Protected interactiveOnly><Navigate to="/" replace /></Protected>} />
         {/* Invite accept/decline (email deep-links: /join-project and /join-organization ?invite-token=…) */}

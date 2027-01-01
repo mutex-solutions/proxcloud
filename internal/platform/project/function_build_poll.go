@@ -66,6 +66,9 @@ func (h *Handler) functionBuilds(w http.ResponseWriter, r *http.Request) {
 	if manual {
 		perm = rbac.ProjectCloudResourceManage
 	}
+	if !h.ghVisible(w, r, id, perm) {
+		return
+	}
 	c, ok := h.functionCaller(w, r, perm)
 	if !ok {
 		return

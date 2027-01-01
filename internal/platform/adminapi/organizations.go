@@ -274,6 +274,10 @@ func (h *Handler) orgMemberAdd(w http.ResponseWriter, r *http.Request) {
 	if !h.orgRoleKnown(w, r, id, req.Role) {
 		return
 	}
+	if err := h.orgs.RequireRoleEnabled(r.Context(), req.Role); err != nil {
+		refused(w, err)
+		return
+	}
 	m, err := h.orgs.AddMember(r.Context(), id, req.Sub, req.Role)
 	if errors.Is(err, org.ErrNotFound) { // deleted meanwhile
 		apiNotFound(w)
@@ -345,7 +349,9 @@ func (h *Handler) orgMemberRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.orgs.UpdateMemberRole(r.Context(), id, sub, req.Role); err != nil {
-		badRequest(w, err.Error())
+		if !refused(w, err) {
+			badRequest(w, err.Error())
+		}
 		return
 	}
 	h.logAdmin(r, audit.ActionChangeRole, "ORGANIZATION", o.ID, o.Name, audit.PropertyChange{Field: "member." + sub, OldValue: m.Role(), NewValue: req.Role})

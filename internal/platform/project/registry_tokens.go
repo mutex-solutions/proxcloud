@@ -256,7 +256,7 @@ func (h *Handler) registryTokenProject(w http.ResponseWriter, r *http.Request) (
 	if !ok {
 		return nil, nil, false
 	}
-	p, ok := h.project(w, r, u, rbac.ProjectCloudResourceAPIAcc)
+	p, ok := h.ownProject(w, r, u, rbac.ProjectCloudResourceAPIAcc)
 	return p, u, ok
 }
 
@@ -727,9 +727,10 @@ func (h *Handler) registryPassFor(r *http.Request, scopes []string) (string, tim
 }
 
 // registryLoginProject is the login's project. A member's token needs its member's right to API credentials there, the
-// right it was made with, and ends like his API tokens where his organization requires single sign-on; a cluster's, a
-// build's and a function's login hang on no member. A cluster's token needs its cluster, however that went away. Other
-// logins can still pull during the deletion grace period, but an account login is refused as soon as deletion is scheduled.
+// right it was made with and never one from an access grant, and ends like their API tokens where their organization
+// requires single sign-on; a cluster's, a build's and a function's login hang on no member. A cluster's token needs its
+// cluster, however that went away. Other logins can still pull during the deletion grace period, but an account login is
+// refused as soon as deletion is scheduled.
 func (h *Handler) registryLoginProject(ctx context.Context, tok *registryToken) (*Project, error) {
 	proj, err := h.svc.GetProjectByID(ctx, tok.ProjectID)
 	var he *httpx.HTTPError
@@ -773,7 +774,7 @@ func (h *Handler) registryLoginProject(ctx context.Context, tok *registryToken) 
 	}
 	may, err := h.svc.CanAccess(ctx, tok.Sub, proj)
 	if may {
-		may, err = h.policy.HasProjectPermission(ctx, tok.Sub, proj, rbac.ProjectCloudResourceAPIAcc)
+		may, err = h.policy.HasOwnPermission(ctx, tok.Sub, proj, rbac.ProjectCloudResourceAPIAcc)
 	}
 	if httpx.IsAccessUnchecked(err) {
 		return nil, err // the token service's 503: a 403 would say that the token is dead

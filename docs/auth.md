@@ -257,6 +257,14 @@ Disabling an account revokes its credentials. Moving a project also disables its
 and revokes their credentials. Deleting a project removes both.
 When either operation affects credentials, a `PROJECT_CREDENTIALS` event records the actor and counts in the same transaction.
 
+With [workload identity](api.md#workload-identity), a pod or GitHub Actions workflow shows its identity token to get a
+project token for the service account. The identity token must name the rule's audience and no other. For pods, the rule's
+own cluster verifies the token (`TokenReview`, with the cluster CA pinned). For GitHub Actions, the portal verifies the
+signature and matches the repository, branch, and event. It pins the repository ID on the first successful exchange.
+The project token lasts one hour, has `source: workload` in `access_tokens`, and follows the service account's limits.
+An API from before this feature refuses it. Each exchange's audit event names the account, rule, and pod or run.
+The identity token is never stored or logged.
+
 Managing these accounts needs `iam:manage`. Organization owners and admins and project owners hold it.
 A custom role needs `iam:manage`, `iam:*` or `*`; `project:*` is not enough. SSO cannot grant a role that holds this permission.
 
@@ -389,10 +397,48 @@ read and delete tags for a member with the right to do so, to put a tag on the i
 it away again, and to read what each project has stored and how full the registry's volume is. No login ever gets one.
 Each names one repository, or the list of all, whose answer is cut to the member's project before it leaves the portal.
 
+## Access grants
+
+When an operator enables **Access grants** in **System → Configuration**, member managers can
+[give access](api.md#access-grants) to an organization member or group for one server, one project
+or every project in the organization, including future projects. To give someone only the access you
+choose, invite them as `Basic` first. A grant adds rights; it never limits rights from a role
+or another grant.
+
+| Level | Cloud resource permissions |
+|---|---|
+| Viewer (`read`) | Read resources. |
+| Editor (`manage`) | Viewer plus creating, changing and deleting resources. |
+| Full access (`full`) | Editor plus API access, including operations that return credentials. |
+| Operator (`operate`) | One server only: view, start, stop and restart. |
+
+For [one Proxmox server](api.md#shared-servers), choose Viewer or Operator. Both see
+its name, status, addresses, size and the project and organization names under **Servers
+shared with you**. Neither grant opens the project, console, credentials, metrics or volumes.
+Giving Operator access requires read and manage permissions. In a suspended project an
+Operator can stop the server but cannot start or restart it. Deleting the server ends the
+grant, even if a new server gets the same name or number.
+
+Even Full access does not give control of members, roles, project settings, billing, Vault,
+service accounts or tokens. A grant never authorizes a project token, a personal sandbox key
+or a personal registry login. Use a personal API token for requests based on a grant.
+
+To give access, you must manage members at that scope and hold the level's permissions
+**without** grants. Only organization owners and admins can give organization-wide access.
+You cannot grant access to yourself or to a group you belong to. To revoke a grant, you need
+only the corresponding member-management permission. Removing a project membership does not
+revoke a separate grant. Review grants and group memberships when reducing someone's role.
+
+An optional end time stops the grant from counting on the next request at or after that time.
+**S3 keys, kubeconfigs and database passwords already obtained keep working.** Rotate or
+revoke them separately. Expired grants remain in the list until removed. Turning off new
+grants leaves existing access, listing and removal in place. Leaving the organization ends
+both direct grants and group membership; rejoining does not restore them.
+
 ## Organization roles and what follows them
 
 Tenant authorization is per organization: a member holds one role there, built-in
-(`OWNER`, `ADMIN`, `MEMBER`, `internal/platform/rbac/roles.go`) or custom (a named set of
+(`OWNER`, `ADMIN`, `MEMBER`, `Basic`; `internal/platform/rbac/roles.go`) or custom (a named set of
 permission patterns, `roleDefinition`). `org.Policy` reads it on every request. A
 project adds one thing: a project membership `{sub, role}` with role `OWNER` or `MEMBER`,
 where a project `OWNER` holds ADMIN-level permissions on that project whatever their
@@ -428,8 +474,9 @@ These rules keep the organization and the project role in step
   (`project.Service.CanAccess`) and every project permission (`project.Policy`) require
   a current membership of the project's organization, for an explicit project member
   and a project `OWNER` too. A project with no organization is reached by its members.
-  A project permission in a custom role counts only in the projects that its holder can
-  see: those they are in. Only an `OWNER` or `ADMIN` of the organization sees them all.
+  A project permission in a custom role counts only in projects the person belongs to.
+  Only `OWNER` and `ADMIN` roles give visibility of every project. An access grant in
+  another project gives only the permissions of the grant, not those of the role.
   So a project membership is given to members of the organization only:
   `POST /project/{id}/members`, the operator's `POST /admin/projects/manage` and the
   `userIds` of the operator's project create (`POST /admin/project`) answer `400` for
@@ -482,12 +529,12 @@ These rules keep the organization and the project role in step
   refusal:
   [reference/users.md](../web/admin/src/docs/content/reference/users.md#delete-admin-apiv1usersid).
 - **Nobody hands out more than they hold.** Besides `organization:manage_roles`,
-  granting a role other than `MEMBER`, changing or removing a member who holds one, and
+  granting a role other than `MEMBER` or `Basic`, changing or removing a member who holds one, and
   creating, editing or deleting a custom role require that the role's permissions are
   all within the caller's own (`rbac.Covers`, compared on what the patterns expand to).
   Custom role writes check the caller's current rights against both the existing and requested
   permissions under the same lock as membership changes. A demotion that finishes first counts.
-  `MEMBER` stays the role every member manager (`organization:manage_members`) may give
+  `MEMBER` and `Basic` are ordinary roles every member manager (`organization:manage_members`) may give
   and take. `ADMIN` and `*` gained `iam:manage`, and `ADMIN` `organization:audit` and the Vault permissions. A
   manager who covers their previous permissions can still revoke them, including pending
   invitations, but needs the new permissions to grant them.
@@ -527,6 +574,42 @@ everyone who can open the project: the console builds its menus from it. The mem
 `project:cloud_resource:read` or `project:manage_members`.
 Redeeming a promotion code needs `billing_profile:update` on the profile's organization.
 
+**Basic membership.** When access grants are enabled, an organization can invite or assign people as `Basic`. The role itself grants no permissions. A `Basic` member can see their organization's summary and leave it, but cannot read its member list or billing profile. Invitations and SSO do not add `Basic` members to projects. New projects only include a `Basic` member if explicitly named or if they are the creator. Billing activation keeps existing project memberships for `Basic` members without adding new ones. Turning grants off does not change existing memberships. `BASIC` is a separate, valid custom role name.
+
+### Groups
+
+An organization can put its members into named groups, so that a grant given to a group reaches everybody in it from their
+next request on. This needs access grants to be switched on (operator console, Configuration).
+
+- Holders of `organization:manage_members` make, rename and delete groups and choose their people. Everybody with
+  `organization:read` sees the names and how many people and grants each has, not who or where.
+- Adding a person gives them all the group has. So the caller must hold the right to give every grant of the group that
+  has not ended, at its own place: otherwise the manager of one project could let somebody into another. Nobody adds
+  themselves. Taking a person out needs no more than `organization:manage_members`.
+- Somebody who leaves the organization is out of its groups, and comes back to none. **A change of role does not touch
+  groups**: an admin who becomes a `MEMBER` stays in theirs with all they give. Check their groups when you take a role away.
+- Deleting a group ends the access it gave. Its people stay in the organization.
+- With the switch off nobody makes or renames a group or adds a person. What groups give goes on, and people and groups
+  can still be removed.
+- At most 50 groups in an organization and 200 people in a manually managed group. Groups do not contain groups.
+
+A group can instead be filled by the organization's SSO provider. To set its `idpGroup`, enter the exact name or ID
+from the provider's groups claim. The caller must be able to give every live grant of the group, including when they
+submit the same mapping again. Setting, changing or clearing a mapping removes existing group members. A mapped
+group cannot be edited by adding or removing individual members.
+
+Only sign-ins through the organization's own active provider synchronize its groups, for both existing and newly
+provisioned members. The groups must come from that same provider, even if Keycloak refreshes a session after another
+provider signed in to the account. Group membership lapses seven days after the most recent authentication
+(`auth_time`), even for personal API tokens. Refreshing an access token does not extend that window. Older token claims
+cannot undo a newer synchronization. Without `auth_time` or matching groups from the provider, the sign-in still works
+but groups are not synchronized. Switching off access grants prevents new group members but still applies departures.
+Remove people at the provider so they do not regain access on their next sign-in.
+
+Changing the groups claim, enabling the provider, or verifying a new domain requires the right to give every live
+grant of every mapped group, even with auto-provisioning off. Deleting the provider removes its mappings and their
+members. A replacement provider does not fill those groups until they are mapped again.
+
 **What a `MEMBER` reads of billing.** The built-in `MEMBER` role holds `billing_profile:read`,
 `read_invoices`, `download_invoices` and `read_transactions`, and none of the patterns that change
 something: `update`, `add_funds`, `manage_payment_methods`, `create`, `delete`
@@ -540,7 +623,7 @@ second organization as well, or has moved the owner organization to another prof
 of the profile still asks only the profile's own organization (its `organizationId`;
 `GetOrganizationForBillingProfile`): its bills and transactions, its `cost-info`, credits, cards,
 bank transfers, savings and every change of it answer a member of the owner organization under
-the role held there. Only the read of the profile itself reads no role: it answers any member of it (below). A person who
+the role held there. Only the read of the profile itself needs no billing permission: it answers any member of its owning organization except `Basic`. A person who
 is a member only of another organization that pays with the profile gets the profile's `404`,
 whatever their role. The profile list (`GET /billing-profile`) shows the profiles that the
 caller's organizations pay with now, each where the caller holds `billing_profile:read` in its
@@ -553,10 +636,10 @@ answers empty. Project `cost-info` leaves out the balance, credits, amounts owed
 search returns no bill. Four reads stay open under such a role. The read of one profile
 (`GET /billing-profile/{billingProfileId}`) asks only that the caller is a member of the
 organization that owns the profile, so it answers the profile's summary with its balance and
-credits to every member of the organization, whatever their role. The project's billing summary
+credits to every member of the organization except `Basic`. The project's billing summary
 (`GET /project/{id}/billing`, the MCP tool `get_project_billing`) asks only that the caller can
 open the project, so it answers the paying profile and its balance to every member of the project,
-whatever their role, if the project's own organization owns that profile. The project's resource statistics (`GET /project/{id}/resource/count`) ask
+except `Basic`, if the project's own organization owns that profile. The project's resource statistics (`GET /project/{id}/resource/count`) ask
 only for `project:cloud_resource:read`, and their `unpaidBills` field is the number of `SENT`
 bills of the paying profile: such a member reads how many bills are unpaid, not the bills, again only of a profile of the project's own organization. And a
 project `OWNER` holds ADMIN-level permissions on that project, so `cost-info` and search there
@@ -566,12 +649,12 @@ Joining an organization takes the person's consent (`internal/platform/org/invit
 `POST /organizations/{id}/member` stores an invitation bound to the email address, with the
 role and projects asked for, and answers the same whether or not an account has the address.
 It needs what giving the role needs (`organization:manage_members`, and for any role but
-`MEMBER` `organization:manage_roles` and a role within the caller's own), checked again for
+`MEMBER` or `Basic`, `organization:manage_roles` and a role within the caller's own), checked again for
 the sender when the invitation is accepted. The sender puts people only into projects that
 they can see (`org.Policy.VisibleProjectIDs`): a listed project that they cannot see answers
 `400` as one that does not exist, and no list means the projects they see when they send it.
 An `OWNER` or `ADMIN` sees them all. At accept a project that the sender no longer sees is
-left out and the others are joined; with none left the person joins the organization alone.
+left out and the others are joined; with none left the person joins the organization alone. A `Basic` invitation never adds the recipient to projects.
 Only an account whose address the identity
 provider has verified as the invited one sees and accepts it, within 7 days. Holders of
 `organization:manage_members` list the pending ones and revoke one (`GET` and `DELETE
@@ -799,7 +882,7 @@ Each write is audited (`sso.realm_mail_updated`) without the password. The opera
 set or change the default role, the group mappings or the claim those mappings read, they must
 hold every permission of each custom role in the resulting mapping (`org.Policy.RequireRoleWithinOwn`).
 The same holds when they turn on provisioning, or enable a provider that has it on: the saved
-mapping takes effect then. `MEMBER` is always allowed. A member can change other settings without holding the permissions
+mapping takes effect then. `MEMBER` is always allowed. Selecting `Basic` for a new or changed mapping requires access grants to be enabled; unchanged mappings keep working when disabled. A member can change other settings without holding the permissions
 of the saved roles. Verifying a new domain extends the mapping to new addresses, so the same
 check applies. Removing a provider keeps the verified domains but not the mapping.
 
@@ -817,7 +900,7 @@ remove a guest who is still completing their first sign-in.
 **Provisioning** (`Service.Provision` in `internal/platform/sso/service.go`). With
 `autoProvision` on, the first sign-in through an organization's IdP of someone not yet in
 the organization adds them with the role the groups pick (never one that can manage
-members, roles or service accounts), and adds them as project `MEMBER` to each of the provider's
+members, roles or service accounts), and, unless the role is `Basic`, adds them as project `MEMBER` to each of the provider's
 `defaultProjectIds` that is still a project of the organization (a project deleted or
 moved since is left out). This happens only at that first sign-in: someone already in the
 organization is never changed, and editing the list later neither adds members to
@@ -870,6 +953,7 @@ vary by auth), but no credential is required.
 | `/livez` | Liveness target of the API port (`cmd/api/main.go`); static `ok` |
 | `/api/v1/platform-configuration/default` | Bootstrap config for the login page, and whether project metrics are on |
 | `/api/v1/internal/registry/token` | The container registry's token service (the Basic header carries a [registry login](#container-registry-logins)) |
+| `/api/v1/iam/token` | The token exchange of [workloads](api.md#workload-identity) (the workload's identity token in the form is the auth) |
 | `/.well-known/oauth-protected-resource` | RFC 9728 resource metadata for MCP |
 | `/.well-known/oauth-protected-resource/mcp` | The same document, at the RFC 9728 form with the resource's path |
 | `/api/v1/admin/billing/configuration/countries` | Public reference data |

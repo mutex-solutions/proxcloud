@@ -64,7 +64,9 @@ Every project member has one of two project roles, shown and editable on the Mem
 | OWNER | Full control: the project, its members, and its resources |
 | MEMBER | Work with the project's cloud resources, as their role in the organization allows |
 
-The role in the organization is a separate one: OWNER, ADMIN, MEMBER or a custom role. An owner or admin of the organization manages all its projects.
+The role in the organization is separate: OWNER, ADMIN, MEMBER, `Basic`, or a custom role. An owner or admin of the organization manages all its projects.
+
+When your provider has switched on access grants, choose `Basic` for someone who should not get any permissions from organization membership alone. They can see the organization's summary, but not its member list or billing profile. Joining as `Basic` does not add them to any project, even if the invitation names projects. See [Access and groups](/docs/guides/access-and-groups) for giving a person or a group access to a project, one server or the whole organization, with an end date.
 
 Only someone who holds everything a project owner holds can make a member an owner, change an owner's role or remove an owner: a project owner, an owner or admin of the organization, or someone whose custom organization role holds the same permissions. Someone who may only manage the project's members adds and removes regular members; the Members page does not offer them the owner role.
 

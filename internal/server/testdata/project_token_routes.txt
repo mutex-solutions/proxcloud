@@ -433,6 +433,7 @@
 /api/v1/flavor-categories GET
 /api/v1/groups/images GET
 /api/v1/github/callback POST
+/api/v1/iam/token POST
 /api/v1/init/{projectId} GET
 /api/v1/internal/functions/activity POST
 /api/v1/internal/functions/{functionID}/wake POST
@@ -454,6 +455,12 @@
 /api/v1/organizations/{id} DELETE GET PUT
 /api/v1/organizations/{id}/audit GET
 /api/v1/organizations/{id}/audit/export GET
+/api/v1/organizations/{id}/grants GET POST
+/api/v1/organizations/{id}/grants/{grantId} DELETE
+/api/v1/organizations/{id}/groups GET POST
+/api/v1/organizations/{id}/groups/{groupId} DELETE PATCH
+/api/v1/organizations/{id}/groups/{groupId}/members GET POST
+/api/v1/organizations/{id}/groups/{groupId}/members/{sub} DELETE
 /api/v1/organizations/{id}/invites GET
 /api/v1/organizations/{id}/invites/{inviteId} DELETE
 /api/v1/organizations/{id}/member POST
@@ -549,6 +556,8 @@
 /api/v1/project/{id}/github/branches GET
 /api/v1/project/{id}/github/connect POST
 /api/v1/project/{id}/gpu-capacity GET:read
+/api/v1/project/{id}/grants GET POST
+/api/v1/project/{id}/grants/{grantId} DELETE
 /api/v1/project/{id}/init POST
 /api/v1/project/{id}/instance-metadata-options GET
 /api/v1/project/{id}/media GET:read POST:manage
@@ -623,6 +632,8 @@
 /api/v1/project/{id}/service-accounts/{accountId}/registry/tokens/{tokenId} DELETE
 /api/v1/project/{id}/service-accounts/{accountId}/sandbox-api-keys GET POST
 /api/v1/project/{id}/service-accounts/{accountId}/sandbox-api-keys/{keyId} DELETE
+/api/v1/project/{id}/service-accounts/{accountId}/workloads GET POST
+/api/v1/project/{id}/service-accounts/{accountId}/workloads/{ruleId} DELETE
 /api/v1/project/{id}/vault GET
 /api/v1/project/{id}/vault/approles GET POST
 /api/v1/project/{id}/vault/approles/preview POST
@@ -663,6 +674,9 @@
 /api/v1/savings-contracts/{billingProfileId}/{savingsContractId}/extend POST
 /api/v1/savings-plans GET
 /api/v1/search/{projectId} GET
+/api/v1/shared-servers GET
+/api/v1/shared-servers/{resourceId} GET
+/api/v1/shared-servers/{resourceId}/action POST
 /api/v1/user POST
 /api/v1/user/api-keys GET POST
 /api/v1/user/api-keys/{id} DELETE

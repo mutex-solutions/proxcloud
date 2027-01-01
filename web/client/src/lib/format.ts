@@ -56,6 +56,8 @@ export function fmtMiB(mib: number | undefined | null): string {
 // value, not as copy. A custom role that was not typed in capitals is shown as it was typed.
 const ROLE_LABELS: Record<string, string> = {
   OWNER: "Owner", ADMIN: "Admin", MEMBER: "Member", SUPER_ADMIN: "Super admin",
+  // A customer's own role. The built-in one without rights is stored, and shown, as "Basic".
+  BASIC: "BASIC",
 }
 export function roleLabel(role: string | undefined | null): string {
   if (!role) return "—"

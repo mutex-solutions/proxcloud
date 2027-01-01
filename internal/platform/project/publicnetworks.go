@@ -7,8 +7,8 @@ package project
 // public-networks). There are no floating IPs on this fork — a "public network"
 // is what a server attaches its second NIC to (ATTACH_PUBLIC_NETWORK).
 //
-// A person signed in reads it with project visibility alone, as before. A project token has no bare visibility
-// (rbac.Decide): it reads it with project:cloud_resource:read, which every token level holds.
+// A person signed in reads it with project visibility alone, which an access grant gives too. A project token has no
+// bare visibility (rbac.Decide): it reads it with project:cloud_resource:read, which every token level holds.
 
 import (
 	"net/http"
@@ -32,7 +32,7 @@ func (h *Handler) publicNetworks(w http.ResponseWriter, r *http.Request) {
 		if proj, ok = h.project(w, r, u, rbac.ProjectCloudResourceRead); !ok {
 			return
 		}
-	} else if proj, err = h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id")); err != nil {
+	} else if proj, err = h.svc.GetProjectToView(r.Context(), u.Sub, chi.URLParam(r, "id")); err != nil {
 		h.fail(w, err)
 		return
 	}

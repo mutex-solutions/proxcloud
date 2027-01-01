@@ -47,6 +47,7 @@ type OrgDetail = {
   name?: string
   description?: string
   billingProfileId?: string
+  assignableMemberRoles?: string[]
   memberCount?: number
   projectCount?: number
   billingProfile?: {
@@ -90,7 +91,8 @@ type AdminUser = {
 
 const docId = (d: { _id?: string; id?: string }) => d.id ?? d._id
 
-const MEMBER_ROLES = ["OWNER", "MEMBER"] as const
+const MEMBER_ROLES = ["OWNER", "MEMBER"]
+const memberRoleLabel = (role: string) => role === "OWNER" ? "Owner" : role === "MEMBER" ? "Member" : role
 
 function Field({ label, value, mono }: { label: string; value?: React.ReactNode; mono?: boolean }) {
   return (
@@ -117,6 +119,7 @@ export default function OrganizationDetailPage() {
   const orgPath = `/admin/organizations/${id}`
   const [tab, setTab] = useTabParam("overview")
   const { data: org, isLoading, error } = useAdminGet<OrgDetail>(orgPath, !!id)
+  const memberRoles = org?.assignableMemberRoles ?? MEMBER_ROLES
   const membersPath = `${orgPath}/members`
   const members = useAdminList<OrgMember>(membersPath, !!id)
   const projects = useAdminList<RawProject>(`/admin/project/by-organization?organizationId=${id}`, !!id)
@@ -352,7 +355,7 @@ export default function OrganizationDetailPage() {
                         <TableCell className="font-mono text-xs text-muted-foreground">{m.sub ?? "—"}</TableCell>
                         <TableCell>
                           <Select
-                            value={(m.role ?? "MEMBER").toUpperCase()}
+                            value={m.role ?? "MEMBER"}
                             onValueChange={(role) => m.sub && setRoleChange({ member: m, role })}
                           >
                             <SelectTrigger
@@ -362,10 +365,11 @@ export default function OrganizationDetailPage() {
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
-                              {MEMBER_ROLES.map((r) => (
-                                <SelectItem key={r} value={r}>
-                                  {r.charAt(0) + r.slice(1).toLowerCase()}
-                                </SelectItem>
+                              {m.role && !memberRoles.includes(m.role) && (
+                                <SelectItem value={m.role} disabled>{memberRoleLabel(m.role)}</SelectItem>
+                              )}
+                              {memberRoles.map((r) => (
+                                <SelectItem key={r} value={r}>{memberRoleLabel(r)}</SelectItem>
                               ))}
                             </SelectContent>
                           </Select>
@@ -375,7 +379,7 @@ export default function OrganizationDetailPage() {
                             variant="ghost"
                             size="icon-sm"
                             aria-label={`Remove ${m.email ?? m.sub ?? "member"}`}
-                            disabled={(m.role ?? "").toUpperCase() === "OWNER"}
+                            disabled={m.role === "OWNER"}
                             onClick={() => setMemberToRemove(m)}
                           >
                             <Trash2 className="size-4 text-muted-foreground" />
@@ -540,10 +544,8 @@ export default function OrganizationDetailPage() {
                   <SelectValue placeholder="Role" />
                 </SelectTrigger>
                 <SelectContent>
-                  {MEMBER_ROLES.map((r) => (
-                    <SelectItem key={r} value={r}>
-                      {r.charAt(0) + r.slice(1).toLowerCase()}
-                    </SelectItem>
+                  {memberRoles.map((r) => (
+                    <SelectItem key={r} value={r}>{memberRoleLabel(r)}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
@@ -592,7 +594,7 @@ export default function OrganizationDetailPage() {
             <DialogTitle>Change member role</DialogTitle>
             <DialogDescription>
               Sets {roleChange?.member.email ?? roleChange?.member.sub ?? "this member"}'s role to{" "}
-              <span className="font-medium">{roleChange?.role.toLowerCase()}</span>.
+              <span className="font-medium">{roleChange && memberRoleLabel(roleChange.role)}</span>.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

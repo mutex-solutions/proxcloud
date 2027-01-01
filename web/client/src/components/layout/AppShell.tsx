@@ -12,7 +12,7 @@ import { runnerAccess, useRunnerAccess } from "@/lib/runner-console"
 import { useAuth } from "@/lib/auth"
 import {
   LocationContext, disabledSandboxProvider, locationName, useLocationSwitch, useCloudFeatures, useFeatures, useLocations,
-  useProjects, useProjectInit, useProjectServices, useUIMenu, type CloudFeature,
+  useCloudRight, useProjects, useProjectInit, useProjectServices, useSharedServers, useUIMenu, type CloudFeature,
 } from "@/lib/hooks"
 import { EmptyState } from "@/components/empty-state"
 import { holds, useOrg } from "@/pages/org/useOrg"
@@ -60,8 +60,11 @@ type Item = {
   waitForMenu?: boolean
   // hidden from the menu unless the person's role in the organization holds it. The page itself shows the API's refusal.
   permission?: string
+  // hidden from the menu unless the person may see the credentials of the project.
+  credentials?: boolean
 }
-type Group = { label: string; items: Item[] }
+// forMembers: left out for somebody whose organization role is Basic. It opens nothing there.
+type Group = { label: string; items: Item[]; forMembers?: boolean }
 
 function navGroups(pid: string): Group[] {
   const p = `/p/${pid}`
@@ -86,7 +89,7 @@ function navGroups(pid: string): Group[] {
         { to: `${p}/volumes`, resourceType: "VOLUME", label: "Volumes", icon: HardDrive, service: "volumev3" },
         { to: `${p}/snapshots`, label: "Snapshots", icon: Camera, service: "volumev3", cloudFeature: "volumeSnapshots" },
         { to: `${p}/object-storage`, resourceType: "BUCKET", label: "Object storage", icon: Database, service: "object-store" },
-        { to: `${p}/s3-keys`, label: "S3 access keys", icon: KeyRound, service: "object-store" },
+        { to: `${p}/s3-keys`, label: "S3 access keys", icon: KeyRound, service: "object-store", credentials: true },
         { to: `${p}/file-shares`, resourceType: "SHARE", label: "File shares", icon: FolderTree, service: "shares" },
         { to: `${p}/dns`, label: "DNS", icon: Globe, service: "dns" },
       ],
@@ -117,6 +120,7 @@ function navGroups(pid: string): Group[] {
     },
     {
       label: "Billing",
+      forMembers: true,
       items: [
         // One entry: Funds, Cards, History, Savings plans and Credits are tabs of the Billing page.
         { to: `${p}/billing`, label: "Billing", icon: Wallet, feature: "billing" },
@@ -124,6 +128,7 @@ function navGroups(pid: string): Group[] {
     },
     {
       label: "Organization",
+      forMembers: true,
       items: [
         { to: `${p}/org/billing`, label: "Billing", icon: BarChart3 },
         { to: `${p}/org/members`, label: "Members", icon: Users },
@@ -197,7 +202,8 @@ function useNavGate(pid: string) {
     return true
   }
   // Until /init and the locations have answered, the provider's features are unknown: a route waits, the menu does not.
-  return { items, allows, pending: init.isPending || locations.isPending || counts.isLoading, servicesPending: services.isPending, runnerPending: runner.isLoading, bareMetalPending: bareMetal.pending, appsPending: apps.pending }
+  // Only for the first answer of /init: after a failure the page's own hooks ask again, which must not take the page away.
+  return { items, allows, pending: (init.isPending && !init.errorUpdateCount) || locations.isPending || counts.isLoading, servicesPending: services.isPending, runnerPending: runner.isLoading, bareMetalPending: bareMetal.pending, appsPending: apps.pending }
 }
 
 function gatedNavGroups(pid: string, { items, allows }: ReturnType<typeof useNavGate>, at?: string): Group[] {
@@ -264,6 +270,15 @@ function Permitted({ pid, permission, children }: { pid: string; permission: str
   return holds(org?.currentUserPermissions, permission) ? children : null
 }
 
+function WithCredentials({ pid, children }: { pid: string; children: ReactNode }) {
+  return useCloudRight(pid, "api_access") ? children : null
+}
+
+// The role's exact name: an organization may have a role of its own called BASIC.
+function NotForBasic({ pid, children }: { pid: string; children: ReactNode }) {
+  return useOrg(pid).org?.currentUserRole === "Basic" ? null : children
+}
+
 export function AppShell() {
   const params = useParams()
   const { pid = "" } = params
@@ -299,6 +314,7 @@ export function AppShell() {
   // why, instead of the pages carrying on as if it worked (#216).
   const { data: init } = useProjectInit(pid)
   const menu = useUIMenu(pid)
+  const sharedServers = useSharedServers(!!menu.data?.access).data ?? []
 
   const email = auth.user?.profile.email
   const initial = (email ?? "?").slice(0, 1).toUpperCase()
@@ -341,6 +357,17 @@ export function AppShell() {
                       {p.id === pid && <Check className="ml-auto size-4" />}
                     </DropdownMenuItem>
                   ))}
+                  {sharedServers.length > 0 && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuLabel className="text-eyebrow py-1">Servers shared with you</DropdownMenuLabel>
+                      {sharedServers.map((s) => (
+                        <DropdownMenuItem key={s.id} onClick={() => navigate(`/shared-servers/${s.id}`)}>
+                          <span className="truncate">{s.name}</span>
+                        </DropdownMenuItem>
+                      ))}
+                    </>
+                  )}
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onClick={() => navigate(`/p/${pid}/org/projects`)}>
                     <FolderKanban className="mr-2 size-4" /> All projects
@@ -379,7 +406,8 @@ export function AppShell() {
         </SidebarHeader>
 
         <SidebarContent>
-          {gatedGroups.map((g) => (
+          {gatedGroups.map((g) => {
+            const group = (
             <SidebarGroup key={g.label}>
               <SidebarGroupLabel>{g.label}</SidebarGroupLabel>
               <SidebarGroupContent>
@@ -399,12 +427,15 @@ export function AppShell() {
                         </SidebarMenuButton>
                       </SidebarMenuItem>
                     )
+                    if (it.credentials) return <WithCredentials key={it.to} pid={pid}>{entry}</WithCredentials>
                     return it.permission ? <Permitted key={it.to} pid={pid} permission={it.permission}>{entry}</Permitted> : entry
                   })}
                 </SidebarMenu>
               </SidebarGroupContent>
             </SidebarGroup>
-          ))}
+            )
+            return g.forMembers ? <NotForBasic key={g.label} pid={pid}>{group}</NotForBasic> : group
+          })}
         </SidebarContent>
         <ConsoleVersion version={menu.data?.version} />
       </Sidebar>

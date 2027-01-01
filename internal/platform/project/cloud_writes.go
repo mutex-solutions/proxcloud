@@ -282,13 +282,22 @@ func resourceOwnedBy(cr *cloud.CloudResource, projectID string) bool {
 	return cr != nil && cr.ProjectID == projectID
 }
 
-// ownedResource loads a cloudResource cache doc by id and confirms it belongs to proj. nil for
+// ownedResourceRow loads a cloudResource cache doc by id and confirms it belongs to the project. nil for
 // a miss, a non-cache raw id, or another project's resource — the caller 404s instead of acting on
 // a raw externalId. An error is the 503 of a row that could not be read: it is not a missing resource.
-func (h *Handler) ownedResource(ctx context.Context, resourceID string, proj *Project) (*cloud.CloudResource, error) {
+func (h *Handler) ownedResourceRow(ctx context.Context, resourceID, projectID string) (*cloud.CloudResource, error) {
 	cr, err := h.cloud.FindByID(ctx, resourceID)
-	if err != nil || !resourceOwnedBy(cr, proj.ID) {
+	if err != nil || !resourceOwnedBy(cr, projectID) {
 		return nil, httpx.AccessUnchecked(err)
+	}
+	return cr, nil
+}
+
+// Only a resource operation can confirm a migration. Giving access must not complete a handover.
+func (h *Handler) ownedResource(ctx context.Context, resourceID string, proj *Project) (*cloud.CloudResource, error) {
+	cr, err := h.ownedResourceRow(ctx, resourceID, proj.ID)
+	if err != nil || cr == nil {
+		return nil, err
 	}
 	if cr.PendingMigration != "" {
 		if err := h.confirmMigration(ctx, cr); err != nil {
@@ -1351,6 +1360,22 @@ func decodeCloudAction(r io.Reader, resourceType string, req *cloudActionRequest
 	return nil
 }
 
+func (h *Handler) refuseAction(ctx context.Context, proj *Project, serviceID string, cr *cloud.CloudResource, action string, data map[string]any) error {
+	if proj.Deleting() {
+		return ErrProjectDeleting
+	}
+	if proj.IsDisabled() && !allowedWhileDisabled(action, data) {
+		return errProjectDisabled(proj)
+	}
+	if ordersMore(cr.Type, action, data) {
+		// A provider that cannot be read is answered below, as for every action.
+		if es, err := h.esSvc.Get(ctx, serviceID); err == nil && es.IsDisabled() {
+			return errLocationOff
+		}
+	}
+	return nil
+}
+
 // cloudAction handles POST /cloud/{resourceId}/action with
 // {action, data}. The FE passes the cloudResource CACHE doc id (not the externalId), so the
 // resource is resolved by FindByID and must be owned by the project. Provider-specific actions
@@ -1409,16 +1434,9 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if proj.IsDisabled() && !allowedWhileDisabled(req.Action, req.Data) {
-		h.fail(w, errProjectDisabled(proj))
+	if err := h.refuseAction(r.Context(), proj, svcID, cr, req.Action, req.Data); err != nil {
+		h.fail(w, err)
 		return
-	}
-	if ordersMore(cr.Type, req.Action, req.Data) {
-		// A provider that cannot be read is answered below, as for every action.
-		if es, err := h.esSvc.Get(r.Context(), svcID); err == nil && es.IsDisabled() {
-			h.fail(w, errLocationOff)
-			return
-		}
 	}
 
 	// ceph-s3 bucket configuration + per-key grants (GET_SETTINGS, SET_VERSIONING, SET_QUOTA, …).

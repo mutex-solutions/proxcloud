@@ -156,7 +156,7 @@ func (h *Handler) mayGrant(ctx context.Context, sub, orgID, role string) error {
 	if err := h.policy.RequirePermission(ctx, sub, orgID, rbac.OrganizationManageMembers); err != nil {
 		return err
 	}
-	// Adding an ordinary MEMBER is membership management. Assigning any other role is role
+	// Adding a MEMBER or Basic member is membership management. Assigning any other role is role
 	// management, including custom roles whose permissions can change after assignment.
 	if roleRequiresManagement(role) {
 		if err := h.policy.RequirePermission(ctx, sub, orgID, rbac.OrganizationManageRoles); err != nil {
@@ -204,6 +204,10 @@ func (h *Handler) sendInvite(ctx context.Context, o *Organization, inv *Invite) 
 func (h *Handler) invite(w http.ResponseWriter, r *http.Request, u *user.User, orgID, email, role string, projectIDs []string) {
 	ctx := r.Context()
 	if err := h.mayGrant(ctx, u.Sub, orgID, role); err != nil {
+		h.fail(w, err)
+		return
+	}
+	if err := h.repo.RequireRoleEnabled(ctx, role); err != nil {
 		h.fail(w, err)
 		return
 	}
@@ -406,6 +410,10 @@ func (h *Handler) acceptInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if m == nil {
+		if err := h.repo.RequireRoleEnabled(ctx, inv.Role); err != nil {
+			h.fail(w, err)
+			return
+		}
 		// A project that was deleted since, or that the sender no longer sees, is left out, not an error the invitee cannot
 		// fix. Read before the membership is written: a second try would find a member and give no project.
 		ids, err := h.policy.VisibleProjectIDs(ctx, inv.InvitedBy, orgID, inv.ProjectIDs)

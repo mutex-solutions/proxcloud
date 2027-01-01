@@ -21,16 +21,18 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { WhileMayManage } from "@/components/while-allowed"
 import { apiFetch } from "@/lib/api"
 import { createOnce } from "@/lib/create-key"
 import { timeAgo } from "@/lib/format"
-import { useCloudCursorList, useCloudFeatures, useCloudScope, useProject, useProjectId, useCanCreate } from "@/lib/hooks"
+import { useCloudCursorList, useCloudFeatures, useCloudScope, useCloudRight, useProject, useProjectId, useCanCreate } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
 import { isPeeringConflict, networkName, networkStatus, isPrivateNetwork, ownGatewayGuide } from "./networkFields"
 
 export default function NetworksPage() {
   const pid = useProjectId()
   const canCreate = useCanCreate("NETWORK")
+  const canManage = useCloudRight(pid, "manage")
   const scope = useCloudScope(pid)
   const canUseOwnGateway = useCloudFeatures(pid).has("customerGateway")
   const navigate = useNavigate()
@@ -182,7 +184,7 @@ export default function NetworksPage() {
   )
 
   return (
-    <>
+    <WhileMayManage pid={pid}>
       <PageHeader
         title="Networks"
         eyebrow="Network"
@@ -192,9 +194,9 @@ export default function NetworksPage() {
             <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching} aria-label="Refresh">
               <RefreshCw className={isFetching ? "size-4 animate-spin" : "size-4"} />
             </Button>
-            <Button size="sm" disabled={!canCreate} onClick={() => setCreateOpen(true)}>
+            {canManage && <Button size="sm" disabled={!canCreate} onClick={() => setCreateOpen(true)}>
               <Plus className="size-4" /> Create network
-            </Button>
+            </Button>}
           </>
         }
       />
@@ -205,7 +207,7 @@ export default function NetworksPage() {
           icon={Network}
           title="No networks yet"
           hint="Create a private network to connect your servers."
-          action={
+          action={canManage &&
             <Button disabled={!canCreate} onClick={() => setCreateOpen(true)}>
               <Plus className="size-4" /> Create network
             </Button>
@@ -219,6 +221,7 @@ export default function NetworksPage() {
             isLoading={isLoading}
             error={error as Error | null}
             pagination={false}
+            readOnly={!canManage}
             onRowClick={(r) => navigate(`/p/${pid}/networks/${r.id}`)}
           />
           <LoadMore
@@ -319,6 +322,6 @@ export default function NetworksPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </>
+    </WhileMayManage>
   )
 }

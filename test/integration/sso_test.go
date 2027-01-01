@@ -23,6 +23,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
+	"github.com/mutex-solutions/proxcloud/internal/platform/platformconfig"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
@@ -38,8 +39,8 @@ type fakeKeycloak struct {
 	*httptest.Server
 	mu          sync.Mutex
 	instances   map[string]map[string]any
-	mappers     map[string][]string // names of the mappers written, by alias
-	realm       map[string]any      // nil: Keycloak answers 404
+	mappers     map[string]map[string]fakeIdPMapper // the mappers written, by alias and name
+	realm       map[string]any                      // nil: Keycloak answers 404
 	flows       []string
 	flowsDeny   bool // the flows answer 403 (no view-realm)
 	realmDeny   bool // a write of the realm's settings answers 403 (no manage-realm)
@@ -61,10 +62,18 @@ type fakeKCUser struct {
 	creds     int
 	verified  bool
 	createdAt int64
+	attrs     map[string][]string
+}
+
+type fakeIdPMapper struct {
+	ID     string            `json:"id"`
+	Name   string            `json:"name"`
+	Kind   string            `json:"identityProviderMapper"`
+	Config map[string]string `json:"config"`
 }
 
 func newFakeKeycloak(t *testing.T) *fakeKeycloak {
-	f := &fakeKeycloak{instances: map[string]map[string]any{}, mappers: map[string][]string{}, users: map[string]*fakeKCUser{}}
+	f := &fakeKeycloak{instances: map[string]map[string]any{}, mappers: map[string]map[string]fakeIdPMapper{}, users: map[string]*fakeKCUser{}}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -139,7 +148,7 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 			case r.Method == http.MethodDelete && rest == "":
 				delete(f.users, id)
 			case r.Method == http.MethodGet && rest == "":
-				_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "email": u.email, "emailVerified": u.verified})
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "email": u.email, "emailVerified": u.verified, "attributes": u.attrs})
 			case r.Method == http.MethodPut && rest == "":
 				if f.userPutDeny {
 					w.WriteHeader(http.StatusForbidden)
@@ -189,12 +198,16 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 				out["artifactResolutionServiceUrl"] = f.artifact
 			}
 			_ = json.NewEncoder(w).Encode(out)
-		case strings.HasSuffix(r.URL.Path, "/mappers"):
+		case strings.HasPrefix(r.URL.Path, prefix+"/") && strings.Contains(r.URL.Path, "/mappers"):
+			alias, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, prefix+"/"), "/mappers")
 			if r.Method == http.MethodGet {
-				_, _ = w.Write([]byte(`[]`))
+				_ = json.NewEncoder(w).Encode(slices.Collect(maps.Values(f.mappers[alias])))
 				return
 			}
-			if f.onMapper != nil {
+			var mapper fakeIdPMapper
+			_ = json.NewDecoder(r.Body).Decode(&mapper)
+			// Once for a save's groups, and for each of Entra's claims.
+			if (mapper.Name == "idp_groups" || strings.HasPrefix(mapper.Name, "entra_")) && f.onMapper != nil {
 				f.mu.Unlock() // the hook may talk to this server
 				ok := f.onMapper()
 				f.mu.Lock()
@@ -203,10 +216,11 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 					return
 				}
 			}
-			var rep struct{ Name string }
-			_ = json.NewDecoder(r.Body).Decode(&rep)
-			alias := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, prefix+"/"), "/mappers")
-			f.mappers[alias] = append(f.mappers[alias], rep.Name)
+			mapper.ID = mapper.Name
+			if f.mappers[alias] == nil {
+				f.mappers[alias] = map[string]fakeIdPMapper{}
+			}
+			f.mappers[alias][mapper.Name] = mapper
 		case r.URL.Path == prefix && r.Method == http.MethodPost:
 			var rep map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&rep)
@@ -628,6 +642,44 @@ func TestSSOGuardDomainGateAndBinding(t *testing.T) {
 	}
 }
 
+func TestSSOBasicRoleSwitch(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx := context.Background()
+	id := e.org(t, "Acme", "actor")
+	e.verified(t, id, "acme.test")
+	on := false
+	e.orgs.SetAccessSwitches(func(context.Context) (platformconfig.Access, error) {
+		return platformconfig.Access{Grants: on}, nil
+	})
+	actor := &user.User{Sub: "actor"}
+	req := sso.PutRequest{Protocol: "oidc", DiscoveryURL: e.kc.URL + "/realms/x/.well-known/openid-configuration", ClientID: "c", ClientSecret: "test-secret",
+		ProviderName: "IdP", AutoProvision: true, TrustEmail: true, Enabled: true, DefaultRole: rbac.RoleBasic}
+	_, err := e.svc.Put(ctx, actor, id, req)
+	wantStatus(t, err, http.StatusForbidden)
+	on = true
+	p, err := e.svc.Put(ctx, actor, id, req)
+	if err != nil || p.DefaultRole != rbac.RoleBasic {
+		t.Fatalf("save Basic with grants on: %v", err)
+	}
+	on = false
+	req.ProviderName = "New provider label"
+	req.ClientSecret = ""
+	if _, err := e.svc.Put(ctx, actor, id, req); err != nil {
+		t.Fatalf("edit an unchanged mapping with grants off: %v", err)
+	}
+	req.GroupRoleMap = map[string]string{"technicians": rbac.RoleBasic}
+	_, err = e.svc.Put(ctx, actor, id, req)
+	wantStatus(t, err, http.StatusForbidden)
+	alice := &user.User{Sub: "alice", Email: "alice@acme.test"}
+	if err := e.svc.Provision(ctx, brokered(alice.Sub, p.Alias, alice.Email), alice); err != nil {
+		t.Fatal(err)
+	}
+	m, err := e.orgs.FindMember(ctx, id, alice.Sub)
+	if err != nil || m == nil || m.Role() != rbac.RoleBasic {
+		t.Fatalf("saved SSO mapping did not provision Basic: %+v, %v", m, err)
+	}
+}
+
 func TestSSOProvisionNeverOverwritesAndRechecksRole(t *testing.T) {
 	e := newSSOEnv(t)
 	ctx := context.Background()
@@ -937,9 +989,24 @@ func TestSSODiscoverReconcileDelete(t *testing.T) {
 		t.Fatalf("discover: %+v", d)
 	}
 
+	// A provider from an older installation gets both provenance mappers without a save.
+	scoped := "idp_groups." + p.Alias
+	e.kc.mu.Lock()
+	delete(e.kc.mappers[p.Alias], "idp_groups_alias")
+	delete(e.kc.mappers[p.Alias], scoped)
+	e.kc.mu.Unlock()
+	if err := e.svc.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mappers := e.kc.mappers[p.Alias]
+	if mappers["idp_groups_alias"].Config["attribute.value"] != p.Alias || mappers[scoped].Config["user.attribute"] != scoped {
+		t.Fatal("reconcile did not restore both provenance mappers")
+	}
+
 	// A broker lost from Keycloak comes back from the stored secret.
 	e.kc.mu.Lock()
 	delete(e.kc.instances, p.Alias)
+	delete(e.kc.mappers, p.Alias)
 	e.kc.mu.Unlock()
 	if err := e.svc.Reconcile(ctx); err != nil {
 		t.Fatal(err)
@@ -991,7 +1058,11 @@ func TestSSOEntraMappers(t *testing.T) {
 			written := func(alias string) []string {
 				e.kc.mu.Lock()
 				defer e.kc.mu.Unlock()
-				return slices.Clone(e.kc.mappers[alias])
+				return slices.Sorted(maps.Keys(e.kc.mappers[alias]))
+			}
+			// Every provider also has the two mappers that say which provider wrote the groups.
+			complete := func(alias string, names []string) []string {
+				return slices.Sorted(slices.Values(append([]string{"idp_groups_alias", "idp_groups." + alias}, names...)))
 			}
 			save := func() *sso.Provider {
 				return e.configure(t, id, func(r *sso.PutRequest) {
@@ -999,7 +1070,7 @@ func TestSSOEntraMappers(t *testing.T) {
 				})
 			}
 			p := save()
-			if got := written(p.Alias); !slices.Equal(got, groups) {
+			if got := written(p.Alias); !slices.Equal(got, complete(p.Alias, groups)) {
 				t.Fatalf("without guest access: %v", got)
 			}
 
@@ -1011,15 +1082,15 @@ func TestSSOEntraMappers(t *testing.T) {
 			if p = save(); p.GuestAccess != sso.GuestsInvited {
 				t.Fatalf("a save dropped the guest access: %q", p.GuestAccess)
 			}
-			if got := written(p.Alias); !slices.Equal(got, c.want) {
-				t.Fatalf("saved with guest access: %v, want %v", got, c.want)
+			if got := written(p.Alias); !slices.Equal(got, complete(p.Alias, c.want)) {
+				t.Fatalf("saved with guest access: %v, want %v", got, complete(p.Alias, c.want))
 			}
 			lose()
 			if err := e.svc.Reconcile(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if got := written(p.Alias); !slices.Equal(got, c.want) {
-				t.Fatalf("made again: %v, want %v", got, c.want)
+			if got := written(p.Alias); !slices.Equal(got, complete(p.Alias, c.want)) {
+				t.Fatalf("made again: %v, want %v", got, complete(p.Alias, c.want))
 			}
 
 			// A new instance that does not get all its mappers goes again.
@@ -1519,6 +1590,7 @@ func TestSSOChangesOfAProviderAreSerialized(t *testing.T) {
 	wantStatus(t, second, http.StatusConflict)
 
 	stopped := make(chan error, 1)
+	req.GroupsClaim = "teams" // force a mapper write while testing the concurrent stop
 	e.kc.onMapper = func() bool {
 		go func() { stopped <- e.svc.OperatorSetDisabled(ctx, "operator", id, true) }()
 		time.Sleep(300 * time.Millisecond) // long enough for a stop that does not wait

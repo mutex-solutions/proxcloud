@@ -22,10 +22,11 @@ import { Label } from "@/components/ui/label"
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select"
+import { WhileMayManage } from "@/components/while-allowed"
 import { apiFetch } from "@/lib/api"
 import { createOnce } from "@/lib/create-key"
 import { fmtBytes, fmtGiB, timeAgo } from "@/lib/format"
-import { NO_PROVIDER_HINT, useCloudCursorList, useProjectId } from "@/lib/hooks"
+import { NO_PROVIDER_HINT, useCloudCursorList, useCloudRight, useProjectId } from "@/lib/hooks"
 import { isS3Location, useBucketLocations } from "@/lib/objectstore"
 import type { CloudResource, Location } from "@/lib/types"
 import { BucketSettingsDialog } from "./BucketSettingsDialog"
@@ -47,6 +48,7 @@ function bucketGb(r: CloudResource): string {
 
 export default function BucketsPage() {
   const pid = useProjectId()
+  const canManage = useCloudRight(pid, "manage")
   const qc = useQueryClient()
   const navigate = useNavigate()
   const {
@@ -177,7 +179,7 @@ export default function BucketsPage() {
   )
 
   return (
-    <>
+    <WhileMayManage pid={pid}>
       <PageHeader
         title="Object storage"
         eyebrow="Storage"
@@ -191,9 +193,9 @@ export default function BucketsPage() {
             <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching} aria-label="Refresh buckets">
               <RefreshCw className={isFetching ? "size-4 animate-spin" : "size-4"} />
             </Button>
-            <Button size="sm" onClick={() => setCreateOpen(true)} disabled={!locations.length}>
+            {canManage && <Button size="sm" onClick={() => setCreateOpen(true)} disabled={!locations.length}>
               <Plus className="size-4" /> Create bucket
-            </Button>
+            </Button>}
           </>
         }
       />
@@ -204,7 +206,7 @@ export default function BucketsPage() {
           icon={Database}
           title="No buckets yet"
           hint={noProvider ? NO_PROVIDER_HINT : "Create a bucket to store objects and files."}
-          action={!noProvider &&
+          action={!noProvider && canManage &&
             <Button onClick={() => setCreateOpen(true)} disabled={!locations.length}>
               <Plus className="size-4" /> Create bucket
             </Button>
@@ -218,6 +220,7 @@ export default function BucketsPage() {
             isLoading={isLoading}
             error={error as Error | null}
             pagination={false}
+            readOnly={!canManage}
             onRowClick={(r) => navigate(`/p/${pid}/object-storage/${r.id}`)}
           />
           <LoadMore
@@ -333,6 +336,6 @@ export default function BucketsPage() {
           onOpenChange={(o) => !o && setSettingsTarget(null)}
         />
       ) : null}
-    </>
+    </WhileMayManage>
   )
 }

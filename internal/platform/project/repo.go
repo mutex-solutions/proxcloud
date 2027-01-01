@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/access"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 )
 
@@ -27,14 +28,16 @@ func (r *Repo) EnsureIndexes(ctx context.Context) error {
 	if err := r.col.Ensure(ctx); err != nil {
 		return err
 	}
-	accounts := r.col.DB().C("service_accounts")
-	for _, store := range []*pgdoc.Store{accounts, r.col.DB().C("access_tokens")} {
+	accounts, rules := r.col.DB().C("service_accounts"), r.col.DB().C(workloadRules)
+	for _, store := range []*pgdoc.Store{accounts, rules, r.col.DB().C("access_tokens")} {
 		if err := store.Ensure(ctx); err != nil {
 			return err
 		}
 	}
-	if err := accounts.EnsureIndex(ctx, "projectId", false, pgdoc.F("projectId")); err != nil {
-		return err
+	for _, store := range []*pgdoc.Store{accounts, rules} {
+		if err := store.EnsureIndex(ctx, "projectId", false, pgdoc.F("projectId")); err != nil {
+			return err
+		}
 	}
 	// memberships.sub points into an array of objects, which the expression
 	// indexes can't address — member lookups rely on jsonb containment instead.
@@ -363,19 +366,18 @@ func (r *Repo) FindForMember(ctx context.Context, id, sub string) (*Project, err
 }
 
 // ListForMember returns the projects sub can see: ones it is a member of, plus
-// (if orgIDs given) any project under an org where sub is OWNER/ADMIN (an $or
-// filter).
-func (r *Repo) ListForMember(ctx context.Context, sub string, orgIDs []string) ([]Project, error) {
-	member := pgdoc.M{"memberships": pgdoc.M{"$contains": pgdoc.M{"sub": sub}}}
-	filter := member
+// (if orgIDs given) any project under an org where sub sees them all, plus
+// single places, each only while the project is still in that organization.
+func (r *Repo) ListForMember(ctx context.Context, sub string, orgIDs []string, places ...access.ProjectPlace) ([]Project, error) {
+	seen := []pgdoc.M{{"memberships": pgdoc.M{"$contains": pgdoc.M{"sub": sub}}}}
 	if len(orgIDs) > 0 {
-		filter = pgdoc.M{"$or": []pgdoc.M{
-			member,
-			{"organizationId": pgdoc.M{"$in": orgIDs}},
-		}}
+		seen = append(seen, pgdoc.M{"organizationId": pgdoc.M{"$in": orgIDs}})
+	}
+	for _, at := range places {
+		seen = append(seen, pgdoc.M{"_id": at.ProjectID, "organizationId": at.OrganizationID})
 	}
 	var out []Project
-	if err := r.col.Find(ctx, filter, &out); err != nil {
+	if err := r.col.Find(ctx, pgdoc.M{"$or": seen}, &out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -470,7 +472,8 @@ func (r *Repo) AllByBillingProfile(ctx context.Context, bpID string, orgIDs []st
 func (r *Repo) Delete(ctx context.Context, id string) error {
 	db := r.col.DB()
 	accounts, tokens := db.C("service_accounts"), db.C("access_tokens")
-	for _, store := range []*pgdoc.Store{accounts, tokens} {
+	grants := access.NewStore(db)
+	for _, store := range []*pgdoc.Store{accounts, tokens, grants.Grants, db.C(workloadRules)} {
 		if err := store.Ensure(ctx); err != nil {
 			return err
 		}
@@ -495,9 +498,16 @@ func (r *Repo) Delete(ctx context.Context, id string) error {
 		if _, err := r.col.DeleteByID(ctx, id); err != nil {
 			return err
 		}
+		// Match member and user removal: lock projects, then tokens, then grants.
 		filter := pgdoc.M{"projectId": id}
 		revoked, err := tokens.DeleteMany(ctx, filter)
 		if err != nil {
+			return err
+		}
+		if err := grants.DropProject(ctx, id); err != nil {
+			return err
+		}
+		if err := dropWorkloadRules(ctx, db, filter); err != nil {
 			return err
 		}
 		removed, err := accounts.DeleteMany(ctx, filter)

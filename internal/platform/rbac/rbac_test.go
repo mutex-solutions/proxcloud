@@ -53,6 +53,17 @@ func TestRoleHasPermission(t *testing.T) {
 	}
 }
 
+func TestBasicIsStaticWithoutPermissions(t *testing.T) {
+	if RoleBasic != "Basic" || !IsStaticRole(RoleBasic) || IsStaticRole("BASIC") {
+		t.Fatal("Basic must be built in without reserving the custom role BASIC")
+	}
+	for _, key := range AllPermissions {
+		if RoleHasPermission(RoleBasic, key) {
+			t.Errorf("Basic grants %s", key)
+		}
+	}
+}
+
 func TestRolePermissionsRaw(t *testing.T) {
 	owner := RolePermissions(RoleOwner)
 	want := []string{"organization:*", "project:*", "billing_profile:*", "iam:*", "vault:*"}

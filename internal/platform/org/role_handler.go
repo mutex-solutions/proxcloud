@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
@@ -90,6 +91,18 @@ func (h *RoleHandler) listRoles(w http.ResponseWriter, r *http.Request) {
 		roleDtoFromStatic(rbac.RoleOwner),
 		roleDtoFromStatic(rbac.RoleAdmin),
 		roleDtoFromStatic(rbac.RoleMember),
+	}
+	on, _ := h.roleSvc.repo.accessGrantsEnabled(r.Context())
+	if !on {
+		var err error
+		on, err = h.roleSvc.repo.members.Exists(r.Context(), pgdoc.M{"organizationId": orgID, "roles.0": rbac.RoleBasic})
+		if err != nil {
+			h.fail(w, err)
+			return
+		}
+	}
+	if on {
+		dtos = append(dtos, roleDtoFromStatic(rbac.RoleBasic))
 	}
 	custom, err := h.roleSvc.ListByOrg(r.Context(), orgID)
 	if err != nil {

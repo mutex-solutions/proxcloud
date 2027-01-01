@@ -8,6 +8,22 @@ invariants the code holds. Four sequence diagrams follow.
 
 Status legend: [README.md](README.md). Everything on this page is **Implemented**.
 
+## Access grants in project decisions
+
+`project.Policy.decide` and `project.Service.canAccess` first ask `rbac.Decide`
+without grants. Only a missing permission or visibility on a grantable key can
+trigger `access.Store.Live`. It reads group membership and matching grants in
+one PostgreSQL statement so that a group removal cannot mix with a later grant.
+`Store.Places` preserves the original organization alongside each project and
+server. A reader must compare that organization with the project's current one.
+
+`rbac.Decide` checks role patterns before grants can confer visibility. A grant
+adds only its own keys, for the current membership and exact resource scope,
+until its end time. `project.Policy.facts` and `org.Policy.Facts` never include
+grants. Both `MayGive` checks use these facts, as do project ownership, project
+credentials and Vault. The [tenant boundaries](../../tenant-authorization-boundaries.md#access-grants)
+describe the refusal and delegation rules.
+
 ## Managed Vault: private client (dormant)
 
 `internal/cloud/vault` implements a subset of the OpenBao HTTP API. There is

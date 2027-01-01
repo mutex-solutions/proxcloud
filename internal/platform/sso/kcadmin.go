@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -245,26 +246,44 @@ func (k *KCAdmin) DeleteIdP(ctx context.Context, alias string) error {
 	return err
 }
 
-const groupsMapperName = "idp_groups"
+const (
+	groupsMapperName      = "idp_groups"
+	groupsAliasMapperName = "idp_groups_alias"
+)
 
-// EnsureGroupsMapper copies the IdP's groups claim or attribute into the idp_groups user attribute
-// on every login. Keycloak reads a dot in an OIDC claim name as a path into nested objects, so the dots of a
-// URL-style claim (https://example.com/groups) are escaped; resource.groups stays a path.
+type idpMapper struct {
+	ID     string            `json:"id,omitempty"`
+	Name   string            `json:"name"`
+	Alias  string            `json:"identityProviderAlias"`
+	Kind   string            `json:"identityProviderMapper"`
+	Config map[string]string `json:"config"`
+}
+
+// EnsureGroupsMapper writes the groups and their source on each broker sign-in. Both are account
+// attributes, so a refreshed token may read groups from another session; the alias identifies the writer.
 func (k *KCAdmin) EnsureGroupsMapper(ctx context.Context, alias, protocol, claim string) error {
-	rep := map[string]any{"name": groupsMapperName}
-	cfg := map[string]string{"user.attribute": "idp_groups", "syncMode": "FORCE"}
+	groups := idpMapper{Name: groupsMapperName,
+		Config: map[string]string{"user.attribute": groupsMapperName, "syncMode": "FORCE"}}
 	if protocol == protoSAML {
-		rep["identityProviderMapper"] = "saml-user-attribute-idp-mapper"
-		cfg["attribute.name"] = claim
+		groups.Kind = "saml-user-attribute-idp-mapper"
+		groups.Config["attribute.name"] = claim
 	} else {
-		rep["identityProviderMapper"] = "oidc-user-attribute-idp-mapper"
-		if strings.Contains(claim, "://") && !strings.Contains(claim, `\`) { // a backslash: escaped by hand already
+		groups.Kind = "oidc-user-attribute-idp-mapper"
+		// Keycloak treats dots as path separators. Escape them in URL claims, not nested claims.
+		if strings.Contains(claim, "://") && !strings.Contains(claim, `\`) { // already escaped by hand
 			claim = strings.ReplaceAll(claim, ".", `\.`)
 		}
-		cfg["claim"] = claim
+		groups.Config["claim"] = claim
 	}
-	rep["config"] = cfg
-	return k.ensureAttributeMappers(ctx, alias, rep)
+	// A scoped copy lets the API confirm provenance even when concurrent broker
+	// logins write the two shared attributes independently or an old mapper still runs.
+	scoped := groups
+	scoped.Name = groupsAttribute(alias)
+	scoped.Config = maps.Clone(groups.Config)
+	scoped.Config["user.attribute"] = scoped.Name
+	origin := idpMapper{Name: groupsAliasMapperName, Kind: "hardcoded-attribute-idp-mapper",
+		Config: map[string]string{"attribute": groupsAliasMapperName, "attribute.value": alias, "syncMode": "FORCE"}}
+	return k.ensureAttributeMappers(ctx, alias, scoped, origin, groups)
 }
 
 // entraClaims are the claims of an Entra ID token that the access token carries on, by user attribute.
@@ -273,44 +292,53 @@ var entraClaims = [][2]string{{"entra_tid", "tid"}, {"entra_oid", "oid"}, {"entr
 // EnsureEntraMappers copies what Entra says about a person into user attributes on every login. FORCE also empties an
 // attribute whose claim is missing at a later login.
 func (k *KCAdmin) EnsureEntraMappers(ctx context.Context, alias string) error {
-	reps := make([]map[string]any, 0, len(entraClaims))
+	mappers := make([]idpMapper, 0, len(entraClaims))
 	for _, c := range entraClaims {
-		reps = append(reps, map[string]any{"name": c[0], "identityProviderMapper": "oidc-user-attribute-idp-mapper",
-			"config": map[string]string{"claim": c[1], "user.attribute": c[0], "syncMode": "FORCE"}})
+		mappers = append(mappers, idpMapper{Name: c[0], Kind: "oidc-user-attribute-idp-mapper",
+			Config: map[string]string{"claim": c[1], "user.attribute": c[0], "syncMode": "FORCE"}})
 	}
-	return k.ensureAttributeMappers(ctx, alias, reps...)
+	return k.ensureAttributeMappers(ctx, alias, mappers...)
 }
 
-// ensureAttributeMappers makes the mappers of an instance, or updates those it has by the same name. A 404 is an error
-// here: the instance or the mapper went meanwhile, and a provider without its mappers must not count as saved.
-func (k *KCAdmin) ensureAttributeMappers(ctx context.Context, alias string, reps ...map[string]any) error {
-	var existing []struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	}
-	if found, err := k.callJSON(ctx, http.MethodGet, idpPath(alias)+"/mappers", nil, &existing); err != nil {
+// ensureAttributeMappers makes the mappers of an instance, or updates those it has by the same name when they differ. A 404
+// is an error here: the instance or the mapper went meanwhile, and a provider without its mappers must not count as saved.
+func (k *KCAdmin) ensureAttributeMappers(ctx context.Context, alias string, mappers ...idpMapper) error {
+	path := idpPath(alias) + "/mappers"
+	var existing []idpMapper
+	if found, err := k.callJSON(ctx, http.MethodGet, path, nil, &existing); err != nil {
 		return err
 	} else if !found {
 		return fmt.Errorf("sso: keycloak does not have the identity provider %s", alias)
 	}
-	ids := map[string]string{}
-	for _, m := range existing {
-		ids[m.Name] = m.ID
-	}
-	for _, rep := range reps {
-		rep["identityProviderAlias"] = alias
-		method, path := http.MethodPost, idpPath(alias)+"/mappers"
-		if id := ids[rep["name"].(string)]; id != "" {
-			rep["id"] = id
-			method, path = http.MethodPut, path+"/"+url.PathEscape(id)
+	for _, want := range mappers {
+		want.Alias = alias
+		method, target := http.MethodPost, path
+		if i := slices.IndexFunc(existing, func(m idpMapper) bool { return m.Name == want.Name }); i >= 0 {
+			have := existing[i]
+			if have.Kind == want.Kind && maps.Equal(have.Config, want.Config) {
+				continue
+			}
+			want.ID = have.ID
+			method, target = http.MethodPut, path+"/"+url.PathEscape(have.ID)
 		}
-		if found, err := k.callJSON(ctx, method, path, rep, nil); err != nil {
+		if found, err := k.callJSON(ctx, method, target, want, nil); err != nil {
 			return err
 		} else if !found {
-			return fmt.Errorf("sso: keycloak %s mapper %s of %s: not found", method, rep["name"], alias)
+			return fmt.Errorf("sso: keycloak %s mapper %s of %s: not found", method, want.Name, alias)
 		}
 	}
 	return nil
+}
+
+func groupsAttribute(alias string) string { return groupsMapperName + "." + alias }
+
+// ProviderGroups reads the groups no other organization's provider can write.
+func (k *KCAdmin) ProviderGroups(ctx context.Context, sub, alias string) ([]string, bool, error) {
+	var user struct {
+		Attributes map[string][]string `json:"attributes"`
+	}
+	found, err := k.callJSON(ctx, http.MethodGet, "/users/"+url.PathEscape(sub), nil, &user)
+	return user.Attributes[groupsAttribute(alias)], found, err
 }
 
 // KCUser is the slice of a Keycloak user the foreign-user sweep needs.

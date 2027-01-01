@@ -7,6 +7,7 @@ import { ChevronRight, Package, RefreshCw, Tags, Trash2, TriangleAlert } from "l
 import { EmptyState } from "@/components/empty-state"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { LoadMore } from "@/components/load-more"
+import { WhileMayManage } from "@/components/while-allowed"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import {
@@ -24,7 +25,7 @@ import { ImageReport } from "./ImageReport"
 import { LifeCycle } from "./LifeCycle"
 import { LoadError, RegistryTokens } from "./RegistryTokens"
 import { Mirrors } from "./Mirrors"
-import { loginCommand, useRegistry, useRepositories, useTags, type RegistryTarget } from "./useRegistry"
+import { loginCommand, useManageRegistry, useRegistry, useRepositories, useTags, type RegistryTarget } from "./useRegistry"
 
 function Loading({ subject }: { subject: string }) {
   return (
@@ -88,6 +89,7 @@ const keptByPlatform = (repository: string, tag: string) => repository.startsWit
 
 function TagList({ pid, target, repository, onDelete }: { pid: string; target: RegistryTarget; repository: string; onDelete: (tag: RegistryTag) => void }) {
   const tags = useTags(pid, target, repository)
+  const manage = useManageRegistry(pid)
   if (tags.error) return <LoadError subject="tags" error={tags.error} retry={() => void tags.refetch()} />
   if (!tags.data) return <Loading subject="tags" />
   if (!tags.data.length) return <EmptyState icon={Tags} title="No tags in this repository" />
@@ -114,7 +116,7 @@ function TagList({ pid, target, repository, onDelete }: { pid: string; target: R
                     <p className="text-xs text-muted-foreground">{kept ? `Kept by the platform ${functions}` : `Needed ${functions}`}</p>
                   )}
                 </div>
-                {!kept && (
+                {!kept && manage && (
                   <Button variant="ghost" size="sm" onClick={() => onDelete(tag)} aria-label={`Delete tag ${tag.name}`}>
                     <Trash2 aria-hidden="true" /> Delete
                   </Button>
@@ -291,7 +293,7 @@ function Repositories({ pid, target }: { pid: string; target: RegistryTarget }) 
         count={list.rows.length}
         noun="repo"
       />
-      {toDelete && <DeleteTagDialog pid={pid} target={target} {...toDelete} onClose={() => setToDelete(null)} />}
+      {toDelete && <WhileMayManage pid={pid}><DeleteTagDialog pid={pid} target={target} {...toDelete} onClose={() => setToDelete(null)} /></WhileMayManage>}
     </div>
   )
 }

@@ -91,6 +91,11 @@ func (h *Handler) lookupSandboxKey(ctx context.Context, key string) (*sandboxKey
 // touchLastUsed records the last use of a key or token, at most once a minute (best-effort, async). The row was just
 // read, so a use within the minute costs neither a goroutine nor a write.
 func touchLastUsed(rows *pgdoc.Store, id string, last *time.Time) {
+	touch(rows, id, "lastUsedAt", last, pgdoc.M{})
+}
+
+// touch writes the time in field, and set with it, at most once a minute and without holding up the request.
+func touch(rows *pgdoc.Store, id, field string, last *time.Time, set pgdoc.M) {
 	if !touchDue(last, time.Now()) {
 		return
 	}
@@ -98,9 +103,10 @@ func touchLastUsed(rows *pgdoc.Store, id string, last *time.Time) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		now := time.Now().UTC()
+		set[field] = now
 		_, _ = rows.SetFields(ctx,
-			pgdoc.M{"_id": id, "$or": []pgdoc.M{{"lastUsedAt": pgdoc.M{"$exists": false}}, {"lastUsedAt": pgdoc.M{"$lt": now.Add(-time.Minute)}}}},
-			pgdoc.M{"lastUsedAt": now}, nil)
+			pgdoc.M{"_id": id, "$or": []pgdoc.M{{field: pgdoc.M{"$exists": false}}, {field: pgdoc.M{"$lt": now.Add(-time.Minute)}}}},
+			set, nil)
 	}()
 }
 
@@ -120,11 +126,8 @@ func (h *Handler) sandboxKeyProject(w http.ResponseWriter, r *http.Request) (*Pr
 	if !ok {
 		return nil, nil, false
 	}
-	p, ok := h.project(w, r, u, rbac.ProjectCloudResourceManage)
-	if !ok {
-		return nil, nil, false
-	}
-	return p, u, true
+	p, ok := h.ownProject(w, r, u, rbac.ProjectCloudResourceManage)
+	return p, u, ok
 }
 
 // sandboxKeyAudit emits a PROJECT event for a key create/revoke (never the key itself). sub is the member it acts for.

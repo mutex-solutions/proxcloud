@@ -27,6 +27,17 @@ npm run dev:mock     # Vite on http://localhost:5273 with VITE_MOCK=1
 - `handlers/` — endpoint implementations, one file per domain, registered in
   `index.ts`.
 
+## As somebody who was given access
+
+`?as=` in the URL picks the person, until the page is loaded without it: `shared`
+(two shared servers, no project), `shared-project` (own projects and a shared
+server), `viewer` (Viewer, role `MEMBER`), `editor` (Editor, role `Basic`),
+`full` (Full access, role `Basic`) and `reader` (Full access, and a member of the
+project whose own role only reads). `/init` then says what the person may do and
+the mock refuses the rest, as the API does (`handlers/access.ts`). Without it
+`/init` does not say that, like an API before 0.20. Such an API does not tell what
+is switched on either: a spec sets `__mockAccess` to `null` for it (`db.ts`).
+
 ## Extending
 
 New endpoint: add a fixture (if it needs data) and register a route in the

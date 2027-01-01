@@ -23,6 +23,9 @@ export const routes: RouteEntry[] = [
   { path: P, name: "project", redirectsTo: `${P}/dashboard` },
   { path: `${P}/dashboard`, name: "dashboard", hasChart: true },
 
+  // One server somebody was given access to, outside of any project.
+  { path: "/shared-servers/shared-server-1?as=shared", name: "shared-server" },
+
   // Compute
   { path: `${P}/servers`, name: "servers", hasTable: true, hasDialogs: true },
   { path: `${P}/servers/new`, name: "servers-new" },
@@ -86,11 +89,15 @@ export const routes: RouteEntry[] = [
   // Organization
   { path: `${P}/org/billing`, name: "org-billing", hasChart: true, hasTable: true },
   { path: `${P}/org/members`, name: "org-members", hasTable: true, hasDialogs: true },
+  { path: `${P}/org/members?serviceAccount=sa_workloads&accountTab=workloads`, name: "account-workloads", hasTable: true, hasDialogs: true },
+  { path: `${P}/org/members?tab=access`, name: "org-access", hasTable: true, hasDialogs: true },
+  { path: `${P}/org/members?tab=groups`, name: "org-groups", hasTable: true, hasDialogs: true },
   { path: `${P}/org/projects`, name: "org-projects", hasTable: true, hasDialogs: true },
   { path: `${P}/org/audit`, name: "org-audit", hasTable: true },
   { path: `${P}/org/roles`, name: "org-roles", hasTable: true, hasDialogs: true },
   { path: `${P}/org/sso`, name: "org-sso", hasDialogs: true },
   { path: `${P}/org/settings`, name: "org-settings", hasDialogs: true },
+  { path: "/organizations/org-acme/access", name: "organization-access", hasTable: true, hasDialogs: true },
   { path: `${P}/account`, name: "account", hasTable: true },
 
   // Sign-in, join flow + public docs

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/access"
 	"github.com/mutex-solutions/proxcloud/internal/platform/paging"
 )
 
@@ -22,7 +23,8 @@ type Repo struct {
 	history   *pgdoc.Store
 	meter     *pgdoc.Store
 	tasks     *pgdoc.Store
-	ensured   atomic.Bool // resources and history exist: set by the first ensure that worked
+	access    *access.Store
+	ensured   atomic.Bool // resources, history and grants exist
 }
 
 func NewRepo(db *pgdoc.DB) *Repo {
@@ -32,6 +34,7 @@ func NewRepo(db *pgdoc.DB) *Repo {
 		history:   db.C("cloudResourceHistory"),
 		meter:     db.C("meterState"),
 		tasks:     db.C("vmTaskEvent"),
+		access:    access.NewStore(db),
 	}
 }
 
@@ -52,6 +55,9 @@ func (r *Repo) ensure(ctx context.Context) error {
 		return err
 	}
 	if err := r.history.Ensure(ctx); err != nil {
+		return err
+	}
+	if err := r.access.Grants.Ensure(ctx); err != nil {
 		return err
 	}
 	if pgdoc.RejectInheritedTransaction(ctx) == nil { // a caller's rollback takes the tables away again
@@ -863,8 +869,11 @@ func (r *Repo) EndRows(ctx context.Context, filter pgdoc.M, at time.Time) (n int
 		if err != nil {
 			return err
 		}
-		var historyIDs, docs []string
+		var serverIDs, historyIDs, docs []string
 		for i := range ended {
+			if ended[i].Type == TypeServer {
+				serverIDs = append(serverIDs, ended[i].ID)
+			}
 			if ended[i].Cluster != nil {
 				return ErrClusterLifecycle
 			}
@@ -880,6 +889,9 @@ func (r *Repo) EndRows(ctx context.Context, filter pgdoc.M, at time.Time) (n int
 			}
 			historyIDs, docs = append(historyIDs, pgdoc.NewID()), append(docs, string(doc))
 		}
+		if err := r.access.DropResources(tc, serverIDs...); err != nil {
+			return err
+		}
 		_, err = tx.Exec(tc, `INSERT INTO "cloudResourceHistory" (id, doc) SELECT id, doc::jsonb FROM unnest($1::text[], $2::text[]) AS n(id, doc)`, historyIDs, docs)
 		return err
 	})
@@ -892,6 +904,11 @@ func (r *Repo) EndRows(ctx context.Context, filter pgdoc.M, at time.Time) (n int
 func (r *Repo) archive(ctx context.Context, res *CloudResource, now time.Time, sourceHash ...string) error {
 	if res.PendingMigration != "" {
 		return errors.New("cloud: migration handover is not confirmed")
+	}
+	if res.Type == TypeServer {
+		if err := r.access.DropResources(ctx, res.ID); err != nil {
+			return err
+		}
 	}
 	var binding *DatabaseCleanup
 	if res.Type == TypeDatabaseCluster || res.Type == TypeKubernetesCluster {

@@ -98,6 +98,7 @@ func (h *Handler) resolveProjectBillingProfile(w http.ResponseWriter, r *http.Re
 		fail(w, err)
 		return "", false
 	}
+	// Closed to access grants: this is the payer's data.
 	p, err := h.projects.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id"))
 	if err != nil {
 		fail(w, err)

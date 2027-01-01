@@ -1,13 +1,13 @@
 import { useState, type ReactNode } from "react"
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom"
-import { BarChart3, Building2, Plus } from "lucide-react"
+import { BarChart3, Building2, Plus, Wallet } from "lucide-react"
 import { EmptyState } from "@/components/empty-state"
 import { InvoiceRoundingNote } from "@/components/invoice-rounding-note"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { fmtMoney, forecastExplanation } from "@/lib/format"
-import { paidElsewhere, useBillingBills, useBillingSummary, useOrgCostInfo, useProjectId } from "@/lib/hooks"
+import { billingHidden, noPayer, paidElsewhere, seesBilling, useBillingBills, useBillingSummary, useOrgCostInfo, useProjectId } from "@/lib/hooks"
 import type { BillingSummary, CostInfo } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -24,16 +24,30 @@ const TABS = [
 
 const DAY_MS = 86_400_000
 
+// Somebody with given access to the project: the API has no billing for them (404), on this page and the organization's.
+export function BillingNotYours() {
+  return <EmptyState icon={BarChart3} title="You do not see the billing of this project"
+    hint="Your access here covers its resources. Ask somebody who manages the members if you need the billing too." />
+}
+
+export function NoPayer() {
+  return <EmptyState icon={Wallet} title="This project has no billing profile"
+    hint="Nothing pays for this project, so there is no balance and no bill. Ask your operator to give it a billing profile." />
+}
+
 export default function BillingLayout() {
   const pid = useProjectId()
   const base = `/p/${pid}/billing`
   const { pathname } = useLocation()
   const onFunds = pathname.startsWith(`${base}/funds`)
-  const { data: summary, isLoading } = useBillingSummary(pid)
+  const billing = useBillingSummary(pid)
+  const { data: summary, isLoading, error } = billing
   // Observe History's loaded pages without requesting bills on other tabs.
   const { rows: bills } = useBillingBills(summary?.id, false)
   const noteAboveHistory = pathname === `${base}/history` && bills.some((bill) => bill.status === "OPEN")
 
+  if (billingHidden(error)) return <><PageHeader title="Billing" /><BillingNotYours /></>
+  if (noPayer(error)) return <><PageHeader title="Billing" /><NoPayer /></>
   if (paidElsewhere(summary)) {
     return (
       <>
@@ -56,7 +70,7 @@ export default function BillingLayout() {
               </Link>
             </Button>
             {/* The deposit form lives on the Funds tab; from any other tab this is the way there. */}
-            {onFunds ? null : (
+            {onFunds || !seesBilling(billing) ? null : (
               <Button asChild size="sm">
                 <Link to={`${base}/funds`}>
                   <Plus className="size-4" /> Add funds

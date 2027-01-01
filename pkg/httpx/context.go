@@ -18,6 +18,7 @@ type RequestContext struct {
 	FamilyName     string
 	Issuer         string
 	SignInIssuedAt time.Time     `json:"-"` // verified OIDC token issue time
+	AuthTime       time.Time     `json:"-"` // verified OIDC authentication time; zero if absent
 	SignInExpiry   time.Time     `json:"-"` // verified OIDC expiry; zero for other credentials
 	KeyExpiry      time.Time     `json:"-"` // verified end of a client API token (PAT); zero for one without an end and for other credentials
 	Azp            string        // authorized party (token azp claim) — gates the admin realm/client
@@ -27,6 +28,7 @@ type RequestContext struct {
 	PAT            bool          // authenticated with a client API token
 	IdP            string        // alias of the org IdP this session came through; "" for a local login
 	IdPGroups      []string
+	IdPGroupsAlias string       `json:"-"` // provider that wrote IdPGroups, not necessarily the session's IdP
 	Entra          *EntraClaims `json:"-"` // what Microsoft Entra said at the sign-in; nil when the token names neither a tenant nor an object
 	SSOScope       bool         // the token carries the proxcloud-sso scope, so an empty IdP really means local
 	Guest          *Guest       `json:"-"` // Only the sign-in guard sets this.

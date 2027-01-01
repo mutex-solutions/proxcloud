@@ -363,6 +363,65 @@ Two creates of a gateway at the same moment can both answer `202`. One of them t
 When the operator switches the offer off, the flag goes and new networks and gateways of this kind are refused. Those that
 exist go on: you can still add servers, attach and detach the public address, and delete them.
 
+### Access grants
+
+Use a customer session or a personal API token. Project tokens and service accounts cannot manage grants.
+Choose the path for the [scope and level](auth.md#access-grants) you want:
+
+| Path | Required permission | `GET` result |
+|---|---|---|
+| `/api/v1/organizations/{id}/grants` | `organization:manage_members` | Organization-wide grants. With `?all=true`, owners and admins also see grants on every project. |
+| `/api/v1/project/{id}/grants` | `project:manage_members` | This project's grants. Callers who also manage organization members see organization-wide grants marked `inherited: true`. |
+
+`GET` returns `data` and `paging` (`limit`, `offset`, `total`), newest grants first, including expired ones.
+`POST` to either path creates or replaces the grant for that principal at that scope, keeping its `id`:
+
+```json
+{"principal":{"type":"user","id":"member-sub"},"level":"read","expiresAt":"2030-06-30T17:00:00Z"}
+```
+
+Use a member's `sub` for `user` or an organization group ID for `group`. Choose `read`, `manage` or `full`.
+Omitting `expiresAt` gives access without an end, even on replacement. If supplied, it must be a future
+RFC 3339 time. Invalid bodies return `400`. `data` contains the saved grant: `id`, `principal` (including
+`name` and, for a user, `email`), `level`, `projectId` if applicable, optional `expiresAt`, `expired`, `madeBy`
+and `createdAt`. `DELETE` at the same path plus `/{grantId}` returns `{}`. Remove inherited grants at the
+organization path, not the project path.
+
+`POST` requires `access.grants` and the level's permissions without grants. Organization-wide access also
+requires visibility of every project by role. Giving yourself access directly or through your group returns
+`403`. An unknown principal or a grant at another scope returns `404`. A suspended or deleting project
+refuses `POST` with `409`, as does a new grant over the organization's limit of 200, including expired grants.
+Listing and removal still work when creation is disabled.
+
+### Shared servers
+
+To share a single server, `POST /api/v1/project/{id}/grants` with its **resource ID**, not its VM number:
+
+```json
+{"principal":{"type":"group","id":"grp_support"},"resourceId":"server-resource-id","level":"operate","expiresAt":"2030-06-30T17:00:00Z"}
+```
+
+Only `read` and `operate` accept a `resourceId`. `operate` requires the giver to hold both read and manage
+and cannot be used without a server. An empty or null ID, an invalid level or a server on the organization
+grant path returns `400`. The server must belong to this project and use Proxmox. A missing server, a
+pending creation or migration, a Kubernetes machine or a load balancer appliance returns `404`.
+Grant responses include `resourceId` and the current `resourceName`. Remove a server grant with
+`DELETE /api/v1/project/{id}/grants/{grantId}`.
+
+Use a customer session or personal API token, not a project token or service account:
+
+| Method and path | Result |
+|---|---|
+| `GET /api/v1/shared-servers` | `data` and `paging` for up to 200 distinct servers shared directly or through groups. |
+| `GET /api/v1/shared-servers/{resourceId}` | One server in `data`. |
+| `POST /api/v1/shared-servers/{resourceId}/action` | `operate` only. Send exactly `{"action":"START"}`, `{"action":"STOP"}` or `{"action":"REBOOT"}`. Success returns `{}`; read the server again for status. |
+
+Both reads return only `id`, `name`, `status`, `addresses` (an array of IP strings), `vcpus`, `memoryMB`,
+`diskGB`, `projectName`, `organizationName`, `level` and optional `expiresAt`. Status and size come from
+inventory. If grants overlap, the strongest current level and its end time are shown. No active server
+grant means `404`. A viewer's power request returns `403`; other actions or extra fields return `400`
+for an operator. Suspension allows only `STOP`. A rebuild or pending deletion blocks power changes (`409`).
+
 ### Project tokens
 
 Use a signed-in customer session for these three routes. You must have access to the project. No API token can manage these tokens.
@@ -464,6 +523,54 @@ also stops new service account logins from being issued; existing ones can still
 Disabling or deleting the account, moving its project to another organization, or deleting the project revokes them.
 They cannot be used while project deletion is scheduled. A registry pass already issued can last up to five minutes.
 Wait until every API replica is upgraded before using these logins. Older replicas do not accept them.
+
+### Workload identity
+
+A pod in a managed Kubernetes cluster of the project or a GitHub Actions workflow can act as a service account without a
+stored ProxCloud key. It exchanges its identity token for a project token valid for one hour. The operator switches this
+on ([configuration](configuration.md)); `access.workloadIdentity` in `GET /api/v1/init/{projectId}` says whether it is on.
+
+Use a signed-in session with `iam:manage` in the project to manage rules, under
+`/api/v1/project/{id}/service-accounts/{accountId}/workloads`:
+
+| Method and suffix | Result in `data` |
+|---|---|
+| `POST` | Create a Kubernetes rule from `{"kind":"kubernetes","clusterId":"…","namespace":"shop","account":"web"}` or a GitHub rule from `{"kind":"github","repository":"owner/name","branch":"main"}`. `clusterId` is the cluster's resource ID and `account` is the Kubernetes service account. GitHub's `branch` defaults to `main` if omitted; it must be 1–255 characters without whitespace, control characters, or `*`. You must hold the level of the ProxCloud account that the workload gets. `409`: the account is switched off or has the level `full`, the rule exists, or the account already has 20. |
+| `GET` | The rules, newest first: `id`, `kind`, the fields for that kind, `clusterName` (Kubernetes only), `audience`, `tokenUrl`, `madeBy`, `createdAt`, and `lastUsedAt`, `lastRefusedAt` and `lastRefusal` once there is something to tell. |
+| `DELETE /{ruleId}` | Remove the rule and revoke the tokens it gave. Also possible while the switch is off. |
+
+`tokenUrl` is the full address of the exchange: on the API URL that the operator configured, else on the host of the
+request that you sent. The workload must be able to reach it over HTTPS.
+
+Anybody who may create pods in the rule's namespace can act as the account. For GitHub Actions, anybody who can push to
+its configured branch can act as the account. Protect that branch. GitHub repository names match without regard to case;
+branches match exactly. Only `push`, `workflow_dispatch`, and `schedule` on a branch are accepted. The first successful
+exchange pins the repository ID, so deleting and recreating the repository under the same name does not transfer access.
+Delete and recreate the rule if you intend to trust the replacement repository.
+
+`POST /api/v1/iam/token` is the exchange ([RFC 8693](https://www.rfc-editor.org/rfc/rfc8693)). It takes no other
+credential and no JSON, but a form (`application/x-www-form-urlencoded`) of at most 32 KiB with each field once:
+
+| Field | Value |
+|---|---|
+| `grant_type` | `urn:ietf:params:oauth:grant-type:token-exchange` |
+| `subject_token` | The pod's Kubernetes token or the workflow's GitHub Actions identity token, requested for the `audience` of the rule and no other |
+| `subject_token_type` | `urn:ietf:params:oauth:token-type:jwt` |
+| `audience` | The same `audience` of the rule |
+
+The answer is plain OAuth JSON without the `data` envelope: `access_token` (a [project token](#project-tokens) with the
+level of the account), `issued_token_type`, `token_type` (`Bearer`) and `expires_in` (`3600`). Errors are
+`{"error":"…","error_description":"…"}`:
+
+| Status and `error` | Meaning |
+|---|---|
+| `400` `invalid_request` | The token was not accepted, or there is no such rule. Both have the same text: read `lastRefusal` of the rule for the reason (recorded at most once a minute). Only a malformed form says what is wrong with it. |
+| `429` `temporarily_unavailable` | More than 60 requests a minute from one address, or 30 for one rule. Each API replica counts for itself. |
+| `503` `temporarily_unavailable` | The token could not be checked, for example because the cluster did not answer or the API cannot fetch a needed signing key from GitHub. Try again. |
+
+An account can have 200 valid tokens from workloads. They do not count toward its 50 project tokens and are not in that
+list. Removing the rule, switching the account off or deleting it, and moving or deleting the project end them at once.
+Turning the operator's switch off stops new exchanges only. A move to another organization also removes the rules.
 
 ### Operator ISO recovery
 
@@ -584,6 +691,12 @@ Proxmox providers with no offerings, even if they have no rows. Each entry has i
   changed, `"clear"` when the operator has closed the offer and existing ones can only stay or be removed. It is absent
   when the site has not offered them and for a caller without `project:cloud_resource:manage`. It does not depend on
   `LOAD_BALANCER` in `resourceTypes`, which is for new balancers. A save checks the offer itself.
+
+`GET /api/v1/init/{projectId}` always includes `access: {"grants": false, "workloadIdentity": false}` with the site's current switch values. Both values are false when no access configuration is present or it cannot be read. Operators edit `access` using `PUT /api/v1/admin/platform-configuration/{id}` (`admin:platform_config:update`), and read it from `GET /api/v1/admin/platform-configuration/current` (`admin:platform_config:read`). POST and PUT reject non-boolean switch values with `400`. PUT retains each omitted switch independently.
+
+`GET /api/v1/init/{projectId}` also returns `currentUserPermissions`: which of `project:cloud_resource:read`, `project:cloud_resource:manage` and `project:cloud_resource:api_access` the caller holds in the project, through a role or an access grant. [Project tokens](#project-tokens) cannot call this route. When they cannot be read, the request answers `503` instead of an empty list.
+
+<a id="access-grant-routes"></a>**What an access grant opens.** Somebody whose only way into a project is an access grant finds it in `GET /api/v1/project` and calls its routes at the level of the grant: Viewer reads, Editor also changes, Full access also reads credentials. A missing right answers `403`. The project itself, its services, locations, public networks, price preview and event stream need Viewer. These answer `404`, as for a project that does not exist: billing, affiliate, members, invitations, settings, project tokens, service accounts, Vault, and personal sandbox API keys and registry tokens. A grant for a single server opens none of the project's routes. Nor does a grant count for personal sandbox API keys and registry tokens of a member of the project: making and using one takes rights held without a grant.
 
 `GET /api/v1/init/{projectId}` includes `menu.hiddenServices` when the operator hides services across the site.
 Keep these pages hidden even when they have rows. A service missing from `menu.items` for lack of an offering can
@@ -2315,15 +2428,21 @@ user record: `organizationId`, `tenantId`, `objectId`, `homeTenantId` and the or
 a guest bound to a provider. `GET /organizations/{id}/members` shows only
 `guest: {homeTenantId}`, and only in the organization that vouched for the guest.
 
+`GET /organizations` and `GET /organizations/{id}` carry `ssoConfigured: true` when the organization has set up its own
+identity provider and the caller holds `organization:manage_members`. Otherwise the field is absent. The settings of the
+provider stay with `organization:manage_roles`.
+
 Organization invitations (customer realm):
 
 | Call | Who | Answer |
 |---|---|---|
-| `POST /organizations/{id}/member` `{email, role, projectIds}` | `organization:manage_members`; for a role other than `MEMBER` also `organization:manage_roles` and a role within the caller's own (`OWNER` from an `OWNER` only, `ADMIN` from an `OWNER` or `ADMIN`) | `202` with the invitation: `id`, `email`, `role`, `expiresAt` (7 days), `mailConfigured`, `inviteUrl`. The same answer whether or not an account has the address. `projectIds` listed: those, each a project of the organization that the caller can see (`400` otherwise, the same for one that does not exist); `[]`: none; omitted: every project that the caller can see now, which for an `OWNER` or `ADMIN` is every project of the organization at accept |
+| `POST /organizations/{id}/member` `{email, role, projectIds}` | `organization:manage_members`; for a role other than `MEMBER` or `Basic` also `organization:manage_roles` and a role within the caller's own (`OWNER` from an `OWNER` only, `ADMIN` from an `OWNER` or `ADMIN`) | `202` with the invitation: `id`, `email`, `role`, `expiresAt` (7 days), `mailConfigured`, `inviteUrl`. The same answer whether or not an account has the address. `projectIds` listed: those, each a project of the organization that the caller can see (`400` otherwise, the same for one that does not exist); `[]`: none; omitted: every project that the caller can see now, which for an `OWNER` or `ADMIN` is every project of the organization at accept |
 | `GET /organizations/{id}/invites` | `organization:manage_members` (`404` for a caller outside the organization) | the organization's pending invitations, oldest first: `id`, `email`, `role`, `projectIds` (`null`: every project that the sender can see at accept), `invitedBy`, `expiresAt`, `mailConfigured`, `inviteUrl`; `Cache-Control: no-store` |
 | `DELETE /organizations/{id}/invites/{inviteId}` | `organization:manage_members` and a role within the caller's own for the invitation's role (`OWNER` from an `OWNER` only), the rule of removing a member | `200 {}`; the token then admits nobody (accept `404`). `404` for an id that is not a pending invitation of this organization. Audit `REVOKE_INVITE` |
 | `GET /organization-invites/mine` | the invitee | the pending invitations of the caller's verified email: `token`, `organizationId`, `organizationName`, `role`, `expiresAt` |
 | `GET /organization-invites/{token}`, `POST /organization-invites/accept/{token}`, `POST /organization-invites/decline/{token}` | the invitee | an account whose email the identity provider has verified as the invited one; otherwise `403`, as for project invitations (masked address, `{}` / `404` / `202` when there is none, `429` past 30 lookups a minute). Accept is `403` when the sender can no longer give the role, and keeps the role of someone who is already a member. A project that the sender can no longer see is left out, the others are joined; with none left the person joins the organization alone |
+
+`Basic` grants no permissions of its own and is never automatically added to projects (even with `projectIds` in the invitation). Creating or accepting a new `Basic` assignment requires `access.grants`; attempts when off return `403`, and a failed switch read returns `503`. Existing `Basic` members stay members and can leave with `DELETE /organizations/{id}/member/{sub}` on their own subject. `GET /organizations/{id}/roles` lists `Basic` only while grants are on or someone in the organization holds it. For operators, `GET /api/v1/admin/organizations/{id}` lists `assignableMemberRoles` including `Basic` while grants are on. `GET /billing-profile/{id}` hides the profile from a `Basic` member with the same `404` as a non-member.
 
 A new invitation to the same address replaces the organization's earlier one. Nobody is a
 member before they accept, so the member list shows only people who did. A member who came in
@@ -2334,6 +2453,30 @@ provider's alias, `local` for its password, `token` for a personal access token)
 console (`POST /api/v1/admin/organizations/{id}/member`) and the Admin API still add an
 account directly.
 
+Groups of organization members (customer realm, a signed-in person or a personal access token; no project token).
+[auth.md](auth.md#groups) has the rules:
+
+| Call | Who | Answer |
+|---|---|---|
+| `GET /organizations/{id}/groups` | `organization:read` | a list by name: `id`, `name`, `memberCount`, `grantCount`, `createdAt`, and for holders of `organization:manage_members` also `madeBy` and `idpGroup` (if mapped) |
+| `POST /organizations/{id}/groups` `{name, idpGroup?}`, `PATCH /organizations/{id}/groups/{groupId}` `{name?, idpGroup?}` | `organization:manage_members`; setting a mapping also requires the right to give every live grant of the group | the group. `409` for a name already in use (case-insensitive), the 51st group, or a mapping with no configured, non-retired provider |
+| `DELETE /organizations/{id}/groups/{groupId}` | `organization:manage_members` | `200 {}`. Deletes the list of its people and every grant given to it in the same transaction |
+| `GET /organizations/{id}/groups/{groupId}/members` | `organization:manage_members` | a list by address: `sub`, `name`, `email`, `addedBy`, `createdAt`, `lapsed`, and `signedInAt` for provider members |
+| `POST /organizations/{id}/groups/{groupId}/members` `{sub}` | `organization:manage_members`, and the right to give every grant of the group that has not ended | the person in the group; the same answer without a change when they are in it already. `404` for somebody who is not a member of the organization, `403` for the caller themselves, `409` for a mapped group or the 201st manual member |
+| `DELETE /organizations/{id}/groups/{groupId}/members/{sub}` | `organization:manage_members` | `200 {}`; `404` when they are not in the group; `409` for a mapped group |
+
+`idpGroup` matches the provider group exactly and must fit on one line of at most 256 characters. `""` clears the mapping;
+omitting the field keeps it. Setting, changing or clearing the mapping removes existing group members. `lapsed` is true
+for a provider member who last signed in at least seven days ago.
+
+Creating or updating a group and adding a person by hand return `403` while access grants are switched off and `503`
+when the switch cannot be read. Lists, group deletion and manual member removal remain available. A group of another
+organization is a `404`, and so is the organization for somebody outside it. When the caller may not give a grant at a
+project they cannot see, the `403` names the missing permission and not the project. Audit: `CREATE`, `UPDATE` and
+`DELETE` of `ACCESS_GROUP` (a delete with the numbers of `members` and `grants`); `CREATE` and `DELETE` of
+`ACCESS_GROUP_MEMBER` with `member.sub`; and one `UPDATE` with the `joined` and `left` group names when a sign-in
+changes group membership.
+
 Organization single sign-on (customer realm): `PUT /organizations/{id}/sso` requires
 `organization:manage_roles`. When setting or changing `defaultRole` (default `MEMBER`),
 `groupRoleMap` or the `groupsClaim` used by the map, the caller must hold every permission
@@ -2341,7 +2484,7 @@ of each mapped custom role, including the default. The same holds for a save tha
 `autoProvision`, or `enabled` while `autoProvision` is on, with the mapping unchanged. `POST /organizations/{id}/sso/domains/{domain}/verify`
 applies the same check when extending the mapping to a new domain. A missing permission
 returns `403` with `errors.details.permission`. Other settings can be saved with the mapping
-unchanged. See [role mapping and provisioning](auth.md#per-organization-sso-guard).
+unchanged. A new or changed mapping to `Basic` requires access grants to be on; saved mappings continue to provision `Basic` members when off. Changing `groupsClaim`, enabling the provider, or verifying a new domain also requires the right to give every live grant of every mapped access group, even when `autoProvision` is off. Deleting the provider clears access group mappings and their member rows. See [role mapping and provisioning](auth.md#per-organization-sso-guard).
 
 `DELETE /organizations/{id}/sso` also requires `organization:manage_roles`. Removing an Entra
 provider removes its guests from the organization and its projects, revokes their personal
@@ -2875,7 +3018,8 @@ leaves public access on also answers `409` when another save changed that access
 <a id="container-registry-tokens"></a>
 
 Container registry tokens: `GET` and `POST {name, push, expiresAt?}` on `/api/v1/project/{id}/registry/tokens`, and
-`DELETE /api/v1/project/{id}/registry/tokens/{tokenId}`, all with `project:cloud_resource:api_access`. A token is the
+`DELETE /api/v1/project/{id}/registry/tokens/{tokenId}`, all with `project:cloud_resource:api_access`, held
+[without an access grant](#access-grant-routes). A token is the
 password of `docker login`; the user name can be anything. `POST` answers `{id, token, projectId, registryId, kind, name, hint, push,
 sub, createdAt, expiresAt}` and is the only answer with the token in it: a `pcr_` token is stored as its SHA-256 (`id`,
 which `DELETE` takes, never the token). `registryId` names the provider at issue and is absent on older tokens.

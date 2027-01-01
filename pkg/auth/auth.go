@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/go-chi/chi/v5"
@@ -83,6 +84,7 @@ var publicExact = map[string]bool{
 	"/api/v1/platform-configuration/default": true,
 	"/api/v1/internal/registry/token":        true, // the container registry's token service — a registry token or a function's pull login (Basic) is the auth
 	"/api/v1/internal/registry/mirror":       true, // dedicated per-registry worker key, checked by the handler
+	"/api/v1/iam/token":                      true, // a workload's own identity token, in the form, is the auth
 	// MCP + its OAuth discovery doc: Enforce passes through (still pre-validating
 	// any valid JWT into the RequestContext); the MCP handler does its own
 	// dual-scheme gate (JWT realm or `Bearer pk.sk` api key) and emits the
@@ -283,23 +285,30 @@ func (a *Authenticator) verifyJWT(r *http.Request, raw string) (*httpx.RequestCo
 			continue
 		}
 		var claims struct {
-			Sub           string `json:"sub"`
-			Email         string `json:"email"`
-			EmailVerified any    `json:"email_verified"`
-			GivenName     string `json:"given_name"`
-			FamilyName    string `json:"family_name"`
-			Azp           string `json:"azp"`
-			Scope         string `json:"scope"`
-			IdP           string `json:"idp"`
-			IdPGroups     any    `json:"idp_groups"`
-			EntraTid      any    `json:"entra_tid"`
-			EntraOid      any    `json:"entra_oid"`
-			EntraIdP      any    `json:"entra_idp"`
-			EntraEmail    any    `json:"entra_email"`
-			EntraEdov     any    `json:"entra_edov"`
+			Sub            string `json:"sub"`
+			Email          string `json:"email"`
+			EmailVerified  any    `json:"email_verified"`
+			GivenName      string `json:"given_name"`
+			FamilyName     string `json:"family_name"`
+			Azp            string `json:"azp"`
+			Scope          string `json:"scope"`
+			IdP            string `json:"idp"`
+			IdPGroups      any    `json:"idp_groups"`
+			IdPGroupsAlias any    `json:"idp_groups_alias"`
+			AuthTime       any    `json:"auth_time"`
+			EntraTid       any    `json:"entra_tid"`
+			EntraOid       any    `json:"entra_oid"`
+			EntraIdP       any    `json:"entra_idp"`
+			EntraEmail     any    `json:"entra_email"`
+			EntraEdov      any    `json:"entra_edov"`
 		}
 		if err := tok.Claims(&claims); err != nil {
 			continue
+		}
+		groupsAlias, _ := claims.IdPGroupsAlias.(string)
+		var authTime time.Time
+		if seconds, ok := claims.AuthTime.(float64); ok && seconds > 0 && seconds < 253402300800 {
+			authTime = time.Unix(int64(seconds), 0).UTC()
 		}
 		// Bind the authorized party: a token minted for a DIFFERENT client in the same issuer
 		// must not be accepted as this realm's principal. SkipClientIDCheck (aud=account public
@@ -321,11 +330,13 @@ func (a *Authenticator) verifyJWT(r *http.Request, raw string) (*httpx.RequestCo
 			FamilyName:     claims.FamilyName,
 			Issuer:         realm.IssuerURI,
 			SignInIssuedAt: tok.IssuedAt,
+			AuthTime:       authTime,
 			SignInExpiry:   tok.Expiry,
 			Azp:            claims.Azp,
 			Audience:       tok.Audience,
 			IdP:            claims.IdP,
 			IdPGroups:      stringList(claims.IdPGroups),
+			IdPGroupsAlias: groupsAlias,
 			SSOScope:       slices.Contains(strings.Fields(claims.Scope), ssoScope),
 			Entra: httpx.NewEntraClaims(oneString(claims.EntraTid), oneString(claims.EntraOid), oneString(claims.EntraIdP),
 				oneString(claims.EntraEmail), one(claims.EntraEdov)),
@@ -334,7 +345,7 @@ func (a *Authenticator) verifyJWT(r *http.Request, raw string) (*httpx.RequestCo
 	return nil, false
 }
 
-// ssoScope is the client scope that carries the idp, idp_groups and entra_* claims.
+// ssoScope is the client scope that carries the idp, idp_groups, idp_groups_alias and entra_* claims.
 const ssoScope = "proxcloud-sso"
 
 // stringList reads a claim Keycloak renders as a string or a list depending on how many values it has.

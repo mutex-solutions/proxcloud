@@ -1,12 +1,11 @@
 import { useQuery } from "@tanstack/react-query"
 import { useProviderChoice } from "@/components/provider-choice"
-import { useCursorList, useLocations, useProjectServices } from "@/lib/hooks"
+import { useCloudRight, useCursorList, useLocations, useProjectServices } from "@/lib/hooks"
 import { apiFetch, type CloudScope } from "@/lib/api"
 import type { CloudResource, Registry, RegistryLifecycleState, RegistryTag } from "@/lib/types"
-import { useProjectRight } from "@/pages/org/useOrg"
 
 // The server enforces the right. Hide management controls from readers.
-export const useManageRegistry = (pid: string) => useProjectRight(pid, "project:cloud_resource:manage")
+export const useManageRegistry = (pid: string) => useCloudRight(pid, "manage")
 
 // The registry reads the token only. Docker wants a user name and asks for the password, so the token stays out of the
 // shell's history.

@@ -2,6 +2,7 @@ package rbac
 
 import (
 	"slices"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -15,8 +16,22 @@ type Facts struct {
 	Role         string   // their role there
 	Patterns     []string // what that role grants
 	// Project is set when the question is about a project.
-	Project *ProjectFacts
-	Token   *httpx.ProjectToken
+	Project  *ProjectFacts
+	Token    *httpx.ProjectToken
+	Grants   []Grant // only from the project's current organization
+	Resource string  // one server, or empty for the project
+	Now      time.Time
+}
+
+// Grant is a level held by one current membership, directly or through a named group.
+// An empty ProjectID covers the organization. ResourceID must match the question exactly.
+type Grant struct {
+	ID, Level, ProjectID, ResourceID, MembershipID, Group string
+	ExpiresAt                                             *time.Time
+}
+
+func (g Grant) Active(now time.Time) bool {
+	return g.ExpiresAt == nil || !now.IsZero() && g.ExpiresAt.After(now)
 }
 
 // ProjectFacts is what the project itself says about the person.
@@ -32,6 +47,7 @@ type ProjectFacts struct {
 const (
 	ViaOrganization = "organization"
 	ViaProject      = "project"
+	ViaGrant        = "grant"
 	ViaPlatform     = "platform" // an operator's role; not decided here, only named in a Refusal
 )
 
@@ -67,6 +83,26 @@ func TokenPermissions(level string) []string {
 		return []string{ProjectCloudResourceRead, ProjectCloudResourceManage, ProjectCloudResourceAPIAcc}
 	}
 	return nil
+}
+
+// ServerPower is internal to single-server grants, not a permission offered to roles.
+const ServerPower = "project:cloud_resource:power"
+
+func GrantPermissions(level string) []string {
+	if level == "operate" {
+		return []string{ProjectCloudResourceRead, ServerPower}
+	}
+	return TokenPermissions(level)
+}
+
+// GrantKey also limits visibility: even a full grant must not reveal a project on a membership check.
+func GrantKey(key string) bool {
+	return key == ProjectCloudResourceRead || key == ProjectCloudResourceManage || key == ProjectCloudResourceAPIAcc || key == ServerPower
+}
+
+// MayUseGrants tells a caller when a second decision with grants could change the answer.
+func (f Facts) MayUseGrants(key string) bool {
+	return GrantKey(key) && f.Token == nil && f.Project != nil && !f.Project.NoOrganization && f.OrgMember && f.MembershipID != ""
 }
 
 // Decide is the one place that says what a person may see and do. Pure: the same facts give the same answer.
@@ -114,6 +150,28 @@ func Decide(f Facts, key string) Decision {
 		}
 	}
 	d.Allowed = d.WithinToken && d.Visible && Matches(granted, key)
+	// Test the role before a grant can make the project visible. Otherwise a MEMBER's
+	// cloud wildcard would turn a read grant into full access.
+	if !d.Allowed && f.MayUseGrants(key) {
+		for _, g := range f.Grants {
+			if g.MembershipID != f.MembershipID || g.ProjectID != "" && g.ProjectID != f.Project.ID ||
+				g.ResourceID != f.Resource || !g.Active(f.Now) {
+				continue
+			}
+			keys := GrantPermissions(g.Level)
+			if len(keys) == 0 {
+				continue
+			}
+			// When only grants give visibility, explain a refusal with the broadest level held.
+			if !d.Visible || d.Via == ViaGrant && len(keys) > len(GrantPermissions(d.Role)) {
+				d.Visible, d.Role, d.Via = true, g.Level, ViaGrant
+			}
+			if slices.Contains(keys, key) {
+				d.Allowed = true
+				break
+			}
+		}
+	}
 	switch {
 	case d.Allowed:
 	case !d.WithinToken:
@@ -141,7 +199,7 @@ type Refusal struct {
 	Project      *Place   `json:"project,omitempty"`
 	Organization *Place   `json:"organization,omitempty"`
 	Role         string   `json:"role,omitempty"`      // the caller's own
-	RoleIn       string   `json:"roleIn,omitempty"`    // where they have it: organization, project or platform
+	RoleIn       string   `json:"roleIn,omitempty"`    // where they have it: organization, project, grant or platform
 	GrantedBy    []string `json:"grantedBy,omitempty"` // the built-in roles of the organization whose holders can give it to the caller
 }
 

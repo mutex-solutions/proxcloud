@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -40,11 +41,11 @@ func (h *Handler) platformConfigCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body pgdoc.M
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body == nil {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
-	if httpx.WriteError(w, keepShowVersion(nil, body)) {
+	if httpx.WriteError(w, keepConfigSwitches(nil, body)) {
 		return
 	}
 	saved, err := h.repo.InsertDoc(r.Context(), pcfgCollection, body)
@@ -54,24 +55,34 @@ func (h *Handler) platformConfigCreate(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, shapeDoc(saved))
 }
 
-// keepShowVersion copies the stored branding.showVersion into a body without one: an update replaces the document, and
-// a client that does not know the switch (an older console, a script) must not turn it back on. A value that is not a
-// boolean is refused, because the typed read of the document (sign-in page, quotas) would fail on it.
-func keepShowVersion(stored, body pgdoc.M) error {
-	branding, _ := body["branding"].(map[string]any)
-	if v, ok := branding["showVersion"]; ok {
-		if _, isBool := v.(bool); !isBool {
-			return httpx.BadRequest("branding.showVersion must be true or false")
+// keepConfigSwitches validates and preserves each omitted switch when the document is replaced.
+func keepConfigSwitches(stored, body pgdoc.M) error {
+	if v, present := body["access"]; present {
+		if _, ok := v.(pgdoc.M); !ok {
+			return httpx.BadRequest("access must be an object")
 		}
-		return nil
 	}
-	was, _ := stored["branding"].(map[string]any)
-	if v, ok := was["showVersion"]; ok && body != nil {
-		if branding == nil {
-			branding = map[string]any{}
-			body["branding"] = branding
+	if err := keepBooleanFields(stored, body, "branding", "showVersion"); err != nil {
+		return err
+	}
+	return keepBooleanFields(stored, body, "access", "grants", "workloadIdentity")
+}
+
+func keepBooleanFields(stored, body pgdoc.M, section string, keys ...string) error {
+	next, _ := body[section].(pgdoc.M)
+	was, _ := stored[section].(pgdoc.M)
+	for _, key := range keys {
+		if v, present := next[key]; present {
+			if _, ok := v.(bool); !ok {
+				return httpx.BadRequest(section + "." + key + " must be true or false")
+			}
+		} else if v, present := was[key]; present {
+			if next == nil {
+				next = pgdoc.M{}
+				body[section] = next
+			}
+			next[key] = v
 		}
-		branding["showVersion"] = v
 	}
 	return nil
 }
@@ -83,25 +94,31 @@ func (h *Handler) platformConfigUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	id := chi.URLParam(r, "id")
 	var body pgdoc.M
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body == nil {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
-	existing, err := h.repo.FindDoc(r.Context(), pcfgCollection, id)
+	var existing, doc pgdoc.M
+	err := h.repo.db.WithTx(r.Context(), func(ctx context.Context) error {
+		found, err := h.repo.c(pcfgCollection).GetForUpdate(ctx, id, &existing)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return platformConfigNotFound(id)
+		}
+		if err := keepConfigSwitches(existing, body); err != nil {
+			return err
+		}
+		if err := h.repo.ReplaceDoc(ctx, pcfgCollection, id, body); err != nil {
+			return err
+		}
+		doc, err = h.repo.FindDoc(ctx, pcfgCollection, id)
+		return err
+	})
 	if httpx.WriteError(w, err) {
 		return
 	}
-	if existing == nil {
-		httpx.WriteError(w, platformConfigNotFound(id))
-		return
-	}
-	if httpx.WriteError(w, keepShowVersion(existing, body)) {
-		return
-	}
-	if err := h.repo.ReplaceDoc(r.Context(), pcfgCollection, id, body); httpx.WriteError(w, err) {
-		return
-	}
-	doc, _ := h.repo.FindDoc(r.Context(), pcfgCollection, id)
 	// UPDATE PLATFORM_CONFIGURATION: field-level diff (middleware computes diffSnapshots(before, after)).
 	audit.RecordSnapshots(r.Context(), existing, doc)
 	httpx.OK(w, shapeDoc(doc))

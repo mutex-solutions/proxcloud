@@ -120,7 +120,7 @@ func (h *Handler) previewProfile(r *http.Request, esID string) (*billing.Billing
 	if err != nil {
 		return nil, "", err
 	}
-	proj, err := h.svc.GetProject(ctx, u.Sub, chi.URLParam(r, "projectId"))
+	proj, err := h.svc.GetProjectToView(ctx, u.Sub, chi.URLParam(r, "projectId"))
 	if err != nil {
 		return nil, "", err
 	}

@@ -311,6 +311,19 @@
           "name": "entra_edov",
           "protocol": "openid-connect",
           "protocolMapper": "oidc-usermodel-attribute-mapper"
+        },
+        {
+          "config": {
+            "access.token.claim": "true",
+            "claim.name": "idp_groups_alias",
+            "id.token.claim": "false",
+            "jsonType.label": "String",
+            "user.attribute": "idp_groups_alias",
+            "userinfo.token.claim": "false"
+          },
+          "name": "idp_groups_alias",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper"
         }
       ]
     }
@@ -625,8 +638,22 @@
             "admin"
           ]
         }
+      },
+      {
+        "displayName": "IdP groups source",
+        "multivalued": false,
+        "name": "idp_groups_alias",
+        "permissions": {
+          "edit": [
+            "admin"
+          ],
+          "view": [
+            "admin"
+          ]
+        }
       }
-    ]
+    ],
+    "unmanagedAttributePolicy": "ADMIN_VIEW"
   },
   "users": [
     {

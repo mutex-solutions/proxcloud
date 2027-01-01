@@ -256,10 +256,7 @@ func (h *Handler) userDelete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	err = h.repo.db.WithTx(r.Context(), func(ctx context.Context) error {
-		if err := h.repo.orgs.LeaveAllUnlessProjectOwner(ctx, u.Sub); err != nil {
-			return err
-		}
-		if _, err := project.EndPersonCredentials(ctx, h.repo.db, u.Sub); err != nil {
+		if err := h.repo.orgs.LeaveAllUnlessProjectOwner(ctx, u.Sub, project.EndPersonCredentials); err != nil {
 			return err
 		}
 		return h.users.Delete(ctx, id, u.Sub)

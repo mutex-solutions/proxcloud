@@ -42,8 +42,8 @@ func emptyCostInfo() map[string]any {
 // nil keeps the forecast at the current cost, flagged approximate.
 func (h *Handler) SetForecaster(f billing.Forecaster) { h.forecaster = f }
 
-// initUI returns {id, menu, features, kycRequests}, and the portal's version unless the operator hides it. The menu = base
-// provider items (admin Custom Menu) + the cloud service items derived from every non-disabled
+// initUI returns {id, menu, features, kycRequests, access, currentUserPermissions}, and the portal's version unless the
+// operator hides it. The menu = base provider items (admin Custom Menu) + the cloud service items derived from every non-disabled
 // CLOUD externalService's config.services (keyed by serviceName, {newMenuItem:false, enabled}).
 // KYC requests are empty (no KYC integration). Project-membership-gated.
 func (h *Handler) initUI(w http.ResponseWriter, r *http.Request) {
@@ -58,11 +58,22 @@ func (h *Handler) initUI(w http.ResponseWriter, r *http.Request) {
 	features := map[string][]string{}
 	var registries []string
 	var sandboxes bool
-	mayPreviewRunners, previewErr := h.policy.HasProjectPermission(r.Context(), u.Sub, p, rbac.ProjectCloudResourceManage)
+	// What the caller holds here, for the console. It hides what is not in it, so a failed read is no empty list.
+	permissions := []string{}
+	for _, key := range rbac.TokenPermissions("full") {
+		may, err := h.policy.HasProjectPermission(r.Context(), u.Sub, p, key)
+		if err != nil {
+			h.fail(w, err)
+			return
+		}
+		if may {
+			permissions = append(permissions, key)
+		}
+	}
 	for _, id := range p.ServiceIDs() {
 		if es, err := h.esSvc.Get(r.Context(), id); err == nil && es != nil && !es.IsDisabled() {
 			features[es.ID] = cloudFeatures(es)
-			if es.IsProxmox() && previewErr == nil && mayPreviewRunners {
+			if es.IsProxmox() && slices.Contains(permissions, rbac.ProjectCloudResourceManage) {
 				features[es.ID] = append(features[es.ID], "runnerPreview")
 			}
 			if h.offersFileServers(r.Context(), es) {
@@ -81,23 +92,31 @@ func (h *Handler) initUI(w http.ResponseWriter, r *http.Request) {
 		if retained, err := h.regTokens.Exists(r.Context(), customerRegistryTokens(p.ID, registries...)); err != nil {
 			slog.Warn("could not check for retained registry tokens", "projectId", p.ID, "err", err)
 		} else if retained {
-			if may, err := h.policy.HasProjectPermission(r.Context(), u.Sub, p, rbac.ProjectCloudResourceAPIAcc); err == nil && may {
+			may, err := h.policy.HasOwnPermission(r.Context(), u.Sub, p, rbac.ProjectCloudResourceAPIAcc)
+			if err != nil {
+				h.fail(w, err)
+				return
+			}
+			if may {
 				menu["retainedRegistryTokens"] = true
 			}
 		}
 	}
-	if sandboxes && previewErr == nil && mayPreviewRunners && h.offersCoding(p.ID) && codingPerson(httpx.FromRequest(r)) {
+	if sandboxes && slices.Contains(permissions, rbac.ProjectCloudResourceManage) && h.offersCoding(p.ID) && codingPerson(httpx.FromRequest(r)) {
 		menu["codingTasks"] = true
 	}
 	if len(hidden) != 0 {
 		// An absent item can also mean that the last provider stopped offering new resources.
 		menu["hiddenServices"] = hidden
 	}
+	access, _ := h.svc.AccessSwitches(r.Context())
 	out := map[string]any{
-		"id":          p.ID,
-		"menu":        menu,
-		"features":    features,
-		"kycRequests": []any{},
+		"access":                 access,
+		"currentUserPermissions": permissions,
+		"id":                     p.ID,
+		"menu":                   menu,
+		"features":               features,
+		"kycRequests":            []any{},
 	}
 	if h.metrics != nil {
 		out["projectMetrics"] = true
@@ -211,7 +230,7 @@ func (h *Handler) projectServices(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "projectId"))
+	p, err := h.svc.GetProjectToView(r.Context(), u.Sub, chi.URLParam(r, "projectId"))
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -285,7 +304,7 @@ func (h *Handler) projectServiceByID(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "projectId"))
+	p, err := h.svc.GetProjectToView(r.Context(), u.Sub, chi.URLParam(r, "projectId"))
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -369,6 +388,11 @@ func (h *Handler) projectCostInfo(w http.ResponseWriter, r *http.Request) {
 	// Balance, credits and due stay org-level: funds are pooled at the billing profile, not per project.
 	// A profile that another organization owns shows them only to who may read it there.
 	funds, err := h.mayReadPayer(ctx, u.Sub, p, bpID, rbac.BillingProfileRead)
+	// As above: a membership that could not be read is no answer, the profile's own row is one more figure left out.
+	if he := (*httpx.HTTPError)(nil); errors.As(err, &he) && he.Status == http.StatusServiceUnavailable {
+		h.fail(w, err)
+		return
+	}
 	if err != nil {
 		unread("the owner of the paying profile", err)
 	}
@@ -439,8 +463,13 @@ func (h *Handler) mayReadPayer(ctx context.Context, sub string, p *Project, bpID
 	if err != nil {
 		return false, err
 	}
-	if bp == nil || bp.OrganizationID == "" || sameOrgBillingProfile(bp, p) {
+	if bp == nil || bp.OrganizationID == "" {
 		return true, nil
+	}
+	if sameOrgBillingProfile(bp, p) {
+		// Explicit project memberships and rows retained after a demotion must not expose a profile to Basic.
+		role, _, err := h.policy.org.UserRole(ctx, sub, bp.OrganizationID)
+		return err == nil && role != rbac.RoleBasic, err
 	}
 	return h.policy.org.HasPermission(ctx, sub, bp.OrganizationID, perm)
 }
@@ -482,7 +511,7 @@ func (h *Handler) projectLocations(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "projectId"))
+	p, err := h.svc.GetProjectToView(r.Context(), u.Sub, chi.URLParam(r, "projectId"))
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -553,7 +582,7 @@ func (h *Handler) projectInit(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id"))
+	p, err := h.svc.GetProjectToView(r.Context(), u.Sub, chi.URLParam(r, "id"))
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -574,6 +603,13 @@ func (h *Handler) projectInit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if reason != "" {
+			// Somebody here through an access grant alone learns that it is off, not how its payer stands.
+			if own, err := h.svc.CanAccess(r.Context(), u.Sub, p); err != nil {
+				h.fail(w, err)
+				return
+			} else if !own {
+				reason, profileStatus = ReasonNotEnabled, ""
+			}
 			h.fail(w, errNotOpened(p, reason, profileStatus))
 			return
 		}
@@ -717,7 +753,7 @@ func searchValuesForResource(cr *cloud.CloudResource) map[string]any {
 			if fl, ok := s["flavor"].(map[string]any); ok {
 				setStr("flavor", fl, "name")
 			}
-			vals["ipv4"] = serverIPv4s(s)
+			vals["ipv4"] = serverAddresses(s, true)
 		}
 	case cloud.TypeVolume:
 		v := nested("volume")
@@ -751,9 +787,8 @@ func searchValuesForResource(cr *cloud.CloudResource) map[string]any {
 	return vals
 }
 
-// serverIPv4s extracts the v4 addresses from a cached server's addresses map (version==4)
-// for the SERVER search values.
-func serverIPv4s(server map[string]any) []string {
+// serverAddresses flattens the cached network map. Search indexes IPv4 only.
+func serverAddresses(server map[string]any, ipv4Only bool) []string {
 	out := []string{}
 	addrs, ok := server["addresses"].(map[string]any)
 	if !ok {
@@ -769,7 +804,7 @@ func serverIPv4s(server map[string]any) []string {
 			if !ok {
 				continue
 			}
-			if v, _ := a["version"].(float64); v == 4 {
+			if v, _ := a["version"].(float64); !ipv4Only || v == 4 {
 				if ip, _ := a["addr"].(string); ip != "" {
 					out = append(out, ip)
 				}

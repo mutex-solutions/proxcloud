@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/access"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -17,6 +18,8 @@ import (
 type Policy struct{ repo *Repo }
 
 func NewPolicy(repo *Repo) *Policy { return &Policy{repo: repo} }
+
+func (p *Policy) Access() *access.Store { return p.repo.Access() }
 
 // patterns is what a role of the organization grants. An error is the 503 of a read that failed.
 func (p *Policy) patterns(ctx context.Context, orgID, role string) ([]string, error) {
@@ -114,6 +117,29 @@ func (p *Policy) RequirePermission(ctx context.Context, sub, orgID, permKey stri
 	return p.refuse(ctx, f, orgID, permKey, "You do not have permission to perform this action: "+rbac.Description(permKey))
 }
 
+// MayGive checks an organization-wide grant against the actor's own role. A project
+// wildcard alone does not let a member give access to projects they cannot see.
+func (p *Policy) MayGive(ctx context.Context, sub, orgID, level string) error {
+	f, err := p.actor(ctx, sub, orgID)
+	if err != nil {
+		return err
+	}
+	if !rbac.Decide(f, rbac.OrganizationManageMembers).Allowed {
+		return p.refuse(ctx, f, orgID, rbac.OrganizationManageMembers, "Giving access requires permission to manage organization members.")
+	}
+	if !seesEveryProject(f) {
+		return httpx.Forbidden("Only an owner or admin can give access to every project of the organization.")
+	}
+	keys := rbac.TokenPermissions(level)
+	if len(keys) == 0 {
+		return httpx.Forbidden("Unknown permission level.")
+	}
+	if missing := rbac.Missing(f.Patterns, keys); missing != "" {
+		return p.refuse(ctx, f, orgID, missing, "You cannot give a permission you do not hold.")
+	}
+	return nil
+}
+
 // RequireRoleWithinOwn checks the role being granted, including every new permission.
 func (p *Policy) RequireRoleWithinOwn(ctx context.Context, actorSub, orgID, role string) error {
 	return p.requireRoleChange(ctx, actorSub, orgID, role, false)
@@ -137,8 +163,7 @@ func existingRolePermissions(role string, patterns []string) []string {
 //     enough to become OWNER and remove the real one.
 //   - ADMIN sees every project of the organization, which no permission of a custom role gives: only
 //     somebody who sees them all grants it.
-//   - MEMBER is the ordinary role every member manager may give and take (its permissions are the
-//     baseline of belonging to the organization, not a delegation of the manager's own).
+//   - MEMBER and Basic are ordinary roles every member manager may give and take.
 //   - Any other role, built-in or custom, must grant nothing the actor's own role does not.
 func (p *Policy) requireRoleChange(ctx context.Context, actorSub, orgID, role string, revoking bool) error {
 	actor, err := p.actor(ctx, actorSub, orgID)
@@ -151,7 +176,7 @@ func (p *Policy) requireRoleChange(ctx context.Context, actorSub, orgID, role st
 		}
 		return nil
 	}
-	if role == rbac.RoleMember {
+	if !roleRequiresManagement(role) {
 		return nil
 	}
 	wanted, err := p.patterns(ctx, orgID, role)

@@ -1,4 +1,5 @@
 // Org members, roles, audit trails, and the account profile.
+import type { AccessGrant, AccessGroup, AccessGroupMember } from "@/lib/types"
 import { mockProfile } from "../enabled"
 
 export const orgMembers = [
@@ -16,7 +17,29 @@ export const orgRoles = [
   { id: "role-owner", name: "OWNER", description: "Full control of the organization", permissions: ["*"], expandedPermissions: ["*"], builtIn: true },
   { id: "role-admin", name: "ADMIN", description: "Manage projects and members", permissions: ["org:manage", "project:manage"], expandedPermissions: ["org:manage", "project:manage"], builtIn: true },
   { id: "role-member", name: "MEMBER", description: "Use assigned projects", permissions: ["project:use"], expandedPermissions: ["project:use"], builtIn: true },
+  { id: "Basic", name: "Basic", description: "No permissions", permissions: [], expandedPermissions: [], builtIn: true },
   { id: "role-billing", name: "billing-auditor", description: "Read-only billing access", permissions: ["billing:read"], expandedPermissions: ["billing:read"], builtIn: false },
+]
+
+// Access grants and groups. Their places are the project and the organization of fixtures/platform.ts.
+const day = 86_400_000
+export const accessGrants: AccessGrant[] = [
+  { id: "gr_bob", principal: { type: "user", id: "user-bob", name: "Bob Example", email: "bob@example.com" }, level: "read", projectId: "prj-aurora",
+    expiresAt: new Date(Date.now() + 5 * day).toISOString(), expired: false, madeBy: mockProfile.sub, createdAt: "2026-07-01T08:00:00Z" },
+  { id: "gr_ended", principal: { type: "user", id: "user-alice", name: "Alice Example", email: "alice@example.com" }, level: "operate", projectId: "prj-aurora",
+    resourceId: "res-server-001", resourceName: "web-01", expiresAt: "2026-07-03T23:59:59Z", expired: true, madeBy: mockProfile.sub, createdAt: "2026-07-01T08:00:00Z" },
+  { id: "gr_ops", principal: { type: "group", id: "grp_ops", name: "Operations" }, level: "manage", expired: false, madeBy: "user-alice", createdAt: "2026-07-01T08:00:00Z" },
+]
+export const accessGroups: Omit<AccessGroup, "memberCount" | "grantCount">[] = [
+  { id: "grp_ops", name: "Operations", madeBy: mockProfile.sub, createdAt: "2026-07-01T08:00:00Z" },
+  { id: "grp_field", name: "Field technicians", idpGroup: "field-tech", madeBy: mockProfile.sub, createdAt: "2026-07-01T08:00:00Z" },
+]
+export const accessGroupMembers: (AccessGroupMember & { groupId: string })[] = [
+  { groupId: "grp_ops", sub: "user-alice", name: "Alice Example", email: "alice@example.com", lapsed: false, addedBy: mockProfile.sub, createdAt: "2026-07-01T08:00:00Z" },
+  { groupId: "grp_field", sub: "user-bob", name: "Bob Example", email: "bob@example.com", signedInAt: new Date(Date.now() - 9 * day).toISOString(), lapsed: true,
+    addedBy: "sso", createdAt: "2026-07-01T08:00:00Z" },
+  { groupId: "grp_field", sub: "user-alice", name: "Alice Example", email: "alice@example.com", signedInAt: new Date(Date.now() - day).toISOString(), lapsed: false,
+    addedBy: "sso", createdAt: "2026-07-01T08:00:00Z" },
 ]
 
 export const permissionMeta = [

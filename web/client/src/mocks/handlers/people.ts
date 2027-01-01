@@ -1,9 +1,11 @@
 // Org members/roles/audit + project members + account profile.
 import { ApiError, type Paging } from "@/lib/api"
+import type { AccessGrant } from "@/lib/types"
 import type { ProjectToken, ServiceAccount } from "@/pages/org/AccessTokens"
+import type { NewWorkloadRule, WorkloadRule } from "@/pages/org/Workloads"
 import { PID } from "../fixtures/platform"
 import { on } from "../router"
-import { db } from "../db"
+import { accessSwitches, db } from "../db"
 import { accountAuditEvents, accountDetails, accountSignInMethods, orgAuditEvents, permissionMeta } from "../fixtures/people"
 
 // Cursor paging like the Go API: ?limit=&after=<last id> → paging.nextMarker.
@@ -56,7 +58,10 @@ on("DELETE /organizations/:orgId/member/:sub", ({ params }) => {
   return { data: {} }
 })
 
-on("GET /organizations/:orgId/roles", () => ({ data: db.orgRoles }))
+// Basic is listed while it can be given, or while somebody has it.
+on("GET /organizations/:orgId/roles", () => ({
+  data: db.orgRoles.filter((r) => r.name !== "Basic" || accessSwitches()?.grants || db.orgMembers.some((m) => m.role === "Basic")),
+}))
 on("GET /organizations/:orgId/roles/permissions", () => ({ data: permissionMeta }))
 on("POST /organizations/:orgId/roles", ({ opts }) => {
   const body = opts.body as { name?: string; description?: string; permissions?: string[] }
@@ -66,6 +71,108 @@ on("POST /organizations/:orgId/roles", ({ opts }) => {
 on("PUT /organizations/:orgId/roles/:roleId", () => ({ data: {} }))
 on("DELETE /organizations/:orgId/roles/:roleId", ({ params }) => {
   db.orgRoles = db.orgRoles.filter((r) => r.id !== params.roleId)
+  return { data: {} }
+})
+
+// Access grants and groups (docs/api.md). A spec empties them with __mockAccessEmpty, switches them off with __mockAccess (db.ts)
+// and has one fail with __mockFail (router.ts).
+if ((globalThis as { __mockAccessEmpty?: boolean }).__mockAccessEmpty) {
+  db.accessGrants = []
+  db.accessGroups = []
+}
+function needAccessSwitch() {
+  if (!accessSwitches()?.grants) throw new ApiError(403, 403, "Access grants are not switched on.")
+}
+const personOf = (sub: string) => {
+  const m = db.orgMembers.find((x) => x.sub === sub)
+  if (!m) throw new ApiError(404, 404, "No such person or group in this organization.")
+  return { name: `${m.firstName} ${m.lastName}`, email: m.email }
+}
+const groupOf = (id: string) => {
+  const g = db.accessGroups.find((x) => x.id === id)
+  if (!g) throw new ApiError(404, 404, "No such person or group in this organization.")
+  return g
+}
+for (const path of ["/organizations/:orgId/grants", "/project/:pid/grants"]) {
+  on(`GET ${path}`, ({ params }) => ({
+    data: db.accessGrants.filter((g) => !g.projectId || g.projectId === params.pid).map((g) => params.pid && !g.projectId ? { ...g, inherited: true } : g),
+  }))
+  on(`POST ${path}`, ({ params, opts }) => {
+    needAccessSwitch()
+    const { principal, level, resourceId, expiresAt } = opts.body as Pick<AccessGrant, "principal" | "level" | "resourceId" | "expiresAt">
+    if (expiresAt && !(Date.parse(expiresAt) > Date.now())) throw new ApiError(400, 400, "expiresAt must be in the future.")
+    if (principal.id === accountDetails.sub) throw new ApiError(403, 403, "You cannot give access to yourself.")
+    const id = ["gr", params.pid, resourceId, principal.type, principal.id].filter(Boolean).join("_")
+    const row: AccessGrant = {
+      id, principal: { type: principal.type, id: principal.id, ...(principal.type === "user" ? personOf(principal.id) : { name: groupOf(principal.id).name }) },
+      level, projectId: params.pid, resourceId, resourceName: db.cloud.find((r) => r.id === resourceId)?.name, expiresAt, expired: false,
+      madeBy: accountDetails.sub, createdAt: new Date().toISOString(),
+    }
+    // One grant per person or group and place.
+    db.accessGrants = [row, ...db.accessGrants.filter((g) =>
+      g.principal.id !== principal.id || g.projectId !== params.pid || g.resourceId !== resourceId)]
+    return { data: row }
+  })
+  on(`DELETE ${path}/:grantId`, ({ params }) => {
+    const rest = db.accessGrants.filter((g) => g.id !== params.grantId || g.projectId !== params.pid)
+    if (rest.length === db.accessGrants.length) throw new ApiError(404, 404, "Access grant not found")
+    db.accessGrants = rest
+    return { data: {} }
+  })
+}
+function needProvider() {
+  if (!sso.configured) throw new ApiError(409, 409, "The organization has no single sign-on provider.")
+}
+const groupsPath = "/organizations/:orgId/groups"
+on(`GET ${groupsPath}`, () => ({ data: db.accessGroups.map((g) => ({
+  ...g, memberCount: db.accessGroupMembers.filter((m) => m.groupId === g.id).length, grantCount: db.accessGrants.filter((x) => x.principal.id === g.id).length,
+})) }))
+const freeName = (name: string, id?: string) => {
+  if (db.accessGroups.some((g) => g.id !== id && g.name.toLowerCase() === name.toLowerCase())) throw new ApiError(409, 409, "A group with this name exists already.")
+}
+on(`POST ${groupsPath}`, ({ opts }) => {
+  needAccessSwitch()
+  const { name, idpGroup } = opts.body as { name: string; idpGroup?: string }
+  freeName(name)
+  if (idpGroup) needProvider()
+  const row = { id: db.nextId("grp"), name, idpGroup, madeBy: accountDetails.sub, createdAt: new Date().toISOString() }
+  db.accessGroups.push(row)
+  return { data: row }
+})
+// A group is filled by hand or by the provider: naming the provider's group, also the same one again, empties it.
+on(`PATCH ${groupsPath}/:groupId`, ({ params, opts }) => {
+  needAccessSwitch()
+  const g = groupOf(params.groupId)
+  const { name, idpGroup } = opts.body as { name?: string; idpGroup?: string }
+  if (name) {
+    freeName(name, g.id)
+    g.name = name
+    for (const x of db.accessGrants) if (x.principal.id === g.id) x.principal.name = name
+  }
+  if (idpGroup) needProvider()
+  if (idpGroup !== undefined) {
+    g.idpGroup = idpGroup || undefined
+    db.accessGroupMembers = db.accessGroupMembers.filter((m) => m.groupId !== g.id)
+  }
+  return { data: g }
+})
+on(`DELETE ${groupsPath}/:groupId`, ({ params }) => {
+  db.accessGroups = db.accessGroups.filter((g) => g.id !== params.groupId)
+  db.accessGroupMembers = db.accessGroupMembers.filter((m) => m.groupId !== params.groupId)
+  db.accessGrants = db.accessGrants.filter((g) => g.principal.id !== params.groupId)
+  return { data: {} }
+})
+on(`GET ${groupsPath}/:groupId/members`, ({ params }) => ({ data: db.accessGroupMembers.filter((m) => m.groupId === params.groupId) }))
+on(`POST ${groupsPath}/:groupId/members`, ({ params, opts }) => {
+  needAccessSwitch()
+  const { sub } = opts.body as { sub: string }
+  if (groupOf(params.groupId).idpGroup) throw new ApiError(409, 409, "The identity provider fills this group.")
+  const row = { groupId: params.groupId, sub, ...personOf(sub), lapsed: false, addedBy: accountDetails.sub, createdAt: new Date().toISOString() }
+  db.accessGroupMembers.push(row)
+  return { data: row }
+})
+on(`DELETE ${groupsPath}/:groupId/members/:sub`, ({ params }) => {
+  db.accessGroupMembers = db.accessGroupMembers.filter((m) => m.groupId !== params.groupId || m.sub !== params.sub)
   return { data: {} }
 })
 
@@ -84,6 +191,7 @@ let sso: Record<string, unknown> = new URLSearchParams(window.location.search).h
   providerName: "Partner sign-in", clientId: "example-client", hasSecret: true,
   discoveryUrl: "https://login.microsoftonline.com/22222222-2222-4222-8222-222222222222/v2.0/.well-known/openid-configuration",
 } : ssoDraft
+export const ssoConfigured = () => sso.configured === true
 on("GET /organizations/:orgId/sso", () => ({ data: sso }))
 on("DELETE /organizations/:orgId/sso", () => {
   sso = ssoDraft
@@ -106,7 +214,14 @@ on("GET /organizations/:orgId/audit/export", () => ({
 
 const accounts: (ServiceAccount & { projectId: string })[] = [
   { id: "sa_moved", name: "Old inventory", projectId: PID, madeBy: "user-alice", level: "read", disabled: true, disabledReason: "project_moved" },
+  { id: "sa_workloads", name: "Build inventory", projectId: PID, madeBy: "user-alice", level: "read", disabled: false },
 ]
+const workloads = new Map<string, WorkloadRule[]>([["sa_workloads", [{
+  id: "wi_refused", kind: "github", repository: "example/inventory", branch: "main",
+  audience: "proxcloud-wi_refused", tokenUrl: "https://api.example.com/api/v1/iam/token",
+  madeBy: "user-alice", createdAt: "2026-12-28T09:00:00Z", lastUsedAt: "2026-12-29T10:00:00Z",
+  lastRefusedAt: "2026-12-30T10:30:00Z", lastRefusal: "The workflow runs on another branch.",
+}]]])
 // Only the create response contains the secret, never the list or the mock store.
 let projectTokens: (ProjectToken & { projectId: string; accountId?: string })[] = []
 const servicePath = "/project/:pid/service-accounts"
@@ -134,6 +249,51 @@ on(`DELETE ${servicePath}/:accountId`, ({ params }) => {
   if (index < 0) throw new ApiError(404, 404, "Service account not found")
   accounts.splice(index, 1)
   projectTokens = projectTokens.filter((t) => t.accountId !== params.accountId)
+  workloads.delete(params.accountId)
+  return { data: {} }
+})
+
+const workloadPath = `${servicePath}/:accountId/workloads`
+function workloadAccount({ pid, accountId }: Record<string, string>) {
+  const account = accounts.find((a) => a.projectId === pid && a.id === accountId)
+  if (!account) throw new ApiError(404, 404, "Service account not found")
+  return account
+}
+
+on(`GET ${workloadPath}`, ({ params }) => ({
+  data: workloads.get(workloadAccount(params).id) ?? [],
+}))
+on(`POST ${workloadPath}`, ({ params, opts }) => {
+  const account = workloadAccount(params)
+  if (!accessSwitches()?.workloadIdentity) throw new ApiError(403, 403, "The operator has switched off workload identity.")
+  if (account.disabled || account.level === "full") throw new ApiError(409, 409, "This service account cannot have workloads.")
+  const input = opts.body as NewWorkloadRule
+  const current = workloads.get(account.id) ?? []
+  const branch = input.kind === "github" ? input.branch || "main" : ""
+  if (current.some((rule) => rule.kind === "github" && input.kind === "github"
+    ? rule.repository.toLowerCase() === input.repository.toLowerCase() && rule.branch === branch
+    : rule.kind === "kubernetes" && input.kind === "kubernetes" && rule.clusterId === input.clusterId &&
+      rule.namespace === input.namespace && rule.account === input.account)) {
+    throw new ApiError(409, 409, "A rule for this workload already exists.")
+  }
+  if (current.length >= 20) throw new ApiError(409, 409, "This service account already has 20 workload rules.")
+  const id = db.nextId("wi")
+  const row = {
+    ...(input.kind === "github" ? { ...input, branch } : {
+      ...input, clusterName: db.cloud.find((resource) => resource.id === input.clusterId)?.data?.cluster?.name,
+    }),
+    id, tokenUrl: "https://api.example.com/api/v1/iam/token", audience: `proxcloud-${id}`,
+    madeBy: accountDetails.sub, createdAt: new Date().toISOString(),
+  }
+  workloads.set(account.id, [row, ...current])
+  return { data: row }
+})
+on(`DELETE ${workloadPath}/:ruleId`, ({ params }) => {
+  const account = workloadAccount(params)
+  const current = workloads.get(account.id) ?? []
+  const remaining = current.filter((rule) => rule.id !== params.ruleId)
+  if (remaining.length === current.length) throw new ApiError(404, 404, "Workload not found")
+  workloads.set(account.id, remaining)
   return { data: {} }
 })
 

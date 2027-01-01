@@ -145,7 +145,7 @@ func (s *Service) GetOrganizationForUser(ctx context.Context, id, userSub string
 // GetOrganizationForBillingProfile resolves the organization that owns a billing profile (the
 // profile's organizationId) for a caller who is a member of it: the one organization every route
 // of a profile asks. Another organization an operator has set to pay with the profile opens
-// nothing of it. A missing profile, a missing owner and a non-member all yield 404 "Billing
+// nothing of it. A missing profile, a missing owner, a non-member and a Basic member all yield 404 "Billing
 // Profile not found" (capital P, no 400).
 func (s *Service) GetOrganizationForBillingProfile(ctx context.Context, bpID, userSub string) (*Organization, error) {
 	notFound := httpx.NotFound("Billing Profile not found")
@@ -167,7 +167,7 @@ func (s *Service) GetOrganizationForBillingProfile(ctx context.Context, bpID, us
 	if err != nil {
 		return nil, httpx.AccessUnchecked(err)
 	}
-	if m == nil {
+	if m == nil || m.Role() == rbac.RoleBasic {
 		return nil, notFound
 	}
 	return o, nil

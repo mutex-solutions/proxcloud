@@ -53,3 +53,15 @@ The client IDs stay configurable through `auth.main.clientId`, `auth.admin.clien
 ## Social, corporate and two-factor logins
 
 Social logins, LDAP or SAML directories, and two-factor policies are configured on the identity provider, not in ProxCloud. Organizations can also connect their own identity provider from the console. Both are covered in [Single Sign-On](/docs/self-hosting/sso).
+
+## Three ways to have access
+
+Signing in says who you are. What you may open comes from one of these, and a person can have several:
+
+| Way | What it opens |
+|-----|---------------|
+| **Member**: a role in the organization and a place in the project ([Teammates & invitations](/docs/guides/team-members)) | The project as the role allows, with its members and, for most roles, its billing |
+| **Access given to you or to a group you are in**, as Viewer, Editor or Full access | The cloud resources of a project, or of all projects of an organization. Not the project's members or its billing |
+| **One shared server**, as Viewer or Operator | That server alone, outside of its project |
+
+The second and third exist only where your operator has switched them on. [Shared access](/docs/guides/shared-access) shows what you see with them.

@@ -40,6 +40,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { WhileMayManage } from "@/components/while-allowed"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import { createOnce } from "@/lib/create-key"
 import { mediaListKey, useCustomerMedia, useMediaCapabilities } from "@/lib/customer-media"
@@ -50,7 +51,7 @@ import {
 import { isValidServerName, SERVER_NAME_RULE } from "@/lib/server-name"
 import { fmtBytes, fmtDateTime, fmtGiB, fmtMiB, fmtMoney, fmtRate, timeAgo } from "@/lib/format"
 import { gpuFromFlavor, sameGpus } from "@/lib/quota"
-import { sameService, useCloudFeatures, useCloudList, useCloudResource, useCloudScope, useLocationForm, useFirewallNotEnforcing, useLocations, useProjectId, usePublicNetworks, useServiceScope } from "@/lib/hooks"
+import { sameService, useCloudFeatures, useCloudList, useCloudResource, useCloudRight, useCloudScope, useLocationForm, useFirewallNotEnforcing, useLocations, useProjectId, usePublicNetworks, useServiceScope } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
 import { ReverseNames } from "@/pages/network/ReverseName"
 import { type DetachQuestion, useReverseNames } from "@/pages/network/reverse-names"
@@ -102,6 +103,7 @@ function actionFetch<T = unknown>(
 
 export function ServerDetailPage() {
   const pid = useProjectId()
+  const canManage = useCloudRight(pid, "manage")
   const { resourceId = "" } = useParams()
   const navigate = useNavigate()
   const qc = useQueryClient()
@@ -309,7 +311,7 @@ export function ServerDetailPage() {
             </BreadcrumbList>
           </Breadcrumb>
         }
-        actions={
+        actions={canManage &&
           <>
             <Button size="sm" onClick={openConsole}>
               <SquareTerminal className="size-4" /> Console
@@ -667,6 +669,7 @@ export function ServerDetailPage() {
         </TabsContent>
       </Tabs>
 
+      <WhileMayManage pid={pid}>
       {/* Confirm dialog for quick + rescue actions */}
       <Dialog open={!!pending} onOpenChange={(o) => !o && setPending(null)}>
         <DialogContent>
@@ -913,6 +916,7 @@ export function ServerDetailPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      </WhileMayManage>
     </>
   )
 }

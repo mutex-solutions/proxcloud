@@ -651,8 +651,25 @@ func TestRegistryTokenRights(t *testing.T) {
 	if code, body := f.do(d, "GET", "/init/pa", ""); code != 200 || strings.Contains(body, "retainedRegistryTokens") {
 		t.Fatalf("the read-only role must not see token ownership: %d %s", code, body)
 	}
-	set("externalService", "reg", pgdoc.M{"status": externalservice.StatusPublic})
 	set("organization_members", "md", pgdoc.M{"roles": []string{"MEMBER"}})
+	if code, body := f.do(d, "GET", "/init/pa", ""); code != 200 || !strings.Contains(body, "retainedRegistryTokens") {
+		t.Fatalf("a member must see that tokens are left: %d %s", code, body)
+	}
+	// Whichever look at the membership fails, the last one for this entry too, no answer comes out of it.
+	for fault, n := faultReads(t, f.db), 1; ; n++ {
+		var code int
+		var body string
+		if !fault.during("organization_members", n, func() { code, body = f.do(d, "GET", "/init/pa", "") }) {
+			if n < 7 {
+				t.Errorf("only %d reads of the membership: the check for the retained tokens is not among them", n-1)
+			}
+			break
+		}
+		if code != http.StatusServiceUnavailable {
+			t.Errorf("read %d of the membership failed: %d %s, want 503", n, code, body)
+		}
+	}
+	set("externalService", "reg", pgdoc.M{"status": externalservice.StatusPublic})
 	check("the role is back", http.StatusOK, http.StatusOK)
 	set("project", "pa", pgdoc.M{"memberships": []pgdoc.M{owner}})
 	check("out of the project, still in the organization", http.StatusNotFound, http.StatusForbidden)

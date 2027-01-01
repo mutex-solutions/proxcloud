@@ -7,6 +7,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/platformconfig"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -105,7 +106,8 @@ func (r *Repo) ensureTables(ctx context.Context) error {
 			return err
 		}
 	}
-	r.tablesOK = true
+	// A caller's transaction may still roll back the CREATEs, for example on a failed user deletion.
+	r.tablesOK = pgdoc.RejectInheritedTransaction(ctx) == nil
 	return nil
 }
 
@@ -257,6 +259,31 @@ func (r *Repo) RolePatterns(ctx context.Context, orgID, role string) ([]string, 
 	return r.RolePermissions(ctx, orgID, role)
 }
 
+// SetAccessSwitches wires the platform switch reader without importing project.
+func (r *Repo) SetAccessSwitches(read func(context.Context) (platformconfig.Access, error)) {
+	r.accessSwitches = read
+}
+
+func (r *Repo) accessGrantsEnabled(ctx context.Context) (bool, error) {
+	if r.accessSwitches == nil {
+		return false, nil
+	}
+	access, err := r.accessSwitches(ctx)
+	return access.Grants, httpx.AccessUnchecked(err)
+}
+
+// RequireRoleEnabled checks new assignments. Existing memberships and SSO mappings can still use Basic.
+func (r *Repo) RequireRoleEnabled(ctx context.Context, role string) error {
+	if role != rbac.RoleBasic {
+		return nil
+	}
+	on, err := r.accessGrantsEnabled(ctx)
+	if err == nil && !on {
+		return httpx.Forbidden("Access grants and groups are not switched on")
+	}
+	return err
+}
+
 // RequireKnownRole refuses a role that is neither built in nor a custom role of the organization with a 400
 // httpx.HTTPError naming the role; any other error is the store's.
 func (r *Repo) RequireKnownRole(ctx context.Context, orgID, role string) error {
@@ -304,6 +331,9 @@ func (r *Repo) ChangeMemberRole(ctx context.Context, orgID, sub, role string, ch
 		if old == role {
 			was = m
 			return nil
+		}
+		if err := r.RequireRoleEnabled(ctx, role); err != nil {
+			return err
 		}
 		if role != rbac.RoleOwner {
 			if err := r.keepsAnOwner(ctx, orgID, m); err != nil {
@@ -387,7 +417,10 @@ func (r *Repo) RemoveMemberChecked(ctx context.Context, orgID, sub string, check
 			return err
 		}
 		was = m
-		return r.DropProjectMemberships(ctx, orgID, sub)
+		if err := r.DropProjectMemberships(ctx, orgID, sub); err != nil {
+			return err
+		}
+		return r.access.DropMember(ctx, orgID, sub)
 	})
 	if err != nil {
 		return nil, err
@@ -396,6 +429,7 @@ func (r *Repo) RemoveMemberChecked(ctx context.Context, orgID, sub string, check
 }
 
 // removeOrgMembership removes just the organization membership under the caller's member lock.
+// Both callers drop grants after project rows and tokens, in the same order as project.Repo.Delete.
 func (r *Repo) removeOrgMembership(ctx context.Context, orgID, sub string, check MemberCheck) (*Member, error) {
 	m, err := r.FindMember(ctx, orgID, sub)
 	if err != nil || m == nil {
@@ -437,17 +471,20 @@ func (r *Repo) OnlyOwnerOf(ctx context.Context, sub string) (*Organization, erro
 	return nil, nil
 }
 
+// EndCredentials lets user deletion run project.EndPersonCredentials between project and grant cleanup.
+type EndCredentials func(context.Context, *pgdoc.DB, string) (int64, error)
+
 // LeaveAll removes sub from every organization and project in one transaction. An organization's only owner stays.
-func (r *Repo) LeaveAll(ctx context.Context, sub string) error {
-	return r.leaveAll(ctx, sub, false)
+func (r *Repo) LeaveAll(ctx context.Context, sub string, endCredentials EndCredentials) error {
+	return r.leaveAll(ctx, sub, false, endCredentials)
 }
 
 // LeaveAllUnlessProjectOwner is the operator console's stricter delete: the cleanup itself must not remove an OWNER.
-func (r *Repo) LeaveAllUnlessProjectOwner(ctx context.Context, sub string) error {
-	return r.leaveAll(ctx, sub, true)
+func (r *Repo) LeaveAllUnlessProjectOwner(ctx context.Context, sub string, endCredentials EndCredentials) error {
+	return r.leaveAll(ctx, sub, true, endCredentials)
 }
 
-func (r *Repo) leaveAll(ctx context.Context, sub string, keepProjectOwners bool) error {
+func (r *Repo) leaveAll(ctx context.Context, sub string, keepProjectOwners bool, endCredentials EndCredentials) error {
 	if sub == "" {
 		return nil
 	}
@@ -469,7 +506,19 @@ func (r *Repo) leaveAll(ctx context.Context, sub string, keepProjectOwners bool)
 				return err
 			}
 		}
-		return removeUserProjectMemberships(ctx, r.projects, sub, keepProjectOwners)
+		if err := removeUserProjectMemberships(ctx, r.projects, sub, keepProjectOwners); err != nil {
+			return err
+		}
+		// A person can have a token and a grant without holding a project membership.
+		if _, err := endCredentials(ctx, r.members.DB(), sub); err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if err := r.access.DropMember(ctx, id, sub); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

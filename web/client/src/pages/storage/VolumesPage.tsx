@@ -22,11 +22,12 @@ import { Label } from "@/components/ui/label"
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select"
+import { WhileMayManage } from "@/components/while-allowed"
 import { apiFetch } from "@/lib/api"
 import { createOnce } from "@/lib/create-key"
 import { fmtGiB, timeAgo } from "@/lib/format"
 import {
-  LocationContext, sameService, useCanCreate, useCloudCursorList, useCloudFeatures, useCloudList,
+  LocationContext, sameService, useCanCreate, useCloudCursorList, useCloudFeatures, useCloudList, useCloudRight,
   useProjectId, useProjectQuota, useServiceScope,
 } from "@/lib/hooks"
 import { volumeCreateQuotaViolations } from "@/lib/quota"
@@ -59,6 +60,7 @@ function isBootVolume(r: CloudResource): boolean {
 export default function VolumesPage() {
   const pid = useProjectId()
   const canCreate = useCanCreate("VOLUME")
+  const canManage = useCloudRight(pid, "manage")
   const qc = useQueryClient()
   const {
     rows: data, isLoading, refetch, isFetching, error, hasNextPage, fetchNextPage, isFetchingNextPage,
@@ -370,7 +372,7 @@ export default function VolumesPage() {
   )
 
   return (
-    <>
+    <WhileMayManage pid={pid}>
       <PageHeader
         title="Volumes"
         eyebrow="Storage"
@@ -380,9 +382,9 @@ export default function VolumesPage() {
             <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching} aria-label="Refresh">
               <RefreshCw className={isFetching ? "size-4 animate-spin" : "size-4"} />
             </Button>
-            <Button size="sm" disabled={!canCreate} onClick={() => setCreateOpen(true)}>
+            {canManage && <Button size="sm" disabled={!canCreate} onClick={() => setCreateOpen(true)}>
               <Plus className="size-4" /> Create volume
-            </Button>
+            </Button>}
           </>
         }
       />
@@ -393,7 +395,7 @@ export default function VolumesPage() {
           icon={HardDrive}
           title="No volumes yet"
           hint="Create a block-storage volume to attach to your servers."
-          action={
+          action={canManage &&
             <Button disabled={!canCreate} onClick={() => setCreateOpen(true)}>
               <Plus className="size-4" /> Create volume
             </Button>
@@ -407,6 +409,7 @@ export default function VolumesPage() {
             isLoading={isLoading}
             error={error as Error | null}
             pagination={false}
+            readOnly={!canManage}
           />
           <LoadMore
             hasNextPage={hasNextPage}
@@ -769,7 +772,7 @@ export default function VolumesPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </>
+    </WhileMayManage>
   )
 }
 

@@ -17,10 +17,9 @@ import { ApiError, apiFetch } from "@/lib/api"
 import { useProjectId, useServiceScope } from "@/lib/hooks"
 import { TodoItems } from "@/pages/network/TodoItems"
 import { openItems } from "@/pages/network/certificates"
-import { useProjectRight } from "@/pages/org/useOrg"
 import { AppChangeDialog, type AppChange } from "./AppChangeDialog"
 import { AppCrumbs } from "./AppParts"
-import { API_ACCESS, MANAGE, appBusy, appOf, appSteps, appsKey, useApp, useAppOffers, useReveal, type App, type AppLogin, type AppOffer, type AppRead } from "./apps"
+import { API_ACCESS, appBusy, appOf, appSteps, appsKey, useApp, useAppOffers, useAppRight, useReveal, type App, type AppLogin, type AppOffer, type AppRead } from "./apps"
 
 export default function AppDetailPage() {
   const pid = useProjectId()
@@ -54,8 +53,8 @@ function AppDetail({ pid, read }: { pid: string; read: AppRead }) {
   const qc = useQueryClient()
   const scope = useServiceScope(pid, resource.serviceId)
   const offer = useAppOffers(pid).data?.apps.find((o) => o.name === app.app)
-  const canManage = useProjectRight(pid, MANAGE)
-  const canReveal = useProjectRight(pid, API_ACCESS)
+  const canManage = useAppRight(pid, "manage")
+  const canReveal = useAppRight(pid, "api_access")
   const [dialog, setDialog] = useState<"settings" | "update" | "retry" | "delete">()
 
   const refresh = () => {

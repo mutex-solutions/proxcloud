@@ -20,12 +20,13 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { apiFetch, type CloudScope } from "@/lib/api"
-import { LocationContext, useCloudCursorList, useCloudFeatures, useCloudScope, useProjectId, useCanCreate } from "@/lib/hooks"
+import { LocationContext, useCloudCursorList, useCloudFeatures, useCloudScope, useCloudRight, useProjectId, useCanCreate } from "@/lib/hooks"
 import { timeAgo } from "@/lib/format"
 import type { CloudResource } from "@/lib/types"
 import { useServerApp } from "@/pages/platform/apps/apps"
 import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
+import { WhileMayManage } from "@/components/while-allowed"
 import {
   serverAddresses, serverBuilding, serverFlavor, serverFlavorParts, serverIPs, serverName, serverStatus, useServerCluster, type ServerCluster,
 } from "./serverFields"
@@ -94,6 +95,7 @@ const ACTION_VERB: Record<PendingRow["action"], string> = {
 export function ServersPage() {
   const pid = useProjectId()
   const canCreate = useCanCreate("SERVER")
+  const canManage = useCloudRight(pid, "manage")
   const createURL = `/p/${pid}/servers/new${useContext(LocationContext)?.search ?? ""}`
   const scope = useCloudScope(pid)
   const serviceId = scope?.serviceId, region = scope?.region
@@ -309,7 +311,7 @@ export function ServersPage() {
   )
 
   return (
-    <>
+    <WhileMayManage pid={pid}>
       <PageHeader
         title="Servers"
         eyebrow="Compute"
@@ -352,6 +354,7 @@ export function ServersPage() {
             isLoading={isLoading}
             error={error as Error | null}
             pagination={false}
+            readOnly={!canManage}
             onRowClick={(r) => navigate(`/p/${pid}/servers/${r.id}`)}
           />
           <LoadMore
@@ -389,6 +392,6 @@ export function ServersPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </>
+    </WhileMayManage>
   )
 }

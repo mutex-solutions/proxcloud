@@ -229,7 +229,7 @@ func (h *Handler) e2bAuth(next http.Handler) http.Handler {
 			}
 			proj, err = h.svc.GetProject(ctx, u.Sub, k.ProjectID)
 			if err == nil {
-				err = h.policy.RequireProjectPermission(ctx, u.Sub, proj, rbac.ProjectCloudResourceManage)
+				err = h.policy.RequireOwnPermission(ctx, u.Sub, proj, rbac.ProjectCloudResourceManage)
 			}
 			if e2bUnchecked(w, err) {
 				return

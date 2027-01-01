@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/mutex-solutions/proxcloud/internal/githubapp"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/access"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
@@ -75,8 +76,9 @@ func configureLinks(ctx context.Context, dest **gitHubLinks, db *pgdoc.DB, enc *
 	if keys == nil || enc == nil || !enc.HasKey() {
 		return ghUnavailable
 	}
-	for _, col := range []string{ghApps, flows, grants} {
-		if err := db.C(col).Ensure(ctx); err != nil {
+	// linkStep checks project permissions inside withApp's transaction.
+	for _, table := range append(access.NewStore(db).Tables(), db.C(ghApps), db.C(flows), db.C(grants)) {
+		if err := table.Ensure(ctx); err != nil {
 			return err
 		}
 	}
@@ -257,14 +259,13 @@ func (g *gitHubLinks) app(ctx context.Context, purpose githubapp.Purpose) (*gith
 	return client, row.Generation, nil
 }
 
-func ghDecode(w http.ResponseWriter, r *http.Request, out any) bool {
+func ghDecode(w http.ResponseWriter, r *http.Request, out any) error {
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
 	d.DisallowUnknownFields()
 	if d.Decode(out) != nil || d.Decode(new(any)) != io.EOF {
-		httpx.WriteError(w, httpx.BadRequest("Invalid GitHub connection request"))
-		return false
+		return httpx.BadRequest("Invalid GitHub connection request")
 	}
-	return true
+	return nil
 }
 func ghDigest(state string) string {
 	d := sha256.Sum256([]byte(state))
@@ -280,6 +281,23 @@ func (h *Handler) repositoryLinks(purpose githubapp.Purpose) *gitHubLinks {
 		return nil
 	}
 }
+
+// ghVisible answers somebody who cannot see a project with a GitHub connection as a project without one is answered.
+func (h *Handler) ghVisible(w http.ResponseWriter, r *http.Request, id, perm string) bool {
+	u, ok := h.principal(w, r)
+	if !ok {
+		return false
+	}
+	_, err := h.svc.getProject(r.Context(), u.Sub, id, perm)
+	if he := (*httpx.HTTPError)(nil); errors.As(err, &he) && he.Status == http.StatusNotFound {
+		err = ghOff
+	}
+	if err != nil {
+		h.fail(w, err)
+	}
+	return err == nil
+}
+
 func (h *Handler) githubConnect(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	id := chi.URLParam(r, "id")
@@ -292,7 +310,11 @@ func (h *Handler) githubConnect(w http.ResponseWriter, r *http.Request) {
 		Installed    bool              `json:"installed"`
 		Organization string            `json:"organization"`
 	}
-	if !ghDecode(w, r, &req) {
+	if err := ghDecode(w, r, &req); err != nil {
+		// Without runners only a project with builds or coding tasks gets this far.
+		if h.runnerLinks != nil || h.ghVisible(w, r, id, rbac.ProjectCloudResourceManage) {
+			httpx.WriteError(w, err)
+		}
 		return
 	}
 	if req.Purpose == githubapp.Runners {
@@ -449,7 +471,7 @@ func (h *Handler) githubCallback(w http.ResponseWriter, r *http.Request) {
 		Code          string  `json:"code"`
 		RepositoryIDs []int64 `json:"repositoryIds"`
 	}
-	if !ghDecode(w, r, &req) {
+	if httpx.WriteError(w, ghDecode(w, r, &req)) {
 		return
 	}
 	id := githubapp.StateProject(req.State)

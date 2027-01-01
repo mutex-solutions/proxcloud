@@ -23,12 +23,12 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { apiFetch } from "@/lib/api"
-import { paidElsewhere, useBillingSummary, useOrgCostInfo, useProjectId, useProjects } from "@/lib/hooks"
+import { billingHidden, noPayer, paidElsewhere, useBillingSummary, useOrgCostInfo, useProjectId, useProjects } from "@/lib/hooks"
 import type { BillingContact, BillingSummary, CostInfo, CreditCard, Gateway } from "@/lib/types"
 import { fmtMoney, fmtMoneyTight, forecastExplanation, forecastLabel } from "@/lib/format"
 import { useOnChange } from "@/lib/use-on-change"
 import { cn } from "@/lib/utils"
-import { PaidElsewhere } from "@/pages/billing/BillingLayout"
+import { BillingNotYours, NoPayer, PaidElsewhere } from "@/pages/billing/BillingLayout"
 import { gatewayLabel } from "@/pages/billing/cardGateways"
 
 const n = (v: unknown) => Number(v ?? 0)
@@ -46,7 +46,7 @@ function typeLabel(key: string): string {
 
 export default function OrgBillingPage() {
   const pid = useProjectId()
-  const { data: summary } = useBillingSummary(pid)
+  const { data: summary, error: summaryError } = useBillingSummary(pid)
   const bp = summary?.id
   const { data, isLoading } = useOrgCostInfo(bp)
   const { data: projects } = useProjects()
@@ -128,6 +128,9 @@ export default function OrgBillingPage() {
   const orgLast = n(data?.billingProfileCostInfo?.lastMonthCosts)
   const delta = orgLast > 0 ? ((orgThis - orgLast) / orgLast) * 100 : null
 
+  if (billingHidden(summaryError) || noPayer(summaryError)) {
+    return <><PageHeader title="Organization billing" eyebrow="Organization" />{noPayer(summaryError) ? <NoPayer /> : <BillingNotYours />}</>
+  }
   if (paidElsewhere(summary)) {
     return (
       <>
