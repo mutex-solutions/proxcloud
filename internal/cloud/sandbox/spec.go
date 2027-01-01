@@ -133,10 +133,10 @@ func (s *Spec) Validate(cfg Config) error {
 		return fmt.Errorf("unknown template %q (available: %s)", s.Template, strings.Join(cfg.TemplateNames(), ", "))
 	}
 	if s.CPU == 0 {
-		s.CPU = max(t.CPU, 1)
+		s.CPU, _ = t.Size()
 	}
 	if s.MemoryGiB == 0 {
-		s.MemoryGiB = max(t.MemoryGiB, 1)
+		_, s.MemoryGiB = t.Size()
 	}
 	if s.CPU < 1 || s.CPU > l.MaxCPU {
 		return fmt.Errorf("cpu must be between 1 and %d", l.MaxCPU)

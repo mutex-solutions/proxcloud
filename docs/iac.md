@@ -16,7 +16,8 @@ the portal release. Do not assume that a particular provider version, registry e
    qualification or registration of a specific database or cluster.
 3. For a new order, match the resource kind and region to one entry. Require an explicit service if ambiguous.
    Use that entry's `serviceId` and `region` in `x-service-id` and `x-region-id`; `location` groups related services
-   but is not the target of a write. Compute and managed Kubernetes services can have different IDs. Do not
+   but is not the target of a write. The service decides the region: `x-region-id` does not choose another one, and
+   only a database restore checks it. Compute and managed Kubernetes services can have different IDs. Do not
    reselect a service for a verified existing row when an offer closes or when discovery defaults change.
 4. Bind state to project and resource row ID, retaining type, service and external ID for comparison.
    `GET /api/v1/project/{project}/cloud/{row}` reads one row. `POST /api/v1/project/{project}/resource?type=SERVER`

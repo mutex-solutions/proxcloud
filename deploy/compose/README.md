@@ -683,6 +683,7 @@ Written by the script; change them by re-running `install` with flags.
 | `JOBS_SCHEDULER_ENABLED` | `true` or `false`: the job scheduler (`--scheduler`, `--no-scheduler`) |
 | `JOBS_MAINTENANCE_ENABLED` | `true` (also when absent) or `false`: the maintenance jobs (`--maintenance`, `--no-maintenance`; [Restore](#restore)) |
 | `PLATFORM_ENABLED` | `true` or `false`: managed services (`--managed-services`, `--no-managed-services`) |
+| `PLATFORM_SKIP_ROLLOUT_GATE` | Optional, written by hand: `true` turns off the machine rollout check of a platform upgrade. A chart that changes a machine template then replaces every machine of the platform cluster at once, so set it only as [managed-services.md](../../docs/managed-services.md) describes. `false` when absent |
 | `TEMPLATE_UPDATES_CATALOG`, `TEMPLATE_UPDATES_CATALOG_DIGEST`, `TEMPLATE_UPDATES_CATALOG_REGISTRY` | Optional, written by hand: the [VM catalog mode](#vm-catalog-mode) (`follow` when absent), the pin of `pinned`, and the v0.15.3 catalog mirror host (empty = `ghcr.io`) |
 | `UPDATE_CHECK`, `DO_NOT_TRACK` | Optional, written by hand: the [update check](#update-check) (`on` when absent) |
 | `CERTIFICATES_LETSENCRYPT` | Optional, written by hand: `true` lets customers get certificates from Let's Encrypt through the portal, which renews them ([how](../../docs/configuration.md#certificates-the-portal-gets)). It accepts the subscriber agreement of Let's Encrypt. `false` when absent |

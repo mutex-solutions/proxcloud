@@ -589,6 +589,64 @@ class PortalChart(unittest.TestCase):
         store, = (d["spec"] for d in docs if d["kind"] == "ObjectStore")
         self.assertEqual(store["configuration"]["endpointURL"], "http://backup.example.test")
 
+    def test_an_smtp_host_needs_a_sender(self):
+        host, sender = {"smtp": {"host": "smtp.example.com"}}, {"from": "no-reply@example.com"}
+
+        def env(name, value):
+            return {"name": "PROXCLOUD_MAIL_" + name, **(value if isinstance(value, dict) else {"value": value})}
+        secret = {"valueFrom": {"secretKeyRef": {"name": "mail", "key": "value"}}}
+        for mail, extra, sends in (  # None: refused, else whether the API gets a host and a sender
+            (host, [], None),
+            (host, [env("FROM", "")], None),
+            (host, [env("FROM", " ")], None),
+            (host | sender, [env("FROM", "")], None),
+            ({}, [env("SMTP_HOST", "smtp.example.com")], None),
+            ({}, [env("SMTP_HOST", secret)], None),
+            (host | sender, [], True),
+            (host, [env("FROM", "no-reply@example.com")], True),
+            (host, [env("FROM", secret)], True),
+            (host | sender, [env("FROM", ""), env("FROM", "no-reply@example.com")], True),
+            (sender, [env("SMTP_HOST", "smtp.example.com")], True),
+            ({}, [env("SMTP_HOST", secret), env("FROM", secret)], True),
+            (host, [env("SMTP_HOST", "")], False),
+            (sender, [], False),
+        ):
+            with self.subTest(mail=mail, extra=extra), tempfile.NamedTemporaryFile("w", suffix=".yaml") as values:
+                yaml.safe_dump({"api": {"mail": mail, "extraEnv": extra}}, values)
+                values.flush()
+                result = subprocess.run(["helm", "template", "regression", str(CHART), *SECRETS, "-f", values.name],
+                                        capture_output=True, text=True, timeout=120)
+                if sends is None:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("the SMTP host needs a sender address", result.stderr)
+                    continue
+                self.assertEqual(result.returncode, 0, result.stderr)
+                got = {e["name"]: e.get("value") or e.get("valueFrom") for d in yaml.safe_load_all(result.stdout)
+                       if d and d["kind"] == "Deployment" for c in d["spec"]["template"]["spec"]["containers"]
+                       for e in c.get("env", [])}  # the last entry of a name wins, as in the container
+                self.assertEqual(bool(got.get("PROXCLOUD_MAIL_SMTP_HOST") and got.get("PROXCLOUD_MAIL_FROM")), sends)
+
+    def test_an_upgrade_keeps_the_sender_of_extra_env(self):
+        # Helm merges env by name: a second entry that comes or goes in an upgrade breaks the Deployment or loses both.
+        mine = {"name": "PROXCLOUD_MAIL_FROM", "valueFrom": {"secretKeyRef": {"name": "mail", "key": "from"}}}
+        host = {"name": "PROXCLOUD_MAIL_SMTP_HOST", "value": "smtp.example.com"}
+        chart = {"smtp": {"host": "smtp.example.com"}}
+        sender = "no-reply@example.com"
+        for mail, extra, want in (  # want: what earlier versions rendered, but for the last
+            ({"from": sender}, [host, mine], [mine]),
+            ({}, [host, mine], [mine]),
+            (chart, [mine], [{"name": mine["name"], "value": ""}, mine]),
+            (chart | {"from": sender}, [mine], [{"name": mine["name"], "value": sender}, mine]),
+            ({"from": sender}, [host], [{"name": mine["name"], "value": sender}]),
+        ):
+            with self.subTest(mail=mail, extra=extra), tempfile.NamedTemporaryFile("w", suffix=".yaml") as values:
+                yaml.safe_dump({"api": {"mail": mail, "extraEnv": extra}}, values)
+                values.flush()
+                got = [e for d in yaml.safe_load_all(render(*SECRETS, "-f", values.name))
+                       if d and d["kind"] == "Deployment" for c in d["spec"]["template"]["spec"]["containers"]
+                       for e in c.get("env", []) if e["name"] == mine["name"]]
+                self.assertEqual(got, want)
+
     def test_cnpg_backup_alerts_opt_in(self):
         base = (*SECRETS, "-f", CHART / "values-ha.yaml", "--set", BACKUP + ",cnpg.clusterName=portal-db")
         original = list(yaml.safe_load_all(render(*base)))

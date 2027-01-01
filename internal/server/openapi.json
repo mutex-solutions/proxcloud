@@ -58,7 +58,14 @@
     }
    },
    "Unauthorized": {
-    "description": "No valid credential: empty body and `WWW-Authenticate: Bearer`.",
+    "description": "No valid credential: empty body and `WWW-Authenticate: Bearer`. The valid session of a deleted account gets the error envelope instead, with the message `This account was deleted.` and without that header.",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/ErrorEnvelope"
+      }
+     }
+    },
     "headers": {
      "WWW-Authenticate": {
       "schema": {
@@ -694,7 +701,24 @@
     }
    },
    "BillingProfileUpdateRequest": {
+    "description": "One of three changes, chosen by the fields that are sent. Only paymentMode and paymentGatewayId (one or both): the payment settings. Only contacts: the invoice recipients. Anything else: the billing details, which are replaced as a whole. They need firstName, lastName, address, city, country and phone, and companyName when company is true; a missing one is a 400, and so is an empty object. Payment settings in such a body are ignored.",
     "type": "object",
+    "oneOf": [
+     {"title": "Payment settings", "minProperties": 1, "additionalProperties": false, "properties": {"paymentMode": {}, "paymentGatewayId": {}}},
+     {"title": "Invoice recipients", "required": ["contacts"], "additionalProperties": false, "properties": {"contacts": {}}},
+     {
+      "title": "Billing details",
+      "required": ["firstName", "lastName", "address", "city", "country", "phone"],
+      "properties": {
+       "firstName": {"pattern": "\\S"}, "lastName": {"pattern": "\\S"}, "address": {"pattern": "\\S"},
+       "city": {"pattern": "\\S"}, "country": {"pattern": "\\S"}, "phone": {"pattern": "\\S"}
+      },
+      "anyOf": [
+       {"properties": {"company": {"const": false}}},
+       {"required": ["companyName"], "properties": {"companyName": {"pattern": "\\S"}}}
+      ]
+     }
+    ],
     "properties": {
      "firstName": {"type": "string"},
      "lastName": {"type": "string"},
@@ -2628,6 +2652,16 @@
         "gatewayMode": {"const": "customer", "description": "Proxmox NETWORK only: a server of the customer is the gateway. Absent when the platform is the gateway."},
         "gateway": {"type": "string", "description": "Default route of the servers on the network that have no public NIC. With gatewayMode customer this is the first host of the subnet, the address of the customer's gateway server, whether that server exists or not."}
        }},
+       "bucketName": {"type": "string", "description": "BUCKET: the name of the bucket."},
+       "cluster": {"type": "object", "additionalProperties": true, "description": "KUBERNETES_CLUSTER.", "properties": {
+        "network_id": {"type": "string", "description": "External ID of the private network of the workers."},
+        "cp_status": {"type": "string", "description": "State of the control plane, for example Ready. Absent until it reports one."},
+        "sync_status": {"type": "string", "description": "Synced when the cluster has the requested configuration; otherwise OutOfSync, Unknown or empty."}
+       }},
+       "database": {"type": "object", "additionalProperties": true, "description": "DATABASE_CLUSTER.", "properties": {
+        "memory_gib": {"type": "integer", "description": "Memory of each instance."},
+        "sync_status": {"type": "string", "description": "Synced when the database has the requested configuration; otherwise OutOfSync, Unknown or empty."}
+       }},
        "server": {"type": "object", "additionalProperties": true, "properties": {
         "gateway": {"const": true, "description": "Present when this server is the gateway of its network. Set at the create only. Absent while the server is in BUILD."},
         "guestInstallNetwork": {"type": "array", "items": {"$ref": "#/components/schemas/GuestInstallNIC"}, "description": "Optional installer settings for a server created from ISO."},
@@ -2682,7 +2716,7 @@
      "type": "object", "required": ["data"],
      "properties": {"data": {"oneOf": [
       {"type": "object", "required": ["result"], "additionalProperties": true, "properties": {
-       "result": {"type": ["object", "array", "string", "boolean", "number", "null"], "description": "Provider/action-dependent result: for example a resource projection, rows, a status string, a boolean, or an action-specific object. Additional fields can accompany result (for example backupStarted or credentials)."}
+       "result": {"type": ["object", "array", "string", "boolean", "number", "null"], "properties": {"objectLock": {"type": "object", "additionalProperties": true, "description": "BUCKET GET_SETTINGS: the object lock, absent on a store without one.", "required": ["enabled"], "properties": {"enabled": {"type": "boolean"}}}}, "description": "Provider/action-dependent result: for example a resource projection, rows, a status string, a boolean, or an action-specific object. Additional fields can accompany result (for example backupStarted or credentials)."}
       }},
       {"description": "Direct resource projection for load balancer UPDATE_CONFIG and REPLACE_APPLIANCES.", "allOf": [
        {"$ref": "#/components/schemas/CloudResource"}, {"required": ["id", "type"], "properties":{"type":{"const":"LOAD_BALANCER"}}, "not": {"required": ["result"]}}
@@ -4784,6 +4818,7 @@
     }
    },
    "FunctionUpdateRequest": {
+    "additionalProperties": false,
     "type": "object",
     "description": "Partial update of a function. Unmentioned fields keep their stored values; name cannot change.",
     "properties": {
@@ -4942,6 +4977,7 @@
     }
    },
    "FunctionRollbackRequest": {
+    "additionalProperties": false,
     "type": "object",
     "required": [
      "deploymentId"
@@ -5243,7 +5279,7 @@
    },
    "SandboxAPIKeyRequest": {
     "type": "object",
-    "additionalProperties": false,
+    "description": "An unknown field is ignored.",
     "properties": {
      "name": {
       "type": "string",
@@ -5831,7 +5867,7 @@
    },
    "SandboxTemplateAliasesRequest": {
     "type": "object",
-    "additionalProperties": false,
+    "description": "An unknown field is ignored. Without aliases nothing changes.",
     "properties": {
      "aliases": {
       "type": "array",
@@ -7194,12 +7230,12 @@
    "get": {
     "operationId": "getAccountAudit",
     "parameters": [
-     {"in": "query", "name": "limit", "required": false, "description": "Cursor page size, clamped to 1..200; defaults to 50.", "schema": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}},
+     {"in": "query", "name": "limit", "required": false, "description": "Cursor page size; defaults to 50. A value above 200 counts as 200; 0, a negative value or one that is not a number counts as 50.", "schema": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}},
      {"in": "query", "name": "after", "required": false, "description": "Forward cursor. Cannot be combined with before.", "schema": {"type": "string"}},
      {"in": "query", "name": "before", "required": false, "description": "Backward cursor. Cannot be combined with after.", "schema": {"type": "string"}},
      {"in": "query", "name": "resourceType", "required": false, "schema": {"type": "string"}},
      {"in": "query", "name": "action", "required": false, "schema": {"type": "string"}},
-     {"in": "query", "name": "outcome", "required": false, "schema": {"type": "string", "enum": ["SUCCESS", "FAILURE"]}},
+     {"in": "query", "name": "outcome", "description": "An unknown value is not refused: it matches no event.", "required": false, "schema": {"type": "string", "enum": ["SUCCESS", "FAILURE", "INTENT"]}},
      {"in": "query", "name": "search", "required": false, "schema": {"type": "string"}},
      {"in": "query", "name": "from", "required": false, "schema": {"type": "string", "format": "date-time"}},
      {"in": "query", "name": "to", "required": false, "schema": {"type": "string", "format": "date-time"}}
@@ -8955,7 +8991,7 @@
       }
      },
      "416": {
-      "description": "The range is outside the ISO."
+      "description": "The range is outside the ISO. Plain text, not the error envelope."
      },
      "404": {
       "$ref": "#/components/responses/Error"
@@ -8999,7 +9035,7 @@
       "description": "The part that Range asks for can be read. No response body."
      },
      "416": {
-      "description": "The range is outside the ISO."
+      "description": "The range is outside the ISO. No body."
      },
      "404": {
       "$ref": "#/components/responses/Error"
@@ -9332,12 +9368,12 @@
     "description": "Lists CLIENT_AREA, VAULT_APP and VAULT_NATIVE events for this organization. Requires organization membership and organization:audit, which the roles OWNER and ADMIN hold.",
     "parameters": [
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
-     {"in": "query", "name": "limit", "required": false, "description": "Cursor page size, clamped to 1..200; defaults to 50.", "schema": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}},
+     {"in": "query", "name": "limit", "required": false, "description": "Cursor page size; defaults to 50. A value above 200 counts as 200; 0, a negative value or one that is not a number counts as 50.", "schema": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}},
      {"in": "query", "name": "after", "required": false, "description": "Forward cursor: events before this marker (newest first). Cannot be combined with before.", "schema": {"type": "string"}},
      {"in": "query", "name": "before", "required": false, "description": "Backward cursor: events after this marker. Cannot be combined with after.", "schema": {"type": "string"}},
      {"in": "query", "name": "resourceType", "required": false, "schema": {"type": "string"}},
      {"in": "query", "name": "action", "required": false, "schema": {"type": "string"}},
-     {"in": "query", "name": "outcome", "required": false, "schema": {"type": "string", "enum": ["SUCCESS", "FAILURE", "INTENT"]}},
+     {"in": "query", "name": "outcome", "description": "An unknown value is not refused: it matches no event.", "required": false, "schema": {"type": "string", "enum": ["SUCCESS", "FAILURE", "INTENT"]}},
      {"in": "query", "name": "search", "required": false, "schema": {"type": "string"}},
      {"in": "query", "name": "from", "required": false, "description": "RFC3339 lower timestamp bound; invalid values are ignored.", "schema": {"type": "string", "format": "date-time"}},
      {"in": "query", "name": "to", "required": false, "description": "RFC3339 upper timestamp bound; invalid values are ignored.", "schema": {"type": "string", "format": "date-time"}}
@@ -9376,7 +9412,7 @@
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
      {"in": "query", "name": "resourceType", "required": false, "schema": {"type": "string"}},
      {"in": "query", "name": "action", "required": false, "schema": {"type": "string"}},
-     {"in": "query", "name": "outcome", "required": false, "schema": {"type": "string", "enum": ["SUCCESS", "FAILURE", "INTENT"]}},
+     {"in": "query", "name": "outcome", "description": "An unknown value is not refused: it matches no event.", "required": false, "schema": {"type": "string", "enum": ["SUCCESS", "FAILURE", "INTENT"]}},
      {"in": "query", "name": "search", "required": false, "schema": {"type": "string"}},
      {"in": "query", "name": "from", "required": false, "description": "RFC3339 lower timestamp bound; invalid values are ignored.", "schema": {"type": "string", "format": "date-time"}},
      {"in": "query", "name": "to", "required": false, "description": "RFC3339 upper timestamp bound; invalid values are ignored.", "schema": {"type": "string", "format": "date-time"}},
@@ -9747,8 +9783,8 @@
       "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "string", "const": "Successful operation"}}}}}
      },
      "401": {"$ref": "#/components/responses/Unauthorized"},
-     "409": {"description": "The organization has guests of this provider and no owner who is not one of them."},
-     "502": {"description": "Identity service cleanup failed. Retry the removal; the provider remains retired."},
+     "409": {"$ref": "#/components/responses/Error", "description": "The organization has guests of this provider and no owner who is not one of them."},
+     "502": {"$ref": "#/components/responses/Error", "description": "Identity service cleanup failed. Retry the removal; the provider remains retired."},
      "default": {"$ref": "#/components/responses/Error"}
     },
     "tags": ["organizations"]
@@ -11809,6 +11845,7 @@
     },
      "parameters": [
       {"in":"header", "name":"Idempotency-Key", "description":"One printable ASCII key per create and caller. A 409 at admission for a full VLAN range or fewer than 24 free addresses for a Kubernetes cluster leaves the key free. Query the create key before retrying any ambiguous result.", "schema":{"type":"string", "pattern":"^[!-~]{1,255}$"}},
+      {"name": "x-region-id", "in": "header", "required": false, "schema": {"type": "string"}, "description": "Does not choose the region: the service named by x-service-id has one. Only a DATABASE_CLUSTER restore checks it and answers 400 when it is not the region of the source database."},
       {"in":"header", "name":"x-service-id", "description":"Select an attached provider. A volume or image made from an existing server row uses that server's provider.", "schema":{"type":"string"}},
       {"in":"query", "name":"serviceId", "description":"Attached provider when x-service-id is not sent.", "schema":{"type":"string", "minLength":1}},
      {
@@ -14061,7 +14098,7 @@
        "minimum": 1,
        "default": 200
       },
-      "description": "Number of lines; values above 5000 are capped at 5000."
+      "description": "Number of lines; values above 5000 are capped at 5000. 0, a negative value or one that is not a number counts as 200."
      }
     ],
     "responses": {
@@ -15190,10 +15227,10 @@
       "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
       "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/RegistryInfo"}}}}}
      },
-     "400": {"description": "Invalid registry selection: empty or unattached serviceId, or invalid location."},
+     "400": {"$ref": "#/components/responses/Error", "description": "Invalid registry selection: empty or unattached serviceId, or invalid location."},
      "401": {"$ref": "#/components/responses/Unauthorized"},
-     "403": {"description": "Missing project:cloud_resource:read."},
-     "404": {"description": "Project not found, or the project has no container registry."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing project:cloud_resource:read."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project not found, or the project has no container registry."},
      "default": {"$ref": "#/components/responses/Error"}
     }
    }
@@ -15238,7 +15275,7 @@
     "responses": {
      "200": {"description": "Attachment saved", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"type": "object", "properties": {"attached": {"type": "boolean"}}}}}}}},
      "401": {"$ref": "#/components/responses/Unauthorized"},
-     "404": {"description": "No such managed cluster in the project, or no matching registry"},
+     "404": {"$ref": "#/components/responses/Error", "description": "No such managed cluster in the project, or no matching registry"},
      "default": {"$ref": "#/components/responses/Error"}
     }
    },
@@ -15275,7 +15312,7 @@
     "responses": {
      "200": {"description": "Current namespace names", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"type": "array", "items": {"type": "string"}}}}}}},
      "401": {"$ref": "#/components/responses/Unauthorized"},
-     "409": {"description": "The portal cannot reach the cluster"},
+     "409": {"$ref": "#/components/responses/Error", "description": "The portal cannot reach the cluster"},
      "default": {"$ref": "#/components/responses/Error"}
     }
    }
@@ -15296,7 +15333,7 @@
     "responses": {
      "200": {"description": "Rule restored", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"type": "object", "properties": {"repaired": {"type": "boolean"}}}}}}}},
      "401": {"$ref": "#/components/responses/Unauthorized"},
-     "409": {"description": "Unreachable or unsupported cluster, or conflicting RBAC object"},
+     "409": {"$ref": "#/components/responses/Error", "description": "Unreachable or unsupported cluster, or conflicting RBAC object"},
      "default": {"$ref": "#/components/responses/Error"}
     }
    }
@@ -15374,14 +15411,15 @@
        }
       }
      },
-     "400": {"description": "Invalid body, namespace, cluster selection, or registry selection."},
+     "400": {"$ref": "#/components/responses/Error", "description": "Invalid body, namespace, cluster selection, or registry selection."},
      "401": {"$ref": "#/components/responses/Unauthorized"},
-     "403": {"description": "Missing project:cloud_resource:manage, or registry tokens are not offered at this location."},
-     "404": {"description": "Project not found, no container registry, or Kubernetes cluster not found."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing project:cloud_resource:manage, or registry tokens are not offered at this location."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project not found, no container registry, or Kubernetes cluster not found."},
      "409": {
+      "$ref": "#/components/responses/Error",
       "description": "Another request for this cluster is running, the namespace or Secret conflicts, the cluster or registry changed, the project is suspended, or the registry is disabled."
      },
-     "503": {"description": "Registry tokens or managed Kubernetes are not configured, or a token that should have ended could not be revoked."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Registry tokens or managed Kubernetes are not configured, or a token that should have ended could not be revoked."},
      "default": {"$ref": "#/components/responses/Error"}
     }
    }
@@ -15415,7 +15453,7 @@
     "responses": {
      "200": {"description": "Success", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"$ref": "#/components/schemas/RegistryLifecycleSettings"}}}}}},
      "401": {"$ref": "#/components/responses/Unauthorized"},
-     "409": {"description": "The revision is stale. Read the current rules before saving again."},
+     "409": {"$ref": "#/components/responses/Error", "description": "The revision is stale. Read the current rules before saving again."},
      "default": {"$ref": "#/components/responses/Error"}
     }
    }
@@ -15561,10 +15599,10 @@
        }
       }
      },
-     "400": {"description": "Invalid registry selection."},
+     "400": {"$ref": "#/components/responses/Error", "description": "Invalid registry selection."},
      "401": {"$ref": "#/components/responses/Unauthorized"},
-     "403": {"description": "Missing project:cloud_resource:read."},
-     "404": {"description": "Project not found, or the project has no container registry."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing project:cloud_resource:read."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project not found, or the project has no container registry."},
      "default": {"$ref": "#/components/responses/Error"}
     }
    }
@@ -15612,11 +15650,11 @@
        }
       }
      },
-     "400": {"description": "Invalid host, confirm does not equal host, or invalid registry selection."},
+     "400": {"$ref": "#/components/responses/Error", "description": "Invalid host, confirm does not equal host, or invalid registry selection."},
      "401": {"$ref": "#/components/responses/Unauthorized"},
-     "403": {"description": "Missing project:cloud_resource:manage."},
-     "404": {"description": "Project not found, no container registry, or mirror not found."},
-     "409": {"description": "A deployment or import still needs the mirror, or another registry change is running."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing project:cloud_resource:manage."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project not found, no container registry, or mirror not found."},
+     "409": {"$ref": "#/components/responses/Error", "description": "A deployment or import still needs the mirror, or another registry change is running."},
      "default": {"$ref": "#/components/responses/Error"}
     }
    },
@@ -15688,12 +15726,12 @@
       "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
       "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/RegistryMirror"}}}}}
      },
-     "400": {"description": "Invalid mirror body, host, upstream allowlist, login, test image, or registry selection."},
+     "400": {"$ref": "#/components/responses/Error", "description": "Invalid mirror body, host, upstream allowlist, login, test image, or registry selection."},
      "401": {"$ref": "#/components/responses/Unauthorized"},
-     "403": {"description": "Missing project:cloud_resource:manage."},
-     "404": {"description": "Project not found, or the project has no container registry."},
-     "409": {"description": "Mirror limit reached, mirror removal still draining, repository name conflict, or registry/project state changed."},
-     "503": {"description": "Mirror worker, secret encryption key, or registry unavailable."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing project:cloud_resource:manage."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project not found, or the project has no container registry."},
+     "409": {"$ref": "#/components/responses/Error", "description": "Mirror limit reached, mirror removal still draining, repository name conflict, or registry/project state changed."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Mirror worker, secret encryption key, or registry unavailable."},
      "default": {"$ref": "#/components/responses/Error"}
     }
    }
@@ -15735,22 +15773,43 @@
        "application/json": {
         "schema": {
          "type": "object",
-         "required": ["data"],
+         "required": [
+          "data",
+          "paging"
+         ],
          "properties": {
           "data": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           },
+           "description": "Repository names without the project prefix, sorted."
+          },
+          "paging": {
            "type": "object",
-           "required": ["data", "paging"],
+           "required": [
+            "limit",
+            "offset",
+            "total"
+           ],
            "properties": {
-            "data": {"type": "array", "items": {"type": "string"}, "description": "Repository names without the project prefix, sorted."},
-            "paging": {
-             "type": "object",
-             "required": ["limit", "offset", "total"],
-             "properties": {
-              "limit": {"type": "integer", "minimum": 1, "description": "Page size; default 50, values above 200 are clamped to 200."},
-              "offset": {"type": "integer", "minimum": 0},
-              "total": {"type": "integer", "minimum": 0, "description": "Number of repositories in the project."},
-              "nextMarker": {"type": "string", "description": "The after value of the next page; absent on the last page."}
-             }
+            "limit": {
+             "type": "integer",
+             "minimum": 1,
+             "description": "Page size; default 50, values above 200 are clamped to 200."
+            },
+            "offset": {
+             "type": "integer",
+             "minimum": 0
+            },
+            "total": {
+             "type": "integer",
+             "minimum": 0,
+             "description": "Number of repositories in the project."
+            },
+            "nextMarker": {
+             "type": "string",
+             "description": "The after value of the next page; absent on the last page."
             }
            }
           }
@@ -15759,11 +15818,11 @@
        }
       }
      },
-     "400": {"description": "Invalid registry selection or invalid paging parameter."},
+     "400": {"$ref": "#/components/responses/Error", "description": "Invalid registry selection or invalid paging parameter."},
      "401": {"$ref": "#/components/responses/Unauthorized"},
-     "403": {"description": "Missing project:cloud_resource:read."},
-     "404": {"description": "Project not found, or the project has no container registry."},
-     "503": {"description": "The container registry does not answer."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing project:cloud_resource:read."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project not found, or the project has no container registry."},
+     "503": {"$ref": "#/components/responses/Error", "description": "The container registry does not answer."},
      "default": {"$ref": "#/components/responses/Error"}
     }
    }
@@ -15820,12 +15879,12 @@
        }
       }
      },
-     "400": {"description": "Ambiguous or invalid registry selection."},
+     "400": {"$ref": "#/components/responses/Error", "description": "Ambiguous or invalid registry selection."},
      "401": {"$ref": "#/components/responses/Unauthorized"},
-     "403": {"description": "Missing project:cloud_resource:manage, or the repository or tag is platform-managed."},
-     "404": {"description": "Project not found, no container registry, repository not found, or tag not found."},
-     "409": {"description": "A function or import needs the image, another registry change is running, or mirror cache removal conflicts."},
-     "503": {"description": "The container registry does not answer."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing project:cloud_resource:manage, or the repository or tag is platform-managed."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project not found, no container registry, repository not found, or tag not found."},
+     "409": {"$ref": "#/components/responses/Error", "description": "A function or import needs the image, another registry change is running, or mirror cache removal conflicts."},
+     "503": {"$ref": "#/components/responses/Error", "description": "The container registry does not answer."},
      "default": {"$ref": "#/components/responses/Error"}
     }
    },
@@ -15973,11 +16032,11 @@
        }
       }
      },
-     "400": {"description": "Invalid registry selection or invalid location."},
+     "400": {"$ref": "#/components/responses/Error", "description": "Invalid registry selection or invalid location."},
      "401": {"$ref": "#/components/responses/Unauthorized"},
-     "403": {"description": "Missing project:cloud_resource:api_access."},
-     "404": {"description": "Project not found."},
-     "503": {"description": "Registry tokens are not configured."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing project:cloud_resource:api_access."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project not found."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Registry tokens are not configured."},
      "default": {"$ref": "#/components/responses/Error"}
     }
    },
@@ -16055,12 +16114,12 @@
        }
       }
      },
-     "400": {"description": "Invalid body, name, expiresAt, or registry selection."},
+     "400": {"$ref": "#/components/responses/Error", "description": "Invalid body, name, expiresAt, or registry selection."},
      "401": {"$ref": "#/components/responses/Unauthorized"},
-     "403": {"description": "Missing project:cloud_resource:api_access, or registry tokens are not offered at this location."},
-     "404": {"description": "Project not found, or the project has no container registry."},
-     "409": {"description": "Project is deleting or suspended, registry is disabled, or registry selection changed."},
-     "503": {"description": "Registry tokens are not configured."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing project:cloud_resource:api_access, or registry tokens are not offered at this location."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project not found, or the project has no container registry."},
+     "409": {"$ref": "#/components/responses/Error", "description": "Project is deleting or suspended, registry is disabled, or registry selection changed."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Registry tokens are not configured."},
      "default": {"$ref": "#/components/responses/Error"}
     }
    }
@@ -16099,11 +16158,11 @@
       "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
       "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "maxProperties": 0}}}}}
      },
-     "400": {"description": "Empty or invalid serviceId, missing registry selection, or invalid location."},
+     "400": {"$ref": "#/components/responses/Error", "description": "Empty or invalid serviceId, missing registry selection, or invalid location."},
      "401": {"$ref": "#/components/responses/Unauthorized"},
-     "403": {"description": "Missing project:cloud_resource:api_access."},
-     "404": {"description": "Token not found, project not found, or token belongs to another selected registry."},
-     "503": {"description": "Registry tokens are not configured."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing project:cloud_resource:api_access."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Token not found, project not found, or token belongs to another selected registry."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Registry tokens are not configured."},
      "default": {"$ref": "#/components/responses/Error"}
     }
    }
@@ -16903,12 +16962,12 @@
       "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
       "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/S3Credentials"}}}}}
      },
-     "400": {"description": "Invalid serviceId, unattached service, or project has no object storage service."},
+     "400": {"$ref": "#/components/responses/Error", "description": "Invalid serviceId, unattached service, or project has no object storage service."},
      "401": {"$ref": "#/components/responses/Unauthorized"},
-     "403": {"description": "Missing project:cloud_resource:api_access."},
-     "404": {"description": "Project not found, or the project is not provisioned on the object storage service."},
-     "409": {"description": "The project is being deleted."},
-     "503": {"description": "Cloud client not ready, or S3 credentials are not configured."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing project:cloud_resource:api_access."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project not found, or the project is not provisioned on the object storage service."},
+     "409": {"$ref": "#/components/responses/Error", "description": "The project is being deleted."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Cloud client not ready, or S3 credentials are not configured."},
      "default": {"$ref": "#/components/responses/Error"}
     }
    }
@@ -16959,12 +17018,12 @@
        }
       }
      },
-     "400": {"description": "Invalid serviceId, no object storage service, or the object store does not offer the setting."},
+     "400": {"$ref": "#/components/responses/Error", "description": "Invalid serviceId, no object storage service, or the object store does not offer the setting."},
      "401": {"$ref": "#/components/responses/Unauthorized"},
-     "403": {"description": "Missing project:cloud_resource:api_access."},
-     "404": {"description": "Project not found, or the project is not provisioned on the object storage service."},
-     "409": {"description": "Project is deleting or suspended, another request is changing this key, or the object store reported a quota conflict."},
-     "503": {"description": "Cloud client or credentials not ready, or the object store is busy."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing project:cloud_resource:api_access."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project not found, or the project is not provisioned on the object storage service."},
+     "409": {"$ref": "#/components/responses/Error", "description": "Project is deleting or suspended, another request is changing this key, or the object store reported a quota conflict."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Cloud client or credentials not ready, or the object store is busy."},
      "default": {"$ref": "#/components/responses/Error"}
     }
    }
@@ -17012,11 +17071,11 @@
        }
       }
      },
-     "400": {"description": "Invalid serviceId, unattached service, or project has no object storage service."},
+     "400": {"$ref": "#/components/responses/Error", "description": "Invalid serviceId, unattached service, or project has no object storage service."},
      "401": {"$ref": "#/components/responses/Unauthorized"},
-     "403": {"description": "Missing project:cloud_resource:api_access."},
-     "404": {"description": "Project not found."},
-     "503": {"description": "Cloud client not ready."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing project:cloud_resource:api_access."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project not found."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Cloud client not ready."},
      "default": {"$ref": "#/components/responses/Error"}
     }
    },
@@ -17074,12 +17133,12 @@
        }
       }
      },
-     "400": {"description": "Invalid body, key name, serviceId, or no object storage service."},
+     "400": {"$ref": "#/components/responses/Error", "description": "Invalid body, key name, serviceId, or no object storage service."},
      "401": {"$ref": "#/components/responses/Unauthorized"},
-     "403": {"description": "Missing project:cloud_resource:api_access."},
-     "404": {"description": "Project not found."},
-     "409": {"description": "A key with this name exists (rotate it for a new secret), the project is deleting or suspended, or the object store reported a quota conflict."},
-     "503": {"description": "Cloud client or S3 keys not ready, or the object store is busy or disabled. Disabling a store blocks new keys, not listing, rotation or deletion."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing project:cloud_resource:api_access."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project not found."},
+     "409": {"$ref": "#/components/responses/Error", "description": "A key with this name exists (rotate it for a new secret), the project is deleting or suspended, or the object store reported a quota conflict."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Cloud client or S3 keys not ready, or the object store is busy or disabled. Disabling a store blocks new keys, not listing, rotation or deletion."},
      "default": {"$ref": "#/components/responses/Error"}
     }
    }
@@ -17108,12 +17167,12 @@
     ],
     "responses": {
      "202": {"description": "Extra S3 key revoked. No response body.", "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}}},
-     "400": {"description": "Invalid serviceId, no object storage service, or the object store refused the key removal."},
+     "400": {"$ref": "#/components/responses/Error", "description": "Invalid serviceId, no object storage service, or the object store refused the key removal."},
      "401": {"$ref": "#/components/responses/Unauthorized"},
-     "403": {"description": "Missing project:cloud_resource:api_access."},
-     "404": {"description": "S3 key not found, or project not found."},
-     "409": {"description": "Another request is changing this key."},
-     "503": {"description": "Cloud client or S3 keys not ready, or the object store is busy."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing project:cloud_resource:api_access."},
+     "404": {"$ref": "#/components/responses/Error", "description": "S3 key not found, or project not found."},
+     "409": {"$ref": "#/components/responses/Error", "description": "Another request is changing this key."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Cloud client or S3 keys not ready, or the object store is busy."},
      "default": {"$ref": "#/components/responses/Error"}
     }
    }
@@ -17155,12 +17214,12 @@
        }
       }
      },
-     "400": {"description": "Invalid serviceId, no object storage service, or the object store does not offer the setting."},
+     "400": {"$ref": "#/components/responses/Error", "description": "Invalid serviceId, no object storage service, or the object store does not offer the setting."},
      "401": {"$ref": "#/components/responses/Unauthorized"},
-     "403": {"description": "Missing project:cloud_resource:api_access."},
-     "404": {"description": "S3 key not found, or project not found."},
-     "409": {"description": "Project is deleting or suspended, another request is changing this key, or the object store reported a quota conflict."},
-     "503": {"description": "Cloud client or S3 keys not ready, or the object store is busy."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing project:cloud_resource:api_access."},
+     "404": {"$ref": "#/components/responses/Error", "description": "S3 key not found, or project not found."},
+     "409": {"$ref": "#/components/responses/Error", "description": "Project is deleting or suspended, another request is changing this key, or the object store reported a quota conflict."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Cloud client or S3 keys not ready, or the object store is busy."},
      "default": {"$ref": "#/components/responses/Error"}
     }
    }
@@ -17449,6 +17508,7 @@
       "$ref": "#/components/responses/Unauthorized"
      },
      "503": {
+      "$ref": "#/components/responses/Error",
       "description": "Snapshot cleanup did not finish. Repeat the DELETE."
      },
      "default": {
@@ -17463,7 +17523,7 @@
   "/api/v1/project/{id}/sandbox-paused/{sandboxID}/resume": {
    "post": {
     "operationId": "postProjectByIdSandboxPausedBySandboxIDResume",
-    "description": "Resume a paused sandbox; timeoutSeconds defaults to 300. Project tokens need manage level.",
+    "description": "Resume a paused sandbox; without a body or timeoutSeconds its lifetime is 300 seconds. Resume is currently unavailable: the answer is 403 and the saved state stays. Project tokens need manage level.",
     "parameters": [
      {
       "in": "path",
@@ -17874,7 +17934,7 @@
     ],
     "responses": {
      "200": {
-      "description": "Template removed; empty data envelope.",
+      "description": "Template removed: data is empty. An alias in the path removes only that alias: data has the names that remain.",
       "headers": {
        "X-Proxcloud-Api-Level": {
         "$ref": "#/components/headers/ApiLevel"
@@ -17889,7 +17949,14 @@
          ],
          "properties": {
           "data": {
-           "$ref": "#/components/schemas/EmptySuccess"
+           "oneOf": [
+            {
+             "$ref": "#/components/schemas/EmptySuccess"
+            },
+            {
+             "$ref": "#/components/schemas/SandboxTemplateAliases"
+            }
+           ]
           }
          }
         }
@@ -17949,7 +18016,7 @@
      }
     ],
     "requestBody": {
-     "required": true,
+     "required": false,
      "content": {
       "application/json": {
        "schema": {
@@ -18033,7 +18100,7 @@
      }
     ],
     "requestBody": {
-     "required": true,
+     "required": false,
      "content": {
       "application/json": {
        "schema": {
@@ -18996,7 +19063,7 @@
     "summary": "Read Vault status without item names",
     "description": "Managed Vault is disabled by default. Pending means setup was saved but has not finished. Reading status never creates or configures a namespace. Interactive customer session only. Requires project:cloud_resource:read. No-store.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
-    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultSummary"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultSummary"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Error", "description": "State, quota or version conflict"}, "429": {"$ref": "#/components/responses/Error", "description": "Request budget exceeded"}, "503": {"$ref": "#/components/responses/Error", "description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/project/{id}/vault/approles": {
@@ -19006,7 +19073,7 @@
     "summary": "List workload logins without credentials",
     "description": "Interactive Vault admin only. No PAT, project bearer or MCP. Requires a verified managed site and current generation.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
-    "responses": {"200": {"description": "Audited result; no-store", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"type": "object", "properties": {"logins": {"type": "array", "items": {"$ref": "#/components/schemas/VaultAppLogin"}}, "canCreateApp": {"type": "boolean", "description": "Offer creation only on explicit true. Requires verified native ingress, current rights, growth and a free login slot. POST rechecks admission."}}, "required": ["logins", "canCreateApp"], "additionalProperties": false}}, "required": ["data"], "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State or quota conflict"}, "503": {"description": "Evidence, journal, storage, credential or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"200": {"description": "Audited result; no-store", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"type": "object", "properties": {"logins": {"type": "array", "items": {"$ref": "#/components/schemas/VaultAppLogin"}}, "canCreateApp": {"type": "boolean", "description": "Offer creation only on explicit true. Requires verified native ingress, current rights, growth and a free login slot. POST rechecks admission."}}, "required": ["logins", "canCreateApp"], "additionalProperties": false}}, "required": ["data"], "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Error", "description": "State or quota conflict"}, "503": {"$ref": "#/components/responses/Error", "description": "Evidence, journal, storage, credential or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    },
    "post": {
     "operationId": "createProjectVaultApp",
@@ -19015,7 +19082,7 @@
     "description": "Interactive Vault admin only. No PAT, project bearer or MCP. Requires a verified managed site and current generation. Requires vault:read, project:cloud_resource:api_access and a live, enrolled native edge. Creation pauses during edge certificate rotation. Choose a fixed exact KV path, KV directory prefix or named Transit grant. Omit grant for one exact KV read. Update and encrypt require vault:write. A lost response cannot be replayed; inspect and revoke the login before replacing it. With kubernetes, the login is for that service account, no SecretID is issued, and the answer is the login as the list shows it; this also requires project:cloud_resource:manage. When the grant reads one exact KV path, the answer also has kubernetes.esoYaml, and optional kubernetes.fields selects the keys that External Secrets Operator copies. Any other grant gets no YAML, and fields answers 400. 404 means that the exact path, key, cluster, the namespace or the account was not found.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/VaultWorkloadGrantRequest"}}}},
-    "responses": {"200": {"description": "Audited result; no-store", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"oneOf": [{"$ref": "#/components/schemas/VaultAppCredential"}, {"$ref": "#/components/schemas/VaultAppLogin"}]}}, "required": ["data"], "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State or quota conflict"}, "503": {"description": "Evidence, journal, storage, credential or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"200": {"description": "Audited result; no-store", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"oneOf": [{"$ref": "#/components/schemas/VaultAppCredential"}, {"$ref": "#/components/schemas/VaultAppLogin"}]}}, "required": ["data"], "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Error", "description": "State or quota conflict"}, "503": {"$ref": "#/components/responses/Error", "description": "Evidence, journal, storage, credential or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/project/{id}/vault/approles/preview": {
@@ -19037,7 +19104,7 @@
     "description": "Interactive Vault admin only. No PAT, project bearer or MCP. Requires vault:read, project:cloud_resource:api_access and verified native ingress. The new login has the name, path and lifetime in days of the old one and takes no other login slot. The old credential and its sessions end after overlapHours or at its own expiry, whichever is first; 0 ends them now. One replacement at a time per name: 409 while the old credential still works. A lost response cannot be replayed.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}, {"name": "loginId", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"overlapHours": {"type": "integer", "minimum": 0, "maximum": 24}}, "required": ["overlapHours"], "additionalProperties": false}}}},
-    "responses": {"200": {"description": "Audited result; no-store", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"$ref": "#/components/schemas/VaultAppCredential"}}, "required": ["data"], "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "The login is not active, is already being replaced or is for a Kubernetes service account"}, "503": {"description": "Evidence, journal, storage, credential or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"200": {"description": "Audited result; no-store", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"$ref": "#/components/schemas/VaultAppCredential"}}, "required": ["data"], "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Error", "description": "The login is not active, is already being replaced or is for a Kubernetes service account"}, "503": {"$ref": "#/components/responses/Error", "description": "Evidence, journal, storage, credential or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/project/{id}/vault/approles/{loginId}/revoke": {
@@ -19048,7 +19115,7 @@
     "description": "Interactive Vault admin only. No PAT, project bearer or MCP. Requires a verified managed site and current generation.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}, {"name": "loginId", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false}}}},
-    "responses": {"200": {"description": "Audited result; no-store", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"$ref": "#/components/schemas/VaultAppLogin"}}, "required": ["data"], "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State or quota conflict"}, "503": {"description": "Evidence, journal, storage, credential or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"200": {"description": "Audited result; no-store", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"$ref": "#/components/schemas/VaultAppLogin"}}, "required": ["data"], "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Error", "description": "State or quota conflict"}, "503": {"$ref": "#/components/responses/Error", "description": "Evidence, journal, storage, credential or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/project/{id}/vault/enable": {
@@ -19062,9 +19129,9 @@
     "responses": {
      "200": {"description": "Verified project status", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultSummary"}}}}}},
      "401": {"$ref": "#/components/responses/Unauthorized"},
-     "409": {"description": "Project or namespace state conflict"},
-     "429": {"description": "Request budget exceeded"},
-     "503": {"description": "Admission, audit or provider unavailable"},
+     "409": {"$ref": "#/components/responses/Error", "description": "Project or namespace state conflict"},
+     "429": {"$ref": "#/components/responses/Error", "description": "Request budget exceeded"},
+     "503": {"$ref": "#/components/responses/Error", "description": "Admission, audit or provider unavailable"},
      "default": {"$ref": "#/components/responses/Error"}
     }
    }
@@ -19079,11 +19146,11 @@
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["confirm"], "properties": {"confirm": {"type": "string", "minLength": 1}, "secretCount": {"type": "integer", "minimum": 0, "description": "Only together with keyCount."}, "keyCount": {"type": "integer", "minimum": 0, "description": "Only together with secretCount."}}, "additionalProperties": false}}}},
     "responses": {
      "200": {"description": "Removal recorded, or attachment gone", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultSummary"}}}}}},
-     "400": {"description": "Wrong project name or body"},
+     "400": {"$ref": "#/components/responses/Error", "description": "Wrong project name or body"},
      "401": {"$ref": "#/components/responses/Unauthorized"},
-     "409": {"description": "The counts changed, or a Vault to detach has a namespace"},
-     "429": {"description": "Request budget exceeded"},
-     "503": {"description": "Admission, audit or provider unavailable"},
+     "409": {"$ref": "#/components/responses/Error", "description": "The counts changed, or a Vault to detach has a namespace"},
+     "429": {"$ref": "#/components/responses/Error", "description": "Request budget exceeded"},
+     "503": {"$ref": "#/components/responses/Error", "description": "Admission, audit or provider unavailable"},
      "default": {"$ref": "#/components/responses/Error"}
     }
    }
@@ -19097,7 +19164,7 @@
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
     "responses": {
      "200": {"description": "Metadata only; no-store", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultReview"}}, "additionalProperties": false}}}},
-     "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "The Vault is not in review"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable, or the inventory walk could not finish"}, "default": {"$ref": "#/components/responses/Error"}
+     "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Error", "description": "The Vault is not in review"}, "429": {"$ref": "#/components/responses/Error", "description": "Request budget exceeded"}, "503": {"$ref": "#/components/responses/Error", "description": "Vault, policy, admission or audit unavailable, or the inventory walk could not finish"}, "default": {"$ref": "#/components/responses/Error"}
     }
    },
    "post": {
@@ -19109,7 +19176,7 @@
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["confirm", "digest"], "properties": {"confirm": {"type": "string", "minLength": 1}, "digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}, "additionalProperties": false}}}},
     "responses": {
      "200": {"description": "The Vault is open", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["state"], "properties": {"state": {"const": "ready"}}, "additionalProperties": false}}, "additionalProperties": false}}}},
-     "400": {"description": "Wrong project name or body"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "The Vault is not in review, is not usable, or something changed since the review was shown"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable, or the inventory walk could not finish"}, "default": {"$ref": "#/components/responses/Error"}
+     "400": {"$ref": "#/components/responses/Error", "description": "Wrong project name or body"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Error", "description": "The Vault is not in review, is not usable, or something changed since the review was shown"}, "429": {"$ref": "#/components/responses/Error", "description": "Request budget exceeded"}, "503": {"$ref": "#/components/responses/Error", "description": "Vault, policy, admission or audit unavailable, or the inventory walk could not finish"}, "default": {"$ref": "#/components/responses/Error"}
     }
    }
   },
@@ -19121,7 +19188,7 @@
     "description": "Interactive customer session with vault:admin only. Send either path or key, and the same name as confirmation. From then on it is like any other secret or key and is charged like one.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["confirmation"], "properties": {"path": {"$ref": "#/components/schemas/VaultPath"}, "key": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}, "confirmation": {"type": "string", "maxLength": 256}}, "oneOf": [{"required": ["path"]}, {"required": ["key"]}], "additionalProperties": false}}}},
-    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultVersion"}}, "additionalProperties": false}}}}, "400": {"description": "Wrong confirmation or body"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "404": {"description": "The name is not in quarantine"}, "409": {"description": "State conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultVersion"}}, "additionalProperties": false}}}}, "400": {"$ref": "#/components/responses/Error", "description": "Wrong confirmation or body"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "404": {"$ref": "#/components/responses/Error", "description": "The name is not in quarantine"}, "409": {"$ref": "#/components/responses/Error", "description": "State conflict"}, "429": {"$ref": "#/components/responses/Error", "description": "Request budget exceeded"}, "503": {"$ref": "#/components/responses/Error", "description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/project/{id}/vault/secrets": {
@@ -19131,7 +19198,7 @@
     "summary": "List committed KV paths",
     "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:read. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
-    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["paths", "quarantined"], "properties": {"paths": {"type": "array", "items": {"$ref": "#/components/schemas/VaultPath"}}, "quarantined": {"type": "array", "description": "Names that a restore brought and that this project had not recorded. They count toward the limit and cannot be used until they are released.", "items": {"$ref": "#/components/schemas/VaultPath"}}}, "additionalProperties": false}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["paths", "quarantined"], "properties": {"paths": {"type": "array", "items": {"$ref": "#/components/schemas/VaultPath"}}, "quarantined": {"type": "array", "description": "Names that a restore brought and that this project had not recorded. They count toward the limit and cannot be used until they are released.", "items": {"$ref": "#/components/schemas/VaultPath"}}}, "additionalProperties": false}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Error", "description": "State, quota or version conflict"}, "429": {"$ref": "#/components/responses/Error", "description": "Request budget exceeded"}, "503": {"$ref": "#/components/responses/Error", "description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    },
    "put": {
     "operationId": "putProjectVaultSecrets",
@@ -19140,7 +19207,7 @@
     "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:write. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["path", "cas", "fields"], "properties": {"path": {"$ref": "#/components/schemas/VaultPath"}, "cas": {"type": "integer", "minimum": 0}, "fields": {"$ref": "#/components/schemas/VaultFields"}}, "additionalProperties": false}}}},
-    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultVersion"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultVersion"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Error", "description": "State, quota or version conflict"}, "429": {"$ref": "#/components/responses/Error", "description": "Request budget exceeded"}, "503": {"$ref": "#/components/responses/Error", "description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/project/{id}/vault/sessions": {
@@ -19152,7 +19219,7 @@
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
     "responses": {
      "200": {"description": "Audited metadata; no-store", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["sessions"], "additionalProperties": false, "properties": {"sessions": {"type": "array", "maxItems": 100, "items": {"$ref": "#/components/schemas/VaultSession"}}}}}}}}},
-     "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Site, policy or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}
+     "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Error", "description": "State conflict"}, "429": {"$ref": "#/components/responses/Error", "description": "Request budget exceeded"}, "503": {"$ref": "#/components/responses/Error", "description": "Site, policy or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}
     }
    }
   },
@@ -19166,7 +19233,7 @@
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false}}}},
     "responses": {
      "200": {"description": "Revoked session handle; no-store", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["id"], "additionalProperties": false, "properties": {"id": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}}}}}}},
-     "401": {"$ref": "#/components/responses/Unauthorized"}, "404": {"description": "No matching unexpired session"}, "409": {"description": "State conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Site, policy, revocation or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}
+     "401": {"$ref": "#/components/responses/Unauthorized"}, "404": {"$ref": "#/components/responses/Error", "description": "No matching unexpired session"}, "409": {"$ref": "#/components/responses/Error", "description": "State conflict"}, "429": {"$ref": "#/components/responses/Error", "description": "Request budget exceeded"}, "503": {"$ref": "#/components/responses/Error", "description": "Site, policy, revocation or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}
     }
    }
   },
@@ -19181,9 +19248,9 @@
     "responses": {
      "200": {"description": "Audited result; no-store", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"$ref": "#/components/schemas/VaultCLIToken"}}, "required": ["data"], "additionalProperties": false}}}},
      "401": {"$ref": "#/components/responses/Unauthorized"},
-     "403": {"description": "The right is missing, or the credential is not an interactive session"},
-     "429": {"description": "Request budget, five open tokens of the caller or the limit of 100 sessions reached"},
-     "503": {"description": "Site, session record or audit unavailable; no token was delivered"},
+     "403": {"$ref": "#/components/responses/Error", "description": "The right is missing, or the credential is not an interactive session"},
+     "429": {"$ref": "#/components/responses/Error", "description": "Request budget, five open tokens of the caller or the limit of 100 sessions reached"},
+     "503": {"$ref": "#/components/responses/Error", "description": "Site, session record or audit unavailable; no token was delivered"},
      "default": {"$ref": "#/components/responses/Error"}
     }
    }
@@ -19195,7 +19262,7 @@
     "summary": "Inspect retained KV versions",
     "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:read. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}, {"name": "path", "in": "query", "required": true, "schema": {"$ref": "#/components/schemas/VaultPath"}}],
-    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultHistory"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultHistory"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Error", "description": "State, quota or version conflict"}, "429": {"$ref": "#/components/responses/Error", "description": "Request budget exceeded"}, "503": {"$ref": "#/components/responses/Error", "description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/project/{id}/vault/metadata": {
@@ -19210,7 +19277,7 @@
       "type": "object", "additionalProperties": false, "required": ["secretCount", "keyCount", "secretLimit", "keyLimit"],
       "properties": {"secretCount": {"type": "integer", "minimum": 0, "maximum": 100}, "keyCount": {"type": "integer", "minimum": 0, "maximum": 10}, "secretLimit": {"type": "integer", "minimum": 1, "maximum": 100}, "keyLimit": {"type": "integer", "minimum": 1, "maximum": 10}}
      }}}}}},
-     "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "Project or inventory unsettled"}, "503": {"description": "Site, audit, policy or inventory unavailable"}, "default": {"$ref": "#/components/responses/Error"}
+     "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Error", "description": "Project or inventory unsettled"}, "503": {"$ref": "#/components/responses/Error", "description": "Site, audit, policy or inventory unavailable"}, "default": {"$ref": "#/components/responses/Error"}
     }
    }
   },
@@ -19222,7 +19289,7 @@
     "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:read. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["path", "version"], "properties": {"path": {"$ref": "#/components/schemas/VaultPath"}, "version": {"type": "integer", "minimum": 1}}, "additionalProperties": false}}}},
-    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["version", "fields"], "properties": {"version": {"type": "integer", "minimum": 1}, "fields": {"$ref": "#/components/schemas/VaultFields"}}, "additionalProperties": false}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["version", "fields"], "properties": {"version": {"type": "integer", "minimum": 1}, "fields": {"$ref": "#/components/schemas/VaultFields"}}, "additionalProperties": false}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Error", "description": "State, quota or version conflict"}, "429": {"$ref": "#/components/responses/Error", "description": "Request budget exceeded"}, "503": {"$ref": "#/components/responses/Error", "description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/project/{id}/vault/versions/delete": {
@@ -19233,7 +19300,7 @@
     "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:write. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["path", "version"], "properties": {"path": {"$ref": "#/components/schemas/VaultPath"}, "version": {"type": "integer", "minimum": 1}}, "additionalProperties": false}}}},
-    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultVersion"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultVersion"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Error", "description": "State, quota or version conflict"}, "429": {"$ref": "#/components/responses/Error", "description": "Request budget exceeded"}, "503": {"$ref": "#/components/responses/Error", "description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/project/{id}/vault/versions/undelete": {
@@ -19244,7 +19311,7 @@
     "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:write. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["path", "version"], "properties": {"path": {"$ref": "#/components/schemas/VaultPath"}, "version": {"type": "integer", "minimum": 1}}, "additionalProperties": false}}}},
-    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultVersion"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultVersion"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Error", "description": "State, quota or version conflict"}, "429": {"$ref": "#/components/responses/Error", "description": "Request budget exceeded"}, "503": {"$ref": "#/components/responses/Error", "description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/project/{id}/vault/versions/restore": {
@@ -19255,7 +19322,7 @@
     "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:read and vault:write. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["path", "version", "cas"], "properties": {"path": {"$ref": "#/components/schemas/VaultPath"}, "version": {"type": "integer", "minimum": 1}, "cas": {"type": "integer", "minimum": 1}}, "additionalProperties": false}}}},
-    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultVersion"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultVersion"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Error", "description": "State, quota or version conflict"}, "429": {"$ref": "#/components/responses/Error", "description": "Request budget exceeded"}, "503": {"$ref": "#/components/responses/Error", "description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/project/{id}/vault/destroy": {
@@ -19266,7 +19333,7 @@
     "description": "Interactive customer session only. Requires vault:admin. No-store. Confirmation is the exact path, one space, and the decimal version number. itemId must be the current ID from GET /versions. The path still counts toward quota.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["path", "itemId", "version", "confirmation"], "properties": {"path": {"$ref": "#/components/schemas/VaultPath"}, "itemId": {"type": "string", "pattern": "^[a-f0-9]{24}$"}, "version": {"type": "integer", "minimum": 1}, "confirmation": {"type": "string", "maxLength": 277}}, "additionalProperties": false}}}},
-    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultVersion"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultVersion"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Error", "description": "State, quota or version conflict"}, "429": {"$ref": "#/components/responses/Error", "description": "Request budget exceeded"}, "503": {"$ref": "#/components/responses/Error", "description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/project/{id}/vault/forget": {
@@ -19277,7 +19344,7 @@
     "description": "Interactive customer session only. Requires vault:admin. No-store. Confirmation is the exact path and itemId must be the current ID from GET /versions. All versions are deleted and one quota slot is freed. Older snapshots may still contain the data.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["path", "itemId", "confirmation"], "properties": {"path": {"$ref": "#/components/schemas/VaultPath"}, "itemId": {"type": "string", "pattern": "^[a-f0-9]{24}$"}, "confirmation": {"type": "string", "maxLength": 256}}, "additionalProperties": false}}}},
-    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["forgotten"], "properties": {"forgotten": {"const": true}}, "additionalProperties": false}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["forgotten"], "properties": {"forgotten": {"const": true}}, "additionalProperties": false}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Error", "description": "State, quota or version conflict"}, "429": {"$ref": "#/components/responses/Error", "description": "Request budget exceeded"}, "503": {"$ref": "#/components/responses/Error", "description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/project/{id}/vault/keys": {
@@ -19287,7 +19354,7 @@
     "summary": "List non-exportable Transit key metadata",
     "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:read. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
-    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["keys", "quarantined"], "properties": {"keys": {"type": "array", "items": {"$ref": "#/components/schemas/VaultKey"}}, "quarantined": {"type": "array", "description": "Names that a restore brought and that this project had not recorded. They count toward the limit and cannot be used until they are released.", "items": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}}}, "additionalProperties": false}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["keys", "quarantined"], "properties": {"keys": {"type": "array", "items": {"$ref": "#/components/schemas/VaultKey"}}, "quarantined": {"type": "array", "description": "Names that a restore brought and that this project had not recorded. They count toward the limit and cannot be used until they are released.", "items": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}}}, "additionalProperties": false}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Error", "description": "State, quota or version conflict"}, "429": {"$ref": "#/components/responses/Error", "description": "Request budget exceeded"}, "503": {"$ref": "#/components/responses/Error", "description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    },
    "post": {
     "operationId": "postProjectVaultKeys",
@@ -19296,7 +19363,7 @@
     "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:admin. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string", "pattern": "^[A-Za-z0-9_]([A-Za-z0-9._-]{0,62}[A-Za-z0-9_])?$"}}, "additionalProperties": false}}}},
-    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultKey"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultKey"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Error", "description": "State, quota or version conflict"}, "429": {"$ref": "#/components/responses/Error", "description": "Request budget exceeded"}, "503": {"$ref": "#/components/responses/Error", "description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/project/{id}/vault/keys/{key}/rotate": {
@@ -19307,7 +19374,7 @@
     "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:admin. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}, {"name": "key", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["expectedVersion"], "properties": {"expectedVersion": {"type": "integer", "minimum": 1}}, "additionalProperties": false}}}},
-    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultKey"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultKey"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Error", "description": "State, quota or version conflict"}, "429": {"$ref": "#/components/responses/Error", "description": "Request budget exceeded"}, "503": {"$ref": "#/components/responses/Error", "description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/project/{id}/vault/keys/{key}/config": {
@@ -19318,7 +19385,7 @@
     "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:admin. Use the current latest version as expectedVersion. The minimum must not exceed it. Older ciphertext becomes unreadable until the minimum is lowered. No key material is trimmed. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}, {"name": "key", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["expectedVersion", "minDecryptionVersion"], "properties": {"expectedVersion": {"type": "integer", "minimum": 1}, "minDecryptionVersion": {"type": "integer", "minimum": 1}}, "additionalProperties": false}}}},
-    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultKey"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultKey"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Error", "description": "State, quota or version conflict"}, "429": {"$ref": "#/components/responses/Error", "description": "Request budget exceeded"}, "503": {"$ref": "#/components/responses/Error", "description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/project/{id}/vault/keys/{key}/delete": {
@@ -19329,7 +19396,7 @@
     "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:admin. Set confirm to the exact key name and expectedVersion to its current latest version. All ciphertext for this key becomes unreadable. Success requires verified absence. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}, {"name": "key", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["expectedVersion", "confirm"], "properties": {"expectedVersion": {"type": "integer", "minimum": 1}, "confirm": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}}, "additionalProperties": false}}}},
-    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["name", "deleted"], "properties": {"name": {"type": "string"}, "deleted": {"type": "boolean", "enum": [true]}}, "additionalProperties": false}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["name", "deleted"], "properties": {"name": {"type": "string"}, "deleted": {"type": "boolean", "enum": [true]}}, "additionalProperties": false}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Error", "description": "State, quota or version conflict"}, "429": {"$ref": "#/components/responses/Error", "description": "Request budget exceeded"}, "503": {"$ref": "#/components/responses/Error", "description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/project/{id}/vault/keys/{key}/encrypt": {
@@ -19340,7 +19407,7 @@
     "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:write. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}, {"name": "key", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["plaintext"], "properties": {"plaintext": {"type": "string", "contentEncoding": "base64", "minLength": 4, "maxLength": 43692, "description": "At most 32768 decoded bytes"}}, "additionalProperties": false}}}},
-    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["ciphertext"], "properties": {"ciphertext": {"type": "string", "minLength": 1, "maxLength": 49152, "pattern": "^[!-~]+$"}}, "additionalProperties": false}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["ciphertext"], "properties": {"ciphertext": {"type": "string", "minLength": 1, "maxLength": 49152, "pattern": "^[!-~]+$"}}, "additionalProperties": false}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Error", "description": "State, quota or version conflict"}, "429": {"$ref": "#/components/responses/Error", "description": "Request budget exceeded"}, "503": {"$ref": "#/components/responses/Error", "description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/project/{id}/vault/keys/{key}/decrypt": {
@@ -19351,7 +19418,7 @@
     "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:read. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}, {"name": "key", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["ciphertext"], "properties": {"ciphertext": {"type": "string", "minLength": 1, "maxLength": 49152, "pattern": "^[!-~]+$"}}, "additionalProperties": false}}}},
-    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["plaintext"], "properties": {"plaintext": {"type": "string", "contentEncoding": "base64", "minLength": 4, "maxLength": 43692, "description": "At most 32768 decoded bytes"}}, "additionalProperties": false}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["plaintext"], "properties": {"plaintext": {"type": "string", "contentEncoding": "base64", "minLength": 4, "maxLength": 43692, "description": "At most 32768 decoded bytes"}}, "additionalProperties": false}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"$ref": "#/components/responses/Error", "description": "State, quota or version conflict"}, "429": {"$ref": "#/components/responses/Error", "description": "Request budget exceeded"}, "503": {"$ref": "#/components/responses/Error", "description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/project/{projectId}/service": {

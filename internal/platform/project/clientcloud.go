@@ -846,8 +846,9 @@ func externalServiceDto(es *externalservice.ExternalService) map[string]any {
 		templates := []any{}
 		for _, name := range scfg.TemplateNames() {
 			t := scfg.Templates[name]
+			cpu, memory := t.Size()
 			templates = append(templates, map[string]any{
-				"name": name, "image": t.Image, "description": t.Description, "cpu": t.CPU, "memoryGiB": t.MemoryGiB,
+				"name": name, "image": t.Image, "description": t.Description, "cpu": cpu, "memoryGiB": memory,
 				"gpu": t.GPU, "egressMbps": func() int {
 					if t.EgressMbps > 0 {
 						return t.EgressMbps

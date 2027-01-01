@@ -15,16 +15,24 @@ import yaml
 
 UPSTREAM = "e2b-dev/runtime@e85b9f5 spec/openapi.yml"
 
+# Pause, resume and fork are refused everywhere (sandbox.SavedLifecycleAvailable). Their E2B descriptions promise a resume
+# or explain how to get one, so the texts here replace them (REPLACED) instead of following them.
+HELD = ("Not available now at any location: the answer is 403 and nothing changes. A running sandbox keeps running and a "
+        "paused one keeps its saved state. Neither another `memory` value nor a retry helps; ask the operator of the platform.")
+CONNECT = ("Returns the details of a running sandbox. Its time to live is only extended, after the usage checks of the create "
+           "(409, 403, 503).\n\nProxCloud: a paused sandbox is not resumed. " + HELD)
+CREATE = "ProxCloud: `secure` is ignored (envd always needs its token); `volumeMounts` → 400; `mcp` must be an object (the SDK starts the gateway). `autoPause` and `autoResume` are not available now: 403, or 400 where the location cannot take snapshots or has no wake token, for `autoResume` without `autoPause` and for `autoPauseMemory: true`. Waits for phased startup (default total/scheduling/pull/runtime 900/120/720/600 s, hard total 1800), with a first-Ready runtime TTL and one outer cancellation/deadline envelope including final access. Failure cleanup is bounded to 30 s; no expired usable success. Passes the same checks as the native create: suspended project 409, suspended billing profile 403, provider DISABLED or a release gate not holding 503, project quota 429. No request is replayed: `Idempotency-Key` is ignored and there is no `Should-Retry` header, so a create sent again after a lost answer can start, and bill, a second sandbox. List the sandboxes before you repeat it. Extensions: `gpu`, `cpuCount`, `memoryMB`."
+
 # (method, path) -> ProxCloud difference, appended to the description. None = same as E2B.
 OPS = {
     ("get", "/health"): None,
-    ("post", "/sandboxes"): "ProxCloud: `secure` is ignored (envd always needs its token); `volumeMounts` → 400; `mcp` must be an object (the SDK starts the gateway). `autoPause` pauses the filesystem only: `autoPauseMemory: true` → 400, absent or false is a filesystem pause; 400 where the location cannot take snapshots. `autoResume` (with `autoPause`) works on that filesystem pause: traffic to the paused sandbox's ports cold-boots it; 400 where the location has no wake token. Waits for phased startup (default total/scheduling/pull/runtime 900/120/720/600 s, hard total 1800), with a first-Ready runtime TTL and one outer cancellation/deadline envelope including final access. Failure cleanup is bounded to 30 s; no expired usable success. Passes the same checks as the native create: suspended project 409, suspended billing profile 403, provider DISABLED or a release gate not holding 503, project quota 429. Extensions: `gpu`, `cpuCount`, `memoryMB`.",
-    ("post", "/v2/sandboxes"): "Same as POST /sandboxes.",
+    ("post", "/sandboxes"): CREATE,
+    ("post", "/v2/sandboxes"): CREATE,
     ("get", "/sandboxes"): "ProxCloud: running and paused sandboxes; everything in one page.",
     ("get", "/v2/sandboxes"): "ProxCloud: everything in one page.",
-    ("post", "/sandboxes/{sandboxID}/pause"): "ProxCloud: filesystem only. `memory: true` → 400; absent or false pauses the filesystem (the default here, unlike E2B's). `requireHealthyGuest` is implied: the capture runs in the sandbox. The paused snapshot is billed per GB-hour until the sandbox is resumed or killed.",
-    ("post", "/sandboxes/{sandboxID}/resume"): "ProxCloud: always a cold boot from the filesystem snapshot. Passes the usage checks of the create (409, 403, 503) and the project quota (429). Default timeout 300 s.",
-    ("post", "/sandboxes/{sandboxID}/fork"): "ProxCloud: filesystem only (the forks cold-boot from a snapshot of the source, with new ids and tokens); at most 10 forks; passes the usage checks of the create and the project quota.",
+    ("post", "/sandboxes/{sandboxID}/pause"): "Pause the sandbox.\n\nProxCloud: " + HELD + " `memory: true` → 400.",
+    ("post", "/sandboxes/{sandboxID}/resume"): "Resume a paused sandbox.\n\nProxCloud: " + HELD + " 409 when the sandbox is already running. The usage checks of the create (409, 403, 503) and the check of `timeout` (400) come first.",
+    ("post", "/sandboxes/{sandboxID}/fork"): "Create new sandboxes from a snapshot of this one.\n\nProxCloud: " + HELD + " The checks of `count` (at most 10) and `timeout` (400) and the usage checks of the create (409, 403, 503) come first.",
     ("post", "/sandboxes/{sandboxID}/snapshots"): "ProxCloud: filesystem only, `memory: true` → 400. Changed files of more than 20 GiB unpacked → 400. Passes the usage checks of the create. Billed per GB-hour until DELETE /templates/{templateID}.",
     ("get", "/snapshots"): "ProxCloud: everything in one page.",
     ("get", "/sandboxes/metrics"): "ProxCloud: always empty.",
@@ -32,16 +40,16 @@ OPS = {
     ("delete", "/sandboxes/{sandboxID}"): "ProxCloud: for a retained pause, 204 follows snapshot cleanup and billing archival. If cleanup fails, 503 leaves the discard pending; repeat the same DELETE.",
     ("post", "/sandboxes/{sandboxID}/timeout"): "ProxCloud: passes the usage checks of the create (409, 403, 503).",
     ("post", "/sandboxes/{sandboxID}/refreshes"): "ProxCloud: an extension passes the usage checks of the create.",
-    ("post", "/sandboxes/{sandboxID}/connect"): "ProxCloud: a paused sandbox is resumed (201) as a cold boot whatever `memory` says, after the usage checks of the create; an extension of a running one passes them too.",
-    ("post", "/v2/sandboxes/{sandboxID}/connect"): "Same as POST /sandboxes/{sandboxID}/connect.",
+    ("post", "/sandboxes/{sandboxID}/connect"): CONNECT,
+    ("post", "/v2/sandboxes/{sandboxID}/connect"): CONNECT,
     ("put", "/sandboxes/{sandboxID}/network"): "ProxCloud: `allowOut`, `denyOut`, `dnsServers`; `allowPublicTraffic` only at create.",
     ("get", "/sandboxes/{sandboxID}/logs"): "ProxCloud: the newest 1000 lines; no `start` or `limit`.",
     ("get", "/v2/sandboxes/{sandboxID}/logs"): "ProxCloud: the newest 1000 lines; no cursor.",
     ("get", "/sandboxes/{sandboxID}/metrics"): "ProxCloud: always empty.",
-    ("get", "/templates"): "ProxCloud: the project's templates, then the location's built-in ones.",
+    ("get", "/templates"): "ProxCloud: the project's templates, then the location's built-in ones. `lastSpawnedAt` is always null: the last use is not recorded.",
     ("get", "/templates/aliases/{alias}"): None,
     ("get", "/templates/{templateID}"): None,
-    ("delete", "/templates/{templateID}"): None,
+    ("delete", "/templates/{templateID}"): "ProxCloud: an alias in the path removes only that alias and answers 200 with the remaining names; the ID or the primary name deletes the template (204).",
     ("get", "/templates/{templateID}/tags"): None,
     ("post", "/templates/tags"): None,
     ("delete", "/templates/tags"): None,
@@ -49,6 +57,45 @@ OPS = {
     ("get", "/templates/{templateID}/files/{hash}"): "ProxCloud: the upload URL points at this API (PUT …/upload, authenticated by the token in it), up to 2 GiB.",
     ("post", "/v2/templates/{templateID}/builds/{buildID}"): "ProxCloud: steps RUN, COPY, ENV, WORKDIR, USER; `fromImageRegistry` types registry, gcp and aws (explicit caller keys exchanged for a region-matching ECR token); independent buildCpu/buildMemoryGiB/buildDiskGiB, not runtime size; stable stage-prefix paged diagnostics; no layer cache between builds; 30 min per build, provider-configured concurrency (default 2) per project; passes the usage checks of the sandbox create. WORKDIR expands build environment variables. A first relative path without variables requires a known parent template directory; otherwise the request returns 400.",
     ("get", "/templates/{templateID}/builds/{buildID}/status"): None,
+}
+
+REPLACED = {("post", "/sandboxes/{sandboxID}/" + op) for op in ("pause", "resume", "fork", "connect")} | {
+    ("post", "/v2/sandboxes/{sandboxID}/connect")}
+
+# (schema, property) -> what ProxCloud does with the field where the E2B schema says something else.
+NOT_RESUMED = {"description": "ProxCloud: ignored. A paused sandbox is not resumed now, whatever the value."}
+FIELDS = {
+    ("NewSandbox", "timeout"): {"default": 300},
+    ("ResumedSandbox", "timeout"): {"default": 300},
+    ("ResumedSandbox", "memory"): NOT_RESUMED,
+    ("ConnectSandbox", "memory"): NOT_RESUMED,
+    ("ConnectSandboxV2", "memory"): NOT_RESUMED,
+    ("SandboxPauseRequest", "memory"): {"default": False, "description": "ProxCloud: true → 400, as no memory is saved. Without it the pause answers 403: it is not available now."},
+    ("SandboxPauseRequest", "requireHealthyGuest"): {"description": "ProxCloud: ignored."},
+    ("SandboxSnapshotRequest", "memory"): {"default": False, "description": "ProxCloud: true → 400. A snapshot holds the filesystem only: a sandbox created from it starts without the processes, memory and open connections of the source, which keeps running."},
+}
+FIELDS.update({(schema, name): change for schema in ("NewSandbox", "NewSandboxV2") for name, change in {
+    "autoPause": {"description": "ProxCloud: true is refused. Pause is not available now."},
+    "autoPauseMemory": {"default": False, "description": "ProxCloud: true → 400, as no memory is saved."},
+}.items()})
+
+# Errors that ProxCloud answers on top of the upstream document. Every operation but /health checks the key and its
+# project first (e2bAuth), so EVERY applies to all of them.
+EVERY = ("401", "403", "500", "503")
+ANSWERS = {
+    ("post", "/sandboxes"): ("409",),
+    ("post", "/sandboxes/{sandboxID}/pause"): ("400",),
+    ("post", "/sandboxes/{sandboxID}/fork"): ("400",),
+    ("post", "/sandboxes/{sandboxID}/snapshots"): ("409",),
+    ("post", "/sandboxes/{sandboxID}/timeout"): ("400", "409"),
+    ("post", "/sandboxes/{sandboxID}/refreshes"): ("400", "409"),
+    ("put", "/sandboxes/{sandboxID}/network"): ("400",),
+    ("get", "/templates/{templateID}"): ("404",),
+    ("delete", "/templates/{templateID}"): ("404", "409"),
+    ("post", "/templates/tags"): ("409",),
+    ("delete", "/templates/tags"): ("409",),
+    ("get", "/templates/{templateID}/files/{hash}"): ("409",),
+    ("post", "/v2/templates/{templateID}/builds/{buildID}"): ("404", "409"),
 }
 
 GPU = {"type": "object", "description": "ProxCloud extension: whole GPUs of a model the location offers.",
@@ -90,7 +137,9 @@ def main():
     paths = {}
     for (m, p), note in OPS.items():
         op = copy.deepcopy(up["paths"][p][m])
-        if note:
+        if (m, p) in REPLACED:
+            op["description"] = note
+        elif note:
             op["description"] = (op.get("description", "") + "\n\n" + note).strip()
         paths.setdefault(p, {})
         for k in ("parameters",):
@@ -100,8 +149,27 @@ def main():
         op["security"] = [] if p == "/health" else [{"ApiKeyAuth": []}, {"ApiKeyBearer": []}]
         if p == "/health":
             op["responses"] = {"200": {"description": "The service is healthy"}}
-        if (m, p) == ("delete", "/sandboxes/{sandboxID}"):
-            op["responses"]["503"] = {"$ref": "#/components/responses/503"}
+        else:
+            for status in EVERY + ANSWERS.get((m, p), ()):
+                op["responses"].setdefault(status, {"$ref": "#/components/responses/" + status})
+        if (m, p) == ("post", "/sandboxes"):
+            op["responses"]["409"]["description"] = ("The project is suspended, or no sandbox machine has room for the "
+                                                     "requested size or GPUs. Nothing was created.")
+        if (m, p) == ("post", "/v2/sandboxes"):
+            # The same handler: no Idempotency-Key, no Should-Retry, and the answers of the older route.
+            del op["parameters"]
+            op["responses"] = copy.deepcopy(paths["/sandboxes"]["post"]["responses"])
+        if (m, p) in REPLACED:
+            op["responses"]["403"]["description"] = ("Pause, resume and fork are not available now: nothing was changed. "
+                                                     "Also the answer when the key, the project or the billing profile may not do this.")
+            for status in {"201", "204"} & set(op["responses"]):
+                op["responses"][status]["description"] = "Not answered now: pause, resume and fork are not available."
+        if (m, p) == ("delete", "/templates/{templateID}"):
+            op["responses"]["200"] = {
+                "description": "The path named an alias: only that alias was removed. Answers the names that remain.",
+                "content": {"application/json": {"schema": {
+                    "type": "object", "required": ["aliases"],
+                    "properties": {"aliases": {"type": "array", "items": {"type": "string"}}}}}}}
         paths[p][m] = op
     comps = up.get("components", {})
     keep, todo = set(), set()
@@ -121,9 +189,20 @@ def main():
     env_vars = components.get("schemas", {}).get("EnvVars")
     if env_vars:
         env_vars["additionalProperties"]["description"] = "Sandbox environment values are literal, including dollar signs."
+    # A built-in template has one build, named like the template.
+    build_id = components.get("schemas", {}).get("TemplateBuild", {}).get("properties", {}).get("buildID")
+    if build_id:
+        build_id.pop("format", None)
+    schemas = components["schemas"]
+    for (schema, name), change in FIELDS.items():
+        schemas[schema]["properties"][name].update(change)
+    # An error is {code, message} without a semantic code, and no answer says how the guest agent was at the pause.
+    del schemas["Error"]["properties"]["error_code"]
+    for schema in schemas.values():
+        schema.get("properties", {}).pop("envdUnresponsiveAtPause", None)
+    schemas.pop("EnvdUnresponsiveAtPause", None)
     # ProxCloud create extensions.
-    nsb = components.get("schemas", {}).get("NewSandbox")
-    if nsb:
+    for nsb in (schemas["NewSandbox"], schemas["NewSandboxV2"]):
         nsb.setdefault("properties", {}).update({
             "gpu": GPU,
             "cpuCount": {"type": "integer", "minimum": 1, "description": "ProxCloud extension: vCPUs within the location's limit."},

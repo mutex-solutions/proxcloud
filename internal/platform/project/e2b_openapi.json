@@ -1,13 +1,6 @@
 {
  "components": {
   "headers": {
-   "ShouldRetry": {
-    "description": "Whether the condition behind this error may clear, so that retrying the request could\nsucceed. true marks a transient failure such as missing capacity, a rate limit, or a\ncreation still in progress: retry after Retry-After when present, otherwise with\nexponential backoff. false marks a failure a retry cannot fix, such as a malformed request\nor a configuration fault, or an outcome that is unknown, where a retry could create a\nsecond sandbox. Successful responses and errors without an explicit classification omit\nthe header. With idempotency enabled, retry sandbox creation with the same Idempotency-Key\nand request parameters. A retryable creation failure permits a fresh attempt; an\nidempotency_in_progress response only reports an existing attempt and never releases it.\n",
-    "required": false,
-    "schema": {
-     "type": "boolean"
-    }
-   },
    "XNextToken": {
     "description": "Cursor to fetch the next page of results, if more exist",
     "schema": {
@@ -300,7 +293,7 @@
    "ConnectSandbox": {
     "properties": {
      "memory": {
-      "description": "Defaults to true. When false and the sandbox is paused, resume from disk state only: the sandbox cold-boots fresh and any memory in the snapshot is ignored, never modified or deleted. Disk state has crash-recovery semantics \u2014 writes not flushed before the pause may be lost. A no-op for snapshots that contain no memory. Rejected with an error in environments where this capability is not enabled, never silently downgraded to a memory restore. A snapshot taken while the sandbox guest agent was not responding (envdUnresponsiveAtPause) can only be resumed this way, and needs no enablement.",
+      "description": "ProxCloud: ignored. A paused sandbox is not resumed now, whatever the value.",
       "type": "boolean"
      },
      "timeout": {
@@ -318,7 +311,7 @@
    "ConnectSandboxV2": {
     "properties": {
      "memory": {
-      "description": "Defaults to true. When false and the sandbox is paused, resume from disk state only: the sandbox cold-boots fresh and any memory in the snapshot is ignored, never modified or deleted. Disk state has crash-recovery semantics \u2014 writes not flushed before the pause may be lost. A no-op for snapshots that contain no memory. Rejected with an error in environments where this capability is not enabled, never silently downgraded to a memory restore. A snapshot taken while the sandbox guest agent was not responding (envdUnresponsiveAtPause) can only be resumed this way, and needs no enablement.",
+      "description": "ProxCloud: ignored. A paused sandbox is not resumed now, whatever the value.",
       "type": "boolean"
      },
      "timeout": {
@@ -362,10 +355,6 @@
      "type": "string"
     }
    },
-   "EnvdUnresponsiveAtPause": {
-    "description": "True when the snapshot a paused sandbox would resume from was taken while the sandbox guest agent was not responding. A plain resume of it is refused with 409 and error_code sandbox_snapshot_guest_agent_unresponsive, because restoring that memory would bring the unresponsive agent back; resume it without memory (`memory: false`), which cold-boots the sandbox from its disk. Omitted for a running sandbox and for a snapshot whose agent answered.",
-    "type": "boolean"
-   },
    "EnvdVersion": {
     "description": "Version of the envd running in the sandbox",
     "type": "string"
@@ -376,10 +365,6 @@
       "description": "Error code",
       "format": "int32",
       "type": "integer"
-     },
-     "error_code": {
-      "description": "Machine-readable semantic error code. Not a closed set; initial values: sandbox_capacity_unavailable, sandbox_placement_timeout, sandbox_no_compatible_node, sandbox_create_failed (a node could not create the sandbox this time; retry), sandbox_create_refused (a node refused the sandbox for a reason no retry changes, such as a vcpu count out of bounds in the stored build; a server error, since no request field reaches that check), internal_server_error, secret_limit_reached, idempotency_request_mismatch, idempotency_in_progress, idempotency_outcome_unknown, cluster_registration_invalid, cluster_registration_conflict, cluster_assignment_invalid, cluster_assignment_project_not_found, cluster_assignment_cluster_not_found, cluster_assignment_already_assigned, cluster_assignment_cluster_deleting, sandbox_snapshot_guest_agent_unresponsive (a plain resume of a snapshot taken while the sandbox guest agent was not responding; resume it with memory: false).",
-      "type": "string"
      },
      "message": {
       "description": "Error",
@@ -479,9 +464,6 @@
       "format": "date-time",
       "type": "string"
      },
-     "envdUnresponsiveAtPause": {
-      "$ref": "#/components/schemas/EnvdUnresponsiveAtPause"
-     },
      "envdVersion": {
       "$ref": "#/components/schemas/EnvdVersion"
      },
@@ -577,12 +559,12 @@
      },
      "autoPause": {
       "default": false,
-      "description": "Automatically pauses the sandbox after the timeout",
+      "description": "ProxCloud: true is refused. Pause is not available now.",
       "type": "boolean"
      },
      "autoPauseMemory": {
-      "default": true,
-      "description": "Controls the snapshot kind taken when the sandbox auto-pauses on timeout (only relevant when autoPause is true). When false, the auto-pause drops the in-memory state and persists only the filesystem (a filesystem-only snapshot); resuming it cold-boots (reboots) the sandbox from disk. Such a snapshot cannot be auto-resumed by traffic and must be resumed explicitly, so it cannot be combined with autoResume. Defaults to true (full memory snapshot).",
+      "default": false,
+      "description": "ProxCloud: true \u2192 400, as no memory is saved.",
       "type": "boolean"
      },
      "autoResume": {
@@ -643,7 +625,7 @@
       "type": "string"
      },
      "timeout": {
-      "default": 15,
+      "default": 300,
       "description": "Time to live for the sandbox in seconds.",
       "format": "int32",
       "minimum": 0,
@@ -669,25 +651,55 @@
      },
      "autoPause": {
       "default": false,
-      "description": "Automatically pauses the sandbox after the timeout",
+      "description": "ProxCloud: true is refused. Pause is not available now.",
       "type": "boolean"
      },
      "autoPauseMemory": {
-      "default": true,
-      "description": "Controls the snapshot kind taken when the sandbox auto-pauses on timeout (only relevant when autoPause is true). When false, the auto-pause drops the in-memory state and persists only the filesystem (a filesystem-only snapshot); resuming it cold-boots (reboots) the sandbox from disk. Such a snapshot cannot be auto-resumed by traffic and must be resumed explicitly, so it cannot be combined with autoResume. Defaults to true (full memory snapshot).",
+      "default": false,
+      "description": "ProxCloud: true \u2192 400, as no memory is saved.",
       "type": "boolean"
      },
      "autoResume": {
       "$ref": "#/components/schemas/SandboxAutoResumeConfig"
      },
+     "cpuCount": {
+      "description": "ProxCloud extension: vCPUs within the location's limit.",
+      "minimum": 1,
+      "type": "integer"
+     },
      "envVars": {
       "$ref": "#/components/schemas/EnvVars"
+     },
+     "gpu": {
+      "description": "ProxCloud extension: whole GPUs of a model the location offers.",
+      "properties": {
+       "count": {
+        "default": 1,
+        "minimum": 1,
+        "type": "integer"
+       },
+       "model": {
+        "examples": [
+         "nvidia-3090"
+        ],
+        "type": "string"
+       }
+      },
+      "required": [
+       "model"
+      ],
+      "type": "object"
      },
      "iam": {
       "$ref": "#/components/schemas/SandboxIam"
      },
      "mcp": {
       "$ref": "#/components/schemas/Mcp"
+     },
+     "memoryMB": {
+      "description": "ProxCloud extension: memory, rounded up to whole GiB.",
+      "minimum": 1,
+      "type": "integer"
      },
      "metadata": {
       "$ref": "#/components/schemas/SandboxMetadata"
@@ -734,11 +746,11 @@
       "type": "boolean"
      },
      "memory": {
-      "description": "Defaults to true. When false, resume from disk state only: the sandbox cold-boots fresh and any memory in the snapshot is ignored, never modified or deleted. Disk state has crash-recovery semantics \u2014 writes not flushed before the pause may be lost. A no-op for snapshots that contain no memory. Rejected with an error in environments where this capability is not enabled, never silently downgraded to a memory restore. A snapshot taken while the sandbox guest agent was not responding (envdUnresponsiveAtPause) can only be resumed this way, and needs no enablement.",
+      "description": "ProxCloud: ignored. A paused sandbox is not resumed now, whatever the value.",
       "type": "boolean"
      },
      "timeout": {
-      "default": 15,
+      "default": 300,
       "description": "Time to live for the sandbox in seconds.",
       "format": "int32",
       "minimum": 0,
@@ -850,9 +862,6 @@
      "envdAccessToken": {
       "description": "Access token used for envd communication",
       "type": "string"
-     },
-     "envdUnresponsiveAtPause": {
-      "$ref": "#/components/schemas/EnvdUnresponsiveAtPause"
      },
      "envdVersion": {
       "$ref": "#/components/schemas/EnvdVersion"
@@ -1345,13 +1354,13 @@
    "SandboxPauseRequest": {
     "properties": {
      "memory": {
-      "default": true,
-      "description": "Whether to capture a full memory snapshot. When false, only the filesystem is persisted and resuming the sandbox cold-boots (reboots) it from disk, losing in-memory state, running processes, and open connections. Resume it with an explicit request (connect or resume); auto-resume, which can be triggered by arbitrary traffic, refuses such a sandbox. Defaults to true.",
+      "default": false,
+      "description": "ProxCloud: true \u2192 400, as no memory is saved. Without it the pause answers 403: it is not available now.",
       "type": "boolean"
      },
      "requireHealthyGuest": {
       "default": false,
-      "description": "The pause checks that the sandbox guest agent answers before it takes the snapshot. By default an unresponsive agent is recorded on the snapshot and the pause proceeds; the sandbox then shows `envdUnresponsiveAtPause` and a later resume must ask for `memory: false`, since restoring that memory would bring the unresponsive agent back. With this true, the pause is instead refused with 503 while the agent does not answer, and the sandbox keeps running. A filesystem-only pause (`memory: false`) is always refused while the agent does not answer, whatever this says.",
+      "description": "ProxCloud: ignored.",
       "type": "boolean"
      }
     },
@@ -1371,7 +1380,8 @@
    "SandboxSnapshotRequest": {
     "properties": {
      "memory": {
-      "description": "Whether to capture a full memory snapshot. When false, only the filesystem is persisted: the snapshot is smaller and faster to take, and sandboxes created from it cold-boot (start fresh from disk) instead of restoring memory, so they begin without the source sandbox's running processes, in-memory state, and open connections. The source sandbox keeps running in both cases. Defaults to true.",
+      "default": false,
+      "description": "ProxCloud: true \u2192 400. A snapshot holds the filesystem only: a sandbox created from it starts without the processes, memory and open connections of the source, which keeps running.",
       "type": "boolean"
      },
      "name": {
@@ -1608,7 +1618,6 @@
     "properties": {
      "buildID": {
       "description": "Identifier of the build",
-      "format": "uuid",
       "type": "string"
      },
      "cpuCount": {
@@ -1994,11 +2003,17 @@
      "401": {
       "$ref": "#/components/responses/401"
      },
+     "403": {
+      "$ref": "#/components/responses/403"
+     },
      "429": {
       "$ref": "#/components/responses/429"
      },
      "500": {
       "$ref": "#/components/responses/500"
+     },
+     "503": {
+      "$ref": "#/components/responses/503"
      }
     },
     "security": [
@@ -2017,7 +2032,7 @@
    },
    "post": {
     "deprecated": true,
-    "description": "Create a sandbox from the template. All system communication with the sandbox is secured. Use POST /v2/sandboxes instead.\n\nProxCloud: `secure` is ignored (envd always needs its token); `volumeMounts` \u2192 400; `mcp` must be an object (the SDK starts the gateway). `autoPause` pauses the filesystem only: `autoPauseMemory: true` \u2192 400, absent or false is a filesystem pause; 400 where the location cannot take snapshots. `autoResume` (with `autoPause`) works on that filesystem pause: traffic to the paused sandbox's ports cold-boots it; 400 where the location has no wake token. Waits until the sandbox is ready, at most about 50 s, else 503. Passes the same checks as the native create: suspended project 409, suspended billing profile 403, provider DISABLED or a release gate not holding 503, project quota 429. Extensions: `gpu`, `cpuCount`, `memoryMB`.",
+    "description": "Create a sandbox from the template. All system communication with the sandbox is secured. Use POST /v2/sandboxes instead.\n\nProxCloud: `secure` is ignored (envd always needs its token); `volumeMounts` \u2192 400; `mcp` must be an object (the SDK starts the gateway). `autoPause` and `autoResume` are not available now: 403, or 400 where the location cannot take snapshots or has no wake token, for `autoResume` without `autoPause` and for `autoPauseMemory: true`. Waits for phased startup (default total/scheduling/pull/runtime 900/120/720/600 s, hard total 1800), with a first-Ready runtime TTL and one outer cancellation/deadline envelope including final access. Failure cleanup is bounded to 30 s; no expired usable success. Passes the same checks as the native create: suspended project 409, suspended billing profile 403, provider DISABLED or a release gate not holding 503, project quota 429. No request is replayed: `Idempotency-Key` is ignored and there is no `Should-Retry` header, so a create sent again after a lost answer can start, and bill, a second sandbox. List the sandboxes before you repeat it. Extensions: `gpu`, `cpuCount`, `memoryMB`.",
     "requestBody": {
      "content": {
       "application/json": {
@@ -2044,6 +2059,13 @@
      },
      "401": {
       "$ref": "#/components/responses/401"
+     },
+     "403": {
+      "$ref": "#/components/responses/403"
+     },
+     "409": {
+      "$ref": "#/components/responses/409",
+      "description": "The project is suspended, or no sandbox machine has room for the requested size or GPUs. Nothing was created."
      },
      "429": {
       "$ref": "#/components/responses/429"
@@ -2109,11 +2131,17 @@
      "401": {
       "$ref": "#/components/responses/401"
      },
+     "403": {
+      "$ref": "#/components/responses/403"
+     },
      "429": {
       "$ref": "#/components/responses/429"
      },
      "500": {
       "$ref": "#/components/responses/500"
+     },
+     "503": {
+      "$ref": "#/components/responses/503"
      }
     },
     "security": [
@@ -2145,6 +2173,9 @@
      },
      "401": {
       "$ref": "#/components/responses/401"
+     },
+     "403": {
+      "$ref": "#/components/responses/403"
      },
      "404": {
       "$ref": "#/components/responses/404"
@@ -2197,6 +2228,9 @@
      "401": {
       "$ref": "#/components/responses/401"
      },
+     "403": {
+      "$ref": "#/components/responses/403"
+     },
      "404": {
       "$ref": "#/components/responses/404"
      },
@@ -2205,6 +2239,9 @@
      },
      "500": {
       "$ref": "#/components/responses/500"
+     },
+     "503": {
+      "$ref": "#/components/responses/503"
      }
     },
     "security": [
@@ -2224,7 +2261,7 @@
   "/sandboxes/{sandboxID}/connect": {
    "post": {
     "deprecated": true,
-    "description": "Returns sandbox details. If the sandbox is paused, it will be resumed. TTL is only extended. Use POST /v2/sandboxes/{sandboxID}/connect instead. Answers 409 with error_code sandbox_snapshot_guest_agent_unresponsive when the paused sandbox's snapshot was taken while its guest agent was not responding and the request did not ask for `memory: false`.\n\nProxCloud: a paused sandbox is resumed (201) as a cold boot whatever `memory` says, after the usage checks of the create; an extension of a running one passes them too.",
+    "description": "Returns the details of a running sandbox. Its time to live is only extended, after the usage checks of the create (409, 403, 503).\n\nProxCloud: a paused sandbox is not resumed. Not available now at any location: the answer is 403 and nothing changes. A running sandbox keeps running and a paused one keeps its saved state. Neither another `memory` value nor a retry helps; ask the operator of the platform.",
     "parameters": [
      {
       "$ref": "#/components/parameters/sandboxID"
@@ -2259,13 +2296,17 @@
         }
        }
       },
-      "description": "The sandbox was resumed successfully"
+      "description": "Not answered now: pause, resume and fork are not available."
      },
      "400": {
       "$ref": "#/components/responses/400"
      },
      "401": {
       "$ref": "#/components/responses/401"
+     },
+     "403": {
+      "$ref": "#/components/responses/403",
+      "description": "Pause, resume and fork are not available now: nothing was changed. Also the answer when the key, the project or the billing profile may not do this."
      },
      "404": {
       "$ref": "#/components/responses/404"
@@ -2302,7 +2343,7 @@
   },
   "/sandboxes/{sandboxID}/fork": {
    "post": {
-    "description": "Fork the sandbox: checkpoint the running sandbox in place (it is briefly paused, snapshotted with its full memory state, and resumed on its node, keeping its ID and expiration untouched) and create count new sandboxes from that snapshot. Returns one result per requested fork, each carrying either the created sandbox or the error that prevented it from starting. A non-201 status means the request failed before any fork was attempted.\n\nProxCloud: filesystem only (the forks cold-boot from a snapshot of the source, with new ids and tokens); at most 10 forks; passes the usage checks of the create and the project quota.",
+    "description": "Create new sandboxes from a snapshot of this one.\n\nProxCloud: Not available now at any location: the answer is 403 and nothing changes. A running sandbox keeps running and a paused one keeps its saved state. Neither another `memory` value nor a retry helps; ask the operator of the platform. The checks of `count` (at most 10) and `timeout` (400) and the usage checks of the create (409, 403, 503) come first.",
     "parameters": [
      {
       "$ref": "#/components/parameters/sandboxID"
@@ -2330,10 +2371,17 @@
         }
        }
       },
-      "description": "The sandbox was snapshotted and the forks were attempted; each entry reports one fork's outcome"
+      "description": "Not answered now: pause, resume and fork are not available."
+     },
+     "400": {
+      "$ref": "#/components/responses/400"
      },
      "401": {
       "$ref": "#/components/responses/401"
+     },
+     "403": {
+      "$ref": "#/components/responses/403",
+      "description": "Pause, resume and fork are not available now: nothing was changed. Also the answer when the key, the project or the billing profile may not do this."
      },
      "404": {
       "$ref": "#/components/responses/404"
@@ -2409,6 +2457,9 @@
      "401": {
       "$ref": "#/components/responses/401"
      },
+     "403": {
+      "$ref": "#/components/responses/403"
+     },
      "404": {
       "$ref": "#/components/responses/404"
      },
@@ -2417,6 +2468,9 @@
      },
      "500": {
       "$ref": "#/components/responses/500"
+     },
+     "503": {
+      "$ref": "#/components/responses/503"
      }
     },
     "security": [
@@ -2481,6 +2535,9 @@
      "401": {
       "$ref": "#/components/responses/401"
      },
+     "403": {
+      "$ref": "#/components/responses/403"
+     },
      "404": {
       "$ref": "#/components/responses/404"
      },
@@ -2489,6 +2546,9 @@
      },
      "500": {
       "$ref": "#/components/responses/500"
+     },
+     "503": {
+      "$ref": "#/components/responses/503"
      }
     },
     "security": [
@@ -2527,8 +2587,14 @@
      "204": {
       "description": "Successfully updated the sandbox network configuration"
      },
+     "400": {
+      "$ref": "#/components/responses/400"
+     },
      "401": {
       "$ref": "#/components/responses/401"
+     },
+     "403": {
+      "$ref": "#/components/responses/403"
      },
      "404": {
       "$ref": "#/components/responses/404"
@@ -2541,6 +2607,9 @@
      },
      "500": {
       "$ref": "#/components/responses/500"
+     },
+     "503": {
+      "$ref": "#/components/responses/503"
      }
     },
     "security": [
@@ -2559,7 +2628,7 @@
   },
   "/sandboxes/{sandboxID}/pause": {
    "post": {
-    "description": "Pause the sandbox. Answers 503 and leaves the sandbox running when it cannot be paused right now: its node is busy, it is being snapshotted, or `requireHealthyGuest` was set and the sandbox guest agent is not responding; retry later.\n\nProxCloud: filesystem only. `memory: true` \u2192 400; absent or false pauses the filesystem (the default here, unlike E2B's). `requireHealthyGuest` is implied: the capture runs in the sandbox. The paused snapshot is billed per GB-hour until the sandbox is resumed or killed.",
+    "description": "Pause the sandbox.\n\nProxCloud: Not available now at any location: the answer is 403 and nothing changes. A running sandbox keeps running and a paused one keeps its saved state. Neither another `memory` value nor a retry helps; ask the operator of the platform. `memory: true` \u2192 400.",
     "parameters": [
      {
       "$ref": "#/components/parameters/sandboxID"
@@ -2577,10 +2646,17 @@
     },
     "responses": {
      "204": {
-      "description": "The sandbox was paused successfully and can be resumed"
+      "description": "Not answered now: pause, resume and fork are not available."
+     },
+     "400": {
+      "$ref": "#/components/responses/400"
      },
      "401": {
       "$ref": "#/components/responses/401"
+     },
+     "403": {
+      "$ref": "#/components/responses/403",
+      "description": "Pause, resume and fork are not available now: nothing was changed. Also the answer when the key, the project or the billing profile may not do this."
      },
      "404": {
       "$ref": "#/components/responses/404"
@@ -2633,14 +2709,29 @@
      "204": {
       "description": "Successfully refreshed the sandbox"
      },
+     "400": {
+      "$ref": "#/components/responses/400"
+     },
      "401": {
       "$ref": "#/components/responses/401"
+     },
+     "403": {
+      "$ref": "#/components/responses/403"
      },
      "404": {
       "$ref": "#/components/responses/404"
      },
+     "409": {
+      "$ref": "#/components/responses/409"
+     },
      "429": {
       "$ref": "#/components/responses/429"
+     },
+     "500": {
+      "$ref": "#/components/responses/500"
+     },
+     "503": {
+      "$ref": "#/components/responses/503"
      }
     },
     "security": [
@@ -2660,7 +2751,7 @@
   "/sandboxes/{sandboxID}/resume": {
    "post": {
     "deprecated": true,
-    "description": "Resume the sandbox. Answers 409 when the sandbox is already running, or when its snapshot was taken while the sandbox guest agent was not responding and a plain resume would restore that memory (error_code sandbox_snapshot_guest_agent_unresponsive); resume such a sandbox without memory (`memory: false`).\n\nProxCloud: always a cold boot from the filesystem snapshot. Passes the usage checks of the create (409, 403, 503) and the project quota (429). Default timeout 300 s.",
+    "description": "Resume a paused sandbox.\n\nProxCloud: Not available now at any location: the answer is 403 and nothing changes. A running sandbox keeps running and a paused one keeps its saved state. Neither another `memory` value nor a retry helps; ask the operator of the platform. 409 when the sandbox is already running. The usage checks of the create (409, 403, 503) and the check of `timeout` (400) come first.",
     "parameters": [
      {
       "$ref": "#/components/parameters/sandboxID"
@@ -2685,13 +2776,17 @@
         }
        }
       },
-      "description": "The sandbox was resumed successfully"
+      "description": "Not answered now: pause, resume and fork are not available."
      },
      "400": {
       "$ref": "#/components/responses/400"
      },
      "401": {
       "$ref": "#/components/responses/401"
+     },
+     "403": {
+      "$ref": "#/components/responses/403",
+      "description": "Pause, resume and fork are not available now: nothing was changed. Also the answer when the key, the project or the billing profile may not do this."
      },
      "404": {
       "$ref": "#/components/responses/404"
@@ -2761,8 +2856,14 @@
      "401": {
       "$ref": "#/components/responses/401"
      },
+     "403": {
+      "$ref": "#/components/responses/403"
+     },
      "404": {
       "$ref": "#/components/responses/404"
+     },
+     "409": {
+      "$ref": "#/components/responses/409"
      },
      "429": {
       "$ref": "#/components/responses/429"
@@ -2809,17 +2910,29 @@
      "204": {
       "description": "Successfully set the sandbox timeout"
      },
+     "400": {
+      "$ref": "#/components/responses/400"
+     },
      "401": {
       "$ref": "#/components/responses/401"
      },
+     "403": {
+      "$ref": "#/components/responses/403"
+     },
      "404": {
       "$ref": "#/components/responses/404"
+     },
+     "409": {
+      "$ref": "#/components/responses/409"
      },
      "429": {
       "$ref": "#/components/responses/429"
      },
      "500": {
       "$ref": "#/components/responses/500"
+     },
+     "503": {
+      "$ref": "#/components/responses/503"
      }
     },
     "security": [
@@ -2887,11 +3000,17 @@
      "401": {
       "$ref": "#/components/responses/401"
      },
+     "403": {
+      "$ref": "#/components/responses/403"
+     },
      "429": {
       "$ref": "#/components/responses/429"
      },
      "500": {
       "$ref": "#/components/responses/500"
+     },
+     "503": {
+      "$ref": "#/components/responses/503"
      }
     },
     "security": [
@@ -2912,7 +3031,7 @@
   "/templates": {
    "get": {
     "deprecated": true,
-    "description": "List all templates. Returns 400 when the team has more than 5000 templates; use /v2/templates to page through them.\n\nProxCloud: the project's templates, then the location's built-in ones.",
+    "description": "List all templates. Returns 400 when the team has more than 5000 templates; use /v2/templates to page through them.\n\nProxCloud: the project's templates, then the location's built-in ones. `lastSpawnedAt` is always null: the last use is not recorded.",
     "parameters": [
      {
       "in": "query",
@@ -2944,11 +3063,17 @@
      "401": {
       "$ref": "#/components/responses/401"
      },
+     "403": {
+      "$ref": "#/components/responses/403"
+     },
      "429": {
       "$ref": "#/components/responses/429"
      },
      "500": {
       "$ref": "#/components/responses/500"
+     },
+     "503": {
+      "$ref": "#/components/responses/503"
      }
     },
     "security": [
@@ -2994,6 +3119,9 @@
      "400": {
       "$ref": "#/components/responses/400"
      },
+     "401": {
+      "$ref": "#/components/responses/401"
+     },
      "403": {
       "$ref": "#/components/responses/403"
      },
@@ -3005,6 +3133,9 @@
      },
      "500": {
       "$ref": "#/components/responses/500"
+     },
+     "503": {
+      "$ref": "#/components/responses/503"
      }
     },
     "security": [
@@ -3044,14 +3175,23 @@
      "401": {
       "$ref": "#/components/responses/401"
      },
+     "403": {
+      "$ref": "#/components/responses/403"
+     },
      "404": {
       "$ref": "#/components/responses/404"
+     },
+     "409": {
+      "$ref": "#/components/responses/409"
      },
      "429": {
       "$ref": "#/components/responses/429"
      },
      "500": {
       "$ref": "#/components/responses/500"
+     },
+     "503": {
+      "$ref": "#/components/responses/503"
      }
     },
     "security": [
@@ -3096,14 +3236,23 @@
      "401": {
       "$ref": "#/components/responses/401"
      },
+     "403": {
+      "$ref": "#/components/responses/403"
+     },
      "404": {
       "$ref": "#/components/responses/404"
+     },
+     "409": {
+      "$ref": "#/components/responses/409"
      },
      "429": {
       "$ref": "#/components/responses/429"
      },
      "500": {
       "$ref": "#/components/responses/500"
+     },
+     "503": {
+      "$ref": "#/components/responses/503"
      }
     },
     "security": [
@@ -3122,24 +3271,57 @@
   },
   "/templates/{templateID}": {
    "delete": {
-    "description": "Delete a template",
+    "description": "Delete a template\n\nProxCloud: an alias in the path removes only that alias and answers 200 with the remaining names; the ID or the primary name deletes the template (204).",
     "parameters": [
      {
       "$ref": "#/components/parameters/templateID"
      }
     ],
     "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "properties": {
+          "aliases": {
+           "items": {
+            "type": "string"
+           },
+           "type": "array"
+          }
+         },
+         "required": [
+          "aliases"
+         ],
+         "type": "object"
+        }
+       }
+      },
+      "description": "The path named an alias: only that alias was removed. Answers the names that remain."
+     },
      "204": {
       "description": "The template was deleted successfully"
      },
      "401": {
       "$ref": "#/components/responses/401"
      },
+     "403": {
+      "$ref": "#/components/responses/403"
+     },
+     "404": {
+      "$ref": "#/components/responses/404"
+     },
+     "409": {
+      "$ref": "#/components/responses/409"
+     },
      "429": {
       "$ref": "#/components/responses/429"
      },
      "500": {
       "$ref": "#/components/responses/500"
+     },
+     "503": {
+      "$ref": "#/components/responses/503"
      }
     },
     "security": [
@@ -3188,11 +3370,20 @@
      "401": {
       "$ref": "#/components/responses/401"
      },
+     "403": {
+      "$ref": "#/components/responses/403"
+     },
+     "404": {
+      "$ref": "#/components/responses/404"
+     },
      "429": {
       "$ref": "#/components/responses/429"
      },
      "500": {
       "$ref": "#/components/responses/500"
+     },
+     "503": {
+      "$ref": "#/components/responses/503"
      }
     },
     "security": [
@@ -3265,6 +3456,9 @@
      "401": {
       "$ref": "#/components/responses/401"
      },
+     "403": {
+      "$ref": "#/components/responses/403"
+     },
      "404": {
       "$ref": "#/components/responses/404"
      },
@@ -3273,6 +3467,9 @@
      },
      "500": {
       "$ref": "#/components/responses/500"
+     },
+     "503": {
+      "$ref": "#/components/responses/503"
      }
     },
     "security": [
@@ -3324,14 +3521,23 @@
      "401": {
       "$ref": "#/components/responses/401"
      },
+     "403": {
+      "$ref": "#/components/responses/403"
+     },
      "404": {
       "$ref": "#/components/responses/404"
+     },
+     "409": {
+      "$ref": "#/components/responses/409"
      },
      "429": {
       "$ref": "#/components/responses/429"
      },
      "500": {
       "$ref": "#/components/responses/500"
+     },
+     "503": {
+      "$ref": "#/components/responses/503"
      }
     },
     "security": [
@@ -3384,6 +3590,9 @@
      },
      "500": {
       "$ref": "#/components/responses/500"
+     },
+     "503": {
+      "$ref": "#/components/responses/503"
      }
     },
     "security": [
@@ -3491,11 +3700,17 @@
      "401": {
       "$ref": "#/components/responses/401"
      },
+     "403": {
+      "$ref": "#/components/responses/403"
+     },
      "429": {
       "$ref": "#/components/responses/429"
      },
      "500": {
       "$ref": "#/components/responses/500"
+     },
+     "503": {
+      "$ref": "#/components/responses/503"
      }
     },
     "security": [
@@ -3513,21 +3728,7 @@
     "x-api-group": "list"
    },
    "post": {
-    "description": "Create a sandbox from the template. All system communication with the sandbox is secured.\n\nSame as POST /sandboxes.",
-    "parameters": [
-     {
-      "description": "Optional team-scoped key for retrying sandbox creation. Use 1 to 255 lowercase ASCII\nletters, digits, or hyphens (a-z, 0-9, -), such as a lowercase UUID. When idempotency is enabled,\nmatching retries replay a completed status and body for the retention period. A creation\nfailure explicitly classified as safe to retry (Should-Retry: true) permits a fresh\nattempt with the same key and parameters. Only one attempt can run at a time.\nDifferent request parameters return 409 with error_code idempotency_request_mismatch.\nAn in-progress request returns 409 with error_code idempotency_in_progress; an unknown\noutcome returns 422 with error_code idempotency_outcome_unknown. These retries do not execute the request again.\nRetries do not extend retention. If a fresh attempt's request deadline plus response\npersistence budget would exceed the remaining retention, the previous error is replayed.\nAfter the key expires, it can start a new creation.\n",
-      "in": "header",
-      "name": "Idempotency-Key",
-      "required": false,
-      "schema": {
-       "maxLength": 255,
-       "minLength": 1,
-       "pattern": "^[a-z0-9-]+$",
-       "type": "string"
-      }
-     }
-    ],
+    "description": "Create a sandbox from the template. All system communication with the sandbox is secured.\n\nProxCloud: `secure` is ignored (envd always needs its token); `volumeMounts` \u2192 400; `mcp` must be an object (the SDK starts the gateway). `autoPause` and `autoResume` are not available now: 403, or 400 where the location cannot take snapshots or has no wake token, for `autoResume` without `autoPause` and for `autoPauseMemory: true`. Waits for phased startup (default total/scheduling/pull/runtime 900/120/720/600 s, hard total 1800), with a first-Ready runtime TTL and one outer cancellation/deadline envelope including final access. Failure cleanup is bounded to 30 s; no expired usable success. Passes the same checks as the native create: suspended project 409, suspended billing profile 403, provider DISABLED or a release gate not holding 503, project quota 429. No request is replayed: `Idempotency-Key` is ignored and there is no `Should-Retry` header, so a create sent again after a lost answer can start, and bill, a second sandbox. List the sandboxes before you repeat it. Extensions: `gpu`, `cpuCount`, `memoryMB`.",
     "requestBody": {
      "content": {
       "application/json": {
@@ -3550,151 +3751,29 @@
       "description": "The sandbox was created successfully"
      },
      "400": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/Error"
-        }
-       }
-      },
-      "description": "Bad request",
-      "headers": {
-       "Should-Retry": {
-        "$ref": "#/components/headers/ShouldRetry"
-       }
-      }
+      "$ref": "#/components/responses/400"
      },
      "401": {
       "$ref": "#/components/responses/401"
      },
      "403": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/Error"
-        }
-       }
-      },
-      "description": "Forbidden",
-      "headers": {
-       "Should-Retry": {
-        "$ref": "#/components/headers/ShouldRetry"
-       }
-      }
-     },
-     "404": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/Error"
-        }
-       }
-      },
-      "description": "Not found",
-      "headers": {
-       "Should-Retry": {
-        "$ref": "#/components/headers/ShouldRetry"
-       }
-      }
+      "$ref": "#/components/responses/403"
      },
      "409": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/Error"
-        }
-       }
-      },
-      "description": "The Idempotency-Key conflicts with a different request (error_code idempotency_request_mismatch), or the matching original request has no recorded response yet and is within its expected response window (error_code idempotency_in_progress); this request was not executed again",
-      "headers": {
-       "Should-Retry": {
-        "$ref": "#/components/headers/ShouldRetry"
-       }
-      }
-     },
-     "422": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/Error"
-        }
-       }
-      },
-      "description": "The matching original request has no recorded response and its expected response deadline has passed or is unknown (error_code idempotency_outcome_unknown); this request was not executed again",
-      "headers": {
-       "Should-Retry": {
-        "$ref": "#/components/headers/ShouldRetry"
-       }
-      }
+      "$ref": "#/components/responses/409",
+      "description": "The project is suspended, or no sandbox machine has room for the requested size or GPUs. Nothing was created."
      },
      "429": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/Error"
-        }
-       }
-      },
-      "description": "Too many requests",
-      "headers": {
-       "Retry-After": {
-        "description": "When present, the number of seconds to wait before retrying the request.",
-        "example": 30,
-        "required": false,
-        "schema": {
-         "minimum": 0,
-         "type": "integer"
-        }
-       },
-       "Should-Retry": {
-        "$ref": "#/components/headers/ShouldRetry"
-       }
-      }
+      "$ref": "#/components/responses/429"
      },
      "500": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/Error"
-        }
-       }
-      },
-      "description": "Server error",
-      "headers": {
-       "Should-Retry": {
-        "$ref": "#/components/headers/ShouldRetry"
-       }
-      }
+      "$ref": "#/components/responses/500"
      },
      "503": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/Error"
-        }
-       }
-      },
-      "description": "Service unavailable",
-      "headers": {
-       "Should-Retry": {
-        "$ref": "#/components/headers/ShouldRetry"
-       }
-      }
+      "$ref": "#/components/responses/503"
      },
      "504": {
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/Error"
-        }
-       }
-      },
-      "description": "Backend timeout",
-      "headers": {
-       "Should-Retry": {
-        "$ref": "#/components/headers/ShouldRetry"
-       }
-      }
+      "$ref": "#/components/responses/504"
      }
     },
     "security": [
@@ -3713,7 +3792,7 @@
   },
   "/v2/sandboxes/{sandboxID}/connect": {
    "post": {
-    "description": "Returns sandbox details. If the sandbox is paused, it will be resumed. TTL is only extended. The request body is optional; an omitted timeout defaults to 300 seconds. Answers 409 with error_code sandbox_snapshot_guest_agent_unresponsive when the paused sandbox's snapshot was taken while its guest agent was not responding and the request did not ask for `memory: false`.\n\nSame as POST /sandboxes/{sandboxID}/connect.",
+    "description": "Returns the details of a running sandbox. Its time to live is only extended, after the usage checks of the create (409, 403, 503).\n\nProxCloud: a paused sandbox is not resumed. Not available now at any location: the answer is 403 and nothing changes. A running sandbox keeps running and a paused one keeps its saved state. Neither another `memory` value nor a retry helps; ask the operator of the platform.",
     "parameters": [
      {
       "$ref": "#/components/parameters/sandboxID"
@@ -3748,13 +3827,17 @@
         }
        }
       },
-      "description": "The sandbox was resumed successfully"
+      "description": "Not answered now: pause, resume and fork are not available."
      },
      "400": {
       "$ref": "#/components/responses/400"
      },
      "401": {
       "$ref": "#/components/responses/401"
+     },
+     "403": {
+      "$ref": "#/components/responses/403",
+      "description": "Pause, resume and fork are not available now: nothing was changed. Also the answer when the key, the project or the billing profile may not do this."
      },
      "404": {
       "$ref": "#/components/responses/404"
@@ -3858,6 +3941,9 @@
      "401": {
       "$ref": "#/components/responses/401"
      },
+     "403": {
+      "$ref": "#/components/responses/403"
+     },
      "404": {
       "$ref": "#/components/responses/404"
      },
@@ -3866,6 +3952,9 @@
      },
      "500": {
       "$ref": "#/components/responses/500"
+     },
+     "503": {
+      "$ref": "#/components/responses/503"
      }
     },
     "security": [
@@ -3884,7 +3973,7 @@
   },
   "/v2/templates/{templateID}/builds/{buildID}": {
    "post": {
-    "description": "Start the build\n\nProxCloud: steps RUN, COPY, ENV, WORKDIR, USER; `fromImageRegistry` types registry and gcp (aws \u2192 400: use type registry with an ECR token); no layer cache between builds; 30 min per build, 2 at once per project; passes the usage checks of the sandbox create. WORKDIR expands build environment variables. A first relative path without variables requires a known parent template directory; otherwise the request returns 400.",
+    "description": "Start the build\n\nProxCloud: steps RUN, COPY, ENV, WORKDIR, USER; `fromImageRegistry` types registry, gcp and aws (explicit caller keys exchanged for a region-matching ECR token); independent buildCpu/buildMemoryGiB/buildDiskGiB, not runtime size; stable stage-prefix paged diagnostics; no layer cache between builds; 30 min per build, provider-configured concurrency (default 2) per project; passes the usage checks of the sandbox create. WORKDIR expands build environment variables. A first relative path without variables requires a known parent template directory; otherwise the request returns 400.",
     "parameters": [
      {
       "$ref": "#/components/parameters/templateID"
@@ -3913,11 +4002,23 @@
      "401": {
       "$ref": "#/components/responses/401"
      },
+     "403": {
+      "$ref": "#/components/responses/403"
+     },
+     "404": {
+      "$ref": "#/components/responses/404"
+     },
+     "409": {
+      "$ref": "#/components/responses/409"
+     },
      "429": {
       "$ref": "#/components/responses/429"
      },
      "500": {
       "$ref": "#/components/responses/500"
+     },
+     "503": {
+      "$ref": "#/components/responses/503"
      }
     },
     "security": [
@@ -3975,6 +4076,9 @@
      },
      "500": {
       "$ref": "#/components/responses/500"
+     },
+     "503": {
+      "$ref": "#/components/responses/503"
      }
     },
     "security": [

@@ -13,6 +13,17 @@
 {{- fail "legacy PROXCLOUD_JOBS_RABBIT_FANOUT in api.extraEnv must be cleared after drain/reconciliation, not forwarded to the new workers" -}}
 {{- end -}}
 {{- end -}}
+{{- /* The API sends no mail without a sender, and a host alone looks configured. Judged is what the container gets: an entry
+   of extraEnv comes last and wins. A value from a Secret or ConfigMap counts as set; the chart cannot read it. */ -}}
+{{- $host := .Values.api.mail.smtp.host -}}
+{{- $from := trim (.Values.api.mail.from | default "") -}}
+{{- range .Values.api.extraEnv -}}
+{{- if eq .name "PROXCLOUD_MAIL_SMTP_HOST" -}}{{- $host = or .valueFrom .value -}}{{- end -}}
+{{- if eq .name "PROXCLOUD_MAIL_FROM" -}}{{- $from = or .valueFrom (trim (toString (.value | default ""))) -}}{{- end -}}
+{{- end -}}
+{{- if and $host (not $from) -}}
+{{- fail "the SMTP host needs a sender address: set api.mail.from (for example no-reply@example.com), or clear the host (api.mail.smtp.host) when mail is set in the operator console; without a sender the API sends no mail. PROXCLOUD_MAIL_FROM and PROXCLOUD_MAIL_SMTP_HOST in api.extraEnv, also empty ones, win over these values" -}}
+{{- end -}}
 {{- /* No key: values saved before it existed, which means on. A misspelt word must not start what somebody meant to stop. */ -}}
 {{- $maintenance := .Values.api.jobs.maintenanceEnabled -}}
 {{- if not (or (kindIs "invalid" $maintenance) (has (toString $maintenance) (list "true" "false"))) -}}

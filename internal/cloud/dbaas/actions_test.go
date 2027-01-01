@@ -2,7 +2,9 @@ package dbaas
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -890,6 +892,43 @@ func TestBackupByHandWaitsForTheLastOne(t *testing.T) {
 					t.Errorf("%s, managed %t, %s: %v, runAt %v", engine, managed, name, err, got)
 				}
 			}
+		}
+	}
+}
+
+// The fields of a database that the API document names, which the Terraform provider reads, are in the cached data.
+func TestDatabaseDataHasTheDocumentedFields(t *testing.T) {
+	cfg, spec := testConfig(), testSpec(EnginePostgreSQL, "17")
+	d := databaseData(BuildApplication(cfg, spec, "svc-1", cfg.ChartVersion, BuildValues(cfg, spec)), nil)["database"].(map[string]any)
+	b, err := os.ReadFile("../../server/openapi.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Components struct {
+			Schemas struct {
+				CloudResource struct {
+					Properties struct {
+						Data struct {
+							Properties map[string]struct {
+								Properties map[string]any `json:"properties"`
+							} `json:"properties"`
+						} `json:"data"`
+					} `json:"properties"`
+				}
+			} `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	fields := doc.Components.Schemas.CloudResource.Properties.Data.Properties["database"].Properties
+	if len(fields) == 0 {
+		t.Fatal("the document names no field")
+	}
+	for field := range fields {
+		if _, ok := d[field]; !ok {
+			t.Errorf("database.%s is documented and not in the data: %v", field, d)
 		}
 	}
 }

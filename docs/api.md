@@ -1113,7 +1113,8 @@ of machines, and for a GPU, the answer is the `409`.
 `GET /api/v1/project/{id}/sandbox-paused` lists retained pauses, including `state: "discarding"` when cleanup is
 pending. `DELETE /api/v1/project/{id}/sandbox-paused/{sandboxID}` returns `204` after snapshot cleanup and billing
 archival. If cleanup returns `503`, retry the same DELETE, including after a portal restart. Both routes require manage
-access. The E2B sandbox DELETE follows the same cleanup rule.
+access. The E2B sandbox DELETE follows the same cleanup rule. This route answers errors in the usual envelope
+(`errors.code`, `errors.message`), the E2B route in E2B's `{code, message}`.
 
 ### Pagination
 
@@ -2943,7 +2944,7 @@ is attached to none, and answers `503` while the registry does not answer (`GET 
 | Route on `/api/v1/project/{id}` | Right | Answer |
 |---|---|---|
 | `GET /registry` | `project:cloud_resource:read` | `{host, prefix, state, usedBytes, measuredAt?, quotaGiB, functions, mirrors?}`. `functions`: the project's functions can run its images. `mirrors`: mirrors are switched on, or the project still has one to remove. An image is `<host>/<prefix>/<repository>:<tag>`. `state` is `READY` or `UNAVAILABLE`, asked at each call. `usedBytes` is the last measurement, at most about 10 minutes old while the registry answers and the job scheduler runs. Without `measuredAt` the portal has no count yet and `0` is no figure: the project has stored nothing, the first count after its first push is still to come, the job could not read the registry, or the scheduler is off. The quota holds all the same, as the registry counts for itself |
-| `GET /registry/repositories?after=&limit=` | the same | The names without the prefix, sorted; `limit` 50, 200 at most. `paging.nextMarker` is the `after` of the next page and `paging.total` counts all |
+| `GET /registry/repositories?after=&limit=` | the same | The names without the prefix, sorted; `limit` 50, 200 at most: `{"data":["app"],"paging":{…}}`. `paging.nextMarker` is the `after` of the next page and `paging.total` counts all |
 | `GET /registry/tags?repository=` | the same | Every tag of one repository: `{name, digest, sizeBytes, createdAt, usedBy?, pushedAt?, firstSeen?, lastPulledAt?, pullsSince?}`. `sizeBytes` adds up the configuration and layers of every platform, a shared layer once; `createdAt` is the date in the image, not that of the push. Either is `null` when the image does not say. `usedBy` names the project's functions that need the image |
 | `GET /registry/image-report?repository=&digest=` | the same | `{repository, digest, status, reportedAt?, counts?}` for one exact digest. `CURRENT` or `STALE` (older than 24 hours) includes the exported counts. `MISSING` has no counts: no report claim is connected or no file matches. Invalid or unreadable exports return `503`. This read never starts a scan. |
 | `DELETE /registry/tags?repository=&tag=` | `project:cloud_resource:manage` | `{imageDeleted, cleanupPending}`, below. Deletes the tag, and the image with everything inside it when no other tag names it. `400` if several registries match or if several are attached and neither `x-service-id` (or `?serviceId=`) nor `?location=` is given. Disabled registries count. `409` with the name of a function that needs the image (`usedBy`), also when another tag names it too. `403` for what the platform writes: `functions/` and tags that begin with `proxcloud-`. `404` for a repository or a tag that is not there |
@@ -3017,8 +3018,10 @@ other routes):
 
 Cloud service selection: the project cloud routes (`/project/{id}/cloud`, its
 actions and deletes, `quota-usage`, `gpu-capacity`, `public-networks`, the S3
-key routes) run against the service named by the `x-service-id` header (with
-`x-region-id`), else `?serviceId=`. A named service the project is not attached
+key routes) run against the service named by the `x-service-id` header, else `?serviceId=`.
+That service has one region: `x-region-id` does not choose another one. Only the
+restore of a database checks the header and answers `400` when it is not the
+region of the source database. A named service the project is not attached
 to is refused with `400 Project is not attached to service <id>` before any
 provider is called. A provider registered after a project was created is not
 attached to it until an operator attaches it (admin project page → Cloud
@@ -5741,7 +5744,7 @@ resource of one type" under [Route groups](#route-groups)).
 | Status | Meaning |
 |--------|---------|
 | `400` | Bad request — malformed body, invalid query param, or a rejected argument. |
-| `401` | Not authenticated — missing/invalid token (empty body, `WWW-Authenticate: Bearer`). On `/mcp` a refused credential gets the reason in `errors.message`, and only a request without one gets the RFC 9728 challenge ([auth.md](auth.md#rfc-9728-discovery-mcp-oauth)). |
+| `401` | Not authenticated — missing/invalid token (empty body, `WWW-Authenticate: Bearer`). The valid session of a deleted account gets the error envelope instead, with the message `This account was deleted.` and without that header. On `/mcp` a refused credential gets the reason in `errors.message`, and only a request without one gets the RFC 9728 challenge ([auth.md](auth.md#rfc-9728-discovery-mcp-oauth)). |
 | `403` | Authenticated but not authorized — e.g. wrong realm at the Admin API gate, or an MCP principal whose realm has no toolset. For a missing permission `errors.details` says which one ([below](#a-missing-permission)). |
 | `404` | Resource not found. Also the answer, with or without a credential, for a path no route serves under any method (`not_found`; `NOT_FOUND` under `/admin-api/v1`); a path a route serves answers `401` without a credential, whatever the method. |
 | `409` | Conflict — e.g. creating a resource that already exists, or a project `/init` cannot bring up. An operation on a server still being built answers `The server is still being created. Try again in a moment`. During control plane creation, `GET_KUBECONFIG` and `ROTATE_KUBECONFIG` answer `The control plane is still being created. Try again in a moment.` if the control plane or its Secret is missing. Both answers include `Retry-After: 10`: repeat the request after 10 seconds while that header is present. See [when to stop retrying a kubeconfig download or rotation](managed-k8s.md#downloading-the-kubeconfig). A `409` with `Retry-After` was refused before the request changed anything: send the same request again after that many seconds. The others that carry it are a create whose `Idempotency-Key` is still in use, a network change that met the site's network lock, and a security group create or a rule add, edit or delete that met a busy firewall before its first write ([Route groups](#route-groups)). A `409` without the header gives no such promise. Missing or foreign projects, servers and clusters answer `404`. |

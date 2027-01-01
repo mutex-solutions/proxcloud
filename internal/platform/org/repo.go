@@ -87,7 +87,7 @@ func (r *Repo) Insert(ctx context.Context, o *Organization) (*Organization, erro
 
 // Update writes the named fields of an organization and no other: a rename that read the organization before its billing
 // profile changed must not put the old one back. A change of billingProfileId goes through the organization move
-// (project.Handler.MoveOrganizationBilling).
+// (project.Handler.MoveOrganizationBilling). set holds the updatedAt it wrote afterwards.
 func (r *Repo) Update(ctx context.Context, id string, set pgdoc.M) error {
 	set["updatedAt"] = time.Now().UTC()
 	_, err := r.orgs.SetByID(ctx, id, set, nil)
