@@ -41,6 +41,7 @@ type functionDomainKube struct {
 	rv        int
 	attempts  int
 	data      string
+	labels    map[string]any
 	down      bool
 	failWrite bool
 	conflict  func()
@@ -53,7 +54,7 @@ func (k *functionDomainKube) GetCore(_ context.Context, kind, ns, name string) (
 	if k.down {
 		return nil, &kamajik8s.APIError{Status: http.StatusServiceUnavailable, Message: domainPrivateDiagnostic}
 	}
-	return map[string]any{"type": "Opaque", "metadata": map[string]any{"resourceVersion": strconv.Itoa(k.rv)},
+	return map[string]any{"type": "Opaque", "metadata": map[string]any{"resourceVersion": strconv.Itoa(k.rv), "labels": k.labels},
 		"data": map[string]any{function.DomainSnapshotKey: k.data}}, nil
 }
 
@@ -120,7 +121,8 @@ func domainResolver(t *testing.T, d functionDomain) (*dnsnames.Engine, *atomic.I
 func TestFunctionDomainReconciliation(t *testing.T) {
 	e, other := domainReplicas(t)
 	h, ctx := e.h, e.ctx
-	kube := &functionDomainKube{fnCluster: e.cluster, t: t, rv: 1}
+	installers := map[string]any{"installation": "pi-1", "app.kubernetes.io/managed-by": "proxcloud-platform"}
+	kube := &functionDomainKube{fnCluster: e.cluster, t: t, rv: 1, labels: installers}
 	h.functionFor = func(es *externalservice.ExternalService) (*function.Service, error) {
 		if es.ID == "svc" {
 			return function.NewWithAPI(kube, es.SandboxConfig(), es.ID), nil
@@ -260,6 +262,18 @@ func TestFunctionDomainReconciliation(t *testing.T) {
 		!row.PublishedUntil.Equal(*old.PublishedUntil) || !row.CertificateNotAfter.Equal(*old.CertificateNotAfter) {
 		t.Fatal("failed write advanced publication status")
 	}
+
+	// A Secret of that name which the installer did not make for this installation gets no keys.
+	kept, writes := kube.data, kube.attempts
+	for _, labels := range []map[string]any{nil, {"installation": "pi-1"}, {"app.kubernetes.io/managed-by": "proxcloud-platform"},
+		{"installation": "pi-2", "app.kubernetes.io/managed-by": "proxcloud-platform"}} {
+		kube.labels = labels
+		pass()
+		if kube.attempts != writes || kube.data != kept {
+			t.Fatalf("wrote into a Secret with the labels %v", labels)
+		}
+	}
+	kube.labels = installers
 
 	// A Kubernetes conflict rebuilds against current DB state, not the previous encoded snapshot.
 	before := kube.attempts

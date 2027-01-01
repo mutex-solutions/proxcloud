@@ -3028,7 +3028,7 @@ for existing records; all other routes answer `403 functions are not offered her
 every route answers `503 functions are not configured`. Operations that start usage answer `503` if a provider
 release gate fails or the job scheduler is off, except for the Buildpacks offer check described below. The bodies, the statuses, what is refused as not offered (`gpu`, `domains`: `400`; a Dockerfile `source`: `400` where GitHub Builds, below, is off for the project; `exposure: public`
 and `publicRateLimit` where the provider's `config.sandbox.functions.public` block is off or does not name the
-project: `400`; the managed sandbox chart pinned by the platform BOM does not deploy a public proxy), the public endpoint (`exposure`,
+project: `400`), the public endpoint (`exposure`,
 `auth`, `publicRateLimit`, the mark on the Deployment), the outbound rules (`network {allowInternet, allowOut,
 denyOut}`: rules that keep anything out are refused with the reason where the cluster cannot take the function's
 policy, `400`, and `allowInternet: false` also unless the cluster's site-wide internet allow for functions reads as
@@ -5066,6 +5066,8 @@ are several, `errors.details.problems`.
   Apply publishes `status.sandbox.functions.publicEdge` and provider `config.sandbox.functions.publicEdge`
   after readiness, without enabling public access. To remove it, supply `functions` without `publicEdge`.
   Changes and removal require public access off and no remaining bindings (`409 public_edge_in_use`).
+  A zone that covers the custom domain of a function at any location is refused: by the save (`400 invalid_installation`),
+  by the Check's row `functions-public`, and by the run before it publishes the edge.
   `spec.sandbox.functions.builds` (`{enabled, acknowledgeSharedNode, registryMirrors, buildpacks}`)
   asks a run to qualify the site for builds of functions from GitHub ([function-build-qualification.md](function-build-qualification.md)).
   `enabled: true` also needs `acknowledgeSharedNode: true`: a build runs on a machine of the platform cluster, with gVisor as the

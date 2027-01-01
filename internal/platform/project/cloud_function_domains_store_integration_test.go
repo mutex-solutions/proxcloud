@@ -96,7 +96,16 @@ func TestFunctionDomainClaims(t *testing.T) {
 	ctx := e.ctx
 	a, b := e.domainFunction("p", "svc"), e.domainFunction("foreign", "svc2")
 	const host = "api.example.org"
-	for _, reserved := range []string{"x.private.example.net", "edge.example.net", "x.edge2.example.net"} {
+	store := externalservice.ExternalService{ID: "s3", Type: externalservice.TypeCloud, Config: map[string]any{
+		"provider": "rustfs", "s3Endpoint": "https://s3.example.net:9000", "s3WebsiteEndpoint": "http://sites.example.net"}}
+	vault := externalservice.ExternalService{ID: "vault", Type: externalservice.TypeCloud, Config: map[string]any{
+		"provider": "vault", "vault": map[string]any{"host": "vault.example.net"}}}
+	for _, es := range []externalservice.ExternalService{store, vault} {
+		if _, err := e.db.C("externalService").InsertOne(ctx, es); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, reserved := range []string{"x.private.example.net", "edge.example.net", "x.edge2.example.net", "s3.example.net", "shop.sites.example.net", "vault.example.net", "x.vault.example.net"} {
 		if _, err := e.h.putFunctionDomain(ctx, a, reserved); err == nil {
 			t.Fatalf("allowed %s", reserved)
 		}
@@ -162,6 +171,41 @@ func TestFunctionDomainClaims(t *testing.T) {
 	}
 	if err := other.tryClaimFunctionDomain(ctx, loser.ID, now); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A run records the zone of a second edge while a name below it is being claimed at the first: the claim waits and is
+// then refused, so that the new zone never takes away a domain in service.
+func TestFunctionDomainClaimWaitsForEdge(t *testing.T) {
+	e, other := domainReplicas(t)
+	ctx := e.ctx
+	d := e.domain(e.domainFunction("p", "svc"), "api.apps.example.org")
+	now := e.domainNow()
+	claimed := make(chan error, 1)
+	if err := e.db.WithTx(ctx, func(tx context.Context) error {
+		if err := e.db.LockXact(tx, FunctionDomainZonesLock); err != nil {
+			return err
+		}
+		if _, err := e.db.C("externalService").SetByID(tx, "svc2", pgdoc.M{"config.sandbox.functions.publicEdge.domain": "apps.example.org"}, nil); err != nil {
+			return err
+		}
+		go func() { claimed <- other.tryClaimFunctionDomain(ctx, d.ID, now) }()
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			var waits bool
+			if err := e.db.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted)`).Scan(&waits); err != nil || waits {
+				return err
+			}
+		}
+		t.Error("the claim did not wait for the edge")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-claimed; err == nil || !strings.Contains(err.Error(), "reserved") {
+		t.Fatalf("claimed below the zone of another edge: %v", err)
+	}
+	if names, err := ClaimedFunctionDomains(ctx, e.db); err != nil || len(names) != 0 {
+		t.Fatalf("claims: %v %v", names, err)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -36,7 +37,11 @@ func (h *Handler) publicEdgeSites(ctx context.Context, pf *platformlife.Prefligh
 	if err != nil {
 		return err
 	}
-	pf.ReservedDomains = pf.Installation.ReservedPublicDomains(all, rows)
+	claimed, err := project.ClaimedFunctionDomains(ctx, h.repo.db)
+	if err != nil {
+		return err
+	}
+	pf.ReservedDomains = append(pf.Installation.ReservedPublicDomains(all, rows), claimed...)
 	return nil
 }
 
@@ -73,6 +78,11 @@ func (h *Handler) withdrawFunctionEdge(ctx context.Context, id string, doc pgdoc
 // project cannot acquire a binding between the final check and losing the edge.
 func (h *Handler) setBuiltPublicEdge(ctx context.Context, in *platformlife.Installation, site *platformlife.SandboxSite) error {
 	id := site.FunctionProviderID
+	if site.PublicEdge != nil {
+		if err := h.repo.db.LockXact(ctx, project.FunctionDomainZonesLock); err != nil {
+			return err
+		}
+	}
 	if in.Status.Providers == nil || in.Status.Providers.Sandbox != id {
 		return platformlife.ErrProviderConflict
 	}
@@ -104,6 +114,14 @@ func (h *Handler) setBuiltPublicEdge(ctx context.Context, in *platformlife.Insta
 		}
 		if cfg.Functions.Public.Enabled || cfg.Functions.PublicEdge != nil {
 			return fmt.Errorf("%w: switch off public access and remove the old edge first", platformlife.ErrProviderConflict)
+		}
+		// Again after Check: until now nothing kept a customer from claiming a name below this zone.
+		claimed, err := project.ClaimedFunctionDomains(ctx, h.repo.db)
+		if err != nil {
+			return err
+		}
+		if why := in.Spec.PublicEdgeOverlap(claimed); why != "" {
+			return fmt.Errorf("%w: %s", platformlife.ErrProviderConflict, why)
 		}
 		f := ensureMap(ensureMap(ensureConfig(doc), "sandbox"), "functions")
 		f["publicEdge"] = edge

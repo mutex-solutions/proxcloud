@@ -556,9 +556,9 @@ var (
 
 // The public endpoint of a function, as create and update take it.
 var (
-	exposureParam        = param{name: "exposure", typ: "string", desc: "\"private\" (default) or \"public\". Public endpoints are not offered yet: \"public\" is refused with 400 (\"not offered\"), so leave this out or send \"private\".", in: "body", enum: []string{"private", "public"}}
+	exposureParam        = param{name: "exposure", typ: "string", desc: "\"private\" (default) or \"public\". \"public\" puts the function on the internet. It is refused with 400 (\"not offered\") unless the operator offers public endpoints to this project.", in: "body", enum: []string{"private", "public"}}
 	authParam            = param{name: "auth", typ: "string", desc: "How callers of the public endpoint prove themselves: \"token\" (default: the header Proxcloud-Function-Token with the function's token; until one is minted every public request is refused) or \"none\" (anyone on the internet can call the function, and each call keeps it running at its owner's cost).", in: "body", enum: []string{"token", "none"}}
-	publicRateLimitParam = param{name: "publicRateLimit", typ: "object", desc: "{rps, burst}: the rate limit of a public endpoint. Public endpoints are not offered yet, so any value is refused with 400.", in: "body"}
+	publicRateLimitParam = param{name: "publicRateLimit", typ: "object", desc: "{rps, burst}: the rate limit of a public endpoint, at most the location's. Refused with 400 where the operator offers this project no public endpoints.", in: "body"}
 )
 
 // networkParam is a function's outbound rules, as create and update take them.
@@ -585,7 +585,7 @@ var clientFunctionTools = []toolDef{
 	},
 	{
 		name:   "create_function",
-		desc:   "Deploy a container image as a serverless function. It gets a stable internal HTTPS URL (https://<name>-<6 hex>.<the location's sandbox domain>), starts on the first request, scales out to maxInstances on load and to zero when idle, and is billed per minute only while instances run. The container must listen for HTTP on the port (also given to it as PORT). It returns at once with status DEPLOYING; poll get_function every few seconds until READY, or FAILED with lastError: a deployment whose instance does not become ready fails after about two minutes, and until then reason says what it is waiting for. The internal URL has no caller authentication and no rate limit: whoever reaches the platform network's proxy address and knows the host name can call the function, each call keeps it running, and its owner pays for that. A public endpoint is not offered yet: exposure \"public\" or a publicRateLimit is refused with 400. A GPU, a build from a repository and a hostname of its own are not offered: a request that names one is refused, as is any argument this tool does not declare. A number is left out for its default: 0 is refused.",
+		desc:   "Deploy a container image as a serverless function. It gets a stable internal HTTPS URL (https://<name>-<6 hex>.<the location's sandbox domain>), starts on the first request, scales out to maxInstances on load and to zero when idle, and is billed per minute only while instances run. The container must listen for HTTP on the port (also given to it as PORT). It returns at once with status DEPLOYING; poll get_function every few seconds until READY, or FAILED with lastError: a deployment whose instance does not become ready fails after about two minutes, and until then reason says what it is waiting for. The internal URL has no caller authentication and no rate limit: whoever reaches the platform network's proxy address and knows the host name can call the function, each call keeps it running, and its owner pays for that. A public endpoint (exposure \"public\", publicRateLimit) is refused with 400 where the operator does not offer it to this project. A GPU, a build from a repository and a hostname of its own are not offered: a request that names one is refused, as is any argument this tool does not declare. A number is left out for its default: 0 is refused.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/functions",
 		strict: true,

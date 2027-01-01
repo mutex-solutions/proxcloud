@@ -40,6 +40,16 @@ type functionDomain struct {
 // cluster or public edge take in their transactions.
 const FunctionDomainProviderLock = "function-domain-provider-"
 
+// FunctionDomainZonesLock names the lock that domain admission shares and the first record of a public edge takes alone:
+// without it a name could be claimed below a zone that is being recorded. Both take it before any other lock of theirs.
+const FunctionDomainZonesLock = "function-domain-zones"
+
+// ClaimedFunctionDomains are the custom domains in service at every provider. A public edge whose zone covers one would
+// reserve that name and take the domain out of service.
+func ClaimedFunctionDomains(ctx context.Context, db *pgdoc.DB) ([]string, error) {
+	return db.C("function_domains").Distinct(ctx, "claim", pgdoc.M{"deletingAt": nil})
+}
+
 const (
 	functionDomainProofTTL = 15 * time.Minute
 	functionDomainFence    = functionDomainProofTTL + 10*time.Second // clock skew and one stream check
@@ -150,19 +160,7 @@ func (h *Handler) functionDomainReserved(ctx context.Context) ([]string, error) 
 	if err != nil {
 		return nil, err
 	}
-	var reserved []string
-	for _, es := range services {
-		switch {
-		case es.IsSandbox():
-			reserved = append(reserved, digAnyStr(es.Config, "sandbox", "domain"), digAnyStr(es.Config, "sandbox", "functions", "publicEdge", "domain"))
-		case es.IsHostedDNS():
-			ending, _, _, _ := es.SiteZone()
-			reserved = append(reserved, ending)
-		case es.IsRegistry():
-			reserved = append(reserved, digAnyStr(es.Config, "registry", "host"))
-		}
-	}
-	return reserved, nil
+	return externalservice.ReservedDomains(services, ""), nil
 }
 
 // functionDomainEligible reports whether the binding's function may be served under a custom domain now. It reads the
@@ -202,10 +200,14 @@ func (h *Handler) functionDomainCertificates() bool {
 	return h.lbCerts != nil && h.lbCertKeys != nil && h.certAuthority(h.certDefaultAuthority())
 }
 
-// Both add and claim take these locks in order. The provider lock protects
-// placement and edge capacity; the project lock spans all its locations.
+// Both add and claim take these locks in order. The zones lock keeps the reserved
+// names as they are read below, the provider lock protects placement and edge
+// capacity, and the project lock spans all its locations.
 func (h *Handler) admitFunctionDomain(ctx context.Context, d *functionDomain) error {
 	db := h.fns.DB()
+	if err := db.LockXactShared(ctx, FunctionDomainZonesLock); err != nil {
+		return err
+	}
 	if err := db.LockXact(ctx, FunctionDomainProviderLock+d.ServiceID); err != nil {
 		return err
 	}

@@ -4,9 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"net/netip"
-	"net/url"
 	"slices"
-	"strings"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -147,7 +145,7 @@ func (in *Installation) LocationProblems(old *Installation, all []Installation, 
 		}
 		where := location(owner, es.Name)
 		if es.IsRegistry() {
-			host := locationHost(str(cfg, "registry", "host"))
+			host := externalservice.EndpointHost(str(cfg, "registry", "host"))
 			if owner != in.ServiceID {
 				check(where, locationName{kind: "host", value: host})
 			} else if host != "" && slices.Contains(mine, locationName{"host", "spec.registry.host", host}) {
@@ -181,7 +179,7 @@ func (in *Installation) LocationProblems(old *Installation, all []Installation, 
 		}
 		for _, raw := range []string{es.S3Endpoint(), es.S3WebsiteEndpoint(), es.AdminAPIURL(), str(cfg, "sandbox", "domain"), str(cfg, "sandbox", "templateRegistry")} {
 			if raw != "" {
-				check(where, locationName{kind: "host", value: locationHost(raw)})
+				check(where, locationName{kind: "host", value: externalservice.EndpointHost(raw)})
 			}
 		}
 	}
@@ -190,18 +188,6 @@ func (in *Installation) LocationProblems(old *Installation, all []Installation, 
 }
 
 type locationName struct{ kind, field, value string }
-
-func locationHost(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if !strings.Contains(raw, "://") {
-		raw = "//" + raw
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
-}
 
 func installationNames(in *Installation) []locationName {
 	out := []locationName{{"installation", "installation name", in.Name}}
@@ -213,20 +199,20 @@ func installationNames(in *Installation) []locationName {
 	provider(" Databases")
 	if s := in.Spec.ObjectStore; s.enabled() {
 		provider(" Object Storage")
-		out = append(out, locationName{"host", "spec.objectStore.host", locationHost(s.Host)})
+		out = append(out, locationName{"host", "spec.objectStore.host", externalservice.EndpointHost(s.Host)})
 	}
 	if r := in.Spec.Registry; r.enabled() {
 		provider(" Registry")
-		out = append(out, locationName{"host", "spec.registry.host", locationHost(r.Host)})
+		out = append(out, locationName{"host", "spec.registry.host", externalservice.EndpointHost(r.Host)})
 	}
 	if v := in.Spec.Vault; v.enabled() {
 		provider(" Vault")
-		out = append(out, locationName{"host", "spec.vault.host", locationHost(v.Host)})
+		out = append(out, locationName{"host", "spec.vault.host", externalservice.EndpointHost(v.Host)})
 	}
 	if in.Spec.sandboxMode() != "" {
 		provider(" Sandboxes")
 		// Functions use the same wildcard and proxy. Neither the portal nor the seed API sources are exclusive.
-		out = append(out, locationName{"host", "spec.sandbox.domain", locationHost(in.Spec.Sandbox.Domain)})
+		out = append(out, locationName{"host", "spec.sandbox.domain", externalservice.EndpointHost(in.Spec.Sandbox.Domain)})
 	}
 	return out
 }

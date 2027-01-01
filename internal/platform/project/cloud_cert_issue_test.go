@@ -99,6 +99,9 @@ func TestCertificateAlarmsOf(t *testing.T) {
 		var got []string
 		for _, a := range certAlarmsOf(cert, c.order, c.places, now) {
 			got = append(got, strings.TrimPrefix(a.ID, "c/4/"))
+			if strings.Contains(a.Message, "ertificate web") == (c.madeFor != "") {
+				t.Errorf("%s: the certificate is named wrongly: %s", c.what, a.Message)
+			}
 		}
 		if strings.Join(got, " ") != c.want {
 			t.Errorf("%s: %v, want %q", c.what, got, c.want)

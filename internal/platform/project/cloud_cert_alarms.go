@@ -111,7 +111,8 @@ func certAlarmsOf(c *lbCertificate, o *acme.Order, places []lbCertPlace, now tim
 		if left := time.Duration(n) * day; c.NotAfter.Sub(now) > left || c.ACME != nil && left > c.NotAfter.Sub(c.NotBefore)/3 || c.ACME == nil && ended {
 			continue
 		}
-		msg := "Certificate " + c.Name + map[bool]string{false: " ends on ", true: " ended on "}[ended] + at(c.NotAfter)
+		called := c.called()
+		msg := strings.ToUpper(called[:1]) + called[1:] + map[bool]string{false: " ends on ", true: " ended on "}[ended] + at(c.NotAfter)
 		if c.ACME != nil {
 			msg += ", and the portal has not renewed it yet" + why
 		} else {
@@ -121,7 +122,7 @@ func certAlarmsOf(c *lbCertificate, o *acme.Order, places []lbCertPlace, now tim
 		break // the smallest number of days alone
 	}
 	if o != nil && c.ACME != nil && o.Since != nil && now.Sub(*o.Since) >= certFailingFor {
-		add("renewal", certAlarm{failed: true, Message: "The portal has been trying to renew certificate " + c.Name + " since " + at(*o.Since) + why + ". The one in use ends on " + at(c.NotAfter)})
+		add("renewal", certAlarm{failed: true, Message: "The portal has been trying to renew " + c.called() + " since " + at(*o.Since) + why + ". The one in use ends on " + at(c.NotAfter)})
 	}
 	for _, p := range places {
 		// The function edge publishes snapshots without acknowledging certificate versions.

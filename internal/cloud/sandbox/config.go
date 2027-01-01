@@ -31,6 +31,7 @@ const (
 	LabelService          = "proxcloud.io/service"
 	LabelManagedBy        = "app.kubernetes.io/managed-by"
 	ManagedByValue        = "proxcloud"
+	PlatformManagedBy     = "proxcloud-platform" // LabelManagedBy of what the platform installer makes
 	AnnotationDisplayName = "proxcloud.io/display-name"
 	AnnotationTemplate    = "proxcloud.io/template"
 	// LabelTenant selects the namespace into the cluster-wide egress guardrail (SB0 spike policy;

@@ -30,6 +30,15 @@ func (c lbCertificate) forFunctionDomain() bool {
 	return strings.HasPrefix(c.MadeFor, functionDomainCertOwner)
 }
 
+// called is the certificate in a sentence. One of a function's custom domain is not listed under Certificates, so the
+// customer knows it by the domain alone.
+func (c lbCertificate) called() string {
+	if c.forFunctionDomain() && c.ACME != nil {
+		return "the certificate of the custom domain " + strings.Join(c.ACME.Names, ", ") + " of a function"
+	}
+	return "certificate " + c.Name
+}
+
 // RegisterFunctionDomainCertificates lets the certificate service release these places. Only the edge pass publishes.
 func (h *Handler) RegisterFunctionDomainCertificates() {
 	h.SetCertificateWriter(functionDomainCertKind, CertificateWriter{Deliver: func(context.Context, CertificatePlace, CertificateVersion) (CertificateVersion, string, error) {
@@ -312,7 +321,7 @@ func (h *Handler) publishFunctionDomains(ctx context.Context, es *externalservic
 	kubeconfig := es.SandboxConfig().Kubeconfig
 	for range 3 {
 		read, cancel := context.WithTimeout(ctx, 4*time.Second)
-		rv, hasData, err := fs.DomainSnapshotVersionOf(read)
+		rv, hasData, err := fs.DomainSnapshotVersionOf(read, es.OwningInstallation())
 		cancel()
 		if err != nil {
 			return
