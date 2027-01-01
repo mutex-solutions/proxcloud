@@ -2,6 +2,7 @@ package org
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -20,6 +21,7 @@ type Repo struct {
 	roles    *pgdoc.Store
 	invites  *pgdoc.Store
 	access   *access.Store
+	users    *pgdoc.Store // the user package's, for dropInvitesOf
 	// The sso package's stores (it imports this one), for DeleteOrganization.
 	ssoProviders *pgdoc.Store
 	ssoDomains   *pgdoc.Store
@@ -43,6 +45,7 @@ func NewRepo(db *pgdoc.DB) *Repo {
 		roles:    db.C("roleDefinition"),
 		invites:  db.C("organizationInvite"),
 		access:   access.NewStore(db),
+		users:    db.C("users"),
 
 		ssoProviders: db.C("org_identity_provider"),
 		ssoDomains:   db.C("org_sso_domain"),
@@ -62,7 +65,7 @@ func (r *Repo) tables() []*pgdoc.Store {
 }
 
 func (r *Repo) orgTables() []*pgdoc.Store {
-	return []*pgdoc.Store{r.orgs, r.members, r.projects, r.roles, r.invites, r.ssoProviders, r.ssoDomains, r.ssoRetired,
+	return []*pgdoc.Store{r.orgs, r.members, r.projects, r.roles, r.invites, r.users, r.ssoProviders, r.ssoDomains, r.ssoRetired,
 		r.accessTokens, r.sandboxKeys, r.registryTokens}
 }
 
@@ -324,8 +327,29 @@ func (r *Repo) FindRoleByOrgAndName(ctx context.Context, orgID, name string) (*R
 	return &role, nil
 }
 
-func (r *Repo) ExistsRoleByOrgAndName(ctx context.Context, orgID, name string) (bool, error) {
-	return r.roles.Exists(ctx, pgdoc.M{"organizationId": orgID, "name": name})
+// RequireFreeRoleName refuses the name of a new custom role that a role of the organization has, or that a member or a
+// pending invitation still carries from a role deleted since: a member holds a role by its name, so the new role would be
+// theirs without anybody giving it to them. Call it under the member lock, with the write.
+func (r *Repo) RequireFreeRoleName(ctx context.Context, orgID, name string) error {
+	exists, err := r.roles.Exists(ctx, pgdoc.M{"organizationId": orgID, "name": name})
+	if err != nil {
+		return err
+	}
+	if exists {
+		return httpx.BadRequest("A role with name '" + name + "' already exists in this organization")
+	}
+	members, err := r.Members(ctx, orgID)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(members, func(m Member) bool { return m.Role() == name }) {
+		return httpx.BadRequest("Members of this organization still have the deleted role '" + name + "'. Give them another role first, or choose another name")
+	}
+	invited, err := r.invites.Exists(ctx, pendingInvites(pgdoc.M{"organizationId": orgID, "role": name}))
+	if err == nil && invited {
+		err = httpx.BadRequest("Pending invitations of this organization still have the deleted role '" + name + "'. Revoke them first, or choose another name")
+	}
+	return err
 }
 
 func (r *Repo) RolesByOrg(ctx context.Context, orgID string) ([]Role, error) {

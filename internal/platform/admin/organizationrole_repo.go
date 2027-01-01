@@ -1,8 +1,7 @@
 package admin
 
-// organizationrole_repo.go holds the OrganizationRole-specific repo methods the generic crud.go
-// helpers do not cover: list-by-organization and the exists-by-org+name uniqueness check (an EXACT
-// match — the name is already upper-cased by the caller before the check).
+// organizationrole_repo.go holds the OrganizationRole-specific repo method the generic crud.go
+// helpers do not cover: list-by-organization.
 
 import (
 	"context"
@@ -19,11 +18,4 @@ func (r *Repo) OrganizationRolesByOrganization(ctx context.Context, organization
 		return nil, err
 	}
 	return out, nil
-}
-
-// OrganizationRoleExistsByName reports true
-// when a role with the exact (organizationId, name) pair exists. The name is matched
-// literally (case-sensitive) because the caller upper-cases it before calling.
-func (r *Repo) OrganizationRoleExistsByName(ctx context.Context, organizationID, name string) (bool, error) {
-	return r.c(organizationRoleCollection).Exists(ctx, pgdoc.M{"organizationId": organizationID, "name": name})
 }

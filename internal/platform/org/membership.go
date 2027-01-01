@@ -94,7 +94,7 @@ func (r *Repo) createFor(ctx context.Context, sub string, fn func(ctx context.Co
 
 // ensureTables makes the tables a membership write touches, once per Repo. A store creates its
 // table on first use, but not inside a transaction (a failed statement aborts it), and every
-// membership write is one.
+// membership write is one. Tables made in a caller's transaction go with it when it rolls back, so that is not remembered.
 func (r *Repo) ensureTables(ctx context.Context) error {
 	r.tablesMu.Lock()
 	defer r.tablesMu.Unlock()
@@ -106,7 +106,6 @@ func (r *Repo) ensureTables(ctx context.Context) error {
 			return err
 		}
 	}
-	// A caller's transaction may still roll back the CREATEs, for example on a failed user deletion.
 	r.tablesOK = pgdoc.RejectInheritedTransaction(ctx) == nil
 	return nil
 }
@@ -195,7 +194,7 @@ func RememberRegistryUse(ctx context.Context, tokens *pgdoc.Store, projectID, re
 	return tokens.Upsert(ctx, "revoked/"+projectID+"/"+registryID, row)
 }
 
-// AddMember makes sub a member. Someone who is not a member holds nothing in the organization's
+// AddMember makes sub a member, which uses up the organization's invitations of their address. Someone who is not a member holds nothing in the organization's
 // projects, so a project membership or token left from an earlier time in the organization is dropped
 // in the same transaction: a person who comes back starts from the projects they are given now, not
 // from the project OWNER they once were.
@@ -209,6 +208,9 @@ func (r *Repo) AddMemberJoined(ctx context.Context, orgID, sub, role string, j *
 	m := &Member{OrganizationID: orgID, Sub: sub, Roles: []string{role}, Joined: j, CreatedAt: &now, UpdatedAt: &now}
 	err := r.InOrganization(ctx, orgID, func(ctx context.Context) error {
 		if err := r.DropProjectMemberships(ctx, orgID, sub); err != nil {
+			return err
+		}
+		if err := r.dropInvitesOf(ctx, orgID, sub); err != nil {
 			return err
 		}
 		id, err := r.members.InsertOne(ctx, m)
@@ -406,7 +408,8 @@ func (r *Repo) RemoveMember(ctx context.Context, orgID, sub string) error {
 
 // RemoveMemberChecked removes sub from the organization and, in the same transaction, from every
 // project of the organization, with their tokens for it: a project membership must not outlive the
-// organization membership it came with. It answers the membership as it was, nil when sub was not a member; the project
+// organization membership it came with. The organization's pending invitations of their address go too, so that only a
+// new one brings them back. It answers the membership as it was, nil when sub was not a member; the project
 // memberships are dropped in that case too, which clears what an earlier removal left behind. The
 // only owner cannot be removed (ErrLastOwner).
 func (r *Repo) RemoveMemberChecked(ctx context.Context, orgID, sub string, check MemberCheck) (*Member, error) {
@@ -428,7 +431,7 @@ func (r *Repo) RemoveMemberChecked(ctx context.Context, orgID, sub string, check
 	return was, nil
 }
 
-// removeOrgMembership removes just the organization membership under the caller's member lock.
+// removeOrgMembership removes the organization membership, and the invitations that would bring the person back, under the caller's member lock.
 // Both callers drop grants after project rows and tokens, in the same order as project.Repo.Delete.
 func (r *Repo) removeOrgMembership(ctx context.Context, orgID, sub string, check MemberCheck) (*Member, error) {
 	m, err := r.FindMember(ctx, orgID, sub)
@@ -443,8 +446,10 @@ func (r *Repo) removeOrgMembership(ctx context.Context, orgID, sub string, check
 	if err := r.keepsAnOwner(ctx, orgID, m); err != nil {
 		return nil, err
 	}
-	_, err = r.members.DeleteOne(ctx, pgdoc.M{"organizationId": orgID, "sub": sub})
-	return m, err
+	if _, err := r.members.DeleteOne(ctx, pgdoc.M{"organizationId": orgID, "sub": sub}); err != nil {
+		return nil, err
+	}
+	return m, r.dropInvitesOf(ctx, orgID, sub)
 }
 
 // OnlyOwnerOf returns an organization sub is the only owner of, nil when there is none: LeaveAll refuses such a sub

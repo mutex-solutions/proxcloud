@@ -504,7 +504,7 @@ func TestSSORoleGrantsWithinOwn(t *testing.T) {
 	f := newAuthzFixture(t)
 	e := newSSOEnvOn(t, f.db)
 	sso.NewHandler(e.svc, f.orgPolicy, e.users, ssoIssuer, nil).Routes(f.router)
-	id := f.org("Acme", map[string]string{"owner": rbac.RoleOwner, "editor": "ROLES"})
+	id := f.org("Acme", map[string]string{"owner": rbac.RoleOwner})
 	path := "/organizations/" + id
 	for _, role := range []string{
 		`{"name":"ROLES","permissions":["organization:manage_roles","organization:read"]}`,
@@ -512,6 +512,10 @@ func TestSSORoleGrantsWithinOwn(t *testing.T) {
 		`{"name":"AUDITOR","permissions":["organization:audit"]}`,
 	} {
 		f.want("owner", http.MethodPost, path+"/roles", role, 200)
+	}
+	f.person("editor")
+	if _, err := f.orgs.AddMember(t.Context(), id, "editor", "ROLES"); err != nil {
+		t.Fatal(err)
 	}
 	path += "/sso"
 	base := `{"protocol":"oidc","discoveryUrl":"` + e.kc.URL + `/x/.well-known/openid-configuration","clientId":"c","clientSecret":"s","enabled":true,"autoProvision":true,`

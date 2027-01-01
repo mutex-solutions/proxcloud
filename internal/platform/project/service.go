@@ -903,7 +903,7 @@ func (s *Service) MoveToOrganization(ctx context.Context, p *Project, targetOrgI
 }
 
 func (s *Service) moveToOrganization(ctx context.Context, p *Project, targetOrgID, moverSub, expect string) error {
-	members, err := s.orgRepo.Members(ctx, targetOrgID)
+	roleIn, err := rolesIn(ctx, s.orgRepo, targetOrgID)
 	if err != nil {
 		return err
 	}
@@ -916,13 +916,39 @@ func (s *Service) moveToOrganization(ctx context.Context, p *Project, targetOrgI
 		return errProjectChanged
 	}
 	p.Memberships = stored.Memberships
+	sourceOrg := p.OrganizationID
+	p.Memberships = membershipsAfterMove(p.Memberships, roleIn, moverSub)
+	p.OrganizationID = targetOrgID
+	p.BillingProfileID = ""
+	ok, err := s.repo.MoveIfStatus(ctx, p, sourceOrg, expect)
+	if err == nil && !ok {
+		return errProjectChanged
+	}
+	if err == nil && sourceOrg != targetOrgID {
+		return leaveOrganization(ctx, s.repo.col.DB(), s.orgRepo, p.ID, sourceOrg, targetOrgID, roleIn, audit.ClientUserEvent(moverSub, moverSub))
+	}
+	return err
+}
+
+// rolesIn is the role of each member of the organization, by sub.
+func rolesIn(ctx context.Context, orgs *org.Repo, orgID string) (map[string]string, error) {
+	members, err := orgs.Members(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
 	roleIn := make(map[string]string, len(members))
 	for i := range members {
 		roleIn[members[i].Sub] = members[i].Role()
 	}
-	kept := make([]Membership, 0, len(p.Memberships)+1)
+	return roleIn, nil
+}
+
+// membershipsAfterMove is what a project's memberships become in an organization with the members roleIn
+// (MoveToOrganization). moverSub is "" for an operator, who is no member.
+func membershipsAfterMove(ms []Membership, roleIn map[string]string, moverSub string) []Membership {
+	kept := make([]Membership, 0, len(ms)+1)
 	moverKept := false
-	for _, m := range p.Memberships {
+	for _, m := range ms {
 		orgRole, ok := roleIn[m.Sub]
 		if !ok {
 			continue
@@ -936,23 +962,37 @@ func (s *Service) moveToOrganization(ctx context.Context, p *Project, targetOrgI
 	if orgRole, ok := roleIn[moverSub]; ok && !moverKept {
 		kept = append(kept, Membership{Sub: moverSub, Role: mapRole(orgRole)})
 	}
-	sourceOrg := p.OrganizationID
-	p.Memberships = kept
-	p.OrganizationID = targetOrgID
-	p.BillingProfileID = ""
-	ok, err := s.repo.MoveIfStatus(ctx, p, sourceOrg, expect)
-	if err == nil && !ok {
+	return kept
+}
+
+// leaveOrganization ends what the project held through the organization it left: the credentials of everybody who is not in
+// the new one, also of somebody who reached the project through their role in the old organization alone, the Vault's owner
+// and the service accounts.
+func leaveOrganization(ctx context.Context, db *pgdoc.DB, orgs *org.Repo, projectID, from, to string, roleIn map[string]string, ev audit.AuditEvent) error {
+	if err := orgs.EndProjectCredentials(ctx, pgdoc.M{"$nin": slices.Collect(maps.Keys(roleIn))}, projectID); err != nil {
+		return err
+	}
+	if err := MoveVaultOwner(ctx, db, projectID, from, to); err != nil {
+		return err
+	}
+	return DisableServiceAccounts(ctx, db, projectID, from, ev)
+}
+
+// SettleOperatorMove brings a project that the operator console has just written into the organization to in line with it,
+// by the rules of MoveToOrganization with no mover. It runs in the transaction of that write, under both organizations' locks.
+func SettleOperatorMove(ctx context.Context, db *pgdoc.DB, orgs *org.Repo, projectID, from, to string, ev audit.AuditEvent) error {
+	roleIn, err := rolesIn(ctx, orgs, to)
+	if err != nil {
+		return err
+	}
+	var p Project
+	if found, err := db.C("project").GetForUpdate(ctx, projectID, &p); err != nil {
+		return err
+	} else if !found {
 		return errProjectChanged
 	}
-	if err == nil && sourceOrg != targetOrgID {
-		// Also of somebody who reached the project through their role in the source organization alone.
-		if err := s.orgRepo.EndProjectCredentials(ctx, pgdoc.M{"$nin": slices.Collect(maps.Keys(roleIn))}, p.ID); err != nil {
-			return err
-		}
-		if err := MoveVaultOwner(ctx, s.repo.col.DB(), p.ID, sourceOrg, targetOrgID); err != nil {
-			return err
-		}
-		return DisableServiceAccounts(ctx, s.repo.col.DB(), p.ID, sourceOrg, audit.ClientUserEvent(moverSub, moverSub))
+	if _, err := db.C("project").SetByID(ctx, projectID, pgdoc.M{"memberships": membershipsAfterMove(p.Memberships, roleIn, "")}, nil); err != nil {
+		return err
 	}
-	return err
+	return leaveOrganization(ctx, db, orgs, projectID, from, to, roleIn, ev)
 }

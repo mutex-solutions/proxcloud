@@ -2,6 +2,7 @@ package org
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"time"
@@ -22,6 +23,9 @@ import (
 // The person joins when an account whose address the identity provider has verified as the invited
 // one (user.MayTakeInvitation) accepts it before it expires. The operator console's add
 // (admin.organizationAddMember) still adds directly.
+
+// errNoInvite answers for an invitation that was revoked, used up, has expired or never was.
+var errNoInvite = httpx.NotFound("Organization invite not found")
 
 // inviteTTL is how long an organization invitation can be accepted.
 const inviteTTL = 7 * 24 * time.Hour
@@ -50,15 +54,55 @@ func (h *Handler) SetInviteMail(n Notifier, uiBaseURL string) { h.notifier, h.ui
 // decline), here and for project invitations.
 const InviteLookupsPerMinute = 30
 
+// InvitesPerMinute bounds the invitations of one kind that an account sends, and InvitesPerAddress those it sends to one
+// address in an hour.
+const (
+	InvitesPerMinute  = 20
+	InvitesPerAddress = 10
+)
+
+// InviteLimiter bounds the invitations, and with them the mail, that one account sends. The project invitations have one
+// of their own. Like every httpx.Limiter it counts per API replica.
+type InviteLimiter struct{ sender, address *httpx.Limiter }
+
+func NewInviteLimiter() *InviteLimiter {
+	return &InviteLimiter{sender: httpx.NewLimiter(InvitesPerMinute), address: httpx.NewLimiterPer(InvitesPerAddress, time.Hour)}
+}
+
+// Allow counts one invitation of email by sub and answers 429 past a limit. An address that no account can have is a 400
+// and not counted: the limiter keeps each address in memory.
+func (l *InviteLimiter) Allow(sub, email string) error {
+	if len(email) > user.MaxAddress {
+		return httpx.BadRequest(fmt.Sprintf("email is longer than %d bytes", user.MaxAddress))
+	}
+	if !l.sender.Allow(sub) {
+		return httpx.NewError(http.StatusTooManyRequests, http.StatusTooManyRequests, "You sent many invitations in a short time. Try again in a minute.")
+	}
+	if !l.address.Allow(sub + " " + email) {
+		return httpx.NewError(http.StatusTooManyRequests, http.StatusTooManyRequests,
+			"You invited this address many times within an hour. Copy the link of its pending invitation, or try again later.")
+	}
+	return nil
+}
+
 func pendingInvites(f pgdoc.M) pgdoc.M {
 	f["expiresAt"] = pgdoc.M{"$gt": time.Now().UTC()}
 	return f
 }
 
 // saveInvite stores inv in place of the organization's earlier invitations of the same address and
-// drops the lapsed ones.
-func (r *Repo) saveInvite(ctx context.Context, inv *Invite) error {
+// drops the lapsed ones. mayRevoke decides about each pending one that it replaces.
+func (r *Repo) saveInvite(ctx context.Context, inv *Invite, mayRevoke func(ctx context.Context, old *Invite) error) error {
 	return r.InOrganization(ctx, inv.OrganizationID, func(ctx context.Context) error {
+		var old []Invite
+		if err := r.invites.Find(ctx, pendingInvites(pgdoc.M{"organizationId": inv.OrganizationID, "email": inv.Email}), &old); err != nil {
+			return err
+		}
+		for i := range old {
+			if err := mayRevoke(ctx, &old[i]); err != nil {
+				return err
+			}
+		}
 		if _, err := r.invites.DeleteMany(ctx, pgdoc.M{"$or": []pgdoc.M{
 			{"expiresAt": pgdoc.M{"$lte": time.Now().UTC()}},
 			{"organizationId": inv.OrganizationID, "email": inv.Email},
@@ -123,6 +167,16 @@ func (r *Repo) invitesFor(ctx context.Context, email string) ([]Invite, error) {
 func (r *Repo) deleteInvites(ctx context.Context, orgID, email string) error {
 	_, err := r.invites.DeleteMany(ctx, pgdoc.M{"organizationId": orgID, "email": email})
 	return err
+}
+
+// dropInvitesOf deletes the organization's invitations that sub may take: they are for somebody who is not a member
+// yet, and must not bring back one who was removed.
+func (r *Repo) dropInvitesOf(ctx context.Context, orgID, sub string) error {
+	var u user.User
+	if found, err := r.users.FindOne(ctx, pgdoc.M{"sub": sub}, &u); err != nil || !found || u.MayTakeInvitation(u.InvitationEmail(), orgID) != nil {
+		return err
+	}
+	return r.deleteInvites(ctx, orgID, u.InvitationEmail())
 }
 
 // ProjectIDsInOrg keeps the ids that are projects of the organization now. nil stays nil: every
@@ -200,7 +254,8 @@ func (h *Handler) sendInvite(ctx context.Context, o *Organization, inv *Invite) 
 
 // invite is POST /organizations/{id}/member {email, role, projectIds}: 202 with the invitation. What
 // the answer holds comes from the request and the clock only, so it is the same for a registered
-// address and an unknown one.
+// address and an unknown one. Replacing a pending invitation takes what revoking it takes (403), and InviteLimiter bounds
+// how many one account sends (429).
 func (h *Handler) invite(w http.ResponseWriter, r *http.Request, u *user.User, orgID, email, role string, projectIDs []string) {
 	ctx := r.Context()
 	if err := h.mayGrant(ctx, u.Sub, orgID, role); err != nil {
@@ -232,7 +287,13 @@ func (h *Handler) invite(w http.ResponseWriter, r *http.Request, u *user.User, o
 	}
 	inv := &Invite{OrganizationID: orgID, Email: email, Role: role, ProjectIDs: projectIDs, Token: uuid.NewString(),
 		InvitedBy: u.Sub, ExpiresAt: time.Now().UTC().Add(inviteTTL)}
-	if err := h.repo.saveInvite(ctx, inv); err != nil {
+	if err := h.sends.Allow(u.Sub, email); err != nil {
+		h.fail(w, err)
+		return
+	}
+	if err := h.repo.saveInvite(ctx, inv, func(ctx context.Context, old *Invite) error {
+		return h.policy.requireRoleChange(ctx, u.Sub, orgID, old.Role, true)
+	}); err != nil {
 		h.fail(w, err)
 		return
 	}
@@ -308,16 +369,21 @@ func (h *Handler) revokeInvite(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	var inv Invite
-	found, err := h.repo.invites.FindOne(ctx, pendingInvites(pgdoc.M{"_id": chi.URLParam(r, "inviteId"), "organizationId": orgID}), &inv)
-	if err == nil && !found {
-		err = httpx.NotFound("Organization invite not found")
-	}
-	if err == nil {
-		err = h.policy.requireRoleChange(ctx, u.Sub, orgID, inv.Role, true)
-	}
-	if err == nil {
+	// Under the lock that an accept takes: either the person has joined and there is nothing to revoke, or nobody joins.
+	err := h.repo.InOrganization(ctx, orgID, func(ctx context.Context) error {
+		found, err := h.repo.invites.FindOne(ctx, pendingInvites(pgdoc.M{"_id": chi.URLParam(r, "inviteId"), "organizationId": orgID}), &inv)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return errNoInvite
+		}
+		if err := h.policy.requireRoleChange(ctx, u.Sub, orgID, inv.Role, true); err != nil {
+			return err
+		}
 		_, err = h.repo.invites.DeleteByID(ctx, inv.ID)
-	}
+		return err
+	})
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -390,53 +456,24 @@ func (h *Handler) acceptInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if inv == nil {
-		h.fail(w, httpx.NotFound("Organization invite not found"))
+		h.fail(w, errNoInvite)
 		return
 	}
 	orgID := inv.OrganizationID
-	// An invitation does not outlive its sender's right to give the role.
-	if err := h.mayGrant(ctx, inv.InvitedBy, orgID, inv.Role); err != nil {
-		if !httpx.IsAccessUnchecked(err) { // a right that could not be read is not a no
-			err = httpx.Forbidden("Whoever sent this invitation can no longer give this role. Ask for a new invitation.")
+	var meta map[string]any
+	// The invitation is read again under the member lock, which a revoke, a new invitation and a removal take too, and the
+	// membership is written with its deletion: all of it or nothing.
+	err := h.repo.InOrganization(ctx, orgID, func(ctx context.Context) (err error) {
+		if inv, err = h.repo.PendingInvite(ctx, inv.Token); err != nil {
+			return httpx.AccessUnchecked(err)
 		}
-		h.fail(w, err)
-		return
-	}
-	method := user.SignInMethod(httpx.RC(ctx))
-	meta := MemberSnapshot(u.Sub, u, "role", inv.Role, "signInMethod", method, "invitedBy", inv.InvitedBy)
-	m, err := h.repo.FindMember(ctx, orgID, u.Sub)
+		if inv == nil {
+			return errNoInvite
+		}
+		meta, err = h.join(ctx, u, inv)
+		return err
+	})
 	if err != nil {
-		h.fail(w, httpx.AccessUnchecked(err))
-		return
-	}
-	if m == nil {
-		if err := h.repo.RequireRoleEnabled(ctx, inv.Role); err != nil {
-			h.fail(w, err)
-			return
-		}
-		// A project that was deleted since, or that the sender no longer sees, is left out, not an error the invitee cannot
-		// fix. Read before the membership is written: a second try would find a member and give no project.
-		ids, err := h.policy.VisibleProjectIDs(ctx, inv.InvitedBy, orgID, inv.ProjectIDs)
-		if err != nil {
-			h.fail(w, err)
-			return
-		}
-		joined := &Joined{Invitation: "organization", Method: method, InvitedBy: inv.InvitedBy, At: time.Now().UTC()}
-		if _, err := h.repo.AddMemberJoined(ctx, orgID, u.Sub, inv.Role, joined); err != nil {
-			h.fail(w, err)
-			return
-		}
-		if h.projectMembers != nil {
-			if len(ids) > 0 {
-				meta["projectIds"] = ids
-			}
-			if err := h.projectMembers.AddMemberToOrgProjects(ctx, orgID, u.Sub, ids); err != nil {
-				h.fail(w, err)
-				return
-			}
-		}
-	}
-	if err := h.repo.deleteInvites(ctx, orgID, inv.Email); err != nil {
 		h.fail(w, err)
 		return
 	}
@@ -445,8 +482,49 @@ func (h *Handler) acceptInvite(w http.ResponseWriter, r *http.Request) {
 	httpx.Accepted(w)
 }
 
-// declineInvite is POST /organization-invites/decline/{token}: the invitation is deleted. 202 also
-// when there is none.
+// join makes u a member on inv and uses the invitation up, in the caller's transaction. It answers the audit metadata.
+func (h *Handler) join(ctx context.Context, u *user.User, inv *Invite) (map[string]any, error) {
+	orgID := inv.OrganizationID
+	// An invitation does not outlive its sender's right to give the role.
+	if err := h.mayGrant(ctx, inv.InvitedBy, orgID, inv.Role); err != nil {
+		if !httpx.IsAccessUnchecked(err) { // a right that could not be read is not a no
+			err = httpx.Forbidden("Whoever sent this invitation can no longer give this role. Ask for a new invitation.")
+		}
+		return nil, err
+	}
+	method := user.SignInMethod(httpx.RC(ctx))
+	meta := MemberSnapshot(u.Sub, u, "role", inv.Role, "signInMethod", method, "invitedBy", inv.InvitedBy)
+	m, err := h.repo.FindMember(ctx, orgID, u.Sub)
+	if err != nil {
+		return nil, httpx.AccessUnchecked(err)
+	}
+	if m == nil {
+		if err := h.repo.RequireRoleEnabled(ctx, inv.Role); err != nil {
+			return nil, err
+		}
+		// A project that was deleted since, or that the sender no longer sees, is left out, not an error the invitee cannot fix.
+		ids, err := h.policy.VisibleProjectIDs(ctx, inv.InvitedBy, orgID, inv.ProjectIDs)
+		if err != nil {
+			return nil, err
+		}
+		joined := &Joined{Invitation: "organization", Method: method, InvitedBy: inv.InvitedBy, At: time.Now().UTC()}
+		if _, err := h.repo.AddMemberJoined(ctx, orgID, u.Sub, inv.Role, joined); err != nil {
+			return nil, err
+		}
+		if h.projectMembers != nil {
+			if len(ids) > 0 {
+				meta["projectIds"] = ids
+			}
+			if err := h.projectMembers.AddMemberToOrgProjects(ctx, orgID, u.Sub, ids); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return meta, h.repo.deleteInvites(ctx, orgID, inv.Email)
+}
+
+// declineInvite is POST /organization-invites/decline/{token}: this invitation is deleted, and not one that
+// has replaced it meanwhile. 202 also when there is none.
 func (h *Handler) declineInvite(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {
@@ -456,11 +534,18 @@ func (h *Handler) declineInvite(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	declined := false
 	if inv != nil {
-		if err := h.repo.deleteInvites(r.Context(), inv.OrganizationID, inv.Email); err != nil {
+		// Under the lock that an accept takes: either the person has joined and there is nothing to decline, or nobody joins.
+		if err := h.repo.memberTx(r.Context(), inv.OrganizationID, func(ctx context.Context) (err error) {
+			declined, err = h.repo.invites.DeleteByID(ctx, inv.ID)
+			return err
+		}); err != nil {
 			h.fail(w, err)
 			return
 		}
+	}
+	if declined {
 		o, _ := h.svc.GetOrganization(r.Context(), inv.OrganizationID)
 		h.memberAudit(u, o, inv.OrganizationID, audit.ActionRevokeInvite,
 			map[string]any{"invitedEmail": inv.Email, "role": inv.Role, "declined": true})

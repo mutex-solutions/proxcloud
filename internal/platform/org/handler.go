@@ -24,6 +24,7 @@ type Handler struct {
 	notifier       Notifier // invitation mail; nil sends none (SetInviteMail)
 	uiBaseURL      string
 	tokens         *httpx.Limiter // invitation token lookups per account
+	sends          *InviteLimiter
 }
 
 // ProjectMemberAdder propagates a new organization member onto the org's projects.
@@ -34,7 +35,7 @@ type ProjectMemberAdder interface {
 }
 
 func NewHandler(svc *Service, policy *Policy, repo *Repo, users *user.Repo, a *audit.Service) *Handler {
-	return &Handler{svc: svc, policy: policy, repo: repo, users: users, audit: a, tokens: httpx.NewLimiter(InviteLookupsPerMinute)}
+	return &Handler{svc: svc, policy: policy, repo: repo, users: users, audit: a, tokens: httpx.NewLimiter(InviteLookupsPerMinute), sends: NewInviteLimiter()}
 }
 
 // SetProjectMemberAdder wires the project-membership propagation (called from main.go after the

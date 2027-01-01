@@ -489,7 +489,8 @@ These rules keep the organization and the project role in step
   (`DELETE /organizations/{id}/member/{sub}`, and the operator and Admin API removals)
   deletes their memberships of the organization's projects in the same transaction, and
   the project tokens, sandbox keys and registry tokens that act as them there
-  (`org.Repo.EndProjectCredentials`). Removing them from one project, also by the operator,
+  (`org.Repo.EndProjectCredentials`). The organization's pending invitations of their proven
+  address go too: a new one brings them back. Removing them from one project, also by the operator,
   or moving the project to an organization they are not in, does so for that project. A
   token left from before v0.20.0 is deleted when its person is added again, so it does
   not come back to life. What a service account, a cluster or a build holds stays.
@@ -498,6 +499,10 @@ These rules keep the organization and the project role in step
   earlier time in the organization is dropped before the projects asked for are given,
   on the customer console and on the operator's add (`POST /admin/organizations/{id}/member`,
   which gives no project).
+- **A project that moves follows its new organization.** The customer's move and the operator's
+  (`PUT /admin/project/{id}`) drop the memberships of people who are not in the new organization, with
+  the credentials above, and leave project `OWNER` only to an `OWNER` or `ADMIN` of it; anybody else
+  becomes a `MEMBER`. An operator becomes no member of the project.
 - **Each change is in the audit log.** Adding or removing a member, changing a role,
   sending, accepting, declining or revoking an invitation, for an organization or a
   project, writes an event with the actor and, in `resourceMetadata`, the person
@@ -515,6 +520,10 @@ These rules keep the organization and the project role in step
   an explicit grant is reset as well; an owner or admin grants it again where wanted.
   Taking permissions out of a custom role, or deleting the role, does the same to every
   member who holds it, also when an operator does it.
+- **A new custom role starts with no holder.** Members and invitations name their role. Deleting a
+  role leaves its name on them, where it grants nothing, so a new role cannot take a name that a
+  member or a pending invitation still has: `400` on the customer's and the operator's create
+  (`org.Repo.RequireFreeRoleName`). Give those members another role and revoke those invitations first.
 - **`OWNER` belongs to owners.** Only an `OWNER` grants the `OWNER` role, changes the
   role of an `OWNER`, or removes one. An organization keeps at least one `OWNER`: the
   last one can be neither removed nor demoted, on every path (`400`; the Admin API
@@ -663,7 +672,11 @@ Only an account whose address the identity
 provider has verified as the invited one sees and accepts it, within 7 days. Holders of
 `organization:manage_members` list the pending ones and revoke one (`GET` and `DELETE
 /organizations/{id}/invites`); revoking an invitation takes what removing a member with its
-role takes, and a revoked token admits nobody. The operator
+role takes, and a revoked token admits nobody: an accept reads the invitation again under the
+organization's member lock, which a revoke takes too, and writes the membership and the end of the
+invitation together. A new invitation replaces the pending one of the same address, which takes the
+right to revoke that one (`403` otherwise). Somebody who becomes a member another way uses the
+organization's invitations of their address up. The operator
 console's and the Admin API's member add still add an account directly. Members added
 without consent before this remain, so what an organization can do to a member is still
 bounded by the SSO rule below.
@@ -697,6 +710,9 @@ bounded by the SSO rule below.
   Keycloak 26.8.4, with its own reset flow or ProxCloud's. An account looks up at
   most 30 invitation tokens a minute (get, accept, decline, per kind and per API replica), then
   `429`.
+- One account sends at most 20 invitations a minute and 10 an hour to one address, per kind and per
+  API replica (`org.InviteLimiter`), then `429`: nothing is stored and no mail goes out. Invitations
+  from the operator console do not count.
 - The membership is on the account's `sub`, so it holds for every sign-in method linked later.
   The accept records how the account signed in, in the audit event (`signInMethod`,
   `invitedBy`) and on the new organization membership (`joined`: kind, method, sender, time),

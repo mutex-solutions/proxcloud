@@ -177,6 +177,7 @@ type Handler struct {
 	// real project policy is built from orgRepo in authz(); tests inject a fake.
 	authorizer projectAuthorizer
 	tokens     *httpx.Limiter // invitation token lookups per account
+	sends      *org.InviteLimiter
 	// outsideSSO reports whether an organization requires SSO and an address is outside its verified
 	// domains (sso.Service.OutsideRequiredSSO); nil without per-organization SSO.
 	outsideSSO func(ctx context.Context, orgID, email string) (bool, error)
@@ -237,7 +238,7 @@ func (h *Handler) mayInvite(ctx context.Context, sub string, proj *project.Proje
 
 func NewHandler(repo *Repo, users *user.Repo, projectSvc *project.Service, orgRepo *org.Repo, a *audit.Service, notifier Notifier, uiBaseURL string) *Handler {
 	return &Handler{repo: repo, users: users, projectSvc: projectSvc, orgRepo: orgRepo, audit: a, notifier: notifier, uiBaseURL: uiBaseURL,
-		tokens: httpx.NewLimiter(org.InviteLookupsPerMinute)}
+		tokens: httpx.NewLimiter(org.InviteLookupsPerMinute), sends: org.NewInviteLimiter()}
 }
 
 // inviteDocID renders the raw _id as the id string for the audit event.
@@ -284,7 +285,7 @@ func (h *Handler) Routes(r chi.Router) {
 // project-by-id 404, already-a-member 400 ("User is already added to project"), then save
 // {email, projectId, token: UUID, expiresAt: +24h}, send the "send_invite_to_project" mail with
 // the join-project deep link, and audit INVITE (resourceMetadata.invitedEmail). The caller must
-// hold what mayInvite asks on the target project. 202 Accepted, with
+// hold what mayInvite asks on the target project, and stay within org.InviteLimiter (429). 202 Accepted, with
 // the invitation as the list route shows it, link included: on a site that sends no mail that is
 // the only place the inviter gets the link from.
 func (h *Handler) invite(w http.ResponseWriter, r *http.Request) {
@@ -314,6 +315,10 @@ func (h *Handler) invite(w http.ResponseWriter, r *http.Request) {
 	}
 	if email == "" {
 		httpx.WriteError(w, httpx.BadRequest("email is required"))
+		return
+	}
+	if err := h.sends.Allow(u.Sub, email); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 	inv, err := h.createInvite(r.Context(), u, email, req.ProjectID, false)
