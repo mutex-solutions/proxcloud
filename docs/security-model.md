@@ -42,11 +42,19 @@ To report a vulnerability, follow the [security policy](../SECURITY.md).
   required**. Tenant-facing service endpoints and external routes must be configured separately.
   See [Tenant network isolation](architecture/c4/c4-code.md#c41-tenant-network-isolation) and
   [provider networking](cloud-integration.md#tenancy-the-pool-is-the-boundary-the-platform-db-decides-the-rest).
+- **Networks with the customer's own gateway.** Off by default. When the operator allows them, a customer's server routes a
+  private network, and the address filter on its private card is open. What then separates customers is a set of nftables
+  rules that the operator installs **on every Proxmox node**, and on each node that joins later. Without them, such a gateway
+  can open a way to another customer's servers. ProxCloud cannot check the rules from outside; the script has a `check` for
+  each node. See [Networks with the customer's own gateway](cloud-integration.md#networks-with-the-customers-own-gateway).
 
 The Proxmox datacenter firewall must be on and all participating nodes must use the nftables firewall.
 ProxCloud checks this at provider setup and on sync. A failure is an alert, not an automatic block
 on tenant operations; a passing check does not test packet delivery. Verify the site's routes, allowed
 endpoints and firewall behavior before opening access or after changing those controls.
+
+Before starting a customer's gateway server, including after a restore or rollback, the portal checks and repairs
+its firewall rules and private address filter and refuses the start if it cannot verify them.
 
 Tenant Kubernetes workers are an exception to per-VM protection: they have no Proxmox VM
 firewall or address filter unless the operator protects the cluster or turns on the provider's
@@ -82,6 +90,10 @@ sandboxes, vCPU, memory and GPU; Kubernetes namespace quotas backstop concurrent
 and [sandbox egress controls](managed-sandbox.md#10-abuse-controls-sb10) reduce contention and abuse,
 but shared hosts still share storage, network and other capacity. Quotas do not guarantee performance
 isolation or replace capacity planning.
+
+All servers of a Proxmox node share its table of known connections (`nf_conntrack_max`). One server can fill it, and new
+connections of other servers on that node then fail. A customer's own gateway can do this as any other server can. ProxCloud
+sets no limit per server or network: this risk is accepted, so watch `nf_conntrack_count` on the nodes.
 
 ## Before accepting outside tenants
 

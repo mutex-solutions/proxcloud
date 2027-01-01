@@ -5,7 +5,7 @@
 // keyName / adminPass / userData / securityGroupNames / rootVolume:{sizeGiB,type} / dataVolumes:[{sizeGiB,type}].
 import { useEffect, useId, useMemo, useRef, useState } from "react"
 import { isValidServerName, SERVER_NAME_RULE } from "@/lib/server-name"
-import { Link, useNavigate } from "react-router-dom"
+import { Link, useNavigate, useSearchParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { Check, CircleAlert, CircleCheck, HardDrive, Plus, Server, Trash2 } from "lucide-react"
@@ -28,7 +28,7 @@ import { createOnce } from "@/lib/create-key"
 import { useCustomerMedia, useMediaCapabilities, type MediaHardware } from "@/lib/customer-media"
 import { chosenMediaHardware, mediaDriversRequired, mediaHardwareKey, mediaHardwareOptions, mediaProfileLabels, mediaRootMinimum, mediaServerRequest, mediaStateGiB, readyInstallMedia, readyMediaSelection } from "@/lib/server-media"
 import {
-  sameService, useCloudList, useCanCreate, useLocationForm, useFlavorCategories, useImageGroups, useLocations, useProject, useProjectGpuCapacity, useProjectId,
+  sameService, useCanCreate, useCloudList, useCloudResource, useLocationForm, useFlavorCategories, useImageGroups, useLocations, useProject, useProjectGpuCapacity, useProjectId, useNetworkServers,
   useProjectQuota, usePublicNetworks, useUIMenu,
 } from "@/lib/hooks"
 import type { FlavorCategory, ImageGrouping } from "@/lib/hooks"
@@ -42,7 +42,7 @@ import { flavorIsFor, gpuCapacityViolations, gpuFromFlavor, serverQuotaViolation
 import type { CloudResource, Location, QuotaMetric } from "@/lib/types"
 import { isObjectProvider } from "@/lib/types"
 import { cn } from "@/lib/utils"
-import { isPrivateNetwork } from "../network/networkFields"
+import { isCustomerGatewayNetwork, isPrivateNetwork } from "../network/networkFields"
 
 type Section<T> = { label: string; items: T[] }
 
@@ -127,6 +127,13 @@ export default function CreateServerPage() {
   const pid = useProjectId()
   const navigate = useNavigate()
   const qc = useQueryClient()
+  const [params] = useSearchParams()
+  const init = useUIMenu(pid)
+  const gatewayNetworkId = params.get("gatewayNetwork")
+  const gatewayOffered = Object.values(init.data?.features ?? {}).some((f) => f.includes("customerGateway"))
+  const { data: gatewayNetwork } = useCloudResource(pid, gatewayOffered && gatewayNetworkId ? encodeURIComponent(gatewayNetworkId) : undefined)
+  const guidedNetwork = isCustomerGatewayNetwork(gatewayNetwork) && gatewayNetwork?.serviceId &&
+    init.data?.features?.[gatewayNetwork.serviceId]?.includes("customerGateway") ? gatewayNetwork : undefined
 
   const locations = useLocations(pid)
   const [locKey, setLocKey] = useState<string>()
@@ -138,7 +145,8 @@ export default function CreateServerPage() {
       (!location.resourceTypes || location.resourceTypes.includes("SERVER")),
   )
   const locOf = (l: Location) => `${l.serviceId}/${l.region}`
-  const selectedLoc = locs.find((l) => locOf(l) === locKey) ?? locs[0]
+  const selectedLoc = (locKey ? locs.find((l) => locOf(l) === locKey)
+    : locs.find((l) => l.serviceId === guidedNetwork?.serviceId)) ?? locs[0]
   const scope: CloudScope | undefined =
     selectedLoc?.serviceId && selectedLoc?.region
       ? { serviceId: selectedLoc.serviceId, region: selectedLoc.region }
@@ -146,17 +154,20 @@ export default function CreateServerPage() {
   // The selected provider's optional create inputs (/init features). Without user-data the
   // password applies to the image's default account; without boot-time data volumes they are
   // added after create (Volumes page).
-  const init = useUIMenu(pid)
   const features = new Set(scope ? (init.data?.features?.[scope.serviceId] ?? []) : [])
   const [fileLocation, setFileLocation] = useState<string>()
   const fromFiles = features.has("serverImport") && !!selectedLoc && fileLocation === locOf(selectedLoc)
-  const [isoDraft, setIsoDraft] = useState<MediaHardware & { pid: string; location: string; mediaId: string; driversMediaId: string }>()
-  const chosenISO = selectedLoc && isoDraft?.pid === pid && isoDraft.location === locOf(selectedLoc) ? isoDraft : undefined
-  const fromISO = !!chosenISO
+  const [isoDraft, setIsoDraft] = useState<(MediaHardware & { pid: string; location: string; mediaId: string; driversMediaId: string }) | null>()
   const mediaServiceId = scope?.serviceId ?? ""
   const mediaCaps = useMediaCapabilities(pid, mediaServiceId, selectedLoc?.provider === "proxmox")
   const hardwareOptions = selectedLoc?.provider === "proxmox" && mediaCaps.isSuccess ? mediaHardwareOptions(mediaCaps.data, mediaServiceId) : []
   const isoAvailable = hardwareOptions.length > 0
+  const guidedHere = !!guidedNetwork && guidedNetwork.serviceId === mediaServiceId
+  const defaultHardware = hardwareOptions[0]
+  const chosenISO = selectedLoc && (isoDraft?.pid === pid && isoDraft.location === locOf(selectedLoc) ? isoDraft
+    : isoDraft === undefined && guidedHere && defaultHardware
+      ? { ...defaultHardware, pid, location: locOf(selectedLoc), mediaId: "", driversMediaId: "" } : undefined)
+  const fromISO = !!chosenISO
   const isoLibrary = useCustomerMedia(pid, mediaServiceId, fromISO && isoAvailable)
   const isoRows = isoAvailable && isoLibrary.isSuccess ? isoLibrary.data : undefined
   const readyISOs = readyInstallMedia(isoRows)
@@ -215,19 +226,28 @@ export default function CreateServerPage() {
     return projectImages.length ? [...catalog, { label: "Your images", items: projectImages }] : catalog
   }, [images.data, imageGroups.data, imagesPending, projectImages])
   const canMakeNetwork = useCanCreate("NETWORK")
-  const networks = useCloudList(pid, "NETWORK")
+  const networks = useCloudList(pid, "NETWORK", "", false, features.has("customerGateway") ? scope : undefined)
   const keypairs = useCloudList(pid, "KEYPAIR")
   const secgroups = useCloudList(pid, "SECURITY_GROUP")
   // publicNetworksVisible=false → offer only own private networks (no shared/external infra).
   const netsVisible = project?.publicNetworksVisible === true
-  const networkRows = (networks.data ?? []).filter((row) => sameService(row, { serviceId }) && ((!(fromFiles || fromISO) && netsVisible) || isPrivateNetwork(row)))
+  const networkRows = (networks.data ?? []).filter((row) => sameService(row, { serviceId }) &&
+    ((!(fromFiles || fromISO) && netsVisible) || isPrivateNetwork(row)) && !(fromFiles && isCustomerGatewayNetwork(row)))
 
   const [pickedImageId, setImageId] = useState<string>()
   const [flavorId, setFlavorId] = useState<string>() // = flavor externalId
   const [typedRootSizeGiB, setTypedRootSizeGiB] = useState<number>() // until then the size follows the flavor and the image
   const [rootVolumeType, setRootVolumeType] = useState("")
   const [dataVolumes, setDataVolumes] = useState<DataVolumeDraft[]>([])
-  const [netIds, setNetIds] = useState<string[]>([])
+  const [pickedNetworks, setNetIds] = useState<string[]>()
+  const netIds = pickedNetworks ?? (guidedHere && !fromFiles && guidedNetwork.externalId ? [guidedNetwork.externalId] : [])
+  const selectedNetwork = networkRows.find((n) => n.externalId === netIds[0])
+  const ownNetwork = isCustomerGatewayNetwork(selectedNetwork)
+  const networkServers = useNetworkServers(pid, ownNetwork ? selectedNetwork?.id : undefined, scope)
+  const needsGateway = networkServers.isSuccess && networkServers.data.result?.every((s) => s.data?.server?.gateway !== true)
+  const [gatewayChoice, setGatewayChoice] = useState<boolean>()
+  const canChooseGateway = features.has("customerGateway") && fromISO && ownNetwork
+  const gateway = canChooseGateway && (gatewayChoice ?? (selectedNetwork?.id === guidedNetwork?.id || needsGateway === true))
   const [networkName, setNetworkName] = useState("")
   const createNetwork = useMutation({
     mutationFn: () => createOnce<CloudResource>(`/project/${pid}/cloud`, {
@@ -375,7 +395,7 @@ export default function CreateServerPage() {
   // opened to root password login; the form warns about it.
   const requestBody = (adminPass: string, preview = false) => {
     if (chosenISO) return mediaServerRequest({
-      name, flavorId, sizeGiB: rootSizeGiB, type: selectedRootVolumeType, networkId: netIds[0], subnet,
+      name, flavorId, sizeGiB: rootSizeGiB, type: selectedRootVolumeType, networkId: netIds[0], subnet, gateway,
       mediaId: chosenISO.mediaId, driversMediaId: chosenISO.driversMediaId, profile: chosenISO.profile, compatible: chosenISO.compatible,
     })
     if (fromFiles) return {
@@ -501,12 +521,13 @@ export default function CreateServerPage() {
     retry: (n, e) => n < 124 && e instanceof ApiError && e.status === 409 &&
       (e.details as { reason?: string } | undefined)?.reason === "upload_busy",
   })
-  const toServers = () => {
+  const toServers = (gatewayServerId?: string) => {
     void qc.invalidateQueries({ queryKey: ["cloud", pid, "SERVER"] })
     void qc.invalidateQueries({ queryKey: ["cloud", pid, "VOLUME"] })
     void qc.invalidateQueries({ queryKey: ["project-quota", pid] })
     if (fromISO) void qc.invalidateQueries({ queryKey: ["customer-media", pid, mediaServiceId] })
-    navigate(`/p/${pid}/servers`)
+    if (ownNetwork) void qc.invalidateQueries({ queryKey: ["network-servers", pid, selectedNetwork?.id] })
+    navigate(gatewayServerId ? `/p/${pid}/servers/${gatewayServerId}` : `/p/${pid}/servers`)
   }
   const create = useMutation({
     // refusable: the GPU model and location (gpuKey) that a driver image is sent for, "" when none is. The answer is about that,
@@ -548,13 +569,13 @@ export default function CreateServerPage() {
           })
         }
       }
-      return server
+      return { server, gateway }
     },
     // A replay (the first try finished) answers like a create: the server it built.
-    onSuccess: () => {
+    onSuccess: ({ server, gateway }) => {
       submission.current = null
       toast.success(`Server "${name.trim()}" is being created`)
-      toServers()
+      toServers(gateway ? server.id : undefined)
     },
     onError: (e: Error, refusable) => {
       // The two refusals of a driver image for good (docs/api.md, "The image with the NVIDIA driver and the server's card").
@@ -582,7 +603,7 @@ export default function CreateServerPage() {
   const ready =
     !!scope && (fromFiles ? filesReady : bootSourceReady) && !!selectedFlavor && windowsFlavorOK && availableVolumeTypes.length > 0 &&
     !!selectedRootVolumeType && (fromFiles || (rootSizeValid && dataVolumesValid)) &&
-    netIds.length > 0 && (!fromISO || networkRows.some((n) => n.externalId === netIds[0])) && isValidServerName(name.trim())
+    netIds.length > 0 && (!fromISO || !!selectedNetwork) && isValidServerName(name.trim())
 
   // What still blocks Create — shown next to the disabled button so nobody
   // has to scroll back up hunting for the unfinished step.
@@ -658,7 +679,7 @@ export default function CreateServerPage() {
                       onClick={() => {
                         setLocKey(locOf(l))
                         setFileLocation(undefined)
-                        setIsoDraft(undefined)
+                        setIsoDraft(null)
                         setDisks([newDisk(0)])
                         setFirmware("bios")
                         setStart(true)
@@ -669,6 +690,7 @@ export default function CreateServerPage() {
                         setRootVolumeType("")
                         setDataVolumes([])
                         setNetIds([])
+                        setGatewayChoice(undefined)
                         setKeyName("")
                         setSgNames([])
                       }}
@@ -685,13 +707,16 @@ export default function CreateServerPage() {
               {(features.has("serverImport") || isoAvailable || fromISO) && (
                 <div className="mb-4 flex flex-wrap gap-2">
                   <Button variant={fromFiles || fromISO ? "outline" : "default"} size="sm" aria-pressed={!fromFiles && !fromISO}
-                    disabled={create.isPending} onClick={() => { setIsoDraft(undefined); setFileLocation(undefined); setDisks([newDisk(0)]) }}>From an image</Button>
+                    disabled={create.isPending} onClick={() => { setIsoDraft(null); setFileLocation(undefined); setDisks([newDisk(0)]) }}>From an image</Button>
                   {features.has("serverImport") && <Button variant={fromFiles ? "default" : "outline"} size="sm" aria-pressed={fromFiles} disabled={create.isPending}
                     onClick={() => {
-                      setIsoDraft(undefined)
+                      setIsoDraft(null)
                       setFileLocation(selectedLocKey)
                       if (selectedGpu) setFlavorId(undefined)
-                      if (!networkRows.some((n) => netIds.includes(n.externalId ?? "") && isPrivateNetwork(n))) setNetIds([])
+                      if (!networkRows.some((n) => netIds.includes(n.externalId ?? "") && isPrivateNetwork(n) && !isCustomerGatewayNetwork(n))) {
+                        setNetIds([])
+                        if (ownNetwork) setSubnet("")
+                      }
                     }}>From a disk file</Button>}
                   {(isoAvailable || fromISO) && <Button variant={fromISO ? "default" : "outline"} size="sm" aria-pressed={fromISO}
                     disabled={create.isPending || !isoAvailable} onClick={() => {
@@ -1197,12 +1222,13 @@ export default function CreateServerPage() {
                             onCheckedChange={(v) => {
                               setNetIds(v === true ? [ext] : [])
                               setSubnet("")
+                              setGatewayChoice(undefined)
                             }}
                           />
                           <span className="font-medium">{(n.data?.network?.name as string) ?? n.name ?? n.id}</span>
                           {cidr ? <span className="truncate font-mono text-xs text-muted-foreground">{cidr}</span> : null}
                         </label>
-                        {checked && ((n.data?.network?.subnets as string[] | undefined)?.length ?? 0) > 1 && (
+                        {checked && !gateway && ((n.data?.network?.subnets as string[] | undefined)?.length ?? 0) > 1 && (
                           <Select value={subnet} onValueChange={setSubnet}>
                             <SelectTrigger className="w-56" aria-label="Subnet">
                               <SelectValue placeholder="First subnet" />
@@ -1219,6 +1245,13 @@ export default function CreateServerPage() {
                       </div>
                     )
                   })}
+                  {canChooseGateway && <label className="flex items-center gap-2 text-sm">
+                    <Checkbox checked={gateway} onCheckedChange={(v) => setGatewayChoice(v === true)} />
+                    This server is the network's gateway
+                  </label>}
+                  {ownNetwork && needsGateway && !gateway && <p className="text-sm text-muted-foreground">
+                    This network has no gateway server yet. This server will not have internet access through the network until its gateway forwards traffic.
+                  </p>}
                 </div>
               )}
             </Section>

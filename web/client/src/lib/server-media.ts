@@ -43,7 +43,7 @@ export function mediaRootMinimum(flavorDisk: number | undefined, profile?: Media
 }
 
 export function mediaServerRequest(input: {
-  name: string; flavorId?: string; sizeGiB: number; type: string; networkId?: string; subnet?: string;
+  name: string; flavorId?: string; sizeGiB: number; type: string; networkId?: string; subnet?: string; gateway?: boolean;
   mediaId: string; driversMediaId?: string; compatible: boolean; profile?: MediaHardware["profile"];
 }) {
   return { type: "SERVER", data: {
@@ -52,7 +52,8 @@ export function mediaServerRequest(input: {
     source: { type: "media", mediaId: input.mediaId, ...(input.driversMediaId && { driversMediaId: input.driversMediaId }) },
     hardware: { profile: input.profile ?? "bios", ...((input.compatible || input.profile === "windows11") && { compatible: input.compatible }) },
     rootVolume: { sizeGiB: input.sizeGiB, type: input.type },
-    networkInterfaces: input.networkId ? [{ uuid: input.networkId, ...(input.subnet && { subnet: input.subnet }) }] : [],
+    networkInterfaces: input.networkId ? [{ uuid: input.networkId, ...(!input.gateway && input.subnet && { subnet: input.subnet }) }] : [],
+    ...(input.gateway && { gateway: true }),
   } }
 }
 

@@ -246,6 +246,8 @@ Install through the graphical console. On either the console or server page, fin
 
 The installer boots first until you **stop the server and eject the media**, then start the server again. No automatic disk-first boot or hot eject is assumed. **Eject ISO** appears when a disc is attached or the server still holds a disc from an unconfirmed attach, even with the offer closed. The server row reports `data.server.source` (`type`, `profile`, `compatible`, `attached`), `mediaAttached`, and `capabilities` for `ejectMedia`, `resetPassword`, `rebuild`, `protect`, `migrate` and `createImage`, each with `available` and an optional `reason`. A capability describes the media restriction only; normal server checks still apply. See [the API reference](api.md#iso-server-networking) for the network fields.
 
+A server installed from an ISO can also be the router and firewall of a network, where the operator allows it: see [Networks with your own gateway server](api.md#networks-with-your-own-gateway-server).
+
 Send `{"action":"EJECT_MEDIA","data":{}}` or another action below to `POST /api/v1/project/{id}/cloud/{resourceId}/action`. The server must be stopped and free of conflicting tasks. Success returns `200` with the refreshed server in `data.result`. Invalid arguments return `400`; an incompatible state or unverified operation can return `409`. The offer remains off by default; an unavailable provider or missing coordination service can return `503`.
 
 | Action | `data` | Effect |

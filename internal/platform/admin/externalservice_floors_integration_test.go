@@ -510,6 +510,105 @@ func TestGPUSwitchesStayBesideAnotherSave(t *testing.T) {
 	}
 }
 
+// The switch for customers' own gateways beside another save of the provider: a save that is not about it takes neither the
+// operator's no nor the yes back, and a network block without the key is the no. A save of the network that read another
+// block, or whose editor saw another setting, is refused and changes nothing.
+func TestCustomerGatewaySwitchStaysBesideAnotherSave(t *testing.T) {
+	ctx := context.Background()
+	pgc, err := tcpostgres.Run(ctx, "postgres:17-alpine", tcpostgres.WithDatabase("admin"), tcpostgres.WithUsername("u"), tcpostgres.WithPassword("p"), tcpostgres.BasicWaitStrategies())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = testcontainers.TerminateContainer(pgc) })
+	dsn, _ := pgc.ConnectionString(ctx, "sslmode=disable")
+	db, err := pgdoc.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close(ctx) })
+	if err := db.C(externalServiceCollection).Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{repo: NewRepo(db)}
+	r := chi.NewRouter()
+	h.routeExternalServiceMut(r)
+	send := func(path string, body io.Reader) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/service/"+path, body).WithContext(httpx.WithRC(ctx, &httpx.RequestContext{SigV4KeyID: "pk-test"})))
+		return w
+	}
+	put := func(path, body string) {
+		t.Helper()
+		if w := send(path, strings.NewReader(body)); w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+	}
+	const zone = `"defaultZone":"overlay","zones":{"overlay":{"kind":"evpn"}},`
+	on, off := `{"config":{"network":{`+zone+`"isolation":"shared","customerGateway":true}}}`, `{"config":{"network":{`+zone+`"isolation":"shared"}}}`
+	blocked := strings.Replace(on, `"isolation"`, `"blockedCidrs":["192.0.2.0/24"],"isolation"`, 1)
+	perProject := strings.Replace(off, "shared", pve.IsolationEVPN, 1)
+	simple := strings.Replace(off, `"kind":"evpn"`, `"kind":"simple"`, 1)
+	saw := func(on bool, body string) string { return fmt.Sprintf(`{"expectedCustomerGateway":%t,`, on) + body[1:] }
+	named := func(body string) string { return `{"name":"new",` + body[1:] } // the Connection tab sends the block with every save
+	for i, tc := range []struct {
+		name, before, path, body, meanwhile string
+		early                               bool // meanwhile is saved before the save of body reads the row, not after
+		code                                int
+		want                                any
+	}{
+		{"a quota beside the no", on, "/quota", `{"servers":5}`, off, false, 200, nil},
+		{"a quota beside the yes", off, "/quota", `{"servers":5}`, on, false, 200, true},
+		{"a quota beside the yes and the shared zone", perProject, "/quota", `{"servers":5}`, on, false, 200, true},
+		{"another network key beside the no", on, "", blocked, off, false, 409, nil},
+		{"the no beside another save", on, "", off, `{"name":"newer"}`, false, 200, nil},
+		{"the yes beside another save", off, "", on, `{"name":"newer"}`, false, 200, true},
+		{"a zone per project beside the yes", off, "", perProject, on, false, 409, true},
+		{"a simple zone beside the yes", off, "", simple, on, false, 409, true},
+		{"a save without a network block", on, "", `{"name":"new"}`, `{"name":"newer"}`, false, 200, true},
+		{"the network JSON after the no", on, "", saw(true, blocked), off, true, 409, nil},
+		{"the network JSON after the yes", off, "", saw(false, simple), on, true, 409, true},
+		{"a name from an old page after the no", on, "", saw(true, named(on)), off, true, 409, nil},
+		{"a name from an old page beside the no", on, "", saw(true, named(on)), off, false, 200, nil},
+		{"the no from a page that is up to date", on, "", saw(true, off), `{"name":"newer"}`, true, 200, nil},
+	} {
+		id := fmt.Sprintf("pve-%d", i)
+		if err := h.repo.InsertDocKeepID(ctx, externalServiceCollection, pgdoc.M{"_id": id, "name": "old", "config": map[string]any{"provider": "proxmox"}}); err != nil {
+			t.Fatal(err)
+		}
+		put(id, tc.before)
+		var body io.Reader = strings.NewReader(tc.body)
+		if tc.early {
+			put(id, tc.meanwhile)
+		} else {
+			body = io.MultiReader(readerFunc(func([]byte) (int, error) {
+				put(id, tc.meanwhile)
+				return 0, io.EOF
+			}), body)
+		}
+		if w := send(id+tc.path, body); w.Code != tc.code {
+			t.Errorf("%s: %d %s, want %d", tc.name, w.Code, w.Body, tc.code)
+		}
+		doc, err := h.repo.FindDoc(ctx, externalServiceCollection, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := doc["config"].(map[string]any)
+		network := cfg["network"].(map[string]any)
+		if got := network["customerGateway"]; got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+		if zone := network["zones"].(map[string]any)["overlay"].(map[string]any); tc.want == true && (network["isolation"] != "shared" || zone["kind"] != "evpn") {
+			t.Errorf("%s: on beside a network that cannot have it: %v", tc.name, network)
+		}
+		if tc.code == http.StatusConflict && doc["name"] == "new" {
+			t.Errorf("%s: a refused save changed the name", tc.name)
+		}
+		if tc.path == "/quota" && cfg["provisioning"] == nil {
+			t.Errorf("%s: the quota is lost: %v", tc.name, cfg)
+		}
+	}
+}
+
 // The GeForce switch and a save of the provider, from two consoles or two API replicas: what each changed stays, whichever is
 // written last. The first save reads the provider before the switch is turned and writes after it.
 func TestGeForceSwitchAndProviderSaveCross(t *testing.T) {

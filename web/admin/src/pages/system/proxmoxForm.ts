@@ -40,6 +40,8 @@ export type ProxmoxFormState = {
   evpnController: string
   // config.network.blockedCidrs: extra networks tenants must not reach, one CIDR per line.
   blockedCidrs: string
+  // config.network.customerGateway: customers may run their own gateway. Only with shared isolation.
+  customerGateway: boolean
   // Stored config carried through so Save never wipes keys this form does not own
   // (network, storageProfiles, templates, gpus, overcommit, metrics — later phases' tabs).
   storedConfig: Record<string, any>
@@ -66,6 +68,7 @@ export const emptyProxmoxForm: ProxmoxFormState = {
   isolation: "shared",
   evpnController: "",
   blockedCidrs: "",
+  customerGateway: false,
   storedConfig: {},
 }
 
@@ -84,6 +87,8 @@ export function proxmoxNetworkConfig(f: ProxmoxFormState) {
   const blocked = f.blockedCidrs.split(/[\s,]+/).filter(Boolean)
   if (blocked.length) network.blockedCidrs = blocked
   else delete network.blockedCidrs
+  if (f.customerGateway && f.isolation === "shared") network.customerGateway = true
+  else delete network.customerGateway
   return network
 }
 
@@ -185,6 +190,7 @@ export function proxmoxFormFromService(svc: { name?: string; config?: Record<str
     isolation: cfg.network?.isolation === "evpn-per-project" ? "evpn-per-project" : "shared",
     evpnController: String(cfg.network?.evpnController ?? ""),
     blockedCidrs: blockedNetworksText(cfg.network?.blockedCidrs),
+    customerGateway: cfg.network?.customerGateway === true,
     storedConfig: cfg,
   }
 }

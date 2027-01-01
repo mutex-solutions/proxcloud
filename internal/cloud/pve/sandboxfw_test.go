@@ -294,7 +294,7 @@ func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
 	rule := func() FirewallRule {
 		en, _ := strconv.Atoi(r.Form.Get("enable"))
 		return FirewallRule{Type: r.Form.Get("type"), Action: r.Form.Get("action"), Proto: r.Form.Get("proto"),
-			Source: r.Form.Get("source"), Dest: r.Form.Get("dest"), DPort: r.Form.Get("dport"), Enable: en, Comment: r.Form.Get("comment")}
+			Source: r.Form.Get("source"), Dest: r.Form.Get("dest"), DPort: r.Form.Get("dport"), Enable: en, Comment: r.Form.Get("comment"), Iface: r.Form.Get("iface")}
 	}
 	listed := func(rs []FirewallRule) []FirewallRule {
 		out := slices.Clone(rs)
@@ -337,11 +337,11 @@ func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
 			{"iface": "vmbr1"},
 		})
 	case p == "/cluster/sdn/vnets":
-		reply(w, []map[string]any{{"vnet": "vtenant", "zone": "overlay"}, {"vnet": "pcsbx", "zone": "overlay"}, {"vnet": "vdhcp", "zone": "simple1"}})
+		reply(w, []map[string]any{{"vnet": "vtenant", "zone": "overlay"}, {"vnet": "xfw12345", "zone": "overlay"}, {"vnet": "pcsbx", "zone": "overlay"}, {"vnet": "vdhcp", "zone": "simple1"}})
 	case p == "/cluster/sdn/zones":
 		reply(w, []map[string]any{{"zone": "overlay", "type": "evpn"}, {"zone": "simple1", "type": "simple", "dhcp": "dnsmasq"}})
 	case strings.HasPrefix(p, "/cluster/sdn/vnets/") && seg[len(seg)-1] == "subnets":
-		cidr := map[string]string{"pcsbx": "10.110.0.0/24", "vtenant": "10.100.0.0/24", "vdhcp": "10.121.2.0/24"}[seg[3]]
+		cidr := map[string]string{"pcsbx": "10.110.0.0/24", "vtenant": "10.100.0.0/24", "vdhcp": "10.121.2.0/24", "xfw12345": "192.0.2.0/24"}[seg[3]]
 		gw := map[string]string{"vtenant": "10.100.0.1", "vdhcp": "10.121.2.1"}[seg[3]]
 		reply(w, []map[string]any{{"cidr": cidr, "gateway": gw}})
 	case p == "/nodes/pve1/dns": // what Proxmox's cloud-init drive gives a server that sets no nameserver

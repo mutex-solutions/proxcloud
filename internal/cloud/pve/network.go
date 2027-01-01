@@ -1,7 +1,7 @@
 package pve
 
 // network.go — tenant L3 self-service over PVE SDN. The user only ever sees
-// {name, CIDR, DHCP, SNAT}; the vnet id (≤8 chars, "v"+random base36) and the
+// {name, CIDR, gateway mode, DHCP, SNAT}; the vnet id (≤8 chars) and the
 // zone kind are platform implementation detail — that id ceiling is precisely the
 // "hide L2" mechanism: users see the alias, never the wire.
 //
@@ -218,13 +218,14 @@ func (s *Service) ZoneDHCP(ctx context.Context, z ZoneConfig) (bool, error) {
 // CreateNetworkReq drives CreateNetwork. CIDR is required here (the platform
 // auto-carves before calling).
 type CreateNetworkReq struct {
-	ProjectID string
-	Name      string
-	Zone      ZoneConfig
-	CIDR      string
-	Gateway   string // "" → first host of the CIDR
-	DHCP      bool   // write a dhcp-range: only for a zone with a DHCP server (ZoneDHCP)
-	SNAT      bool
+	ProjectID       string
+	Name            string
+	Zone            ZoneConfig
+	CIDR            string
+	Gateway         string // "" → first host of the CIDR
+	DHCP            bool   // write a dhcp-range: only for a zone with a DHCP server (ZoneDHCP)
+	SNAT            bool
+	CustomerGateway bool // The first host is the guest's gateway, never an address on the node.
 }
 
 // NetworkResult is the staged network's identity.
@@ -271,9 +272,13 @@ func (s *Service) CreateNetwork(ctx context.Context, req CreateNetworkReq) (*Net
 			maxTag = v.Tag
 		}
 	}
+	prefix := "v"
+	if req.CustomerGateway {
+		prefix = customerGatewayPrefix
+	}
 	vnetID := ""
 	for range 8 {
-		id := "v" + randBase36(5)
+		id := prefix + randBase36(5)
 		if !taken[id] {
 			vnetID = id
 			break
@@ -304,17 +309,18 @@ func (s *Service) CreateNetwork(ctx context.Context, req CreateNetworkReq) (*Net
 		return nil, err
 	}
 	gw := req.Gateway
-	if gw == "" {
+	if gw == "" || req.CustomerGateway {
 		gw = firstHost(ipnet)
 	}
-	// A VLAN zone is a bare layer 2 segment: Proxmox holds no gateway address there, runs no DHCP and does no SNAT, so
-	// neither is written. The gateway stays on the subnet as the address the site's router must hold: servers and
-	// cluster nodes get it as their default route.
-	routed := req.Zone.Kind != "vlan"
+	// A VLAN keeps the site router's address on the subnet. On EVPN, writing the customer's
+	// gateway would give the node that address. Neither network gets platform DHCP or SNAT.
+	routed := req.Zone.Kind != "vlan" && !req.CustomerGateway
 	sub := SubnetOpts{CIDR: req.CIDR, Gateway: gw, SNAT: req.SNAT && routed}
+	if req.CustomerGateway {
+		sub.Gateway = ""
+	}
 	if req.DHCP && routed {
-		start, end := dhcpRange(ipnet, gw)
-		sub.DHCPStart, sub.DHCPEnd = start, end
+		sub.DHCPStart, sub.DHCPEnd = dhcpRange(ipnet, gw)
 	}
 	if err := s.C.CreateSDNSubnet(ctx, vnetID, sub); err != nil {
 		// Roll the staged vnet back so a failed create leaves nothing pending.
@@ -1766,6 +1772,9 @@ func NetworkData(vnet, name, zone string, detail map[string]any) map[string]any 
 	}
 	for k, v := range detail {
 		netMap[k] = v
+	}
+	if IsCustomerGatewayVNet(vnet) {
+		netMap["gatewayMode"] = "customer"
 	}
 	return map[string]any{"networkName": name, "network": netMap}
 }

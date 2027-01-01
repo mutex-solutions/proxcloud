@@ -382,6 +382,9 @@ func ServerData(r ClusterResource, addresses map[string]any, gpuSpecs map[string
 		server["image"] = map[string]any{"id": imageSlug}
 	}
 	mediaServerData(server, r)
+	if HasTag(r.Tags, TagGateway) {
+		server["gateway"] = true
+	}
 	if lb := LBOfTags(r.Tags); lb != "" {
 		server["loadBalancerId"] = lb
 	}

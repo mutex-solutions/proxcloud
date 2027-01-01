@@ -46,11 +46,16 @@ type netPVE struct {
 	waiting map[string]string
 	// onConfig, when set, is asked about each write of a config, without the lock held. True refuses the write.
 	onConfig func(form url.Values) bool
+	sdn      *sdnSite
 }
 
 func (f *netPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/api2/json")
 	write := func(v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
+	if f.sdn != nil && (strings.HasPrefix(path, "/cluster/sdn") || strings.HasPrefix(path, "/nodes/pve1/tasks/") || strings.HasPrefix(path, "/pools/") && r.Method == http.MethodDelete) {
+		f.sdn.ServeHTTP(w, r)
+		return
+	}
 	switch path {
 	case "/cluster/firewall/options":
 		write(map[string]any{"enable": 1})
@@ -94,6 +99,14 @@ func (f *netPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.writes = append(f.writes, r.Method+" "+path)
 	}
 	switch {
+	case rest == "" && r.Method == http.MethodDelete:
+		delete(f.vms, id)
+		delete(f.cfg, id)
+		delete(f.sets, id)
+		write(fmt.Sprintf("UPID:n1:00000001:00000002:00000003:qmdestroy:%d:t@pve:", id))
+	case rest == "status/stop":
+		f.vms[id].power = "stopped"
+		write(fmt.Sprintf("UPID:n1:00000001:00000002:00000003:qmstop:%d:t@pve:", id))
 	case rest == "config" && r.Method == http.MethodGet:
 		out := map[string]any{"name": fmt.Sprintf("vm-%d", id), "smbios1": fmt.Sprintf("uuid=11111111-1111-4111-8111-%012d", id), "tags": f.vms[id].tags,
 			"template": 0, "scsi0": fmt.Sprintf("z:vm-%d-disk-0,size=8G", id)}

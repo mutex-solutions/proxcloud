@@ -8,7 +8,7 @@ import { apiFetch, type CloudScope } from "@/lib/api"
 import { sameService, useCloudList, useCloudScope, useProjectId } from "@/lib/hooks"
 import { runnerAccess, runnerError, runnerNetworkMode, runnerProject, useRunnerAccess, type RunnerFlavor, type RunnerPlan, type RunnerPool } from "@/lib/runner-console"
 import { RunnerNetworkField, RunnerPoolCard, RunnerSizing } from "./RunnerPoolCard"
-import { isPrivateNetwork } from "@/pages/network/networkFields"
+import { isCustomerGatewayNetwork, isPrivateNetwork } from "@/pages/network/networkFields"
 
 type Preview = {
   runsOn: string; quota: { servers: number; vcpus: number; ramMb: number; diskGb: number }
@@ -65,7 +65,7 @@ function RunnerPools({ pid, scope, organization, modes }: { pid: string; scope: 
       return (rows.result ?? []).flatMap(({ data }) => data?.disk && !data.extra_specs?.["pci_passthrough:alias"] ? [data] : [])
     },
   })
-  const networks = (useCloudList(pid, "NETWORK", "", false, scope).data ?? []).filter((r) => r.externalId && isPrivateNetwork(r) && sameService(r, scope) && modes.includes(runnerNetworkMode(r)))
+  const networks = (useCloudList(pid, "NETWORK", "", false, scope).data ?? []).filter((r) => r.externalId && isPrivateNetwork(r) && !isCustomerGatewayNetwork(r) && sameService(r, scope) && modes.includes(runnerNetworkMode(r)))
   const [plan, setPlan] = useState<RunnerPlan>({ name: "", organization, group: "Default", serviceId: scope.serviceId, flavorId: "", minIdle: 1, max: 4, longestMinutes: 360 })
   const networkGone = !!plan.networkId && !networks.some((n) => n.externalId === plan.networkId)
   const preview = useMutation({ mutationFn: (body: RunnerPlan) => apiFetch<Preview>(`${base}/preview`, { method: "POST", body }) })

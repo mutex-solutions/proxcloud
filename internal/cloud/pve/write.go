@@ -47,6 +47,7 @@ type CreateServerReq struct {
 	TemplateNode string
 	ImageSlug    string
 	Install      *MediaInstall `json:",omitempty"`
+	Gateway      bool          `json:",omitempty"`
 	// Publish records the no-destroy boundary before sending a possibly ambiguous rename.
 	Publish       func(context.Context) error `json:"-"`
 	Linked        bool                        `json:",omitempty"` // use the template's disk store; never fall back to a full clone
@@ -116,6 +117,9 @@ func (r CreateServerReq) vmTags() string {
 			tags = append(tags, mediaCompatibleTag)
 		}
 	}
+	if r.Gateway {
+		tags = append(tags, TagGateway)
+	}
 	if r.Spec.GPUModel != "" && r.Spec.GPUCount > 0 {
 		tags = append(tags, GPUTag(r.Spec.GPUModel, r.Spec.GPUCount))
 	}
@@ -135,6 +139,14 @@ const createTimeout = 15 * time.Minute
 // resizes the root disk and starts the VM. Returns the cache row (the sync
 // refreshes it within a cycle).
 func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud.CloudResource, error) {
+	if req.Gateway {
+		if req.Install == nil || !IsCustomerGatewayVNet(req.Bridge) || req.AssignIP == nil || req.EgressDeny {
+			return nil, conflictf("A gateway server needs an ISO and an address on a customer gateway network")
+		}
+		if err := s.ownedVnet(ctx, req.ProjectID, req.Bridge); err != nil {
+			return nil, err
+		}
+	}
 	if req.LoadBalancerID != "" {
 		ctx = context.WithValue(ctx, applianceBuildKey{}, true)
 	}
@@ -244,7 +256,17 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 			return nil, undo(aerr)
 		}
 		fixedIP = ip
-		ipconfig0 = fmt.Sprintf("ip=%s/%d,gw=%s", ip, prefix, gw)
+		ipconfig0 = fmt.Sprintf("ip=%s/%d", ip, prefix)
+		if gw != "" && !req.Gateway {
+			ipconfig0 += ",gw=" + gw
+		}
+		if !req.Gateway && IsCustomerGatewayVNet(req.Bridge) && gw != "" {
+			// Clients use the gateway for DNS, even if the image names another resolver.
+			params["nameserver"] = gw
+		} else if fixedIP != "" && len(s.guestDNS) > 0 && (req.Gateway || len(vmNameservers(cloned)) == 0) {
+			// Persist the fallback before the firewall and seed read it, even if the provider changes later.
+			params["nameserver"] = strings.Join(s.guestDNS, " ")
+		}
 	}
 	// Flavor + cloud-init + identity tags. sshkeys is the PVE quirk: the value must
 	// be URI-encoded ONCE MORE inside the form encoding.
@@ -256,11 +278,6 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 		"ipconfig0": ipconfig0,
 	} {
 		params[k] = v
-	}
-	if fixedIP != "" && len(s.guestDNS) > 0 && len(vmNameservers(cloned)) == 0 {
-		// Persist the chosen fallback before firewall or seed work: both, like PVE's own cloud-init drive,
-		// read the VM's nameserver. A later provider edit must not change DNS rules for an existing guest.
-		params["nameserver"] = strings.Join(s.guestDNS, " ")
 	}
 	if len(req.GPUMappingIDs) > 0 {
 		if req.CardsOK != nil {
@@ -486,6 +503,9 @@ func (s *Service) ResumedServer(ctx context.Context, req CreateServerReq, vmid i
 				startErr = s.installBootOK(ctx, req, r.Node, vmid, uuid)
 			}
 			if startErr == nil {
+				startErr = s.beforeGatewayStart(ctx, &r, cfg, false)
+			}
+			if startErr == nil {
 				up, err := s.C.StartVM(ctx, r.Node, vmid)
 				startErr = err
 				if err == nil {
@@ -684,12 +704,23 @@ var ErrNotInProject = errors.New("pve: server not in this project")
 func (s *Service) newServerFirewall(ctx context.Context, req CreateServerReq, node string, vmid int, fixedIP, uuid string) error {
 	err := s.clearVMRules(ctx, node, vmid)
 	if err == nil {
-		err = s.fwLocked(ctx, func(ctx context.Context) error { return s.attachNewServer(ctx, req, node, vmid, fixedIP) })
+		err = s.fwLocked(ctx, func(ctx context.Context) error {
+			if req.Gateway {
+				cfg, err := s.VMConfigOf(ctx, node, vmid, uuid)
+				if err != nil {
+					return err
+				}
+				if err := s.ensureGatewayRules(ctx, node, vmid, cfg); err != nil {
+					return err
+				}
+			}
+			return s.attachNewServer(ctx, req, node, vmid, fixedIP)
+		})
 	}
 	if err == nil {
 		err = s.SecureVM(ctx, node, vmid)
 	}
-	if err == nil && fixedIP != "" {
+	if err == nil && fixedIP != "" && !req.Gateway {
 		err = s.SetIPFilter(ctx, node, vmid, "net0", []string{fixedIP + "/32"})
 	}
 	if err == nil && !req.EgressDeny {
@@ -729,7 +760,7 @@ func (s *Service) attachNewServer(ctx context.Context, req CreateServerReq, node
 		if named && fixedIP == "" {
 			return errMemberOnDHCP(req.Name, name)
 		}
-		if err := s.C.AddVMGroupRule(ctx, node, vmid, g); err != nil {
+		if err := s.C.addServerGroupRule(ctx, node, vmid, g, req.Gateway); err != nil {
 			return err
 		}
 		if named {
@@ -800,6 +831,11 @@ func boundTo(ctx context.Context, vmid int) *vmBinding {
 func sameVM(ctx context.Context, vm *ClusterResource, cfg VMConfig) error {
 	if err := refuseMetalPort(vm.Pool, cfg.Str("tags")); err != nil {
 		return err
+	}
+	if row := gatewayRow(ctx, vm, cfg); row != nil && !missingRestoreUUID(cfg) {
+		if expected := vmRowUUID(row); expected == "" || expected != vmConfigUUID(cfg) {
+			return conflictf("The server identity changed; reload the page")
+		}
 	}
 	b := boundTo(ctx, vm.VMID)
 	if b == nil {
@@ -890,9 +926,10 @@ func (s *Service) ResolveVM(ctx context.Context, projectID, externalID string) (
 			if IsBuildName(r.Name) || strings.HasPrefix(r.Name, imageJobPrefix) {
 				return nil, fmt.Errorf("%w (vm %d)", ErrBuilding, vmid)
 			}
-			if b := boundTo(ctx, vmid); b != nil {
+			gateway := gatewayRow(ctx, r, nil) != nil
+			if b := boundTo(ctx, vmid); b != nil || gateway {
 				read := s.C.GetVMConfig
-				if b.requireUUID || ctx.Value(applianceIdentityKey{}) != nil || ctx.Value(serverIdentityKey{}) != nil {
+				if gateway || b.requireUUID || ctx.Value(applianceIdentityKey{}) != nil || ctx.Value(serverIdentityKey{}) != nil {
 					read = s.C.GetVMConfigCurrent
 				}
 				cfg, err := read(ctx, r.Node, vmid)
@@ -902,6 +939,7 @@ func (s *Service) ResolveVM(ctx context.Context, projectID, externalID string) (
 				if err != nil {
 					return nil, err
 				}
+				rememberGateway(r, cfg)
 			}
 			return r, nil
 		}
@@ -1268,6 +1306,15 @@ func (s *Service) ResizeServer(ctx context.Context, projectID, externalID string
 	if err != nil {
 		return err
 	}
+	rememberGateway(vm, cfg)
+	if HasTag(vm.Tags, TagGateway) {
+		if err := sameVM(ctx, vm, live); err != nil {
+			return err
+		}
+		if err := sameVM(ctx, vm, cfg); err != nil {
+			return err
+		}
+	}
 	if !reflect.DeepEqual(hostPCI(live), hostPCI(cfg)) {
 		return conflictf("The GPUs of this server have a pending change in Proxmox, which a resize would apply. Ask the operator to apply or revert it, then resize")
 	}
@@ -1355,6 +1402,11 @@ func (s *Service) ResizeServer(ctx context.Context, projectID, externalID string
 	// Swap the flavor tag in place; other tags survive.
 	var resizedTags string
 	cfg, err = s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
+	if err == nil && HasTag(vm.Tags, TagGateway) {
+		if err := sameVM(ctx, vm, cfg); err != nil {
+			return err
+		}
+	}
 	if err == nil {
 		var tags []string
 		for _, t := range strings.Split(cfg.Str("tags"), ";") {

@@ -35,6 +35,7 @@ package externalservice
 //	                          "exclude": ["203.0.113.53"]}],     // optional
 //	      "cidrPool": "10.100.0.0/16",         // REQUIRED: every tenant CIDR lives inside it, never overlapping
 //	      "isolation": "shared",               // "shared" (default zone + vnet DROP rules) | "evpn-per-project"
+//	      "customerGateway": false,           // shared EVPN only; install the gateway rules on every node first
 //	      "evpnController": "proxcloud",       // evpn-per-project: the controller every project zone uses
 //	      "applyGuard": "on"                   // "off": apply SDN also where it removes a leg added to a node by
 //	                                           // hand or activates an edit nobody applied (pve/applyguard.go)
@@ -386,8 +387,9 @@ type PVENetwork struct {
 	// Isolation is pve.IsolationShared (default; anything unknown falls back to
 	// it — still isolated) or pve.IsolationEVPN (a zone per project, templated
 	// from DefaultZone, controller EVPNController).
-	Isolation      string
-	EVPNController string
+	Isolation       string
+	EVPNController  string
+	CustomerGateway bool // Allow a customer's server to route a new network in the shared EVPN zone.
 	// ApplyGuardOff is config.network.applyGuard "off": network changes are applied also where that removes a node's
 	// hand-made leg or activates an edit that nobody applied (pve.Service.BeforeApply).
 	ApplyGuardOff bool
@@ -449,6 +451,7 @@ func (e *ExternalService) PVENetworkConfig() PVENetwork {
 		Zones:             map[string]pve.ZoneConfig{},
 		Isolation:         pve.IsolationShared,
 		EVPNController:    str(n["evpnController"]),
+		CustomerGateway:   n["customerGateway"] == true,
 		ApplyGuardOff:     str(n["applyGuard"]) == "off",
 	}
 	out.BlockedCIDRs = slices.Concat(out.LocalBlockedCIDRs, out.PeerCIDRs)
@@ -646,6 +649,12 @@ func pveNetworkProblems(raw any) (out []string) {
 	def, ok := n.Zones[n.DefaultZone]
 	if !ok && (n.DefaultZone != "" || len(zones) > 0) {
 		add("config.network.defaultZone must name one of config.network.zones, not %q", n.DefaultZone)
+	}
+	if value, set := m["customerGateway"]; set && value != true && value != false {
+		add("config.network.customerGateway must be true or false")
+	}
+	if n.CustomerGateway && (!ok || def.Type() != "evpn" || n.Isolation != pve.IsolationShared) {
+		add("config.network.customerGateway requires an EVPN default zone with shared isolation")
 	}
 	if ok && n.Isolation == pve.IsolationEVPN && def.Type() != "evpn" {
 		add("config.network.isolation evpn-per-project copies every project's zone from the default zone, which must then be an evpn zone; %s is %s", def.Key, def.Type())

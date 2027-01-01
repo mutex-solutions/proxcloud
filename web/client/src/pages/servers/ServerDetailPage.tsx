@@ -61,6 +61,7 @@ import {
 } from "./serverFields"
 import { DriverImageNote } from "./DriverImageNote"
 import { GuestInstallNetwork } from "./GuestInstallNetwork"
+import { isCustomerGatewayNetwork, networkName, ownGatewayGuide } from "../network/networkFields"
 
 const ACTION_LABELS: Record<string, string> = {
   START: "Start", STOP: "Stop", SOFTREBOOT: "Reboot", HARDREBOOT: "Hard reboot", RESIZE: "Resize", RENAME: "Rename",
@@ -101,12 +102,16 @@ export function ServerDetailPage() {
   const pid = useProjectId()
   const { resourceId = "" } = useParams()
   const navigate = useNavigate()
-  // Rebuild / rescue / set password / ports / snapshots show only when the provider serves them.
-  const features = useCloudFeatures(pid)
   const qc = useQueryClient()
   const { data: server, isLoading, error, dataUpdatedAt } = useCloudResource(pid, resourceId, serverBuilding)
+  const gateway = server?.data?.server?.gateway === true
+  // Rebuild / rescue / set password / ports / snapshots show only when the provider serves them.
+  const features = useCloudFeatures(pid, gateway ? server?.serviceId : undefined)
   // The server's own location: its images and public networks are not those of another one.
   const scope = useServiceScope(pid, server?.serviceId)
+  const privateNetwork = (server?.data?.server?.networkIds as { net0?: string } | undefined)?.net0
+  const gatewayNetwork = useCloudList(gateway && privateNetwork ? pid : "", "NETWORK", "", false, scope).data
+    ?.find((n) => n.externalId === privateNetwork && sameService(n, server) && isCustomerGatewayNetwork(n))
   // A machine of a cluster: what would take it or its disk from the cluster (delete, rebuild, restore) is not offered.
   const cluster = useServerCluster(pid, server ? [server] : [], dataUpdatedAt)
   const machineOf = server && cluster(server)
@@ -425,6 +430,9 @@ export function ServerDetailPage() {
       {/* The state, then what this server is in a few tags. Its ids are in Details, each with its label. */}
       <div className="mb-5 flex flex-wrap items-center gap-x-3 gap-y-2">
         <StatusBadge status={status} />
+        {gateway && <Badge variant="secondary" className="h-auto max-w-full whitespace-normal break-all">
+          {gatewayNetwork ? `Gateway of ${networkName(gatewayNetwork)}` : "Gateway server"}
+        </Badge>}
         {[flavor.name, imageName, server.region].filter(Boolean).map((t) => (
           <span key={t} className="border border-border px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
             {t}
@@ -467,6 +475,18 @@ export function ServerDetailPage() {
         {features.has("serverRebuild") && rebuildReason && <p className="text-muted-foreground">Rebuild: {rebuildReason}</p>}
         {features.has("serverPassword") && passwordReason && <p className="text-muted-foreground">Set password: {passwordReason}</p>}
         {attachedISO && migrateReason && <p className="text-muted-foreground">Move server: {migrateReason}</p>}
+      </section>}
+      {gateway && <section aria-labelledby="gateway-setup-title" className="mb-4 grid gap-2 rounded-md border p-3 text-sm">
+        <h2 id="gateway-setup-title" className="font-semibold">Set up your gateway server</h2>
+        <ol className="list-decimal space-y-1 pl-5">
+          {!publicAddrs.length && <li>Attach a public address in the Network tab.</li>}
+          {attachedISO && <li>Install your firewall from the graphical console using the guest network settings below.</li>}
+          {showEject && <li>{status === "SHUTOFF" ? "After installation, eject the ISO." : "After installation, stop the server and eject the ISO."}</li>}
+          {(showEject || status === "SHUTOFF") && <li>Start the server from disk.</li>}
+          <li>Open the ports you need in both the security group and your firewall software.</li>
+        </ol>
+        <p className="text-muted-foreground">Security groups apply only to the public adapter. The portal cannot tell whether your firewall is forwarding traffic.</p>
+        <Link to={ownGatewayGuide} className="w-fit underline">Learn about your own gateway</Link>
       </section>}
       {fromISO && <div className="mb-4"><GuestInstallNetwork server={server} /></div>}
 
@@ -603,7 +623,9 @@ export function ServerDetailPage() {
 
         <TabsContent value="security" className="mt-4">
           <div className="grid gap-4">
-            {!ofApp && <OutboundCard pid={pid} resourceId={resourceId} scope={scope} server={server} />}
+            {gateway ? (
+              <p className="text-sm text-muted-foreground">Manage outbound filtering in your gateway's firewall software.</p>
+            ) : !ofApp && <OutboundCard pid={pid} resourceId={resourceId} scope={scope} server={server} />}
             <SecurityTab pid={pid} resourceId={resourceId} scope={scope} />
           </div>
         </TabsContent>

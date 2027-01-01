@@ -4,9 +4,11 @@ package project
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/testcontainers/testcontainers-go"
@@ -15,7 +17,43 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
+
+func TestCustomerGatewayNetworkSelection(t *testing.T) {
+	ctx := t.Context()
+	s := newLBBuildSite(t, 2, "net-1")
+	es, proj := s.site()
+	// A sync by an older release knows the VNet but has not written gatewayMode.
+	const vnet = "xfw12abc"
+	row, err := s.h.cloud.Insert(ctx, &cloud.CloudResource{ServiceID: es.ID, ProjectID: proj.ID, Type: cloud.TypeNetwork,
+		ExternalID: vnet, Data: map[string]any{"network": map[string]any{"vnet": vnet, "zone": "z1"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{row.ID, vnet} {
+		// A client server may still join this network even with the provider setting off.
+		if bridge, herr := s.h.pveResolveBridge(ctx, es, proj, map[string]any{"networkIds": []any{ref}}); bridge != vnet || herr != nil {
+			t.Fatalf("server: %q, %v", bridge, herr)
+		}
+		for _, pair := range []bool{false, true} {
+			w := httptest.NewRecorder()
+			s.h.pveCreateLoadBalancer(w, httptest.NewRequest(http.MethodPost, "/", nil), nil, proj, es,
+				map[string]any{"name": "web", "networkId": ref, "publicNetworkId": "vmbr1", "ha": pair})
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "own gateway server") {
+				t.Errorf("load balancer ha=%t: %d %s", pair, w.Code, w.Body)
+			}
+		}
+		_, _, clusterErr := s.h.kamajiNetwork(ctx, proj, es, ref)
+		_, migrationErr := s.h.migrationNetwork(ctx, &pve.Staging{Service: s.ps}, es, proj, ref, &Migration{})
+		for use, err := range map[string]error{"worker nodes": clusterErr, "import or migration": migrationErr} {
+			var he *httpx.HTTPError
+			if !errors.As(err, &he) || he.Status != http.StatusBadRequest || !strings.Contains(he.Msg, "own gateway server") {
+				t.Errorf("%s: %v", use, err)
+			}
+		}
+	}
+}
 
 // F2 after ADD_SUBNET / REMOVE_SUBNET / SET_SNAT: the row is refreshed from the vnet's live zone. A network made
 // before v0.8.1 in a simple zone without a DHCP server has a dhcp-range and a row that says dhcp true; the refresh

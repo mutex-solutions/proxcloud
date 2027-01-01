@@ -2894,6 +2894,7 @@ func (s billingCloudSuspender) walkServers(ctx context.Context, p *project.Proje
 			s.log.Error("suspender: pve client", "project", p.ID, "err", err)
 			continue
 		}
+		ps.WorkLocks = s.cloud.DB()
 		servers, err := s.cloud.FindByServiceProjectAndType(ctx, serviceID, p.ID, cloud.TypeServer)
 		if err != nil {
 			s.log.Error("suspender: list cached servers", "project", p.ID, "err", err)
@@ -2903,7 +2904,8 @@ func (s billingCloudSuspender) walkServers(ctx context.Context, p *project.Proje
 			if servers[si].PendingCreate() || (markedOnly && !servers[si].PausedBySuspension) {
 				continue // a server still being created has no VM to pause yet
 			}
-			vm, rerr := s.settledVM(ctx, ps, p.ID, &servers[si], pause)
+			serverCtx := pve.WithGatewayRow(ctx, &servers[si])
+			vm, rerr := s.settledVM(serverCtx, ps, p.ID, &servers[si], pause)
 			if rerr != nil {
 				s.log.Error("suspender: read server", "server", servers[si].ExternalID, "pause", pause, "err", rerr)
 				continue
@@ -2926,7 +2928,7 @@ func (s billingCloudSuspender) walkServers(ctx context.Context, p *project.Proje
 					s.log.Warn("suspender: resume stopped, the project's payer or an operator holds it", "project", p.ID, "err", ferr)
 					return
 				}
-				err = s.resumeVM(ctx, ps, &servers[si], vm)
+				err = s.resumeVM(serverCtx, ps, &servers[si], vm)
 			}
 			if err != nil {
 				s.log.Error("suspender: server action", "server", servers[si].ExternalID, "pause", pause, "err", err)
@@ -3007,7 +3009,7 @@ func (s billingCloudSuspender) pauseVM(ctx context.Context, ps *pve.Service, row
 func (s billingCloudSuspender) resumeVM(ctx context.Context, ps *pve.Service, row *cloud.CloudResource, vm *pve.ClusterResource) error {
 	switch vm.Status {
 	case "paused":
-		upid, err := ps.C.ResumeVM(ctx, vm.Node, vm.VMID)
+		upid, err := ps.ResumeSuspendedVM(ctx, vm)
 		if err != nil {
 			return err
 		}

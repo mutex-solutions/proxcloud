@@ -10,9 +10,11 @@ import unittest
 
 
 class FakeAPI(http.server.BaseHTTPRequestHandler):
-    """POST /project/p1/cloud answers `created`; GET /project/p1/cloud/{id} answers the next of `reads`."""
+    """POST /project/p1/cloud answers `created`, an action `action`, a DELETE `deleted`; GET /project/p1/cloud/{id} answers the next of `reads`."""
 
     created = (202, {})
+    action = (409, {})
+    deleted = (202, {})
     reads = []
 
     def log_message(self, *args):
@@ -28,7 +30,10 @@ class FakeAPI(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        self.answer(*FakeAPI.created)
+        self.answer(*(FakeAPI.action if self.path.endswith("/action") else FakeAPI.created))
+
+    def do_DELETE(self):
+        self.answer(*FakeAPI.deleted)
 
     def do_GET(self):
         self.answer(200, FakeAPI.reads.pop(0))
@@ -84,6 +89,20 @@ class ServerCreate(unittest.TestCase):
         iaas_parity.seed_server("net")
         self.assertEqual(iaas_parity.failures, [])
         self.assertEqual(iaas_parity.made, [])
+
+    def test_a_network_with_its_own_gateway(self):
+        net = {"cidr": "192.0.2.0/24", "gateway": "192.0.2.1", "gatewayMode": "customer", "snat": False}
+        FakeAPI.created = (200, {"id": "n1", "type": "NETWORK", "data": {"network": net}})
+        FakeAPI.action, FakeAPI.deleted = (409, {}), (202, {})
+        iaas_parity.customer_gateway()
+        self.assertEqual((iaas_parity.failures, iaas_parity.made), ([], []))
+
+        # An API that ignores gatewayMode makes an ordinary network, which takes both actions. What stays is cleaned up.
+        del net["gatewayMode"]
+        net["snat"] = True
+        FakeAPI.action, FakeAPI.deleted = (200, {}), (409, {})
+        iaas_parity.customer_gateway()
+        self.assertEqual((len(iaas_parity.failures), iaas_parity.made), (4, ["n1"]))
 
 
 if __name__ == "__main__":

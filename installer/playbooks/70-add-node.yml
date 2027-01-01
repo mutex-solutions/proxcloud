@@ -142,6 +142,16 @@
         secret_key: "{{ api_key.secretKey }}"
         url: "http://{{ pc_ip.stdout }}:8080/api/v1/admin/service"
       register: pc_services
+    - name: Remind of the node rules for customers' own gateways
+      vars:
+        row: "{{ pc_services.json.data | selectattr('name', 'eq', pc.provider.name) | first | default({}) }}"
+      when: ((row.config | default({})).network | default({}, true)).customerGateway | default(false) | bool
+      ansible.builtin.debug:
+        msg:
+          - "WARNING: customers may run their own gateway on this site, and {{ pc_node }} needs the node rules for it."
+          - "Without them a customer's gateway can open a way to another customer (docs/cloud-integration.md)."
+          - "Before {{ pc_node }} takes servers, run this from the root of the checkout:"
+          - ssh root@{{ pc_node }} "bash -s install" < installer/playbooks/files/proxcloud-gateway-nodes.sh
     - name: Re-detect capabilities
       proxcloud_api:
         access_key: "{{ api_key.id }}"

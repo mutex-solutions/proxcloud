@@ -56,8 +56,12 @@ func (s *Service) startAndWait(ctx context.Context, vm *ClusterResource) (answer
 	return err == nil || errors.As(err, new(*TaskFailedError)), err
 }
 
-// startAnswered: err is the last word on a start. After any other error the server can be on or off.
+// startAnswered reports whether the restart record has served its purpose.
 func startAnswered(ctx context.Context, err error) bool {
+	// A busy firewall is a conflict, but the gateway check can retry before starting the VM.
+	if errors.Is(err, ErrFirewallLockBusy) || errors.Is(err, ErrFirewallBusy) {
+		return false
+	}
 	var failed *TaskFailedError
 	var refused *ConflictError
 	var answer *APIError
@@ -96,12 +100,28 @@ func (s *Service) StartStopped(ctx context.Context, projectID, externalID string
 	if restoreCutDown(cfg) {
 		return "", true, conflictf("The restore of server %s failed and its disks are gone", vm.Name)
 	}
+	rememberGateway(vm, cfg)
+	if HasTag(vm.Tags, TagGateway) {
+		if err := sameVM(ctx, vm, cfg); err != nil {
+			return "", false, err
+		}
+	}
 	if rec.Groups != "" {
 		rules, err := s.C.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
 		if err != nil {
 			return "", false, err
 		}
-		if groupsKey(groupRules(rules)) != rec.Groups {
+		groups := groupRules(rules)
+		if HasTag(vm.Tags, TagGateway) {
+			var saved []FirewallRule
+			if err := json.Unmarshal([]byte(rec.Groups), &saved); err != nil {
+				return "", false, err
+			}
+			scopeGatewayGroups(vm, saved)
+			scopeGatewayGroups(vm, groups)
+			rec.Groups = groupsKey(saved)
+		}
+		if groupsKey(groups) != rec.Groups {
 			return "", true, conflictf("The security groups of server %s are not those from before its restore. Check them, then start it", vm.Name)
 		}
 		if err := s.restoreEgress(ctx, vm); err != nil {

@@ -35,6 +35,9 @@ func (h *Handler) migrationNetwork(ctx context.Context, stage *pve.Staging, es *
 	if he != nil {
 		return nil, he
 	}
+	if pve.IsCustomerGatewayVNet(bridge) {
+		return nil, httpx.BadRequest("This network has its own gateway server. Choose another network for the imported or migrated server")
+	}
 	if bridge == "" || stage.CheckTarget(ctx, proj.ID, bridge) != nil {
 		return nil, httpx.BadRequest("Choose an active network in this project")
 	}

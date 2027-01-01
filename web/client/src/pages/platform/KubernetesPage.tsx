@@ -43,7 +43,7 @@ import {
 } from "@/lib/hooks"
 import { flavorIsFor, gpuFromFlavor, kubernetesGpus, serverQuotaViolations } from "@/lib/quota"
 import type { CloudResource, Location, ProjectService, QuotaMetric } from "@/lib/types"
-import { isPrivateNetwork, networkName } from "../network/networkFields"
+import { isCustomerGatewayNetwork, isPrivateNetwork, networkName } from "../network/networkFields"
 import { ApplianceList, type ClusterCertificate, ClusterServices, type Health, type LB } from "../network/LoadBalancersPage"
 import { type BillingResource, monthlyPrice, priceError, serverName, serverStatus, serverIPs, usePricePreview } from "../servers/serverFields"
 
@@ -614,7 +614,7 @@ export default function KubernetesPage() {
   const networksQ = useCloudList(selection && !computeScope ? "" : pid, "NETWORK", "", false, computeScope)
   const networkOptions = useMemo<NetworkOption[]>(() => {
     return (networksQ.data ?? [])
-      .filter((r) => isPrivateNetwork(r) && sameService(r, computeScope))
+      .filter((r) => isPrivateNetwork(r) && !isCustomerGatewayNetwork(r) && sameService(r, computeScope))
       .map((r): NetworkOption => {
         const id = ((r.data?.network as Record<string, unknown> | undefined)?.id as string) || r.externalId || ""
         return { id, name: networkName(r), dhcp: (r.data?.network as Record<string, unknown> | undefined)?.dhcp === true }

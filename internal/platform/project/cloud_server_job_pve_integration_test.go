@@ -204,6 +204,10 @@ func (f *buildFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		say(strconv.Itoa(id))
 	case p == "/api2/json/cluster/resources":
+		if kind := r.Form.Get("type"); f.reads[p+"?type="+kind] != nil {
+			say(f.reads[p+"?type="+kind])
+			return
+		}
 		if r.Form.Get("type") == "node" {
 			status := "online"
 			if f.nodeDown {
@@ -231,6 +235,10 @@ func (f *buildFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case p == "/api2/json/nodes/pve1/qemu" && r.Method == http.MethodPost:
 		id, _ := strconv.Atoi(r.PostForm.Get("vmid"))
+		if f.vms[id] != nil {
+			http.Error(w, `{"data":null,"message":"VM `+strconv.Itoa(id)+` already exists"}`, http.StatusInternalServerError)
+			return
+		}
 		exit := ""
 		if r.PostForm.Has("tags") {
 			// Proxmox VE 9 checks a create's tags on /vms/<id> without the pool, where the documented role has no rights.
@@ -325,6 +333,9 @@ func (f *buildFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				if vm.config != nil && k != "name" && k != "tags" && k != "digest" && k != "delete" {
 					vm.config[k] = r.PostForm.Get(k)
 				}
+			}
+			for key := range strings.SplitSeq(r.PostForm.Get("delete"), ",") {
+				delete(vm.config, key)
 			}
 			if v := r.PostForm.Get("cores"); v != "" {
 				vm.cores, _ = strconv.Atoi(v)
@@ -1858,21 +1869,21 @@ func TestServerCreateJobEndsWhenItsDiscIsGone(t *testing.T) {
 	}
 }
 
-// A UEFI server from the project's own ISO, on a cluster that gives the portal the documented rights only. A create
-// Proxmox refuses says why in the log and not to the tenant. A run cut off between the create and the first write
-// leaves an untagged VM with a firmware disk: its quota stays held, and the next run removes it with its disks and
-// builds the server, which has its tags.
-func TestServerCreateJobFromAnISOWithUEFI(t *testing.T) {
+const serverJobDisc = "0123456789abcdef01234567"
+const serverJobDiscVolume = "media:iso/pc-" + serverJobDisc + "-1.iso"
+
+func newServerJobISO(t *testing.T, quota int) (*pgdoc.DB, *durablejobs.Store, *buildFake, *Handler, string) {
+	t.Helper()
 	ctx := t.Context()
-	db, jobs := serverJobDB(ctx, t, map[string]int{"p1": 1})
+	db, jobs := serverJobDB(ctx, t, map[string]int{"p1": quota})
 	if _, err := db.C("project").SetByID(ctx, "p1", pgdoc.M{"services": []any{pgdoc.M{"serviceId": "svc"}}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.C("externalService").SetByID(ctx, "svc", pgdoc.M{"config.storageProfiles": pgdoc.M{"fast": pgdoc.M{"storages": pgdoc.M{"pve1": "local"}}}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	const disc = "0123456789abcdef01234567"
-	const file, volume = "pc-" + disc + "-1.iso", "media:iso/pc-" + disc + "-1.iso"
+	const file = "pc-" + serverJobDisc + "-1.iso"
+	const disc, volume = serverJobDisc, serverJobDiscVolume
 	ca := strings.Repeat("a", 64)
 	fake := &buildFake{vms: map[int]*buildFakeVM{}, tasks: map[string]int{}, disks: map[string]int{}, reads: map[string]any{
 		"/api2/json/storage":            []any{map[string]any{"storage": "media", "content": "iso", "type": "dir", "nodes": "pve1", "path": "/mnt/iso"}},
@@ -1888,7 +1899,7 @@ func TestServerCreateJobFromAnISOWithUEFI(t *testing.T) {
 		"/api2/json/nodes/pve1/storage/media/content": []any{map[string]any{"volid": volume, "content": "iso", "size": 65536, "ctime": 1000}},
 	}}
 	srv := httptest.NewServer(fake)
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	h := serverJobHandler(ctx, t, db, jobs, srv.URL)
 	lib := media.NewRepo(db)
 	if err := lib.Ensure(ctx); err != nil {
@@ -1909,6 +1920,17 @@ func TestServerCreateJobFromAnISOWithUEFI(t *testing.T) {
 		Attempts: []media.Attempt{{Name: file, Node: "pve1", Storage: "media", Size: 65536, CTime: 1000, Backing: backing, Settled: true}}}); err != nil {
 		t.Fatal(err)
 	}
+	return db, jobs, fake, h, srv.URL
+}
+
+// A UEFI server from the project's own ISO, on a cluster that gives the portal the documented rights only. A create
+// Proxmox refuses says why in the log and not to the tenant. A run cut off between the create and the first write
+// leaves an untagged VM with a firmware disk: its quota stays held, and the next run removes it with its disks and
+// builds the server, which has its tags.
+func TestServerCreateJobFromAnISOWithUEFI(t *testing.T) {
+	ctx := t.Context()
+	db, jobs, fake, h, _ := newServerJobISO(t, 1)
+	const disc, volume = serverJobDisc, serverJobDiscVolume
 	queue := func() (*cloud.CloudResource, string) {
 		t.Helper()
 		return queueServerJob(ctx, t, h, "p1", "web-1", func(p *pveServerPlan) {
@@ -1949,7 +1971,7 @@ func TestServerCreateJobFromAnISOWithUEFI(t *testing.T) {
 	var log strings.Builder
 	was := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
-	err = run(ctx, time.Minute)
+	err := run(ctx, time.Minute)
 	slog.SetDefault(was)
 	if err != nil {
 		t.Fatal(err)

@@ -681,7 +681,7 @@ func (s *Service) attachGroup(ctx context.Context, projectID, serverExtID, group
 			return errMemberOnDHCP(vm.Name, name)
 		}
 	}
-	if err := s.C.AddVMGroupRule(ctx, vm.Node, vm.VMID, groupID); err != nil {
+	if err := s.C.addServerGroupRule(ctx, vm.Node, vm.VMID, groupID, HasTag(vm.Tags, TagGateway)); err != nil {
 		return err
 	}
 	// Member first, then admitted: a failure here leaves a member the set does not hold yet, which the sync adds.
@@ -815,6 +815,12 @@ func (s *Service) SecureVM(ctx context.Context, node string, vmid int) error {
 		return err
 	}
 	opts := vmFirewallOptions
+	if HasTag(cfg.Str("tags"), TagGateway) {
+		if err := s.secureGateway(ctx, node, vmid, cfg); err != nil {
+			return err
+		}
+		return s.C.SetVMFirewallOptions(ctx, node, vmid, opts)
+	}
 	if LBOfTags(cfg.Str("tags")) != "" {
 		opts = applianceFirewallOptions
 	}
@@ -894,7 +900,11 @@ func (s *Service) setIPFilter(ctx context.Context, node string, vmid int, nic st
 		}
 		have := make([]string, 0, len(entries))
 		for _, e := range entries {
-			have = append(have, e.CIDR)
+			cidr := e.CIDR
+			if e.NoMatch != 0 {
+				cidr = "!" + cidr
+			}
+			have = append(have, cidr)
 		}
 		want := make([]string, 0, len(cidrs))
 		for _, c := range cidrs {

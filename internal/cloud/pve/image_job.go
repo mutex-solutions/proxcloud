@@ -152,10 +152,10 @@ func inheritedLogin(cfg VMConfig) []string {
 // remember the slot, not its contents, across a crash before drive creation.
 func (st *ImageCreateState) cleanImage(cfg VMConfig) (step string, params map[string]string, del []string, err error) {
 	params = map[string]string{}
-	if strings.Contains(cfg.Str("tags"), tagCreatedPref) {
+	if strings.Contains(cfg.Str("tags"), tagCreatedPref) || HasTag(cfg.Str("tags"), TagGateway) {
 		var tags []string
 		for t := range strings.SplitSeq(cfg.Str("tags"), ";") {
-			if t != "" && !strings.HasPrefix(t, tagCreatedPref) {
+			if t != "" && t != TagGateway && !strings.HasPrefix(t, tagCreatedPref) {
 				tags = append(tags, t)
 			}
 		}
@@ -360,6 +360,16 @@ func (s *Service) ResumeImage(ctx context.Context, project string, st *ImageCrea
 			return failure(err)
 		}
 		st.UUID = vmConfigUUID(cfg)
+		if cfg.Int("template") == 0 && HasTag(cfg.Str("tags"), TagGateway) {
+			// Only the stopped clone, proven by imageTarget. Close its filter before
+			// removing its inherited gateway rules and role.
+			if err := s.setIPFilter(ctx, st.Node, st.VMID, "net0", nil); err != nil {
+				return err
+			}
+			if err := s.setGatewayRules(ctx, st.Node, st.VMID, nil); err != nil {
+				return err
+			}
+		}
 		step, params, del, err := st.cleanImage(cfg)
 		if err != nil {
 			return err

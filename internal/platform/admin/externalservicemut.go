@@ -640,6 +640,10 @@ func (h *Handler) applyServiceConnectionBody(req *http.Request, doc pgdoc.M) *ht
 	if expected, sent := body["expectedSandboxTemplates"]; sent && !reflect.DeepEqual(expected, sandboxCatalog(stored)) {
 		return errSandboxCatalogChanged
 	}
+	// The same for customers' own gateways: the block carries the setting as its editor read it, maybe long ago.
+	if expected, sent := body["expectedCustomerGateway"]; sent && expected != customerGatewayOn(stored) {
+		return errNetworkChanged
+	}
 	if herr := providerRegionErr(c, stored); herr != nil {
 		return herr
 	}
@@ -1575,6 +1579,26 @@ var switchConfig = [][]string{{"nvidiaDriver"}, {"cluster", "gpuNodeGroups"}, {"
 var errSandboxCatalogChanged = httpx.NewError(http.StatusConflict, http.StatusConflict,
 	"The sandbox templates changed. Reload the provider and review the list before saving again.")
 
+var errNetworkChanged = httpx.NewError(http.StatusConflict, http.StatusConflict,
+	"The network settings of this provider changed. Reload the page and review them before saving again.")
+
+// customerGatewayOn reports config.network.customerGateway: customers may run the gateway of a network themselves.
+func customerGatewayOn(cfg map[string]any) bool {
+	network, _ := cfg["network"].(map[string]any)
+	return network["customerGateway"] == true
+}
+
+// networkSettings is config.network as JSON without the key that only a peer fence writes, "" for none.
+func networkSettings(cfg map[string]any) string {
+	network, _ := cfg["network"].(map[string]any)
+	network = maps.Clone(network)
+	delete(network, "peerBlockedCidrs")
+	if len(network) == 0 {
+		return ""
+	}
+	return asJSON(network)
+}
+
 func sandboxCatalog(cfg map[string]any) any {
 	sb, _ := cfg["sandbox"].(map[string]any)
 	return sb["templates"]
@@ -1597,6 +1621,7 @@ type providerRead struct {
 	geforce    bool            // geforceOn
 	templates  any             // config.templates
 	catalog    any             // config.sandbox.templates
+	network    string          // networkSettings
 	sbSecret   any             // stored identities before the operator's edit
 }
 
@@ -1605,7 +1630,7 @@ func readOf(doc pgdoc.M) providerRead {
 	was := providerRead{
 		connection: providerConnection(doc), status: str(doc["status"]), token: gatewayToken(doc), compute: kamajiCompute(cfg),
 		endpoints: (&externalservice.ExternalService{Config: cfg}).PVEConfig().Endpoints(), closed: map[string]bool{}, argocd: asJSON(cfg["argocd"]),
-		geforce: geforceOn(cfg), templates: cfg["templates"], catalog: sandboxCatalog(cfg),
+		geforce: geforceOn(cfg), templates: cfg["templates"], catalog: sandboxCatalog(cfg), network: networkSettings(cfg),
 	}
 	was.managedDB = cfg["provider"] == "dbaas" && runsWrite(cfg)
 	if was.managedDB {
@@ -1718,8 +1743,9 @@ func vaultProviderEditErr(next, stored map[string]any) *httpx.HTTPError {
 // or after: doc was read earlier, with live checks in between, and would take back what a run wrote since. The same holds
 // for the CSI gateway's token, which may have been minted or replaced meanwhile (csigw.Tokens.Ensure): the pair the row
 // holds now goes into doc too, unless this change is about it (was is the row as this change read it). And for the keys
-// the API fills in by itself (filledConfig), for the operator's switches (switchConfig), and for the answers about the NVIDIA
-// driver, which have routes of their own (keepNvidiaDriver). A Proxmox provider that this change gives a Kubernetes provider is
+// the API fills in by itself (filledConfig), for the operator's switches (switchConfig), for the network block of a Proxmox
+// provider (a save that changes it while another one did is refused), and for the answers about the NVIDIA driver, which have
+// routes of their own (keepNvidiaDriver). A Proxmox provider that this change gives a Kubernetes provider is
 // checked here, where nobody can delete it before the write; a change of the provider's Proxmox API address that says nothing
 // about it has it decided again here, by the address the row holds now (movedKamajiCompute). A status that this change left alone is the
 // one the row has now, and a provider whose data a run deleted for good is not switched on or pointed at something else. write
@@ -1788,6 +1814,13 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 			for _, key := range backupKeys {
 				keepField(secret, ensureMap(doc, "secret"), key)
 			}
+		}
+		// The network block was checked as a whole, so it is stored as a whole: the row's own when this save left it alone.
+		if cfg["provider"] == "proxmox" && networkSettings(stored) != was.network {
+			if networkSettings(cfg) != was.network {
+				return errNetworkChanged
+			}
+			keepField(stored, cfg, "network")
 		}
 		keepSwitches(stored, cfg, was.switches)
 		keepRunOwned(stored, cfg)

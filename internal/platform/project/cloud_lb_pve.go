@@ -289,6 +289,10 @@ func (h *Handler) pveCreateLoadBalancer(w http.ResponseWriter, r *http.Request, 
 		h.fail(w, httpx.BadRequest("Select one of this project's networks for the load balancer"))
 		return
 	}
+	if pve.IsCustomerGatewayVNet(bridge) {
+		h.fail(w, httpx.BadRequest("This network has its own gateway server. Choose another network for the load balancer"))
+		return
+	}
 	if ha, set := data["ha"].(bool); ha || !set { // a new balancer gets the pair unless the tenant says no
 		h.pveCreateLBPair(w, r, u, proj, es, data, pn, bridge)
 		return

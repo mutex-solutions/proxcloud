@@ -23,6 +23,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { apiFetch, type CloudScope } from "@/lib/api"
 import { createOnce } from "@/lib/create-key"
 import { fmtDate, timeAgo } from "@/lib/format"
+import { isCustomerGatewayNetwork } from "./networkFields"
 import { sameService, useCloudList, useCloudScope, useProjectId, useCanCreate, useLocationForm } from "@/lib/hooks"
 import { ExpiryNote } from "./CertificatesPage"
 import { CertificateDialog } from "./CertificateDialog"
@@ -356,7 +357,7 @@ function CreateDialog({ open, onOpenChange, pid, scope, onCreated }: {
             <Select value={networkId} onValueChange={setNetworkId}>
               <SelectTrigger aria-label="Network"><SelectValue placeholder="The network of your servers" /></SelectTrigger>
               <SelectContent>
-                {((networks.data ?? []) as CloudResource[]).filter((n) => sameService(n, scope)).map((n) => (
+                {((networks.data ?? []) as CloudResource[]).filter((n) => !isCustomerGatewayNetwork(n) && sameService(n, scope)).map((n) => (
                   <SelectItem key={n.id} value={n.id}>{(n.data?.networkName as string) || (n.data?.network?.name as string) || n.id}</SelectItem>
                 ))}
               </SelectContent>

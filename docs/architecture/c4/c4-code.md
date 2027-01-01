@@ -1065,7 +1065,11 @@ sequenceDiagram
 | `HoldSDN`, `lockSDN`, `withSDNLock` | `cloud_network_pve.go` | Platform-wide `sdn-apply` lock (PostgreSQL), extended while the holder works; a crashed holder expires after 3 minutes. `HoldSDN` is the one way to take it: it polls without a database connection of its own, a request for 20 seconds and then 409, a project deletion for 4 minutes and then the next sweep. `withSDNLock` asks `BeforeApply` first: 409, nothing staged |
 | `pvePickCIDR` | `cloud_network_pve.go` | Requested CIDR must sit inside `cidrPool`, be `/29` or larger and overlap nothing; blank picks the first free `/24` |
 | `Service.SubnetCIDRs` | `internal/cloud/pve/network.go:298` | Every subnet on the cluster (all zones, all projects, foreign vnets), read under the lock |
-| `Service.CreateNetwork` | `network.go` | Stages vnet `v<5 base36>` with its owner's alias (`VnetAlias`), then its subnet (gateway, SNAT, and a DHCP range only when the caller asks: the create handler asks only in a zone with a DHCP server) |
+| `Service.CreateNetwork` | `network.go` | Stages a VNet with its owner's alias (`VnetAlias`), then its subnet. The default `v<5 base36>` keeps the platform gateway, optional SNAT and, where supported, DHCP. With `gatewayMode: customer`, `xfw<5 base36>` gets one IPv4 subnet without a gateway, SNAT or DHCP in Proxmox. |
+| `IsCustomerGatewayVNet`, `NetworkData` | `internal/cloud/pve/gateway.go`, `network.go` | The eight-character VNet name, not a cached field, identifies a customer gateway. Create and sync expose `network.gatewayMode: customer` only for these VNets. The provider switch controls creation, not use or deletion. |
+| `Client.ListSDNSubnets`, `Service.CreateServer` | `sdn.go`, `write.go` | On a customer gateway network the first host stands in for the missing gateway on read. The static pool excludes it. Clients use it for their default route and DNS, even if their image specifies another resolver. |
+| `pvePlanServer`, `GatewayPool`, `PublicIPRepo.Allocate` | `internal/platform/project/cloud_writes_pve.go`, `publicip_pve.go` | An ISO server requested as a gateway reserves the network's first host through a one-address pool. The allocation key prevents concurrent creates from reserving it twice. The gateway has no default route on its private card. |
+| `TagGateway`, `Service.secureGateway` | `internal/cloud/pve/gateway.go` | The VM tag is the source of `server.gateway`. Before the private address filter opens, direct rules allow traffic to the VM from its subnet and restrict its private egress to that subnet. Security groups apply only on the public card, which keeps its one-address filter. |
 | `VnetAlias`, `ValidNetworkName` | `network.go` | The owner marker on a vnet: `st:<projectId>:<name>`, or `st:<projectId>::<name in base64url>` for a name with a character Proxmox refuses, or accepts and then leaves out when it reads its file back (any letter outside ASCII). Both forms are read |
 | `Service.LostNetworkOwners`, `Service.RestoreNetworkOwners` | `network.go` | Vnets of a project's NETWORK rows (id, zone, a subnet) that have no alias at all get the marker back. Called before the lists of each sync and by a project's teardown. A name too long for the alias is cut there, and `NetworkSyncProvider.MergeCached` keeps the whole one on the row |
 | `splitRules` | `network.go` | An isolation rule whose source or dest is longer than the 512 characters Proxmox takes becomes one rule for each pair of parts, in its place |
@@ -1164,6 +1168,35 @@ PVE's bridge firewall accepts ICMP error types and conntrack established/related
 worker can forge their source. The guard installs a host nftables chain (`table bridge proxcloud-sandbox`, prerouting
 priority -300, before PVE's) that drops any IPv4 frame leaving a worker's tap whose source is not in that worker's
 `ipfilter` set, read from PVE's cluster config each run; every node pins every worker, so a migrated one is covered. It is the installer's and not the sync's: the portal's PVE token reaches the API, never a node shell.
+
+<a id="networks-behind-a-customers-gateway"></a>**Networks behind a customer's gateway** (VNets `xfw*`, `internal/cloud/pve/gateway.go`). The node has no address on such
+a VNet and routes nothing for it. This is the path of a client without a public NIC; a client with one has its default route
+there and does not pass the gateway:
+
+```mermaid
+flowchart LR
+  client["client server<br/>default route and DNS: first host"] -->|"VNet xfw*, layer 2 only"| lan["gateway server, net0<br/>first host, open address filter"]
+  lan -->|"routing and NAT in the guest"| wan["gateway server, net1<br/>security groups, one address"]
+  wan --> public["public network"]
+  node["Proxmox node"] -. "dropped both ways by the node rules" .- client
+```
+
+A router sends packets with addresses that are not its own, so the filter on `net0` has to be open. All bridges of a node
+share one connection table, and Proxmox accepts a known connection before its other rules. A packet with a forged source
+could therefore make a connection to another project's server look known. Three protections stand against this:
+
+1. **The node drops all traffic between itself and bridges `xfw*`**, in both directions (nftables table
+   `bridge proxcloud_xfw`). This is the boundary between projects for these networks. The operator installs it on every
+   node. ProxCloud neither installs nor reads it.
+2. **Connections of these bridges are in a connection zone of their own**, set by the same table before Proxmox's rules
+   see the packet. What is known there is not known on any other bridge.
+3. **The VM's own rules** (`ensureGatewayRules`, comment `proxcloud:gateway`) come before the open filter at the create:
+   `net0` takes traffic from its subnet and sends to its subnet, and drops everything else it sends. Group rules name
+   `net1`, so no security group can widen `net0`. The filter of `net1` holds one address.
+
+The first two hold also while the third is changed by hand in Proxmox. The project ACCEPTs and the DROPs above stay as they
+are for these subnets. A gateway can fill the connection table of its node as any server can
+([security model](../../security-model.md#quotas-and-noisy-neighbors)).
 
 **Who owns the DROPs.** A cluster normally has one portal, which owns its DROPs outright: a
 changed `cidrPool` or `blockedCidrs` replaces them and leaves none behind. Their comment is

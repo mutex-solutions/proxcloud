@@ -2,6 +2,7 @@ package pve
 
 import (
 	"context"
+	"net"
 	"net/url"
 	"strings"
 )
@@ -160,6 +161,14 @@ func (c *Client) ListSDNSubnets(ctx context.Context, vnet string) ([]SDNSubnet, 
 	var out []SDNSubnet
 	if err := c.get(ctx, "/cluster/sdn/vnets/"+url.PathEscape(vnet)+"/subnets", nil, &out); err != nil {
 		return nil, err
+	}
+	// Proxmox holds no gateway here. The address pool and guest settings still need to know it.
+	if IsCustomerGatewayVNet(vnet) {
+		for i, sub := range out {
+			if _, network, err := net.ParseCIDR(sub.CIDR); err == nil && sub.Gateway == "" {
+				out[i].Gateway = firstHost(network)
+			}
+		}
 	}
 	return out, nil
 }

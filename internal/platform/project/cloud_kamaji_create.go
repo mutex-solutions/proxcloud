@@ -977,7 +977,11 @@ func (h *Handler) kamajiNetwork(ctx context.Context, proj *Project, compute *ext
 		return "", "", herr
 	}
 	n, _ := cr.Data["network"].(map[string]any)
-	return strAny(n["vnet"]), strAny(n["zone"]), nil
+	vnet = strAny(n["vnet"])
+	if pve.IsCustomerGatewayVNet(vnet) {
+		return "", "", httpx.BadRequest("This network has its own gateway server. Choose another network for the worker nodes")
+	}
+	return vnet, strAny(n["zone"]), nil
 }
 
 // kamajiAdmitCluster fills in the node groups of a cluster about to be made and checks the project's quota for them. What

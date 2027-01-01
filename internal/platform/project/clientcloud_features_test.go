@@ -45,6 +45,31 @@ func TestCloudFeaturesServerBackupCreate(t *testing.T) {
 	}
 }
 
+func TestCloudFeaturesCustomerGateway(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		enabled, media, public, want bool
+	}{
+		{"off", false, true, true, false},
+		{"no ISO installs", true, false, true, false},
+		{"no public network", true, true, false, false},
+		{"offered", true, true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			network := map[string]any{"customerGateway": tc.enabled, "zones": map[string]any{"z": map[string]any{"kind": "evpn"}}}
+			if tc.public {
+				network["publicNetworks"] = []any{map[string]any{"id": "wan"}}
+			}
+			features := cloudFeatures(&externalservice.ExternalService{Config: map[string]any{
+				"provider": "proxmox", "network": network, "media": map[string]any{"offered": tc.media, "storage": "media"},
+			}})
+			if slices.Contains(features, "customerGateway") != tc.want || slices.Contains(features, "publicIp") != tc.public {
+				t.Fatalf("features: %v", features)
+			}
+		})
+	}
+}
+
 func TestCloudFeatures(t *testing.T) {
 	profile := func(storage string) map[string]any {
 		return map[string]any{"storages": map[string]any{"*": storage}}
