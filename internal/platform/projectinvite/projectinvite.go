@@ -515,27 +515,35 @@ func (h *Handler) createInvite(ctx context.Context, u *user.User, email, project
 	return doc, nil
 }
 
-// invitation is the pending invitation of the request's token when u may take it: nil when there is
-// none. Otherwise it writes the refusal and answers false: too many lookups, an address u has not
-// proven, or another address (masked).
-func (h *Handler) invitation(w http.ResponseWriter, r *http.Request, u *user.User) (pgdoc.M, bool) {
+// invitation returns the pending invitation if the caller may take it, or nil if absent.
+// Only a guest needs the project to check the invitation; return it for reuse at accept.
+func (h *Handler) invitation(w http.ResponseWriter, r *http.Request, u *user.User) (pgdoc.M, *project.Project, bool) {
 	if !h.tokens.Allow(u.Sub) {
 		httpx.Err(w, http.StatusTooManyRequests, http.StatusTooManyRequests, "Too many requests")
-		return nil, false
+		return nil, nil, false
 	}
 	inv, err := h.repo.ByToken(r.Context(), chi.URLParam(r, "token"))
-	if httpx.WriteError(w, err) {
-		return nil, false
+	if httpx.WriteError(w, err) || inv == nil {
+		return nil, nil, err == nil
 	}
-	if inv == nil {
-		return nil, true
+	var proj *project.Project
+	var orgID string
+	if u.Guest != nil {
+		projectID, _ := inv["projectId"].(string)
+		proj, err = h.projectSvc.GetProjectByID(r.Context(), projectID)
+		if err != nil && !httpx.IsAccessUnchecked(err) {
+			err = httpx.NotFound("Project invite not found") // the guest may not see the missing project's ID
+		}
+		if httpx.WriteError(w, httpx.AccessUnchecked(err)) {
+			return nil, nil, false
+		}
+		orgID = proj.OrganizationID
 	}
 	email, _ := inv["email"].(string)
-	if err := u.MayTakeInvitation(email); err != nil {
-		httpx.WriteError(w, err)
-		return nil, false
+	if httpx.WriteError(w, u.MayTakeInvitation(email, orgID)) {
+		return nil, nil, false
 	}
-	return inv, true
+	return inv, proj, true
 }
 
 // accept resolves the caller's invite by its token, adds them to the project's organization (if
@@ -549,7 +557,7 @@ func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	inv, ok := h.invitation(w, r, u)
+	inv, proj, ok := h.invitation(w, r, u)
 	if !ok {
 		return
 	}
@@ -558,10 +566,11 @@ func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	projectID, _ := inv["projectId"].(string)
-	proj, err := h.projectSvc.GetProjectByID(ctx, projectID)
-	if err != nil {
-		httpx.WriteError(w, httpx.AccessUnchecked(err)) // the invitation stays: it can be accepted later
-		return
+	if proj == nil {
+		proj, err = h.projectSvc.GetProjectByID(ctx, projectID)
+		if httpx.WriteError(w, httpx.AccessUnchecked(err)) {
+			return
+		}
 	}
 	email, _ := inv["email"].(string)
 	by, _ := inv["invitedBy"].(string)
@@ -592,11 +601,17 @@ func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		p, err := h.projectSvc.GetProjectByID(tc, projectID)
-		if err != nil || p.IsMember(u.Sub) {
+		if err != nil {
 			return httpx.AccessUnchecked(err)
 		}
-		_, err = h.projectSvc.AddMember(tc, projectID, u.Sub, project.RoleMember, nil)
-		return err
+		if !p.IsMember(u.Sub) {
+			p, err = h.projectSvc.AddMember(tc, projectID, u.Sub, project.RoleMember, nil)
+			if err != nil {
+				return err
+			}
+		}
+		// The project can move between the token lookup and the membership write.
+		return u.MayTakeInvitation(email, p.OrganizationID)
 	})
 	if err != nil {
 		httpx.WriteError(w, err)
@@ -620,7 +635,7 @@ func (h *Handler) decline(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	inv, ok := h.invitation(w, r, u)
+	inv, proj, ok := h.invitation(w, r, u)
 	if !ok {
 		return
 	}
@@ -632,8 +647,11 @@ func (h *Handler) decline(w http.ResponseWriter, r *http.Request) {
 		}
 		// Audit DELETE on PROJECT_INVITE for a declined invite.
 		orgID, projName := "", ""
-		if p, _ := h.projectSvc.GetProjectByID(r.Context(), projectID); p != nil {
-			orgID, projName = p.OrganizationID, p.Name
+		if proj == nil {
+			proj, _ = h.projectSvc.GetProjectByID(r.Context(), projectID)
+		}
+		if proj != nil {
+			orgID, projName = proj.OrganizationID, proj.Name
 		}
 		h.auditInvite(u, audit.ActionDelete, inviteDocID(inv), orgID, projectID, projName, map[string]any{"invitedEmail": email, "declined": true})
 	}
@@ -646,7 +664,7 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	inv, ok := h.invitation(w, r, u)
+	inv, _, ok := h.invitation(w, r, u)
 	if !ok {
 		return
 	}
@@ -657,28 +675,33 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, inv) // deferred: resolve + return the invited Project
 }
 
-// mine lists the caller's pending project invites (by their verified email), each with the
-// target project name + token. It lets a user who logged in directly — without clicking the
-// emailed join link — still discover and accept their invitations (so they land in the org +
-// project instead of an empty onboarding). No token needed: the email comes from the session.
+// mine lists the project invitations the caller may take without a link. For a guest
+// the project must still belong to the organization that vouched for the account.
 func (h *Handler) mine(w http.ResponseWriter, r *http.Request) {
 	u, err := h.users.RequireCurrent(r.Context(), httpx.RC(r.Context()).Sub)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	invs, err := h.repo.ByEmail(r.Context(), u.ProvenEmail())
+	invs, err := h.repo.ByEmail(r.Context(), u.InvitationEmail())
 	if httpx.WriteError(w, err) {
 		return
 	}
 	out := make([]map[string]any, 0, len(invs))
 	for _, inv := range invs {
 		projectID, _ := inv["projectId"].(string)
+		p, err := h.projectSvc.GetProjectByID(r.Context(), projectID)
+		if u.Guest != nil {
+			email, _ := inv["email"].(string)
+			if err != nil || u.MayTakeInvitation(email, p.OrganizationID) != nil {
+				continue
+			}
+		}
 		item := map[string]any{"token": inv["token"], "projectId": projectID}
 		if exp, ok := inv["expiresAt"]; ok {
 			item["expiresAt"] = exp
 		}
-		if p, _ := h.projectSvc.GetProjectByID(r.Context(), projectID); p != nil {
+		if p != nil {
 			item["projectName"] = p.Name
 		}
 		out = append(out, item)

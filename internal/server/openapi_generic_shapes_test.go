@@ -9,10 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/platformconfig"
 	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/auth"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // TestOpenAPIGenericShapes: the documented non-project, non-billing generic schemas are the shapes the handlers,
@@ -44,7 +46,8 @@ func TestOpenAPIGenericShapes(t *testing.T) {
 		ID: "u1", Sub: "sub1", ModelVersion: 1, Consent: []string{"tos"},
 		CustomInfo: map[string]any{"lang": "ro-ro"}, FirstName: "Ada", LastName: "Lovelace",
 		Email: "ada@example.org", EmailConfirmedAt: &now, EmailClaimAt: &now, SSOAlias: "org-acme",
-		Tags: []string{"beta"}, Identities: []user.Identity{{Sub: "sub1", Issuer: "https://idp.example.org", Claims: map[string]any{"email": "ada@example.org"}}},
+		Guest: &httpx.Guest{OrganizationID: "acme", TenantID: "tenant", ObjectID: "object", HomeTenantID: "home", Email: "ada@example.org"},
+		Tags:  []string{"beta"}, Identities: []user.Identity{{Sub: "sub1", Issuer: "https://idp.example.org", Claims: map[string]any{"email": "ada@example.org"}}},
 		Metadata: map[string]any{"k": "v"}, CreatedAt: &now, UpdatedAt: &now,
 	}
 
@@ -122,6 +125,11 @@ func TestOpenAPIGenericShapes(t *testing.T) {
 		zero, filled any
 	}{
 		{"User", userZero, userFilled},
+		{"UserGuest", httpx.Guest{}, userFilled.Guest},
+		{"OrganizationMember", org.MemberDto{}, org.MemberDto{
+			Sub: "sub1", FirstName: "Ada", LastName: "Lovelace", Email: "ada@example.org", Role: "MEMBER",
+			Joined: &org.Joined{Invitation: "organization", Method: "org-acme", At: now}, Guest: &org.MemberGuest{HomeTenantID: "home"},
+		}},
 		{"UserIdentity", user.Identity{}, user.Identity{Sub: "sub1", Issuer: "https://idp.example.org", Claims: map[string]any{"email": "ada@example.org"}}},
 		{"UserToken", userTokenZero, userTokenFilled},
 		{"UserAPIKey", apiKeyZero, apiKeyFilled},
@@ -198,7 +206,7 @@ func TestOpenAPIGenericOperations(t *testing.T) {
 	}
 	cases := []opCase{
 		{method: "GET", path: "/api/v1/auth/providers", tag: "auth", status: "200", kind: "data-array", dataRef: "#/components/schemas/AuthProvider"},
-		{method: "POST", path: "/api/v1/auth/sso/discover", tag: "auth", status: "200", kind: "data", dataRef: "#/components/schemas/AuthDiscovery", extraStatus: []string{"429"}, bodyType: "application/json", bodyProps: []string{"email"}},
+		{method: "POST", path: "/api/v1/auth/sso/discover", tag: "auth", status: "200", kind: "data", dataRef: "#/components/schemas/AuthDiscovery", extraStatus: []string{"400", "429"}, bodyType: "application/json", bodyProps: []string{"email", "invitation", "provider"}},
 		{method: "GET", path: "/api/v1/console/{token}/websockify", tag: "console", status: "101", kind: "ws", extraStatus: []string{"404", "502", "503"}},
 		{method: "GET", path: "/api/v1/download/{token}", tag: "download", status: "200", kind: "binary", extraStatus: []string{"404", "501", "503"}},
 		{method: "GET", path: "/api/v1/events/{projectId}", tag: "events", status: "200", kind: "sse", extraStatus: []string{"403", "503"}},

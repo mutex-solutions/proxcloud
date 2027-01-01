@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -18,8 +19,10 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
-// A credential that is issued from a sign-in must not outlive it, so the request context has the verified expiry.
-func TestSignInExpiry(t *testing.T) {
+// signInRealm is an authenticator with one realm, and a maker of requests that carry a token of it with these claims
+// next to the issuer and the client.
+func signInRealm(t *testing.T) (a *Authenticator, request func(claims string) *http.Request) {
+	t.Helper()
 	const issuer = "https://id.example.test/realms/main"
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -29,21 +32,31 @@ func TestSignInExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	end := time.Now().Add(12 * time.Minute).Truncate(time.Second)
-	issued := time.Now().Truncate(time.Second)
-	jws, err := signer.Sign(fmt.Appendf(nil, `{"iss":%q,"sub":"user","azp":"console","iat":%d,"exp":%d}`, issuer, issued.Unix(), end.Unix()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := jws.CompactSerialize()
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := New(slog.New(slog.DiscardHandler))
+	a = New(slog.New(slog.DiscardHandler))
 	a.SetRealms([]Realm{{Name: "main", ClientID: "console", IssuerURI: issuer, Verifier: oidc.NewVerifier(issuer, &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{&key.PublicKey}},
 		&oidc.Config{SkipClientIDCheck: true, SupportedSigningAlgs: []string{oidc.ES256}})}})
-	r := httptest.NewRequest("GET", "/api/v1/project", nil)
-	r.Header.Set("Authorization", "Bearer "+raw)
+	return a, func(claims string) *http.Request {
+		t.Helper()
+		jws, err := signer.Sign(fmt.Appendf(nil, `{"iss":%q,"azp":"console",%s}`, issuer, claims))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := jws.CompactSerialize()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("GET", "/api/v1/project", nil)
+		r.Header.Set("Authorization", "Bearer "+raw)
+		return r
+	}
+}
+
+// A credential that is issued from a sign-in must not outlive it, so the request context has the verified expiry.
+func TestSignInExpiry(t *testing.T) {
+	a, request := signInRealm(t)
+	end := time.Now().Add(12 * time.Minute).Truncate(time.Second)
+	issued := time.Now().Truncate(time.Second)
+	r := request(fmt.Sprintf(`"sub":"user","iat":%d,"exp":%d`, issued.Unix(), end.Unix()))
 	if rc, ok := a.authenticate(r); !ok || !rc.SignInExpiry.Equal(end) || !rc.SignInIssuedAt.Equal(issued) {
 		t.Fatalf("signed in %v, %+v", ok, rc)
 	}

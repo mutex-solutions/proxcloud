@@ -549,7 +549,11 @@ func (s *Service) push(ctx context.Context, p, stored *Provider, imported map[st
 	if err != nil {
 		return false, keycloakError(err)
 	}
-	if err := s.kc.EnsureGroupsMapper(ctx, p.Alias, p.Protocol, p.GroupsClaim); err != nil {
+	err = s.kc.EnsureGroupsMapper(ctx, p.Alias, p.Protocol, p.GroupsClaim)
+	if _, entra := s.guestTenant(p); err == nil && entra && p.GuestAccess != "" {
+		err = s.kc.EnsureEntraMappers(ctx, p.Alias)
+	}
+	if err != nil {
 		if !found {
 			_ = s.kc.DeleteIdP(ctx, p.Alias)
 		}
@@ -628,6 +632,9 @@ func (s *Service) Delete(ctx context.Context, actor *user.User, orgID string) er
 	if p == nil {
 		return httpx.NotFound("SSO is not configured")
 	}
+	if err := s.checkGuestOwners(ctx, p); err != nil {
+		return err
+	}
 	// Only a stored, platform-issued alias is retired, never an arbitrary token claim. Commit the
 	// fence first: deleting a Keycloak broker need not invalidate its existing or refreshable sessions.
 	err = s.repo.retireAlias(ctx, p.Alias)
@@ -644,15 +651,79 @@ func (s *Service) Delete(ctx context.Context, actor *user.User, orgID string) er
 				return keycloakError(err)
 			}
 		}
-		if err := s.users.ClearSSOAlias(ctx, p.Alias); err != nil {
+		if err := s.removeGuests(ctx, actor, stored); err != nil {
 			return err
 		}
-		return s.repo.DeleteProvider(ctx, p.ID)
+		return s.repo.providers.DB().WithTx(ctx, func(ctx context.Context) error {
+			if err := s.users.ClearSSOAlias(ctx, stored.Alias); err != nil {
+				return err
+			}
+			return s.repo.DeleteProvider(ctx, stored.ID)
+		})
 	}); err != nil {
 		return err
 	}
 	s.invalidate()
 	s.auditOrg(actor, orgID, actionRemoved, map[string]any{"alias": p.Alias})
+	return nil
+}
+
+var errGuestOnlyOwners = httpx.NewError(http.StatusConflict, http.StatusConflict, "Make somebody who is not a guest an owner first")
+
+func (s *Service) checkGuestOwners(ctx context.Context, p *Provider) error {
+	subs, err := s.users.GuestSubs(ctx, p.Alias)
+	if err != nil || len(subs) == 0 {
+		return err
+	}
+	members, err := s.orgs.Members(ctx, p.OrganizationID)
+	if err != nil {
+		return err
+	}
+	for _, m := range members {
+		if m.Role() == rbac.RoleOwner && !slices.Contains(subs, m.Sub) {
+			return nil
+		}
+	}
+	return errGuestOnlyOwners
+}
+
+// removeGuests runs after retirement, which keeps their sessions and tokens refused
+// if cleanup does not finish. Retrying is safe even when the broker is already gone.
+func (s *Service) removeGuests(ctx context.Context, actor *user.User, p *Provider) error {
+	subs, err := s.users.GuestSubs(ctx, p.Alias)
+	if err != nil || len(subs) == 0 {
+		return err
+	}
+	for _, t := range s.tokens() {
+		if err := t.Ensure(ctx); err != nil {
+			return err
+		}
+	}
+	if err := s.revokeTokens(ctx, subs); err != nil {
+		return err
+	}
+	for _, sub := range subs {
+		account, err := s.users.FindBySub(ctx, sub)
+		if err != nil {
+			return err
+		}
+		removed, err := s.orgs.RemoveMemberChecked(ctx, p.OrganizationID, sub, nil)
+		if errors.Is(err, org.ErrLastOwner) {
+			return errGuestOnlyOwners // ownership changed since the preflight
+		}
+		if err != nil {
+			return err
+		}
+		if removed != nil {
+			ev := s.orgEvent(actor, p.OrganizationID, audit.ActionRemoveMember,
+				org.MemberSnapshotIn(p.OrganizationID, sub, account, "oldRole", removed.Role()))
+			ev.ResourceType = audit.ResourceOrganization
+			s.audit.LogAsync(ev)
+		}
+		if err := s.kc.MarkEmailUnverified(ctx, sub); err != nil {
+			return keycloakError(err)
+		}
+	}
 	return nil
 }
 
@@ -840,6 +911,39 @@ func (s *Service) Discover(ctx context.Context, email string) Discovery {
 	}
 	p := snap.byOrg[snap.domainOrg[domainOf(email)]]
 	if p == nil || !p.Active() {
+		return Discovery{}
+	}
+	return Discovery{Found: true, Alias: p.Alias, ProviderName: p.ProviderName}
+}
+
+// DiscoverGuest finds a guest sign-in provider without revealing the invitation or its address.
+func (s *Service) DiscoverGuest(ctx context.Context, invitation, alias string) Discovery {
+	if s.repo == nil || invitation == "" && alias == "" {
+		return Discovery{}
+	}
+	filter := pgdoc.M{"alias": alias}
+	if invitation != "" {
+		inv, err := s.orgs.PendingInvite(ctx, invitation)
+		if err != nil || inv == nil {
+			return Discovery{}
+		}
+		domain := domainOf(user.NormalEmail(inv.Email))
+		if domain == "" || s.isReserved(domain) {
+			return Discovery{}
+		}
+		if owner, err := s.repo.VerifiedOwner(ctx, domain); err != nil || owner != "" {
+			return Discovery{}
+		}
+		filter = pgdoc.M{"organizationId": inv.OrganizationID}
+	}
+	p, err := s.repo.findProvider(ctx, filter)
+	if err != nil || p == nil || !p.Active() || p.GuestAccess == "" {
+		return Discovery{}
+	}
+	if _, ok := s.guestTenant(p); !ok {
+		return Discovery{}
+	}
+	if retired, err := s.repo.aliasRetired(ctx, p.Alias); err != nil || retired {
 		return Discovery{}
 	}
 	return Discovery{Found: true, Alias: p.Alias, ProviderName: p.ProviderName}
@@ -1269,7 +1373,11 @@ func (s *Service) sweep(ctx context.Context, alias string, stray func(email stri
 	if err != nil {
 		return err
 	}
+	cutoff := time.Now().Add(-10 * time.Minute).UnixMilli()
 	for _, ku := range users {
+		if ku.CreatedTimestamp > cutoff {
+			continue // the user may still be completing their first sign-in
+		}
 		orgID, ok := stray(ku.Email)
 		if !ok {
 			continue

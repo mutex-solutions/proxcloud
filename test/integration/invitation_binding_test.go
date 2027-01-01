@@ -6,10 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/account"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
@@ -309,6 +313,182 @@ func TestInvitationBindsToTheProvenAddress(t *testing.T) {
 		}
 		f.want("busy", http.MethodPost, "/project-invites/decline/no-such-token", "", http.StatusTooManyRequests)
 	})
+}
+
+func TestGuestFirstRequests(t *testing.T) {
+	f := newAuthzFixture(t)
+	ctx := t.Context()
+	users := user.NewRepo(f.db)
+	account.NewHandler(users, nil, nil).Routes(f.router)
+	// A two-step insert followed by an update would violate this check on the first write.
+	if _, err := f.db.Pool.Exec(ctx, `ALTER TABLE users ADD CHECK (
+		doc->>'sub' NOT IN ('guest', 'init') OR (doc ? 'guest' AND doc ? 'ssoAlias' AND NOT doc ? 'emailConfirmedAt'))`); err != nil {
+		t.Fatal(err)
+	}
+	guest := httpx.Guest{OrganizationID: "org", TenantID: "tenant", ObjectID: "object", HomeTenantID: "home", Email: "guest@example.invalid"}
+	rc := httpx.RequestContext{Sub: "guest", Email: guest.Email, EmailVerified: true, IdP: "org-acme", Guest: &guest, SignInIssuedAt: time.Now().UTC()}
+	start := make(chan struct{})
+	codes := make(chan int, 2)
+	for range 2 {
+		go func(rc httpx.RequestContext) {
+			<-start
+			code, _ := f.doRC(&rc, http.MethodGet, "/account/details", "")
+			codes <- code
+		}(rc)
+	}
+	close(start)
+	for range 2 {
+		if code := <-codes; code != http.StatusOK {
+			t.Errorf("first request: %d", code)
+		}
+	}
+	if n, err := f.db.C("users").Count(ctx, pgdoc.M{"sub": rc.Sub}); err != nil || n != 1 {
+		t.Fatalf("first requests made %d rows: %v", n, err)
+	}
+	// POST /user with init takes its claims directly rather than going through Require.
+	init := func(rc httpx.RequestContext) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, "/user", strings.NewReader("init=1&guest=foreign"))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Guest", "foreign")
+		w := httptest.NewRecorder()
+		f.router.ServeHTTP(w, r.WithContext(httpx.WithRC(ctx, &rc)))
+		if w.Code != http.StatusOK {
+			t.Fatalf("init: %d", w.Code)
+		}
+	}
+	rc.Sub = "init"
+	init(rc)
+	for _, sub := range []string{"init", "guest"} {
+		u, err := users.FindBySub(ctx, sub)
+		if err != nil || u == nil || u.Guest == nil || *u.Guest != guest || u.SSOAlias != rc.IdP || u.EmailConfirmedAt != nil {
+			t.Fatalf("%s: missing guest binding or confirmed address: %+v, %v", sub, u, err)
+		}
+	}
+	init(httpx.RequestContext{Sub: "ordinary"})
+	rc.Sub = "ordinary"
+	init(rc)
+	if u, err := users.FindBySub(ctx, rc.Sub); err != nil || u == nil || u.Guest != nil || u.EmailVerified() {
+		t.Fatalf("existing account acquired a guest binding or confirmation: %+v, %v", u, err)
+	}
+}
+
+func TestGuestInvitations(t *testing.T) {
+	f := newAuthzFixture(t)
+	ctx := t.Context()
+	users := user.NewRepo(f.db)
+	account.NewHandler(users, nil, nil).Routes(f.router)
+	own := f.org("acme", map[string]string{"owner": rbac.RoleOwner})
+	other := f.org("other", map[string]string{"owner": rbac.RoleOwner})
+	p, q := f.newProject(own, nil), f.newProject(other, nil)
+	g := &httpx.Guest{OrganizationID: own, TenantID: "tenant", ObjectID: "object", HomeTenantID: "home", Email: "guest@example.invalid"}
+	rc := &httpx.RequestContext{Sub: "guest", Email: g.Email, EmailVerified: true, IdP: "org-acme", Guest: g}
+	inviteOrg := func(orgID string) string {
+		return f.sendInvite("owner", "/organizations/"+orgID+"/member", `{"email":"Guest@Example.invalid","role":"MEMBER","projectIds":[]}`)
+	}
+	inviteProject := func(projectID string) string {
+		return f.sendInvite("owner", "/project-invites/invite", `{"email":"Guest@Example.invalid","projectId":"`+projectID+`"}`)
+	}
+	orgToken, projectToken := inviteOrg(own), inviteProject(p)
+	if found, err := f.orgs.HasPendingInvite(ctx, own, " Guest@Example.invalid "); err != nil || !found {
+		t.Fatalf("pending invitation: %t, %v", found, err)
+	}
+	mustInsert(t, f.db, "organizationInvite", org.Invite{OrganizationID: other, Email: g.Email, Token: "expired", ExpiresAt: time.Now().Add(-time.Hour)})
+	if found, err := f.orgs.HasPendingInvite(ctx, other, g.Email); err != nil || found {
+		t.Fatalf("expired or another organization's invitation counted: %t, %v", found, err)
+	}
+	if inv, err := f.orgs.PendingInvite(ctx, "expired"); err != nil || inv != nil {
+		t.Fatalf("expired token matched: %v", err)
+	}
+	otherOrgToken, otherProjectToken := inviteOrg(other), inviteProject(q)
+	mustInsert(t, f.db, "projectInvite", pgdoc.M{"projectId": "gone", "email": g.Email, "token": "missing-project", "expiresAt": time.Now().Add(time.Hour)})
+	if code, _ := f.doRC(rc, http.MethodGet, "/organizations", ""); code != http.StatusOK {
+		t.Fatalf("first request: %d", code)
+	}
+	unverified := func() {
+		t.Helper()
+		if u, err := users.FindVerifiedByEmail(ctx, g.Email); err != nil || u != nil {
+			t.Fatalf("verified lookup for a guest: %+v, %v", u, err)
+		}
+	}
+	unverified()
+	if n, err := f.db.C("users").SetFields(ctx, pgdoc.M{"sub": rc.Sub}, pgdoc.M{"emailConfirmedAt": time.Now().UTC()}, nil); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	unverified()
+	code, body := f.do(rc.Sub, http.MethodGet, "/account/details", "")
+	var details account.AccountDetailsDTO
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &details) != nil || details.GuestSignInPath != "/sso/org-acme" || details.EmailConfirmedAt != nil {
+		t.Fatalf("guest account details: %d %s", code, body)
+	}
+
+	// The profile address changes. Only the original invitation address still counts.
+	rc.Email = "changed@example.invalid"
+	for _, tc := range []struct{ base, allowed, denied string }{
+		{"/organization-invites/", orgToken, otherOrgToken},
+		{"/project-invites/", projectToken, otherProjectToken},
+	} {
+		code, out := f.doRC(rc, http.MethodGet, tc.base+"mine", "")
+		var list struct{ Data []struct{ Token string } }
+		if code != http.StatusOK || json.Unmarshal([]byte(out), &list) != nil || len(list.Data) != 1 || list.Data[0].Token != tc.allowed {
+			t.Fatalf("%smine: want only the guest's invitation, got status %d, count %d", tc.base, code, len(list.Data))
+		}
+		for action, method := range map[string]string{"": http.MethodGet, "accept/": http.MethodPost, "decline/": http.MethodPost} {
+			code, out := f.doRC(rc, method, tc.base+action+tc.denied, "")
+			if code != http.StatusForbidden || !strings.Contains(out, "invite another address") {
+				t.Fatalf("%s%s: foreign invitation: %d", tc.base, action, code)
+			}
+		}
+		if code, _ := f.doRC(rc, http.MethodPost, tc.base+"accept/"+tc.allowed, ""); code != http.StatusAccepted {
+			t.Fatalf("%saccept: %d", tc.base, code)
+		}
+	}
+	if code, out := f.do(rc.Sub, http.MethodGet, "/project-invites/missing-project", ""); code != http.StatusNotFound || strings.Contains(out, "gone") {
+		t.Fatalf("missing project: %d %s", code, out)
+	}
+	if f.role(own, rc.Sub) != rbac.RoleMember || !f.project(p).IsMember(rc.Sub) || f.role(other, rc.Sub) != "" || f.project(q).IsMember(rc.Sub) {
+		t.Fatal("guest did not join exactly the invited organization and project")
+	}
+	if pending, err := f.orgs.PendingInvite(ctx, orgToken); err != nil || pending != nil {
+		t.Fatalf("accepted invitation still pending: %v", err)
+	}
+	if found, err := f.orgs.HasPendingInvite(ctx, own, g.Email); err != nil || found {
+		t.Fatalf("accepted invitation counted: %t, %v", found, err)
+	}
+	wantMeta(t, orgEvents(t, f.db, own, audit.ActionAcceptInvite, audit.ResourceOrganization, 1)[0], map[string]any{
+		"member.guestTenantId": g.TenantID, "member.guestObjectId": g.ObjectID, "member.guestHomeTenantId": g.HomeTenantID,
+	})
+
+	// An operator can also add the person elsewhere. That organization sees no guest identity.
+	if _, err := f.orgs.AddMember(ctx, other, rc.Sub, rbac.RoleMember); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{own, other} {
+		code, out := f.do("owner", http.MethodGet, "/organizations/"+id+"/members", "")
+		if code != http.StatusOK || !strings.Contains(out, rc.Email) || strings.Contains(out, `"guest":`) != (id == own) ||
+			strings.Contains(out, `"guest":{"homeTenantId":"home"}`) != (id == own) {
+			t.Fatalf("member list: %d %s", code, out)
+		}
+	}
+	// Move a project while checking the sender, after looking up the token. Membership in
+	// the destination organization must not make this invitation valid there.
+	moving := f.newProject(own, nil)
+	token := inviteProject(moving)
+	f.invites.SetSSORule(func(ctx context.Context, _, _ string) (bool, error) {
+		_, err := f.projSvc.MoveToOrganization(ctx, f.project(moving), other, "owner", project.StatusEnabled)
+		return false, err
+	})
+	code, _ = f.doRC(rc, http.MethodPost, "/project-invites/accept/"+token, "")
+	if moved := f.project(moving); code != http.StatusForbidden || moved.OrganizationID != other || moved.IsMember(rc.Sub) {
+		t.Fatalf("accept during project move: status %d, organization %s, joined %t", code, moved.OrganizationID, moved.IsMember(rc.Sub))
+	}
+	f.want("owner", http.MethodDelete, "/organizations/"+other+"/member/"+rc.Sub, "", http.StatusOK)
+	removed := orgEvents(t, f.db, other, audit.ActionRemoveMember, audit.ResourceOrganization, 1)[0]
+	for key := range removed.ResourceMetadata {
+		if strings.HasPrefix(key, "member.guest") {
+			t.Errorf("foreign audit contains %s", key)
+		}
+	}
 }
 
 func membershipsBut(p *project.Project, sub string) []project.Membership {

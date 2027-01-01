@@ -1,15 +1,16 @@
 import type { ReactNode } from "react"
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom"
-import { useMutation, useQuery } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { CheckCircle2, MailX } from "lucide-react"
 import { ConfirmEmailButton } from "@/components/confirm-email"
+import { CopyButton } from "@/components/detail-list"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ApiError, apiFetch } from "@/lib/api"
 import { useAuth } from "@/lib/auth"
-import { useAddress } from "@/lib/hooks"
+import { accountAddressQuery, useAddress } from "@/lib/hooks"
 import { rememberReturnPath } from "@/lib/signin"
 import { fmtDateTime, roleLabel } from "@/lib/format"
 
@@ -107,9 +108,15 @@ export default function JoinProjectPage() {
     retry: (n, e) => !(e instanceof ApiError && e.status < 500) && n < 1,
   })
 
+  const qc = useQueryClient()
   const accept = useMutation({
-    mutationFn: () => apiFetch(`/${kind}-invites/accept/${encodeURIComponent(token)}`, { method: "POST" }),
-    onSuccess: () => {
+    mutationFn: async () => {
+      await apiFetch(`/${kind}-invites/accept/${encodeURIComponent(token)}`, { method: "POST" })
+      const account = await qc.ensureQueryData(accountAddressQuery).catch(() => undefined)
+      return account?.guestSignInPath ? window.location.origin + account.guestSignInPath : undefined
+    },
+    onSuccess: (guestAddress) => {
+      if (guestAddress) return
       toast.success(`Invite accepted — welcome to the ${kind}`)
       navigate("/")
     },
@@ -126,6 +133,23 @@ export default function JoinProjectPage() {
   })
 
   const canConfirm = useAddress()?.canConfirmEmail
+
+  if (accept.isSuccess && accept.data) {
+    return (
+      <BrandShell>
+        <Card>
+          <BrandCardHeader eyebrow="Invitation" title="Invite accepted" description="Keep this address for your next visit." />
+          <CardContent className="space-y-4">
+            <div className="flex items-center gap-2 text-sm">
+              <span className="min-w-0 break-all">{accept.data}</span>
+              <CopyButton value={accept.data} label="guest sign-in address" />
+            </div>
+            <Button className="w-full" onClick={() => navigate("/")}>Go to console</Button>
+          </CardContent>
+        </Card>
+      </BrandShell>
+    )
+  }
 
   const valid = !!(invite?.projectId || invite?.organizationId)
   const name = isOrg ? invite?.organizationName : invite?.projectName

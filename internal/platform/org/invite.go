@@ -71,7 +71,16 @@ func (r *Repo) saveInvite(ctx context.Context, inv *Invite) error {
 	})
 }
 
-func (r *Repo) findInvite(ctx context.Context, token string) (*Invite, error) {
+// HasPendingInvite checks the organization's unexpired invitations, not project invitations.
+func (r *Repo) HasPendingInvite(ctx context.Context, orgID, email string) (bool, error) {
+	if email = user.NormalEmail(email); email == "" || orgID == "" {
+		return false, nil
+	}
+	return r.invites.Exists(ctx, pendingInvites(pgdoc.M{"organizationId": orgID, "email": email}))
+}
+
+// PendingInvite returns the unexpired invitation for token, or nil.
+func (r *Repo) PendingInvite(ctx context.Context, token string) (*Invite, error) {
 	if token == "" {
 		return nil, nil
 	}
@@ -91,9 +100,9 @@ func (h *Handler) invitation(w http.ResponseWriter, r *http.Request, u *user.Use
 		h.fail(w, httpx.NewError(http.StatusTooManyRequests, http.StatusTooManyRequests, "Too many requests"))
 		return nil, false
 	}
-	inv, err := h.repo.findInvite(r.Context(), chi.URLParam(r, "token"))
+	inv, err := h.repo.PendingInvite(r.Context(), chi.URLParam(r, "token"))
 	if err == nil && inv != nil {
-		err = u.MayTakeInvitation(inv.Email)
+		err = u.MayTakeInvitation(inv.Email, inv.OrganizationID)
 	}
 	if err != nil {
 		h.fail(w, err)
@@ -324,21 +333,23 @@ func (h *Handler) inviteeView(ctx context.Context, inv *Invite) map[string]any {
 	return out
 }
 
-// myInvites is GET /organization-invites/mine: the pending invitations of the caller's verified
-// address, so an invitee who signs in without the link still finds them.
+// myInvites is GET /organization-invites/mine: the invitations the caller may take without a link.
 func (h *Handler) myInvites(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {
 		return
 	}
-	invs, err := h.repo.invitesFor(r.Context(), u.ProvenEmail())
+	invs, err := h.repo.invitesFor(r.Context(), u.InvitationEmail())
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
 	out := make([]map[string]any, 0, len(invs))
 	for i := range invs {
-		out = append(out, h.inviteeView(r.Context(), &invs[i]))
+		inv := &invs[i]
+		if u.MayTakeInvitation(inv.Email, inv.OrganizationID) == nil {
+			out = append(out, h.inviteeView(r.Context(), inv))
+		}
 	}
 	httpx.List(w, r, out)
 }

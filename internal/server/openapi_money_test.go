@@ -17,6 +17,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/payment"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 func checkOpenAPISchemaProperties(t *testing.T, doc map[string]any, name string, filled any, wantRequired []string) {
@@ -79,13 +80,14 @@ func TestOpenAPIMoneyShapes(t *testing.T) {
 			ID: "u1", Sub: "sub1", CreatedAt: &now, Consent: []string{"tos"}, CustomInfo: map[string]any{"lang": "ro-ro"},
 			FirstName: "Ada", LastName: "Lovelace", Email: "ada@example.org", EmailConfirmedAt: &now, CanConfirmEmail: true,
 			Tags: []string{"t1"}, Identities: []user.Identity{{Sub: "sub1", Issuer: "issuer", Claims: map[string]any{"email": "ada@example.org"}}},
-			Language: "RO", GravatarURL: "https://www.gravatar.com/avatar/x?d=mp",
+			Language: "RO", GravatarURL: "https://www.gravatar.com/avatar/x?d=mp", GuestSignInPath: "/sso/org-abc",
 		}},
 		{"AccountSignInMethod", methodZero, methodFilled},
 		{"AccountUpdatedUser", user.User{}, user.User{
 			ID: "u1", Sub: "sub1", ModelVersion: 2, Consent: []string{"tos"}, CustomInfo: map[string]any{"lang": "en-us"},
 			FirstName: "Ada", LastName: "Lovelace", Email: "ada@example.org", EmailConfirmedAt: &now, EmailClaimAt: &now,
 			SSOAlias: "org-abc", Tags: []string{"t1"}, Identities: []user.Identity{{Sub: "sub1", Issuer: "issuer"}},
+			Guest:    &httpx.Guest{OrganizationID: "abc", TenantID: "tenant", ObjectID: "object", HomeTenantID: "home", Email: "ada@example.org"},
 			Metadata: map[string]any{"k": "v"}, CreatedAt: &now, UpdatedAt: &now,
 		}},
 		{"PromotionalCredit", billing.PromotionalCreditDto{}, billing.PromotionalCreditDto{

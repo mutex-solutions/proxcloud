@@ -562,9 +562,11 @@ export function useProjectInit(pid: string) {
   })
 }
 
-// The account's address: whether it is proven, and whether the sign-in service can mail a confirmation of it.
-export const useAddress = () =>
-  useQuery({
-    queryKey: ["account-details"],
-    queryFn: () => apiFetchRaw<{ email?: string; emailConfirmedAt?: string; canConfirmEmail?: boolean }>("/account/details"),
-  }).data
+// The account's address: whether it is proven, and how the person can sign in or confirm it.
+export const accountAddressQuery = {
+  queryKey: ["account-details"],
+  queryFn: () => apiFetchRaw<{
+    email?: string; emailConfirmedAt?: string; canConfirmEmail?: boolean; guestSignInPath?: string
+  }>("/account/details"),
+}
+export const useAddress = () => useQuery(accountAddressQuery).data

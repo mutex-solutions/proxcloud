@@ -348,6 +348,8 @@ The tenant principal, keyed by OIDC `sub`; a row is created on first user-init
 | `email`, `firstName`, `lastName` | string | profile |
 | `emailConfirmedAt` | time | email confirmation time |
 | `emailClaimAt` | time | issue time of the newest sign-in token that told of the address; an older one changes neither the address nor its confirmation |
+| `ssoAlias` | string | alias of the organization's identity provider to which the account is bound; absent for an unbound account |
+| `guest` | object | optional `{organizationId, tenantId, objectId, homeTenantId, email}` recorded with `ssoAlias` at first sign-in. The normalized address stays fixed for invitations from that organization and its projects, even if the profile email changes. A guest's address never counts as confirmed for general use. |
 | `identities` | array | federated identities, each `{sub, issuer, claims}` |
 | `consent`, `tags` | array | consent records / labels |
 | `customInfo`, `metadata` | object | free-form |

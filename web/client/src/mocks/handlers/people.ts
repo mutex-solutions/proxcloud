@@ -16,7 +16,14 @@ function pageByCursor<T extends { id?: string }>(items: T[], query: URLSearchPar
   return { data: page, ...(nextMarker ? { paging: { nextMarker } as unknown as Paging } : {}) }
 }
 
-on("GET /organizations/:orgId/members", () => ({ data: db.orgMembers }))
+const guestSignInPath = "/sso/org-3f9a1c2b7d4e"
+const guestMember = () => new URLSearchParams(window.location.search).has("guest-member")
+on("GET /organizations/:orgId/members", () => ({
+  data: guestMember() ? [...db.orgMembers, {
+    sub: "user-guest", firstName: "Pat", lastName: "Guest", email: "pat@example.net", role: "OWNER",
+    guest: { homeTenantId: "11111111-1111-4111-8111-111111111111" },
+  }] : db.orgMembers,
+}))
 // An invitation, not a membership: the same answer for any address. This mock site sends no mail.
 type OrgInvite = { id: string; email: string; role: string; projectIds: string[] | null; expiresAt: string; mailConfigured: boolean; inviteUrl: string }
 let orgInvites: OrgInvite[] = []
@@ -65,13 +72,23 @@ on("DELETE /organizations/:orgId/roles/:roleId", ({ params }) => {
 // Single sign-on before it is set up: the draft the API answers on the first read (providerView in
 // internal/platform/sso/handler.go), with one domain claimed and not yet verified.
 const ssoIssuer = "https://auth.example.com/realms/clients/broker/org-3f9a1c2b7d4e/endpoint"
-let sso: Record<string, unknown> = {
+const ssoDraft = {
   configured: false, alias: "org-3f9a1c2b7d4e", redirectUri: ssoIssuer, spMetadataUrl: `${ssoIssuer}/descriptor`,
   hasSecret: false, groupRoleMap: {}, defaultProjectIds: [], autoProvision: false, trustEmail: false,
   enabled: false, enforceSso: false, breakGlassSubs: [], operatorDisabled: false,
   domains: [{ domain: "example.com", verified: false, recordName: "_proxcloud-challenge.example.com", recordValue: "c7e1d2f09a4b" }],
 }
+let sso: Record<string, unknown> = new URLSearchParams(window.location.search).has("guest-sso") ? {
+  ...ssoDraft,
+  configured: true, guestsPossible: true, guestAccess: "", protocol: "oidc", enabled: true,
+  providerName: "Partner sign-in", clientId: "example-client", hasSecret: true,
+  discoveryUrl: "https://login.microsoftonline.com/22222222-2222-4222-8222-222222222222/v2.0/.well-known/openid-configuration",
+} : ssoDraft
 on("GET /organizations/:orgId/sso", () => ({ data: sso }))
+on("DELETE /organizations/:orgId/sso", () => {
+  sso = ssoDraft
+  return { data: {} }
+})
 // A save keeps what the body leaves out, as the API does for defaultProjectIds. For e2e specs,
 // __mockSsoPuts lists the bodies sent.
 on("PUT /organizations/:orgId/sso", ({ opts }) => {
@@ -79,6 +96,7 @@ on("PUT /organizations/:orgId/sso", ({ opts }) => {
   ;((globalThis as { __mockSsoPuts?: unknown[] }).__mockSsoPuts ??= []).push(body)
   const { clientSecret, ...rest } = body
   sso = { ...sso, ...rest, configured: true, hasSecret: Boolean(clientSecret) || Boolean(sso.hasSecret) }
+  if (sso.guestsPossible) sso.guestSignInPath = sso.guestAccess ? guestSignInPath : undefined
   return { data: sso }
 })
 on("GET /organizations/:orgId/audit", ({ query }) => pageByCursor(orgAuditEvents, query))
@@ -162,6 +180,7 @@ on("DELETE /project/:pid/members", ({ query }) => {
 // "?unproven" previews an account whose address is not confirmed, "?unproven=mail" on a site whose sign-in service can
 // mail a confirmation.
 on("GET /account/details", () => {
+  if (guestMember()) return { data: { ...accountDetails, emailConfirmedAt: undefined, guestSignInPath } }
   const unproven = new URLSearchParams(window.location.search).get("unproven")
   return { data: unproven === null ? accountDetails : { ...accountDetails, emailConfirmedAt: undefined, canConfirmEmail: unproven === "mail" } }
 })

@@ -87,11 +87,12 @@ export const routes: RouteEntry[] = [
   { path: `${P}/org/projects`, name: "org-projects", hasTable: true, hasDialogs: true },
   { path: `${P}/org/audit`, name: "org-audit", hasTable: true },
   { path: `${P}/org/roles`, name: "org-roles", hasTable: true, hasDialogs: true },
-  { path: `${P}/org/sso`, name: "org-sso" },
+  { path: `${P}/org/sso`, name: "org-sso", hasDialogs: true },
   { path: `${P}/org/settings`, name: "org-settings", hasDialogs: true },
   { path: `${P}/account`, name: "account", hasTable: true },
 
-  // Join flow + public docs
+  // Sign-in, join flow + public docs
+  { path: "/sso/org-x?logged-out", name: "guest-sign-in" },
   { path: "/join-project", name: "join-project" },
   { path: "/join-organization", name: "join-organization" },
   // Any token but "missing" resolves to an invite in the mock (src/mocks/handlers/platform.ts).

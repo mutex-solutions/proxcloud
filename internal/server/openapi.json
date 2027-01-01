@@ -195,7 +195,13 @@
      "lastName": {"type": "string"},
      "email": {"type": "string"},
      "role": {"type": "string", "description": "A built-in role name or a custom role name of the organization."},
-     "joined": {"$ref": "#/components/schemas/OrganizationMemberJoin"}
+     "joined": {"$ref": "#/components/schemas/OrganizationMemberJoin"},
+     "guest": {
+      "type": "object",
+      "description": "Present only for a guest of this organization.",
+      "required": ["homeTenantId"],
+      "properties": {"homeTenantId": {"type": "string"}}
+     }
     }
    },
    "OrganizationMemberJoin": {
@@ -462,6 +468,7 @@
      "email": {"type": "string"},
      "emailConfirmedAt": {"type": "string", "format": "date-time"},
      "canConfirmEmail": {"type": "boolean", "description": "True when the address is not confirmed and the person, signed in with a password, can have the sign-in service mail a confirmation. Absent otherwise."},
+     "guestSignInPath": {"type": "string", "description": "For a guest, the sign-in path /sso/{alias} of the organization's provider."},
      "tags": {"type": "array", "items": {"type": "string"}},
      "identities": {"type": "array", "items": {"$ref": "#/components/schemas/AccountIdentity"}},
      "language": {"type": "string", "enum": ["RO", "EN"]},
@@ -493,6 +500,7 @@
      "emailConfirmedAt": {"type": "string", "format": "date-time"},
      "emailClaimAt": {"type": "string", "format": "date-time", "description": "Issue time of the newest sign-in token that told of the address."},
      "ssoAlias": {"type": "string"},
+     "guest": {"$ref": "#/components/schemas/UserGuest"},
      "tags": {"type": "array", "items": {"type": "string"}},
      "identities": {"type": "array", "items": {"$ref": "#/components/schemas/AccountIdentity"}},
      "metadata": {"type": "object", "additionalProperties": true},
@@ -2880,6 +2888,18 @@
      }
     }
    },
+   "UserGuest": {
+    "type": "object",
+    "description": "Guest identity bound to one organization at first sign-in.",
+    "required": ["organizationId", "tenantId", "objectId", "homeTenantId", "email"],
+    "properties": {
+     "organizationId": {"type": "string"},
+     "tenantId": {"type": "string"},
+     "objectId": {"type": "string"},
+     "homeTenantId": {"type": "string"},
+     "email": {"type": "string", "description": "Original address for invitations in this organization only."}
+    }
+   },
    "User": {
     "type": "object",
     "required": [
@@ -2930,6 +2950,7 @@
      "ssoAlias": {
       "type": "string"
      },
+     "guest": {"$ref": "#/components/schemas/UserGuest"},
      "tags": {
       "type": "array",
       "items": {
@@ -6524,7 +6545,7 @@
   "/api/v1/auth/sso/discover": {
    "post": {
     "operationId": "postAuthSsoDiscover",
-    "description": "Public. Maps an email address to an organization's active SSO provider; discovery responses identify no organization.",
+    "description": "Public. Finds an active organization SSO provider by verified email domain, organization invitation token, or guest sign-in alias. The same limit of 30 requests per minute per client IP applies to all forms.",
     "requestBody": {
      "required": false,
      "content": {
@@ -6535,16 +6556,24 @@
          "email": {
           "type": "string",
           "description": "Address whose domain is looked up among verified organization SSO domains."
+         },
+         "invitation": {
+          "type": "string",
+          "description": "Pending organization invitation token. The invited address must not be in a verified or reserved domain."
+         },
+         "provider": {
+          "type": "string",
+          "description": "Alias from a guest sign-in address. The provider must be active and allow Entra guests."
          }
         }
        }
       }
      },
-     "description": "Email address to match to an organization's verified SSO domain."
+     "description": "Supply at most one of email, invitation or provider. The invitation and provider forms only find providers that allow Entra guests."
     },
     "responses": {
      "200": {
-      "description": "Organization sign-in provider found for the email address, or found=false.",
+      "description": "Provider alias and display name when found, or found=false.",
       "headers": {
        "X-Proxcloud-Api-Level": {
         "$ref": "#/components/headers/ApiLevel"
@@ -6565,6 +6594,9 @@
         }
        }
       }
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
      },
      "429": {
       "$ref": "#/components/responses/Error"
@@ -8210,7 +8242,7 @@
     "operationId": "getOrganizationInvitesMine",
     "responses": {
      "200": {
-      "description": "Pending invitations for the caller’s verified email address.",
+      "description": "Pending invitations for the caller's verified email address. Guests see only their organization's invitations to their original address.",
       "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
       "content": {
        "application/json": {
@@ -8799,6 +8831,7 @@
   "/api/v1/organizations/{id}/sso": {
    "delete": {
     "operationId": "deleteOrganizationsByIdSso",
+    "description": "Requires organization:manage_roles. Removes the provider and its guests' organization and project memberships, revokes their personal tokens, and clears their email verification.",
     "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}],
     "responses": {
      "200": {
@@ -8807,6 +8840,8 @@
       "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "string", "const": "Successful operation"}}}}}
      },
      "401": {"$ref": "#/components/responses/Unauthorized"},
+     "409": {"description": "The organization has guests of this provider and no owner who is not one of them."},
+     "502": {"description": "Identity service cleanup failed. Retry the removal; the provider remains retired."},
      "default": {"$ref": "#/components/responses/Error"}
     },
     "tags": ["organizations"]
@@ -9497,7 +9532,7 @@
     "operationId": "getProjectInvitesMine",
     "responses": {
      "200": {
-      "description": "Pending project invitations for the caller's proven email address.",
+      "description": "Pending project invitations for the caller's proven email address. Guests see only invitations to their original address for projects in their organization.",
       "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
       "content": {
        "application/json": {

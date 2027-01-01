@@ -36,30 +36,35 @@ const ssoIssuer = "https://id.test/realms/customers"
 // the realm's settings and flows, and the accounts with their links and credentials.
 type fakeKeycloak struct {
 	*httptest.Server
-	mu        sync.Mutex
-	instances map[string]map[string]any
-	realm     map[string]any // nil: Keycloak answers 404
-	flows     []string
-	flowsDeny bool // the flows answer 403 (no view-realm)
-	realmDeny bool // a write of the realm's settings answers 403 (no manage-realm)
-	realmPuts int  // writes of the realm's settings
-	users     map[string]*fakeKCUser
-	puts      int         // instance writes
-	issuer    string      // the issuer or entity ID the parsed metadata names; "" is https://customer.test
-	noCert    bool        // the parsed SAML metadata names no signing certificate
-	artifact  string      // the address for artifacts in imported SAML metadata
-	onImport  func()      // runs while a metadata document is read
-	onMapper  func() bool // runs once a save wrote the instance, before it writes the mapper; false refuses the mapper
+	mu          sync.Mutex
+	instances   map[string]map[string]any
+	mappers     map[string][]string // names of the mappers written, by alias
+	realm       map[string]any      // nil: Keycloak answers 404
+	flows       []string
+	flowsDeny   bool // the flows answer 403 (no view-realm)
+	realmDeny   bool // a write of the realm's settings answers 403 (no manage-realm)
+	realmPuts   int  // writes of the realm's settings
+	users       map[string]*fakeKCUser
+	userPutDeny bool        // user writes answer 403
+	puts        int         // instance writes
+	issuer      string      // the issuer or entity ID the parsed metadata names; "" is https://customer.test
+	noCert      bool        // the parsed SAML metadata names no signing certificate
+	artifact    string      // the address for artifacts in imported SAML metadata
+	onImport    func()      // runs while a metadata document is read
+	onMapper    func() bool // runs once a save wrote the instance, before it writes the mapper; false refuses the mapper
+	mapperCode  int         // the status of that refusal; 0: 500
 }
 
 type fakeKCUser struct {
-	email string
-	links []string // provider aliases
-	creds int
+	email     string
+	links     []string // provider aliases
+	creds     int
+	verified  bool
+	createdAt int64
 }
 
 func newFakeKeycloak(t *testing.T) *fakeKeycloak {
-	f := &fakeKeycloak{instances: map[string]map[string]any{}, users: map[string]*fakeKCUser{}}
+	f := &fakeKeycloak{instances: map[string]map[string]any{}, mappers: map[string][]string{}, users: map[string]*fakeKCUser{}}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -117,7 +122,7 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 			out := []map[string]any{}
 			for id, u := range f.users {
 				if slices.Contains(u.links, r.URL.Query().Get("idpAlias")) {
-					out = append(out, map[string]any{"id": id, "email": u.email})
+					out = append(out, map[string]any{"id": id, "email": u.email, "createdTimestamp": u.createdAt})
 				}
 			}
 			slices.SortFunc(out, func(a, b map[string]any) int { return strings.Compare(a["email"].(string), b["email"].(string)) })
@@ -133,6 +138,22 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 			switch {
 			case r.Method == http.MethodDelete && rest == "":
 				delete(f.users, id)
+			case r.Method == http.MethodGet && rest == "":
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "email": u.email, "emailVerified": u.verified})
+			case r.Method == http.MethodPut && rest == "":
+				if f.userPutDeny {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				var rep struct {
+					ID, Email     string
+					EmailVerified bool
+				}
+				if err := json.NewDecoder(r.Body).Decode(&rep); err != nil || rep.ID != id || rep.Email != u.email {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				u.verified = rep.EmailVerified
 			case rest == "federated-identity":
 				out := []map[string]any{}
 				for _, l := range u.links {
@@ -171,14 +192,21 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 		case strings.HasSuffix(r.URL.Path, "/mappers"):
 			if r.Method == http.MethodGet {
 				_, _ = w.Write([]byte(`[]`))
-			} else if f.onMapper != nil {
+				return
+			}
+			if f.onMapper != nil {
 				f.mu.Unlock() // the hook may talk to this server
 				ok := f.onMapper()
 				f.mu.Lock()
 				if !ok {
-					w.WriteHeader(http.StatusInternalServerError)
+					w.WriteHeader(cmp.Or(f.mapperCode, http.StatusInternalServerError))
+					return
 				}
 			}
+			var rep struct{ Name string }
+			_ = json.NewDecoder(r.Body).Decode(&rep)
+			alias := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, prefix+"/"), "/mappers")
+			f.mappers[alias] = append(f.mappers[alias], rep.Name)
 		case r.URL.Path == prefix && r.Method == http.MethodPost:
 			var rep map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&rep)
@@ -207,8 +235,9 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 				f.puts++
 			case http.MethodDelete:
 				delete(f.instances, alias)
+				delete(f.mappers, alias)
 			}
-		case strings.Contains(r.URL.Path, "/users"):
+		case r.URL.Path == realm+"/users":
 			_, _ = w.Write([]byte(`[]`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -932,6 +961,84 @@ func TestSSODiscoverReconcileDelete(t *testing.T) {
 	}
 	if u, _ := e.users.FindBySub(ctx, "bound"); u.SSOAlias != "" {
 		t.Fatalf("binding kept: %s", u.SSOAlias)
+	}
+}
+
+// Only a provider with guest access whose issuer is one Entra tenant gets the mappers for Entra's claims, also when its
+// instance is made again. The setting stays when a save does not name it.
+func TestSSOEntraMappers(t *testing.T) {
+	const tenant = "aaaaaaaa-0000-4000-8000-00000000000a"
+	groups := []string{"idp_groups"}
+	all := []string{"idp_groups", "entra_tid", "entra_oid", "entra_idp", "entra_email", "entra_edov"}
+	for _, c := range []struct {
+		name, issuer string
+		want         []string // with guest access
+	}{
+		{"entra", "https://login.microsoftonline.com/" + tenant + "/v2.0", all},
+		{"another provider", "https://customer.test", groups},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newSSOEnv(t)
+			ctx := context.Background()
+			id := e.org(t, "Acme", "owner")
+			e.kc.issuer = c.issuer
+			lose := func() {
+				e.kc.mu.Lock()
+				defer e.kc.mu.Unlock()
+				clear(e.kc.instances)
+				clear(e.kc.mappers)
+			}
+			written := func(alias string) []string {
+				e.kc.mu.Lock()
+				defer e.kc.mu.Unlock()
+				return slices.Clone(e.kc.mappers[alias])
+			}
+			save := func() *sso.Provider {
+				return e.configure(t, id, func(r *sso.PutRequest) {
+					r.DiscoveryURL = e.kc.URL + "/" + tenant + "/v2.0/.well-known/openid-configuration"
+				})
+			}
+			p := save()
+			if got := written(p.Alias); !slices.Equal(got, groups) {
+				t.Fatalf("without guest access: %v", got)
+			}
+
+			p.GuestAccess = sso.GuestsInvited
+			if err := e.repo.SaveProvider(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+			lose()
+			if p = save(); p.GuestAccess != sso.GuestsInvited {
+				t.Fatalf("a save dropped the guest access: %q", p.GuestAccess)
+			}
+			if got := written(p.Alias); !slices.Equal(got, c.want) {
+				t.Fatalf("saved with guest access: %v, want %v", got, c.want)
+			}
+			lose()
+			if err := e.svc.Reconcile(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := written(p.Alias); !slices.Equal(got, c.want) {
+				t.Fatalf("made again: %v, want %v", got, c.want)
+			}
+
+			// A new instance that does not get all its mappers goes again.
+			for _, code := range []int{http.StatusInternalServerError, http.StatusNotFound} {
+				lose()
+				n := 0
+				e.kc.mapperCode = code
+				e.kc.onMapper = func() bool { n++; return n < len(c.want) }
+				if err := e.svc.Reconcile(ctx); err == nil {
+					t.Fatalf("a mapper refused with %d is no error", code)
+				}
+				e.kc.mu.Lock()
+				left := len(e.kc.instances)
+				e.kc.mu.Unlock()
+				if left != 0 {
+					t.Fatalf("an instance without its mappers stays after %d", code)
+				}
+			}
+		})
 	}
 }
 

@@ -1,7 +1,9 @@
 import { useMemo, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
-import { Check, Copy, Plus, ShieldCheck, Trash2, X } from "lucide-react"
+import { Plus, ShieldCheck, Trash2, X } from "lucide-react"
+import { Link } from "react-router-dom"
+import { CopyButton } from "@/components/detail-list"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { EmptyState } from "@/components/empty-state"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -9,6 +11,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import {
@@ -30,6 +33,8 @@ type DomainClaim = {
   recordValue: string
 }
 
+type GuestAccess = "" | "invited" | "all"
+
 type SsoConfig = {
   configured: boolean
   alias: string
@@ -46,6 +51,9 @@ type SsoConfig = {
   groupRoleMap: Record<string, string>
   defaultProjectIds: string[]
   autoProvision: boolean
+  guestAccess?: GuestAccess
+  guestsPossible?: boolean
+  guestSignInPath?: string
   trustEmail: boolean
   enabled: boolean
   enforceSso: boolean
@@ -54,7 +62,7 @@ type SsoConfig = {
   domains: DomainClaim[]
 }
 
-type Member = { sub: string; role: string; email?: string; firstName?: string; lastName?: string }
+type Member = { sub: string; role: string; email?: string; guest?: { homeTenantId: string } }
 
 // Only roles the server would accept: anything able to manage members or roles is refused.
 function grantable(r: OrgRole) {
@@ -63,26 +71,13 @@ function grantable(r: OrgRole) {
 }
 
 function CopyRow({ label, value }: { label: string; value: string }) {
-  const [copied, setCopied] = useState(false)
   return (
     // min-w-0: a grid item is otherwise as wide as the URL, and the page scrolls sideways on a phone.
     <div className="min-w-0">
       <Label className="text-xs text-muted-foreground">{label}</Label>
       <div className="mt-1 flex items-center gap-2">
         <code className="min-w-0 flex-1 truncate border bg-muted/50 px-2 py-1.5 font-mono text-xs">{value}</code>
-        <Button
-          variant="outline"
-          size="icon"
-          className="size-8 shrink-0"
-          aria-label={`Copy ${label}`}
-          onClick={() => {
-            void navigator.clipboard?.writeText(value)
-            setCopied(true)
-            setTimeout(() => setCopied(false), 1500)
-          }}
-        >
-          {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
-        </Button>
+        <CopyButton value={value} label={label} className="size-8 border" />
       </div>
     </div>
   )
@@ -179,6 +174,8 @@ function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
   const [groupsClaim, setGroupsClaim] = useState(cfg.groupsClaim ?? "groups")
   const [groupRows, setGroupRows] = useState<[string, string][]>(Object.entries(cfg.groupRoleMap))
   const [autoProvision, setAutoProvision] = useState(cfg.configured ? cfg.autoProvision : true)
+  const [guestAccess, setGuestAccess] = useState<GuestAccess>(cfg.guestAccess ?? "")
+  const [removeOpen, setRemoveOpen] = useState(false)
   const [trustEmail, setTrustEmail] = useState(cfg.configured ? cfg.trustEmail : true)
   const [enabled, setEnabled] = useState(cfg.configured ? cfg.enabled : true)
   const [enforceSso, setEnforceSso] = useState(cfg.enforceSso)
@@ -190,14 +187,16 @@ function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
     queryKey: ["org-roles", orgId],
     queryFn: () => apiFetch<OrgRole[]>(`/organizations/${orgId}/roles`),
   })
-  const { data: members } = useQuery({
+  const { data: members, isError: membersError } = useQuery({
     queryKey: ["org-members", orgId],
     queryFn: () => apiFetch<Member[]>(`/organizations/${orgId}/members`),
   })
   const { data: allProjects } = useProjects()
   const orgProjects = useMemo(() => (allProjects ?? []).filter((p) => p.organizationId === orgId), [allProjects, orgId])
   const roleNames = useMemo(() => (roles ?? []).filter(grantable).map((r) => r.name), [roles])
-  const owners = useMemo(() => (members ?? []).filter((m) => m.role === "OWNER"), [members])
+  const owners = useMemo(() => (members ?? []).filter((m) => m.role === "OWNER" && !m.guest), [members])
+  const guestCount = (members ?? []).filter((m) => m.guest).length
+  const needsMembers = cfg.guestsPossible && !members
 
   const refresh = () => qc.invalidateQueries({ queryKey: ["org-sso", orgId] })
   const save = useMutation({
@@ -208,6 +207,7 @@ function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
           protocol, discoveryUrl, clientId, clientSecret, scopes, providerName, defaultRole, groupsClaim,
           groupRoleMap: Object.fromEntries(groupRows.filter(([g, r]) => g.trim() && r)),
           defaultProjectIds: defaultProjects, autoProvision, trustEmail, enabled, enforceSso, breakGlassSubs: breakGlass,
+          ...(cfg.guestsPossible && { guestAccess }),
         },
       }),
     onSuccess: () => { setClientSecret(""); toast.success("Single sign-on saved"); refresh() },
@@ -224,9 +224,20 @@ function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
   })
   const remove = useMutation({
     mutationFn: () => apiFetch(`/organizations/${orgId}/sso`, { method: "DELETE" }),
-    onSuccess: () => { toast.success("Single sign-on removed"); refresh() },
+    onSuccess: () => {
+      setRemoveOpen(false)
+      setGuestAccess("")
+      toast.success("Single sign-on removed")
+      void qc.invalidateQueries({ queryKey: ["org-members", orgId] })
+      refresh()
+    },
     onError: (e) => toast.error((e as Error).message),
   })
+  const removeButton = (
+    <Button variant="outline" disabled={remove.isPending || needsMembers} onClick={() => { if (!guestCount) remove.mutate() }}>
+      <Trash2 className="size-4" /> Remove single sign-on
+    </Button>
+  )
 
   return (
     <>
@@ -326,6 +337,31 @@ function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
           checked={autoProvision}
           onChange={setAutoProvision}
         />
+        {cfg.guestsPossible && (
+          <div className="flex min-w-0 flex-col gap-2">
+            <Label htmlFor="sso-guests">Guests from other Microsoft tenants</Label>
+            <Select value={guestAccess || "off"} onValueChange={(v) => setGuestAccess(v === "all" || v === "invited" ? v : "")}>
+              <SelectTrigger id="sso-guests" className="max-w-full"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="off">Not allowed</SelectItem>
+                <SelectItem value="invited">Only people you invite</SelectItem>
+                <SelectItem value="all">Every guest of your tenant</SelectItem>
+              </SelectContent>
+            </Select>
+            {guestAccess && (
+              <p className="text-xs text-muted-foreground">
+                In Entra, open the app registration, Token configuration, and add the optional claims <code>email</code> and <code>xms_edov</code> to the ID token. Without <code>xms_edov</code> no guest can sign in.{" "}
+                <Link className="underline" to="/docs/self-hosting/sso#guests-from-other-microsoft-tenants">Learn more</Link>
+              </p>
+            )}
+            {guestAccess === "all" && !autoProvision && (
+              <p className="text-xs text-muted-foreground">They get an account, but see nothing until you add them.</p>
+            )}
+            {guestAccess && cfg.guestSignInPath && (
+              <CopyRow label="Guest sign-in address" value={window.location.origin + cfg.guestSignInPath} />
+            )}
+          </div>
+        )}
         <div className="grid gap-4 md:grid-cols-2">
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="sso-role">Default role</Label>
@@ -431,12 +467,28 @@ function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
 
       <div className="flex items-center justify-between gap-2">
         <Button disabled={save.isPending || !discoveryUrl.trim()} onClick={() => save.mutate()}>Save</Button>
-        {cfg.configured && (
-          <Button variant="outline" disabled={remove.isPending} onClick={() => remove.mutate()}>
-            <Trash2 className="size-4" /> Remove single sign-on
-          </Button>
-        )}
+        {cfg.configured && (guestCount > 0 ? (
+          <Dialog open={removeOpen} onOpenChange={(open) => { if (!remove.isPending) setRemoveOpen(open) }}>
+            <DialogTrigger asChild>{removeButton}</DialogTrigger>
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>Remove single sign-on?</DialogTitle>
+                <DialogDescription>
+                  {guestCount === 1 ? "1 guest loses" : `${guestCount} guests lose`} access to this organization and their API tokens.
+                  They cannot come back as guests through a new provider until the operator has deleted their accounts.
+                </DialogDescription>
+              </DialogHeader>
+              <DialogFooter>
+                <Button variant="outline" disabled={remove.isPending} onClick={() => setRemoveOpen(false)}>Cancel</Button>
+                <Button variant="destructive" disabled={remove.isPending} onClick={() => remove.mutate()}>Remove</Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+        ) : removeButton)}
       </div>
+      {cfg.configured && needsMembers && membersError && (
+        <Alert variant="destructive"><AlertDescription>Couldn't check who would lose access. Reload before removing single sign-on.</AlertDescription></Alert>
+      )}
     </>
   )
 }

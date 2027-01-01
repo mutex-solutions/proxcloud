@@ -251,7 +251,7 @@ const groupsMapperName = "idp_groups"
 // on every login. Keycloak reads a dot in an OIDC claim name as a path into nested objects, so the dots of a
 // URL-style claim (https://example.com/groups) are escaped; resource.groups stays a path.
 func (k *KCAdmin) EnsureGroupsMapper(ctx context.Context, alias, protocol, claim string) error {
-	rep := map[string]any{"name": groupsMapperName, "identityProviderAlias": alias}
+	rep := map[string]any{"name": groupsMapperName}
 	cfg := map[string]string{"user.attribute": "idp_groups", "syncMode": "FORCE"}
 	if protocol == protoSAML {
 		rep["identityProviderMapper"] = "saml-user-attribute-idp-mapper"
@@ -264,29 +264,60 @@ func (k *KCAdmin) EnsureGroupsMapper(ctx context.Context, alias, protocol, claim
 		cfg["claim"] = claim
 	}
 	rep["config"] = cfg
+	return k.ensureAttributeMappers(ctx, alias, rep)
+}
 
+// entraClaims are the claims of an Entra ID token that the access token carries on, by user attribute.
+var entraClaims = [][2]string{{"entra_tid", "tid"}, {"entra_oid", "oid"}, {"entra_idp", "idp"}, {"entra_email", "email"}, {"entra_edov", "xms_edov"}}
+
+// EnsureEntraMappers copies what Entra says about a person into user attributes on every login. FORCE also empties an
+// attribute whose claim is missing at a later login.
+func (k *KCAdmin) EnsureEntraMappers(ctx context.Context, alias string) error {
+	reps := make([]map[string]any, 0, len(entraClaims))
+	for _, c := range entraClaims {
+		reps = append(reps, map[string]any{"name": c[0], "identityProviderMapper": "oidc-user-attribute-idp-mapper",
+			"config": map[string]string{"claim": c[1], "user.attribute": c[0], "syncMode": "FORCE"}})
+	}
+	return k.ensureAttributeMappers(ctx, alias, reps...)
+}
+
+// ensureAttributeMappers makes the mappers of an instance, or updates those it has by the same name. A 404 is an error
+// here: the instance or the mapper went meanwhile, and a provider without its mappers must not count as saved.
+func (k *KCAdmin) ensureAttributeMappers(ctx context.Context, alias string, reps ...map[string]any) error {
 	var existing []struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	}
-	if _, err := k.callJSON(ctx, http.MethodGet, idpPath(alias)+"/mappers", nil, &existing); err != nil {
+	if found, err := k.callJSON(ctx, http.MethodGet, idpPath(alias)+"/mappers", nil, &existing); err != nil {
 		return err
+	} else if !found {
+		return fmt.Errorf("sso: keycloak does not have the identity provider %s", alias)
 	}
+	ids := map[string]string{}
 	for _, m := range existing {
-		if m.Name == groupsMapperName {
-			rep["id"] = m.ID
-			_, err := k.callJSON(ctx, http.MethodPut, idpPath(alias)+"/mappers/"+url.PathEscape(m.ID), rep, nil)
+		ids[m.Name] = m.ID
+	}
+	for _, rep := range reps {
+		rep["identityProviderAlias"] = alias
+		method, path := http.MethodPost, idpPath(alias)+"/mappers"
+		if id := ids[rep["name"].(string)]; id != "" {
+			rep["id"] = id
+			method, path = http.MethodPut, path+"/"+url.PathEscape(id)
+		}
+		if found, err := k.callJSON(ctx, method, path, rep, nil); err != nil {
 			return err
+		} else if !found {
+			return fmt.Errorf("sso: keycloak %s mapper %s of %s: not found", method, rep["name"], alias)
 		}
 	}
-	_, err := k.callJSON(ctx, http.MethodPost, idpPath(alias)+"/mappers", rep, nil)
-	return err
+	return nil
 }
 
 // KCUser is the slice of a Keycloak user the foreign-user sweep needs.
 type KCUser struct {
-	ID    string `json:"id"`
-	Email string `json:"email"`
+	ID               string `json:"id"`
+	Email            string `json:"email"`
+	CreatedTimestamp int64  `json:"createdTimestamp"` // milliseconds since the Unix epoch
 }
 
 // usersPage is the page size of UsersOfIdP.
@@ -345,6 +376,36 @@ func (k *KCAdmin) IsDisposable(ctx context.Context, userID, alias string) (bool,
 func (k *KCAdmin) DeleteUser(ctx context.Context, userID string) error {
 	_, err := k.callJSON(ctx, http.MethodDelete, "/users/"+url.PathEscape(userID), nil, nil)
 	return err
+}
+
+// MarkEmailUnverified clears the proof on a former guest's Keycloak account.
+// Keep the full representation so unrelated fields do not change on PUT.
+func (k *KCAdmin) MarkEmailUnverified(ctx context.Context, userID string) error {
+	path := "/users/" + url.PathEscape(userID)
+	var rep map[string]json.RawMessage
+	found, err := k.callJSON(ctx, http.MethodGet, path, nil, &rep)
+	if err != nil {
+		return errors.New("sso: keycloak could not read the former guest account") // do not log a user representation
+	}
+	if !found {
+		return nil
+	}
+	var id string
+	if json.Unmarshal(rep["id"], &id) != nil || id != userID {
+		return errors.New("sso: keycloak returned a different user")
+	}
+	switch string(rep["emailVerified"]) {
+	case "false":
+		return nil
+	case "true":
+		rep["emailVerified"] = json.RawMessage(`false`)
+	default:
+		return errors.New("sso: keycloak did not return email verification state")
+	}
+	if _, err := k.callJSON(ctx, http.MethodPut, path, rep, nil); err != nil {
+		return errors.New("sso: keycloak could not clear the former guest's email verification")
+	}
+	return nil
 }
 
 // CreateUser makes an enabled account with a verified email (the operator vouches for it) and a

@@ -836,6 +836,13 @@ on("GET /admin/mcp/reach", () => ({
   },
 }))
 
+on("GET /admin/sso", () => ({
+  data: new URLSearchParams(window.location.search).has("guest-sso") ? ["", "invited", "all"].map((guestAccess, i) => ({
+    organizationId: `org-${i}`, organizationName: `Organization ${i}`, alias: `org-${i}`,
+    providerName: "Microsoft", protocol: "oidc", enabled: true, domains: [], guestAccess,
+  })) : [],
+}))
+
 // Providers for everybody in the customer realm (read only, pinned by the API).
 on("GET /admin/sso/platform", () => ({
   data: {

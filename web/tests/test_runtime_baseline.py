@@ -151,6 +151,8 @@ class ConsoleRoutesTests(unittest.TestCase):
         ("GET", "/", 200, "index.html"),
         ("GET", "/dashboard", 200, "index.html"),
         ("GET", "/github/builds/callback?code=test-code&state=test-state", 200, "index.html"),
+        ("GET", "/join-organization?invite-token=test-org-invite", 200, "index.html"),
+        ("GET", "/sso/org-x", 200, "index.html"),
         ("GET", "/p/prj-aurora/servers", 200, "index.html"),
         ("GET", "/system/hmac-keys", 200, "index.html"),
         ("GET", "/docs/reference/mcp-server", 200, "index.html"),
@@ -208,13 +210,15 @@ class ConsoleRoutesTests(unittest.TestCase):
                 got, headers, body = ask(method, path)
                 self.assertEqual(got, status)
                 self.assertEqual(headers.get("X-Content-Type-Options"), "nosniff")  # every location includes the file
-                if path.startswith("/github/builds/callback?"):
+                if path.startswith(("/github/builds/callback?", "/join-organization?")):
                     self.assertEqual(headers.get("Referrer-Policy"), "no-referrer")
                     self.assertEqual(headers.get("Cache-Control"), "no-store")
                 if served:
                     self.assertEqual(body, self.FILES[served])
                 else:
                     self.assertNotIn("<title>console</title>", body)
+        logs = subprocess.run(["docker", "logs", box], check=True, capture_output=True, text=True)
+        self.assertNotIn("test-org-invite", logs.stdout + logs.stderr)
 
 
 class ConsoleMetadataGuardTests(unittest.TestCase):

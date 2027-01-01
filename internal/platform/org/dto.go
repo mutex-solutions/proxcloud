@@ -27,12 +27,18 @@ type OrganizationDto struct {
 
 // MemberDto describes an organization member.
 type MemberDto struct {
-	Sub       string  `json:"sub"`
-	FirstName string  `json:"firstName,omitempty"`
-	LastName  string  `json:"lastName,omitempty"`
-	Email     string  `json:"email,omitempty"`
-	Role      string  `json:"role,omitempty"`
-	Joined    *Joined `json:"joined,omitempty"`
+	Sub       string       `json:"sub"`
+	FirstName string       `json:"firstName,omitempty"`
+	LastName  string       `json:"lastName,omitempty"`
+	Email     string       `json:"email,omitempty"`
+	Role      string       `json:"role,omitempty"`
+	Joined    *Joined      `json:"joined,omitempty"`
+	Guest     *MemberGuest `json:"guest,omitempty"`
+}
+
+// MemberGuest is visible only in the organization that vouched for this guest.
+type MemberGuest struct {
+	HomeTenantID string `json:"homeTenantId"`
 }
 
 // toDto builds the org DTO with the per-user computed fields. An error is the caller's role or a count that could not be read:

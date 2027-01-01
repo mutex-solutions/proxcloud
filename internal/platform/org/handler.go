@@ -287,8 +287,18 @@ func roleRequiresManagement(role string) bool {
 	return role != rbac.RoleMember
 }
 
-// MemberSnapshot is the audit metadata of a change of the member sub: who they are (m, nil without an account) and the
-// extra key/value pairs that have a value.
+// MemberSnapshotIn keeps another organization's guest identity out of this organization's audit log.
+func MemberSnapshotIn(orgID, sub string, m *user.User, extra ...string) map[string]any {
+	if m != nil && m.Guest != nil && m.Guest.OrganizationID != orgID {
+		profile := *m
+		profile.Guest = nil
+		m = &profile
+	}
+	return MemberSnapshot(sub, m, extra...)
+}
+
+// MemberSnapshot records a member in their own organization's audit log. Use MemberSnapshotIn
+// when the account may be a guest of another organization.
 func MemberSnapshot(sub string, m *user.User, extra ...string) map[string]any {
 	md := map[string]any{"member.sub": sub}
 	if m != nil {
@@ -296,6 +306,11 @@ func MemberSnapshot(sub string, m *user.User, extra ...string) map[string]any {
 		md["member.firstName"] = m.FirstName
 		md["member.lastName"] = m.LastName
 		md["member.email"] = m.Email
+		if g := m.Guest; g != nil {
+			md["member.guestTenantId"] = g.TenantID
+			md["member.guestObjectId"] = g.ObjectID
+			md["member.guestHomeTenantId"] = g.HomeTenantID
+		}
 	}
 	for i := 0; i+1 < len(extra); i += 2 {
 		if extra[i+1] != "" {
@@ -341,7 +356,7 @@ func (h *Handler) removeMember(w http.ResponseWriter, r *http.Request) {
 		member, _ = h.users.FindBySub(r.Context(), sub)
 		oldRole = removed.Role()
 	}
-	h.memberAudit(u, o, id, audit.ActionRemoveMember, MemberSnapshot(sub, member, "oldRole", oldRole))
+	h.memberAudit(u, o, id, audit.ActionRemoveMember, MemberSnapshotIn(id, sub, member, "oldRole", oldRole))
 	dto, _ := h.toDto(r.Context(), o, u.Sub) // done: no error after a write
 	httpx.OK(w, dto)
 }
@@ -392,7 +407,7 @@ func (h *Handler) updateMemberRole(w http.ResponseWriter, r *http.Request) {
 	}
 	o, _ := h.svc.GetOrganization(r.Context(), id)
 	member, _ := h.users.FindBySub(r.Context(), sub)
-	h.memberAudit(u, o, id, audit.ActionChangeRole, MemberSnapshot(sub, member, "oldRole", was.Role(), "newRole", req.Role))
+	h.memberAudit(u, o, id, audit.ActionChangeRole, MemberSnapshotIn(id, sub, member, "oldRole", was.Role(), "newRole", req.Role))
 	dto, _ := h.toDto(r.Context(), o, u.Sub) // done: no error after a write
 	httpx.OK(w, dto)
 }
@@ -421,6 +436,9 @@ func (h *Handler) getMembers(w http.ResponseWriter, r *http.Request) {
 		d := MemberDto{Sub: m.Sub, Role: m.Role(), Joined: m.Joined}
 		if mu, _ := h.users.FindBySub(r.Context(), m.Sub); mu != nil {
 			d.FirstName, d.LastName, d.Email = mu.FirstName, mu.LastName, mu.Email
+			if g := mu.Guest; g != nil && g.OrganizationID == id {
+				d.Guest = &MemberGuest{HomeTenantID: g.HomeTenantID}
+			}
 		}
 		dtos = append(dtos, d)
 	}

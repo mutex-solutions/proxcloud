@@ -91,7 +91,7 @@ func TestMayTakeInvitation(t *testing.T) {
 		{"plus address", proven("kate+x@example.com"), "kate@example.com", false},
 		{"dots", proven("k.ate@example.com"), "kate@example.com", false},
 	} {
-		err := tc.u.MayTakeInvitation(tc.invited)
+		err := tc.u.MayTakeInvitation(tc.invited, "org")
 		if (err == nil) != tc.ok {
 			t.Errorf("%s: MayTakeInvitation = %v, want ok=%v", tc.name, err, tc.ok)
 		}
@@ -101,6 +101,71 @@ func TestMayTakeInvitation(t *testing.T) {
 	}
 	if (&User{}).ProvenEmail() != "" || (&User{Email: "a@b.c"}).ProvenEmail() != "" || proven("A@b.c").ProvenEmail() != "a@b.c" {
 		t.Error("ProvenEmail")
+	}
+}
+
+func TestGuestInvitationEmail(t *testing.T) {
+	now := time.Now()
+	guest := &httpx.Guest{OrganizationID: "org", Email: "kate@example.org"}
+	for _, tc := range []struct {
+		name     string
+		u        User
+		verified bool
+		email    string
+	}{
+		{"confirmed", User{Email: "Kate@Example.org", EmailConfirmedAt: &now}, true, guest.Email},
+		{"unconfirmed", User{Email: guest.Email}, false, ""},
+		{"guest", User{Email: "changed@example.org", Guest: guest}, false, guest.Email},
+		{"guest with stale confirmation", User{Email: "changed@example.org", Guest: guest, EmailConfirmedAt: &now}, false, guest.Email},
+	} {
+		if tc.u.EmailVerified() != tc.verified || tc.u.InvitationEmail() != tc.email {
+			t.Errorf("%s: verified %t, invitation email %q", tc.name, tc.u.EmailVerified(), tc.u.InvitationEmail())
+		}
+	}
+	u := User{Guest: guest, Email: "changed@example.org", EmailConfirmedAt: &now}
+	if u.ProvenEmail() != "" {
+		t.Fatal("guest has a generally proven address")
+	}
+	for _, tc := range []struct{ org, invited, refusal string }{
+		{"org", " Kate@EXAMPLE.org ", ""},
+		{"org", u.Email, "c***@example.org"},
+		{"org", "\u212aate@example.org", "\u212a***@example.org"},
+		{"other", guest.Email, "invite another address"},
+		{"", guest.Email, "invite another address"},
+	} {
+		err := u.MayTakeInvitation(tc.invited, tc.org)
+		if tc.refusal == "" {
+			if err != nil {
+				t.Error(err)
+			}
+		} else if he, ok := err.(*httpx.HTTPError); !ok || he.Status != 403 || !strings.Contains(he.Error(), tc.refusal) || strings.Contains(he.Error(), tc.invited) {
+			t.Errorf("%s, %q: want 403 with %q, got %v", tc.org, tc.invited, tc.refusal, err)
+		}
+	}
+}
+
+func TestGuestBindingIsOnlySetAtCreation(t *testing.T) {
+	now := time.Now()
+	guest := httpx.Guest{OrganizationID: "org", TenantID: "tenant", ObjectID: "object", HomeTenantID: "home", Email: "kate@example.org"}
+	for _, c := range []Claims{
+		{Email: guest.Email, EmailVerified: true},
+		{Email: "changed@other.example", EmailVerified: true, IdP: "org-acme"},
+		{Email: "kate@acme.example", EmailVerified: true, IdP: "org-acme"},
+		{Email: guest.Email, EmailVerified: true, IdP: "org-other", Guest: &httpx.Guest{OrganizationID: "other"}},
+	} {
+		original := guest
+		u := User{SSOAlias: "org-acme", Guest: &original, Email: guest.Email, EmailConfirmedAt: &now}
+		set, unset := u.apply(c, now)
+		if u.Guest == nil || *u.Guest != guest || u.SSOAlias != "org-acme" || u.Email != c.Email || u.EmailConfirmedAt != nil ||
+			set["guest"] != nil || len(unset) != 1 || unset[0] != "emailConfirmedAt" {
+			t.Errorf("through %q: binding or confirmation changed incorrectly: %+v, set %v, unset %v", c.IdP, u, set, unset)
+		}
+	}
+	// A guest claim must neither mark an existing account nor confirm its address.
+	u := User{Email: guest.Email}
+	set, _ := u.apply(Claims{IdP: "org-acme", Guest: &guest, Email: guest.Email, EmailVerified: true}, now)
+	if u.Guest != nil || set["guest"] != nil || u.EmailConfirmedAt != nil {
+		t.Errorf("existing user: %+v, set %v", u, set)
 	}
 }
 

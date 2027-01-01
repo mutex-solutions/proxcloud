@@ -1,3 +1,4 @@
+import { AxeBuilder } from "@axe-core/playwright"
 import { expect, test, type Page } from "@playwright/test"
 
 // The portal's own sign-in page, on the mock app. In mock mode a sign-in leaves nothing: the page's requests are
@@ -128,3 +129,91 @@ test("a return path that is not a path of the console goes to /", async ({ page 
   expect(out.viaState).toEqual(want)
   expect(out.nothing).toBe("/")
 })
+
+const guestButtonName = "Sign in as a guest with Partner sign-in"
+
+test("an organization guest invitation adds a choice after the normal sign-in buttons", async ({ page }) => {
+  const path = "/join-organization?invite-token=tok-guest&logged-out"
+  await page.goto(path)
+  const guest = page.getByRole("button", { name: guestButtonName })
+  await expect(guest).toBeVisible()
+  const buttons = page.getByRole("main").getByRole("button")
+  await expect(buttons).toHaveText(["Continue with Google", "Continue", "Sign in with a password", guestButtonName])
+  await expect(page.getByText("Only if this organization added your Microsoft account as a guest.")).toBeVisible()
+  await expect(page).toHaveTitle("ProxCloud Console")
+  expect(await calls(page)).toEqual([])
+  await guest.click()
+  expect(await calls(page)).toEqual([{ extraQueryParams: { kc_idp_hint: "org-3f9a1c2b7d4e" }, state: { returnTo: path } }])
+})
+
+test("only organization invitations can find a guest sign-in choice", async ({ page }) => {
+  const lookups = () => page.evaluate(() => ((globalThis as { __mockCalls?: string[] }).__mockCalls ?? [])
+    .filter((call) => call === "POST /auth/sso/discover"))
+  await page.goto("/join-project?invite-token=tok-guest&logged-out")
+  await expect(page.getByRole("button", { name: "Continue with Google" })).toBeVisible()
+  expect(await lookups()).toHaveLength(0)
+  await expect(page.getByRole("button", { name: guestButtonName })).toHaveCount(0)
+
+  await page.goto("/join-organization?invite-token=unknown&logged-out")
+  await expect(page.getByRole("button", { name: "Continue with Google" })).toBeVisible()
+  await expect.poll(lookups).toHaveLength(1)
+  await expect(page.getByRole("button", { name: guestButtonName })).toHaveCount(0)
+
+  await page.addInitScript(() => {
+    (globalThis as { __mockFail?: (call: string) => number | undefined }).__mockFail = (call) =>
+      call === "POST /auth/sso/discover" ? 503 : undefined
+  })
+  await page.goto("/join-organization?invite-token=tok-guest&logged-out")
+  await expect(page.getByRole("button", { name: "Continue with Google" })).toBeVisible()
+  await expect.poll(lookups).toHaveLength(1)
+  await expect(page.getByRole("button", { name: guestButtonName })).toHaveCount(0)
+})
+
+test("a guest sign-in address waits for a click and uses the alias from discovery", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 800 })
+  await page.goto("/sso/org-x?logged-out")
+  const guest = page.getByRole("button", { name: guestButtonName })
+  await expect(guest).toBeVisible()
+  await expect(page.getByRole("button", { name: "Continue with Google" })).toHaveCount(0)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
+  expect((await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze()).violations).toEqual([])
+  expect(await calls(page)).toEqual([])
+  await guest.click()
+  expect(await calls(page)).toEqual([{ extraQueryParams: { kc_idp_hint: "org-3f9a1c2b7d4e" }, state: { returnTo: "/" } }])
+})
+
+test("unknown guest sign-in addresses show normal sign-in; signed-in users go home", async ({ page }) => {
+  await page.goto("/sso/unknown?logged-out")
+  await expect(page.getByText("This sign-in address is not in use. Ask the organization that invited you.")).toBeVisible()
+  await expect(page.getByRole("button", { name: "Continue with Google" })).toBeVisible()
+  await page.goto("/sso/org-x")
+  await expect(page).toHaveURL(/\/p\/prj-aurora\/dashboard$/)
+})
+
+for (const [code, message] of Object.entries({
+  sso_guest_not_proven: "Your organization's Microsoft sign-in did not say who you are well enough to let you in as a guest. Ask the organization that invited you to check its guest settings.",
+  sso_guest_not_invited: "There is no open invitation for this address. Ask the organization for a new one.",
+  sso_guest_has_account: "This address already has an account here. Sign out and sign in the way you did before.",
+})) {
+  test(`explains ${code}`, async ({ page }) => {
+    await page.goto("/?logged-out")
+    await expect(page.getByRole("button", { name: "Continue with Google" })).toBeVisible()
+    await page.evaluate(async ({ code, apiPath, routerPath }) => {
+      const { apiFetch, setMockHandler } = await import(/* @vite-ignore */ apiPath)
+      const { dispatch } = await import(/* @vite-ignore */ routerPath)
+      const fetch = window.fetch
+      try {
+        // The mock dispatcher bypasses API response handling. Exercise the real 403 envelope path.
+        setMockHandler(null)
+        window.fetch = async (...args) => String(args[0]).endsWith("/api/v1/user")
+          ? Response.json({ errors: { code: 403, message: code } }, { status: 403 })
+          : fetch(...args)
+        await apiFetch("/user", { method: "POST", form: { init: "1" } }).catch(() => undefined)
+      } finally {
+        window.fetch = fetch
+        setMockHandler(dispatch)
+      }
+    }, { code, apiPath: "/src/lib/api.ts", routerPath: "/src/mocks/router.ts" })
+    await expect(page.getByRole("alert")).toContainText(message)
+  })
+}

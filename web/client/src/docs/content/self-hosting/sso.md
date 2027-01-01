@@ -41,9 +41,9 @@ The installer turns this on and generates the secret.
 
 `keycloakConfigCli` adds these to the customer realm, from `files/keycloak-sso.json` in the chart. Apply the same file yourself if you run Keycloak separately:
 
-- the client scope `proxcloud-sso`, which puts `idp` and `idp_groups` in tokens;
+- the client scope `proxcloud-sso`, which puts `idp` and `idp_groups` in tokens, and `entra_tid`, `entra_oid`, `entra_idp`, `entra_email` and `entra_edov` in access tokens of people who have these attributes;
 - the confidential client `proxcloud-idp-admin` with a service account, limited to `manage-identity-providers`, `view-identity-providers`, `query-users`, `view-users`, `manage-users` and `view-realm` (read only: it reads the sign-in flows and whether "Verify email" is on), plus the `kc-admin-api` scope Keycloak 26.8 requires for Admin API tokens;
-- the read-only user attribute `idp_groups`;
+- the user attribute `idp_groups` and the five `entra_` attributes, which only an administrator can see and edit;
 - the sign-in flows `proxcloud first login` and `proxcloud post login` ([Sign-in providers for everybody](#sign-in-providers-for-everybody)), and the flow `proxcloud reset password` ([Password reset mail](#password-reset-mail)), which is in force only in the Keycloak ProxCloud installs;
 - a fixed address: username editing off and the **Update Email** required action disabled, so a person cannot change the address of their account in Keycloak;
 - first and last name optional, so a provider that sends no name shows no Keycloak page;
@@ -130,6 +130,10 @@ To move to another provider, or to correct one of these fields, remove single si
 ### Microsoft Entra ID
 
 Create an app registration with a web redirect URI. Create a client secret. The discovery URL is `https://login.microsoftonline.com/<tenant-id>/v2.0/.well-known/openid-configuration`. Entra does not send `email_verified`, so keep **Trust email from the provider** on. To map groups, add a groups claim under Token configuration; Entra sends group object IDs unless you configure otherwise, and those IDs are what you enter in the mapping.
+
+### Guests from other Microsoft tenants
+
+In the Entra app registration, open **Token configuration** and add the optional `email` and `xms_edov` claims to the ID token. Under **Organization → Single sign-on → Provisioning**, choose who can sign in under **Guests from other Microsoft tenants** and save. Send an organization invitation if your setting requires one, and share the guest sign-in address for direct access.
 
 ### Okta
 

@@ -335,6 +335,22 @@ class SignInFlowTests(unittest.TestCase):
                 self.assertEqual(otp["requirement"], "CONDITIONAL")
                 self.assertEqual(self.steps(flows, otp["flowAlias"]), ["conditional-user-configured", "auth-otp-form"])
 
+    def test_entra_claims_are_for_administrators_and_the_access_token(self):
+        names = ["entra_tid", "entra_oid", "entra_idp", "entra_email", "entra_edov"]
+        for name, realm in self.realms.items():
+            with self.subTest(realm=name):
+                attributes = {a["name"]: a for a in realm["userProfile"]["attributes"]}
+                [scope] = [s for s in realm["clientScopes"] if s["name"] == "proxcloud-sso"]
+                mappers = {m["name"]: m for m in scope["protocolMappers"]}
+                self.assertEqual([n for n in mappers if n.startswith("entra_")], names)
+                for claim in names:
+                    self.assertEqual(attributes[claim]["permissions"], {"view": ["admin"], "edit": ["admin"]})
+                    self.assertIs(attributes[claim]["multivalued"], False)
+                    self.assertEqual(mappers[claim]["protocolMapper"], "oidc-usermodel-attribute-mapper")
+                    self.assertEqual(mappers[claim]["config"], {
+                        "user.attribute": claim, "claim.name": claim, "jsonType.label": "String",
+                        "access.token.claim": "true", "id.token.claim": "false", "userinfo.token.claim": "false"})
+
     def test_a_password_reset_asks_the_accounts_otp(self):
         for name, realm in self.realms.items():
             with self.subTest(realm=name):

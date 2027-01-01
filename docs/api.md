@@ -2096,6 +2096,18 @@ sees it. Both kinds of invitation compare addresses in one form (trimmed, ASCII
 letters in lower case, every other byte as it is: no dot or plus rewriting, no
 Unicode case folding); [auth.md](auth.md), "Invitation binding".
 
+For **guest accounts**, both kinds of invitation use the address proven at first sign-in,
+not a later profile address. This proof applies only to the guest's organization and its
+projects. Both `/mine` lists omit other invitations. Looking up, accepting or declining
+one of those invitations by token returns `403`, even for the same address in another
+organization. The guest's address does not count as a confirmed email elsewhere.
+
+`POST /api/v1/user` and `POST /api/v1/account/name` include `guest` on the guest's own
+user record: `organizationId`, `tenantId`, `objectId`, `homeTenantId` and the original
+`email`. `GET /api/v1/account/details` returns `guestSignInPath` (`/sso/{alias}`) for
+a guest bound to a provider. `GET /organizations/{id}/members` shows only
+`guest: {homeTenantId}`, and only in the organization that vouched for the guest.
+
 Organization invitations (customer realm):
 
 | Call | Who | Answer |
@@ -2123,6 +2135,20 @@ of each mapped custom role, including the default. The same holds for a save tha
 applies the same check when extending the mapping to a new domain. A missing permission
 returns `403` with `errors.details.permission`. Other settings can be saved with the mapping
 unchanged. See [role mapping and provisioning](auth.md#per-organization-sso-guard).
+
+`DELETE /organizations/{id}/sso` also requires `organization:manage_roles`. Removing an Entra
+provider removes its guests from the organization and its projects, revokes their personal
+tokens, and clears their email verification. If no owner would remain, the request returns
+`409` before retiring the provider. If identity-service cleanup fails with `502`, retry the same
+request; the retired provider cannot be used in the meantime.
+
+`POST /auth/sso/discover` is public. Supply one of `{"email":"name@example.com"}`,
+`{"invitation":"<organization invitation token>"}`, or `{"provider":"<guest sign-in alias>"}`.
+The email form matches a verified domain, not a guest account. The other two forms find an
+active Entra provider only if it allows guests. An invitation must still be pending, and the
+address must not be in a verified or reserved domain. The response is `data.found: false` when
+nothing matches, or `data.found: true` with `alias` and `providerName`. Supplying more than one
+field returns `400`. All forms share a limit of 30 requests per minute per client IP (`429`).
 
 Server power actions: `START`, `STOP`, `REBOOT` (asks the guest to restart) and
 `HARDREBOOT` (resets the VM without the guest's help, for a guest that hangs;
