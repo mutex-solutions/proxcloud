@@ -87,6 +87,39 @@ class K3sTests(unittest.TestCase):
             self.assertEqual((run.returncode, run.stdout, conf.exists()), (1, "", False))
             self.assertIn("does not let the installer write", run.stderr)
 
+    def test_chrony_steps_at_any_time_and_takes_the_named_servers(self):
+        task = self.tasks["Let chrony correct the clock at any time"]
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            conf, own, restarts = d / "chrony.conf", d / "proxcloud.conf", d / "restarts"
+            script(d / "systemctl", '[ "$1" = is-active ] || echo "$@" >> ' + str(restarts))
+
+            def run(servers):
+                play = [{"hosts": "localhost", "gather_facts": False, "tasks": [
+                    dict(task, **{"ansible.builtin.shell": task["ansible.builtin.shell"].replace("/etc/chrony", tmp)}),
+                    {"ansible.builtin.debug": {"msg": "CHANGED={{ pc_chrony_set.changed }}"}}]}]
+                (d / "play.yml").write_text(json.dumps(play))  # JSON is YAML; yaml cannot dump what the loader read
+                done = subprocess.run([str(Path(sys.executable).with_name("ansible-playbook")), "-i", "localhost,", "-c", "local",
+                                       "-e", json.dumps({"pc": {"mgmt": {"ntp_servers": servers}}}), str(d / "play.yml")],
+                                      capture_output=True, text=True, env=dict(os.environ, PATH=tmp + ":" + os.environ["PATH"]))
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                return "CHANGED=True" in done.stdout
+
+            self.assertFalse(run([]))  # a server that runs another time daemon keeps it
+            self.assertFalse(own.exists())
+            conf.write_text("makestep 1 3\n")
+            self.assertTrue(run(["192.0.2.1", "time.example.com"]))
+            self.assertEqual(own.read_text().splitlines()[1:],
+                             ["makestep 1 -1",
+                              "# Beside NTS sources (Ubuntu 26.04) chrony's default never selects a server without authentication.",
+                              "authselectmode ignore", "server 192.0.2.1 iburst", "server time.example.com iburst"])
+            # After chrony's own makestep: the last one counts.
+            self.assertEqual(conf.read_text(), "makestep 1 3\n\ninclude %s\n" % own)
+            self.assertFalse(run(["192.0.2.1", "time.example.com"]))
+            self.assertTrue(run([]))
+            self.assertEqual(own.read_text().splitlines()[1:], ["makestep 1 -1"])
+            self.assertEqual(restarts.read_text().splitlines(), ["restart chrony"] * 2)
+
     def signal_step(self, task, value, conf):
         shell = self.tasks[task]["ansible.builtin.shell"]
         shell = shell.replace("/proc/sys/kernel/apparmor_restrict_unprivileged_unconfined", str(value))

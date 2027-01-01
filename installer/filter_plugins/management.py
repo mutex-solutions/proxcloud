@@ -21,7 +21,23 @@ def ha_members_ready(hosts, replies, join=False, unused_host=''):
             or join and Counter(states.values()) == {'ready': 2, 'fresh': 1})
 
 
+CLOCK_ADVICE = ('; name time servers that answer in proxcloud.mgmt.ntp_servers and set the clocks by hand as in '
+                'installer/ha-inventory.md, Time')
+
+
 def clock_problem(hosts, replies):
+    skew = _clock_skew(hosts, replies)
+    # A fresh server gets its time settings from stage 30, which comes after this check.
+    unsynced = [h for h in hosts if replies.get(h, {}).get('synced') is False and replies[h].get('state') != 'fresh']
+    problems = [skew] if skew else []
+    if unsynced:
+        problems.append('the clock is not synchronised on ' + ', '.join(unsynced))
+    if unsynced or 'differ by more' in skew:
+        return '; '.join(problems) + CLOCK_ADVICE
+    return skew
+
+
+def _clock_skew(hosts, replies):
     if len(hosts) < 2:
         return ''
     if any('clock' not in replies.get(host, {}) for host in hosts):

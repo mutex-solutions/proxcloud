@@ -16,6 +16,9 @@ class ActionModule(ActionBase):
         if state['rc'] != 0 or state['stdout'].strip() not in ('ready', 'member', 'configured', 'fresh'):
             return dict(result, failed=True, msg='Could not inspect local k3s state')
         result['state'] = state['stdout'].strip()
+        sync = self._low_level_execute_command('timedatectl show -p NTPSynchronized --value')
+        if sync['rc'] == 0 and sync['stdout'].strip() in ('yes', 'no'):
+            result['synced'] = sync['stdout'].strip() == 'yes'
         intervals = []
         for _ in range(3):
             start = time.time_ns()

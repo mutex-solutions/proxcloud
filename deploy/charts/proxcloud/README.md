@@ -325,6 +325,13 @@ additionalEnv:
   - {name: HTTP2_PING_TIMEOUT_SECONDS, value: "3"}
 ```
 
+**Time:** you own the machines, so keep their clocks synchronised (NTP) and let
+the time daemon step the clock at any time, not only after it starts (chrony:
+`makestep 1 -1`). A paused or resumed VM is otherwise corrected only slowly. When
+clocks differ by a minute or more, Keycloak replicas stop being ready (`Unable to
+check the cluster health because no coordinator has been found`, readiness 503)
+and sign-ins and token requests answer 500 until the clocks are right.
+
 The preview does not enable Keycloak. With `keycloakx.enabled=true`, configure
 its own PostgreSQL database, bootstrap credentials and `keycloakx.ingress` or
 `keycloakx.httpRoute` separately. Three pods use JDBC discovery, required host

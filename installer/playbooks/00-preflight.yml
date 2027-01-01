@@ -21,6 +21,16 @@
           Fix the inventory: proxcloud.pve.api_url is required, mode is allinone or split,
           mgmt needs 1 or 3 servers, the system pool must not start with pool_prefix.
 
+    - name: Check the time servers
+      vars:
+        servers: "{{ pc.mgmt.ntp_servers | default([]) }}"
+      ansible.builtin.assert:
+        that:
+          - servers is sequence and servers is not string and servers is not mapping
+          - servers | reject('match', '^[A-Za-z0-9:][A-Za-z0-9.:-]*\\Z') | length == 0
+        fail_msg: proxcloud.mgmt.ntp_servers is a list of host names or IP addresses.
+        quiet: true
+
     - name: Validate the management HA mode
       vars:
         problem: "{{ pc.mgmt | pc_mgmt_ha_check(groups['mgmt'] | default([]), hostvars) }}"
