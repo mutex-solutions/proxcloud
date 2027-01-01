@@ -86,6 +86,7 @@ spec:
       serviceAccountName: {{ $name }}
       enableServiceLinks: false
       securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+      {{- include "pkc.kubeconfigReload" (dict "volume" "workload" "image" .Values.kubeconfigReloadImage) | nindent 6 }}
       containers:
         - name: cluster-autoscaler
           image: {{ $image | quote }}
@@ -112,6 +113,7 @@ spec:
             secretName: {{ .Release.Name }}-kamaji-cp-admin-kubeconfig
             items: [{key: admin.svc, path: kubeconfig}]
             {{- end }}
+        - {name: reload, emptyDir: {medium: Memory}}
 {{- if and (not $kubeadm) (.Capabilities.APIVersions.Has "cilium.io/v2") }}
 ---
 # It reads objects the tenant writes, on the cluster that also holds kamaji-etcd: it reaches DNS, the control planes of

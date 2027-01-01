@@ -49,6 +49,39 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532}
+      shareProcessNamespace: true
+      initContainers:
+        - name: kubeconfig-reload
+          image: "ghcr.io/mutex-solutions/proxcloud-clusterctl:v1.14.4-6@sha256:8642b8a2b7420257338083f93632ee62478ef29455bc0d63bc8df5cf4a8e1687"
+          restartPolicy: Always
+          command: [/bin/sh, -ec]
+          args:
+            - |
+              file=/etc/tenant/kubeconfig
+              last=/run/reload/cert
+              check() {
+                content=$(sha256sum "$file" 2>/dev/null) || return 0
+                [ "$content" != "$previous" ] || return 0
+                cert=$(kubectl config view --kubeconfig="$file" --minify --raw -o jsonpath='{.users[0].user.client-certificate-data}' 2>/dev/null) || return 0
+                [ -n "$cert" ] || return 0
+                now=$(printf %s "$cert" | sha256sum)
+                if [ -s "$last" ] && [ "$now" != "$(cat "$last")" ]; then
+                  for p in /proc/[0-9]*; do
+                    tr '\n\000' ' \n' 2>/dev/null <"$p/cmdline" | grep -Fxq -e "--kubeconfig=$file" || continue
+                    kill -TERM "${p##*/}" 2>/dev/null || true
+                  done
+                fi
+                printf '%s\n' "$now" >"$last.tmp"
+                mv "$last.tmp" "$last"
+                previous=$content
+              }
+              while :; do check; sleep 30; done
+          startupProbe: {exec: {command: [/bin/sh, -c, "test -s /run/reload/cert"]}, periodSeconds: 1, failureThreshold: 60}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}
+          resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 128Mi}}
+          volumeMounts:
+            - {name: tenant, mountPath: /etc/tenant, readOnly: true}
+            - {name: reload, mountPath: /run/reload}
       containers:
         - name: proxmox-csi-controller
           image: "ghcr.io/sergelogvinov/proxmox-csi-controller:v0.22.1@sha256:1ecb4310985abe3ef92ab1c31c4c9b34bb6f199aaa459db866b23e8f110fb1fb"
@@ -93,6 +126,7 @@ spec:
             - {name: tenant, mountPath: /etc/tenant, readOnly: true}
       volumes:
         - {name: socket-dir, emptyDir: {}}
+        - {name: reload, emptyDir: {medium: Memory}}
         - name: cloud-config
           secret:
             secretName: pc-c-abcd1234-csi-gateway
@@ -262,7 +296,7 @@ spec:
     podAdditionalMetadata: {annotations: {cluster-autoscaler.kubernetes.io/safe-to-evict: "false"}}
     # From chart 0.3.1. On the Deployment and not on its pods, so it restarts nothing: the portal sees by it that Kamaji
     # has got what this chart renders (internal/cloud/kamaji, chartturn.go).
-    additionalMetadata: {annotations: {proxcloud.io/cluster-chart: "0.3.6"}}
+    additionalMetadata: {annotations: {proxcloud.io/cluster-chart: "0.3.7"}}
     # From chart 0.3.1. Kamaji fills in its own pods as the selector, so the old one counts: a starting API server takes the
     # CPU of its machine, and the scheduler prefers another one than that where the old one serves.
     topologySpreadConstraints:

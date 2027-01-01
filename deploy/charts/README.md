@@ -103,6 +103,9 @@ Published charts:
   (`proxmox-kamaji-cluster-v0.3.5`). 0.3.6 names the attacher, provisioner and resizer beside the services-side storage
   controller and the default kube-vip image by digest too, at the versions 0.3.5 has. A tenant cluster with that controller
   gets its pod replaced once; no machine is replaced for the digests, since the platform passes kube-vip's image itself.
+  0.3.7 adds a `kubeconfig-reload` sidecar to the services-side storage controller and the autoscaler. Moving to it replaces
+  those pods once. Subsequent [client certificate renewals](../../docs/managed-k8s.md#downloading-the-kubeconfig) restart
+  only the containers that read the kubeconfig, not the pods or any machines.
 
 - **`proxcloud-services-gateway`**: the opt-in S3 gateway of the managed platform, off by default; the
   platform BOM pins it for `spec.objectStore`. See [its README](proxcloud-services-gateway/README.md).
@@ -525,7 +528,7 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.8.2`, Kubernetes `0.3.6`, platform
+the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.8.2`, Kubernetes `0.3.7`, platform
 `0.1.12`, sandbox `0.3.4`, services gateway `0.5.5`, registry `0.3.2`, Vault `0.5.2` and Ironic `0.1.2`.
 Sandbox `0.3.4` adds an opt-in public function edge behind `functions.publicEdge`. With the edge off, the chart renders
 exactly what `0.3.3` did. Sandbox `0.3.3` refuses tenant and build pods that tolerate the taint of the system nodes, and has newer runtime and proxy images. Ironic `0.1.2` can open its agent and media ports to new Proxmox servers (`networks.hosts`, empty by default); `0.1.1` no longer switches a machine back to its recorded power state. Registry `0.3.1` takes the front that tells a client when its pass has ended, and whose mirror

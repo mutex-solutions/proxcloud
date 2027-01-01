@@ -75,6 +75,9 @@ kamajiControlPlane:
     scheduler: {requests: {cpu: 5m}}
     konnectivity: {requests: {cpu: 5m}}
 
+# -- From chart 0.3.7. The storage controller and autoscaler use the platform's kubectl to read the mounted client certificate.
+kubeconfigReloadImage: ghcr.io/mutex-solutions/proxcloud-clusterctl:v1.14.4-6@sha256:8642b8a2b7420257338083f93632ee62478ef29455bc0d63bc8df5cf4a8e1687
+
 # -- From chart 0.2.0. The cluster autoscaler (templates/autoscaler.yaml): adds a machine to a group with autoscale: true
 # when pods do not fit, removes one that is not needed. Rendered while a group autoscales or enabled is true.
 autoscaler:

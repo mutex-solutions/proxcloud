@@ -1566,6 +1566,11 @@ on the seed. The autoscaler of the separate sandbox cluster and of each customer
 the seed is down, the platform cluster keeps running but does not scale. Nothing changes for a group until it is turned
 on, and a platform that never turned one on renders what it rendered before.
 
+From cluster chart 0.3.7, [client certificate renewal](managed-k8s.md#downloading-the-kubeconfig) restarts the autoscaler
+container in place. This applies both to the platform autoscaler on the seed (`<cluster>-kubeconfig`, key `value`) and to
+hosted clusters (`<cluster>-kamaji-cp-admin-kubeconfig`, key `admin.svc`). Check each cluster's chart version: an older
+pin keeps the old behavior.
+
 - **While it is on, `count` is not read.** Off is the explicit `"enabled": false`. A `PUT` for an installed platform that
   leaves the object out keeps the stored one, because a console from before the field drops it.
 - **`min` is at least one machine per chosen Proxmox node**, so no node that holds volumes of the platform is left

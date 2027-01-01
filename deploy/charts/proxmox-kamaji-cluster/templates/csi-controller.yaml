@@ -36,6 +36,7 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532}
+      {{- include "pkc.kubeconfigReload" (dict "volume" "tenant" "image" .Values.kubeconfigReloadImage) | nindent 6 }}
       containers:
         - name: proxmox-csi-controller
           image: {{ $img.controller | quote }}
@@ -80,6 +81,7 @@ spec:
             - {name: tenant, mountPath: /etc/tenant, readOnly: true}
       volumes:
         - {name: socket-dir, emptyDir: {}}
+        - {name: reload, emptyDir: {medium: Memory}}
         - name: cloud-config
           secret:
             secretName: {{ $gw.secretName }}
