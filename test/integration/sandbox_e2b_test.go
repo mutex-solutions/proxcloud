@@ -320,6 +320,30 @@ func TestSandboxRowKeepsTheEndOfTheCluster(t *testing.T) {
 	check("a row from a clock that is ahead", 300)
 }
 
+// The end of a sandbox that still starts cannot be moved: 409 on both APIs, not an internal error.
+func TestTimeoutOfAStartingSandboxIsAConflict(t *testing.T) {
+	f, key, _ := newE2BFixture(t, gatesHold)
+	id := f.e2bCreate(key)
+	row, err := f.rows.FindByServiceIDAndExternalID(t.Context(), "sbx", id)
+	if err != nil || row == nil {
+		t.Fatal(row, err)
+	}
+	f.cluster.mu.Lock()
+	cr := f.cluster.crs[sandbox.NamespaceFor("pa")+"/"+id]
+	delete(cr, "status")
+	cr["metadata"].(map[string]any)["annotations"].(map[string]any)[sandbox.AnnotationStartupPending] = "true"
+	f.cluster.mu.Unlock()
+	code, body := f.do(sbxA, http.MethodPost, "/project/pa/cloud/"+row.ID+"/action", `{"action":"SET_TIMEOUT","data":{"timeoutSeconds":600}}`)
+	if code != http.StatusConflict || !strings.Contains(body, sandbox.ErrNotRunning.Error()) {
+		t.Errorf("native: %d %s", code, body)
+	}
+	for path, in := range map[string]string{"/timeout": `{"timeout":600}`, "/refreshes": `{"duration":3000}`, "/connect": `{"timeout":3000}`} {
+		if code, body := f.e2b(key, http.MethodPost, "/sandboxes/"+id+path, in); code != http.StatusConflict || !strings.Contains(body, sandbox.ErrNotRunning.Error()) {
+			t.Errorf("%s: %d %s", path, code, body)
+		}
+	}
+}
+
 // A key reaches its own project only, is stored as a hash, stops at once when revoked, and stops when its creator
 // loses the project. The create records the start on the row, so a sandbox only the E2B API ever touched is billed.
 func TestE2BKeys(t *testing.T) {

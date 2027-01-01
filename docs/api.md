@@ -1605,7 +1605,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   `data.loadbalancer.converged: true`. This boolean records the last complete apply of a tenant-managed balancer,
   not live backend health. A configuration save clears it. A single appliance must take or serve the current
   configuration; a pair must have both appliances up and current, one holder, no outstanding change and matching
-  HAProxy, keepalived and UDP configuration. `ACTIVE` alone can mean that the old configuration still serves.
+  HAProxy, keepalived and UDP configuration. A keepalived update that is pending on an appliance is shown in
+  `statusMessage` and does not hold back `converged`. `ACTIVE` alone can mean that the old configuration still serves.
   Missing `converged` on an older row is unknown. Cluster-managed balancers use their own per-Service readiness.
 - **`UPDATE_CONFIG`** takes `listeners` and `pools`, whole: what the body leaves out is removed. Both kinds of
   balancer take every field below; a field left out or `0` is the balancer's own value, and a body from before

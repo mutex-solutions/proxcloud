@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"sort"
 	"strings"
 	"time"
@@ -29,6 +30,9 @@ const (
 	buildTerminalObserved = "terminal_observed"
 	buildPinFailed        = "pre_dispatch_failed"
 )
+
+// errBuildParentChanged: the template a build starts from got another build between the two reads.
+var errBuildParentChanged = e2bStatusErr{http.StatusConflict, "the template this build starts from was changed meanwhile; start a new build"}
 
 var errBuildPinState = errors.New("build operation already claimed or requires operator recovery")
 
@@ -183,7 +187,7 @@ func (h *Handler) acquireBuildPins(ctx context.Context, c *e2bCaller, t *sandbox
 			return e
 		}
 		if parentFingerprint(fresh) != op.Candidate {
-			return errors.New("build parent changed before pin attachment")
+			return errBuildParentChanged
 		}
 		return h.buildRegistryWrite(tc, t, b.BuildID, op.Operation, buildPreparing, func(_ *sandboxTemplateDoc, cb *templateBuild) error {
 			cb.Registry.Pins = pins

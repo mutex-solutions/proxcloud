@@ -198,6 +198,8 @@ func (h *Handler) sandboxFail(w http.ResponseWriter, err error) {
 // sandboxHTTPError is the sandbox error contract (docs/managed-sandbox.md). Errors coming back
 // from the sandbox cluster's API server are classified here rather than surfacing as a 500:
 //   - ResourceQuota rejections ("exceeded quota", the backstop behind the create-time limits) → 429
+//   - a template without a ready build, a timeout out of range → 400
+//   - a sandbox that still starts → 409
 //   - Kubernetes validation (400/422) and exec start failures (e.g. executable not found) → 400
 //   - an unreachable cluster or any other Kubernetes error → 503 (operator problem, logged)
 //   - a sandbox that did not start in time → 503 naming the phase it stopped in (scheduling, image-pull, runtime)
@@ -227,6 +229,10 @@ func sandboxHTTPError(err error) (status int, msg string, ok bool) {
 		return http.StatusNotFound, ended.Error(), true
 	case errors.Is(err, sandbox.ErrNotFound):
 		return http.StatusNotFound, "sandbox not found", true
+	case errors.Is(err, sandbox.ErrBadTemplate), errors.Is(err, sandbox.ErrBadTimeout):
+		return http.StatusBadRequest, err.Error(), true
+	case errors.Is(err, sandbox.ErrNotRunning): // it still starts
+		return http.StatusConflict, err.Error(), true
 	case errors.Is(err, errSandboxBusy):
 		return http.StatusConflict, err.Error(), true
 	case errors.Is(err, kamajik8s.ErrUnreachable):
@@ -270,12 +276,8 @@ func (h *Handler) sandboxCreate(w http.ResponseWriter, r *http.Request, u *user.
 		return
 	}
 	custom, customName, source, err := h.resolveRuntimeCreateTemplate(r.Context(), c.templates(), spec.Template)
-	if errors.Is(err, sandbox.ErrBadTemplate) {
-		h.fail(w, httpx.BadRequest(err.Error()))
-		return
-	}
 	if err != nil {
-		h.fail(w, err)
+		h.sandboxFail(w, err)
 		return
 	}
 	spec.RuntimeSource = source
@@ -604,10 +606,6 @@ func (h *Handler) sandboxAction(w http.ResponseWriter, r *http.Request, proj *Pr
 	default:
 		live, err = ss.GetSandbox(r.Context(), proj.ID, cr.ExternalID)
 	}
-	if errors.Is(err, sandbox.ErrBadTimeout) {
-		h.fail(w, httpx.BadRequest(err.Error()))
-		return true
-	}
 	if err != nil {
 		h.sandboxFail(w, err)
 		return true
@@ -716,8 +714,6 @@ func (h *Handler) sandboxExec(w http.ResponseWriter, r *http.Request, proj *Proj
 	switch {
 	case errors.Is(err, sandbox.ErrBadExec):
 		h.fail(w, httpx.BadRequest(err.Error()))
-	case errors.Is(err, sandbox.ErrNotRunning):
-		httpx.Err(w, http.StatusConflict, http.StatusConflict, err.Error())
 	case errors.Is(err, sandbox.ErrExecNotRun):
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, context.DeadlineExceeded):

@@ -498,10 +498,6 @@ func (h *Handler) e2bCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	custom, customName, source, err := h.resolveRuntimeCreateTemplate(r.Context(), c.templates(), b.TemplateID)
-	if errors.Is(err, sandbox.ErrBadTemplate) {
-		e2bErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	if err != nil {
 		e2bFail(w, err)
 		return
@@ -945,10 +941,6 @@ func (h *Handler) e2bMoveEnd(w http.ResponseWriter, r *http.Request, seconds int
 	_, err := h.moveSandboxEnd(r.Context(), c.es.ID, c.proj.ID, id, func(ctx context.Context) (map[string]any, error) {
 		return move(ctx, c.proj.ID, id, seconds)
 	})
-	if errors.Is(err, sandbox.ErrBadTimeout) {
-		e2bErr(w, http.StatusBadRequest, err.Error())
-		return false
-	}
 	if err != nil {
 		e2bFail(w, err)
 		return false

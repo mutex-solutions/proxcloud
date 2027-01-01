@@ -1,6 +1,7 @@
 package project
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -62,6 +63,43 @@ func TestLBConvergedApply(t *testing.T) {
 			f.set(vm, func(g *lbGuest) { g.agentDown = true })
 			apply(false)
 		})
+	}
+}
+
+// A package update that waits for a switch is a notice: both appliances took the configuration.
+func TestLBConvergedWithAPendingUpdate(t *testing.T) {
+	h, f, es, lb := lbApplyFixture(t)
+	cr := &cloud.CloudResource{}
+	apply := func() {
+		t.Helper()
+		if err := h.lbApplyLocked(t.Context(), es, &Project{ID: "p1"}, cr, lb); err != nil {
+			t.Fatal(err)
+		}
+		if err := setLBRow(cr, lb); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply()
+	if !lb.Converged {
+		t.Fatalf("control: %+v", lb)
+	}
+	box := f.guests["302"].box // holds the address
+	if box == nil {
+		t.Skip("the guest state script requires a POSIX shell")
+	}
+	box.Write("/run/keepalived.pid", "42\n")
+	box.Write("/proc/42/maps", "0000 r-xp 0000 00:00 42 /usr/lib/x86_64-linux-gnu/libcrypto.so.3 (deleted)\n")
+	lb.Listeners = append(lb.Listeners, pve.LBListener{Port: 81, Pool: "web"})
+	lb.Converged = false // UPDATE_CONFIG invalidates before the apply
+	apply()
+	if lb.Status != lbStatusActive || !strings.Contains(lb.StatusMessage, "pending on VM 302") || !lb.Converged {
+		t.Fatalf("%s %q converged=%v", lb.Status, lb.StatusMessage, lb.Converged)
+	}
+	f.set("302", func(g *lbGuest) { g.upgrading = true }) // a change that waits still holds it back
+	lb.Listeners = append(lb.Listeners, pve.LBListener{Port: 82, Pool: "web"})
+	apply()
+	if lb.Status != lbStatusActive || !strings.Contains(lb.StatusMessage, "pending on VM 302") || lb.Converged {
+		t.Fatalf("held: %s %q converged=%v", lb.Status, lb.StatusMessage, lb.Converged)
 	}
 }
 
