@@ -5,8 +5,10 @@ import "github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 // lbConfigurationCurrent checks the exact files of a tenant-configured
 // balancer. The caller must ALSO have completed a serving check or push in
 // this pass. Cluster-managed balancers have their own per-Service readiness.
+// StatusMessage is not part of the proof: a notice such as a pending package
+// update says nothing of the configuration that is served.
 func lbConfigurationCurrent(lb *loadBalancer) bool {
-	if lb.Cluster != nil || lb.Status != lbStatusActive || lb.StatusMessage != "" || lb.CertsHeld || lb.waiting ||
+	if lb.Cluster != nil || lb.Status != lbStatusActive || lb.CertsHeld || lb.waiting ||
 		lb.HeldSince != "" || lb.Left != "" || lb.Replacing != "" || lb.AppliedHash == "" {
 		return false
 	}

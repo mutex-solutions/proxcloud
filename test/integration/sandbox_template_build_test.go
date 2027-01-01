@@ -327,6 +327,12 @@ func TestManagedRunFirstBuildAndChild(t *testing.T) {
 	if code, _ := f.do(sbxA, "POST", root+"/builds?serviceId=reg", recipe); code != 400 {
 		t.Fatal("wrong service accepted", code)
 	}
+	for args, want := range map[string]string{`["id","a b"]`: "invalid user", `["id","root\nFROM scratch"]`: "invalid user", `["  "]`: "command is required"} {
+		bad := `{"name":"first","steps":[{"type":"RUN","args":` + args + `}]}`
+		if code, body := f.do(sbxA, "POST", root+"/builds?serviceId=sbx", bad); code != 400 || !strings.Contains(body, want) {
+			t.Fatalf("RUN %s: %d %s", args, code, body)
+		}
+	}
 	code, body := f.do(sbxA, "POST", root+"/builds?serviceId=sbx", recipe)
 	var response struct {
 		Data struct{ TemplateID, BuildID string }
@@ -337,6 +343,9 @@ func TestManagedRunFirstBuildAndChild(t *testing.T) {
 	id, b := response.Data.TemplateID, response.Data.BuildID
 	if code, _ := f.do(sbxA, "POST", root+"/builds?serviceId=sbx", recipe); code != 409 {
 		t.Fatal("overwrote existing template", code)
+	}
+	if code, body := f.do(sbxA, "POST", root+"/"+id+"/builds", strings.Replace(recipe, "first", "early", 1)); code != 400 || !strings.Contains(body, "has no ready build") {
+		t.Fatalf("build on a template that is not ready: %d %s", code, body)
 	}
 	if len(bc.secrets) != 1 || bc.secrets["build-"+b+"-push"] != "uid-build-"+b {
 		t.Fatalf("wrong public-base secrets: %v", bc.secrets)

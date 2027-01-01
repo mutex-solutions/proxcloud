@@ -23,6 +23,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
+	"github.com/mutex-solutions/proxcloud/internal/registrypins"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 	"github.com/testcontainers/testcontainers-go"
@@ -545,5 +546,43 @@ func TestTemplateUploadKeyIsNotTheOldToken(t *testing.T) {
 	}
 	if !refused(forged) {
 		t.Error("a URL signed with the old token was accepted")
+	}
+}
+
+// A parent that got another build after the request read it is the caller's conflict, and no worker starts.
+func TestBuildOnAChangedParentIsAConflict(t *testing.T) {
+	h, ctx, _ := consoleSessionFixture(t)
+	db := h.sbTemplates.DB()
+	if err := registrypins.EnsureSchema(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	h.sbBuildPinsDB = db
+	ss, err := h.sandboxFor(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const parentID, childID = "aaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbb"
+	image := "registry.example.org/t/p/" + parentID + "@sha256:"
+	parent := &sandboxTemplateDoc{ID: parentID, ProjectID: "p", ServiceID: "svc", Name: "parent", Tags: map[string]string{"default": "one"},
+		Builds: []templateBuild{{BuildID: "one", Status: sandbox.BuildReady, Image: image + strings.Repeat("a", 64)}}}
+	child := &sandboxTemplateDoc{ID: childID, ProjectID: "p", ServiceID: "svc", Name: "child", Tags: map[string]string{},
+		Builds: []templateBuild{{BuildID: "child-one", Status: sandbox.BuildWaiting}}}
+	for _, d := range []*sandboxTemplateDoc{parent, child} {
+		if _, err := h.sbTemplates.InsertOne(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := &e2bCaller{proj: &Project{ID: "p"}, es: &externalservice.ExternalService{ID: "svc"}, ss: ss}
+	base, err := h.resolveBase(ctx, c, "", "parent", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent.Builds[0].Image = image + strings.Repeat("b", 64)
+	if err := h.saveTemplate(ctx, parent); err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.acquireBuildPins(ctx, c, child, &child.Builds[0], base, "", "parent", nil)
+	if status, msg := e2bError(err); status != http.StatusConflict || !strings.Contains(msg, "start a new build") {
+		t.Fatalf("got %d %q: %v", status, msg, err)
 	}
 }
