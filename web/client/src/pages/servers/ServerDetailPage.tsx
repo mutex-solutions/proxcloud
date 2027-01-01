@@ -52,6 +52,8 @@ import { fmtBytes, fmtDateTime, fmtGiB, fmtMiB, fmtMoney, fmtRate, timeAgo } fro
 import { gpuFromFlavor, sameGpus } from "@/lib/quota"
 import { sameService, useCloudFeatures, useCloudList, useCloudResource, useCloudScope, useLocationForm, useFirewallNotEnforcing, useLocations, useProjectId, usePublicNetworks, useServiceScope } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
+import { ReverseNames } from "@/pages/network/ReverseName"
+import { type DetachQuestion, useReverseNames } from "@/pages/network/reverse-names"
 import { ServerProtection } from "./ServerProtection"
 import { useServerApp } from "@/pages/platform/apps/apps"
 import { ClusterMachine, ServerDeleteVolumes } from "./ServersPage"
@@ -1552,10 +1554,21 @@ function PublicIpCard({
   useLocationForm(!!networkId)
   const [rebootRequired, setRebootRequired] = useState<boolean>()
   const publicIps = serverAddresses(server).filter((a) => a.public).map((a) => a.addr)
+  const reverse = useReverseNames(pid, server, publicIps)
+  const [confirmDetach, setConfirmDetach] = useState(false)
+  const [question, setQuestion] = useState<DetachQuestion>() // stays while the dialog closes
   const change = useMutation({
-    mutationFn: (p: { action: string; networkId?: string }) =>
-      actionFetch<{ rebootRequired?: boolean }>(pid, resourceId, scope, p.action, p.networkId ? { networkId: p.networkId } : {}),
+    // confirmed: what the user agreed to lose. Something else by now is asked again.
+    mutationFn: async (p: { action: string; networkId?: string; confirmed?: string }) => {
+      const ask = p.action === "DETACH_PUBLIC_NETWORK" ? await reverse.detachQuestion() : undefined
+      if (ask && ask.goes !== p.confirmed) return { ask }
+      return actionFetch<{ rebootRequired?: boolean }>(pid, resourceId, scope, p.action, p.networkId ? { networkId: p.networkId } : {})
+    },
     onSuccess: (response, p) => {
+      if (response && "ask" in response) {
+        setQuestion(response.ask)
+        return setConfirmDetach(true)
+      }
       toast.success(p.action === "ATTACH_PUBLIC_NETWORK" ? "Public IP attached" : "Public IP detached")
       setNetworkId("")
       setRebootRequired(response?.result?.rebootRequired)
@@ -1621,7 +1634,22 @@ function PublicIpCard({
         {rebootRequired === false && server.data?.server?.source?.type === "media" && (
           <p className="text-muted-foreground">Apply the change in the guest yourself. See <a className="underline" href="#guest-install-network">guest network setup</a> for the current settings.</p>
         )}
+        {reverse.addresses.length > 0 && <ReverseNames pid={pid} reverse={reverse} />}
       </div>
+      <Dialog open={confirmDetach} onOpenChange={setConfirmDetach}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Detach public IP</DialogTitle>
+            <DialogDescription className="wrap-anywhere">
+              {question?.changed && "The public address of this server has changed since the page showed it. "}{question?.goes}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmDetach(false)}>Cancel</Button>
+            <Button variant="destructive" onClick={() => { setConfirmDetach(false); change.mutate({ action: "DETACH_PUBLIC_NETWORK", confirmed: question?.goes }) }}>Detach</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </Panel>
   )
 }

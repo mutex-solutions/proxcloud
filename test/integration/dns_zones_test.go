@@ -236,6 +236,79 @@ func TestZonesOnARealPowerDNS(t *testing.T) {
 	})
 }
 
+func TestReverseZonesOnPowerDNS(t *testing.T) {
+	for version, image := range powerDNSImages {
+		t.Run(version, func(t *testing.T) {
+			s, _ := startPowerDNS(t, image)
+			ctx := t.Context()
+			for _, zone := range []string{"2.0.192.in-addr.arpa.", "128/27.2.0.192.in-addr.arpa."} {
+				owner := "130." + zone
+				sets := []powerdns.RRSet{
+					{Name: owner, Type: "PTR", Records: []powerdns.Record{{Content: "one.example.org."}, {Content: "two.example.org."}}},
+					{Name: "131." + zone, Type: "PTR", Records: []powerdns.Record{{Content: "node.example.org."}}},
+				}
+				z, made, err := s.CreateReverse(ctx, "site", zone, sets)
+				if err != nil || !made || z.Name != zone || z.Account != "proxcloud:site" {
+					t.Fatalf("create %s: %+v, made=%t: %v", zone, z, made, err)
+				}
+				if soa := soaOf(t, s, z.ID); !strings.HasPrefix(soa, "127.0.0.1. hostmaster."+zone+" ") {
+					t.Errorf("SOA %q", soa)
+				}
+				if err := s.AuthoritativeCheck(ctx, zone, []string{owner + " two.example.org one.example.org", "131." + zone + " node.example.org", "132." + zone}); err != nil {
+					t.Errorf("seeded records of %s over DNS: %v", zone, err)
+				}
+				if _, err := s.Create(ctx, "p1", "child."+zone); !errors.Is(err, powerdns.ErrZone) {
+					t.Errorf("child zone: %v", err)
+				}
+				if _, _, err := s.CreateReverse(ctx, "other", zone, nil); !errors.Is(err, powerdns.ErrZone) {
+					t.Errorf("foreign owner: %v", err)
+				}
+				live, err := s.Records(ctx, "site", zone)
+				ptr, _ := powerdns.Find(live, owner, "PTR")
+				if err != nil || ptr.TTL != 300 || len(ptr.Records) != 2 {
+					t.Fatalf("read %s: %+v %v", owner, ptr, err)
+				}
+				if err := s.SetRecord(ctx, "site", zone, owner, "PTR", 300, []string{"new.example.org."}, nil); err != nil {
+					t.Fatal(err)
+				}
+				again, made, err := s.CreateReverse(ctx, "site", zone, sets)
+				if err != nil || made {
+					t.Fatalf("repeat: made=%t: %v", made, err)
+				}
+				if ptr, _ := powerdns.Find(again.RRSets, owner, "PTR"); len(ptr.Records) != 1 || ptr.Records[0].Content != "new.example.org." {
+					t.Errorf("repeat replaced the live set: %+v", ptr)
+				}
+				if err := s.Delete(ctx, "site", zone); err != nil {
+					t.Fatal(err)
+				}
+				if all, err := s.All(ctx); err != nil || len(all) != 0 {
+					t.Fatalf("after delete: %+v %v", all, err)
+				}
+			}
+			// A zone made by the operator without an account is not the site's to take.
+			const zone = "2.0.192.in-addr.arpa."
+			body := `{"name":"` + zone + `","kind":"Native","nameservers":["ns.example.org."]}`
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.URL+"/api/v1/servers/localhost/zones", strings.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("X-API-Key", s.APIKey)
+			req.Header.Set("Content-Type", "application/json")
+			res, err := s.HTTP.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.StatusCode != http.StatusCreated {
+				t.Fatalf("operator create: %d", res.StatusCode)
+			}
+			if _, _, err := s.CreateReverse(ctx, "site", zone, nil); !errors.Is(err, powerdns.ErrZone) || !strings.Contains(err.Error(), "pdnsutil set-account "+zone+" proxcloud:site") {
+				t.Errorf("unassigned zone: %v", err)
+			}
+		})
+	}
+}
+
 func second[T any](_ T, err error) error { return err }
 
 // A project has at most 50 zones. One that is over the limit keeps them and works with them; it only gets no new one.

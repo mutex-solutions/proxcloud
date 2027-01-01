@@ -68,6 +68,7 @@ export const routes: RouteEntry[] = [
   { path: "/system/physical-servers?tab=settings", name: "physical-servers-settings", hasTable: true, hasDialogs: true },
   { path: "/system/migration", name: "migration", hasTable: true, hasDialogs: true },
   { path: "/system/template-updates", name: "template-updates", hasTable: true, hasDialogs: true },
+  { path: "/system/reverse-dns", name: "reverse-dns", hasTable: true, hasDialogs: true },
   { path: "/system/runners", name: "runners", hasTable: true, hasDialogs: true },
   { path: "/system/catalog", name: "catalog", hasTable: true, hasDialogs: true },
   { path: "/system/pve-flavors", name: "pve-flavors", hasTable: true, hasDialogs: true },

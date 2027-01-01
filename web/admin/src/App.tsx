@@ -104,6 +104,7 @@ const router = createBrowserRouter([
           <Route path="system/physical-servers" element={lazyPage(() => import("@/pages/system/MetalPage"))} />
           <Route path="system/migration" element={lazyPage(() => import("@/pages/system/MigrationPage"))} />
           <Route path="system/template-updates" element={lazyPage(() => import("@/pages/system/TemplateUpdatesPage"))} />
+          <Route path="system/reverse-dns" element={lazyPage(() => import("@/pages/system/ReverseDnsPage"))} />
           <Route path="platform" element={lazyPage(() => import("@/pages/platform/PlatformPage"))} />
           <Route path="system/runners" element={lazyPage(() => import("@/pages/system/RunnersPage"))} />
           <Route path="system/catalog" element={lazyPage(() => import("@/pages/system/CatalogPage"))} />

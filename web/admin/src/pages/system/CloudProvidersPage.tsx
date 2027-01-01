@@ -376,11 +376,11 @@ export default function CloudProvidersPage() {
   const { data, isLoading, error } = useAdminList<CloudProvider>(LIST_PATH)
   const items = data?.data ?? []
 
-  // ?add=truenas opens Add provider on TrueNAS (the Platform setup page links here).
+  // ?add=truenas and ?add=powerdns open Add provider on that kind (the Platform setup and Reverse DNS pages link here).
   const [params] = useSearchParams()
-  const addTrueNAS = params.get("add") === "truenas"
-  const [createOpen, setCreateOpen] = useState(addTrueNAS)
-  const [kind, setKind] = useState<"ceph-s3" | "rustfs" | "truenas" | "powerdns" | "kamaji" | "dbaas" | "sandbox" | "proxmox">(addTrueNAS ? "truenas" : "proxmox")
+  const add = (["truenas", "powerdns"] as const).find((k) => k === params.get("add"))
+  const [createOpen, setCreateOpen] = useState(!!add)
+  const [kind, setKind] = useState<"ceph-s3" | "rustfs" | "truenas" | "powerdns" | "kamaji" | "dbaas" | "sandbox" | "proxmox">(add ?? "proxmox")
   const [powerDNSForm, setPowerDNSForm] = useState<PowerDNSFormState>(emptyPowerDNSForm)
   const [trueNASForm, setTrueNASForm] = useState<TrueNASFormState>(emptyTrueNASForm)
   const [cephForm, setCephForm] = useState<CephFormState>(emptyCephForm)

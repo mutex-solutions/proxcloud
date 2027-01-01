@@ -135,6 +135,12 @@ For a server created from an image, attach a public IP from the server's **Netwo
 The guest brings the address up at boot, and it becomes the default route. Detach gives the address back.
 For a server created from disk files, use a load balancer instead.
 
+### Reverse name
+
+If your operator offers it, the **Public IP** panel of a server and the page of a load balancer have a **Reverse name** for
+each public address: the name that DNS answers for the address, which many mail servers check before they accept mail from it.
+Add an A record with the address for the name first, then set the same name here: the page shows what is still missing and who acts next.
+
 ## Servers with an NVIDIA driver inside
 
 If your operator offers them, the images `ubuntu-2604-nvidia` and `ubuntu-2404-nvidia` have the NVIDIA driver, Docker and the NVIDIA Container Toolkit installed. Create the server with one of them and a flavor with a GPU, log in and run:
