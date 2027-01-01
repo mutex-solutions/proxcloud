@@ -28,6 +28,8 @@ import { fmtDate, fmtMoney, fmtMoneyTight } from "@/lib/format"
 import { useBillingSummary, useProjectId } from "@/lib/hooks"
 import type { Gateway } from "@/lib/types"
 import { BillingSection } from "./BillingLayout"
+import { PendingBankTransfers } from "./BankTransferPanel"
+import { type BankTransfer, type DepositResponse, transferFromDeposit } from "./bankTransfers"
 import { NewCardDepositDialog } from "./NewCardDepositDialog"
 import { cardGateways } from "./cardGateways"
 import { cn } from "@/lib/utils"
@@ -349,7 +351,8 @@ function ContractsSection({ bp, currency }: { bp: string; currency: string }) {
     queryKey: ["savings-contracts", bp],
     queryFn: () => apiFetch<SavingsContract[]>(`/savings-contracts/${bp}`),
   })
-  const awaitingPayment = contracts?.some((c) => c.status === "PENDING_PAYMENT") ?? false
+  const unpaidIds = contracts?.filter((c) => c.status === "PENDING_PAYMENT").map((c) => c.id) ?? []
+  const awaitingPayment = unpaidIds.length > 0
   const { data: gateways } = useQuery({
     queryKey: ["payment-gateways", bp],
     queryFn: () => apiFetch<Gateway[]>(`/payment/${bp}/gateway`),
@@ -362,11 +365,19 @@ function ContractsSection({ bp, currency }: { bp: string; currency: string }) {
 
   const payByBank = useMutation({
     mutationFn: (c: SavingsContract) =>
-      apiFetch(`/payment/deposit/${bp}`, {
+      apiFetch<DepositResponse>(`/payment/deposit/${bp}`, {
         method: "POST",
         body: { amount: Number(c.upfrontAmount), paymentGatewayId: bankGw?.id, savingsContractId: c.id },
       }),
-    onSuccess: () => toast.success("Transfer instructions sent by email. The contract starts when we receive the money."),
+    onSuccess: (resp, c) => {
+      toast.success("Transfer registered. Use the reference and bank details below. The contract starts when we receive the money.")
+      // Shown from the answer at once, also when the list cannot be read again.
+      const sent: BankTransfer = {
+        ...transferFromDeposit(resp), paymentGatewayId: bankGw?.id, savingsContractId: c.id, savingsPlanName: c.savingsPlanName,
+      }
+      qc.setQueryData<BankTransfer[]>(["bank-transfers", bp], (list) => [sent, ...(list ?? [])])
+      void qc.invalidateQueries({ queryKey: ["bank-transfers", bp] })
+    },
     onError: (e: Error) => toast.error(e.message),
   })
 
@@ -523,6 +534,7 @@ function ContractsSection({ bp, currency }: { bp: string; currency: string }) {
           getRowId={(c) => c.id}
         />
       )}
+      {awaitingPayment ? <PendingBankTransfers bp={bp} savingsContractIds={unpaidIds} gateways={gateways} currency={currency} className="mt-4" /> : null}
 
       <Dialog open={!!cancelling} onOpenChange={(o) => !o && setCancelling(null)}>
         <DialogContent>

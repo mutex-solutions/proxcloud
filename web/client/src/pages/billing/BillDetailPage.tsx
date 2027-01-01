@@ -367,7 +367,7 @@ export default function BillDetailPage() {
 
       {/* A bank transfer registered for this bill and not yet confirmed: reference, instructions,
           and the customer's "I have transferred" step. */}
-      {payable ? <PendingBankTransfers bp={bp} billId={billId} gateway={bankGw} currency={ccy} className="mb-4" /> : null}
+      {payable ? <PendingBankTransfers bp={bp} billId={billId} gateways={gateways} currency={ccy} className="mb-4" /> : null}
 
       {/* The invoice: meta strip, line items, then the totals block — one printable surface. */}
       <Card className="gap-0 overflow-hidden py-0">

@@ -315,3 +315,32 @@ func TestBillingMonthBoundaryRestartAcrossMidnight(t *testing.T) {
 		})
 	}
 }
+
+// A prepaid savings contract ends with November and is set to EXPIRED at midnight, before November's closing passes. What
+// they charge is prepaid too, and December is not.
+func TestBillingMonthBoundarySavingsContractEnds(t *testing.T) {
+	s := newMBSite(t)
+	mustInsert(t, s.db, "savingsContract", pgdoc.M{"billingProfileId": s.profile, "status": billing.SavingsStatusActive, "startDate": mbNov, "endDate": mbDec,
+		"monthlyCommittedAmount": decimalOf(t, "1000"), "paidUpfront": true, "paymentTransactionId": "txn", "targets": []any{pgdoc.M{"resourceType": "instance"}}})
+	discount := func(b *pricing.Bill) string {
+		if b == nil || len(b.Adjustments) == 0 {
+			return "none"
+		}
+		return b.Adjustments[0].Amount.String()
+	}
+	s.tick(pricing.TimeUnitHour, mbDec.Add(-time.Hour))
+	if got := discount(s.bill(mbNov)); got != "-494" {
+		t.Fatalf("discount before midnight %s, want -494", got)
+	}
+	if n, err := billing.NewSavingsService(billing.NewRepo(s.db)).ExpireContracts(context.Background()); err != nil || n != 1 {
+		t.Fatalf("expired %d: %v", n, err)
+	}
+	s.run(mbDec, mbDec.Add(61*time.Minute))
+	nov, dec := s.bill(mbNov), s.bill(mbDec)
+	if h, _ := serverHours(nov); h != novHoursFull || discount(nov) != "-495" || nov.Status != pricing.BillStatusPaid {
+		t.Fatalf("November: %d hours, discount %s, %+v", h, discount(nov), nov)
+	}
+	if h, _ := serverHours(dec); h != 1 || discount(dec) != "none" {
+		t.Fatalf("December: %d hours, discount %s", h, discount(dec))
+	}
+}

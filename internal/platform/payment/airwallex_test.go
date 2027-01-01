@@ -29,6 +29,7 @@ type fakeAirwallex struct {
 	seq         int
 	refundPolls int
 	refundFinal string           // terminal status the refund poll reports (default SETTLED)
+	refundFails int              // as many refunds fail before refundFinal counts
 	refunds     []map[string]any // newest first
 	tooSmall    bool             // the next confirm answers amount_below_limit
 	loseRefund  bool             // the next refund is made and its answer lost
@@ -206,6 +207,10 @@ func (f *fakeAirwallex) handle(w http.ResponseWriter, r *http.Request) {
 				if f.refundFinal != "" {
 					rf["status"] = f.refundFinal
 				}
+				if f.refundFails > 0 {
+					f.refundFails--
+					rf["status"] = "FAILED"
+				}
 			}
 			if rf["status"] == "FAILED" {
 				rf["failure_details"] = map[string]any{"code": "insufficient_balance", "message": "insufficient balance"}
@@ -238,6 +243,21 @@ func TestAirwallexIntentResultKeepsNoAttemptApart(t *testing.T) {
 	for _, s := range []string{"PENDING", "REQUIRES_CUSTOMER_ACTION", "REQUIRES_CAPTURE"} {
 		if got := intentResult(awxIntent{Status: s}).Status; chargeDidNotSucceed(got) {
 			t.Errorf("%s reads %q, which could be closed", s, got)
+		}
+	}
+}
+
+// A captured verification whose refund failed is refunded with another reference, once: the first one always answers with
+// the refund that failed.
+func TestAirwallexReleaseAsksAgainAfterAFailedRefund(t *testing.T) {
+	for fails, want := range map[int]int{0: 1, 1: 2, 2: 2} {
+		f, srv := newFakeAirwallex(t)
+		g := NewAirwallexGateway("cid", "key", true).WithHost(srv.URL)
+		g.pollInterval = time.Millisecond
+		f.intents["int_1"] = map[string]any{"id": "int_1", "status": "SUCCEEDED", "amount": 1.0}
+		f.refundFails = fails
+		if err := g.ReleaseSetupIntent(context.Background(), "int_1"); (err != nil) != (fails == 2) || len(f.refunds) != want {
+			t.Fatalf("%d failures: %v, %d refunds, want %d", fails, err, len(f.refunds), want)
 		}
 	}
 }

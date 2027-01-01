@@ -92,10 +92,19 @@ func (r *Repo) BankTransferByTxnID(ctx context.Context, txnID string) (pgdoc.M, 
 	return doc, nil
 }
 
-// CreateBankTransfer inserts a PENDING manual bank-transfer record
-// and returns its id.
-func (r *Repo) CreateBankTransfer(ctx context.Context, doc pgdoc.M) (string, error) {
-	return r.bankXfers.InsertOne(ctx, doc)
+// CreateBankTransfer inserts a PENDING manual bank transfer and saves its deposit with the transfer's id, both or neither:
+// a transfer can be paid and approved from the moment it is listed.
+func (r *Repo) CreateBankTransfer(ctx context.Context, doc pgdoc.M, txn *AccountCreditTransaction) error {
+	if err := r.bankXfers.Ensure(ctx); err != nil { // a missing table would abort the transaction
+		return err
+	}
+	return r.bankXfers.DB().WithTx(ctx, func(ctx context.Context) (err error) {
+		if txn.ExternalID, err = r.bankXfers.InsertOne(ctx, doc); err != nil {
+			return err
+		}
+		_, err = r.SaveAccountCreditTransaction(ctx, txn)
+		return err
+	})
 }
 
 // BankTransferByID loads a bank transfer by id (raw doc, `_id` injected); nil,nil when absent.

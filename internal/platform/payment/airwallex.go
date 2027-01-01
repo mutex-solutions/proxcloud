@@ -674,6 +674,9 @@ func (g *AirwallexGateway) ReleaseSetupIntent(ctx context.Context, id string) er
 		return g.call(ctx, http.MethodPost, "/api/v1/pa/payment_intents/"+url.PathEscape(id)+"/cancel", body, nil)
 	case "succeeded":
 		rf, err := g.Refund(ctx, id, "release-"+id)
+		if err == nil && rf.Status == "failed" { // the gateway answers this reference with the failed refund from now on
+			rf, err = g.Refund(ctx, id, "release-"+id+"-2")
+		}
 		if err == nil && rf.Status == "failed" {
 			err = fmt.Errorf("airwallex: the captured verification %s was not refunded: %s", id, rf.ErrorMessage)
 		}

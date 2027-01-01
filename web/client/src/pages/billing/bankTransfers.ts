@@ -23,6 +23,9 @@ export type BankTransfer = {
   createdAt?: string
   billId?: string
   invoiceNumber?: string
+  paymentGatewayId?: string
+  savingsContractId?: string
+  savingsPlanName?: string
   submittedAt?: string
   transferredAt?: string
   bankReference?: string

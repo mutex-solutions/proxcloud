@@ -181,7 +181,7 @@ Then it deletes the old port VM, which holds nothing of the customer. In one tra
 
 ### Return of a rental
 
-`POST /metal/leases/{id}/return` records the authorized return; the customer's own return is `DELETE /api/v1/project/{id}/baremetal/{server}` with the name of the server. The charge ends at the `recorded_at` of that receipt, however long the rest takes. It also cancels an installation at any step, and works for a disabled project. A project's deletion is refused while a rental is open: it never counts as a return.
+`POST /metal/leases/{id}/return` records the authorized return; the customer's own return is `DELETE /api/v1/project/{id}/baremetal/{server}` with the name of the server. The charge ends at the `recorded_at` of that receipt, or has already ended with the port fault that quarantined the rental before, however long the rest takes. It also cancels an installation at any step, and works for a disabled project. A project's deletion is refused while a rental is open: it never counts as a return.
 
 The job starts at once. It starts later, and is tried every minute, while a worker of a Kubernetes cluster still has to be detached, a power request is under way or no agent address is free.
 

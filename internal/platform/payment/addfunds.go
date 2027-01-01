@@ -308,6 +308,9 @@ func (s *AddFundsService) AddFunds(ctx context.Context, profile *billing.Billing
 		ExchangeRate:     &rate,
 		Metadata:         orderCreditMetadata(amount, credit),
 	}
+	if contract != nil { // from the first save on: a settle without it gives credit instead of the contract
+		txn.Metadata["savingsContractId"] = contract.ID
+	}
 	if err := s.billing.WithBaseCurrency(ctx, func(ctx context.Context, base string) (err error) {
 		if base != baseCcy {
 			return billing.ErrBaseCurrencyChanged
@@ -340,15 +343,10 @@ func (s *AddFundsService) AddFunds(ctx context.Context, profile *billing.Billing
 				bt["invoiceNumber"] = b.InvoiceNumber // shown to the operator + {{invoiceNumber}} on submit
 			}
 		}
-		btID, err := s.billing.CreateBankTransfer(ctx, bt)
-		if err != nil {
-			return nil, err
+		if contract != nil { // the contract this transfer pays: a top-up can have the same amount
+			bt["savingsContractId"], bt["savingsPlanName"] = contract.ID, contract.SavingsPlanName
 		}
-		txn.ExternalID = btID
-		if req.SavingsContractID != "" {
-			txn.Metadata["savingsContractId"] = req.SavingsContractID
-		}
-		if _, err := s.billing.SaveAccountCreditTransaction(ctx, txn); err != nil {
+		if err := s.billing.CreateBankTransfer(ctx, bt, txn); err != nil {
 			return nil, err
 		}
 		// Hand the customer the transfer instructions (operator-entered on the integration) + the
@@ -364,7 +362,7 @@ func (s *AddFundsService) AddFunds(ctx context.Context, profile *billing.Billing
 		s.notify(ctx, "send_bank_transfer_instructions", profile, vars)
 		return &AddFundsResponse{
 			TransactionID:     txn.ID,
-			ExternalPaymentID: btID,
+			ExternalPaymentID: txn.ExternalID,
 			ThirdParty:        gw.ThirdParty,
 			Metadata:          map[string]any{"referenceNumber": ref},
 			NetAmount:         json.Number(amount.String()),
@@ -398,9 +396,6 @@ func (s *AddFundsService) AddFunds(ctx context.Context, profile *billing.Billing
 
 	txn.ExternalID = pi.ID
 	txn.Metadata["saveCardForFutureUse"] = true
-	if req.SavingsContractID != "" {
-		txn.Metadata["savingsContractId"] = req.SavingsContractID
-	}
 	if _, err := s.billing.SaveAccountCreditTransaction(ctx, txn); err != nil {
 		return nil, err
 	}

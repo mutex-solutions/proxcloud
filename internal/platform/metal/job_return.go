@@ -24,9 +24,10 @@ const (
 	stepReturnUndeploy = "return_undeploy"
 )
 
-// Return records the authorized return of a rental, delivered or not, and ends its charge at that moment. Nothing can
-// refuse it but a wrong lease: a worker that must be detached first, a quarantine or a full address range only delay the
-// job. evidence is the operator's reference, "" for the customer's own return. A repeat answers the first record.
+// Return records the authorized return of a rental, delivered or not, and ends its charge at that moment, or at the port
+// fault that had cut it off before. Nothing can refuse it but a wrong lease: a worker that must be detached first, a
+// quarantine or a full address range only delay the job. evidence is the operator's reference, "" for the customer's own
+// return. A repeat answers the first record.
 func (r *Maintainer) Return(ctx context.Context, leaseID, projectID, evidence, actor string) (out Receipt, created bool, err error) {
 	if evidence == "" {
 		evidence = "return." + leaseID
@@ -57,10 +58,20 @@ func (r *Maintainer) Return(ctx context.Context, leaseID, projectID, evidence, a
 			out, err = receipt(tx.QueryRow(ctx, receipts+` WHERE lease_id=$1 AND delivery->>'step'=$2 ORDER BY revision LIMIT 1`, leaseID, RequestReturn))
 			return err
 		}
+		var cutOff *time.Time // an older version may have left the charge to the sweep
+		if phase == DeliveryHeld {
+			if err := tx.QueryRow(ctx, cutOffAt, leaseID).Scan(&cutOff); err != nil {
+				return err
+			}
+		}
 		if out, err = s.rentalStep(ctx, leaseID, RequestReturn, "return_authorized", evidence, nil, actor); err != nil {
 			return err
 		}
-		if err := r.Rows.EndRow(ctx, l, out.RecordedAt); err != nil {
+		end := out.RecordedAt
+		if cutOff != nil {
+			end = *cutOff
+		}
+		if err := r.Rows.EndRow(ctx, l, end); err != nil {
 			return err
 		}
 		// A quarantined machine waits for the operator's release.

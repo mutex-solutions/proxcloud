@@ -24,6 +24,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
@@ -97,6 +98,12 @@ func (s *Service) Charge(ctx context.Context, timeUnit string, now time.Time) er
 	cycleStart, cycleEnd, cycleTimestamp := chargeCycle(now, timeUnit)
 	var firstErr error
 	for i := range profiles {
+		if err := s.settleRentalEnds(ctx, profiles[i].ID, timeUnit); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
 		if err := s.chargeBillingResource(ctx, &profiles[i], bc, externalServices, timeUnit, cycleTimestamp, cycleStart, cycleEnd); err != nil && firstErr == nil {
 			firstErr = err
 		}
@@ -150,6 +157,9 @@ func (s *Service) ChargeProfileByID(ctx context.Context, profileID, timeUnit str
 	if err != nil {
 		return err
 	}
+	if err := s.settleRentalEnds(ctx, profileID, timeUnit); err != nil {
+		return err
+	}
 	if s.d.DB == nil {
 		return s.chargeProfile(ctx, profileID, timeUnit, cycle.CycleAt)
 	}
@@ -159,6 +169,39 @@ func (s *Service) ChargeProfileByID(ctx context.Context, profileID, timeUnit str
 	return s.d.Pricing.WithChargeReceipt(ctx, profileID, timeUnit, cycle.CycleAt, func(ctx context.Context) error {
 		return s.chargeProfile(ctx, profileID, timeUnit, cycle.CycleAt)
 	})
+}
+
+// settleRentalEnds ends, before a pass, the charge of each rented server that a port fault has cut off and an older version
+// left on the bill: a portal without the rental configuration has no other job that does it. A month pass first waits for a
+// port fault or a return that is being written: both take their time under the lock of the project's row, so one from before
+// the month is committed when that lock is free, and the pass no longer reads its rental as live. One that comes after the
+// wait is in the month, which is owed. The lock is not held: a project move takes it before the profile's money lock, which
+// the pass takes next.
+func (s *Service) settleRentalEnds(ctx context.Context, profileID, timeUnit string) error {
+	projects, err := s.profileProjects(ctx, profileID)
+	if err != nil {
+		return err
+	}
+	for i := range projects {
+		rentals, err := s.d.Cloud.FindByProjectAndType(ctx, projects[i].ID, cloud.TypeBaremetalServer)
+		if err != nil {
+			return err
+		}
+		if len(rentals) == 0 {
+			continue
+		}
+		if timeUnit == pricing.TimeUnitMonth {
+			if _, err := s.d.Cloud.DB().C("project").GetForUpdate(ctx, projects[i].ID, &pgdoc.M{}); err != nil {
+				return err
+			}
+		}
+		for j := range rentals {
+			if err := metal.New(s.d.Cloud.DB()).EndCutOffCharge(ctx, rentals[j].ExternalID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // Prepare creates the finite set of native cache/config tables BEFORE the worker
@@ -335,9 +378,10 @@ func (s *Service) billAdjuster(ctx context.Context, profile *billing.BillingProf
 	}, nil
 }
 
-// availableSavingsAdj adapts the profile's ACTIVE savings contracts that cover the whole billing cycle
+// availableSavingsAdj adapts the profile's savings contracts that cover the whole billing cycle
 // (listAvailableContractsByBillingProfileId: startDate ≤ cycleStart AND endDate ≥ cycleEnd) into
-// the pricing-native discount inputs. A cancelled, expired or unpaid contract discounts nothing.
+// the pricing-native discount inputs. A cancelled or unpaid contract discounts nothing, nor does one that was set to
+// EXPIRED before its end.
 func (s *Service) availableSavingsAdj(ctx context.Context, bpID string, cycleStart, cycleEnd time.Time) []pricing.SavingsContractAdj {
 	contracts, err := s.d.Billing.SavingsContractsByBillingProfile(ctx, bpID)
 	if err != nil {
@@ -346,11 +390,18 @@ func (s *Service) availableSavingsAdj(ctx context.Context, bpID string, cycleSta
 	return savingsAdjOf(contracts, cycleStart, cycleEnd)
 }
 
+// ranItsTerm reports whether the contract is ACTIVE, or EXPIRED because its term ended. The term ends at midnight, and the
+// last passes of its last month run after that: they are still to be discounted.
+func ranItsTerm(c *billing.SavingsContract) bool {
+	return c.Status == billing.SavingsStatusActive ||
+		c.Status == billing.SavingsStatusExpired && c.EndDate != nil && c.UpdatedAt != nil && !c.UpdatedAt.Before(*c.EndDate)
+}
+
 func savingsAdjOf(contracts []billing.SavingsContract, cycleStart, cycleEnd time.Time) []pricing.SavingsContractAdj {
 	out := make([]pricing.SavingsContractAdj, 0, len(contracts))
 	for i := range contracts {
 		c := &contracts[i]
-		if c.Status != billing.SavingsStatusActive || c.UpfrontUnpaid() || c.StartDate == nil || c.EndDate == nil || c.StartDate.After(cycleStart) || c.EndDate.Before(cycleEnd) {
+		if !ranItsTerm(c) || c.UpfrontUnpaid() || c.StartDate == nil || c.EndDate == nil || c.StartDate.After(cycleStart) || c.EndDate.Before(cycleEnd) {
 			continue
 		}
 		committed, rate := decimal.Zero, decimal.Zero

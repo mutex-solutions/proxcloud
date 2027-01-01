@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
@@ -137,12 +138,12 @@ func (s *Store) markSuspended(ctx context.Context, leaseID, mark string) error {
 }
 
 // sweepRentals asks the machines of suspended projects to shut down, once each, and starts those again whose project is
-// enabled. It also ends the charge of a rental that the port controller has cut off: its customer cannot use it.
+// enabled. It also ends the charge of a rental that an older version has cut off: SavePort does both in one commit.
 func (r *Maintainer) sweepRentals(ctx context.Context) error {
 	const from = `SELECT l.id FROM metal_leases l JOIN metal_machines m ON m.id=l.machine_id JOIN metal_deliveries d ON d.lease_id=l.id
 JOIN metal_ports p ON p.lease_id=l.id LEFT JOIN project j ON j.id=l.project_id WHERE l.assignment_mode='rental' AND m.identity->>'site'=$1 AND `
 	find := func(where string) ([]string, error) {
-		rows, err := r.Store.db.Pool.Query(ctx, from+where+` LIMIT 100`, r.Wiring.Site)
+		rows, err := r.Store.db.Pool.Query(ctx, from+where, r.Wiring.Site)
 		if err != nil {
 			return nil, err
 		}
@@ -150,7 +151,7 @@ JOIN metal_ports p ON p.lease_id=l.id LEFT JOIN project j ON j.id=l.project_id W
 	}
 	ids, err := find(`l.assignment_state='offline_handover_verified' AND d.phase='delivered'
 AND (coalesce(j.doc->>'status','')='ENABLED') = (p.suspended<>'')
-AND NOT EXISTS (SELECT 1 FROM metal_maintenance h WHERE h.machine_id=m.id AND h.ended_at IS NULL)`)
+AND NOT EXISTS (SELECT 1 FROM metal_maintenance h WHERE h.machine_id=m.id AND h.ended_at IS NULL) LIMIT 100`)
 	if err != nil {
 		return err
 	}
@@ -171,22 +172,36 @@ AND NOT EXISTS (SELECT 1 FROM metal_maintenance h WHERE h.machine_id=m.id AND h.
 			failed = errors.Join(failed, err)
 		}
 	}
+	// All of them: a lease stays here after its charge has ended, and would take the place of another in a batch.
 	if ids, err = find(`l.assignment_state='quarantined' AND d.phase='quarantined'`); err != nil || r.Rows == nil {
 		return errors.Join(failed, err)
 	}
 	for _, id := range ids {
-		failed = errors.Join(failed, r.endCharge(ctx, id))
+		failed = errors.Join(failed, r.Store.endCharge(ctx, id, r.Rows))
 	}
 	return failed
 }
 
-func (r *Maintainer) endCharge(ctx context.Context, id string) error {
-	return r.Store.db.WithTx(ctx, func(ctx context.Context) error {
-		l, _, phase, _, err := r.Store.lockRental(ctx, id)
+// EndCutOffCharge ends the charge of a rental that is in quarantine, at its fault. It does nothing for any other lease and on
+// a repeat.
+func (s *Store) EndCutOffCharge(ctx context.Context, id string) error {
+	l, err := s.Lease(ctx, id)
+	if errors.Is(err, ErrNotFound) || err == nil && (l.Mode != Rental || l.State != Quarantined) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return s.endCharge(ctx, id, CloudRows{Cloud: cloud.NewRepo(s.db)})
+}
+
+func (s *Store) endCharge(ctx context.Context, id string, rows RentalRows) error {
+	return s.db.WithTx(ctx, func(ctx context.Context) error {
+		l, _, phase, _, err := s.lockRental(ctx, id)
 		if err != nil || phase != DeliveryHeld { // returned meanwhile: that ended the charge
 			return err
 		}
-		tx, err := r.Store.db.Tx(ctx)
+		tx, err := s.db.Tx(ctx)
 		if err != nil {
 			return err
 		}
@@ -194,7 +209,7 @@ func (r *Maintainer) endCharge(ctx context.Context, id string) error {
 		if err := tx.QueryRow(ctx, cutOffAt, id).Scan(&at); err != nil {
 			return err
 		}
-		return r.Rows.EndRow(ctx, l, at)
+		return rows.EndRow(ctx, l, at)
 	})
 }
 
