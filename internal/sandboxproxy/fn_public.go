@@ -7,7 +7,8 @@ package sandboxproxy
 // counted for them.
 //
 // Before the wake, the activity report and the load count, in this order (PublicFunctionHandler):
-//   - the host: the request's Host alone (never X-Forwarded-Host), lower case, without its port and a trailing dot;
+//   - the host: the request's Host alone (never X-Forwarded-Host), lower case, without its port and a trailing dot. With
+//     custom domains (fn_domains.go) it must also be the name the TLS connection was opened for (421);
 //   - the mark, from one list of the marked Deployments read at most every fnCacheTTL (K8sFnPublicLookup); a list
 //     that could not be read again is not served from (502);
 //   - the caller token: the SHA-256 of the Proxcloud-Function-Token header against the Deployment's
@@ -24,9 +25,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -50,6 +53,9 @@ const (
 // fnCacheTTL old, a request ends within fnCacheTTL+fnMarkEvery (and a list call) of the mark going.
 const fnMarkEvery = time.Second
 
+// fnStuckAfter is how long a request that was ended may still hang before its connection is closed (closeConn).
+const fnStuckAfter = 3 * fnMarkEvery
+
 // FnPublic makes the function handler the public proxy's (PublicFunctionHandler).
 type FnPublic struct {
 	// RateLimit is the provider's: what a function is served at when its Deployment names no usable limit, and the
@@ -64,6 +70,8 @@ type FnPublic struct {
 	MaxBodyBytes          int64
 	ResponseHeaderTimeout time.Duration
 	MaxConnections        int
+	// Domains are the custom domains (fn_domains.go); nil: none are served.
+	Domains *FnDomains
 }
 
 // NewFnPublic returns the public mode with its defaults: the provider default limit, one replica, a 32 MiB body, 60 s
@@ -183,6 +191,12 @@ func K8sFnPublicLookup(c FnLister) FnLookup {
 	return fnListLookup(c, fnLabelExposure+"=public", fnCacheTTL)
 }
 
+// K8sFnPublicPods is K8sFnPods for the public proxy: of a function's pods only the ones that carry the mark themselves.
+// The Deployment gets it at once, its pods as they are replaced, and the network lets the proxy reach no other.
+func K8sFnPublicPods(c FnLister) FnPods {
+	return fnListPods(c, ","+fnLabelExposure+"=public")
+}
+
 // PublicFunctionHandler is the public proxy's handler: function hosts under domain (the public zone, lower case) of
 // the functions lookup names with the mark, and the 404 of an unknown host for everything else. lookup is asked on
 // every request and while one is served, so it must answer from memory (K8sFnPublicLookup); waker carries the public
@@ -194,7 +208,37 @@ func PublicFunctionHandler(domain string, pub *FnPublic, lookup FnLookup, pods F
 // watchMark returns a child of ctx that ends once host no longer names f with the mark. A list the cluster did not
 // give is no "no": the request goes on.
 func watchMark(ctx context.Context, lookup FnLookup, host string, f Fn) (context.Context, context.CancelFunc) {
-	served, stop := context.WithCancel(ctx)
+	return watch(ctx, func(ctx context.Context) bool {
+		g, err := lookup(ctx, host)
+		return errors.Is(err, ErrNotFound) || (err == nil && (!g.Public || g.ID != f.ID))
+	})
+}
+
+type fnConnKey struct{}
+
+// ConnContext is the public listener's http.Server.ConnContext: it keeps the connection for closeConn.
+func ConnContext(ctx context.Context, c net.Conn) context.Context {
+	if t, ok := c.(*tls.Conn); ok { // below TLS, whose Close may wait to send a last alert
+		c = t.NetConn()
+	}
+	return context.WithValue(ctx, fnConnKey{}, c)
+}
+
+// closeConn closes the connection of the request with the context ctx, and so every request on it. It is for a request
+// that was ended and still hangs: over HTTP/2 a client that reads nothing blocks the frame under way, and the reset of
+// the stream waits behind it. http.HTTP2Config.WriteByteTimeout is no way out: it ends downloads that are only slow.
+func closeConn(ctx context.Context) {
+	if c, ok := ctx.Value(fnConnKey{}).(net.Conn); ok {
+		_ = c.Close()
+	}
+}
+
+// errFnGone is the cause of a context that watch ended.
+var errFnGone = errors.New("the function is no longer served here")
+
+// watch returns a child of ctx that ends, with the cause errFnGone, once gone, asked every fnMarkEvery, says so.
+func watch(ctx context.Context, gone func(context.Context) bool) (context.Context, context.CancelFunc) {
+	served, end := context.WithCancelCause(ctx)
 	go func() {
 		t := time.NewTicker(fnMarkEvery)
 		defer t.Stop()
@@ -203,12 +247,12 @@ func watchMark(ctx context.Context, lookup FnLookup, host string, f Fn) (context
 			case <-served.Done():
 				return
 			case <-t.C:
-				if g, err := lookup(served, host); errors.Is(err, ErrNotFound) || (err == nil && (!g.Public || g.ID != f.ID)) {
-					stop()
+				if gone(served) {
+					end(errFnGone)
 					return
 				}
 			}
 		}
 	}()
-	return served, stop
+	return served, func() { end(nil) }
 }

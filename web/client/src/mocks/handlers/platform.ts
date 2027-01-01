@@ -5,7 +5,7 @@ import { db } from "../db"
 import { features, ORG_ID, PID, organizations, uiMenu } from "../fixtures/platform"
 import { mockProfile } from "../enabled"
 import { myInvites } from "../fixtures/people"
-import { FUNCTION_LIMITS } from "./functions"
+import { FUNCTION_LIMITS, functionOffers } from "./functions"
 
 // Page-URL preview flags (mock runs in-browser): "/?no-projects" previews the
 // "/" onboarding states without touching fixtures — combine with "no-org"
@@ -79,8 +79,11 @@ on("GET /project/:pid/service", ({ params }) => ({
       sandboxLimits: { maxCpu: 8, maxMemoryGiB: 28, egressMbps: 100, maxTimeoutSeconds: 86400 },
       sandboxGpuModels: ["nvidia-a10"],
       // The gate of the Functions page and its menu entry: only prj-aurora previews a location that runs functions.
-      ...(params.pid === PID ? { functions: FUNCTION_LIMITS } : {}),
+      ...(params.pid === PID || functionOffers(params.pid)["svc-sandbox-1"] ? { functions: { ...FUNCTION_LIMITS, ...functionOffers(params.pid)["svc-sandbox-1"] } } : {}),
     },
+    ...Object.entries(functionOffers(params.pid)).filter(([id]) => id !== "svc-sandbox-1").map(([id, offer]) => ({
+      id, name: id, type: "CLOUD", status: "ACTIVE", sandboxE2B: true, functions: { ...FUNCTION_LIMITS, ...offer },
+    })),
     {
       id: "svc-dbaas-1",
       name: "ProxCloud DBaaS",

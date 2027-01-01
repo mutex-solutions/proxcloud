@@ -60,6 +60,10 @@ export function SandboxProviderForm({ form, setForm, mode = "create" }: {
   const appended = edit && form.installationId && release.data && withMissingTemplates(form, release.data)
   const functionsOffered = form.storedSandbox.functions !== undefined || !!installation.data?.status?.sandbox?.functions
   const fnError = functionsFormError(form)
+  // Public access can be switched on where a run built the public address. Without one, only a stored "on" is shown, to
+  // switch it off.
+  const publicEdge = form.storedSandbox.functions?.publicEdge as { domain?: string } | undefined
+  const publicShown = !!publicEdge || form.storedSandbox.functions?.public?.enabled === true
   const floor = (id: string, label: string, k: "fnMinInstances" | "fnMaxMinInstances", zero: string, one: string, hint: string) => (
     <div className="grid gap-2">
       <Label htmlFor={id}>{label}</Label>
@@ -285,6 +289,29 @@ export function SandboxProviderForm({ form, setForm, mode = "create" }: {
               shown; never unlimited. A project&apos;s own function quota (Projects → Quota) overrides it key by key.
             </p>
           </div>
+          {publicShown ? (
+            <div className="grid gap-3">
+              <div className="flex items-center gap-3">
+                <Switch id="sb-fn-public" checked={form.fnPublic} onCheckedChange={(on) => setForm({ ...form, fnPublic: on })} />
+                <Label htmlFor="sb-fn-public">Public function access</Label>
+              </div>
+              {publicEdge ? (
+                <>
+                  <p className="text-xs text-muted-foreground">
+                    Members of the projects below may serve their functions to the internet at https://&lt;name&gt;-&lt;6 hex&gt;.{publicEdge.domain}. Switching on, and adding a project, is
+                    refused unless two public sandbox-proxy replicas reported in the last 90 seconds and a price rule for functions exists. Switching off takes every public address of this provider away.
+                  </p>
+                  <div className="grid gap-2">
+                    <Label htmlFor="sb-fn-public-projects">Projects with public access</Label>
+                    <Textarea id="sb-fn-public-projects" className="font-mono" rows={3} value={form.fnPublicProjects} onChange={(e) => set("fnPublicProjects")(e.target.value)} />
+                    <p className="text-xs text-muted-foreground">One project ID per line. There is no entry for every project.</p>
+                  </div>
+                </>
+              ) : (
+                <p className="text-xs text-muted-foreground">No public address is installed for this provider, so nothing is served there. You can switch the setting off.</p>
+              )}
+            </div>
+          ) : null}
           {fnError ? <p role="alert" className="text-xs text-destructive">{fnError}</p> : null}
         </fieldset>
       ) : null}

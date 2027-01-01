@@ -106,6 +106,74 @@ func resource(t *testing.T, name, typ, v string) dnsmessage.Resource {
 	return r
 }
 
+func TestProvesCNAME(t *testing.T) {
+	const name, target = "api.example.org", "xfd-123.edge.example.net."
+	records := map[string][]string{name + " CNAME": {target}}
+	right := dnsServer(t, records, nil)
+	negative := dnsServer(t, nil, nil)
+	old := dnsServer(t, map[string][]string{name + " CNAME": {"xfd-456.edge.example.net."}}, nil)
+	reply := func(change func(*dnsmessage.Message)) string {
+		return dnsServer(t, records, func(_ dnsmessage.Question, m *dnsmessage.Message) { change(m) })
+	}
+	failed := reply(func(m *dnsmessage.Message) { m.RCode = dnsmessage.RCodeServerFailure })
+	nx := reply(func(m *dnsmessage.Message) { m.RCode = dnsmessage.RCodeNameError })
+	check := func(want, unknown bool, servers ...string) {
+		t.Helper()
+		e := &Engine{Resolvers: func(_ context.Context, project string) ([]string, error) {
+			if project != "p" {
+				t.Fatalf("asked for another project's resolvers: %s", project)
+			}
+			return servers, nil
+		}}
+		got, err := e.ProvesCNAME(t.Context(), "p", name+".", "XFD-123.edge.example.net")
+		if got != want || (err != nil) != unknown || err != nil && err != errNoAnswer {
+			t.Fatalf("got %v, %v; want proof=%v unknown=%v", got, err, want, unknown)
+		}
+	}
+	check(true, false, right)
+	check(true, false, failed, right)
+	check(false, true, failed, reply(func(m *dnsmessage.Message) { m.ID++ }))
+	check(false, false, negative)
+	check(false, false, right, negative)
+	check(false, false, nx, right)
+	check(false, false, right, old)
+	check(false, false, reply(func(m *dnsmessage.Message) { m.Answers[0].Header.Name = dnsmessage.MustNewName("other.example.org.") }))
+	check(false, false, reply(func(m *dnsmessage.Message) { m.Answers[0].Header.Class = dnsmessage.ClassCHAOS }))
+	check(false, false, reply(func(m *dnsmessage.Message) { m.Answers = append(m.Answers, m.Answers[0]) }))
+	check(false, false, reply(func(m *dnsmessage.Message) {
+		m.Answers = append(m.Answers, dnsmessage.Resource{
+			Header: dnsmessage.ResourceHeader{Class: dnsmessage.ClassINET, Name: dnsmessage.MustNewName("example.org.")},
+			Body:   &dnsmessage.UnknownResource{Type: 39, Data: []byte{0}},
+		})
+	}))
+	check(false, false, reply(func(m *dnsmessage.Message) {
+		m.Answers = append(m.Answers, resource(t, name, "CNAME", "other.example.org."))
+	}))
+	check(false, false, reply(func(m *dnsmessage.Message) {
+		m.Answers = []dnsmessage.Resource{resource(t, name, "CNAME", "other.example.org."), resource(t, "other.example.org", "CNAME", target)}
+	}))
+	check(false, false, reply(func(m *dnsmessage.Message) { m.Answers = []dnsmessage.Resource{resource(t, name, "A", "192.0.2.1")} }))
+
+	l, err := net.Listen("tcp", "127.0.0.1:0") // a resolver that never replies
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	servers := []string{l.Addr().String()}
+	e := &Engine{Resolvers: func(context.Context, string) ([]string, error) { return servers, nil }}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if ok, err := e.ProvesCNAME(ctx, "p", name, target); ok || err != errNoAnswer {
+		t.Fatalf("timeout counted as an answer: %v %v", ok, err)
+	}
+	servers = append(servers, right)
+	ctx, stop := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer stop()
+	if ok, err := e.ProvesCNAME(ctx, "p", name, target); !ok || err != nil {
+		t.Fatalf("timeout hid a conclusive reply: %v %v", ok, err)
+	}
+}
+
 func TestLookup(t *testing.T) {
 	r := dnsServer(t, map[string][]string{
 		"example.org SOA": {"ns1.example.net."}, "example.org NS": {"b.ns.cloudflare.com.", "A.ns.cloudflare.com."}, "example.org DS": {"x"},

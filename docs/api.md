@@ -2560,7 +2560,12 @@ which they take for functions served on the public address only (`403` "the func
 also for a report that names another function). A provider save with a `config.sandbox.functions.public` block
 that names `*`, `all` or a blank project, or a negative rate limit or one above 100000 (0 is the default), answers
 `400`, with the block on or off; a save that takes a public endpoint away strips the mark of the functions concerned
-at once.
+at once. `config.sandbox.functions.publicEdge` is written by a platform run only: a create that carries it, and a save
+that changes it, answer `409`. Where it is set, a save that switches the public block on or adds a project answers
+`409` while the public proxy is not ready, and `DELETE` and a save that moves the provider to another cluster answer
+`409` while public access is on or a custom function domain is left. Such a move removes `publicEdge`. A save that
+leaves public access on also answers `409` when another save changed that access after it read the provider
+([managed-functions.md](managed-functions.md#switching-public-access-on)).
 
 <a id="container-registry-tokens"></a>
 

@@ -189,8 +189,13 @@ func fnOf(it map[string]any) (Fn, bool) {
 // rollout changes the port, the Deployment already names the new one and the pod that is still
 // serving listens on the old one. A pod without the annotation gets the Deployment's.
 func K8sFnPods(c FnLister) FnPods {
+	return fnListPods(c, "")
+}
+
+// fnListPods is K8sFnPods for the pods that also match selector.
+func fnListPods(c FnLister, selector string) FnPods {
 	return func(ctx context.Context, f Fn) ([]string, error) {
-		items, err := c.ListPods(ctx, f.Namespace, fnLabelID+"="+f.ID)
+		items, err := c.ListPods(ctx, f.Namespace, fnLabelID+"="+f.ID+selector)
 		if err != nil {
 			return nil, err
 		}
@@ -235,7 +240,8 @@ type fnEntry[T any] struct {
 
 // fnCache keeps the answer of a cluster read per key: results for okTTL, ErrNotFound and
 // ErrNotReady for missTTL, other errors for errTTL (0 = not at all). Callers that miss together
-// share one read, so the callers held on a cold function cost one LIST per poll, not one each.
+// share one read, so the callers held on a cold function cost one LIST per poll, not one each. A
+// caller whose context ends stops waiting; the read goes on for the others.
 // (Cache, the sandbox one, has neither the shared read nor a short life for "not ready".)
 type fnCache[T any] struct {
 	okTTL, missTTL, errTTL time.Duration
@@ -261,7 +267,7 @@ func (c *fnCache[T]) get(ctx context.Context, key string, read func(context.Cont
 	if e, ok := c.cached(key); ok {
 		return e.v, e.err
 	}
-	v, _, _ := c.sf.Do(key, func() (any, error) {
+	ch := c.sf.DoChan(key, func() (any, error) {
 		if e, ok := c.cached(key); ok { // a read that ended after the check above
 			return e, nil
 		}
@@ -287,8 +293,14 @@ func (c *fnCache[T]) get(ctx context.Context, key string, read func(context.Cont
 		c.mu.Unlock()
 		return e, nil
 	})
-	e := v.(fnEntry[T])
-	return e.v, e.err
+	select {
+	case r := <-ch:
+		e := r.Val.(fnEntry[T])
+		return e.v, e.err
+	case <-ctx.Done():
+		var none T
+		return none, ctx.Err()
+	}
 }
 
 // fnHeld counts the requests held for an instance. The wake call alone is bounded by the Waker;
@@ -393,17 +405,64 @@ func fnHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, act *A
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
+		if pub != nil && ctx.Err() != nil {
+			// The client is gone, or cut (below) ended an HTTP/1 connection's context just as its last answer went out.
+			// Close it: a return here would be an empty 200 to a request no instance got.
+			panic(http.ErrAbortHandler)
+		}
 		// Nothing is looked up, and nothing is kept, for a host that is not a function host.
 		hostHeader := r.Host
 		if pub != nil { // the Host alone, without its port and a trailing dot
 			hostHeader = strings.TrimSuffix((&url.URL{Host: r.Host}).Hostname(), ".")
 		}
 		host, ok := functionHost(hostHeader, domain)
+		lookup, watched := lookup, ctx
+		if pub != nil && pub.Domains != nil {
+			name := strings.ToLower(hostHeader)
+			if !pub.Domains.sameServer(r.TLS, name) {
+				fail(w, http.StatusMisdirectedRequest, "", "The host is not the one of the TLS connection")
+				return
+			}
+			if b, found := pub.Domains.find(name); found { // from here on it is the function's own host
+				host, ok, lookup = b.label, true, b.only(lookup)
+				var stop context.CancelFunc
+				watched, stop = pub.Domains.watch(ctx, name, b.fnBinding)
+				defer stop()
+			}
+		}
 		if !ok {
 			fail(w, http.StatusNotFound, "", "The function was not found")
 			return
 		}
-		f, err := lookup(ctx, host)
+		// cut ends what the request still does with its client, which the end of its context alone does not: a read of its
+		// body fails now, a write after a moment, in which the 404 goes out. Over HTTP/1 the server may take the failed read
+		// for a client that went away and end the context of the whole connection, which then serves no further request.
+		cut := func() {
+			rc := http.NewResponseController(w)
+			_ = rc.SetReadDeadline(time.Now())
+			_ = rc.SetWriteDeadline(time.Now().Add(fnMarkEvery))
+		}
+		// over reports whether c, the request's context or a child of it, has ended because the function lost the public mark
+		// or its custom domain ended, which it answers 404. When the client went away it ends the handler instead: a client
+		// that only closed its sending side still reads, and a return would be an empty 200 to a request no instance got.
+		over := func(c context.Context) bool {
+			if c.Err() == nil {
+				return false
+			}
+			if context.Cause(c) != errFnGone {
+				panic(http.ErrAbortHandler)
+			}
+			cut()
+			if r.ProtoMajor == 1 { // over HTTP/2 it would end the other requests' connection
+				w.Header().Set("Connection", "close")
+			}
+			fail(w, http.StatusNotFound, "", "The function was not found")
+			return true
+		}
+		f, err := lookup(watched, host)
+		if over(watched) {
+			return
+		}
 		if errors.Is(err, ErrNotFound) {
 			fail(w, http.StatusNotFound, "", "The function was not found")
 			return
@@ -430,18 +489,32 @@ func fnHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, act *A
 		defer act.end(f.ID)
 
 		body := &fnBody{ReadCloser: r.Body}
-		defer body.ReadCloser.Close() // what the reverse proxy does on its way out, for the real body
 		// sent: the transport had a connection to an instance, so the request may have reached it.
 		var sent atomic.Bool
-		// served is the request as an instance gets it. On the public proxy it ends when the function loses the mark:
-		// a stream or a WebSocket opened before does not go on. A request still held for an instance then is
-		// answered 404 at once (the wake and the waits below, and the ErrorHandler should it be on its way to one).
+		// served is the request as an instance gets it. On the public proxy it ends when the function loses the mark, or
+		// its custom domain ends: a stream or a WebSocket opened before does not go on. A request still held for an
+		// instance then is answered 404 at once (the wake and the waits below, and the ErrorHandler should it be on its
+		// way to one).
 		served := ctx
 		if pub != nil {
 			var stop context.CancelFunc
-			served, stop = watchMark(ctx, lookup, host, f)
+			served, stop = watchMark(watched, lookup, host, f)
 			defer stop()
+			cutDone := make(chan struct{})
+			var stuck *time.Timer
+			keep := context.AfterFunc(served, func() {
+				defer close(cutDone)
+				cut()
+				stuck = time.AfterFunc(fnStuckAfter, func() { closeConn(ctx) })
+			})
+			defer func() {
+				if !keep() {
+					<-cutDone // w, and its connection, are another request's once this one returned
+					stuck.Stop()
+				}
+			}()
 		}
+		defer body.ReadCloser.Close() // what the reverse proxy does on its way out, for the real body
 		// The wrapped body goes on a copy of the request. The server looks at the Body of its own
 		// request to see whether the client's connection can take another request; with a type it
 		// does not know there, it would read what is left of an unread body as the next request.
@@ -475,7 +548,10 @@ func fnHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, act *A
 		for refused := 0; ; {
 			var addrs []string
 			for {
-				addrs, err = ready.get(ctx, f.ID, func(ctx context.Context) ([]string, error) { return pods(ctx, f) })
+				addrs, err = ready.get(served, f.ID, func(ctx context.Context) ([]string, error) { return pods(ctx, f) })
+				if over(served) {
+					return
+				}
 				if err == nil {
 					break
 				}
@@ -504,10 +580,7 @@ func fnHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, act *A
 						log.Warn("function wake", "function", f.ID, "err", werr)
 						fail(w, http.StatusServiceUnavailable, we.RetryAfter, "The function could not be started yet")
 						return
-					case ctx.Err() != nil:
-						return // the client went away
-					case served.Err() != nil: // it lost the public mark while the wake was asked for
-						fail(w, http.StatusNotFound, "", "The function was not found")
+					case over(served): // while the wake was asked for
 						return
 					default: // no status of the portal's (a wake URL that is no URL): not the empty 200 of a handler that wrote nothing
 						log.Error("function wake", "function", f.ID, "err", werr)
@@ -524,9 +597,7 @@ func fnHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, act *A
 				select {
 				case <-time.After(fnPoll):
 				case <-served.Done():
-					if ctx.Err() == nil { // it lost the public mark while held
-						fail(w, http.StatusNotFound, "", "The function was not found")
-					}
+					over(served)
 					return
 				}
 			}
@@ -549,9 +620,7 @@ func fnHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, act *A
 					select {
 					case <-time.After(fnPoll):
 					case <-served.Done():
-						if ctx.Err() == nil { // it lost the public mark while held
-							fail(w, http.StatusNotFound, "", "The function was not found")
-						}
+						over(served)
 						return
 					}
 					waited = true
@@ -574,8 +643,7 @@ func fnHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, act *A
 				Transport:     tr,
 				FlushInterval: -1,
 				ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
-					if served.Err() != nil && ctx.Err() == nil { // it lost the public mark under the request
-						fail(w, http.StatusNotFound, "", "The function was not found")
+					if context.Cause(served) == errFnGone && over(served) { // under the request
 						return
 					}
 					var big *http.MaxBytesError

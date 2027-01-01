@@ -6,8 +6,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -29,18 +31,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
+	"github.com/mutex-solutions/proxcloud/pkg/certfile"
 )
 
 const pubDomain = "pub.test"
 
 // certDir is a directory with a certificate for *.pub.test, as the public proxy's Secret is mounted.
-func certDir(t *testing.T) string {
+func certDir(t *testing.T) string { return certDirFor(t, "*."+pubDomain) }
+
+func certDirFor(t *testing.T, name string) string {
 	t.Helper()
 	dir := t.TempDir()
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "*." + pubDomain},
-		NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour), DNSNames: []string{"*." + pubDomain}}
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: name},
+		NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour), DNSNames: []string{name}}
 	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &k.PublicKey, k)
 	if err != nil {
 		t.Fatal(err)
@@ -151,6 +157,10 @@ type publicCluster struct {
 	fnPort string
 	mu     sync.Mutex
 	asked  []string
+	pods   []string // the selectors of the pod lists
+
+	snapshot []byte   // of the custom domains
+	secrets  []string // the Secrets that were read
 }
 
 func (c *publicCluster) ListCRsAllNamespaces(_ context.Context, _, _, _, sel string) ([]map[string]any, error) {
@@ -172,8 +182,18 @@ func (c *publicCluster) ListCRsAllNamespaces(_ context.Context, _, _, _, sel str
 	return all, nil
 }
 
-func (c *publicCluster) ListPods(context.Context, string, string) ([]map[string]any, error) {
+func (c *publicCluster) ListPods(_ context.Context, _, sel string) ([]map[string]any, error) {
+	c.mu.Lock()
+	c.pods = append(c.pods, sel)
+	c.mu.Unlock()
 	return []map[string]any{readyPod(map[string]any{})}, nil
+}
+
+func (c *publicCluster) GetSecretData(_ context.Context, ns, name string) (map[string][]byte, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.secrets = append(c.secrets, ns+"/"+name)
+	return map[string][]byte{"snapshot.json": c.snapshot}, nil
 }
 
 // The public proxy's handler: a function host with the mark under the public zone is served, one without the mark and
@@ -213,9 +233,17 @@ func TestPublicHandler(t *testing.T) {
 	defer mu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if len(c.secrets) != 0 {
+		t.Errorf("read the Secrets %v without FUNCTION_DOMAIN_SNAPSHOT_NAMESPACE", c.secrets)
+	}
 	for _, sel := range c.asked {
 		if sel != "app.kubernetes.io/managed-by=proxcloud,proxcloud.io/function-exposure=public" {
 			t.Errorf("listed with %q", sel)
+		}
+	}
+	for _, sel := range c.pods {
+		if sel != "proxcloud.io/function-id=fn-00000000000000aa,proxcloud.io/function-exposure=public" {
+			t.Errorf("pods listed with %q, want only the ones with the mark", sel)
 		}
 	}
 	if len(calls) == 0 {
@@ -225,6 +253,78 @@ func TestPublicHandler(t *testing.T) {
 		if call != "/internal/functions/activity Bearer public-token" {
 			t.Errorf("portal call %q, want the function routes with the public proxy's token", call)
 		}
+	}
+}
+
+// With FUNCTION_DOMAIN_SNAPSHOT_NAMESPACE the public proxy serves the custom domains of the Secret there, each with its
+// own certificate, next to the hosts of its zone, which need none of it.
+func TestPublicModeCustomDomains(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, r.Host) }))
+	defer up.Close()
+	u, _ := url.Parse(up.URL)
+	const host = "api.shop.test"
+	dir := certDirFor(t, host)
+	crt, _ := os.ReadFile(filepath.Join(dir, "tls.crt"))
+	key, _ := os.ReadFile(filepath.Join(dir, "tls.key"))
+	until := time.Now().Add(10 * time.Minute)
+	raw, _ := json.Marshal(function.DomainSnapshot{Version: 1, ExpiresAt: until, Entries: []function.DomainEntry{{Hostname: host,
+		BindingID: "b1", FunctionID: "fn-00000000000000aa", ProjectID: "p1", Label: "app-0a0a0a", ProofUntil: until, Chain: string(crt), Key: string(key)}}})
+	env := publicEnv(t)
+	env["FUNCTION_DOMAIN_SNAPSHOT_NAMESPACE"] = "sandbox-system"
+	get := func(k string) string { return env[k] }
+	domain, pub, err := publicMode(get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wildcard, err := certfile.Files(filepath.Join(env["SANDBOX_TLS_DIR"], "tls.crt"), filepath.Join(env["SANDBOX_TLS_DIR"], "tls.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &publicCluster{fnPort: u.Port(), snapshot: raw}
+	h, drain := publicHandler(domain, pub, get, c, slog.New(slog.DiscardHandler))
+	defer drain()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newProxyServer(pub)
+	s.Handler, s.TLSConfig = h, tlsConfig(pub, wildcard)
+	go func() { _ = serveOn(s, ln, 0) }()
+	defer func() { _ = s.Close() }()
+
+	roots := x509.NewCertPool()
+	wild, _ := os.ReadFile(filepath.Join(env["SANDBOX_TLS_DIR"], "tls.crt"))
+	roots.AppendCertsFromPEM(crt)
+	roots.AppendCertsFromPEM(wild)
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{RootCAs: roots},
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, "tcp", ln.Addr().String())
+		}}}
+	call := func(host string) (string, error) {
+		res, err := client.Get("https://" + host + "/")
+		if err != nil {
+			return "", err
+		}
+		defer res.Body.Close()
+		b, err := io.ReadAll(res.Body)
+		return fmt.Sprint(res.StatusCode, " ", string(b)), err
+	}
+	if got, err := call("app-0a0a0a." + pubDomain); err != nil || got != "200 app-0a0a0a."+pubDomain {
+		t.Fatalf("the function's own host: %s %v", got, err)
+	}
+	for start := time.Now(); ; time.Sleep(20 * time.Millisecond) { // the first read runs beside the listener
+		got, err := call(host)
+		if err == nil && got == "200 "+host {
+			break
+		}
+		if time.Since(start) > 4*time.Second {
+			t.Fatalf("the custom domain: %s %v", got, err)
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.secrets[0] != "sandbox-system/sandbox-function-domains" {
+		t.Fatalf("read %v", c.secrets)
 	}
 }
 
@@ -303,7 +403,7 @@ func TestProxyHeaderLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	var reached atomic.Int64
-	s := newProxyServer()
+	s := newProxyServer(nil)
 	s.Handler = counted(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached.Add(1) }), new(atomic.Int64))
 	go func() { _ = serveOn(s, ln, 0) }()
 	defer func() { _ = s.Close() }()

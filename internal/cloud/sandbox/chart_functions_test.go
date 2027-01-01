@@ -301,7 +301,7 @@ func TestSandboxChartWakeTokenVersionRollsTheProxy(t *testing.T) {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	if want := []string{"builds", "enabled", "portalCA", "wakeTokenVersion", "wakeURL"}; !reflect.DeepEqual(keys, want) {
+	if want := []string{"builds", "enabled", "portalCA", "publicEdge", "wakeTokenVersion", "wakeURL"}; !reflect.DeepEqual(keys, want) {
 		t.Errorf("the functions block has keys %v, want %v: a token is never a value (the chart sits in an Application)", keys, want)
 	}
 	for _, mode := range []string{"shared-functions", "separate-functions"} {

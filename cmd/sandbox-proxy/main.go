@@ -139,6 +139,7 @@ var privateSettings = []string{"SANDBOX_DOMAIN", "FUNCTION_DOMAIN", "FUNCTION_IN
 // own, which the portal takes for functions with the mark only). It takes FUNCTION_PUBLIC_RATE_LIMIT ("<rps>/<burst>",
 // the provider's limit, default 20/40), FUNCTION_PUBLIC_REPLICAS (its replica count, default 1),
 // FUNCTION_PUBLIC_MAX_BODY_BYTES (default 32 MiB) and FUNCTION_PUBLIC_MAX_CONNECTIONS (per replica, default 1000).
+// FUNCTION_DOMAIN_SNAPSHOT_NAMESPACE, the namespace of the Secret with the custom domains, switches those on (unset = off).
 func publicMode(env func(string) string) (string, *sandboxproxy.FnPublic, error) {
 	domain := strings.TrimSuffix(strings.ToLower(env("FUNCTION_PUBLIC_DOMAIN")), ".")
 	if domain == "" {
@@ -181,6 +182,9 @@ func publicMode(env func(string) string) (string, *sandboxproxy.FnPublic, error)
 	pub.Replicas = count("FUNCTION_PUBLIC_REPLICAS", pub.Replicas)
 	pub.MaxBodyBytes = int64(count("FUNCTION_PUBLIC_MAX_BODY_BYTES", int(pub.MaxBodyBytes)))
 	pub.MaxConnections = count("FUNCTION_PUBLIC_MAX_CONNECTIONS", pub.MaxConnections)
+	if ns := env("FUNCTION_DOMAIN_SNAPSHOT_NAMESPACE"); ns != "" {
+		pub.Domains = sandboxproxy.NewFnDomains(domain, ns)
+	}
 	if err := errors.Join(errs...); err != nil {
 		return "", nil, fmt.Errorf("FUNCTION_PUBLIC_DOMAIN: %w", err)
 	}
@@ -189,19 +193,37 @@ func publicMode(env func(string) string) (string, *sandboxproxy.FnPublic, error)
 
 // publicHandler is what the public proxy serves with: the function hosts under its zone of the functions with the
 // mark, and the 404 of an unknown host for every other request. It reports to the portal's function routes with its
-// own bearer; drain ends the reports.
-func publicHandler(domain string, pub *sandboxproxy.FnPublic, env func(string) string, k sandboxproxy.FnLister, log *slog.Logger) (http.Handler, func()) {
+// own bearer; drain ends the reports, and the reads of the custom domains, which go on while open requests finish.
+func publicHandler(domain string, pub *sandboxproxy.FnPublic, env func(string) string, k sandboxproxy.FnPublicCluster, log *slog.Logger) (http.Handler, func()) {
 	waker := sandboxproxy.NewWaker(env("PROXCLOUD_FUNCTION_WAKE_URL"), env("PROXCLOUD_FUNCTION_PUBLIC_WAKE_TOKEN"))
 	act, drain := reporting(waker, log)
-	return sandboxproxy.PublicFunctionHandler(domain, pub, sandboxproxy.K8sFnPublicLookup(k), sandboxproxy.K8sFnPods(k), waker, act, log), drain
+	h := sandboxproxy.PublicFunctionHandler(domain, pub, sandboxproxy.K8sFnPublicLookup(k), sandboxproxy.K8sFnPublicPods(k), waker, act, log)
+	if pub.Domains == nil {
+		return h, drain
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	go pub.Domains.Run(ctx, k, log)
+	return h, func() { stop(); drain() }
+}
+
+// tlsConfig is the listener's: get's certificate for every name, or with custom domains the one of the name asked for.
+func tlsConfig(pub *sandboxproxy.FnPublic, get func(*tls.ClientHelloInfo) (*tls.Certificate, error)) *tls.Config {
+	if pub != nil && pub.Domains != nil {
+		return pub.Domains.TLSConfig(get)
+	}
+	return &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: get}
 }
 
 // newProxyServer is the server of the proxy's own port, private and public. No WriteTimeout/ReadTimeout: sandbox
 // responses and WebSockets stream indefinitely. A connection with no request open is not kept: IdleTimeout ends one that
 // has had its answer (HTTP/2 too), ReadHeaderTimeout one that never asks. The headers are read before any check of the
-// caller, so they have a limit.
-func newProxyServer() *http.Server {
-	return &http.Server{Addr: ":8080", ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10}
+// caller, so they have a limit. The public proxy (pub not nil) can also close the connection of a request it ended.
+func newProxyServer(pub *sandboxproxy.FnPublic) *http.Server {
+	s := &http.Server{Addr: ":8080", ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10}
+	if pub != nil {
+		s.ConnContext = sandboxproxy.ConnContext
+	}
+	return s
 }
 
 // serveOn serves s on ln, at most limit connections at once (0: no cap). A connection above the cap is not accepted
@@ -288,7 +310,7 @@ func serve(ctx context.Context, log *slog.Logger) error {
 	health := &http.Server{Addr: ":8081", Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go listen(health, 0)
 
-	proxy := newProxyServer()
+	proxy := newProxyServer(pub)
 	maxConns := 0 // the private proxy holds sandboxes' long streams: a cap shared by all of them would let one caller stop the rest
 	if pub != nil {
 		maxConns = pub.MaxConnections
@@ -309,7 +331,7 @@ func serve(ctx context.Context, log *slog.Logger) error {
 			}
 		}
 		proxy.Addr = ":8443"
-		proxy.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: get}
+		proxy.TLSConfig = tlsConfig(pub, get)
 	}
 	drain := func() {}
 	var inflight atomic.Int64

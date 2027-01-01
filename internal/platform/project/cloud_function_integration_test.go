@@ -675,6 +675,10 @@ func newFnEnv(t *testing.T) *fnEnv {
 func (e *fnEnv) provider(status string, functions map[string]any) {
 	e.t.Helper()
 	config := map[string]any{"provider": "sandbox", "region": "az1", "sandbox": map[string]any{"domain": "fn.example", "functions": functions}}
+	if functions["publicEdge"] != nil { // as a platform run leaves it
+		config["platformInstallationId"] = "pi-1"
+		mapAt(config, "sandbox")["mode"] = sandbox.ModeShared
+	}
 	secret := e.h.esSvc.EncryptSecret(map[string]any{"functionWakeToken": fnWakeToken, "functionPublicWakeToken": fnPublicWakeToken})
 	if _, err := e.db.C("externalService").SetByID(e.ctx, "svc", pgdoc.M{"status": status, "config": config, "secret": secret}, nil); err != nil {
 		e.t.Fatal(err)

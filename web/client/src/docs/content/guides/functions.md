@@ -10,7 +10,7 @@ A function runs an image that you name or, where enabled, builds from a connecte
 
 The page shows these notes below the list. Read them once.
 
-- **Who can call it.** There is no login in front of a function. Whoever can open a connection to the platform's function address and knows the URL can call it, and the six characters after the name are not a secret. A machine of yours (a server or a Kubernetes cluster of your project) reaches it where your operator routes your network to that address; a workstation reaches it over a network the site routes there. If callers must prove who they are, check a header or a token in the function itself. On most installations a sandbox or another function cannot call it, because their outbound traffic to the platform's private addresses is blocked.
+- **Who can call it.** There is no login in front of the internal URL. Whoever can open a connection to the platform's function address and knows the URL can call it, and the six characters after the name are not a secret. A machine of yours (a server or a Kubernetes cluster of your project) reaches it where your operator routes your network to that address; a workstation reaches it over a network the site routes there. If callers must prove who they are, check a header or a token in the function itself. On most installations a sandbox or another function cannot call it, because their outbound traffic to the platform's private addresses is blocked.
 - **Callers cost you.** Every request keeps the function awake, and under load it runs up to its **Maximum instances**. Whoever sends the requests, your project pays for the instances that run. A new function runs one instance at most. Raise the maximum only when you need it.
 - **The certificate.** The URL is served with the platform's own certificate. Where your operator did not install a publicly trusted one, a client must trust the platform's certificate authority before it can call the function. Ask your operator for it.
 - **Cookies.** Every function of every project is served under one parent domain. Never set a cookie with that parent as its `Domain`: every other function, of any project, would receive it. Leave the `Domain` attribute out, so a cookie stays with your function's own host.
@@ -35,6 +35,29 @@ What your image must do:
 - Serve HTTP on the port you gave, on all interfaces (`0.0.0.0`), not only `localhost`.
 - Start quickly. A deployment that is not ready within about two minutes fails.
 - Keep no state on disk. Files are lost whenever the instance stops, and an instance has 1 GiB of disk for its own files.
+
+## Public access
+
+Where your operator offers public access for the function's location and project, open **Details and deployments**, then **Overview**. Choose **Make public with caller token**. The native public URL uses the same host label under the location's public domain. The original internal URL in the list and details does not change.
+
+Both public URLs use the same caller policy. Choose **Allow anonymous calls…** only if anyone on the internet should be able to call the function without a token. Those requests can start instances that your project pays for. **Make private** turns off both public URLs without changing the internal URL.
+
+### Caller token
+
+Use the existing `POST /api/v1/project/{id}/functions/{fn}/token` API to mint the token. It is shown only in that response; store it securely and send it in the `Proxcloud-Function-Token` request header. Minting again replaces the old token. A function that requires a caller token rejects public calls until a token is set. Adding or removing a domain never mints or changes a token.
+
+## Custom domains
+
+Where custom domains are offered, make the function public and enter one subdomain you control, such as `api.example.com`, under **Custom domain**. Adding requires cloud resource management and API access permission. A reader can see an existing binding; a manager can remove it without API access permission.
+
+Set up two separate DNS jobs:
+
+1. **Traffic and ownership:** At your DNS provider, create the CNAME at the exact name shown and paste the copied target. Use DNS-only mode: do not proxy or flatten the record. Keep this CNAME in place as long as you use the binding. Apex names, wildcards and internationalized names are not supported.
+2. **Certificate issuance and renewal (DNS-01):** Set up a [project DNS token](/docs/guides/load-balancers#a-certificate-the-portal-gets-and-renews) or a [connected DNS zone](/docs/guides/dns) where the platform can write the proof. If your setup uses supported `_acme-challenge` delegation, keep it in place separately from the traffic CNAME. The platform renews the certificate automatically; keep the proof path working for renewal.
+
+Wait for **Active** before using the custom HTTPS URL. The panel shows status and certificate expiry. Each function can have one binding; each project can have five across locations, including drafts. Each edge can serve up to 32 claimed names.
+
+Suspending the function or project, making the function private, or losing the location's public offering stops public serving without removing the binding. To detach it, choose **Remove domain…**, confirm, then delete the traffic CNAME at your DNS provider. Removal can take time; wait until the binding disappears before adding another. Neither attaching nor removing a domain changes the native URLs. There is no separate domain or certificate charge; requests use normal function billing.
 
 ## Building from GitHub
 

@@ -1,4 +1,4 @@
-// Functions (/project/:pid/functions): images only, internal endpoints only. A rollout settles on
+// Functions (/project/:pid/functions): images and internal endpoints by default. A rollout settles on
 // the second list read; an image with "fail" in its name does not become ready.
 // Private registry (registryAuth): an image with "private" in its name is pulled only with
 // credentials, and a password with "wrong" in it is refused by the registry.
@@ -9,7 +9,7 @@
 // The mock keeps no secret value and no registry password: only names and when each was set.
 import { ApiError } from "@/lib/api"
 import { registryHost, serverHost } from "@/lib/format"
-import type { CloudFunction, FunctionDeployment, FunctionLimits } from "@/lib/types"
+import type { CloudFunction, FunctionDeployment, FunctionDomainView, FunctionLimits, Location } from "@/lib/types"
 import { PID } from "../fixtures/platform"
 import { on } from "../router"
 import { ownDigest } from "./registry"
@@ -20,6 +20,12 @@ export const FUNCTION_LIMITS: FunctionLimits = {
   domain: DOMAIN, minInstances: 0, maxMinInstances: 1, idleSeconds: 300, minIdleSeconds: 60, maxIdleSeconds: 3600,
   maxCpuMillis: 2000, maxMemoryMi: 4096, maxFunctions: 20, maxInstances: 5, defaultConcurrency: 50, maxConcurrency: 1000,
 }
+
+type EndpointOffer = Pick<FunctionLimits, "publicDomain" | "customDomains">
+export const functionOffers = (pid: string) =>
+  (globalThis as { __mockFunctionOffers?: Record<string, Record<string, EndpointOffer>> }).__mockFunctionOffers?.[pid] ?? {}
+const DEFAULT_SERVICE = "svc-sandbox-1"
+const domainBindings = new Map<string, FunctionDomainView>()
 
 // pendingSetAt: the secret set a rollout in progress switches to. registryAuth is kept as a
 // deployment records it, and its version is the time it was set.
@@ -40,7 +46,7 @@ const deployments: FunctionDeployment[] = [
 ]
 let fns: Fn[] = [
   {
-    projectId: PID, reads: 0,
+    projectId: PID, serviceId: DEFAULT_SERVICE, reads: 0, exposure: "private", auth: "token",
     id: "fn-00000000000000a1", name: "hello-api", image: "registry.example.com/acme/hello-api:1.1", port: 8080, cpuMillis: 250, memoryMi: 256,
     env: { LOG_LEVEL: "info" }, secretNames: ["DB_PASSWORD"], secretsSetAt: { DB_PASSWORD: "2026-11-14T09:00:00Z" },
     minInstances: 0, idleSeconds: 300, maxInstances: 1, concurrency: 50,
@@ -52,7 +58,7 @@ let fns: Fn[] = [
 ]
 
 function enabled(pid: string) {
-  if (pid !== PID) throw new ApiError(403, 403, "functions are not offered here")
+  if (pid !== PID && !Object.keys(functionOffers(pid)).length) throw new ApiError(403, 403, "functions are not offered here")
 }
 // Where functions are off, reads and DELETE stay open, so what is left can be seen and removed;
 // create, update, rollback and the actions are refused.
@@ -68,8 +74,10 @@ function view(f: Fn): CloudFunction {
   return { ...v, ...(ra ? { registryAuth: { server: ra.server, username: ra.username, setAt: ra.version } } : {}), status, ...(f.deploying ? { reason: "waiting for the new instance to become ready" } : {}) }
 }
 // What this release does not offer is refused by name, not ignored.
-function checkOffered(b: Body) {
-  if (b.exposure !== undefined && b.exposure !== "private") throw new ApiError(400, 400, "public endpoints are not offered")
+function checkOffered(b: Body, offer?: EndpointOffer) {
+  if (b.exposure === "public" && !offer?.publicDomain) throw new ApiError(400, 400, "public endpoints are not offered")
+  if (b.exposure !== undefined && b.exposure !== "private" && b.exposure !== "public") throw new ApiError(400, 400, "invalid exposure")
+  if (b.auth !== undefined && b.auth !== "token" && b.auth !== "none") throw new ApiError(400, 400, "invalid auth")
   for (const [key, what] of [["gpu", "GPU functions"], ["domains", "custom hostnames"], ["source", "builds from source"]]) {
     if (b[key] != null) throw new ApiError(400, 400, `${what} are not offered`)
   }
@@ -178,15 +186,21 @@ function settle(f: Fn) {
   if (d.rollbackOf && f.imageFollow) f.imageFollow.paused = true
 }
 
-on("GET /project/:pid/functions", ({ params }) => {
-  const mine = fns.filter((f) => f.projectId === params.pid)
+// Functions also probes for a builds grant, which the mock does not offer.
+on("GET /project/:pid/github", () => { throw new ApiError(404, 404, "GitHub builds connections are not offered here") })
+
+on("GET /project/:pid/functions", ({ params, query }) => {
+  const at = query.get("location")
+  const places = (globalThis as { __mockLocations?: Location[] }).__mockLocations
+  const mine = fns.filter((f) => f.projectId === params.pid && (!at || !places || places.some((p) => p.location === at && p.serviceId === f.serviceId)))
   mine.forEach(settle)
   return { data: mine.map(view).sort((a, b) => a.name.localeCompare(b.name)) }
 })
 on("POST /project/:pid/functions", ({ params, opts }) => {
   enabled(params.pid)
   const b = opts.body as Body
-  checkOffered(b)
+  const serviceId = opts.headers?.["x-service-id"] ?? DEFAULT_SERVICE
+  checkOffered(b, functionOffers(params.pid)[serviceId])
   if (!b.name || !/^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$/.test(b.name)) throw new ApiError(400, 400, "name must be 1-40 lowercase letters, digits or '-', starting with a letter and ending with a letter or digit")
   checkImage(b.image ?? "")
   pinOwn(params.pid, b)
@@ -194,7 +208,8 @@ on("POST /project/:pid/functions", ({ params, opts }) => {
   if (fns.filter((f) => f.projectId === params.pid).length >= FUNCTION_LIMITS.maxFunctions) throw new ApiError(429, 429, `a project may have at most ${FUNCTION_LIMITS.maxFunctions} functions`)
   const host = `${b.name}-${hex(6)}.${DOMAIN}`
   const f: Fn = {
-    projectId: params.pid, reads: 0, id: `fn-${hex(16)}`, name: b.name, image: b.image!, port: b.port || 8080,
+    projectId: params.pid, serviceId, reads: 0, id: `fn-${hex(16)}`, name: b.name, image: b.image!, port: b.port || 8080,
+    exposure: b.exposure ?? "private", auth: b.auth ?? "token",
     cpuMillis: b.cpuMillis || 250, memoryMi: b.memoryMi || 256, env: b.env,
     // One instance unless asked otherwise: callers decide how many run under load, the owner pays.
     minInstances: b.minInstances ?? 0, idleSeconds: b.idleSeconds || FUNCTION_LIMITS.idleSeconds, maxInstances: b.maxInstances || 1, concurrency: b.concurrency || FUNCTION_LIMITS.defaultConcurrency,
@@ -216,7 +231,7 @@ on("GET /project/:pid/functions/:fn", ({ params }) => ({ data: view(owned(params
 on("PATCH /project/:pid/functions/:fn", ({ params, opts }) => {
   const f = owned(params.pid, params.fn, true)
   const b = opts.body as Body
-  checkOffered(b)
+  checkOffered(b, functionOffers(params.pid)[f.serviceId ?? DEFAULT_SERVICE])
   if (b.name !== undefined && b.name !== f.name) throw new ApiError(400, 400, "a function cannot be renamed")
   if (b.image !== undefined) checkImage(b.image)
   pinOwn(params.pid, b, f.image)
@@ -237,6 +252,8 @@ on("PATCH /project/:pid/functions/:fn", ({ params, opts }) => {
     f.wrongPassword = !!b.registryAuth?.password?.includes("wrong")
     deploy(f, s, undefined, sec?.setAt)
   }
+  f.exposure = b.exposure ?? f.exposure
+  f.auth = b.auth ?? f.auth
   f.imageFollow = followed
   f.minInstances = b.minInstances ?? f.minInstances
   f.idleSeconds = b.idleSeconds ?? f.idleSeconds
@@ -248,6 +265,46 @@ on("PATCH /project/:pid/functions/:fn", ({ params, opts }) => {
 on("DELETE /project/:pid/functions/:fn", ({ params }) => {
   const f = owned(params.pid, params.fn)
   fns = fns.filter((x) => x !== f)
+  domainBindings.delete(f.id)
+  return { data: undefined }
+})
+on("GET /project/:pid/functions/:fn/domain", ({ params }) => {
+  const f = owned(params.pid, params.fn)
+  const binding = domainBindings.get(f.id)
+  if (!binding) throw new ApiError(404, 404, "no custom domain")
+  if (binding.status === "REMOVING") {
+    domainBindings.delete(f.id) // The next poll sees the completed removal.
+    return { data: binding }
+  }
+  if (f.suspended || f.exposure !== "public" || !functionOffers(params.pid)[f.serviceId ?? DEFAULT_SERVICE]?.customDomains) {
+    return { data: { ...binding, status: "BLOCKED", reasonCode: "NOT_ELIGIBLE" } }
+  }
+  const checked = (globalThis as { __mockFunctionDomainStatus?: Pick<FunctionDomainView, "status" | "reasonCode" | "certificateNotAfter"> }).__mockFunctionDomainStatus
+  return { data: { ...binding, ...checked } }
+})
+on("POST /project/:pid/functions/:fn/domain", ({ params, opts }) => {
+  const f = owned(params.pid, params.fn)
+  const offer = functionOffers(params.pid)[f.serviceId ?? DEFAULT_SERVICE]
+  if (!offer?.customDomains || !offer.publicDomain || f.suspended || f.exposure !== "public") throw new ApiError(403, 403, "custom domains are not offered here")
+  const body = opts.body as { hostname?: string }
+  const hostname = body?.hostname?.trim().toLowerCase().replace(/\.$/, "")
+  if (!hostname || !/^[a-z0-9-]+(?:\.[a-z0-9-]+){2,}$/.test(hostname) || Object.keys(body).length !== 1) throw new ApiError(400, 400, "invalid hostname")
+  const existing = domainBindings.get(f.id)
+  if (existing) {
+    if (existing.hostname === hostname && existing.status !== "REMOVING") return { data: existing }
+    throw new ApiError(409, 409, "function already has a custom domain")
+  }
+  const binding: FunctionDomainView = {
+    hostname, url: `https://${hostname}`, status: "PENDING_DNS", reasonCode: "DNS_MISSING",
+    trafficRecord: { type: "CNAME", name: hostname, target: `xfd-${hex(32)}.${offer.publicDomain}` },
+  }
+  domainBindings.set(f.id, binding)
+  return { data: binding }
+})
+on("DELETE /project/:pid/functions/:fn/domain", ({ params }) => {
+  const f = owned(params.pid, params.fn)
+  const binding = domainBindings.get(f.id)
+  if (binding) domainBindings.set(f.id, { ...binding, status: "REMOVING", reasonCode: undefined })
   return { data: undefined }
 })
 on("GET /project/:pid/functions/:fn/deployments", ({ params }) => {

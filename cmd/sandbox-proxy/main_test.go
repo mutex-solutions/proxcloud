@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/sandboxproxy"
 )
 
 const (
@@ -358,7 +360,10 @@ func TestStopServingEndsAtTheDeadline(t *testing.T) {
 
 // Both modes close a connection that has no request open: the private proxy serves every sandbox.
 func TestProxyServerEndsIdleConnections(t *testing.T) {
-	if s := newProxyServer(); s.IdleTimeout <= 0 || s.ReadHeaderTimeout <= 0 || s.ReadTimeout != 0 || s.WriteTimeout != 0 {
+	if s := newProxyServer(nil); s.IdleTimeout <= 0 || s.ReadHeaderTimeout <= 0 || s.ReadTimeout != 0 || s.WriteTimeout != 0 {
 		t.Errorf("idle %v, header %v, read %v, write %v", s.IdleTimeout, s.ReadHeaderTimeout, s.ReadTimeout, s.WriteTimeout)
+	}
+	if newProxyServer(nil).ConnContext != nil || newProxyServer(sandboxproxy.NewFnPublic()).ConnContext == nil {
+		t.Error("the public proxy alone keeps the connection of a request, to close one that hangs")
 	}
 }

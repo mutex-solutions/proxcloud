@@ -35,6 +35,25 @@ func fnTestKeys(t testing.TB) *textcrypt.BlobKeys {
 	return keys
 }
 
+func TestNormalizeFunctionDomain(t *testing.T) {
+	reserved := []string{"functions.example.org", "*.Edge.Example.org.", ""}
+	for _, raw := range []string{"API.NotFunctions.Example.org.", "api.notfunctions.example.org"} {
+		if got, err := normalizeFunctionDomain(raw, reserved); err != nil || got != "api.notfunctions.example.org" {
+			t.Errorf("%q: %q %v", raw, got, err)
+		}
+	}
+	for _, raw := range []string{
+		"", "localhost", "example.org", "example.co.uk", "shop.github.io", "a.b.internal", "192.0.2.1", "[2001:db8::1]",
+		"*.example.org", "https://api.example.org", "api.example.org:443", "api.example.org/path", " api.example.org",
+		"a..example.org", "api.example.org..", "a_b.example.org", "-a.example.org", "a-.example.org", strings.Repeat("a", 64) + ".example.org",
+		"api.bücher.org", "api.xn--bcher-kva.org", "K.example.org", "XN--BCHER-KVA.example.org", "functions.example.org", "one.two.edge.example.org",
+	} {
+		if got, err := normalizeFunctionDomain(raw, reserved); err == nil || got != "" {
+			t.Errorf("accepted %q as %q", raw, got)
+		}
+	}
+}
+
 func TestFunctionStatus(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

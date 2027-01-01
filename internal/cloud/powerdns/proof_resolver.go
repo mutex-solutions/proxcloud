@@ -88,14 +88,49 @@ func queryProofTXT(ctx context.Context, endpoint, name string) ([]string, error)
 // Query asks one resolver of OwnershipResolvers for the records of name (with its final dot) and answers all it sent,
 // the aliases it followed too. A name that does not exist is an answer without records, not an error.
 func Query(ctx context.Context, endpoint, name string, typ dnsmessage.Type) ([]dnsmessage.Resource, error) {
+	m, err := queryAnswer(ctx, endpoint, name, typ)
+	return m.Answers, err
+}
+
+func queryAnswer(ctx context.Context, endpoint, name string, typ dnsmessage.Type) (dnsmessage.Message, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	wire, id, err := exchange(ctx, endpoint, name, typ, true)
 	if err != nil {
-		return nil, err
+		return dnsmessage.Message{}, err
 	}
-	m, err := parseAnswer(wire, id, name, typ)
-	return m.Answers, err
+	return parseAnswer(wire, id, name, typ)
+}
+
+// DirectCNAME checks the original answer, before any normalization or
+// deduplication. A negative reply cannot prove a name even if it includes an alias.
+func DirectCNAME(ctx context.Context, endpoint, owner, target string) (bool, error) {
+	m, err := queryAnswer(ctx, endpoint, owner, dnsmessage.TypeCNAME)
+	if err != nil || m.RCode != dnsmessage.RCodeSuccess {
+		return false, err
+	}
+	// The expected names are ASCII. Do not fold Unicode lookalikes into them.
+	equal := func(name dnsmessage.Name, want string) bool {
+		return int(name.Length) == len(want) && strings.EqualFold(name.String(), want)
+	}
+	matches := 0
+	for _, rr := range m.Answers {
+		if rr.Header.Class != dnsmessage.ClassINET {
+			continue
+		}
+		if rr.Header.Type == 39 { // DNAME can synthesize an apparently direct CNAME.
+			return false, nil
+		}
+		c, ok := rr.Body.(*dnsmessage.CNAMEResource)
+		if !ok || !equal(rr.Header.Name, owner) {
+			continue
+		}
+		if !equal(c.CNAME, target) {
+			return false, nil
+		}
+		matches++
+	}
+	return matches == 1, nil
 }
 
 // ErrResolverUnavailable means no connection was made, not that a resolver gave an incomplete answer.

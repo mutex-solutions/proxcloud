@@ -29,6 +29,7 @@ import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { apiFetch } from "@/lib/api"
+import { copy } from "@/lib/copy"
 import { registryHost, serverHost, timeAgo } from "@/lib/format"
 import { useLocations, useProjectId, useProjectServices, useUIMenu } from "@/lib/hooks"
 import type { CloudFunction, FunctionDeployment, FunctionLimits, ProjectService } from "@/lib/types"
@@ -37,6 +38,7 @@ import { GitHubConnect } from "./GitHubConnect"
 import { useBuildHistory, useBuildsGrant } from "./useFunctionBuilds"
 import { BuildSourceFields } from "./BuildSourceFields"
 import { FunctionBuilds } from "./FunctionBuilds"
+import { FunctionEndpoints } from "./FunctionEndpoints"
 import { emptySource, offersBuilds, sourceBody, type SourceChoice } from "@/lib/function-builds"
 import { ownImage, useRegistry } from "@/pages/registry/useRegistry"
 
@@ -64,15 +66,6 @@ const imageHostOk = (image: string) => {
 }
 
 const sizeOf = (f: { cpuMillis: number; memoryMi: number }) => `${f.cpuMillis / 1000} vCPU · ${f.memoryMi} MiB`
-
-async function copy(label: string, value: string) {
-  try {
-    await navigator.clipboard.writeText(value)
-    toast.success(`${label} copied`)
-  } catch {
-    toast.error(`Couldn't copy ${label}: select and copy it manually`)
-  }
-}
 
 // "KEY=value" lines ↔ the env map. undefined = a line that is not KEY=value.
 function parseEnv(text: string): Record<string, string> | undefined {
@@ -457,6 +450,7 @@ function ProjectFunctions({ pid }: { pid: string }) {
   const used = list.data?.filter((f) => !search || !f.serviceId || f.serviceId === serviceId).length ?? 0
   const full = !limits || used >= limits.maxFunctions
   const editing = byId(editId)
+  const selected = byId(detail?.id)
   return (
     <>
       <PageHeader
@@ -506,10 +500,11 @@ function ProjectFunctions({ pid }: { pid: string }) {
       <DetailDialog
         // Keyed by the function shown: secret values typed for one are dropped when the dialog
         // closes or its function goes away (deleted elsewhere), never offered for the next one.
-        key={byId(detail?.id)?.id ?? "none"}
+        key={selected?.id ?? "none"}
         pid={pid}
-        limits={rowLimits(byId(detail?.id))}
-        fn={byId(detail?.id)}
+        limits={rowLimits(selected)}
+        endpoints={limitsFor(selected?.serviceId)}
+        fn={selected}
         tab={detail?.tab ?? "overview"}
         onTab={(tab) => detail && setDetail({ ...detail, tab })}
         onClose={() => setDetail(null)}
@@ -760,10 +755,11 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 function DetailDialog({
-  pid, limits, fn, tab, onTab, onClose, onChanged,
+  pid, limits, endpoints, fn, tab, onTab, onClose, onChanged,
 }: {
   pid: string
   limits: FunctionLimits
+  endpoints?: FunctionLimits
   fn?: CloudFunction
   tab: string
   onTab: (tab: string) => void
@@ -902,6 +898,7 @@ function DetailDialog({
                 </Field>
                 <Field label="Last request">{timeAgo(f.lastActiveAt)}</Field>
               </dl>
+              {currentTab === "overview" && <FunctionEndpoints pid={pid} fn={f} limits={endpoints} onChanged={changed} />}
             </TabsContent>
             <TabsContent value="secrets" className="grid gap-3">
               <SecretsEditor id="fn-detail-secret" names={f.secretNames} setAt={f.secretsSetAt} changes={secrets} onChange={setSecrets} draft={draft} onDraft={setDraft} error={clash} disabled={busy || saveSecrets.isPending} />

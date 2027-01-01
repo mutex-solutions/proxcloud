@@ -14,14 +14,17 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -153,6 +156,10 @@ type FunctionGate struct {
 	// records' keep and this text share).
 	Proxies     func(ctx context.Context, serviceID string) (int, error)
 	ProxyWindow time.Duration
+	// PublicProxies is the same count of the public proxy's replicas (project.Handler.FunctionPublicProxiesReporting),
+	// and Domains whether the provider still has a custom domain, one being removed too (FunctionDomainsExist).
+	PublicProxies func(ctx context.Context, serviceID string) (int, error)
+	Domains       func(ctx context.Context, serviceID string) (bool, error)
 }
 
 // SetFunctionGate wires the inputs of the function gate (cmd/api).
@@ -287,4 +294,140 @@ func (h *Handler) checkFunctionsEnabled(ctx context.Context, es *externalservice
 	}
 	return httpx.NewError(http.StatusConflict, http.StatusConflict,
 		"Functions cannot be on for this sandbox provider: "+strings.Join(failed, "; ")+". Store the provider with config.sandbox.functions.enabled false until this holds (POST /service/{id}/sandbox/release-check shows each row).")
+}
+
+// publicEdgeReplicas is how many replicas of the public proxy a run builds.
+const publicEdgeReplicas = 2
+
+// checkPublicEdge is the gate of public access on a provider whose public address a run built. The reports, the
+// proxy's own token and the price rule are asked for at the save that switches public access on or adds a project, not
+// afterwards: a replica that restarts must not make every later save fail. Off, and a project taken away, are always
+// accepted. checkFunctionsEnabled comes first and asks for the scheduler. was is the block as the save read it:
+// publicAccessErr refuses the write when the row has another one by then. A create has no edge, so it is not asked.
+func (h *Handler) checkPublicEdge(ctx context.Context, doc pgdoc.M, was sandbox.FunctionsConfig) *httpx.HTTPError {
+	es := h.sandboxOf(doc)
+	if es == nil {
+		return nil
+	}
+	cfg := es.SandboxConfig()
+	on := func(f sandbox.FunctionsConfig) bool { return f.PublicEdge != nil && f.Enabled && f.Public.Enabled }
+	if !on(cfg.Functions) {
+		return nil
+	}
+	if limit, most := cfg.Functions.Public.WithDefaults().RateLimit, sandbox.DefaultPublicRateLimit; limit.RPS > most.RPS || limit.Burst > most.Burst {
+		return httpx.BadRequest(fmt.Sprintf("config.sandbox.functions.public.rateLimit: the public proxy serves at most %d requests a second and a burst of %d", most.RPS, most.Burst))
+	}
+	if on(was) && !slices.ContainsFunc(cfg.Functions.Public.AllowedProjects, func(id string) bool { return !slices.Contains(was.Public.AllowedProjects, id) }) {
+		return nil
+	}
+	var failed []string
+	if cfg.FunctionPublicWakeToken == "" || cfg.FunctionPublicWakeToken == cfg.FunctionWakeToken {
+		failed = append(failed, "the public proxy has no token of its own: apply the installation again")
+	}
+	if priced, err := h.functionPriced(ctx); err != nil {
+		failed = append(failed, "the price rules could not be read")
+	} else if !priced {
+		failed = append(failed, "no enabled price plan has a rule for resource type function: add one, at 0 to give public functions away")
+	}
+	g := h.functionGate
+	if g.PublicProxies == nil {
+		failed = append(failed, "this API cannot read the public proxy's reports")
+	} else if n, err := g.PublicProxies(ctx, es.ID); err != nil {
+		failed = append(failed, "the public proxy's reports could not be read")
+	} else if n < publicEdgeReplicas {
+		failed = append(failed, fmt.Sprintf("%d of %d public sandbox-proxy replicas reported in the last %d seconds", n, publicEdgeReplicas, int(g.ProxyWindow/time.Second)))
+	}
+	if len(failed) == 0 {
+		return nil
+	}
+	return httpx.NewError(http.StatusConflict, http.StatusConflict,
+		"Public function access cannot be switched on, or given to another project: "+strings.Join(failed, "; ")+". Store the provider with config.sandbox.functions.public.enabled false, or with the projects it has now, until this holds.")
+}
+
+// publicAccessErr refuses a save that leaves public access on when the locked row's access is not the one the save read:
+// checkPublicEdge decided by that one, and the save would put back what somebody took away meanwhile. next is the block
+// as it will be stored. A save that switches public access off is never refused here.
+func publicAccessErr(was, now, next sandbox.FunctionsConfig) error {
+	access := func(f sandbox.FunctionsConfig) any { return []any{f.Enabled, f.Public, f.PublicEdge} }
+	if next.PublicEdge == nil || !next.Public.Enabled || sameJSONValue(access(was), access(now)) {
+		return nil
+	}
+	return httpx.NewError(http.StatusConflict, http.StatusConflict, "Public function access of this provider changed. Reload the provider before saving again.")
+}
+
+var errPublicAccessOn = httpx.NewError(http.StatusConflict, http.StatusConflict, "Public function access is on for this provider. Switch it off first")
+
+// FunctionEdgeFree refuses what would strand a custom function domain: the provider deleted, moved to another cluster,
+// or its public edge changed. It is called in the transaction that makes the change, and holds the provider's row and
+// its domain admission until that ends. Public access must be off first, then every domain gone, those being removed
+// too.
+func (h *Handler) FunctionEdgeFree(ctx context.Context, id string) error {
+	var row pgdoc.M
+	found, err := h.repo.c(externalServiceCollection).GetForUpdate(ctx, id, &row)
+	if err != nil || !found {
+		return err
+	}
+	es := h.sandboxOf(row)
+	if es == nil {
+		return nil
+	}
+	if err := h.repo.db.LockXact(ctx, project.FunctionDomainProviderLock+id); err != nil {
+		return err
+	}
+	f := es.SandboxConfig().Functions
+	if f.PublicEdge != nil && f.Public.Enabled {
+		return errPublicAccessOn
+	}
+	left := f.PublicEdge != nil // nobody can say: an edge may have domains
+	if h.functionGate.Domains != nil {
+		if left, err = h.functionGate.Domains(ctx, id); err != nil {
+			return err
+		}
+	}
+	if left {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, "Functions of this provider still have custom domains. Remove them and wait until their removal ends")
+	}
+	return nil
+}
+
+// sandboxMoved reports whether a save takes a sandbox provider to another cluster or placement. New credentials for
+// the same API server do not.
+func sandboxMoved(was, next *externalservice.ExternalService) bool {
+	if was == nil || next == nil {
+		return was != next
+	}
+	server := func(kubeconfig string) string {
+		c, err := kamajik8s.New(kubeconfig)
+		if err != nil {
+			return kubeconfig
+		}
+		return c.Server()
+	}
+	a, b := was.SandboxConfig(), next.SandboxConfig()
+	from, _ := was.Config["sandbox"].(map[string]any)
+	to, _ := next.Config["sandbox"].(map[string]any)
+	return a.Shared != b.Shared || server(a.Kubeconfig) != server(b.Kubeconfig) ||
+		str(from[externalservice.ProxmoxServiceIDKey]) != str(to[externalservice.ProxmoxServiceIDKey])
+}
+
+// functionEdge is config.sandbox.functions.publicEdge, which only a run writes.
+func functionEdge(cfg map[string]any) any {
+	sb, _ := cfg["sandbox"].(map[string]any)
+	f, _ := sb["functions"].(map[string]any)
+	return f["publicEdge"]
+}
+
+// dropFunctionEdge takes the public edge out of a provider that moves: it was built on the cluster the provider leaves,
+// and the next run writes the one it builds. Public access cannot be on in the same save, or it would be on for that
+// edge without its check.
+func dropFunctionEdge(doc pgdoc.M) error {
+	cfg, _ := doc["config"].(map[string]any)
+	if functionEdge(cfg) == nil {
+		return nil
+	}
+	if f, ok := functionsBlock(doc); ok && f.Public.Enabled {
+		return errPublicAccessOn
+	}
+	delete(cfg["sandbox"].(map[string]any)["functions"].(map[string]any), "publicEdge")
+	return nil
 }

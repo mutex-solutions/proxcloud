@@ -246,11 +246,46 @@ menu entry and the routes hide together.
 
 ## Public endpoints
 
-**State: unavailable on the managed sandbox chart pinned by the platform BOM.** The portal's side and the proxy's
-public mode are built, but the managed chart does not deploy the public `sandbox-proxy`, and the platform does not
-configure its address, zone or certificate. The provider's public block is off by default. The API refuses requests
-for public exposure with `400` unless the block is enabled and names the project. Enabling the block through the
-API can mark a function public, but does not deploy a public address that serves it.
+**State: needs a public edge, which the managed sandbox chart pinned by the platform BOM does not deploy yet.** The
+public edge is a second `sandbox-proxy` with an address, a zone and a certificate of its own. The provider's public
+block is off by default. The API refuses requests for public exposure with `400` unless the block is enabled and names
+the project. On a provider without a public edge, enabling the block through the API can mark a function public, but
+nothing serves it on a public address.
+
+### Switching public access on
+
+A managed-services run records the edge it built in `config.sandbox.functions.publicEdge` `{domain, address}`. Only a
+run writes that key: a provider save that names another value, or takes it away, answers `409`, and one that leaves it
+out keeps it. It counts only while the installation owns the provider, with placement `shared`.
+
+With a public edge, the provider's page in the Admin console shows **Public function access** and the list of project
+IDs in the **Functions** group. A save that switches it on while functions are on, or adds a project, answers `409`
+and names what is missing unless all of these hold:
+
+- two replicas of the **public** proxy reported to this portal in the last 90 seconds. Reports of the private proxy do
+  not count;
+- the public proxy has a token of its own, other than the private proxy's;
+- an enabled price plan has a rule for resource type `function`. To give public functions away, add a rule at 0;
+- the rows that [functions themselves](#switching-functions-on) need, the job scheduler among them.
+
+`rateLimit` may be at most 20 requests a second and a burst of 40 there, the public proxy's own ceiling (`400` above
+it). The reports are not asked for again afterwards: a replica that restarts neither blocks a later save nor takes an
+endpoint away. Switching off, and taking a project off the list, are always accepted.
+
+**Before you remove or move the provider**, switch public access off, then have the custom domains of its functions
+removed. Until both are done, deleting the provider and saving another cluster, placement or Proxmox provider for it
+answer `409`. New credentials for the same cluster are accepted. A domain that is being removed still counts. A move
+takes `publicEdge` out of the provider: that address stands on the old cluster, and only a run that builds one on the
+new cluster writes it again.
+
+A save answers `409` "Public function access of this provider changed" when it would leave public access on and another
+save changed it in the meantime. Reload the provider and save again.
+
+A new custom domain also needs a certificate authority on this portal ([certificates.md](certificates.md)). An
+authority for tests is enough to try it, but browsers and other clients do not trust its certificates: use a publicly
+trusted one in production.
+
+### The two switches
 
 A function is served on the location's public address, from the internet, at `https://<name>-<6 hex>.<public
 zone>` (the label of its internal host under the public zone), only while two switches both hold:
@@ -304,8 +339,13 @@ a mint the verb `SET_TOKEN`; both carry the exposure and the auth mode, never th
 ### The public proxy
 
 `sandbox-proxy` started with `FUNCTION_PUBLIC_DOMAIN` (the public zone) is the public proxy: a second Deployment
-that ends TLS itself and serves `<name>-<6 hex>.<public zone>` for the functions with the mark, and nothing else. A
-function without the mark, a host nobody has and a sandbox host all get the same `404`, and nothing is woken.
+that ends TLS itself and serves `<name>-<6 hex>.<public zone>` for functions with the public mark. On a managed shared
+sandbox cluster, the chart creates it only when functions are enabled and `functions.publicEdge` is set by the
+installation. The edge uses a dedicated IPv4 MetalLB address on TCP 443, preserves client source addresses, and
+runs two replicas on distinct protected system nodes. Point the public wildcard DNS record at this edge (or the
+public address that forwards TCP 443 to it), never at the private proxy. The installation supplies the edge's own
+wildcard certificate and wake bearer; the chart does not enable public access on the provider. A function without
+the mark, a host nobody has and a sandbox host are not routed or woken.
 
 - **It never starts as anything else.** `FUNCTION_PUBLIC_DOMAIN` together with `SANDBOX_DOMAIN`, `FUNCTION_DOMAIN`,
   `FUNCTION_INTERNAL_SOURCES`, the sandbox wake settings or the private proxy's `PROXCLOUD_FUNCTION_WAKE_TOKEN`, or
@@ -330,10 +370,32 @@ function without the mark, a host nobody has and a sandbox host all get the same
   has no bound of its own on the headers. A replica takes at most `FUNCTION_PUBLIC_MAX_CONNECTIONS` (default 1000)
   connections at once; the next ones wait, not accepted. A cold start is held up to 50 s, as on the private proxy.
 - **A served request ends within about 5 s of its function losing the mark**, a stream or a WebSocket too; one still
-  held for an instance, or waiting for the portal to start one, then answers `404`. While the cluster cannot be
-  read, an open request goes on.
+  held for an instance, or waiting for the portal to start one, then answers `404`. So does one whose body is still
+  being sent; over HTTP/1.1 that answer closes the connection. One whose client does not read the answer ends within
+  about 10 s, and its connection is closed, with the other requests on it. While the cluster cannot be read, an open
+  request goes on.
+- **A client that closes its sending side** before an instance has its request counts as gone, on the private proxy too:
+  the connection is closed without an answer.
+- **Only instances with the mark get requests.** While a function that was made public is updated, requests wait for
+  the first instance that has the label itself; the ones from before are left to the private proxy.
 - **What an instance is told of the client**: `X-Forwarded-For` is the peer's address and `X-Forwarded-Proto` is
   `https`; every forwarded header the client sent is dropped.
+- **Custom domains** use the `sandbox-system/sandbox-function-domains` Secret. The managed chart sets
+  `FUNCTION_DOMAIN_SNAPSHOT_NAMESPACE` only on the public proxy, which can read but not change that Secret. The
+  installer creates it; the portal's sandbox identity can read and patch it, but not create or delete it or access
+  the edge's wildcard or wake Secrets. Enable Kubernetes Secret encryption at rest and metadata-only Secret
+  auditing before opting in. The public proxy reads `snapshot.json` every 5 s: the list of host names (at most 32),
+  their functions and their certificates.
+  A custom domain is the function's public host by another name: the same mark, token, rate limit, caps, wake and
+  reports, and the instance sees the host name the caller used. It is served only with a certificate for exactly
+  that name and only to the function it was bound to, in that project's namespace; a name that is not served fails
+  the TLS handshake. A request whose `Host` is not the name its connection was opened for answers `421`; the hosts of
+  the public zone share a certificate, so one connection may carry several of them. TLS sessions are not resumed.
+  A custom domain ends with its DNS proof, its certificate or the snapshot (15 minutes after it was built at most),
+  whichever is first, and its open streams within about 5 s of that or of its removal; a renewed certificate ends
+  none. While the Secret is missing, malformed or cannot be read, the last good list is served to its end and the log
+  says why. The hosts of the public zone, the readiness check and the private proxy do not depend on any of this. The
+  clocks of the portal and the sandbox cluster must agree within 5 s.
 - **Its bearer to the portal** is `PROXCLOUD_FUNCTION_PUBLIC_WAKE_TOKEN`, on the same two routes as the private
   proxy's ([below](#the-two-routes-sandbox-proxy-calls)). The portal refuses a whole report that names a function
   that lost its mark under a request; the proxy then sends the report again in halves until only the refused
@@ -765,7 +827,7 @@ token and ends the functions before it deletes a cluster, and the operator's for
   and only a platform run stores a function wake token, so the gate's `function-proxy` row never holds there.
 - **Hostnames of the tenant's own and GPUs**: refused by the API as not offered ([The API](#the-api)). Builds from
   source are off until an operator [activates GitHub Builds](github-app-registration.md#activate-builds).
-- **Public endpoints**: the pinned managed sandbox chart does not deploy the public proxy
+- **Public endpoints**: the pinned managed sandbox chart does not deploy the public edge
   ([Public endpoints](#public-endpoints)).
 - **Outbound rules that restrict egress** (`allowInternet: false` or `denyOut`): the pinned managed sandbox chart
   does not grant the portal the policy read for allow-list mode or permission to write function policies
