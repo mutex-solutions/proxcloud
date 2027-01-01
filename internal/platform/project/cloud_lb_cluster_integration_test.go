@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -1234,6 +1235,42 @@ func TestLBClusterStateConverges(t *testing.T) {
 	t.Run("KeepAddress", testLBClusterKeepAddress)
 	// The pair while it has one appliance, and the second one's arrival (cloud_lb_cluster_first_integration_test.go).
 	t.Run("FirstAppliance", testLBClusterFirstAppliance)
+}
+
+// A settles port 80, B changes the same Service, then A gets the rollback while its local look is fresh.
+func TestLBClusterPortRollbackAcrossReplicas(t *testing.T) {
+	r := newRoomFixture(t)
+	b := r.handler()
+	b.lbGW, b.pveFlavors = r.store, r.h.pveFlavors
+	for _, step := range []struct {
+		replica *Handler
+		port    int
+	}{{r.h, 80}, {b, 8080}, {r.h, 80}} {
+		// Wait for this PUT's own pass to start, then take its lock to wait for it to finish. Never force a pass.
+		started := make(chan struct{})
+		signal := sync.OnceFunc(func() { close(started) })
+		notify := func(_, _ string) { signal() }
+		r.before.Store(&notify)
+		r.gw.Portal = step.replica
+		s := r.service(0, roomSvc{ports: 1})
+		s.Ports[0].Port = step.port
+		r.put(s)
+		select {
+		case <-started:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no pass for port %d", step.port)
+		}
+		release, ok, err := r.h.sdnLock.Hold(t.Context(), "lbc-c1", lbcLease, 10*time.Second)
+		if err != nil || !ok {
+			t.Fatalf("wait for port %d: %v", step.port, err)
+		}
+		release()
+		got := r.seen(r.row(r.id))[s.UID]
+		bind := fmt.Sprintf(" bind %s:%d", got.vip, step.port)
+		if got.binds != "301"+bind+"\n302"+bind {
+			t.Fatalf("want both appliances on port %d, got %q", step.port, got.binds)
+		}
+	}
 }
 
 // lbKube is a management cluster holding one tenant cluster's Application and the Secrets written next to it.

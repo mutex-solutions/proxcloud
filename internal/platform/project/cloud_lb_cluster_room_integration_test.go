@@ -169,8 +169,9 @@ func (r *roomFixture) converge() *loadBalancer {
 	r.t.Helper()
 	ctx := context.Background()
 	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
-		if st, err := r.store.State(ctx, "c1"); err == nil && !r.h.lbPassDue("c1", lbStateDigest(st)) {
-			return r.row(r.id)
+		lb := r.row(r.id)
+		if st, err := r.store.State(ctx, "c1"); err == nil && !r.h.lbPassDue("c1", lbStateDigest(st), lb) {
+			return lb
 		}
 		_, _ = lbClusterTry(ctx, r.h, "c1")
 	}

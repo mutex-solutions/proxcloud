@@ -282,7 +282,13 @@ func (h *Handler) kamajiHydrateGroups(ctx context.Context, compute *externalserv
 			return errLocationOff
 		}
 	}
-	return h.kamajiSettleGPUs(ctx, compute, d, c, groups, fresh)
+	if err := h.kamajiSettleGPUs(ctx, compute, d, c, groups, fresh); err != nil {
+		return err
+	}
+	if err := kamaji.ValidateSystemPool(groups); err != nil {
+		return httpx.BadRequest(err.Error())
+	}
+	return nil
 }
 
 // kamajiEnforceQuota gates workers like servers: they land in the project's pool and count once synced. Workers on a
@@ -980,6 +986,9 @@ func (h *Handler) kamajiAdmitCluster(ctx context.Context, proj *Project, compute
 	d := ks.Config().Defaults
 	target := kamajiTarget{ks: ks, id: spec.ID, version: spec.Version, chart: ks.Config().ChartVersion}
 	if err := h.kamajiHydrateGroups(ctx, compute, d, target, spec.NodeGroups, nil); err != nil {
+		return func() {}, err
+	}
+	if err := kamajiGroupLabels(spec.ID, kamaji.NodeGroupValues(d, spec.Version, spec.NodeGroups)); err != nil {
 		return func() {}, err
 	}
 	return h.kamajiHoldQuota(ctx, proj, compute, d, ks, &cloud.CloudResource{}, spec.NodeGroups)

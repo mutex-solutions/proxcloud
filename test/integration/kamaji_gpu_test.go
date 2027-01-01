@@ -276,6 +276,11 @@ func TestGPUNodeGroupCreate(t *testing.T) {
 		t.Errorf("row: %v", row)
 	}
 
+	// The GPU taint comes from the live group, not the request: the other group must still take system pods.
+	if code, body := r.edit(rowID, strings.TrimSuffix(cpu1, "}")+`,"taints":["batch:NoExecute"]},`+gpuGroup("gpu", "g2", 1)); code != 400 || !strings.Contains(body, "DNS") {
+		t.Fatalf("tainted last system group beside a GPU group: %d %s", code, body)
+	}
+
 	// Alone in a cluster its nodes take every pod. That stays so when a group without GPUs comes: the taint is part of the nodes.
 	rowID, id, code, body = r.make("b", gpu1)
 	r.ok("a cluster of GPU nodes alone", code, body)

@@ -394,6 +394,9 @@ func clusterData(app, tcp map[string]any, mds []map[string]any) map[string]any {
 		if v := digStr(tcp, "status", "kubernetesResources", "version", "status"); v != "" {
 			c["cp_status"] = v
 		}
+		if v := controlPlaneVersion(tcp); v != "" {
+			c["cp_version"] = v
+		}
 		// What billing counts: the pods that exist, never more than the control plane was given (an update runs new ones
 		// beside the old) and one when Kamaji does not say. A SET_HA that did not reach the cluster costs nothing.
 		live, _ := intAt(tcp, "status", "kubernetesResources", "deployment", "replicas")

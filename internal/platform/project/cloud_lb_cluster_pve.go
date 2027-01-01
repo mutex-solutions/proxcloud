@@ -149,9 +149,12 @@ func lbStateDigest(st *lbgw.State) string {
 // drill, N2-4: 96 calls a minute per cluster). So a PUT starts one only when it has something to do: the state is
 // not the one the last pass applied, that pass left the balancer unsettled (building, degraded, an address still to
 // give back), or the last look at a settled balancer is lbPassEvery old.
-// ponytail: kept per process, so each API replica looks once per lbPassEvery and the first PUT after a restart always
-// starts a pass. Keep it on the row if replicas ever multiply the calls enough to matter.
-func (h *Handler) lbPassDue(clusterID, digest string) bool {
+// The timer is local, but another replica may have applied a different state since this replica's last pass.
+// An older row without a settled digest needs a pass too. Before the first Service there is no row to check.
+func (h *Handler) lbPassDue(clusterID, digest string, lb *loadBalancer) bool {
+	if lb != nil && (lb.Cluster == nil || lb.Cluster.SettledDigest == "" || lb.Cluster.SettledDigest != digest) {
+		return true
+	}
 	v, ok := h.lbPasses.Load(clusterID)
 	if !ok {
 		return true
@@ -162,8 +165,9 @@ func (h *Handler) lbPassDue(clusterID, digest string) bool {
 
 // lbCluster is a cluster balancer's part of the row.
 type lbCluster struct {
-	ID       string         `json:"id"` // the cluster
-	Services []lbClusterSvc `json:"services,omitempty"`
+	ID            string         `json:"id"` // the cluster
+	Services      []lbClusterSvc `json:"services,omitempty"`
+	SettledDigest string         `json:"settledDigest,omitempty"` // lbStateDigest of the last settled pass, cleared before applying a change
 	// ProjectCerts names the Services using each project certificate. Every
 	// other listener certificate belongs to the cluster, as on older rows.
 	ProjectCerts map[string][]string `json:"projectCerts,omitempty"`
@@ -447,7 +451,7 @@ func (h *Handler) LBClusterState(ctx context.Context, cred *lbgw.Credential, ser
 	if err != nil {
 		return nil, err
 	}
-	if h.lbPassDue(cred.ID, lbStateDigest(st)) {
+	if h.lbPassDue(cred.ID, lbStateDigest(st), lb) {
 		go h.lbClusterConverge(context.WithoutCancel(ctx), cred.ID, false)
 	}
 	if len(st.DrainMembers) != 0 {
@@ -674,9 +678,6 @@ func (h *Handler) lbClusterPass(ctx context.Context, clusterID string, force boo
 		return err
 	}
 	digest := lbStateDigest(st)
-	if !force && !h.lbPassDue(clusterID, digest) {
-		return nil
-	}
 	es, err := h.esSvc.Get(ctx, cred.ComputeServiceID)
 	if err != nil {
 		return err
@@ -709,6 +710,8 @@ func (h *Handler) lbClusterPass(ctx context.Context, clusterID string, force boo
 		}
 	} else if lb, err := lbOfRow(row); err != nil || lb.Cluster == nil || lb.Cluster.ID != clusterID {
 		return fmt.Errorf("load balancer row %s is not cluster %s's", ext, clusterID)
+	} else if !force && !h.lbPassDue(clusterID, digest, lb) {
+		return nil
 	}
 	if err := h.lbClusterBuild(ctx, es, proj, ext); err != nil {
 		slog.Warn("load balancer: record a cluster's appliances", "cluster", clusterID, "err", err)
@@ -866,10 +869,14 @@ func (h *Handler) lbClusterApply(ctx context.Context, es *externalservice.Extern
 		return false, false, err
 	}
 	latest, err := h.lbGW.State(room, lb.Cluster.ID)
-	if err == nil && lbStateDigest(latest) != lbStateDigest(st) {
+	digest := lbStateDigest(st)
+	if err == nil && lbStateDigest(latest) != digest {
 		err = errors.New("the cluster's state changed during the pass")
 	}
 	if err == nil {
+		if lb.Cluster.SettledDigest != digest {
+			lb.Cluster.SettledDigest = "" // a failed or interrupted push cannot leave the old state settled
+		}
 		err = h.lbClusterDesired(room, es, proj, lb, st)
 	}
 	if err != nil {
@@ -965,11 +972,15 @@ func (h *Handler) lbClusterApply(ctx context.Context, es *externalservice.Extern
 			s.State = lbgw.StateBuilding
 		}
 	}
-	if serr := h.lbSave(ctx, cr, lb); serr != nil && err == nil {
-		err = serr
-	}
 	settled = err == nil && lb.Status == lbStatusActive && len(lb.Cluster.Releasing) == 0 && !lb.waiting && !lb.Cluster.late &&
 		!slices.ContainsFunc(lb.Cluster.Services, func(s lbClusterSvc) bool { return s.State == lbgw.StateBuilding })
+	lb.Cluster.SettledDigest = ""
+	if settled {
+		lb.Cluster.SettledDigest = digest
+	}
+	if serr := h.lbSave(ctx, cr, lb); serr != nil && err == nil {
+		err, settled = serr, false
+	}
 	if errors.Is(err, errLBProjectOff) { // the state is applied after the resume
 		return false, false, nil
 	}

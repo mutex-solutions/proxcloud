@@ -664,8 +664,8 @@ func (s ClusterSpec) Validate(d ClusterDefaults) error {
 		// The chart derives MachineDeployment / template names from the group name and rejects
 		// anything else outright (machine-deployment.yaml `fail`), so catch it here with a message
 		// the customer can act on.
-		if !ValidNodeGroupName(ng.Name) {
-			return fmt.Errorf("cluster: node group %q: name must be 3+ lowercase letters, digits or dashes, starting with a letter", ng.Name)
+		if len(ng.Name) > 63 || !ValidNodeGroupName(ng.Name) {
+			return fmt.Errorf("cluster: node group %q: name must be 3 to 63 lowercase letters, digits or dashes, starting with a letter and ending with a letter or digit", ng.Name)
 		}
 		if seen[ng.Name] {
 			return fmt.Errorf("cluster: node group %q: duplicate name", ng.Name)
@@ -724,7 +724,19 @@ func (s ClusterSpec) Validate(d ClusterDefaults) error {
 			taints[same] = true
 		}
 	}
-	return nil
+	return ValidateSystemPool(s.NodeGroups)
+}
+
+// ValidateSystemPool also runs after flavor resolution, which can add a GPU NoSchedule taint.
+func ValidateSystemPool(groups []NodeGroup) error {
+	for _, g := range groups {
+		if (g.GPUs == nil || !g.GPUs.Taint) && !slices.ContainsFunc(g.Taints, func(t string) bool {
+			return strings.HasSuffix(t, ":NoSchedule") || strings.HasSuffix(t, ":NoExecute")
+		}) {
+			return nil
+		}
+	}
+	return fmt.Errorf("cluster: DNS and networking need at least one node group without NoSchedule or NoExecute taints")
 }
 
 // labelRule is what kamajik8s.ValidLabel asks for, in the words of the answer.
