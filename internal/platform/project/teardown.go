@@ -77,11 +77,17 @@ func SortCloudResourcesForDeletion(resources []cloud.CloudResource) {
 // once the blocker is deleted.
 const teardownSweeps = 3
 
-// TeardownProject cascade-deletes a project's cloud resources (best-effort, dependency-ordered, with
-// a few retry sweeps), tears down the project's provider-side anchors, then marks the project DELETED. It
-// runs to completion regardless of individual failures; the periodic sync/reconcile is the backstop
-// for anything left behind. Returns a non-nil error summarising what could not be deleted. A leg that needs a re-run keeps
-// the project DELETE_IN_PROGRESS, so the deletion job retries it; otherwise the project is marked DELETED.
+type incompleteTeardown struct {
+	left  int
+	retry bool
+}
+
+func (e *incompleteTeardown) Error() string {
+	return fmt.Sprintf("teardown left %d resource(s) undeleted", e.left)
+}
+
+// TeardownProject cascade-deletes the project's resources and provider anchors. An incomplete pass keeps
+// the project and its remaining rows; retryable work stays DELETE_IN_PROGRESS.
 func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	p, err := h.svc.GetProjectByID(ctx, projectID)
 	if err != nil {
@@ -159,12 +165,24 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	// ArgoCD Application delete on the management/DB cluster whose cascade runs asynchronously.
 	// Registered database rows stay live until FinalizeOrphans verifies their release.
 	var kamajiServices, dbaasServices []string
+	retryRows := make(map[string]bool)
 	{
 		var sweep []cloud.CloudResource
 		now := time.Now().UTC()
 		for i := range resources {
 			res := &resources[i]
 			es, gerr := h.esSvc.Get(ctx, res.ServiceID)
+			if p.HasService(res.ServiceID) {
+				switch {
+				case gerr != nil:
+					retryRows[res.ID] = !errors.Is(gerr, externalservice.ErrNotFound)
+				case es != nil:
+					retryRows[res.ID] = es.IsProxmox() || es.IsTrueNAS() || es.IsPowerDNS() ||
+						es.IsObjectStore() && res.Type == cloud.TypeBucket ||
+						es.IsKamaji() && res.Type == cloud.TypeKubernetesCluster && h.kamajiFor != nil ||
+						es.IsDbaas() && res.Type == cloud.TypeDatabaseCluster && h.dbaasFor != nil
+				}
+			}
 			if res.Type == cloud.TypeKubernetesCluster {
 				a, err := h.cloud.LookupClusterLifecycle(ctx, res.ServiceID, p.ID, res.ExternalID)
 				if err != nil {
@@ -194,7 +212,8 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 					return cloud.ErrDatabaseRegistration
 				}
 			}
-			if gerr != nil || es == nil || (!es.IsKamaji() && !es.IsDbaas()) {
+			if gerr != nil || es == nil || !p.HasService(es.ID) ||
+				!(es.IsKamaji() && res.Type == cloud.TypeKubernetesCluster || es.IsDbaas() && res.Type == cloud.TypeDatabaseCluster) {
 				sweep = append(sweep, *res)
 				continue
 			}
@@ -218,6 +237,9 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 				if derr := ds.DeleteDatabaseRow(ctx, p.ID, res); derr != nil {
 					if registered {
 						return derr
+					}
+					if errors.Is(derr, cloud.ErrDatabaseRegistration) {
+						delete(retryRows, res.ID)
 					}
 					slog.Error("teardown: delete dbaas database", "project", p.ID, "database", res.ExternalID, "err", derr)
 					sweep = append(sweep, *res)
@@ -246,6 +268,9 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 				kamajiServices = append(kamajiServices, res.ServiceID)
 			}
 			if derr := ks.DeleteCluster(ctx, p.ID, res.ExternalID); derr != nil {
+				if errors.Is(derr, cloud.ErrClusterLifecycle) {
+					delete(retryRows, res.ID)
+				}
 				slog.Error("teardown: delete kamaji cluster", "project", p.ID, "cluster", res.ExternalID, "err", derr)
 				sweep = append(sweep, *res)
 				continue
@@ -275,6 +300,10 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 		var stillLeft []cloud.CloudResource
 		for i := range remaining {
 			res := &remaining[i]
+			if res.Type != cloud.TypeBucket || !p.HasService(res.ServiceID) {
+				stillLeft = append(stillLeft, *res)
+				continue
+			}
 			cc, ok := h.tryTenantClient(ctx, p, res.ServiceID)
 			if !ok {
 				stillLeft = append(stillLeft, *res)
@@ -324,17 +353,24 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 		if ferr != nil {
 			slog.Warn("teardown: kamaji orphan finalize", "project", p.ID, "serviceId", svcID, "pending", pending, "err", ferr)
 			kamajiPending++
-		} else if pending == 0 {
+		} else if pending == 0 && !slices.ContainsFunc(remaining, func(row cloud.CloudResource) bool {
+			return row.ServiceID == svcID && row.Type == cloud.TypeKubernetesCluster
+		}) {
 			if nerr := ks.RemoveProjectNamespace(ctx, p.ID); nerr != nil {
 				slog.Warn("teardown: kamaji namespace", "project", p.ID, "serviceId", svcID, "err", nerr)
 				kamajiPending++
 			}
 		}
 	}
-	// CAPMOX still needs its pool, worker credentials and network while its
-	// finalizers run. No later teardown leg may remove those dependencies.
+	// CAPMOX still needs its pool, worker credentials and network before the
+	// Application delete is accepted and while its finalizers run.
 	if kamajiPending > 0 {
 		return fmt.Errorf("teardown: %d managed Kubernetes releases pending", kamajiPending)
+	}
+	if slices.ContainsFunc(remaining, func(row cloud.CloudResource) bool {
+		return row.Type == cloud.TypeKubernetesCluster && retryRows[row.ID]
+	}) {
+		return &incompleteTeardown{left: len(remaining), retry: true}
 	}
 	// dbaasCredFailed records that a project's limited backup user on the internal store could NOT be revoked, so
 	// its row was kept and the caller must be told deprovisioning is incomplete.
@@ -355,18 +391,24 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 			continue
 		}
 		pending, ferr := ds.FinalizeOrphans(ctx, p.ID)
+		var live []cloud.CloudResource
 		if pending == 0 && ferr == nil {
-			live, err := h.cloud.FindByServiceProjectAndType(ctx, svcID, p.ID, cloud.TypeDatabaseCluster)
+			live, err = h.cloud.FindByServiceProjectAndType(ctx, svcID, p.ID, cloud.TypeDatabaseCluster)
 			if err != nil {
 				return err
 			}
-			pending += len(live)
+			for _, row := range live {
+				// The remainder below already classifies legacy rows. Keep their namespace and credentials, too.
+				if !slices.ContainsFunc(remaining, func(left cloud.CloudResource) bool { return left.ID == row.ID }) {
+					pending++
+				}
+			}
 		}
 		dbaasPending += pending
 		if ferr != nil {
 			slog.Warn("teardown: dbaas orphan finalize", "project", p.ID, "serviceId", svcID, "pending", pending, "err", ferr)
 			dbaasPending++
-		} else if pending == 0 {
+		} else if pending == 0 && len(live) == 0 {
 			if nerr := ds.RemoveProjectNamespace(ctx, p.ID); nerr != nil {
 				slog.Warn("teardown: dbaas namespace", "project", p.ID, "serviceId", svcID, "err", nerr)
 				dbaasPending++
@@ -654,9 +696,9 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 		}
 	}
 
-	// ponytail: rows left with no failed leg behind them (a provider since removed) do not ask for a re-run, or a project
-	// could wedge the job's sweep forever. Report them and move on: the project's document then stays, DELETED, until a
-	// delete through the Admin API asks for another pass (DeletionJob.deleteProject, DeleteNowIdempotent).
+	// Only retry rows with a deletion path. A missing provider or explicit ownership refusal
+	// must not be treated as proof that the resource is gone, or polled forever.
+	retryRemaining := slices.ContainsFunc(remaining, func(row cloud.CloudResource) bool { return retryRows[row.ID] })
 	// Unlike cache rows, an ISO journal may still own staging space or a live
 	// PVE copy, including when its provider binding has since disappeared.
 	if h.mediaRepo != nil {
@@ -667,7 +709,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	}
 	p = stored
 	expect := p.Status
-	teardownOutcome(p, invitesLeft || registryErr != nil || certsLeft || dnsTokensLeft || cephRevokeFailed || dbaasCredFailed || pveTeardownFailed || networksWait || zonesLeft || sandboxesLeft || functionsLeft || dbaasPending > 0)
+	teardownOutcome(p, retryRemaining || invitesLeft || registryErr != nil || certsLeft || dnsTokensLeft || cephRevokeFailed || dbaasCredFailed || pveTeardownFailed || networksWait || zonesLeft || sandboxesLeft || functionsLeft || dbaasPending > 0)
 	if _, err := h.svc.SaveIfStatus(ctx, p, expect); err != nil {
 		return err
 	}
@@ -707,11 +749,11 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	if networksWait {
 		return fmt.Errorf("teardown has not removed the project's networks yet; the deletion job retries: %w", errNetworkBusy)
 	}
-	if len(remaining) > 0 {
-		return fmt.Errorf("teardown left %d resource(s) undeleted; re-run teardown to retry", len(remaining))
-	}
 	if dbaasPending > 0 {
 		return fmt.Errorf("teardown: %d managed-database remnant(s) still finalizing on the DB cluster (project teardown deferred) — the periodic sweep GCs them; re-run teardown afterwards (docs/managed-dbaas.md)", dbaasPending)
+	}
+	if len(remaining) > 0 {
+		return &incompleteTeardown{left: len(remaining), retry: retryRemaining}
 	}
 	return nil
 }
@@ -941,8 +983,7 @@ func pveRowsGone(ctx context.Context, ps *pve.Service, serviceID, pool string, r
 	return errors.Join(errs...)
 }
 
-// teardownOutcome sets the status one teardown pass leaves. After DELETED the deletion job only removes the document, so a
-// pass that needs a re-run stays DELETE_IN_PROGRESS, keeping the past schedule the deletion job selected it by.
+// teardownOutcome keeps a pass with retryable work in DELETE_IN_PROGRESS, without changing the original schedule.
 func teardownOutcome(p *Project, retry bool) {
 	if retry {
 		p.Status = StatusDeleteInProgress

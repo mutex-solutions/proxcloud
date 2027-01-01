@@ -1,13 +1,24 @@
 package project
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"github.com/mutex-solutions/proxcloud/internal/platform/scheduler"
 )
@@ -245,4 +256,200 @@ func TestDeletionClaimsOnlyTheSelectedSchedule(t *testing.T) {
 	if got := charged[0]; got.Name != "new" || got.Status != StatusDeleteInProgress || !got.BillingStoppedAt.Equal(stopped) {
 		t.Fatalf("charged a stale project: %+v", got)
 	}
+}
+
+// The management API can fail the Application delete while its orphan list is healthy.
+// That used to leave a DELETED project that the sweep would never retry.
+func TestProjectDeletionRetriesIncompleteTeardown(t *testing.T) {
+	for _, tc := range []struct {
+		name, start     string
+		manual, unowned bool
+	}{
+		{"legacy resumes automatically", StatusDeleted, false, false},
+		{"operator skips backoff", StatusDeleteInProgress, true, false},
+		{"ownership refusal waits for operator", StatusDeleted, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, db := t.Context(), kamajiGroupsLeaseDB(t)
+			repo := NewRepo(db)
+			svc := NewService(repo, nil, nil, nil, nil)
+			cr := cloud.NewRepo(db)
+			es := externalservice.NewService(externalservice.NewRepo(db), nil)
+			h := NewHandler(svc, nil, nil, nil, nil, nil, cr, es, nil, nil, "")
+			kube := &teardownKube{}
+			h.SetKamaji(func(es *externalservice.ExternalService) (*kamaji.Service, error) {
+				return kamaji.NewWithAPI(kube, kamaji.Config{ArgoNamespace: "argocd"}, es.ID), nil
+			})
+			if _, err := db.C("externalService").InsertOne(ctx, pgdoc.M{"_id": "k8s", "type": "CLOUD", "config": pgdoc.M{"provider": "kamaji"}}); err != nil {
+				t.Fatal(err)
+			}
+			services := []any{pgdoc.M{"serviceId": "k8s"}}
+			var poolDeletes atomic.Int32
+			if !tc.unowned {
+				// The pool is a cluster dependency even when no release is pending yet.
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch {
+					case r.Method == http.MethodGet && r.URL.Path == "/api2/json/pools/pc-p":
+						_, _ = io.WriteString(w, `{"data":{"poolid":"pc-p","members":[]}}`)
+					case r.Method == http.MethodDelete && r.URL.Path == "/api2/json/pools/pc-p":
+						poolDeletes.Add(1)
+						_, _ = io.WriteString(w, `{"data":null}`)
+					case r.Method == http.MethodGet:
+						_, _ = io.WriteString(w, `{"data":[]}`)
+					default:
+						t.Errorf("unexpected Proxmox write: %s %s", r.Method, r.URL.Path)
+						w.WriteHeader(http.StatusBadRequest)
+					}
+				}))
+				t.Cleanup(srv.Close)
+				if _, err := db.C("externalService").InsertOne(ctx, pgdoc.M{"_id": "compute", "type": "CLOUD", "config": pgdoc.M{"provider": "proxmox"}}); err != nil {
+					t.Fatal(err)
+				}
+				services = append(services, pgdoc.M{"serviceId": "compute"})
+				h.sdnLock = lock.New(db)
+				h.SetProxmox(func(es *externalservice.ExternalService) (*pve.Service, error) {
+					return pve.NewService(pve.Config{APIURL: srv.URL, TokenID: "test", Secret: "test"}, es.ID, "")
+				})
+			}
+			now := time.Now().UTC().Truncate(time.Second)
+			past := now.Add(-time.Hour)
+			if _, err := repo.Insert(ctx, &Project{ID: "p", Status: tc.start, ScheduledForDeletionAt: &past, Services: services}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.C("cloudResource").InsertOne(ctx, pgdoc.M{"_id": "row", "projectId": "p", "serviceId": "k8s", "externalId": "cluster", "type": cloud.TypeKubernetesCluster}); err != nil {
+				t.Fatal(err)
+			}
+			var logs bytes.Buffer
+			charges := 0
+			sweep := func(want int) {
+				t.Helper()
+				// A fresh job knows nothing about previous attempts unless it reads the document.
+				job := NewDeletionJob(NewRepo(db), resourceDeleterFunc(h.TeardownProject), slog.New(slog.NewJSONHandler(&logs, nil)))
+				job.now = func() time.Time { return now }
+				job.SetFinalCharger(func(context.Context, *Project) error { charges++; return nil })
+				if n, err := job.ExecuteAll(ctx); err != nil || n != want {
+					t.Fatalf("sweep removed %d, want %d: %v", n, want, err)
+				}
+			}
+			for i, delay := range []time.Duration{10 * time.Minute, 30 * time.Minute, time.Hour, time.Hour} {
+				sweep(0)
+				if n := poolDeletes.Load(); n != 0 {
+					t.Fatalf("attempt %d: Proxmox pool deleted before the cluster: %d deletes", i+1, n)
+				}
+				p, err := repo.FindByID(ctx, "p")
+				next := now.Add(delay)
+				if err != nil || p == nil || p.Status != StatusDeleteInProgress || p.DeletionRetry == nil || p.DeletionRetry.NextAt == nil || !p.DeletionRetry.NextAt.Equal(next) {
+					t.Fatalf("attempt %d: want next retry at %s, got %+v, %v", i+1, next, p, err)
+				}
+				now = next.Add(-time.Second)
+				sweep(0)
+				if kube.deletes != i+1 || strings.Count(logs.String(), `"alert":"project_deletion_incomplete"`) != i+1 || !strings.Contains(logs.String(), next.Format(time.RFC3339)) {
+					t.Fatalf("attempt %d: got %d delete calls, logs %s", i+1, kube.deletes, &logs)
+				}
+				if i < 3 {
+					now = next
+				}
+			}
+			if tc.unowned {
+				// A foreign Application still matching the cached name must not be deleted or polled.
+				kube.foreign = true
+				now = now.Add(time.Second)
+				sweep(0)
+				p, err := repo.FindByID(ctx, "p")
+				if err != nil || p == nil || p.Status != StatusDeleted || p.DeletionRetry == nil || p.DeletionRetry.NextAt != nil {
+					t.Fatalf("want an operator hold, got %+v, %v", p, err)
+				}
+				now = now.Add(24 * time.Hour)
+				sweep(0)
+				if kube.reads != 5 || kube.deletes != 4 || strings.Count(logs.String(), `"alert":"project_deletion_incomplete"`) != 5 {
+					t.Fatalf("foreign application was polled or deleted: %d reads, %d deletes, logs %s", kube.reads, kube.deletes, &logs)
+				}
+			}
+			kube.foreign, kube.ready = false, true
+			if tc.manual {
+				if p, accepted, err := svc.DeleteNowIdempotent(ctx, "p"); err != nil || !accepted || p.Status != StatusDeleteInProgress {
+					t.Fatalf("operator retry: %+v, %v, %v", p, accepted, err)
+				}
+			} else {
+				now = now.Add(time.Second) // backoff ends without an operator request
+			}
+			sweep(1)
+			if !tc.unowned && poolDeletes.Load() != 1 {
+				t.Fatal("Proxmox pool was not deleted after the cluster")
+			}
+			wantCharges := 0
+			if tc.start != StatusDeleted {
+				wantCharges = 1
+			}
+			if p, err := repo.FindByID(ctx, "p"); err != nil || p != nil || charges != wantCharges || kube.deletes != 5 {
+				t.Fatalf("recovered: project %+v, err %v, charges %d, deletes %d", p, err, charges, kube.deletes)
+			}
+		})
+	}
+}
+
+func TestDeletionRetryLogsTeardownError(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		err        error
+	}{
+		{"local blocker", `"err":"function builds still stopping"`, errors.New("function builds still stopping")},
+		{"provider refusal", `"err":"kubernetes api: 403"`, &kamajik8s.APIError{Status: http.StatusForbidden, Message: "sensitive provider response"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, repo := t.Context(), NewRepo(kamajiGroupsLeaseDB(t))
+			insertDueProject(t, repo, "p")
+			now := time.Now().UTC().Truncate(time.Second)
+			if ok, err := repo.col.SetByID(ctx, "p", pgdoc.M{"deletionRetry": deletionRetry{Step: 1, NextAt: &now}}, nil); err != nil || !ok {
+				t.Fatalf("seed retry: %v, %v", ok, err)
+			}
+			var logs bytes.Buffer
+			job := NewDeletionJob(repo, resourceDeleterFunc(func(context.Context, string) error { return tc.err }), slog.New(slog.NewJSONHandler(&logs, nil)))
+			job.now = func() time.Time { return now }
+			if n, err := job.ExecuteAll(ctx); err != nil || n != 0 {
+				t.Fatalf("sweep removed %d: %v", n, err)
+			}
+			got := logs.String()
+			if !strings.Contains(got, tc.want) || !strings.Contains(got, `"nextAttemptAt":"`+now.Add(30*time.Minute).Format(time.RFC3339)+`"`) ||
+				strings.Contains(got, `"resources"`) || strings.Contains(got, "sensitive provider response") {
+				t.Fatalf("want retry time and safe error without an unknown resource count, got %s", got)
+			}
+		})
+	}
+}
+
+type teardownKube struct {
+	kamaji.K8sAPI
+	ready, foreign bool
+	reads, deletes int
+}
+
+func (k *teardownKube) GetApplication(context.Context, string, string) (map[string]any, error) {
+	k.reads++
+	labels := pgdoc.M{kamaji.LabelManagedBy: kamaji.ManagedByValue, kamaji.LabelService: "k8s", kamaji.LabelProject: "p"}
+	if k.foreign {
+		labels[kamaji.LabelProject] = "other"
+	}
+	return map[string]any{"metadata": map[string]any{"name": "cluster", "namespace": "argocd", "labels": map[string]any(labels)},
+		"spec": map[string]any{"destination": map[string]any{"namespace": kamaji.NamespaceFor("p")}}}, nil
+}
+
+func (k *teardownKube) DeleteApplication(context.Context, string, string) error {
+	k.deletes++
+	if !k.ready {
+		return errors.New("temporarily unavailable")
+	}
+	return nil
+}
+
+func (*teardownKube) ListSecrets(context.Context, string, string) ([]map[string]any, error) {
+	return nil, nil
+}
+
+func (*teardownKube) ListApplications(context.Context, string, string) ([]map[string]any, error) {
+	return nil, nil
+}
+
+func (*teardownKube) GetNamespace(context.Context, string) (map[string]any, error) {
+	return nil, nil
 }

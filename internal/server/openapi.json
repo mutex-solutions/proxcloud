@@ -9507,7 +9507,7 @@
     ],
     "responses": {
      "200": {
-      "description": "Project scheduled for deletion.",
+      "description": "Project scheduled for deletion. If teardown leaves resources with a retryable deletion path, the job retries after 10 minutes, then 30 minutes, then hourly. Resources that require operator action stay on record.",
       "headers": {
        "X-Proxcloud-Api-Level": {
         "$ref": "#/components/headers/ApiLevel"
@@ -12953,7 +12953,7 @@
     ],
     "responses": {
      "200": {
-      "description": "Project flagged for deletion by the deletion job.",
+      "description": "Project flagged for deletion by the deletion job. If teardown leaves resources with a retryable deletion path, the job retries after 10 minutes, then 30 minutes, then hourly. Resources that require operator action stay on record.",
       "headers": {
        "X-Proxcloud-Api-Level": {
         "$ref": "#/components/headers/ApiLevel"

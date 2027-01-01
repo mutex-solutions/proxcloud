@@ -70,15 +70,17 @@ Errors: `404 NOT_FOUND`.
 
 Deletes a project with everything in it: servers and their disks and backups, buckets with their objects, databases, Kubernetes clusters, functions, sandboxes, file shares, DNS zones, networks and public addresses. It is the console's **Delete now**: there is no grace period and no cancel, and it cannot be undone.
 
-The request only hands the project to the deletion job, which runs every minute: it charges what the project ran up to now, removes its cloud resources and then the project. Poll `GET /admin-api/v1/projects/{id}` until it answers `404`. While a provider cannot be reached the project stays `DELETE_IN_PROGRESS` and the job tries again every minute. Bills, usage, the billing profile and audit events are kept.
+The request only hands the project to the deletion job, which runs every minute. It closes the project's final billing interval, then removes its cloud resources and the project. Poll `GET /admin-api/v1/projects/{id}` until it answers `404`. If resources remain after teardown with a retryable deletion path, the job retries after 10 minutes, then 30 minutes, then hourly. The `project_deletion_incomplete` log shows the next attempt or asks for operator action. Bills, usage, the billing profile and audit events are kept.
 
 Response `202`: `{ "data": { ...project } }`.
 
 | Status before | Answer |
 |---|---|
 | `ENABLED`, `DISABLED`, `SCHEDULED_FOR_DELETION` | `202` with the project `DELETE_IN_PROGRESS`. |
-| `DELETE_IN_PROGRESS` | `202` with the project as it stands; nothing is written and no second audit event is made. |
-| `DELETED` | `202` with the project as it stands: its resources are gone and the job removes it on its next run. When the deletion left resources it could not remove, the project stays `DELETED` and is not removed; this request starts another attempt and answers `DELETE_IN_PROGRESS`. |
+| `DELETE_IN_PROGRESS` | `202` with the project as it stands. If a retry is delayed, this request makes it due on the next sweep and is audited. If it is already due, nothing is written and there is no new audit event. |
+| `DELETED` | `202` with the project as it stands if only its document is left. If resources remain, this request queues another teardown and answers `DELETE_IN_PROGRESS`. Resolve any reported ownership or provider issue first. |
+
+A retry does not override a deletion hold, repeat the final charge, or send another customer notice.
 
 Errors:
 

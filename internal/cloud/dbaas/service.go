@@ -594,7 +594,7 @@ func (s *Service) deleteDatabase(ctx context.Context, projectID, dbID, rowID str
 		return err
 	}
 	if app != nil && !managedBy(app) {
-		return fmt.Errorf("dbaas: database %s is not managed by proxcloud — refusing to delete", dbID)
+		return fmt.Errorf("dbaas: database %s is not managed by proxcloud — refusing to delete: %w", dbID, cloud.ErrDatabaseRegistration)
 	}
 	var binding *cloud.DatabaseCleanup
 	var revision string

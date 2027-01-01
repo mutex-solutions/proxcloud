@@ -469,7 +469,7 @@ func (s *Service) DeleteCluster(ctx context.Context, projectID, clusterID string
 			digStr(app, "metadata", "labels", LabelProject) != projectID || digStr(app, "metadata", "labels", LabelService) != s.serviceID ||
 			digStr(app, "metadata", "name") != clusterID || digStr(app, "metadata", "namespace") != s.cfg.ArgoNamespace ||
 			digStr(app, "spec", "destination", "namespace") != NamespaceFor(projectID) {
-			return fmt.Errorf("kamaji: cluster %s is not managed by proxcloud — refusing to delete", clusterID)
+			return fmt.Errorf("kamaji: cluster %s is not managed by proxcloud — refusing to delete: %w", clusterID, cloud.ErrClusterLifecycle)
 		}
 		if api, ok := s.api.(interface {
 			DeleteApplicationUID(context.Context, string, string, string) error

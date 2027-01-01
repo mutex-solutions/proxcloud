@@ -468,9 +468,8 @@ func (s *Service) flagForDeletion(ctx context.Context, p *Project) (*Project, er
 	return s.SaveIfStatus(ctx, p, expect)
 }
 
-// DeleteNowIdempotent is DeleteNow for the Admin API, where a repeat is not an error: a project the deletion job already
-// has (or is only left to remove) is answered as it stands, with accepted false and nothing written. A DELETED one the
-// job will not finish, because its teardown left resources or it has no schedule, is handed to the job again.
+// DeleteNowIdempotent is DeleteNow for the Admin API. A repeat bypasses an incomplete teardown's retry delay or
+// operator hold. Work already due (or a clean teardown with only the document left) is answered without writing.
 func (s *Service) DeleteNowIdempotent(ctx context.Context, id string) (p *Project, accepted bool, err error) {
 	if p, err = s.GetProjectByID(ctx, id); err != nil {
 		return nil, false, err
@@ -478,15 +477,28 @@ func (s *Service) DeleteNowIdempotent(ctx context.Context, id string) (p *Projec
 	if s.noDeletionJob {
 		return nil, false, ErrNoDeletionJob
 	}
+	now := time.Now().UTC()
 	if p.ScheduledForDeletionAt != nil {
 		switch p.Status {
 		case StatusDeleteInProgress:
-			return p, false, s.repo.checkNoMetalLease(ctx, id)
+			if p.DeletionRetry == nil || p.DeletionRetry.NextAt == nil || !p.DeletionRetry.NextAt.After(now) {
+				return p, false, s.repo.checkNoMetalLease(ctx, id)
+			}
 		case StatusDeleted:
 			if left, err := s.repo.ResourcesLeft(ctx, id); err != nil || left == 0 {
 				return p, false, err
 			}
 		}
+	}
+	if p.Status == StatusDeleted || p.DeletionRetry != nil {
+		if err := s.repo.checkNoMigration(ctx, id); err != nil {
+			return nil, false, err
+		}
+		ok, err := s.repo.resumeDeletion(ctx, p, now)
+		if err == nil && !ok {
+			err = errProjectChanged
+		}
+		return p, ok, err
 	}
 	p, err = s.flagForDeletion(ctx, p)
 	return p, err == nil, err

@@ -413,24 +413,41 @@ func (r *Repo) AllDisabled(ctx context.Context) ([]Project, error) {
 // deletionGrace is how long a scheduled project deletion can still be cancelled.
 const deletionGrace = 5 * time.Minute
 
-// ScheduledForDeletion returns projects in
-// SCHEDULED_FOR_DELETION / DELETE_IN_PROGRESS whose scheduledForDeletionAt is past the 5-minute
-// grace window (so a just-scheduled / quickly-canceled deletion isn't acted on immediately), and
-// DELETED ones: torn down, but their document is still there.
+// ScheduledForDeletion returns projects past their grace period and not waiting on a retry delay,
+// including DELETED projects whose documents still exist.
 func (r *Repo) ScheduledForDeletion(ctx context.Context, now time.Time) ([]Project, error) {
 	cutoff := now.Add(-deletionGrace)
 	out := []Project{}
 	if err := r.col.Find(ctx, pgdoc.M{
 		"status":                 pgdoc.M{"$in": []string{StatusScheduledForDeletion, StatusDeleteInProgress, StatusDeleted}},
 		"scheduledForDeletionAt": pgdoc.M{"$lt": cutoff},
+		"$or":                    []pgdoc.M{{"deletionRetry.nextAt": nil}, {"deletionRetry.nextAt": pgdoc.M{"$lte": now}}},
 	}, &out); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-// ResourcesLeft counts the cloud resources still on record for the project: on a DELETED one, what its teardown could not
-// delete and no provider's own teardown answers for.
+// resumeDeletion puts a previously attempted teardown back in the sweep without final billing or a retry delay.
+func (r *Repo) resumeDeletion(ctx context.Context, p *Project, now time.Time) (bool, error) {
+	expect := p.Status
+	retry := deletionRetry{}
+	filter := pgdoc.M{"deletionRetry.nextAt": nil}
+	if p.DeletionRetry != nil {
+		retry.Step = p.DeletionRetry.Step
+		if p.DeletionRetry.NextAt != nil {
+			filter["deletionRetry.nextAt"] = *p.DeletionRetry.NextAt
+		}
+	}
+	if p.ScheduledForDeletionAt == nil || !p.ScheduledForDeletionAt.Before(now.Add(-deletionGrace)) {
+		past := now.Add(-deletionGrace)
+		p.ScheduledForDeletionAt = &past
+	}
+	p.Status, p.DeletionRetry, p.UpdatedAt = StatusDeleteInProgress, &retry, &now
+	return r.saveIfStatus(ctx, p, filter, expect, pgdoc.M{"deletionRetry": retry, "updatedAt": now})
+}
+
+// ResourcesLeft counts live cloud resource rows, which must not be orphaned by removing the project document.
 func (r *Repo) ResourcesLeft(ctx context.Context, id string) (int64, error) {
 	return r.col.DB().C("cloudResource").Count(ctx, pgdoc.M{"projectId": id})
 }

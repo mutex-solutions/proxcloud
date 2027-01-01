@@ -106,7 +106,11 @@ func (s *Service) DeleteDatabaseRow(ctx context.Context, projectID string, row *
 		}
 		return s.startRegisteredDelete(ctx, *a)
 	}
-	return s.deleteDatabase(ctx, projectID, row.ExternalID, row.ID)
+	err = s.deleteDatabase(ctx, projectID, row.ExternalID, row.ID)
+	if errors.Is(err, errCleanupIdentity) {
+		return errors.Join(cloud.ErrDatabaseRegistration, err)
+	}
+	return err
 }
 
 func (s *Service) bindCleanup(ctx context.Context, projectID, dbID, rowID string, app map[string]any) (*cloud.DatabaseCleanup, string, error) {
