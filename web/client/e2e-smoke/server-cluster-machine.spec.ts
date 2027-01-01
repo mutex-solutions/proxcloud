@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
+import { MAY_ALL } from "./may-all"
 
 // A machine of a Kubernetes cluster in the project's server list, on the production build: it names its cluster and offers
 // nothing that would take it or its disk away from it. A server, and a machine whose cluster is gone, are deleted as ever.
@@ -35,7 +36,7 @@ async function serve(page: Page, rows = servers, clusters: object[] | null = [cl
     if (path === "/project") return ok([{ id: "p1", name: "p1", status: "ENABLED", services: [at] }])
     if (path === "/project/p1") return ok({ id: "p1", name: "p1", status: "ENABLED", services: [at] })
     if (path === "/init/p1") {
-      return ok({ id: "p1", menu: { items: { compute: { enabled: true } } }, features: { svc: ["serverRebuild", "serverDiskSnapshots", "serverBackups"] } })
+      return ok({ ...MAY_ALL, id: "p1", menu: { items: { compute: { enabled: true } } }, features: { svc: ["serverRebuild", "serverDiskSnapshots", "serverBackups"] } })
     }
     if (path === "/project/p1/resource-types") return ok([{ ...at, provider: "proxmox", resourceTypes: ["SERVER"] }])
     if (path.startsWith("/project/p1/resource?")) {

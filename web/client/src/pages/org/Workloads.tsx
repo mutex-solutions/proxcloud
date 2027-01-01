@@ -18,6 +18,7 @@ import { Snippet } from "@/pages/platform/SandboxApiKeys"
 import { RegistryClusterPicker } from "@/pages/registry/UseInCluster"
 import { useRegistryClusters } from "@/pages/registry/useRegistry"
 import { AccountTokens, type ServiceAccount } from "./AccessTokens"
+import { useAccess, useOrg } from "./useOrg"
 import { githubSnippet, podSnippet } from "./workload-snippets"
 
 type Pod = { kind: "kubernetes"; clusterId: string; namespace: string; account: string }
@@ -155,12 +156,13 @@ function Setup({ rule, close }: { rule: WorkloadRule; close: () => void }) {
 export function AccountDetails({ pid, account, creators }: { pid: string; account: ServiceAccount; creators: Map<string, string> }) {
   const [search, setSearch] = useSearchParams()
   const menu = useUIMenu(pid)
-  const access = menu.data?.access
+  const { org, isLoading: orgLoading } = useOrg(pid)
+  const access = useAccess(pid, org)
   const rules = useWorkloadRules(pid, account, !!access)
   const tokens = <AccountTokens pid={pid} account={account} creators={creators} />
   const viewingWorkloads = search.get("accountTab") === "workloads"
   if (!access || (!access.workloadIdentity && !rules.data?.length)) {
-    if (viewingWorkloads && (menu.isPending || (access && rules.isPending))) return <p role="status">Loading workloads…</p>
+    if (viewingWorkloads && (access ? rules.isPending : menu.isPending || orgLoading)) return <p role="status">Loading workloads…</p>
     return tokens
   }
   return (

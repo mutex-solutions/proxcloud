@@ -396,6 +396,25 @@ test("Basic in the invitation says what it means and asks for no projects", asyn
   await expect(row(page, "bob@example.com").first()).toContainText("Sees nothing until you give access.")
 })
 
+for (const grants of [true, false]) {
+  test(`who may not list the roles ${grants ? "invites as Basic" : "is not offered Basic while access is switched off"}`, async ({ page }) => {
+    await page.addInitScript((grants) => { (globalThis as Hooks).__mockAccess = { grants, workloadIdentity: false } }, grants)
+    await openAs(page, { role: "PEOPLE", permissions: ["organization:manage_members"],
+      refuse: ["GET /init/prj-aurora", "GET /organizations/org-acme/roles", "GET /organizations/org-acme/members"] })
+    await expect(tab(page, "Access")).toBeVisible() // the switch has been read
+    await tab(page, "Members").click()
+    await button(page, "Invite to organization").click()
+    await page.getByLabel("Email", { exact: true }).fill("tech@example.com")
+    await page.getByLabel("Role", { exact: true }).click()
+    await expect(page.getByRole("option")).toHaveText(["Owner", "Admin", "Member", ...(grants ? ["Basic"] : [])])
+    if (!grants) return
+    await page.getByRole("option", { name: "Basic", exact: true }).click()
+    await button(page, "Send invite").click()
+    await button(page, "Done").click()
+    await expect(page.getByTestId("pending-org-invites").getByRole("row").filter({ hasText: "tech@example.com" })).toContainText("Basic")
+  })
+}
+
 test("a drafted invitation as Basic is not sent once access is switched off", async ({ page }) => {
   await page.clock.install()
   await page.goto(members)

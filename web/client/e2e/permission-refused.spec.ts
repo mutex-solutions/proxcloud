@@ -56,7 +56,7 @@ for (const call of ["GET /organizations", "GET /project", "GET /project-invites/
     await expect(page.getByRole("button", { name: "Create organization" })).toHaveCount(0)
     await up(page)
     await page.getByRole("button", { name: "Try again" }).click()
-    await expect(page.getByText("Waiting for a project")).toBeVisible()
+    await expect(page.getByText("Create your first project")).toBeVisible()
   })
 }
 

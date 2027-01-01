@@ -6,6 +6,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/platform/platformconfig"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -26,6 +27,8 @@ type OrganizationDto struct {
 	CurrentUserPermissions []string       `json:"currentUserPermissions"`
 	// SSOConfigured is told only to who manages the members: GET /organizations/{id}/sso is for role managers and makes a draft.
 	SSOConfigured bool `json:"ssoConfigured,omitempty"`
+	// Access is what GET /init/{projectId} says too, for somebody who sees no project of the organization.
+	Access platformconfig.Access `json:"access"`
 }
 
 // MemberDto describes an organization member.
@@ -64,6 +67,7 @@ func (h *Handler) toDto(ctx context.Context, o *Organization, userSub string) (O
 	if rbac.Matches(perms, rbac.OrganizationManageMembers) {
 		sso, serr = h.repo.ssoConfigured(ctx, o.ID)
 	}
+	access, _ := h.repo.AccessSwitches(ctx) // off when it cannot be read, as in /init
 	return OrganizationDto{
 		ID:                     o.ID,
 		Name:                   o.Name,
@@ -77,5 +81,6 @@ func (h *Handler) toDto(ctx context.Context, o *Organization, userSub string) (O
 		MemberCount:            int64(len(members)),
 		CurrentUserPermissions: perms,
 		SSOConfigured:          sso,
+		Access:                 access,
 	}, httpx.AccessUnchecked(cmp.Or(err, merr, perr, serr))
 }

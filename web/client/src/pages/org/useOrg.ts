@@ -14,7 +14,8 @@ export function useAccess(pid: string, org?: Organization) {
   return menu ?? org?.access
 }
 
-export const useOrganizations = () => useQuery({
+export const useOrganizations = (options: { retryOnMount?: boolean } = {}) => useQuery({
+  ...options,
   queryKey: ["organizations"],
   queryFn: () => apiFetch<Organization[]>("/organizations"),
 })

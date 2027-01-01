@@ -113,6 +113,26 @@ test("an older API without access switches never receives workload requests", as
   expect(calls.filter((call) => call.includes("/workloads"))).toEqual([])
 })
 
+// Who holds iam:manage without the right to read cloud resources gets 403 for the project's menu.
+for (const known of [true, false]) {
+  test(`without the project's menu: ${known ? "existing rules can be removed" : "an older API gets no workload requests"}`, async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.assign(globalThis, { __mockFail: (call: string) => (call === "GET /init/prj-aurora" ? 403 : undefined) })
+    })
+    if (!known) await mockSwitch(page, null)
+    await page.goto(`${details}&accountTab=workloads`)
+    if (known) {
+      await expect(page.getByText(/The operator switched off workload identity/)).toBeVisible()
+      await button(page, "Remove example/inventory / main").click()
+      await button(page, "Remove").click()
+    }
+    await expect(button(page, "New access token")).toBeVisible()
+    await expect(tab(page)).toHaveCount(0)
+    const calls = await page.evaluate(() => (globalThis as { __mockCalls?: string[] }).__mockCalls ?? [])
+    expect(calls.some((call) => call.includes("/workloads"))).toBe(known)
+  })
+}
+
 // Execute the YAML script blocks with local stand-ins; record what curl would send, without networking.
 function curlCalls(block: string) {
   const script = block.match(/\|\n((?: {10}[^\n]*\n)+)/)?.[1].replace(/^ {10}/gm, "")

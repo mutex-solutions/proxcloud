@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test"
+import { MAY_ALL } from "./may-all"
 
 // The Allowed API CIDRs of a running cluster: the dialog starts with the customer's list, shows the maintenance addresses that a
 // save adds, sends only the customer's, and keeps what was typed when the API refuses.
@@ -23,6 +24,7 @@ test("the customer's list is changed, and only that is sent", async ({ page }) =
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: CORS })
     if (path === "/user") return ok({ id: "u-1", sub: "u-1", email: "pat@example.com" })
     if (path === "/project") return ok([project])
+    if (path === "/init/p1") return ok(MAY_ALL)
     if (path === "/project/p1") return ok(project)
     if (path === "/project/p1/service") {
       return ok([{ id: "svc", type: "CLOUD", provider: "kamaji", status: "PUBLIC", kubernetesVersions: ["1.35.10"], platform_access: { cidrs: ["198.51.100.9/32"], reason: "Configured for updates and checks." } }])

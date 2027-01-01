@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
+import { MAY_ALL } from "./may-all"
 
 // Block volumes of a managed cluster, on the production build: what the create form and the cluster page say when the
 // location has none, and turning them on for a cluster made without them. The session and the API are answered here.
@@ -31,6 +32,7 @@ async function serve(page: Page, blockVolumes: object | undefined, cluster: Clus
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: CORS })
     if (path === "/user") return ok({ id: "u-1", sub: "u-1", email: "pat@example.com" })
     if (path === "/project") return ok([{ id: "p1", name: "p1", status: "ENABLED", services: [at] }])
+    if (path === "/init/p1") return ok(MAY_ALL)
     if (path === "/project/p1") return ok({ id: "p1", name: "p1", status: "ENABLED", services: [at] })
     if (path === "/project/p1/service") {
       return ok([{ id: "svc", type: "CLOUD", provider: "kamaji", status: "PUBLIC", kubernetesVersions: ["1.35.10"], kubernetesPlatformVersion: "0.1.20", ...(blockVolumes ? { kubernetesBlockVolumes: blockVolumes } : {}) }])

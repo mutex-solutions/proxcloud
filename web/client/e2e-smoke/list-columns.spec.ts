@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
+import { MAY_ALL } from "./may-all"
 
 // Lists are tables of fixed columns: nothing in a cell may be drawn over the next one, at the narrowest width that
 // shows the table (narrower windows get cards). On the production build; the session and the API are answered here.
@@ -19,6 +20,7 @@ async function open(page: Page, path: string, provider: string, answers: Record<
     "/user": { id: "u-1", sub: "u-1", email: "pat@example.com" },
     "/project": [{ id: "p1", name: "p1", status: "ENABLED", services: [at] }],
     "/project/p1": { id: "p1", name: "p1", status: "ENABLED", services: [at] },
+    "/init/p1": MAY_ALL,
     "/project/p1/service": [{ id: "svc", type: "CLOUD", status: "PUBLIC", provider, kubernetesVersions: ["1.35.11"] }],
     "/project/p1/resource-types": [{ ...at, provider, resourceTypes: ["SERVER", "KUBERNETES_CLUSTER", "SHARE", "DNS_ZONE"] }],
     ...answers,

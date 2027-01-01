@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
+import { MAY_ALL } from "./may-all"
 
 // Several replicas of a control plane and of a database, on the production build: what the console says before the
 // click (price, no way back, what they do not protect from), and that nothing is sent until then. The session and the
@@ -27,6 +28,7 @@ async function serve(page: Page, service: object, row: { type: string; data: obj
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: CORS })
     if (path === "/user") return ok({ id: "u-1", sub: "u-1", email: "pat@example.com" })
     if (path === "/project") return ok([{ id: "p1", name: "p1", status: "ENABLED", services: [at] }])
+    if (path === "/init/p1") return ok(MAY_ALL)
     if (path === "/project/p1") return ok({ id: "p1", name: "p1", status: "ENABLED", services: [at] })
     if (path === "/project/p1/service") return ok([{ id: "svc", type: "CLOUD", status: "PUBLIC", ...service }])
     if (path === "/project/p1/resource-types") return ok([{ ...at, provider: (service as { provider: string }).provider, resourceTypes: [row.type] }])

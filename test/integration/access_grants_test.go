@@ -177,6 +177,11 @@ func TestAccessGrantLifetime(t *testing.T) {
 		with(`"expiresAt":"not a date"`), with(`"expiresAt":"2000-01-01T00:00:00Z"`), with(`"expires":"2035-01-01T00:00:00Z"`)} {
 		f.want("owner", "POST", path, body, 400)
 	}
+	for _, level := range []string{"metrics", "operate"} { // of a token, and of one server
+		for _, at := range []string{path, "/organizations/" + o + "/grants"} {
+			f.want("owner", "POST", at, grantBody("target", level), 400)
+		}
+	}
 	f.want("target", "GET", counts, "", 404)
 	end := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
 	body := with(`"expiresAt":"` + end.Format(time.RFC3339) + `"`)
@@ -243,7 +248,7 @@ func TestAccessGrantSwitchAndStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, at := range []string{orgPath, path} {
-		f.want("owner", "POST", at, "{}", 403)
+		f.want("owner", "POST", at, body, 403)
 		f.want("target", "GET", "/project/"+p+"/resources/counts", "", 200)
 		rows := f.listedGrants("owner", at, 1)
 		f.want("owner", "DELETE", at+"/"+rows[0].ID, "", 200)

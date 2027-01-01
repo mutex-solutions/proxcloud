@@ -1,5 +1,6 @@
 import { AxeBuilder } from "@axe-core/playwright"
 import { expect, test, type Page } from "@playwright/test"
+import { MAY_ALL } from "./may-all"
 
 // The installation media of a server on the production build. The session and the API are answered here. The project's
 // first location is "a"; the servers are of "b", so a page that asks its default provider is caught.
@@ -31,7 +32,7 @@ async function open(page: Page, server: object, { offered = true, refusal = "", 
     if (path === "/user") return ok({ id: "u-1", sub: "u-1", email: "pat@example.com" })
     if (path === "/project") return ok([project])
     if (path === "/project/p1") return ok(project)
-    if (path === "/init/p1") return ok({ id: "p1", menu: { items: { compute: { enabled: true } } }, features: { a: ["serverRebuild"], b: ["serverRebuild"] } })
+    if (path === "/init/p1") return ok({ ...MAY_ALL, id: "p1", menu: { items: { compute: { enabled: true } } }, features: { a: ["serverRebuild"], b: ["serverRebuild"] } })
     if (path === "/project/p1/resource-types") return ok(services.map((s) => ({ ...s, provider: "proxmox", resourceTypes: ["SERVER"] })))
     if (path === "/project/p1/media/capabilities") {
       return ok({ serviceId: service, installEnabled: offered, canManage, installHardware: offered ? [{ profile: "bios", compatible: false }] : [] })

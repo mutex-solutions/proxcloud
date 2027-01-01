@@ -66,6 +66,7 @@ func newAuthzFixture(t *testing.T) *authzFixture {
 	f.orgPolicy = org.NewPolicy(f.orgs)
 	f.orgSvc = org.NewService(f.orgs, f.billing, nil)
 	f.projSvc = project.NewService(f.projects, f.orgs, f.billing, users, platformconfig.NewRepo(db))
+	f.orgs.SetAccessSwitches(f.projSvc.AccessSwitches)
 	f.projPolicy = project.NewPolicy(f.orgPolicy)
 	orgH := org.NewHandler(f.orgSvc, f.orgPolicy, f.orgs, users, as)
 	orgH.SetProjectMemberAdder(f.projSvc)

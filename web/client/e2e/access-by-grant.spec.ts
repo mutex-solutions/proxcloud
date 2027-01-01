@@ -321,7 +321,8 @@ for (const [path, act, confirm] of [
   test(`${path}: an open confirmation cannot be sent after the level went down to Viewer`, async ({ page }) => {
     await page.clock.install()
     await page.goto(`${P}/${path}?as=editor`)
-    await page.getByRole("button", { name: /^Actions for| actions$/ }).last().click()
+    // The server of an installed app goes with its app and has no Delete.
+    await page.getByRole("button", { name: /^Actions for (?!team-wiki-server)| actions$/ }).last().click()
     await page.getByRole("menuitem", { name: act }).click()
     const dialog = page.getByRole("dialog")
     const button = dialog.getByRole("button", { name: confirm, exact: true })

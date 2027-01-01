@@ -51,6 +51,17 @@ test("an older API is not asked for shared servers from a project", async ({ pag
   expect(await calls(page, "GET /shared-servers")).toBe(0)
 })
 
+test("a project that the person may no longer read: the switcher still leads to the shared server", async ({ page }) => {
+  await page.addInitScript(() => {
+    ;(globalThis as Hooks).__mockFail = (call) => (/ \/(init\/prj-aurora|project\/prj-aurora\/init)$/.test(call) ? 403 : undefined)
+  })
+  await page.goto("/?as=shared-project")
+  await expect(page).toHaveURL(/\/p\/prj-aurora\/dashboard/)
+  await switcher(page).click()
+  await page.getByRole("menuitem", { name: "shop-web-01" }).click()
+  await expect(page.getByRole("main")).toContainText("Example Partner")
+})
+
 test("restart asks first, then the page looks every five seconds", async ({ page }) => {
   await page.clock.install()
   await page.goto(WEB)
