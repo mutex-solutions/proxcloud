@@ -570,7 +570,7 @@ func TestVaultRaftMemberRoom(t *testing.T) {
 	v := &VaultSpec{Enabled: true}
 	nodes := []map[string]any{node("a"), node("b")}
 	full := []map[string]any{pod("a", "1500m", "1Gi", "Running"), pod("b", "100m", "3Gi", "Running")}
-	if got := raftMemberProblem(v, nodes, full); !strings.Contains(got, "a has 500m and 3072 MiB, b has 1900m and 1024 MiB") {
+	if got := raftMemberProblem(v, nodes, full); !strings.Contains(got, "a has 500m and 3072 MiB (100m and 0 MiB missing), b has 1900m and 1024 MiB (0m and 256 MiB missing). 110m of CPU and 256 MiB of memory must also stay free") {
 		t.Error("no machine has both", got)
 	}
 	full[0]["status"] = map[string]any{"phase": "Succeeded"}
@@ -580,5 +580,22 @@ func TestVaultRaftMemberRoom(t *testing.T) {
 	nodes[0]["spec"] = map[string]any{"unschedulable": true}
 	if raftMemberProblem(v, nodes, full) == "" || raftMemberProblem(v, nodes[:1], nil) == "" {
 		t.Error("used a cordoned machine")
+	}
+
+	// The border: a voter with its edge (600m, 1280 MiB) and a pod of an update (110m, 256 MiB).
+	one := []map[string]any{node("a")}
+	if got := raftMemberProblem(v, one, []map[string]any{pod("a", "1290m", "2560Mi", "Running")}); got != "" {
+		t.Error("exact room", got)
+	}
+	for _, c := range [][3]string{{"1291m", "2560Mi", "a has 709m and 1536 MiB (1m and 0 MiB missing)"}, {"1290m", "2561Mi", "a has 710m and 1535 MiB (0m and 1 MiB missing)"}, {"1400m", "1Gi", "(110m and 0 MiB missing)"}} {
+		if got := raftMemberProblem(v, one, []map[string]any{pod("a", c[0], c[1], "Running")}); !strings.Contains(got, c[2]) || !strings.Contains(got, "must also stay free") {
+			t.Error(c, got)
+		}
+	}
+	// The room may be on another machine, also on one too small for a voter.
+	for _, other := range []string{"1890m", "1000m"} {
+		if got := raftMemberProblem(v, []map[string]any{node("a"), node("b")}, []map[string]any{pod("a", "1400m", "1Gi", "Running"), pod("b", other, "1Gi", "Running")}); got != "" {
+			t.Error("room on the other machine", other, got)
+		}
 	}
 }

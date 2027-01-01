@@ -55,7 +55,8 @@ func (j *VaultJobs) CheckVaultOnboardingSpace(ctx context.Context, in *Installat
 }
 
 // checkRaftRoom reads live whether each voter with an edge fits a system
-// machine. The room for its disk is checked by vaultDiskPreflight.
+// machine. Only an onboarding asks, before its voter starts: no restart, reshape
+// or restore of a Vault that runs is refused for it. The room for its disk is checked by vaultDiskPreflight.
 func checkRaftRoom(ctx context.Context, in *Installation, wl *kamajik8s.Client) error {
 	nodes, err := wl.ListNodes(ctx)
 	if err != nil {
@@ -90,38 +91,49 @@ func systemRoom(n map[string]any, pods []map[string]any) (cpu, memory int64, ok 
 }
 
 // raftMemberProblem says why no system machine takes the voter with its edge.
-// Three voters need such a machine on each of three hosts.
+// Three voters need such a machine on each of three hosts. Beside them one system
+// machine must keep the room that the platform's updates need (updateMilliCPU):
+// one with a voter, or one that no voter needs.
 func raftMemberProblem(v *VaultSpec, nodes, pods []map[string]any) string {
 	needCPU, needMemory := int64(vaultMemberMilliCPU+vaultEdgeMilliCPU), int64(vaultMemberMiB+vaultEdgeMiB+v.Native.memoryMiB())<<20
 	if v.Native != nil {
 		needCPU += vaultEdgeMilliCPU
 	}
-	var left []string
-	hosts := map[string]bool{}
+	var left, full []string // machines without room for a voter, and with room for a voter alone
+	hosts, fit, kept := map[string]bool{}, 0, false
 	for _, n := range nodes {
 		cpu, memory, ok := systemRoom(n, pods)
 		if !ok {
 			continue
 		}
+		alsoCPU, alsoMemory := int64(updateMilliCPU), int64(updateMiB)<<20
 		if cpu >= needCPU && memory >= needMemory {
-			if hosts[str(n, "metadata", "labels", storeZoneKey)] = true; len(hosts) == v.voters() {
-				return ""
-			}
-			continue
+			hosts[str(n, "metadata", "labels", storeZoneKey)] = true
+			fit++
+			alsoCPU, alsoMemory = alsoCPU+needCPU, alsoMemory+needMemory
+			full = append(full, roomLeft(n, cpu, memory, alsoCPU, alsoMemory>>20))
+		} else {
+			left = append(left, roomLeft(n, cpu, memory, needCPU, needMemory>>20))
 		}
-		left = append(left, fmt.Sprintf("%s has %dm and %d MiB", str(n, "metadata", "name"), max(cpu, 0), max(memory, 0)>>20))
+		kept = kept || cpu >= alsoCPU && memory >= alsoMemory
 	}
-	if v.threeVoters() {
+	enough := len(hosts) >= v.voters()
+	updates := fmt.Sprintf("%dm of CPU and %d MiB of memory must also stay free on one system machine: an update of the platform starts a new pod there before it stops the old one.", updateMilliCPU, updateMiB)
+	switch {
+	case enough && (kept || fit > v.voters()):
+		return ""
+	case enough:
+		return fmt.Sprintf("A voter and its edge fit, %dm of CPU and %d MiB of memory on one system machine. But %s Too little is left for both: %s. Add a system machine or give them more.", needCPU, needMemory>>20, updates, strings.Join(full, ", "))
+	case v.threeVoters():
 		problem := fmt.Sprintf("Each of the three voters with an edge requests %dm of CPU and %d MiB of memory on a system machine of its own Proxmox host. Hosts with such a machine that is Ready and takes pods: %d.", needCPU, needMemory>>20, len(hosts))
 		if len(left) != 0 {
 			problem += " Too little is left on the others: " + strings.Join(left, ", ") + "."
 		}
-		return problem
-	}
-	if len(left) == 0 {
+		return problem + " " + updates
+	case len(left) == 0:
 		return "No system machine of the platform cluster is Ready and takes pods."
 	}
-	return fmt.Sprintf("The voter and its edge request %dm of CPU and %d MiB of memory on one system machine, and %s left. Add a system machine or give them more.", needCPU, needMemory>>20, strings.Join(left, ", "))
+	return fmt.Sprintf("The voter and its edge request %dm of CPU and %d MiB of memory on one system machine, and too little is left: %s. %s Add a system machine or give them more.", needCPU, needMemory>>20, strings.Join(left, ", "), updates)
 }
 
 func observeVaultStore(ctx context.Context, in *Installation, wl vaultSpaceCluster) (VaultSpace, error) {

@@ -4326,7 +4326,8 @@ are several, `errors.details.problems`.
   target ends with that code and writes nothing, and `upgrade` is the way out. `unexpected_rollout: ...` blocks an upgrade
   whose settings have fewer machines than serve now, as those of a restored record can
   ([managed-services.md](managed-services.md#when-the-record-is-older-than-the-platform)), or change the size, boot store, node
-  image, sandbox DNS or nodes of a node group without an apply that has done it. `changes`, or `upgrade.changes`
+  image, sandbox DNS or nodes of a node group without an apply that has done it. `capacity_short: ...` in `upgrade.blocking` refuses an
+  upgrade that has not started when no `system` machine has room for a pod that it starts beside the running one. `changes`, or `upgrade.changes`
   when only the upgrade does it, holds `{cluster: "pc-platform", name: "etcd.members", from: "1", to: "3", class: "chart",
   stage: "workload-platform", impact, blocking}` while the run would give the tenants' etcd more members; what stands against it
   (no room, a certificate, a volume left over) is in `blocking` beside it as `etcd.members: ...`, which also says, without that row, that a member finds no
