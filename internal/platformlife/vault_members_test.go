@@ -311,6 +311,23 @@ func TestVaultThreeVoterRoom(t *testing.T) {
 	if raftMemberProblem(v, []map[string]any{a, b, node("c", "pve2", "4Gi")}, nil) == "" {
 		t.Error("two voters on one Proxmox host")
 	}
+	// The border: each machine has room for its voter and edge alone, and one of them or a fourth keeps 110m and 256 MiB more.
+	pods := func(cpu ...string) (out []map[string]any) {
+		for i, c := range cpu {
+			out = append(out, map[string]any{"spec": map[string]any{"nodeName": string(rune('a' + i)), "containers": []any{map[string]any{"resources": map[string]any{"requests": map[string]any{"cpu": c, "memory": "1Gi"}}}}}, "status": map[string]any{"phase": "Running"}})
+		}
+		return out
+	}
+	three := []map[string]any{a, b, c}
+	if got := raftMemberProblem(v, three, pods("1400m", "1400m", "1290m")); got != "" {
+		t.Error(got)
+	}
+	if got := raftMemberProblem(v, three, pods("1400m", "1400m", "1291m")); !strings.Contains(got, "must also stay free") || !strings.Contains(got, "c has 709m and 3072 MiB (1m and 0 MiB missing)") {
+		t.Error(got)
+	}
+	if got := raftMemberProblem(v, append(three, node("d", "pve3", "4Gi")), pods("1400m", "1400m", "1400m", "1890m")); got != "" {
+		t.Error(got)
+	}
 }
 
 func TestVaultFreshThreeVoters(t *testing.T) {

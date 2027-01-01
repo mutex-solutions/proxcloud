@@ -141,7 +141,8 @@ type Plan struct {
 // target is refused on a platform that runs newer charts than its record says (olderThanLive), as the run finds it
 // before it writes a chart. The upgrade stays on offer: it is the way
 // out, unless the settings would take machines away (takesAway) or change machines that no apply has made yet (unapplied),
-// which blocks every upgrade. A seed that does not answer within five seconds adds nothing: the run asks again. Of site only
+// which blocks every upgrade, or a system machine lacks the room for a pod that the upgrade starts (updateRoomProblem), which
+// blocks one that has not started. A seed that does not answer within five seconds adds nothing: the run asks again. Of site only
 // Portal and Imports are read, for the node templates; without them those are not compared.
 func (p *Plan) NeedRecord(ctx context.Context, in *Installation, sec *Secrets, site RollSite) {
 	b, ok := Lookup(p.Target.SHA256)
@@ -172,7 +173,7 @@ func (p *Plan) NeedRecord(ctx context.Context, in *Installation, sec *Secrets, s
 			images, _ = nodeTemplates(short, site, in, to.BOM)
 			done()
 		}
-		changed, _ := unapplied(ctx, seed, in, images)
+		changed, _ := unapplied(ctx, seed, in, images, in.Status.TargetBOM != nil && !hasMachines(u.Changes))
 		for _, why := range []string{takesAwayText(fewer), unappliedText(changed)} {
 			switch {
 			case why == "":
@@ -180,6 +181,11 @@ func (p *Plan) NeedRecord(ctx context.Context, in *Installation, sec *Secrets, s
 				p.Blocking = append(p.Blocking, CodeUnexpectedRollout+": "+why)
 			default:
 				u.refuse(CodeUnexpectedRollout + ": " + why)
+			}
+		}
+		if in.Status.TargetBOM == nil && wl != nil {
+			if why, err := in.readUpdateRoom(ctx, wl, u.Changes); err == nil && why != "" {
+				u.refuse(CodeCapacityShort + ": " + why)
 			}
 		}
 	}

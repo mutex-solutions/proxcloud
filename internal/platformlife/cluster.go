@@ -863,10 +863,24 @@ func (x *acq) rolloutGate(ctx context.Context, seed *kamajik8s.Client, a appOf, 
 	if rc := x.receipt(); x.from == nil || x.r.SkipRolloutGate || (step == 0 && rc.RolloutChecked) || (step > 0 && rc.RollChecked >= step) {
 		return nil
 	}
-	var newSandboxOwners []string
+	var newOwners []string // MachineDeployments this run builds: their templates are new by design
 	if st := x.in.Status.Sandbox; x.in.Spec.sandboxMode() == SandboxShared && (st == nil || st.BuiltAt == nil) {
 		for _, n := range x.in.Spec.Sandbox.Nodes {
-			newSandboxOwners = append(newSandboxOwners, ClusterName+"-"+SandboxGroup+"-"+n)
+			newOwners = append(newOwners, ClusterName+"-"+SandboxGroup+"-"+n)
+		}
+	}
+	if x.addsSystem() {
+		mds, err := seed.ListMachineDeployments(ctx, ClusterName, clusterSelector+","+nodeGroupLabel)
+		if err != nil && !kamajik8s.NotFound(err) {
+			return classify(CodeSeedAPIUnreachable, err)
+		}
+		for _, g := range x.in.Spec.platformCluster().NodeGroups {
+			for _, n := range g.Nodes {
+				name := ClusterName + "-" + g.Name + "-" + n
+				if g.Name == GroupSystem && !slices.ContainsFunc(mds, func(md map[string]any) bool { return str(md, "metadata", "name") == name }) {
+					newOwners = append(newOwners, name)
+				}
+			}
 		}
 	}
 	own := func(kind, name string) bool { // what this step replaces
@@ -880,7 +894,8 @@ func (x *acq) rolloutGate(ctx context.Context, seed *kamajik8s.Client, a appOf, 
 			// An upgrade that replaces no machine may still build the sandbox group the settings ask for and no run has
 			// built: its templates are new by design. Only templates of that group's MachineDeployments, and only until
 			// the group stood once (SandboxStatus.BuiltAt): after that a new template there is a machine replaced.
-			return slices.Contains(newSandboxOwners, base)
+			// So may one that has started add a system machine on a Proxmox node that has none (addsSystem).
+			return slices.Contains(newOwners, base)
 		}
 		return false
 	}
@@ -1328,8 +1343,8 @@ func takesAwayText(machines []string) string {
 // where it has no MachineDeployment, and one whose machine template is gone or has another size, store, node template or (the
 // sandboxes) DNS than the settings. More machines need no template: a MachineDeployment that is there takes them. images are
 // the node templates of the run (nodeTemplates; nil: not compared). The group of sandboxes is built by the run that finds it
-// in the settings.
-func unapplied(ctx context.Context, seed *kamajik8s.Client, in *Installation, images map[string]int) ([]string, error) {
+// in the settings. With addsSystem a group system on a Proxmox node where it has no MachineDeployment is let through.
+func unapplied(ctx context.Context, seed *kamajik8s.Client, in *Installation, images map[string]int, addsSystem bool) ([]string, error) {
 	if len(in.Spec.Clusters) == 0 {
 		return nil, nil
 	}
@@ -1359,7 +1374,9 @@ func unapplied(ctx context.Context, seed *kamajik8s.Client, in *Installation, im
 		for _, node := range g.Nodes {
 			md := named(mds, ClusterName+"-"+g.Name+"-"+node)
 			if md == nil {
-				out = append(out, g.Name+" on "+node+" (not built there yet)")
+				if g.Name != GroupSystem || !addsSystem {
+					out = append(out, g.Name+" on "+node+" (not built there yet)")
+				}
 				continue
 			}
 			name := str(md, "spec", "template", "spec", "infrastructureRef", "name")
@@ -1409,8 +1426,13 @@ func unappliedText(machines []string) string {
 		return ""
 	}
 	return fmt.Sprintf("The settings change machines, and no apply has done it yet: %s. An upgrade does not make this change. Press Apply this release before the upgrade, or set the groups "+
-		"and the node image back to what they were built with. When the upgrade has started already, set them back and save.", clip(strings.Join(machines, ", ")))
+		"and the node image back to what they were built with. When the upgrade has started already, set them back and save: it then takes only more machines, those of the group system on another Proxmox node too.", clip(strings.Join(machines, ", ")))
 }
+
+// addsSystem: an upgrade that has started builds the system machines that the settings have on one more Proxmox node. No
+// apply can make them any more, and without room on a system machine the upgrade would wait for ever (podUnplaced). Such a
+// machine replaces none. Not while a roll goes through the machines in its order.
+func (x *acq) addsSystem() bool { return x.from != nil && !x.run.Began && !x.rolls }
 
 // keepsMachines ends an upgrade that would (takesAway), or that finds machines the settings change (unapplied): in stage 1,
 // and right before stages 7 and 9 write the sizes, because the autoscaler of a platform whose record knows none may have
@@ -1447,7 +1469,7 @@ func (x *acq) keepsMachines(ctx context.Context) error {
 				return classify(CodeImageImportFailed, err)
 			}
 		}
-		if machines, err = unapplied(ctx, seed, x.in, images); err != nil {
+		if machines, err = unapplied(ctx, seed, x.in, images, x.addsSystem()); err != nil {
 			return err
 		}
 		why = unappliedText(machines)
@@ -2759,6 +2781,7 @@ func podWaiting(pod map[string]any) (reason, image string) {
 	return reason, ""
 }
 
+// Why the pods do not start: an image that cannot be pulled, else a pod that no machine takes (podUnplaced).
 // A short, optional read on the cluster the component runs on. A failed read leaves the wait unchanged.
 func podPullHint(ctx context.Context, target *kamajik8s.Client, ns, selector string) string {
 	short, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -2767,10 +2790,12 @@ func podPullHint(ctx context.Context, target *kamajik8s.Client, ns, selector str
 	if err != nil {
 		return ""
 	}
+	unplaced := ""
 	for _, pod := range pods {
 		if deleting(pod) {
 			continue
 		}
+		unplaced = cmp.Or(unplaced, podUnplaced(pod))
 		if why, image := podWaiting(pod); pullError(why) {
 			where := ns + "/" + str(pod, "metadata", "name")
 			if node := str(pod, "spec", "nodeName"); node != "" {
@@ -2779,7 +2804,7 @@ func podPullHint(ctx context.Context, target *kamajik8s.Client, ns, selector str
 			return fmt.Sprintf(" Pod %s cannot pull %s (%s).", where, cmp.Or(image, "its image"), why)
 		}
 	}
-	return ""
+	return unplaced
 }
 
 // Use the release label, not the whole namespace: Kamaji shares one with etcd and CNPG with its backup plugin.
@@ -2806,6 +2831,8 @@ func componentPullHint(ctx context.Context, target *kamajik8s.Client, c Componen
 		}
 	case FeatureRegistry:
 		selector = "app=proxcloud-registry"
+	case FeatureVault:
+		selector = "app in (proxcloud-vault,proxcloud-vault-ha,proxcloud-vault-edge,proxcloud-vault-ha-edge,proxcloud-vault-native)"
 	case FeatureSandbox:
 		// template-prepull has its own checks and may let the wave pass (sandboxPrepullHint).
 		if hint := podPullHint(ctx, target, "agent-sandbox-system", "app=agent-sandbox-controller"); hint != "" {

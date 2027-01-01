@@ -370,7 +370,7 @@ func TestUnappliedMachinesHoldAnUpgrade(t *testing.T) {
 		_, in, _ := p.state.snapshot()
 		shared(in, &now)
 		in.Spec.Sandbox.DNS = dns
-		if got, err := unapplied(t.Context(), seed, in, map[string]int{"pve1": 101, "pve2": 101, "pve3": 101}); err != nil || len(got) != min(len(want), 1) || !strings.Contains(strings.Join(got, ""), want) {
+		if got, err := unapplied(t.Context(), seed, in, map[string]int{"pve1": 101, "pve2": 101, "pve3": 101}, false); err != nil || len(got) != min(len(want), 1) || !strings.Contains(strings.Join(got, ""), want) {
 			t.Errorf("sandbox DNS %v: %q %v", dns, got, err)
 		}
 	}

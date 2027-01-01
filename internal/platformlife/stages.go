@@ -80,6 +80,9 @@ func (x *acq) validate(ctx context.Context) error {
 		if err := x.keepsMachines(ctx); err != nil {
 			return err
 		}
+		if err := x.roomForUpdates(ctx); err != nil {
+			return err
+		}
 		if err := x.autoscaleChecks(ctx); err != nil {
 			return err
 		}
