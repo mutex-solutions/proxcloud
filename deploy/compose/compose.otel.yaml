@@ -1,0 +1,5 @@
+# Optional OTLP trace export. Only the API needs the collector settings.
+services:
+  api:
+    env_file:
+      - otel.env  # mode 0600; OTEL_EXPORTER_OTLP_ENDPOINT and optional headers, sampler and CA

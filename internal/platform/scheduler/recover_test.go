@@ -10,10 +10,12 @@ import (
 // billing doc froze every midnight job in prod.
 func TestRunRecoveredSwallowsPanic(t *testing.T) {
 	ran := false
-	runRecovered(context.Background(), "boom", func(context.Context) {
+	if !runRecovered(context.Background(), "boom", func(context.Context) {
 		ran = true
 		panic("job blew up")
-	})
+	}) {
+		t.Fatal("the panic was not reported")
+	}
 	if !ran {
 		t.Fatal("fn did not run")
 	}

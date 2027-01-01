@@ -15,13 +15,19 @@ import (
 
 // One budget per service/project per portal replica, not per user, key,
 // namespace generation, or operation. Do not allocate for unverified IDs.
-type vaultRates struct {
+type vaultRates struct{ requestRates }
+
+func (v *vaultRates) allow(id string, now time.Time) bool {
+	return v.take(id, now, 20, 20, 0)
+}
+
+type requestRates struct {
 	mu      sync.Mutex
 	buckets map[string]*rate.Limiter
 	swept   time.Time
 }
 
-func (v *vaultRates) allow(id string, now time.Time) bool {
+func (v *requestRates) take(id string, now time.Time, limit rate.Limit, burst, maxKeys int) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.buckets == nil {
@@ -32,7 +38,10 @@ func (v *vaultRates) allow(id string, now time.Time) bool {
 		v.swept = now
 	}
 	if v.buckets[id] == nil {
-		v.buckets[id] = rate.NewLimiter(20, 20)
+		if maxKeys > 0 && len(v.buckets) >= maxKeys {
+			return false
+		}
+		v.buckets[id] = rate.NewLimiter(limit, burst)
 	}
 	return v.buckets[id].AllowN(now, 1)
 }

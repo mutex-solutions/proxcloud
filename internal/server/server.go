@@ -4,16 +4,23 @@
 package server
 
 import (
+	"bufio"
 	"log/slog"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/felixge/httpsnoop"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mutex-solutions/proxcloud/internal/health"
+	"github.com/mutex-solutions/proxcloud/internal/observability"
 	"github.com/mutex-solutions/proxcloud/internal/platform/account"
 	"github.com/mutex-solutions/proxcloud/internal/platform/admin"
 	"github.com/mutex-solutions/proxcloud/internal/platform/adminapi"
@@ -56,28 +63,106 @@ func redactPath(p string) string {
 func requestLogger(log *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 			start := time.Now()
-			defer func() {
-				path := redactPath(r.URL.Path)
-				if path == "/vault" {
-					// Request IDs may come from the caller. Do not log them or
-					// reveal value lengths through the access log.
-					log.Info("request", "path", path, "status", ww.Status())
+			m := observability.Current()
+			via := "http"
+			dispatch := auth.IsMCPDispatch(r.Context())
+			if dispatch {
+				via = "mcp"
+			} else if m != nil {
+				m.InFlight(1)
+				defer m.InFlight(-1)
+			}
+			var span trace.Span
+			ctx := r.Context()
+			if dispatch {
+				// Internal dispatch keeps the actual /mcp parent, never a caller header.
+				ctx, span = observability.Start(ctx, "MCP dispatch", trace.WithSpanKind(trace.SpanKindInternal))
+			} else {
+				ctx, span = observability.Start(ctx, "API request", trace.WithNewRoot(), trace.WithSpanKind(trace.SpanKindServer))
+			}
+			if span.SpanContext().IsValid() {
+				r = r.WithContext(ctx)
+			}
+			var traceID string
+			finish := func(status int) {
+				if !span.IsRecording() {
 					return
 				}
-				log.Info("request",
-					"method", r.Method,
-					"path", path,
-					"status", ww.Status(),
-					"bytes", ww.BytesWritten(),
-					"ms", time.Since(start).Milliseconds(),
-					"reqid", middleware.GetReqID(r.Context()),
-				)
+				method, route := observability.HTTPMethod(r.Method), requestRoute(r)
+				if status == 0 {
+					status = http.StatusOK
+				}
+				span.SetName(method + " " + route)
+				span.SetAttributes(attribute.String("http.request.method", method), attribute.String("http.route", route),
+					attribute.Int("http.response.status_code", status))
+				if status >= 500 {
+					span.SetStatus(codes.Error, "")
+				}
+				span.End()
+			}
+			if span.IsRecording() {
+				traceID = span.SpanContext().TraceID().String()
+				// Wrap beneath Chi so implicit headers from Write, Flush and ReadFrom
+				// pass the same hook. Keep all optional writer interfaces intact.
+				w = httpsnoop.Wrap(w, httpsnoop.Hooks{
+					WriteHeader: func(write httpsnoop.WriteHeaderFunc) httpsnoop.WriteHeaderFunc {
+						return func(status int) {
+							write(status)
+							if status == http.StatusSwitchingProtocols || status >= 200 && eventStream(w) {
+								finish(status)
+							}
+						}
+					},
+					// ReverseProxy writes the 101 directly to the hijacked connection.
+					Hijack: func(hijack httpsnoop.HijackFunc) httpsnoop.HijackFunc {
+						return func() (net.Conn, *bufio.ReadWriter, error) {
+							conn, rw, err := hijack()
+							if err == nil {
+								finish(http.StatusSwitchingProtocols)
+							}
+							return conn, rw, err
+						}
+					},
+				})
+			}
+			ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+			defer func() {
+				finish(ww.Status())
+				if m != nil {
+					m.ObserveHTTP(r.Method, requestRoute(r), ww.Status(), via, time.Since(start), eventStream(ww))
+				}
+				path := redactPath(r.URL.Path)
+				fields := []any{"path", path, "status", ww.Status()}
+				if path != "/vault" {
+					// Vault logs omit caller-supplied request IDs and value lengths.
+					fields = []any{"method", r.Method, "path", path, "status", ww.Status(), "bytes", ww.BytesWritten(),
+						"ms", time.Since(start).Milliseconds(), "reqid", middleware.GetReqID(r.Context())}
+				}
+				if traceID != "" {
+					fields = append(fields, "traceId", traceID)
+				}
+				log.Info("request", fields...)
 			}()
 			next.ServeHTTP(ww, r)
 		})
 	}
+}
+
+func requestRoute(r *http.Request) string {
+	rc := chi.RouteContext(r.Context())
+	route := rc.RoutePattern()
+	// Chi clears the wildcard when entering a mount. With no matching child,
+	// only the mount remains; a real wildcard handler keeps its value.
+	if route == "" || strings.HasSuffix(route, "/*") && rc.URLParam("*") == "" {
+		return "none"
+	}
+	return route
+}
+
+func eventStream(w http.ResponseWriter) bool {
+	media, _, _ := strings.Cut(w.Header().Get("Content-Type"), ";")
+	return strings.EqualFold(strings.TrimSpace(media), "text/event-stream")
 }
 
 // exposeRequestID returns the request id as a response header, so httpx.WriteError can log an
@@ -94,7 +179,7 @@ func exposeRequestID(next http.Handler) http.Handler {
 // client checks "at least N" once instead of guessing from a release name, which a project token cannot read.
 const (
 	apiLevelHeader = "X-Proxcloud-Api-Level"
-	apiLevel       = "10"
+	apiLevel       = "11"
 )
 
 // exposeAPILevel sets apiLevelHeader for a caller the authenticator let through as somebody. It runs after

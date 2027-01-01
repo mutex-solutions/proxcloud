@@ -26,3 +26,5 @@ const defaults: ProxCloudConfig = {
 }
 
 export const config: ProxCloudConfig = { ...defaults, ...(window.__PROXCLOUD__ ?? {}) }
+// Every request appends "/path": an address set with a slash at its end would ask for "//path", which the API does not know.
+config.apiUrl = config.apiUrl.replace(/\/+$/, "")

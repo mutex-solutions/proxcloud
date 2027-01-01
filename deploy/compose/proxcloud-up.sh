@@ -156,6 +156,12 @@ is_ipv4() { # four numbers of 0-255, no leading zero, not 0.0.0.0: Docker publis
 }
 is_bool() { [ "$1" = true ] || [ "$1" = false ]; }
 
+check_metrics_address() { # The overlay requires the address. Refuse wildcard publishing even on upgrade.
+  local address
+  address="$(env_get METRICS_ADDRESS)"
+  [ -z "$address" ] || is_ipv4 "$address" || die "invalid METRICS_ADDRESS in .env (use a private IPv4 address of this host)"
+}
+
 # Up to v0.6.0 the API also mounts its unauthenticated job triggers (POST /debug/...) on the
 # management port whenever the scheduler is on; later releases only with PROXCLOUD_JOBS_DEBUG_TRIGGERS,
 # which this stack never sets. An -rc.N counts as its release.
@@ -323,6 +329,7 @@ compose() {
   local drop=(-u COMPOSE_FILE -u COMPOSE_ENV_FILES -u ACME_CA_SERVER -u TEMPLATE_UPDATES_VM_ENABLED
     -u JOBS_SCHEDULER_ENABLED -u JOBS_MAINTENANCE_ENABLED -u PLATFORM_ENABLED -u CLUSTER_GATEWAY_ADDRESS -u ACME_DNS_DISABLE_ANS_CHECKS
     -u CERTIFICATES_LETSENCRYPT -u CERTIFICATES_TEST_DIRECTORY -u MIGRATION_ISO_DIR \
+    -u METRICS_ADDRESS -u METRICS_TLS_DIR -u PROJECT_METRICS_ENABLED \
     -u VAULT_CONTINUITY_DIR -u VAULT_CONTINUITY_DOMAIN -u VAULT_NATIVE_ADDRESS -u VAULT_NATIVE_TLS_DIR -u VAULT_OIDC_CLIENT_SECRET -u VAULT_OIDC_CA_FILE \
     -u VAULT_METERING_ENABLED -u S3_PERIOD_POSTING_ENABLED -u ISO_STAGING_DIR -u METAL_SITE_DIR -u METAL_ORDER_ENABLED \
     -u METAL_DELIVERY_ENABLED -u METAL_PROFILES_ENABLED -u METAL_WORKER_CHECK_ENABLED -u METAL_WORKER_INTENT_ENABLED \
@@ -684,6 +691,7 @@ cmd_install() {
       check_own_address "$CLUSTER_GATEWAY"
     fi
   fi
+  check_metrics_address
   value="$(env_get VAULT_NATIVE_ADDRESS)" # written by hand (compose.vault-native.yaml)
   [ -z "$value" ] || is_ipv4 "$value" || die "invalid VAULT_NATIVE_ADDRESS '$value' in .env (a private IPv4 address of this host, for example 10.20.0.5)"
   if [ -n "$previous_gateway" ] && [ "$CLUSTER_GATEWAY" != "$previous_gateway" ]; then
@@ -971,6 +979,7 @@ cmd_upgrade() {
   is_version "$version" || die "invalid version '$version' $BAD_VERSION"
   warn_dev_version "$version"
   load_env
+  check_metrics_address
   current="$(env_get PROXCLOUD_VERSION)"
   [ "$(env_get JOBS_SCHEDULER_ENABLED)" != true ] || check_scheduler_release "$version"
   [ "$(env_get PLATFORM_ENABLED)" != true ] || check_managed_release "$version"

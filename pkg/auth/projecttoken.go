@@ -56,10 +56,11 @@ func (a *Authenticator) projectToken(w http.ResponseWriter, r *http.Request, raw
 	if !mcp {
 		match := chi.NewRouteContext()
 		target, key := projectTokenRoute(r, match)
+		token.ScrapeRequest = r.Method == http.MethodGet && match.RoutePattern() == "/api/v1/project/{id}/metrics"
 		d := rbac.Decide(rbac.Facts{Token: &token, Project: &rbac.ProjectFacts{ID: target}}, key)
 		if !d.WithinToken {
 			switch {
-			case target != "" && d.Code == rbac.CodeNotMember:
+			case target != "" && d.Code == rbac.CodeNotMember && (token.Level != "metrics" || target != token.ProjectID):
 				httpx.WriteError(w, httpx.NotFound(fmt.Sprintf("The project with id %s was not found. ", target)))
 			case match.RoutePattern() == "/api/v1/events/{projectId}":
 				http.Error(w, "", http.StatusForbidden) // the stream's nonmember response
@@ -104,7 +105,7 @@ func projectTokenRoute(r *http.Request, match *chi.Context) (string, string) {
 	}
 	id := match.URLParam("id")
 	switch r.Method + " " + suffix {
-	case "GET /resources/counts", "GET /resource-types", "GET /quota-usage", "GET /gpu-capacity", "GET /public-networks",
+	case "GET /metrics", "GET /resources/counts", "GET /resource-types", "GET /quota-usage", "GET /gpu-capacity", "GET /public-networks",
 		"GET /apps", "GET /apps/{rid}",
 		"GET /certificates", "GET /certificates/{certId}", "GET /certificate-options", "GET /dns-credentials", "GET /dns-names",
 		"GET /functions", "GET /functions/{fn}", "GET /functions/{fn}/deployments", "GET /functions/{fn}/logs",

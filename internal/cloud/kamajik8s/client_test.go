@@ -21,7 +21,29 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/observability"
 )
+
+func TestKubernetesUpstreamMetrics(t *testing.T) {
+	m := observability.NewMetrics("test")
+	defer observability.Use(observability.Current())
+	observability.Use(m)
+	c := testServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "response-canary", 503)
+	})
+	if _, err := c.GetNamespace(t.Context(), "namespace-canary"); err == nil {
+		t.Fatal("upstream error lost")
+	}
+	token := strings.Repeat("t", 32)
+	r := httptest.NewRequest("GET", "/metrics", nil)
+	r.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	m.Handler(token).ServeHTTP(w, r)
+	if body := w.Body.String(); strings.Contains(body, "canary") || !strings.Contains(body, `proxcloud_upstream_request_duration_seconds_count{outcome="5xx",system="kubernetes"} 1`+"\n") {
+		t.Fatal("want one 5xx and no request or response data")
+	}
+}
 
 // testServer spins a TLS fake apiserver and returns a Client whose kubeconfig trusts it
 // (token auth). handler sees every request after the auth assert.

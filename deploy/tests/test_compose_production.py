@@ -147,8 +147,8 @@ class Install:
         tmp = tempfile.TemporaryDirectory(prefix="pc-compose-test-")
         test.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name) / "compose"
-        shutil.copytree(COMPOSE, self.dir, ignore=shutil.ignore_patterns(".env*", "cf-token", "operator-password", "backups",
-                                                                         "portal-ca.*", "traefik-tls"))
+        shutil.copytree(COMPOSE, self.dir, ignore=shutil.ignore_patterns(".env*", "metrics.env", "otel.env", "cf-token",
+                                                                         "operator-password", "backups", "portal-ca.*", "traefik-tls"))
         self.theme = Path(tmp.name) / "charts/proxcloud/files/keycloak-theme"  # compose.yaml mounts it from beside itself
         shutil.copytree(CHART / "files/keycloak-theme", self.theme)
         self.log = Path(tmp.name) / "docker.log"
@@ -1016,7 +1016,7 @@ class ScriptDryRunTests(unittest.TestCase):
                 self.assertEqual('choose "On an ISO" in Platform setup -> Network' in result.stdout, mode == "internal")
                 self.check_compose_model(install, mode, values)
 
-    def compose_model(self, install, mode):
+    def compose_model(self, install, mode, error=None):
         """The model Compose builds from the dry run's preview; None without the Compose plugin."""
         if not shutil.which("docker") or subprocess.run(["docker", "compose", "version"], capture_output=True).returncode:
             if os.environ.get("CI"):
@@ -1026,9 +1026,84 @@ class ScriptDryRunTests(unittest.TestCase):
         result = subprocess.run(["docker", "compose", "--env-file", DRY, "--profile", mode, "--profile", "setup",
                                  "config", "--format", "json"],
                                 cwd=install.dir, capture_output=True, text=True, timeout=60,
-                                env={k: v for k, v in os.environ.items() if not k.startswith(("COMPOSE_", "PROXCLOUD_"))})
+                                env={k: v for k, v in os.environ.items() if not k.startswith(("COMPOSE_", "PROXCLOUD_", "METRICS_", "PROJECT_METRICS_"))})
+        if error:
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(error, result.stderr)
+            return
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
+
+    def test_monitoring_overlays_survive_install_and_upgrade(self):
+        install = Install(self)
+        base = (*BASE, "--tls", "internal")
+        self.assertEqual(install.install(*base).returncode, 0)
+        install.adopt()
+        env = install.dir / ".env"
+        original = env.read_text()
+        address = "METRICS_ADDRESS=192.0.2.7\n"
+        directory = "METRICS_TLS_DIR=/mnt/metrics-tls\n"
+        endpoint = "https://collector.example.org:4318"
+        for name, line in (("metrics.env", "PROXCLOUD_METRICS_TOKEN=" + "x" * 32), ("otel.env", "OTEL_EXPORTER_OTLP_ENDPOINT=" + endpoint)):
+            path = install.dir / name
+            path.touch(mode=0o600)
+            path.write_text(line + "\n")
+        for metrics, otel, project in ((False, False, False), (True, False, False), (False, True, False),
+                                       (False, False, True), (True, True, True)):
+            with self.subTest(metrics=metrics, otel=otel, project=project):
+                files = "compose.yaml" + (":compose.metrics.yaml" if metrics else "") + (":compose.otel.yaml" if otel else "")
+                env.write_text(original.replace("COMPOSE_FILE=compose.yaml\n", f"COMPOSE_FILE={files}\n") +
+                               (address + directory if metrics else "") + ("PROJECT_METRICS_ENABLED=true\n" if project else ""))
+                for args in (("install", "--dry-run", *base), ("upgrade", "v9.9.9", "--dry-run")):
+                    result = install.run(*args)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(read_env(install.dir)["COMPOSE_FILE"], files)
+                    self.assertNotIn("x" * 32, result.stdout + result.stderr + (install.dir / DRY).read_text())
+                    install.adopt()
+                model = self.compose_model(install, "internal")
+                if model is None:
+                    continue
+                api = model["services"]["api"]
+                settings = api["environment"]
+                self.assertEqual(settings["PROXCLOUD_PROJECT_METRICS_ENABLED"], str(project).lower())
+                self.assertEqual(settings.get("OTEL_EXPORTER_OTLP_ENDPOINT"), endpoint if otel else None)
+                self.assertEqual(api["labels"]["traefik.http.services.api.loadbalancer.server.port"], "8080")
+                self.assertNotIn("9464", str(api["labels"]))
+                for name, service in model["services"].items():
+                    if name != "api":
+                        self.assertNotRegex(str(service), "PROXCLOUD_(PROJECT_)?METRICS_|OTEL_EXPORTER_|/etc/proxcloud/metrics")
+                if not metrics:
+                    self.assertFalse(api.get("ports"))
+                    self.assertFalse(any(k.startswith("PROXCLOUD_METRICS_") for k in settings))
+                    continue
+                port, = api["ports"]
+                self.assertEqual((port["host_ip"], str(port["published"]), port["target"]), ("192.0.2.7", "9464", 9464))
+                mount, = api["volumes"]
+                self.assertEqual((mount["source"], mount["read_only"], mount["bind"].get("create_host_path", False)),
+                                 ("/mnt/metrics-tls", True, False))
+                self.assertEqual(settings["PROXCLOUD_METRICS_ADDR"], ":9464")
+                self.assertEqual(settings["PROXCLOUD_METRICS_TOKEN"], "x" * 32)
+                self.assertEqual(settings["PROXCLOUD_METRICS_TLS_CERT"], mount["target"] + "/tls.crt")
+                self.assertEqual(settings["PROXCLOUD_METRICS_TLS_KEY"], mount["target"] + "/tls.key")
+
+        env.write_text(env.read_text().replace(address, "METRICS_ADDRESS=0.0.0.0\n"))
+        for args in (("install", "--dry-run", *base), ("upgrade", "v9.9.9", "--dry-run")):
+            result = install.run(*args)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("invalid METRICS_ADDRESS", result.stderr)
+
+    def test_monitoring_overlays_require_their_inputs(self):
+        install = Install(self)
+        self.assertEqual(install.install(*BASE, "--tls", "internal").returncode, 0)
+        env = install.dir / DRY
+        base = env.read_text()
+        address = "METRICS_ADDRESS=192.0.2.7\n"
+        directory = "METRICS_TLS_DIR=/mnt/metrics-tls\n"
+        for name, lines, missing in (("metrics", directory, "METRICS_ADDRESS"), ("metrics", address, "METRICS_TLS_DIR"),
+                                     ("metrics", address + directory, "metrics.env"), ("otel", "", "otel.env")):
+            with self.subTest(missing=missing):
+                env.write_text(base.replace("COMPOSE_FILE=compose.yaml\n", f"COMPOSE_FILE=compose.yaml:compose.{name}.yaml\n") + lines)
+                self.compose_model(install, "internal", error=missing)
 
     def test_vault_mount_and_native_listener_are_independent_opt_ins(self):
         install = Install(self)

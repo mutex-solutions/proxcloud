@@ -21,6 +21,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
+	"github.com/mutex-solutions/proxcloud/internal/platform/scheduler"
 )
 
 const (
@@ -35,6 +36,12 @@ const (
 	orphanIPGrace    = 2 * time.Minute
 	taskEventsAudit  = "VM_TASK"
 	resourceProvider = "EXTERNAL_SERVICE"
+	// serverUseLimit and serverUseTimeout bound what the project metrics may add to a pass.
+	serverUseLimit   = 20_000
+	serverUseTimeout = 5 * time.Second
+	// serverUseHeadroom is what the save leaves before the next pass is due, for the release of the job's lock and for
+	// the clocks of the replicas.
+	serverUseHeadroom = 5 * time.Second
 )
 
 // PublicIPLister lists a project's public-IP allocations on a service.
@@ -61,11 +68,18 @@ func (j *Job) WithPublicIPInventory(r *project.PublicIPRepo) *Job {
 // WithAudit wires the system audit trail of the sampler and the poller (nil = none).
 func (j *Job) WithAudit(a *audit.Service) *Job { j.audit = a; return j }
 
-// proxmoxTargets lists the enabled proxmox providers with their enabled projects.
-func (j *Job) proxmoxTargets(ctx context.Context) ([]externalservice.ExternalService, []project.Project, error) {
+// WithServerUse hands save, once at the end of each state pass, the CPU, memory and uptime of the running servers the pass
+// proved (nil = off).
+func (j *Job) WithServerUse(save func(context.Context, []cloud.ServerUse) error) *Job {
+	j.saveUse = save
+	return j
+}
+
+// meteredProviders lists the proxmox providers the sampler reads: enabled, with compute on in their region.
+func (j *Job) meteredProviders(ctx context.Context) ([]externalservice.ExternalService, error) {
 	services, err := j.services.ListByType(ctx, externalservice.TypeCloud)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	out := services[:0]
 	for i := range services {
@@ -74,8 +88,17 @@ func (j *Job) proxmoxTargets(ctx context.Context) ([]externalservice.ExternalSer
 			out = append(out, *es)
 		}
 	}
+	return out, nil
+}
+
+// proxmoxTargets lists the metered proxmox providers with the enabled projects.
+func (j *Job) proxmoxTargets(ctx context.Context) ([]externalservice.ExternalService, []project.Project, error) {
+	services, err := j.meteredProviders(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
 	projects, err := j.projects.AllEnabled(ctx)
-	return out, projects, err
+	return services, projects, err
 }
 
 // RunPVEState is the fleet-wide sampler: SERVER, IMAGE and FLOATING_IP rows of every project, off
@@ -87,11 +110,47 @@ func (j *Job) RunPVEState(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	total := 0
+	var use []cloud.ServerUse
 	for i := range services {
 		j.checkTenantPath(ctx, &services[i])
-		total += j.samplePVE(ctx, &services[i], projects)
+		total += j.samplePVE(ctx, &services[i], projects, &use)
 	}
-	return total, j.meterDisabled(ctx, projects)
+	err = j.meterDisabled(ctx, projects)
+	j.saveServerUse(ctx, use) // after every heartbeat: nothing it does or fails to do reaches the metering
+	return total, err
+}
+
+// addServerUse adds what read answers, up to one sample over serverUseLimit. That one tells saveServerUse that there were
+// more, and from then on no project is read.
+func addServerUse(use []cloud.ServerUse, read func() []cloud.ServerUse, serviceID string, at time.Time) []cloud.ServerUse {
+	if len(use) > serverUseLimit {
+		return use
+	}
+	more := read()
+	for _, u := range more[:min(len(more), serverUseLimit+1-len(use))] {
+		u.ServiceID, u.At = serviceID, at
+		use = append(use, u)
+	}
+	return use
+}
+
+// saveServerUse stores the figures of a pass for the project scrapes. A pass without any saves too: that prunes the old ones.
+// The job's lock is still held, so the save ends before the next pass wants it. After a pass that leaves no time for it the
+// context is over from the start and nothing is saved.
+func (j *Job) saveServerUse(ctx context.Context, use []cloud.ServerUse) {
+	if j.saveUse == nil {
+		return
+	}
+	if len(use) > serverUseLimit {
+		j.log.Warn("syncjob: too many running servers for the project metrics, the rest has no CPU and memory figures", "limit", serverUseLimit)
+		use = use[:serverUseLimit]
+	}
+	now := j.now()
+	ctx, cancel := context.WithTimeout(ctx, min(serverUseTimeout, scheduler.Next(scheduler.PVEStateSyncSpec, now).Sub(now)-serverUseHeadroom))
+	defer cancel()
+	if err := j.saveUse(ctx, use); err != nil {
+		j.log.Warn("syncjob: the CPU and memory figures of the servers are not saved; metering is not affected", "err", err)
+	}
 }
 
 // meterDisabled keeps the heartbeat of each disabled Proxmox provider. It is not sampled, and the charge bills it at its
@@ -118,7 +177,7 @@ func (j *Job) meterDisabled(ctx context.Context, projects []project.Project) err
 	return nil
 }
 
-func (j *Job) samplePVE(ctx context.Context, es *externalservice.ExternalService, projects []project.Project) int {
+func (j *Job) samplePVE(ctx context.Context, es *externalservice.ExternalService, projects []project.Project, use *[]cloud.ServerUse) int {
 	// The pass's inventories and observation read each VM's config and each permission path once.
 	ctx = pve.WithPassReads(ctx)
 	observation := j.beginIncidents(ctx, es)  // DB epoch BEFORE any external GET
@@ -180,6 +239,8 @@ func (j *Job) samplePVE(ctx context.Context, es *externalservice.ExternalService
 				}
 				markInventoryFailure(ctx, es.ID, p.ID)
 				j.log.Warn("syncjob: VM inventory unverified; retaining rows and allocations, repair provider visibility", "project", p.ID, "serviceId", es.ID, "type", prov.Type(), "err", err)
+			} else if j.saveUse != nil && prov.Type() == cloud.TypeServer {
+				*use = addServerUse(*use, serverProvider.Use, es.ID, now)
 			}
 			count += st.Created + st.Updated + st.Deleted
 		}

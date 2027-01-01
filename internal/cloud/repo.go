@@ -656,6 +656,14 @@ func (r *Repo) FindAllByUserID(ctx context.Context, userID string) ([]CloudResou
 	return r.findAll(ctx, pgdoc.M{"userId": userID})
 }
 
+// ProjectMetricRows bounds a scrape in the database, before decoding any resource data.
+func (r *Repo) ProjectMetricRows(ctx context.Context, projectID string, limit int64) ([]CloudResource, error) {
+	filter := pgdoc.M{"projectId": projectID, "type": pgdoc.M{"$in": []string{TypeServer, TypeDatabaseCluster, TypeKubernetesCluster, TypeLoadBalancer}}}
+	var rows []CloudResource
+	err := r.resources.Find(ctx, filter, &rows, pgdoc.Sort(pgdoc.Asc("_id")), pgdoc.Limit(limit))
+	return rows, err
+}
+
 // ListByProjectAndType excludes services in other locations before taking a page. A missing serviceId matches $nin.
 func (r *Repo) ListByProjectAndType(ctx context.Context, projectID, resourceType string, elsewhere []string, p paging.Params) ([]CloudResource, *string, *string, error) {
 	filter := pgdoc.M{"projectId": projectID}

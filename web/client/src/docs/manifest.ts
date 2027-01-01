@@ -1,6 +1,7 @@
 // Docs sidebar manifest. Each page maps to src/docs/content/<slug>.md.
 // Slugs mirror the public URL: /docs/<slug>. Titles are sentence case (design-system).
-export type DocPage = { slug: string; title: string }
+// needs: the site setting (useSiteConfig) without which a guide is hidden, with every line of another guide that links to it.
+export type DocPage = { slug: string; title: string; needs?: "projectMetrics" }
 export type DocSection = { title: string; pages: DocPage[] }
 
 export const docsTitle = "ProxCloud docs"
@@ -29,6 +30,7 @@ export const sections: DocSection[] = [
       { slug: "guides/dns", title: "DNS zones" },
       { slug: "guides/team-members", title: "Teammates & invitations" },
       { slug: "guides/project-access-tokens", title: "Project access tokens" },
+      { slug: "guides/project-metrics", title: "Project metrics for Prometheus", needs: "projectMetrics" },
       { slug: "guides/savings-plans", title: "Savings plans" },
       { slug: "guides/ai-agents", title: "AI agent access (MCP)" },
       { slug: "guides/sandboxes", title: "Sandboxes" },

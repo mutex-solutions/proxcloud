@@ -20,6 +20,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/observability"
 )
 
 // API paths for the kinds this client touches. Group/version pins:
@@ -211,12 +213,15 @@ func (c *Client) sendDecoded(ctx context.Context, method, path string, query url
 			req.Header.Add(k, v)
 		}
 	}
+	_, finish := observability.Upstream(ctx, "kubernetes", method)
 	res, err := c.http.Do(req)
 	if err != nil {
+		finish(0, err)
 		return nil, 0, fmt.Errorf("%w: %w", ErrUnreachable, err)
 	}
 	defer res.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(res.Body, int64(most)+1))
+	finish(res.StatusCode, err)
 	if err != nil {
 		return nil, 0, fmt.Errorf("%w: %w", ErrUnreachable, err)
 	}

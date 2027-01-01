@@ -232,6 +232,13 @@ complete production set: `installer/playbooks/templates/app-proxcloud.yml.j2`.
 | `api.existingSecret` | `""` | Your Secret with writable-primary `db-url`, `encryption-key` and `sso-client-secret` when SSO is enabled; optional `db-read-url` is history/metrics only. No broker key required. Old Secrets missing the read key still work. |
 | `api.selfUrls.{base,api,ui,admin}` | `""` | Public URLs (`PROXCLOUD_SELF_*`): mail links, redirects, MCP metadata; ui and admin also form the CORS list. |
 | `api.corsAllowedOrigins` | `[]` | Extra CORS origins. |
+| `api.metrics.enabled`, `api.metrics.port` | `false`, `9464` | [Private operator metrics](../../../docs/monitoring.md#switch-it-on) on a headless Service, one target per API pod. Never exposed on the public Service or ingress. |
+| `api.metrics.existingSecret`, `api.metrics.tlsSecret` | `""` | Required bearer Secret (key `token`, at least 32 characters without whitespace) and optional `kubernetes.io/tls` Secret. Without TLS the bearer travels in clear text. |
+| `api.metrics.from` | `[]` | NetworkPolicy peers of the scraper. Empty admits none. Check your network plugin and other policies: ingress grants add up. |
+| `api.metrics.serviceMonitor.{enabled,labels}` | `false`, `{}` | For Prometheus Operator: install the CRD first. Match your monitor selector with `labels`. The monitor uses the token Secret, a 20,000 sample limit and, with TLS, the server name `<metrics-service>.<namespace>.svc`. |
+| `api.tracing.{endpoint,headersSecret,caSecret}` | `""` | OTLP HTTP/protobuf collector base URL (empty disables export). Optional Secrets supply `headers` and `ca.crt`. Keep credentials out of the URL and values. |
+| `api.tracing.{sampler,samplerArg}` | `""` | [Sampling](../../../docs/monitoring.md#traces), for example `parentbased_traceidratio` and `"0.1"`. |
+| `api.projectMetrics.enabled` | `false` | Let customers [scrape project resources](../../../docs/api.md#project-metrics) through the normal API, independently of operator metrics and traces. |
 | `api.defaultRegion` | `""` (`default`) | Region assumed when a provider names none. |
 | `api.updateCheck` | `"on"` | The daily [update check](../../../docs/update-check.md): `on`, `off`, or `log` (the request goes to the API's log, nothing is sent). The first request leaves at the first start: set `off` at the install for none at all. `DO_NOT_TRACK=1` and `HTTPS_PROXY` go through `api.extraEnv`. |
 | `api.jobs.schedulerEnabled` | `false` | Admit new scheduled billing/sync work. Opt in deliberately after fresh-install verification or the migration/cutover checklist; false does not stop existing durable workers. Any value but `true` or `false` is refused. |

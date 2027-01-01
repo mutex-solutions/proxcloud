@@ -120,6 +120,51 @@ for (const narrow of [false, true]) {
   })
 }
 
+test("an API address with a slash at its end: the requests and the Prometheus job have the right path", async ({ page }) => {
+  await page.route("**/config.js", (route) => route.fulfill({
+    contentType: "text/javascript", body: `window.__PROXCLOUD__ = ${JSON.stringify({ apiUrl: `${api}/` })}`,
+  }))
+  const calls = await open(page, undefined, {
+    "/init/p1": { menu: { items: {} }, projectMetrics: true }, "/platform-configuration/default": { id: "default", projectMetrics: true },
+  })
+  await start(page, "prometheus")
+  await page.getByRole("radio", { name: /^Metrics/ }).check()
+  expect((await create(page)).level).toBe("metrics")
+  await expect(page.getByRole("region", { name: "Prometheus job" })).toContainText("metrics_path: /api/v1/project/p1/metrics")
+  expect(calls).toContain("GET /init/p1")
+  expect(calls.filter((c) => c.includes("//"))).toEqual([])
+  // The guide opens in a tab of its own, which has no session: it asks the public configuration whether the site has metrics.
+  await page.context().route(`${api}/platform-configuration/default`, (route) => {
+    expect(route.request().headers().authorization).toBeUndefined()
+    return route.fulfill({ headers, json: { data: { id: "default", projectMetrics: true } } })
+  })
+  const [guide] = await Promise.all([page.waitForEvent("popup"), page.getByRole("link", { name: "Project metrics guide" }).click()])
+  await expect(guide.getByRole("heading", { level: 1, name: "Project metrics for Prometheus" })).toBeVisible()
+  expect(await guide.evaluate(() => sessionStorage.length)).toBe(0)
+  await guide.close()
+  await button(page, "Done").click()
+  await closed(page)
+})
+
+for (const [site, status, body] of [
+  ["with project metrics off", 200, { data: { id: "default" } }],
+  ["without a stored configuration", 200, { redirectUrl: "/onboarding" }],
+  ["whose API does not answer", 503, {}],
+] as const) {
+  test(`the guides of a site ${site} do not mention project metrics`, async ({ page }) => {
+    await page.route(`${api}/**`, (route) => route.fulfill({ status, headers, json: body }))
+    const main = page.getByRole("main")
+    await page.goto("/docs/guides/project-metrics")
+    await expect(main.getByText("Page not found")).toBeVisible()
+    await expect(page.getByText("Project metrics for Prometheus")).toHaveCount(0)
+    await page.goto("/docs/guides/project-access-tokens")
+    await expect(main.getByText("can list and inspect cloud resources")).toBeVisible()
+    await expect(main.getByText("Both send the token as a bearer")).toBeVisible()
+    await page.waitForLoadState("networkidle")
+    await expect(page.getByText(/metrics|Prometheus/i)).toHaveCount(0)
+  })
+}
+
 test("a missing permission is not an operator switch; retry with a shorter date", async ({ page }) => {
   await open(page)
   await start(page, "limited")

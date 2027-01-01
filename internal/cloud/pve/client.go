@@ -29,6 +29,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/observability"
 )
 
 // Config is everything needed to reach one PVE cluster. Assembled by
@@ -382,12 +384,15 @@ func (c *Client) doOne(ctx context.Context, base, method, path string, form url.
 	if body != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
+	_, finish := observability.Upstream(ctx, "pve", method)
 	res, err := c.http.Do(req)
 	if err != nil {
+		finish(0, err)
 		return fmt.Errorf("pve: %s %s: %w", method, path, err)
 	}
 	defer res.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
+	finish(res.StatusCode, err)
 	if err != nil {
 		return fmt.Errorf("pve: read %s: %w", path, err)
 	}
@@ -439,12 +444,15 @@ func (c *Client) sendBody(client *http.Client, req *http.Request, contentType st
 	method, path := req.Method, strings.TrimPrefix(req.URL.Path, "/api2/json")
 	req.Header.Set("Authorization", c.token)
 	req.Header.Set("Content-Type", contentType)
+	_, finish := observability.Upstream(req.Context(), "pve", method)
 	res, err := client.Do(req)
 	if err != nil {
+		finish(0, err)
 		return fmt.Errorf("pve: %s %s: %w", method, path, err)
 	}
 	defer res.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
+	finish(res.StatusCode, err)
 	if err != nil {
 		return fmt.Errorf("pve: read %s: %w", path, err)
 	}

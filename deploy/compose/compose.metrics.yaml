@@ -1,0 +1,18 @@
+# Optional private Prometheus listener, never routed by Traefik.
+services:
+  api:
+    env_file:
+      - metrics.env  # mode 0600; PROXCLOUD_METRICS_TOKEN
+    environment:
+      PROXCLOUD_METRICS_ADDR: ":9464"
+      PROXCLOUD_METRICS_TLS_CERT: /etc/proxcloud/metrics/tls.crt
+      PROXCLOUD_METRICS_TLS_KEY: /etc/proxcloud/metrics/tls.key
+    ports:
+      - "${METRICS_ADDRESS:?set a private address on the portal host}:9464:9464"
+    volumes:
+      - type: bind
+        source: ${METRICS_TLS_DIR:?set the dedicated host TLS directory}
+        target: /etc/proxcloud/metrics
+        read_only: true
+        bind:
+          create_host_path: false

@@ -8,6 +8,8 @@ type Dto struct {
 	Regions           []RegionDisplayConfig `json:"regions,omitempty"`
 	DateConfiguration *DateFormat           `json:"dateConfiguration,omitempty"`
 	AuthStrategy      string                `json:"authStrategy,omitempty"`
+	// ProjectMetrics: customers can scrape project metrics. The public guides of the console read it without a session.
+	ProjectMetrics bool `json:"projectMetrics,omitempty"`
 }
 
 // toDto builds the DTO: id="default",

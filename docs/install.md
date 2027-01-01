@@ -243,7 +243,7 @@ of some for minutes. **No drill covers these commands.**
 | `certificates.letsencrypt` | `false` | `true`: customers get certificates from Let's Encrypt through the portal, which renews them ([configuration.md](configuration.md#certificates-the-portal-gets)). It accepts the subscriber agreement of Let's Encrypt |
 | `customer_iso.storage`, `customer_iso.staging_claim` | none | [Customer ISOs](customer-iso.md#the-storage-with-the-installer): the store on Proxmox, and the volume where the portal keeps an import before the copy |
 | `vault_continuity.*` | none | `host_path`, `domain` and `node` of the [independent Vault disk](vault-continuity.md#independent-online-anchor). Managed Vault stays closed without it |
-| `portal_values` | `{}` | [More portal settings](#more-portal-settings): environment, volumes, the Vault listener and the Vault sign-in client |
+| `portal_values` | `{}` | [More portal settings](#more-portal-settings): environment, volumes, monitoring, the Vault listener and the Vault sign-in client |
 | `jobs.scheduler_enabled`, `jobs.debug_triggers` | `false`, `false` | Gates for new scheduled work/debug routes, **not** a pause of existing durable jobs. Enable scheduling deliberately after cutover. `debug_triggers` alone mounts the unauthenticated `POST :8081/debug/*` job triggers: lab installs only. On demand, use the authenticated `/api/v1/admin/job/*` endpoints ([jobs-scheduling.md](jobs-scheduling.md#manual-triggers)). |
 | `jobs.maintenance_enabled` | `true` | The portal's own upkeep ([maintenance jobs](jobs-scheduling.md#maintenance-jobs)); it charges nothing and runs with the scheduler off too. `false`, with `scheduler_enabled: false`, starts a restored database without new timed jobs; work already queued in it still runs. |
 | `jobs.worker_concurrency`, `jobs.poll_interval`, `jobs.lease_duration` | `2`, `1s`, `1m` | Per-pod worker bounds: `1..16`, `100ms..1m`, `10s..10m`. |
@@ -278,13 +278,15 @@ proxcloud:
         existingSecret: vault-oidc
 ```
 
-- **Allowed:** `api.extraEnv`, `api.extraVolumes`, `api.extraVolumeMounts`, `api.vaultNative` and `keycloakConfigCli.vault`. The installer decides the other values, and preflight refuses them here. Set Vault continuity and ISO staging with their own keys in the table above. Preflight also refuses Vault values that the chart would not render, and an `extraEnv` name that the installer or the chart already sets.
+- **Allowed:** `api.extraEnv`, `api.extraVolumes`, `api.extraVolumeMounts`, `api.metrics`, `api.tracing`, `api.projectMetrics`, `api.vaultNative` and `keycloakConfigCli.vault`. The installer decides the other values, and preflight refuses them here. Set Vault continuity and ISO staging with their own keys in the table above. Preflight also refuses Vault values that the chart would not render, and an `extraEnv` name that the installer or the chart already sets.
 - **Lists replace each other.** Keep all entries of `extraEnv` in one place. Every `value` is a quoted string.
 - **Vault listener:** Keep `PROXCLOUD_PLATFORM_ENABLED` set to `"true"` in `api.extraEnv` when `api.vaultNative.enabled` is true. See [managed Vault prerequisites](managed-vault.md#1-check-the-site).
 - **Secrets:** make a Secret in the portal's namespace on a management server (`k3s kubectl -n proxcloud create secret generic ...`) before you run the installer, and name it here. For a variable use `valueFrom: {secretKeyRef: {name: ..., key: ...}}`. The inventory and the Argo CD Application hold these values in clear text, so preflight refuses a variable whose name says password, secret, token or key and that has a `value`.
 - After a change of such a Secret alone, restart the API: `k3s kubectl -n proxcloud rollout restart deploy/proxcloud-api`.
 - The Vault values, `vault_continuity` and `customer_iso.staging_claim` need a portal of v0.20.0 or later.
 - Stage 40 waits until Argo CD has rendered the portal Application and applied the API's Deployment, and fails with Argo CD's message when it does not.
+
+**Monitoring (v0.20.0 or later):** operator metrics, OTLP traces and customer project scrapes are off by default. Follow [Switch it on](monitoring.md#switch-it-on) to create the Secrets and choose your scraper peers. On installer sites, put the Helm example under `proxcloud.portal_values` and run `make upgrade`. The dedicated metrics port does not go through the public ingress.
 
 ### Proxmox endpoints and cluster CA (stage 60)
 

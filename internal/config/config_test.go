@@ -1,9 +1,90 @@
 package config
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
+
+func TestOperatorMetrics(t *testing.T) {
+	path := t.TempDir() + "/application.yml"
+	t.Setenv("PROXCLOUD_CONFIG_FILE", path)
+	t.Setenv("PROXCLOUD_DB_URL", "postgres://primary/db")
+	for _, key := range []string{"ADDR", "TOKEN", "TLS_CERT", "TLS_KEY"} {
+		t.Setenv("PROXCLOUD_METRICS_"+key, "")
+	}
+	load := func() *Config {
+		t.Helper()
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	c := load()
+	if c.Metrics.Addr != "" || c.Validate() != nil {
+		t.Fatal("metrics not off by default")
+	}
+	c.Metrics.Addr = ":9464"
+	for _, token := range []string{"", strings.Repeat("a", 31), strings.Repeat(" ", 32)} {
+		c.Metrics.Token = token
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "PROXCLOUD_METRICS_TOKEN") || token != "" && strings.Contains(err.Error(), token) {
+			t.Fatal("invalid bearer accepted or echoed")
+		}
+	}
+	token := strings.Repeat("b", 32)
+	yaml := "proxcloud:\n  metrics:\n    addr: ':9464'\n    token: " + token + "\n    tls-cert: cert.pem\n    tls-key: key.pem\n"
+	if err := os.WriteFile(path, []byte(yaml), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c = load()
+	if c.Validate() != nil || c.Metrics.Addr != ":9464" || c.Metrics.Token != token || c.Metrics.TLSCert != "cert.pem" || c.Metrics.TLSKey != "key.pem" {
+		t.Fatal("invalid metrics settings from YAML")
+	}
+	for _, path := range []*string{&c.Metrics.TLSCert, &c.Metrics.TLSKey} {
+		old := *path
+		*path = ""
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "PROXCLOUD_METRICS_TLS_") || strings.Contains(err.Error(), token) {
+			t.Fatal("incomplete TLS pair accepted or bearer echoed")
+		}
+		*path = old
+	}
+	t.Setenv("PROXCLOUD_METRICS_ADDR", ":9465")
+	t.Setenv("PROXCLOUD_METRICS_TOKEN", token+"c")
+	t.Setenv("PROXCLOUD_METRICS_TLS_CERT", "other.crt")
+	t.Setenv("PROXCLOUD_METRICS_TLS_KEY", "other.key")
+	c = load()
+	if c.Validate() != nil || c.Metrics.Addr != ":9465" || c.Metrics.Token != token+"c" || c.Metrics.TLSCert != "other.crt" || c.Metrics.TLSKey != "other.key" {
+		t.Fatal("environment did not override YAML")
+	}
+	c.Metrics.TLSCert, c.Metrics.TLSKey = "", ""
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Helm and Compose use these settings together. The OTLP variables are read
+// independently by observability.InitTracing, not by Load.
+func TestMonitoringDeploymentEnv(t *testing.T) {
+	t.Setenv("PROXCLOUD_CONFIG_FILE", t.TempDir()+"/absent")
+	t.Setenv("PROXCLOUD_DB_URL", "postgres://primary/db")
+	t.Setenv("PROXCLOUD_METRICS_ADDR", ":9464")
+	t.Setenv("PROXCLOUD_METRICS_TOKEN", strings.Repeat("x", 64))
+	t.Setenv("PROXCLOUD_METRICS_TLS_CERT", "/etc/proxcloud/metrics/tls.crt")
+	t.Setenv("PROXCLOUD_METRICS_TLS_KEY", "/etc/proxcloud/metrics/tls.key")
+	t.Setenv("PROXCLOUD_PROJECT_METRICS_ENABLED", "true")
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if !c.Server.ProjectMetricsEnabled || c.Metrics.Addr != ":9464" || c.Metrics.Token != os.Getenv("PROXCLOUD_METRICS_TOKEN") ||
+		c.Metrics.TLSCert != "/etc/proxcloud/metrics/tls.crt" || c.Metrics.TLSKey != "/etc/proxcloud/metrics/tls.key" {
+		t.Fatal("monitoring settings did not reach the API")
+	}
+}
 
 func TestMetalAOptIn(t *testing.T) {
 	t.Setenv("PROXCLOUD_CONFIG_FILE", t.TempDir()+"/absent")

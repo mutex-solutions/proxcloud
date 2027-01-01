@@ -1,0 +1,85 @@
+{{- $api := .Values.api -}}
+{{- $metrics := $api.metrics | default dict -}}
+{{- if and (hasKey $metrics "enabled") (not (kindIs "bool" $metrics.enabled)) -}}
+{{- fail "api.metrics.enabled must be a boolean" -}}
+{{- end -}}
+{{- if $metrics.enabled -}}
+{{- if not (trim ($metrics.existingSecret | default "")) -}}
+{{- fail "Set api.metrics.existingSecret to the name of a Secret with key token before enabling metrics" -}}
+{{- end -}}
+{{- $port := dig "port" 9464 $metrics -}}
+{{- if or (not (regexMatch `^[1-9][0-9]{0,4}$` (toString $port))) (gt (int $port) 65535) -}}
+{{- fail "api.metrics.port must be an integer between 1 and 65535" -}}
+{{- end -}}
+{{- if or (eq (int $port) (int $api.port)) (eq (int $port) (int $api.managementPort))
+          (and $api.csiGateway.enabled (eq (int $port) (int $api.csiGateway.port)))
+          (and ($api.vaultNative | default dict).enabled (eq (int $port) 9446)) -}}
+{{- fail "api.metrics.port must differ from the API, management, CSI gateway and Vault listener ports" -}}
+{{- end -}}
+{{- $monitor := $metrics.serviceMonitor | default dict -}}
+{{- if and (hasKey $monitor "enabled") (not (kindIs "bool" $monitor.enabled)) -}}
+{{- fail "api.metrics.serviceMonitor.enabled must be a boolean" -}}
+{{- end -}}
+{{- $name := printf "%s-metrics" (include "proxcloud.fullname" . | trunc 55 | trimSuffix "-") -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "proxcloud.labels" . | nindent 4 }}
+    app.kubernetes.io/component: metrics
+spec:
+  type: ClusterIP
+  clusterIP: None
+  selector:
+    {{- include "proxcloud.selector" (dict "ctx" $ "component" "api") | nindent 4 }}
+  ports:
+    - {name: metrics, port: {{ $port }}, targetPort: metrics}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "proxcloud.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "proxcloud.selector" (dict "ctx" $ "component" "api") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    # Keep existing reachability. CSI and Vault have their own policies.
+    - ports: [{port: {{ $api.port }}}, {port: {{ $api.managementPort }}}]
+    {{- with $metrics.from }}
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports: [{port: {{ $port }}}]
+    {{- end }}
+{{- if $monitor.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- merge (include "proxcloud.labels" . | fromYaml) ($monitor.labels | default dict) | toYaml | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "proxcloud.selector" (dict "ctx" $ "component" "metrics") | nindent 6 }}
+  sampleLimit: 20000
+  endpoints:
+    - port: metrics
+      path: /metrics
+      authorization:
+        type: Bearer
+        credentials: {name: {{ $metrics.existingSecret | quote }}, key: token}
+      {{- if $metrics.tlsSecret }}
+      scheme: https
+      tlsConfig:
+        serverName: {{ $name }}.{{ .Release.Namespace }}.svc
+      {{- else }}
+      scheme: http
+      {{- end }}
+{{- end }}
+{{- end }}

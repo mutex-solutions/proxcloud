@@ -52,7 +52,7 @@ func TestProjectTokenRoutesAndTools(t *testing.T) {
 	type caller struct{ project, level, bearer, sub string }
 	var callers []caller
 	for _, sub := range []string{"owner", "machine"} {
-		for _, tc := range [][2]string{{"other", "full"}, {"other", "read"}, {"x1", "read"}, {"x1", "manage"}, {"x1", "full"}} {
+		for _, tc := range [][2]string{{"other", "full"}, {"other", "read"}, {"x1", "read"}, {"x1", "manage"}, {"x1", "full"}, {"x1", "metrics"}, {"other", "metrics"}} {
 			callers = append(callers, caller{tc[0], tc[1], "", sub})
 		}
 	}
@@ -107,7 +107,11 @@ func TestProjectTokenRoutesAndTools(t *testing.T) {
 				continue
 			}
 			allow := min > 0 && levels[c.level] >= min && (c.project == "x1" || path == "/mcp")
-			hidden := projectTarget && (c.project != "x1" || min == 0)
+			if c.level == "metrics" {
+				// The transport may start, but none of its tools may pass the gate below.
+				allow = label == "POST /mcp" || c.project == "x1" && label == "GET /api/v1/project/{id}/metrics"
+			}
+			hidden := projectTarget && (c.project != "x1" || min == 0 && c.level != "metrics")
 			if hidden {
 				stranger := httptest.NewRecorder()
 				httpx.WriteError(stranger, httpx.NotFound("The project with id x1 was not found. "))

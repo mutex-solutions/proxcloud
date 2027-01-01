@@ -61,6 +61,21 @@ class PortalSettings(unittest.TestCase):
         values["api"]["extraEnv"] = [{**PLATFORM, "value": "false"}]
         self.refused("needs PROXCLOUD_PLATFORM_ENABLED", values=values)
 
+    def test_monitoring_values(self):
+        api = {"metrics": {"enabled": True, "existingSecret": "scrape-token", "tlsSecret": "scrape-tls"},
+               "projectMetrics": {"enabled": True}, "tracing": {"endpoint": "https://collector.example.org", "headersSecret": "otel"}}
+        self.assertEqual(problem(values={"api": api}), "")
+        self.refused("v0.20.0 or later", values={"api": api}, release="v0.19.1")
+        self.refused("existingSecret", values={"api": {"metrics": {"enabled": True}}})
+        self.refused("tracing.endpoint", values={"api": {"tracing": {"caSecret": "collector-ca"}}})
+        for name in ("PROXCLOUD_METRICS_ADDR", "PROXCLOUD_METRICS_TLS_KEY", "OTEL_EXPORTER_OTLP_HEADERS", "PROXCLOUD_PROJECT_METRICS_ENABLED"):
+            self.refused("is set by", values={"api": {**api, "extraEnv": [{"name": name, "value": "x"}]}})
+        for item in ({"tracing": {"endpoint": "https://collector.example.org?MARKER"}},
+                     {"extraEnv": [{"name": "OTEL_EXPORTER_OTLP_HEADERS", "value": "MARKER"}]}):
+            error = problem(values={"api": item})
+            self.assertTrue(error)
+            self.assertNotIn("MARKER", error)
+
     def test_every_allowed_value_is_one_of_the_chart(self):
         chart = yaml.safe_load((INSTALLER.parent / "deploy/charts/proxcloud/values.yaml").read_text())
         for section, keys in portal.PORTAL_VALUES.items():

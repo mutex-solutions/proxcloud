@@ -78,7 +78,11 @@ func appRoutes(t *testing.T) chi.Routes {
 
 // appRouter is AppRouter with every middleware it mounts and zero-value REST handlers.
 func appRouter(authn *auth.Authenticator, mcpH *mcp.Handler) http.Handler {
-	return AppRouter(slog.Default(), nil, authn, &account.Handler{}, &org.Handler{}, &org.RoleHandler{},
+	return appRouterWithLogger(slog.Default(), authn, mcpH)
+}
+
+func appRouterWithLogger(log *slog.Logger, authn *auth.Authenticator, mcpH *mcp.Handler) http.Handler {
+	return AppRouter(log, nil, authn, &account.Handler{}, &org.Handler{}, &org.RoleHandler{},
 		&org.AuditHandler{}, &org.BillingHandler{}, &billing.ConfigHandler{}, &project.Handler{}, &platformconfig.Handler{},
 		&feature.Handler{}, &promotion.Handler{}, &affiliate.Handler{}, &catalog.Handler{}, &order.Handler{},
 		&projectinvite.Handler{}, &admin.Handler{}, &adminapi.Handler{}, &sse.Handler{}, &job.Handler{}, mcpH, &sso.Handler{})

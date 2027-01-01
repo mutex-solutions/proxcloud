@@ -431,7 +431,8 @@ export function useUIMenu(pid: string) {
     queryKey: ["ui-menu", pid],
     queryFn: () =>
       // version: absent when the operator hides it (System -> Platform in the admin console).
-      apiFetch<{ id: string; menu?: UIMenu; features?: Record<string, CloudFeature[]>; version?: string }>(`/init/${pid}`),
+      // projectMetrics: only when the operator lets customers scrape project metrics.
+      apiFetch<{ id: string; menu?: UIMenu; features?: Record<string, CloudFeature[]>; version?: string; projectMetrics?: boolean }>(`/init/${pid}`),
     enabled: !!pid,
     staleTime: 60_000,
   })
@@ -453,6 +454,16 @@ export function usePublicNetworks(pid: string, scope: CloudScope | undefined) {
     queryKey: ["public-networks", pid, scope?.serviceId],
     queryFn: () => apiFetch<Array<{ id: string; name?: string }>>(`/project/${pid}/public-networks`, { cloud: scope }),
     enabled: !!pid && !!scope,
+  })
+}
+
+// What the site tells everybody, also without a session: the public docs read it.
+export function useSiteConfig() {
+  return useQuery({
+    queryKey: ["site-config"],
+    // A site without a stored configuration answers without data.
+    queryFn: async () => (await apiFetch<{ projectMetrics?: boolean } | undefined>("/platform-configuration/default")) ?? {},
+    staleTime: 300_000,
   })
 }
 

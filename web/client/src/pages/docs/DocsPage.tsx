@@ -4,11 +4,12 @@
 // beyond a manifest entry.
 import { useEffect } from "react"
 import { Link, useParams } from "react-router-dom"
-import ReactMarkdown from "react-markdown"
+import ReactMarkdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { BookOpen, Check, ChevronDown, Monitor, Moon, PanelsTopLeft, Sun } from "lucide-react"
-import { docsTitle, sections, defaultSlug } from "@/docs/manifest"
+import { docsTitle, sections as allSections, defaultSlug, type DocSection } from "@/docs/manifest"
 import { headingIds } from "@/lib/heading-ids"
+import { useSiteConfig } from "@/lib/hooks"
 import { useTheme, type ThemePref } from "@/lib/theme"
 import { Button } from "@/components/ui/button"
 import {
@@ -89,7 +90,7 @@ function ThemeMenu() {
 }
 
 // Section/page tree, shared by the desktop rail and the mobile disclosure.
-function DocsNav({ slug }: { slug: string }) {
+function DocsNav({ slug, sections }: { slug: string; sections: DocSection[] }) {
   return (
     <nav className="space-y-6 text-sm">
       {sections.map((s) => (
@@ -118,10 +119,66 @@ function DocsNav({ slug }: { slug: string }) {
   )
 }
 
+// Out of the page's render: with new functions React would make every heading again when the site setting arrives,
+// and the one the reader was at would lose its place and the focus.
+const components: Components = {
+  h1: ({ children, ...p }) => (
+    <>
+      <h1 className="font-display text-3xl font-semibold tracking-tight" {...p}>
+        {children}
+      </h1>
+      <div className="horizon mb-6 mt-3 max-w-[420px]" />
+    </>
+  ),
+  h2: (p) => (
+    <h2 className="mb-3 mt-10 border-b pb-2 font-display text-2xl font-semibold tracking-tight" {...p} />
+  ),
+  h3: (p) => <h3 className="mb-2 mt-6 font-display text-xl font-semibold" {...p} />,
+  p: (p) => <p className="my-3 leading-7" {...p} />,
+  ul: (p) => <ul className="my-3 list-disc space-y-1 pl-6" {...p} />,
+  ol: (p) => <ol className="my-3 list-decimal space-y-1 pl-6" {...p} />,
+  a: (p) => (
+    <a className="font-medium text-primary-text underline underline-offset-4" {...p} />
+  ),
+  blockquote: (p) => (
+    <blockquote className="my-4 border-l-2 border-primary/50 pl-4 text-muted-foreground" {...p} />
+  ),
+  code: ({ className, children, ...rest }) =>
+    className ? (
+      <code className={`${className} block overflow-x-auto`} {...rest}>
+        {children}
+      </code>
+    ) : (
+      <code className="bg-muted px-1.5 py-0.5 font-mono text-[0.85em]" {...rest}>
+        {children}
+      </code>
+    ),
+  pre: (p) => (
+    <pre className="my-4 overflow-x-auto border bg-muted/60 p-4 font-mono text-sm" {...p} />
+  ),
+  table: (p) => (
+    <div className="my-4 overflow-x-auto border">
+      <table className="w-full border-collapse text-sm" {...p} />
+    </div>
+  ),
+  th: (p) => (
+    <th className="border-b bg-muted/50 px-3 py-2 text-left font-medium" {...p} />
+  ),
+  td: (p) => <td className="border-b px-3 py-2 align-top" {...p} />,
+  tr: (p) => <tr className="last:[&>td]:border-b-0" {...p} />,
+  img: (p) => <img className="my-4 max-w-full border" loading="lazy" {...p} />,
+  hr: () => <hr className="my-8" />,
+}
+
 export default function DocsPage() {
   const params = useParams()
   const slug = params["*"] && params["*"] !== "" ? params["*"].replace(/\/$/, "") : defaultSlug
-  const md = contentFor(slug)
+  const { data: site, isPending } = useSiteConfig()
+  const sections = allSections.map((s) => ({ ...s, pages: s.pages.filter((p) => !p.needs || site?.[p.needs] === true) }))
+  const hidden = allSections.flatMap((s) => s.pages).filter((p) => p.needs && site?.[p.needs] !== true)
+  const gated = hidden.some((p) => p.slug === slug)
+  const md = gated ? undefined
+    : contentFor(slug)?.split("\n").filter((line) => !hidden.some((p) => line.includes(`](/docs/${p.slug}`))).join("\n")
   const section = sections.find((s) => s.pages.some((p) => p.slug === slug))
   const page = section?.pages.find((p) => p.slug === slug)
 
@@ -174,7 +231,7 @@ export default function DocsPage() {
       <div className="mx-auto flex w-full max-w-6xl gap-10 px-4 py-8 md:px-6">
         <aside className="hidden w-60 shrink-0 md:block">
           <div className="sticky top-[calc(var(--navbar-height)+2rem)]">
-            <DocsNav slug={slug} />
+            <DocsNav slug={slug} sections={sections} />
           </div>
         </aside>
         <main className="min-w-0 max-w-3xl flex-1 pb-16 [&_:is(h1,h2,h3)]:scroll-mt-[calc(var(--navbar-height)+1rem)] [&_:is(h1,h2,h3)]:outline-none">
@@ -186,7 +243,7 @@ export default function DocsPage() {
               <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" />
             </summary>
             <div className="border-t px-4 py-4">
-              <DocsNav slug={slug} />
+              <DocsNav slug={slug} sections={sections} />
             </div>
           </details>
           {md ? (
@@ -195,58 +252,13 @@ export default function DocsPage() {
               <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
                 rehypePlugins={[headingIds]}
-                components={{
-                  h1: ({ children, ...p }) => (
-                    <>
-                      <h1 className="font-display text-3xl font-semibold tracking-tight" {...p}>
-                        {children}
-                      </h1>
-                      <div className="horizon mb-6 mt-3 max-w-[420px]" />
-                    </>
-                  ),
-                  h2: (p) => (
-                    <h2 className="mb-3 mt-10 border-b pb-2 font-display text-2xl font-semibold tracking-tight" {...p} />
-                  ),
-                  h3: (p) => <h3 className="mb-2 mt-6 font-display text-xl font-semibold" {...p} />,
-                  p: (p) => <p className="my-3 leading-7" {...p} />,
-                  ul: (p) => <ul className="my-3 list-disc space-y-1 pl-6" {...p} />,
-                  ol: (p) => <ol className="my-3 list-decimal space-y-1 pl-6" {...p} />,
-                  a: (p) => (
-                    <a className="font-medium text-primary-text underline underline-offset-4" {...p} />
-                  ),
-                  blockquote: (p) => (
-                    <blockquote className="my-4 border-l-2 border-primary/50 pl-4 text-muted-foreground" {...p} />
-                  ),
-                  code: ({ className, children, ...rest }) =>
-                    className ? (
-                      <code className={`${className} block overflow-x-auto`} {...rest}>
-                        {children}
-                      </code>
-                    ) : (
-                      <code className="bg-muted px-1.5 py-0.5 font-mono text-[0.85em]" {...rest}>
-                        {children}
-                      </code>
-                    ),
-                  pre: (p) => (
-                    <pre className="my-4 overflow-x-auto border bg-muted/60 p-4 font-mono text-sm" {...p} />
-                  ),
-                  table: (p) => (
-                    <div className="my-4 overflow-x-auto border">
-                      <table className="w-full border-collapse text-sm" {...p} />
-                    </div>
-                  ),
-                  th: (p) => (
-                    <th className="border-b bg-muted/50 px-3 py-2 text-left font-medium" {...p} />
-                  ),
-                  td: (p) => <td className="border-b px-3 py-2 align-top" {...p} />,
-                  tr: (p) => <tr className="last:[&>td]:border-b-0" {...p} />,
-                  img: (p) => <img className="my-4 max-w-full border" loading="lazy" {...p} />,
-                  hr: () => <hr className="my-8" />,
-                }}
+                components={components}
               >
                 {md}
               </ReactMarkdown>
             </>
+          ) : gated && isPending ? (
+            <p role="status" className="text-sm text-muted-foreground">Loading…</p>
           ) : (
             <EmptyState
               icon={BookOpen}

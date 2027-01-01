@@ -46,6 +46,7 @@ type meterSite struct {
 	down string // the node that is offline
 	mute bool   // the VM list does not answer
 	read func() // called at each read of the VM list
+	seen func(*http.Request)
 	job  *syncjob.Job
 	ops  pve.HolderOperationStore // nil = the provider has no operation journal
 }
@@ -85,6 +86,9 @@ func newMeterSite(t *testing.T, created time.Time, vms ...*meterVM) *meterSite {
 }
 
 func (s *meterSite) pve(w http.ResponseWriter, r *http.Request) {
+	if s.seen != nil {
+		s.seen(r)
+	}
 	write := func(v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
 	path := strings.TrimPrefix(r.URL.Path, "/api2/json")
 	if path == "/nodes" || path == "/cluster/resources" && r.URL.Query().Get("type") == "node" {
@@ -113,7 +117,8 @@ func (s *meterSite) pve(w http.ResponseWriter, r *http.Request) {
 	page := []any{}
 	for _, vm := range s.vms {
 		row := map[string]any{"id": fmt.Sprintf("qemu/%d", vm.id), "type": "qemu", "vmid": vm.id, "node": vm.node, "pool": "pc-" + vm.project,
-			"name": fmt.Sprintf("vm-%d", vm.id), "status": vm.status, "maxcpu": 1, "maxmem": 1 << 30, "maxdisk": 8 << 30}
+			"name": fmt.Sprintf("vm-%d", vm.id), "status": vm.status, "maxcpu": 1, "maxmem": 1 << 30, "maxdisk": 8 << 30,
+			"cpu": 0.5, "mem": 1 << 29, "uptime": 60}
 		cfg := map[string]any{"name": row["name"], "smbios1": "uuid=" + meterUUID(vm.id), "scsi0": fmt.Sprintf("z:vm-%d-disk-0,size=8G", vm.id)}
 		if vm.uuid != "" {
 			cfg["smbios1"], cfg["meta"] = "uuid="+vm.uuid, "creation-qemu=9.0.2,ctime=9"

@@ -59,7 +59,7 @@ type Decision struct {
 // TokenPermissions is also the list the person must hold to issue this level. Unknown levels have no keys.
 func TokenPermissions(level string) []string {
 	switch level {
-	case "read":
+	case "metrics", "read":
 		return []string{ProjectCloudResourceRead}
 	case "manage":
 		return []string{ProjectCloudResourceRead, ProjectCloudResourceManage}
@@ -91,7 +91,8 @@ func Decide(f Facts, key string) Decision {
 		if (f.OrgMember || f.Project.NoOrganization) && t.MembershipID != f.MembershipID {
 			return Decision{Code: CodeNotMember}
 		}
-		d.WithinToken = (t.Level != "read" || t.ReadRequest) && slices.Contains(TokenPermissions(t.Level), key)
+		d.WithinToken = (t.Level != "read" || t.ReadRequest) && (t.Level != "metrics" || t.ScrapeRequest) &&
+			slices.Contains(TokenPermissions(t.Level), key)
 	}
 	var granted []string
 	if f.Token.IsServiceAccount() {

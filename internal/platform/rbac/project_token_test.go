@@ -43,6 +43,24 @@ func TestProjectTokenCeiling(t *testing.T) {
 	}
 }
 
+func TestMetricsTokenCeiling(t *testing.T) {
+	token := &httpx.ProjectToken{ProjectID: "p", Level: "metrics", ReadRequest: true}
+	f := Facts{OrgMember: true, Role: RoleOwner, Patterns: []string{"*"}, Project: &ProjectFacts{ID: "p"}, Token: token}
+	if d := Decide(f, ProjectCloudResourceRead); d.Allowed || d.WithinToken {
+		t.Fatal("ordinary read passed the scrape ceiling")
+	}
+	token.ScrapeRequest = true
+	for _, key := range AllPermissions {
+		if Decide(f, key).Allowed != (key == ProjectCloudResourceRead) {
+			t.Errorf("wrong grant for %s", key)
+		}
+	}
+	f.Project.ID = "other"
+	if d := Decide(f, ProjectCloudResourceRead); d.Allowed || d.Code != CodeNotMember {
+		t.Fatal("scrape reached another project")
+	}
+}
+
 func TestServiceAccountHasOnlyItsOwnGrant(t *testing.T) {
 	token := &httpx.ProjectToken{ProjectID: "p", Level: "full", ServiceAccount: &httpx.ServiceAccount{ID: "machine", Level: "read"}}
 	// Even a matching human owner entry cannot supply a missing account or grant.

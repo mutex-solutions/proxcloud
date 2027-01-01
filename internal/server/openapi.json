@@ -9,7 +9,7 @@
     }
    },
    "RetryAfter": {
-    "description": "Seconds to wait before sending the same request again. On a 409 it also says the request was refused before it changed anything (docs/api.md, Error model); a 409 without it gives no such promise. On a 429 it is the wait of the write rate limit.",
+    "description": "Seconds to wait before sending the same request again. On a 409 it also says the request was refused before it changed anything (docs/api.md, Error model); a 409 without it gives no such promise. On a 429 it is the wait for the applicable rate limit.",
     "schema": {
      "minimum": 1,
      "type": "integer"
@@ -2816,7 +2816,9 @@
       "type": "string"
      },
      "level": {
+      "description": "The metrics level permits only GET /api/v1/project/{id}/metrics.",
       "enum": [
+       "metrics",
        "read",
        "manage",
        "full"
@@ -3220,6 +3222,11 @@
      },
      "authStrategy": {
       "type": "string"
+     },
+     "projectMetrics": {
+      "type": "boolean",
+      "const": true,
+      "description": "Present only when the operator enables project metrics."
      }
     }
    },
@@ -3309,6 +3316,11 @@
       "items": {},
       "maxItems": 0,
       "description": "Always empty: no KYC integration is wired."
+     },
+     "projectMetrics": {
+      "type": "boolean",
+      "const": true,
+      "description": "Present only when the operator enables project metrics."
      },
      "version": {
       "type": "string",
@@ -9235,7 +9247,7 @@
     "description": "Public, with optional bearer. Anonymous callers receive the public DTO without regions; a configured answer may carry redirectUrl instead of data.",
     "responses": {
      "200": {
-      "description": "Default platform configuration, or a redirectUrl when none is configured. regions is present only for an authenticated caller.",
+      "description": "Default platform configuration, or a redirectUrl when none is configured and project metrics are off. regions is present only for an authenticated caller.",
       "headers": {
        "X-Proxcloud-Api-Level": {
         "$ref": "#/components/headers/ApiLevel"
@@ -9264,7 +9276,7 @@
            "properties": {
             "redirectUrl": {
              "type": "string",
-             "description": "Admin onboarding URL returned when no default configuration is stored."
+             "description": "Admin onboarding URL returned when no default configuration is stored and project metrics are off."
             }
            }
           }
@@ -9784,7 +9796,7 @@
     ]
    },
    "post": {
-    "description": "Requires a signed-in customer session with access to this project. API tokens cannot manage tokens. The caller must hold all requested cloud resource permissions: read, manage (includes read), or full (adds api_access).",
+    "description": "Requires a signed-in customer session with access to this project. API tokens cannot manage tokens. The caller must hold all requested cloud resource permissions: metrics (scrape only, requires read and operator enablement), read, manage (includes read), or full (adds api_access).",
     "operationId": "postProjectByIdAccessTokens",
     "parameters": [
      {
@@ -9809,6 +9821,7 @@
          },
          "level": {
           "enum": [
+           "metrics",
            "read",
            "manage",
            "full"
@@ -13172,6 +13185,33 @@
     }
    }
   },
+  "/api/v1/project/{id}/metrics": {
+   "get": {
+    "operationId": "getProjectByIdMetrics",
+    "tags": ["project"],
+    "summary": "Scrape the last known resource states of one project",
+    "description": "Optional, free Prometheus scrape. Requires project:cloud_resource:read. A metrics token opens only this route; read, manage and full tokens also work. Reads the portal's stored servers, databases, clusters and load balancers, not the providers. Includes available database disk readings, cluster node counts, and the CPU, memory and uptime of running servers as the state sync last read them. Accepts suspended projects. Each API replica allows 10 scrapes per minute per token (otherwise per subject), burst 5. It reads and formats up to 8 scrapes at once. Writing the response has a separate five-second deadline and does not hold a scrape slot.",
+    "parameters": [
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}
+    ],
+    "responses": {
+     "200": {
+      "description": "Prometheus text format 0.0.4, not a JSON envelope. proxcloud_truncated is 1 when there were more than 2,000 matching rows, otherwise 0.",
+      "headers": {
+       "Cache-Control": {"schema": {"type": "string", "const": "no-store"}},
+       "X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}
+      },
+      "content": {"text/plain": {"schema": {"type": "string"}}}
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project metrics are off or the project is not visible or being deleted."},
+     "429": {"$ref": "#/components/responses/Error", "description": "Scrape rate exceeded. Wait for Retry-After seconds."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Read failed or timed out after five seconds, or all slots are busy (Retry-After: 5). Server CPU, memory and uptime that cannot be read are left out of a 200 instead."},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
   "/api/v1/project/{id}/now": {
    "delete": {
     "operationId": "deleteProjectByIdNow",
@@ -13293,7 +13333,7 @@
   },
   "/api/v1/project/{id}/public-networks": {
    "get": {
-    "description": "List the public networks this project may attach a server to on the selected provider. A project token of any level can read this list (API level 3).",
+    "description": "List the public networks this project may attach a server to on the selected provider. A read, manage or full project token can read this list (API level 3).",
     "operationId": "getProjectByIdPublicNetworks",
     "parameters": [
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
@@ -16760,7 +16800,7 @@
     "operationId": "postProjectByIdServiceAccountsByAccountIdAccessTokens",
     "tags": ["project"],
     "summary": "Create a service account token and show it once",
-    "description": "Requires a signed-in customer session and iam:manage in this project. Both the caller and the enabled account must hold the requested level. The token stays valid when its maker leaves.",
+    "description": "Requires a signed-in customer session and iam:manage in this project. Both the caller and the enabled account must hold the requested permissions. A read, manage or full account can hold a scrape-only metrics token when the operator enables project metrics. The token stays valid when its maker leaves.",
     "parameters": [
      {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
      {"name": "accountId", "in": "path", "schema": {"type": "string"}, "required": true}
@@ -16804,7 +16844,7 @@
           "format": "date-time",
           "type": "string"
          },
-         "level": {"enum": ["read", "manage", "full"], "type": "string"},
+         "level": {"enum": ["metrics", "read", "manage", "full"], "type": "string"},
          "name": {"maxLength": 100, "minLength": 1, "type": "string"}
         },
         "required": ["name", "level"],

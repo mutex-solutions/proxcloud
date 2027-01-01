@@ -497,6 +497,30 @@ on and let customers in after that. The steps and the full list:
 `proxcloud` and databases `keycloak` and `proxcloud` "already exist" (the empty database starts
 with them). Any other error is a real one.
 
+### Metrics and traces
+
+[Monitoring setup and rotation](../../docs/monitoring.md#switch-it-on) covers the first
+scrape and how to change credentials. The three options are independent and off by default.
+Append the files you need to the existing `COMPOSE_FILE` in `.env`, separated by colons.
+
+- **Operator metrics:** append `:compose.metrics.yaml`. Set `METRICS_ADDRESS` to a
+  private IPv4 address on this host and `METRICS_TLS_DIR` to an existing directory
+  with `tls.crt` and `tls.key`, readable by UID 10001. TLS is required. The certificate
+  must name the DNS name or IP address Prometheus uses. Restrict TCP 9464 to the scraper
+  at the upstream or Docker forwarding firewall. Traefik does not route this port.
+  Put `PROXCLOUD_METRICS_TOKEN` alone in `metrics.env` (mode `0600`).
+- **Traces:** append `:compose.otel.yaml`. Set `OTEL_EXPORTER_OTLP_ENDPOINT` and any
+  [optional OTLP settings](../../docs/configuration.md#operator-traces) in `otel.env`
+  (mode `0600`). Only the API service reads these two files.
+- **Project metrics:** set `PROJECT_METRICS_ENABLED=true` in `.env`. Customer scrapes
+  use the regular API, not port 9464.
+
+Keep both `metrics.env` and `otel.env` at mode `0600` and back them up securely outside
+this checkout. **`docker compose config` prints their contents.** Use `docker compose
+config --quiet` to validate without printing them. Run `./proxcloud-up.sh install` again
+for changes to take effect. Both `install` and `upgrade` keep the overlays. To disable an
+option, remove its file from `COMPOSE_FILE` and its settings from `.env`, then rerun `install`.
+
 ### Managed Vault
 
 For a portal running managed services on a Vault-capable image, configure the independent disk
@@ -625,12 +649,13 @@ the operator email and creates it again. `.env` (the secrets), the site CA (`por
   but that protects the socket file, not the Docker API behind it: a compromised Traefik controls
   Docker, and so the host. Run nothing else on this host.
 - **`.env`, `.env.dry-run`, `cf-token`, `operator-password`, `portal-ca.key`, `traefik-tls/` and `backups/`
-  are secrets.** They are created with mode 600; keep the directory private to the account that runs the script.
+  are secrets.** Keep the directory private to the account that runs the script. Protect the optional
+  `metrics.env` and `otel.env` files like `.env` (mode `0600`).
 - **`portal-ca.crt` is a CA** (TLS mode `internal`): a machine that trusts it accepts any certificate made
   with `portal-ca.key`, for any name. Trust it only on machines that use this portal, and keep the key like
   `.env`.
 - There are no default credentials: every secret is generated on this host at the first install.
-- PostgreSQL and the API's management port are not published; only Traefik listens on the host.
+- PostgreSQL and the API's management port are not published. By default only Traefik listens on the host.
 - VM template updates, the job scheduler and managed services are off unless you install with
   `--template-updates`, `--scheduler` or `--managed-services`. The sandbox flag and the debug
   triggers flag keep their defaults (off).
@@ -673,7 +698,9 @@ Written by the script; change them by re-running `install` with flags.
 | `VAULT_NATIVE_ADDRESS`, `VAULT_NATIVE_TLS_DIR` | Private listener address and TLS bind directory for `compose.vault-native.yaml` |
 | `VAULT_OIDC_CLIENT_SECRET`, `VAULT_OIDC_CA_FILE` | Secret of the `proxcloud-vault` client, and the path in the container of the CA of an issuer that no public CA signed |
 | `GITHUB_RUNNER_DIR`, `GITHUB_RUNNERS_LINK_PROJECTS`, `GITHUB_RUNNER_CONTROLLER` | [GitHub runner pools](../../docs/github-runners.md#settings-and-files) with `compose.runners.yaml`: the directory of the two approval files, the projects that may connect GitHub, and the controller (`false` when absent) |
-| `COMPOSE_FILE` | `compose.yaml`, plus enabled overlays for the cluster gateway, repair CD, [Vault](#managed-vault), runners, ISO staging and physical servers. Files of your own that you add here are kept |
+| `METRICS_ADDRESS`, `METRICS_TLS_DIR` | Optional, by hand: private IPv4 address and absolute TLS directory for `compose.metrics.yaml`. The bearer goes in `metrics.env` (mode `0600`), not here |
+| `PROJECT_METRICS_ENABLED` | Optional, by hand: `true` enables project scrapes and `metrics` tokens. `false` when absent |
+| `COMPOSE_FILE` | `compose.yaml`, plus enabled overlays for the cluster gateway, repair CD, [Vault](#managed-vault), [metrics and traces](#metrics-and-traces), runners, ISO staging and physical servers. Files of your own that you add here are kept |
 | `PORTAL_CERT_SHA256` | TLS mode `internal`: the fingerprint of Traefik's certificate. Derived; a new value recreates Traefik |
 | `PG_PASSWORD`, `KEYCLOAK_DB_PASSWORD`, `KC_ADMIN_PASSWORD`, `SSO_CLIENT_SECRET`, `ENCRYPTION_KEY` | Generated secrets. If supplying a database password before first install, use Compose `.env` quoting as needed, not SQL or URL escaping. Setting either database password in `.env` does not change it in an existing database. |
 

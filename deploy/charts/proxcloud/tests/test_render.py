@@ -150,6 +150,8 @@ class PortalChart(unittest.TestCase):
         example, = (b for b in re.findall(r"(?ms)^```yaml\n(.*?)^```$", guide) if "portal_values:" in b)
         config = copy.deepcopy(test_durable_jobs.DEFAULTS)
         config["portal_values"] = yaml.safe_load(example)["proxcloud"]["portal_values"]
+        config["portal_values"]["api"].update(metrics={"enabled": True, "existingSecret": "scrape-token", "tlsSecret": "scrape-tls"},
+                                              tracing={"endpoint": "https://collector.example.org"}, projectMetrics={"enabled": True})
         config["customer_iso"]["staging_claim"] = "iso-staging"
         config["vault_continuity"] = {"host_path": "/mnt/witness", "domain": "ab" * 32, "node": "mgmt-1"}
         sys.path.insert(0, str(ROOT / "installer/filter_plugins"))
@@ -163,12 +165,16 @@ class PortalChart(unittest.TestCase):
         pod, = (d["spec"]["template"]["spec"] for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"] == "proxcloud-api")
         env = {e["name"]: e.get("value") for e in pod["containers"][0]["env"]}
         for name, value in {"PROXCLOUD_UPLOAD_DIR": "/var/lib/proxcloud/iso-staging", "PROXCLOUD_UPLOAD_RESUMABLE": "true",
+                            "PROXCLOUD_METRICS_ADDR": ":9464", "PROXCLOUD_PROJECT_METRICS_ENABLED": "true",
+                            "OTEL_EXPORTER_OTLP_ENDPOINT": "https://collector.example.org",
                             "PROXCLOUD_VAULT_CONTINUITY_DOMAIN": "ab" * 32, "PROXCLOUD_VAULT_NATIVE_ADDR": ":9446",
                             "PROXCLOUD_VAULT_METERING_ENABLED": "true", "PROXCLOUD_METAL_SITE_FILE": "/etc/proxcloud/metal/site.json"}.items():
             self.assertEqual(env[name], value, name)
         self.assertEqual(pod["nodeSelector"], {"kubernetes.io/hostname": "mgmt-1"})
         volumes = {v["name"]: v for v in pod["volumes"]}
         self.assertEqual(volumes["iso-staging"]["persistentVolumeClaim"], {"claimName": "iso-staging"})
+        self.assertNotIn("fsGroup", pod["securityContext"])
+        self.assertEqual(volumes["metrics-tls"]["secret"]["defaultMode"], 0o444)
         self.assertEqual(volumes["vault-continuity"]["hostPath"]["path"], "/mnt/witness")
         self.assertEqual(volumes["metal-site"]["secret"]["secretName"], "proxcloud-metal-site")
         realms, = (d["data"].values() for d in docs if d["kind"] == "Secret" and d["metadata"]["name"].endswith("-keycloak-config"))
@@ -300,11 +306,149 @@ class PortalChart(unittest.TestCase):
             with self.subTest(auth=auth, kc=kc):
                 self.assertIsNone(keycloak(auth, **kc))
 
+    def test_monitoring_switches_are_independent(self):
+        old = "api.metrics=null,api.tracing=null,api.projectMetrics=null"
+        self.assertEqual(render(*SECRETS, "--set", old), render(*SECRETS))
+        metrics = {"enabled": True, "existingSecret": "scrape-token"}
+        for name, settings, keys in (
+                ("metrics", metrics, {"PROXCLOUD_METRICS_ADDR", "PROXCLOUD_METRICS_TOKEN"}),
+                ("tracing", {"endpoint": "https://collector.example.org", "sampler": "traceidratio", "samplerArg": 0},
+                 {"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_TRACES_SAMPLER", "OTEL_TRACES_SAMPLER_ARG"}),
+                ("projectMetrics", {"enabled": True}, {"PROXCLOUD_PROJECT_METRICS_ENABLED"})):
+            with self.subTest(name=name):
+                docs = test_durable_jobs.render({"api": {name: settings}})
+                env = test_durable_jobs.api_env(docs)
+                self.assertEqual({k for k in env if "METRICS" in k or k.startswith("OTEL_")}, keys)
+                self.assertNotIn("ServiceMonitor", {d["kind"] for d in docs})
+                policies = [d["spec"] for d in docs if d["kind"] == "NetworkPolicy"]
+                if name == "metrics":
+                    self.assertEqual(env["PROXCLOUD_METRICS_ADDR"]["value"], ":9464")
+                    policy, = policies
+                    # Empty peers must omit the rule: `from: []` would admit everyone.
+                    self.assertEqual(policy["ingress"], [{"ports": [{"port": 8080}, {"port": 8081}]}])
+                else:
+                    self.assertFalse(policies)
+                    self.assertNotIn("9464", str(docs))
+                if name == "tracing":
+                    self.assertEqual(env["OTEL_TRACES_SAMPLER_ARG"]["value"], "0")
+        docs = test_durable_jobs.render({"api": {"metrics": {**metrics, "serviceMonitor": {"enabled": True}}}})
+        monitor, = (d["spec"] for d in docs if d["kind"] == "ServiceMonitor")
+        endpoint, = monitor["endpoints"]
+        self.assertEqual(endpoint["scheme"], "http")
+        self.assertNotIn("tlsConfig", endpoint)
+
+    def test_monitoring_volumes_can_be_the_only_mount(self):
+        for name, api in (("metrics-tls", {"metrics": {"enabled": True, "existingSecret": "scrape-token", "tlsSecret": "scrape-tls"}}),
+                          ("otel-ca", {"tracing": {"endpoint": "https://collector.example.org", "caSecret": "collector-ca"}})):
+            docs = test_durable_jobs.render({"api": api})
+            pod, = (d["spec"]["template"]["spec"] for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"].endswith("-api"))
+            self.assertEqual([v["name"] for v in pod["volumes"]], [name])
+            self.assertEqual([m["name"] for m in pod["containers"][0]["volumeMounts"]], [name])
+
+    def test_monitoring_guide_and_private_listeners(self):
+        guide = (ROOT / "docs/monitoring.md").read_text()
+        block, = (b for b in re.findall(r"(?ms)^```yaml\n(.*?)^```$", guide) if "serviceMonitor:" in b)
+        values = yaml.safe_load(block)
+        api = values["api"]
+        for ha in (False, True):
+            with self.subTest(ha=ha):
+                if ha:
+                    api["metrics"]["port"] = 9465
+                    api["csiGateway"] = {"enabled": True, "url": "https://gateway.example.org:8443", "allowedCIDRs": ["192.0.2.0/28"]}
+                    api["vaultNative"] = {"enabled": True, "existingSecret": "vault-tls", "allowedSources": ["192.0.2.16/32"]}
+                    api["extraEnv"] = [{"name": "PROXCLOUD_PLATFORM_ENABLED", "value": "true"}]
+                docs = test_durable_jobs.render(values, values_file="values-ha.yaml" if ha else None)
+                pod, = (d["spec"]["template"]["spec"] for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"].endswith("-api"))
+                container, = pod["containers"]
+                env = test_durable_jobs.api_env(docs)
+                port = 9465 if ha else 9464
+                self.assertEqual(env["PROXCLOUD_METRICS_ADDR"]["value"], f":{port}")
+                self.assertEqual(env["PROXCLOUD_PROJECT_METRICS_ENABLED"]["value"], "true")
+                self.assertIn({"name": "metrics", "containerPort": port}, container["ports"])
+                self.assertEqual(env["OTEL_EXPORTER_OTLP_ENDPOINT"]["value"], api["tracing"]["endpoint"])
+                self.assertEqual(env["OTEL_TRACES_SAMPLER"]["value"], "parentbased_traceidratio")
+                self.assertEqual(env["OTEL_TRACES_SAMPLER_ARG"]["value"], "0.1")
+                for name, key, secret in (("PROXCLOUD_METRICS_TLS_CERT", "tls.crt", api["metrics"]["tlsSecret"]),
+                                          ("PROXCLOUD_METRICS_TLS_KEY", "tls.key", api["metrics"]["tlsSecret"]),
+                                          ("OTEL_EXPORTER_OTLP_CERTIFICATE", "ca.crt", api["tracing"]["caSecret"])):
+                    mount, = (m for m in container["volumeMounts"] if m["mountPath"] + "/" + key == env[name]["value"])
+                    self.assertTrue(mount["readOnly"])
+                    self.assertNotIn("subPath", mount)
+                    volume, = (v["secret"] for v in pod["volumes"] if v["name"] == mount["name"])
+                    self.assertEqual(volume["secretName"], secret)
+                    self.assertIn({"key": key, "path": key}, volume["items"])
+
+                services = [d for d in docs if d["kind"] == "Service"]
+                service, = (d for d in services if any(p["name"] == "metrics" for p in d["spec"]["ports"]))
+                public, = (d for d in services if d["metadata"]["name"].endswith("-api"))
+                spec = service["spec"]
+                self.assertIsNot(service, public)
+                self.assertEqual((spec["type"], spec["clusterIP"], spec["selector"]), ("ClusterIP", "None", public["spec"]["selector"]))
+                self.assertEqual(spec["ports"], [{"name": "metrics", "port": port, "targetPort": "metrics"}])
+                monitor, = (d for d in docs if d["kind"] == "ServiceMonitor")
+                self.assertEqual(monitor["metadata"]["labels"]["release"], "monitoring")
+                match = monitor["spec"]["selector"]["matchLabels"]
+                self.assertEqual([d for d in services if match.items() <= d["metadata"].get("labels", {}).items()], [service])
+                self.assertEqual(monitor["spec"]["sampleLimit"], 20000)
+                endpoint, = monitor["spec"]["endpoints"]
+                self.assertEqual((endpoint["port"], endpoint["scheme"], endpoint["path"]), ("metrics", "https", "/metrics"))
+                self.assertEqual(endpoint["authorization"], {"type": "Bearer", "credentials": env["PROXCLOUD_METRICS_TOKEN"]["valueFrom"]["secretKeyRef"]})
+                self.assertEqual(endpoint["tlsConfig"], {"serverName": service["metadata"]["name"] + ".pc-test.svc"})
+
+                policies = [d["spec"] for d in docs if d["kind"] == "NetworkPolicy"]
+                self.assertEqual(len(policies), 3 if ha else 1)
+                for policy in policies:
+                    self.assertEqual(policy["podSelector"], {"matchLabels": spec["selector"]})
+                    self.assertEqual(policy["policyTypes"], ["Ingress"])
+                    self.assertIn({"ports": [{"port": 8080}, {"port": 8081}]}, policy["ingress"])
+                rules = [(p["port"], r.get("from")) for policy in policies for r in policy["ingress"] for p in r["ports"]
+                         if p["port"] not in (8080, 8081)]
+                expected = [(port, api["metrics"]["from"])]
+                if ha:
+                    expected.extend([(8443, [{"ipBlock": {"cidr": "192.0.2.0/28"}}]), (9446, [{"ipBlock": {"cidr": "192.0.2.16/32"}}])])
+                self.assertCountEqual(rules, expected)
+
+    def test_monitoring_refusals(self):
+        metrics = {"enabled": True, "existingSecret": "scrape-token", "tlsSecret": "scrape-tls"}
+        tracing = {"endpoint": "https://collector.example.org", "headersSecret": "collector", "caSecret": "collector-ca",
+                   "sampler": "traceidratio", "samplerArg": "0.1"}
+        for api, error in (
+                ({"metrics": {"enabled": True}}, "api.metrics.existingSecret"),
+                ({"metrics": {"enabled": "false"}}, "api.metrics.enabled"),
+                ({"metrics": {**metrics, "serviceMonitor": {"enabled": "false"}}}, "api.metrics.serviceMonitor.enabled"),
+                ({"projectMetrics": {"enabled": "false"}}, "api.projectMetrics.enabled"),
+                ({"tracing": {"headersSecret": "collector"}}, "api.tracing.endpoint"),
+                ({"tracing": {"caSecret": "collector-ca"}}, "api.tracing.endpoint"),
+                ({"tracing": {"endpoint": "https://collector.example.org?MARKER"}}, "api.tracing.endpoint")):
+            with self.subTest(api=api):
+                test_durable_jobs.render({"api": api}, error=error)
+        for port in (0, 65536, "invalid", 8080, 8081, 8443, 9446):
+            with self.subTest(port=port):
+                test_durable_jobs.render({"api": {"metrics": {**metrics, "port": port},
+                    "csiGateway": {"enabled": True, "url": "https://gateway.example.org:8443"},
+                    "vaultNative": {"enabled": True, "existingSecret": "vault-tls", "allowedSources": ["192.0.2.16/32"]}}}, error="api.metrics.port")
+        for name in ("PROXCLOUD_METRICS_ADDR", "PROXCLOUD_METRICS_TOKEN", "PROXCLOUD_METRICS_TLS_CERT", "PROXCLOUD_METRICS_TLS_KEY",
+                     "PROXCLOUD_PROJECT_METRICS_ENABLED", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_HEADERS",
+                     "OTEL_EXPORTER_OTLP_CERTIFICATE", "OTEL_TRACES_SAMPLER", "OTEL_TRACES_SAMPLER_ARG"):
+            with self.subTest(name=name):
+                duplicate = {"name": name, "valueFrom": {"secretKeyRef": {"name": "other", "key": "setting"}}}
+                test_durable_jobs.render({"api": {"metrics": metrics, "projectMetrics": {"enabled": True}, "tracing": tracing,
+                                                   "extraEnv": [duplicate]}}, error="api.extraEnv")
+        for name in ("PROXCLOUD_METRICS_TOKEN", "OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS"):
+            with self.subTest(name=name):
+                result = subprocess.run(["helm", "template", "regression", str(CHART), *SECRETS, "--set",
+                                         f"api.extraEnv[0].name={name},api.extraEnv[0].value=MARKER"], capture_output=True, text=True, timeout=120)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Secret reference", result.stderr)
+                self.assertNotIn("MARKER", result.stdout + result.stderr)
+
     def test_no_credential_outside_a_secret(self):
         realm = '{"realm": "x", "clients": [{"secret": "MARKER"}]}'
         values = {"realmImport": {"json": realm}, "auth": {"main": {"issuer": "https://id.example.test/realms/clients"}},
                   "keycloakConfigCli": {"enabled": True, "adminPassword": "MARKER", "extraRealms": {"own.json": realm}},
-                  "api": {"selfUrls": {"ui": "https://app.example.test"}, "billing": {"token": "MARKER-out", "callbackToken": "MARKER-back"}}}
+                  "api": {"selfUrls": {"ui": "https://app.example.test"}, "billing": {"token": "MARKER-out", "callbackToken": "MARKER-back"},
+                          "metrics": {"enabled": True, "existingSecret": "scrape-token", "token": "MARKER"},
+                          "tracing": {"endpoint": "https://collector.example.org", "headersSecret": "collector", "headers": "MARKER"}}}
         checksums = set()
         for existing in ("", "own-api-secret"):
             values["api"]["existingSecret"] = existing
@@ -327,6 +471,10 @@ class PortalChart(unittest.TestCase):
                 refs = {e["name"]: e["valueFrom"]["secretKeyRef"] for e in api["spec"]["containers"][0]["env"] if "_BILLING_" in e["name"] and "valueFrom" in e}
                 self.assertEqual({n: secrets[r["name"]][r["key"]] for n, r in refs.items()},
                                  {"PROXCLOUD_BILLING_TOKEN": str(token), "PROXCLOUD_BILLING_CALLBACK_TOKEN": "MARKER-back"})
+                env = test_durable_jobs.api_env(docs)
+                for key, name, field in (("PROXCLOUD_METRICS_TOKEN", "scrape-token", "token"), ("OTEL_EXPORTER_OTLP_HEADERS", "collector", "headers")):
+                    self.assertEqual(env[key], {"name": key, "valueFrom": {"secretKeyRef": {"name": name, "key": field}}})
+                    self.assertNotIn(name, secrets)
                 checksums.add((token, api["metadata"]["annotations"]["checksum/api-billing"]))
         self.assertEqual(len(checksums), 3)  # a changed token restarts the API
 

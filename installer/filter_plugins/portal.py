@@ -8,13 +8,16 @@ import re
 PORTAL_VALUES = {
     "api": {
         "extraEnv": None, "extraVolumes": None, "extraVolumeMounts": None,
+        "metrics": ("enabled", "port", "existingSecret", "tlsSecret", "from", "serviceMonitor"),
+        "tracing": ("endpoint", "headersSecret", "caSecret", "sampler", "samplerArg"),
+        "projectMetrics": ("enabled",),
         "vaultNative": ("enabled", "existingSecret", "allowedSources", "loadBalancerIP", "oidcSecret", "oidcCASecret"),
     },
     "keycloakConfigCli": {"vault": ("hosts", "existingSecret")},
 }
 _NAME = re.compile(r"[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?")
 _ENV = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_SECRET_ENV = re.compile(r"(PASSWORD|PASSWD|SECRET|TOKEN|(DEFAULT|ACCESS|PRIVATE|API)_KEY)$")
+_SECRET_ENV = re.compile(r"(PASSWORD|PASSWD|SECRET|TOKEN|(DEFAULT|ACCESS|PRIVATE|API)_KEY|OTEL_EXPORTER_OTLP_(TRACES_)?HEADERS)$")
 _LOGIN_IN_URL = re.compile(r"://[^/@\s]*:[^/@\s]+@")
 # The chart's own rules (templates/api/vault-native.yaml, keycloak/config-cli.yaml): what it refuses to render must stop
 # here, before Argo CD keeps the old release without a word.
@@ -35,7 +38,8 @@ def _chart_env(config):
     """Matches the variables that the chart writes for these settings."""
     # The shape of portal_values is not checked yet: a wrong one is for _values_problem to name.
     jobs, api = config["jobs"], config["portal_values"].get("api")
-    native = api.get("vaultNative") if isinstance(api, Mapping) else None
+    settings = {k: v for k, v in api.items() if isinstance(v, Mapping)} if isinstance(api, Mapping) else {}
+    metrics, tracing = settings.get("metrics", {}), settings.get("tracing", {})
     more = [name for name, on in (
         ("PROXCLOUD_JOBS_SCHEDULER_ENABLED", jobs["scheduler_enabled"]),
         ("PROXCLOUD_JOBS_MAINTENANCE_ENABLED", str(jobs["maintenance_enabled"]).lower() == "false"),
@@ -44,7 +48,15 @@ def _chart_env(config):
         ("PROXCLOUD_UPLOAD_(DIR|RESUMABLE)", config["customer_iso"]["staging_claim"]),
         ("PROXCLOUD_(CSI_GATEWAY_(ADDR|TLS_CERT|TLS_KEY|URL|CA_FILE)|LB_CONTROLLER_IMAGE)", config["mode"] == "split"),
         ("PROXCLOUD_VAULT_CONTINUITY_.*", config["vault_continuity"]["host_path"]),
-        ("PROXCLOUD_VAULT_(NATIVE|OIDC)_.*", isinstance(native, Mapping) and native.get("enabled")),
+        ("PROXCLOUD_VAULT_(NATIVE|OIDC)_.*", settings.get("vaultNative", {}).get("enabled")),
+        ("PROXCLOUD_METRICS_(ADDR|TOKEN)", metrics.get("enabled")),
+        ("PROXCLOUD_METRICS_TLS_(CERT|KEY)", metrics.get("enabled") and metrics.get("tlsSecret")),
+        ("PROXCLOUD_PROJECT_METRICS_ENABLED", settings.get("projectMetrics", {}).get("enabled")),
+        ("OTEL_EXPORTER_OTLP_ENDPOINT", tracing.get("endpoint")),
+        ("OTEL_EXPORTER_OTLP_HEADERS", tracing.get("headersSecret")),
+        ("OTEL_EXPORTER_OTLP_CERTIFICATE", tracing.get("caSecret")),
+        ("OTEL_TRACES_SAMPLER", tracing.get("endpoint") and tracing.get("sampler")),
+        ("OTEL_TRACES_SAMPLER_ARG", tracing.get("endpoint") and tracing.get("samplerArg") not in (None, "")),
     ) if on]
     return re.compile("|".join([_INSTALLER_ENV.pattern, *more]))
 
@@ -134,6 +146,14 @@ def _values_problem(values, taken):
                 if field.endswith("Secret") and value.get(field) and not _NAME.fullmatch(_text(value[field])):
                     return f".{section}.{key}.{field} must be the name of an existing Secret"
     api = values.get("api", {})
+    metrics, tracing = api.get("metrics", {}), api.get("tracing", {})
+    if metrics.get("enabled") and not metrics.get("existingSecret"):
+        return ".api.metrics.existingSecret must name a Secret with key token"
+    if tracing.get("endpoint"):
+        if not re.fullmatch(r"https?://[^/@?#\s]+(/[^?#\s]*)?", _text(tracing["endpoint"])):
+            return ".api.tracing.endpoint must be an HTTP or HTTPS URL without credentials, query or fragment"
+    elif tracing.get("headersSecret") or tracing.get("caSecret"):
+        return ".api.tracing.endpoint is required with a tracing Secret"
     problem = _env_problem(api.get("extraEnv", []), taken)
     if problem:
         return ".api.extraEnv: " + problem
@@ -177,11 +197,11 @@ def portal_settings_problem(config, release=""):
     if problem:
         return "portal_values" + (problem if problem.startswith(".") else " " + problem)
     # Charts before v0.20.0 do not know these values and would ignore them without a word.
-    newer = (iso["staging_claim"] or any(vault.values()) or values.get("api", {}).get("vaultNative")
-             or values.get("keycloakConfigCli", {}).get("vault"))
+    newer = (iso["staging_claim"] or any(vault.values()) or values.get("keycloakConfigCli", {}).get("vault")
+             or any(values.get("api", {}).get(k) for k in ("vaultNative", "metrics", "tracing", "projectMetrics")))
     version = re.match(r"v?(\d+)\.(\d+)\.", str(release))
     if newer and not config["images"]["build"] and (not version or tuple(map(int, version.groups())) < (0, 20)):
-        return "customer_iso.staging_claim, vault_continuity and the Vault values need the portal v0.20.0 or later, or images.build: true"
+        return "ISO staging, Vault and monitoring values need the portal v0.20.0 or later, or images.build: true"
     return ""
 
 
