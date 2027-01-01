@@ -455,8 +455,8 @@ var peerNode = regexp.MustCompile(`^loc[0-9a-f]{12}$`)
 type PeeringFabric struct {
 	// Exists: the fabric is saved, or still running after it was taken out of the saved configuration.
 	Exists bool
-	// Foreign: the fabric has another type, a node that is neither the gateway nor a location, or an interface of somebody
-	// else. Nothing of it may be changed.
+	// Foreign: the fabric has another type, a node that is neither the gateway nor a location, an interface of somebody
+	// else, or one with settings that the gateway command never writes, as an address. Nothing of it may be changed.
 	Foreign bool
 	// PublicKey and Port are the gateway's, of the saved configuration, or of the running one when nothing is saved.
 	PublicKey string
@@ -638,6 +638,9 @@ func (c *Client) peerFabric(ctx context.Context, gateway string, running bool) (
 				if v["name"] != peerFabric {
 					out.foreign = true
 					continue
+				}
+				for k := range v {
+					out.foreign = out.foreign || !slices.Contains([]string{"name", "listen_port", "mtu", "public_key"}, k)
 				}
 				out.key = v["public_key"]
 				out.port, _ = strconv.Atoi(v["listen_port"])

@@ -250,29 +250,34 @@ func TestPeeringScriptStops(t *testing.T) {
 		return fmt.Sprintf(`{"fabrics":{"pcwan":{"id":"pcwan","protocol":%q,"persistent_keepalive":25}},"nodes":{%s}}`, protocol, nodes)
 	}
 	const pve2 = `"pve2":{"node_id":"pve2","role":"internal","interfaces":["name=pcwan,listen_port=1"]}`
+	addressed := func(ip string) string {
+		return fabric("wireguard", `"pve1":{"node_id":"pve1","role":"internal","interfaces":["name=pcwan,listen_port=51820,mtu=1420,public_key=`+keyG+`,`+ip+`"]}`)
+	}
 	for name, tc := range map[string]struct {
 		files map[string]string
 		out   string
 		late  bool // after the guard was written
 	}{
-		"not root":                     {files: map[string]string{"uid": "1000"}, out: "root shell"},
-		"wrong node":                   {files: map[string]string{"host": "pve10"}, out: "this is the node pve10"},
-		"old version":                  {files: map[string]string{"version": "9.2.14"}, out: "needs 9.3"},
-		"another run does not end":     {files: map[string]string{"held": ""}, out: "another run of this command"},
-		"no answer":                    {files: map[string]string{"unreadable": ""}, out: "could not be read"},
-		"another node in the fabric":   {files: map[string]string{"saved": fabric("wireguard", pve2)}, out: "the node pve2"},
-		"another node, running only":   {files: map[string]string{"running": fabric("wireguard", pve2)}, out: "the node pve2"},
-		"an external node of somebody": {files: map[string]string{"saved": fabric("wireguard", `"loc1":{"node_id":"loc1","role":"external","public_key":"x","endpoint":"y"}`)}, out: "the node loc1"},
-		"another interface":            {files: map[string]string{"saved": fabric("wireguard", `"pve1":{"node_id":"pve1","role":"internal","interfaces":["name=wg7,listen_port=1"]}`)}, out: "the interface wg7"},
-		"a range of everything":        {files: map[string]string{"running": fabric("wireguard", `"loc0123456789ab":{"node_id":"loc0123456789ab","role":"external","allowed_ips":["0.0.0.0/0"]}`)}, out: "the network range 0.0.0.0/0"},
-		"a range with host bits":       {files: map[string]string{"saved": fabric("wireguard", `"loc0123456789ab":{"node_id":"loc0123456789ab","role":"external","allowed_ips":["10.101.3.4/16"]}`)}, out: "the network range 10.101.3.4/16"},
-		"another type":                 {files: map[string]string{"saved": fabric("ospf", "")}, out: "the type ospf"},
-		"an interface of somebody":     {files: map[string]string{"iface": ""}, out: "has an interface pcwan already"},
-		"a fabric without a gateway":   {files: map[string]string{"iface": "", "running": fabric("wireguard", "")}, out: "has an interface pcwan already"},
-		"the port is taken":            {files: map[string]string{"ss": "UNCONN 0 0 0.0.0.0:51820 0.0.0.0:*"}, out: "UDP port 51820 is used"},
-		"rules refused":                {files: map[string]string{"badrules": ""}, out: "does not take the rules", late: true},
-		"guard does not load":          {files: map[string]string{"badload": ""}, out: "the guard did not load", late: true},
-		"guard without the range":      {files: map[string]string{"otherpool": ""}, out: "the guard does not hold 10.101.0.0/16", late: true},
+		"not root":                      {files: map[string]string{"uid": "1000"}, out: "root shell"},
+		"wrong node":                    {files: map[string]string{"host": "pve10"}, out: "this is the node pve10"},
+		"old version":                   {files: map[string]string{"version": "9.2.14"}, out: "needs 9.3"},
+		"another run does not end":      {files: map[string]string{"held": ""}, out: "another run of this command"},
+		"no answer":                     {files: map[string]string{"unreadable": ""}, out: "could not be read"},
+		"another node in the fabric":    {files: map[string]string{"saved": fabric("wireguard", pve2)}, out: "the node pve2"},
+		"another node, running only":    {files: map[string]string{"running": fabric("wireguard", pve2)}, out: "the node pve2"},
+		"an external node of somebody":  {files: map[string]string{"saved": fabric("wireguard", `"loc1":{"node_id":"loc1","role":"external","public_key":"x","endpoint":"y"}`)}, out: "the node loc1"},
+		"another interface":             {files: map[string]string{"saved": fabric("wireguard", `"pve1":{"node_id":"pve1","role":"internal","interfaces":["name=wg7,listen_port=1"]}`)}, out: "the interface wg7"},
+		"an address of the interface":   {files: map[string]string{"saved": addressed("ip=192.0.2.1/32")}, out: "the setting ip of the interface pcwan"},
+		"an IPv6 address, running only": {files: map[string]string{"running": addressed("ip6=2001:db8::1/128")}, out: "the setting ip6 of the interface pcwan"},
+		"a range of everything":         {files: map[string]string{"running": fabric("wireguard", `"loc0123456789ab":{"node_id":"loc0123456789ab","role":"external","allowed_ips":["0.0.0.0/0"]}`)}, out: "the network range 0.0.0.0/0"},
+		"a range with host bits":        {files: map[string]string{"saved": fabric("wireguard", `"loc0123456789ab":{"node_id":"loc0123456789ab","role":"external","allowed_ips":["10.101.3.4/16"]}`)}, out: "the network range 10.101.3.4/16"},
+		"another type":                  {files: map[string]string{"saved": fabric("ospf", "")}, out: "the type ospf"},
+		"an interface of somebody":      {files: map[string]string{"iface": ""}, out: "has an interface pcwan already"},
+		"a fabric without a gateway":    {files: map[string]string{"iface": "", "running": fabric("wireguard", "")}, out: "has an interface pcwan already"},
+		"the port is taken":             {files: map[string]string{"ss": "UNCONN 0 0 0.0.0.0:51820 0.0.0.0:*"}, out: "UDP port 51820 is used"},
+		"rules refused":                 {files: map[string]string{"badrules": ""}, out: "does not take the rules", late: true},
+		"guard does not load":           {files: map[string]string{"badload": ""}, out: "the guard did not load", late: true},
+		"guard without the range":       {files: map[string]string{"otherpool": ""}, out: "the guard does not hold 10.101.0.0/16", late: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			n := newGatewayNode(t)

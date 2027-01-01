@@ -217,6 +217,15 @@ func TestPeerRulesFollowTheLiveCluster(t *testing.T) {
 	remote := PeerGrant{ID: "x1", Zone: "overlay", Gateway: "pve1", Remote: []string{"10.130.3.0/24"}, Here: []PeerEnd{{"p1", "vaaa11", []string{"10.100.1.0/24"}}}}
 	local := peerGrant("x1", "vccc33", "p2", "10.100.5.0/24")
 	simple := func(p *peerCluster) { p.zone = SDNZone{Zone: "overlay", Type: "simple"} }
+	twoNodes := func(p *peerCluster) {
+		simple(p)
+		p.nodes = `{"data":[{"node":"pve1","status":"online"},{"node":"pve2","status":"offline"}]}`
+	}
+	closedNode := func(p *peerCluster) {
+		twoNodes(p)
+		p.C.closedNodes = func(context.Context) ([]string, error) { return []string{"pve2"}, nil }
+	}
+	vrf := func(p *peerCluster) { simple(p); p.zone.DedicatedVRF = 1 }
 	for _, tc := range []struct {
 		name   string
 		grant  PeerGrant
@@ -235,10 +244,17 @@ func TestPeerRulesFollowTheLiveCluster(t *testing.T) {
 		{"second exit node", remote, func(p *peerCluster) { p.zone.ExitNodes = "pve1,pve2" }, false},
 		{"another exit node", remote, func(p *peerCluster) { p.zone.ExitNodes = "pve2" }, false},
 		{"simple zone", remote, simple, true},
-		{"simple zone, two nodes", remote, func(p *peerCluster) {
+		{"simple zone, two nodes", remote, twoNodes, false},
+		{"simple zone, second node closed for servers", remote, closedNode, false},
+		{"simple zone, VRF", remote, vrf, false},
+		{"simple zone, one location", local, simple, true},
+		{"simple zone, two nodes, one location", local, twoNodes, false},
+		{"simple zone, second node closed for servers, one location", local, closedNode, false},
+		{"simple zone, VRF, one location", local, vrf, false},
+		{"simple zone, VRF staged, one location", local, func(p *peerCluster) {
 			simple(p)
-			p.nodes = `{"data":[{"node":"pve1","status":"online"},{"node":"pve2","status":"offline"}]}`
-		}, false},
+			p.zone.State, p.zone.Pending = "changed", map[string]int{"dedicated-vrf": 1}
+		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newPeerCluster(t, nil)

@@ -1,6 +1,7 @@
 package pve
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -112,6 +113,19 @@ func TestPeerNetwork(t *testing.T) {
 	}
 }
 
+// The name of the vnet decides, whatever Proxmox says about its subnet.
+func TestPeerNetworkRefusesCustomerGateway(t *testing.T) {
+	_, c := fakePVE(t, fakeRoutes{
+		"GET /api2/json/cluster/sdn/vnets":                  peerSDNAnswer(t, []SDNVnet{{Vnet: "xfw0abcd", Zone: "z", Alias: VnetAlias("project", "web")}}),
+		"GET /api2/json/cluster/sdn/zones":                  peerSDNAnswer(t, []SDNZone{{Zone: "z", Type: "evpn", ExitNodes: "exit1"}}),
+		"GET /api2/json/cluster/sdn/vnets/xfw0abcd/subnets": peerSDNAnswer(t, []SDNSubnet{{CIDR: "10.2.0.0/24", Gateway: "10.2.0.1"}}),
+	})
+	var refused *PeerRefused
+	if got, err := c.PeerNetwork(t.Context(), "project", "xfw0abcd"); !errors.As(err, &refused) || !strings.Contains(refused.Reason, "own gateway server") {
+		t.Fatalf("a network behind a customer's gateway can be connected: %+v, %v", got, err)
+	}
+}
+
 func TestPeeringSite(t *testing.T) {
 	evpn := SDNZone{Zone: "z", Type: "evpn", ExitNodes: "n1"}
 	simple := SDNZone{Zone: "z", Type: "simple"}
@@ -132,6 +146,7 @@ func TestPeeringSite(t *testing.T) {
 		{"gateway unreadable", evpn, one, "", "", "n1"},
 		{"simple", simple, one, "9.3.1", "", ""},
 		{"offline member counts", simple, two, "", "one node", "one node"},
+		{"closed member counts", simple, two, "", "one node", "one node"},
 		{"dedicated vrf", SDNZone{Zone: "z", Type: "simple", DedicatedVRF: 1}, one, "", "VRF", "VRF"},
 		{"vlan", SDNZone{Zone: "z", Type: "vlan"}, one, "", "VLAN", "VLAN"},
 		{"missing", SDNZone{Zone: "other", Type: "evpn"}, one, "", "zone", "zone"},
@@ -148,6 +163,9 @@ func TestPeeringSite(t *testing.T) {
 				routes["GET /api2/json/nodes/n1/apt/versions"] = say(fmt.Sprintf(`{"data":[{"Package":"pve-manager","CurrentState":"Installed","OldVersion":%q,"Version":"9.3.2"}]}`, tc.installed))
 			}
 			_, c := fakePVE(t, routes)
+			if strings.HasPrefix(tc.name, "closed") {
+				c.closedNodes = func(context.Context) ([]string, error) { return []string{"n2"}, nil }
+			}
 			got, err := c.PeeringSite(t.Context(), "z")
 			matches := func(reason, want string) bool {
 				return (reason == "") == (want == "") && strings.Contains(reason, want)

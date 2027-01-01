@@ -41,6 +41,10 @@ func (c *Client) peerZone(ctx context.Context, zone string) (SDNZone, error) {
 // PeerNetwork reads just the named network. Pending changes prevent a new
 // connection, but a pending edit alone does not revoke an existing grant.
 func (c *Client) PeerNetwork(ctx context.Context, projectID, vnet string) (PeerNetwork, error) {
+	// Also when an older version or an operator gave its subnet a gateway on the node.
+	if IsCustomerGatewayVNet(vnet) {
+		return PeerNetwork{}, &PeerRefused{"A network with its own gateway server cannot be connected."}
+	}
 	pending := url.Values{"pending": {"1"}}
 	var vnets []SDNVnet
 	if err := c.get(ctx, "/cluster/sdn/vnets", pending, &vnets); err != nil {
@@ -141,14 +145,14 @@ func (c *Client) PeeringSite(ctx context.Context, zone string) (PeeringSite, err
 		if z.DedicatedVRF != 0 {
 			return unsupported("A simple zone with a dedicated VRF cannot connect networks.")
 		}
-		nodes, err := c.Nodes(ctx)
+		nodes, err := c.AllNodes(ctx)
 		if err != nil {
 			return PeeringSite{}, err
 		}
 		if len(nodes) == 0 || nodes[0].Node == "" {
 			return PeeringSite{}, fmt.Errorf("pve: no cluster node returned")
 		}
-		if len(nodes) != 1 { // An offline member still counts.
+		if len(nodes) != 1 { // A member that is offline or not open for servers yet still counts.
 			return unsupported("A simple zone needs a cluster with exactly one node.")
 		}
 		node = nodes[0].Node

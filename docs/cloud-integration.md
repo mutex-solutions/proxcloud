@@ -1550,7 +1550,9 @@ Leave API maintenance jobs running so the peering job can retry changes, check t
   provided by Proxmox, and the vnet must not be VLAN-aware. Apply pending edits to the networks and zone first.
 - **Not supported:** VLAN zones leave routing to an external router; zones per project and simple zones
   with a dedicated VRF use a different routing domain; a simple zone spanning several nodes does not
-  provide a site-wide routed path. Non-default zones are not managed by the peering rules.
+  provide a site-wide routed path. When such a cluster gets a second node later, even one that is not open for
+  servers yet, the portal withdraws the rules of existing connections and shows **Cannot be confirmed**.
+  Non-default zones are not managed by the peering rules.
   A network with the [customer's own gateway](#networks-with-the-customers-own-gateway) cannot be connected.
 
 A connection admits forwarded traffic between exactly the agreed subnets. The cluster firewall still
@@ -1601,7 +1603,8 @@ fence, use the [peer fence](#several-proxmox-clusters), not a manual blocked ran
    The first run creates the local key; the fresh command can include the other site's key. The command
    installs `wireguard-tools` if needed, installs or updates the guard and stages the `pcwan` WireGuard
    fabric and its peers. Proxmox holds the private key. The command does not apply SDN and refuses a
-   `pcwan` it doesn't recognize as its own; don't overwrite another fabric or interface.
+   `pcwan` it doesn't recognize as its own, for example one whose interface has an IP address; don't
+   overwrite another fabric or interface.
 4. Choose **Apply** at both locations. This reloads the site's network configuration. Check for
    **Connected** under **Other locations**; a successful Apply alone does not confirm a handshake.
    The tunnel routes entire peer pools but opens no tenant path on its own. Customers must still

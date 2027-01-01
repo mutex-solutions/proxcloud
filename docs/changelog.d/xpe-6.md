@@ -1,3 +1,0 @@
-### Added
-
-- Operators can connect two Proxmox locations by an encrypted WireGuard tunnel, so that networks of both can be peered. Set a gateway at each location, run one command as root on each gateway node and apply. The peering view shows the live state of every other location and the next step. The firewall rules that close the tunnel are written and checked before the command is shown, checked again by the command on the node and before the apply, and restored when they go missing. A gateway can only be changed or taken away once its tunnel is gone from Proxmox. Nothing changes at a location without a gateway.

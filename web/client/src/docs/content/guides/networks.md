@@ -204,7 +204,7 @@ allow the peer's ranges. Use address ranges, not the other project's security gr
 2. **Requester:** Choose **Connect a network → A network in another project**, enter the two IDs and choose
    **Send request**. A waiting request shows only the IDs you entered, not whether the destination exists.
 3. **Receiver:** Open **Connections** on your network, choose **Accept**, review both network IDs and all
-   address ranges, then confirm **Accept connection**. If you don't recognize the request or don't want
+   address ranges, then choose **Accept** in the dialog. If you don't recognize the request or don't want
    that access, choose **Reject** instead. The requester can **Cancel request** while it waits.
 
 A new request from a signed-in browser user who can manage both projects can connect without a second
