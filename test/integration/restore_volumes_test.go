@@ -333,6 +333,200 @@ func TestVolumesAreHeldWhileARestoreIsUnknown(t *testing.T) {
 	}
 }
 
+func TestConfirmedRestoreSettlesDisksWhileFirewallRepairRetries(t *testing.T) {
+	for _, name := range []string{"volume UID", "no vmgenid"} {
+		t.Run(name, func(t *testing.T) {
+			vm, labels := disksOf("scsi0", rootDisk, "root")
+			if name == "no vmgenid" {
+				delete(vm, "vmgenid")
+			}
+			s := newRestoreSite(t, vm, labels)
+			ctx, db := t.Context(), s.repo.DB()
+			if name == "volume UID" {
+				const uuid = "11111111-1111-4111-8111-000000000101"
+				if _, err := db.C("cloudResource").SetByID(ctx, s.ids["101"], pgdoc.M{"data.pveUUID": uuid}, nil); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.C("cloudResource").SetByID(ctx, s.ids["root"], pgdoc.M{"uid": pgdoc.NewID(), "data.volume.pveUUID": uuid}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			trusted := pve.FirewallRule{Type: "group", Action: "gtrusted", Enable: 1}
+			s.f.fwGroups = []string{trusted.Action}
+			s.f.fw = &egVM{rules: []pve.FirewallRule{trusted}}
+			s.f.backupFW, s.f.fwWriteFails = &egVM{}, true
+			s.f.on = map[int]bool{101: true}
+			s.restore(http.StatusConflict, "security groups could not be set")
+			old, err := s.repo.FindByID(ctx, s.ids["root"])
+			if err != nil || (name == "volume UID" && old != nil) || (name == "no vmgenid" && (old == nil || old.RestoringSince != nil)) {
+				t.Fatalf("old volume row after confirmed restore: %+v, %v", old, err)
+			}
+			path := "/cloud/" + s.ids["101"] + "/action"
+			if code, body := s.post(path, `{"action":"START"}`); code != http.StatusConflict || !strings.Contains(body, "backup restore is not settled") {
+				t.Fatalf("start before repair: %d %s", code, body)
+			}
+			s.f.mu.Lock()
+			if s.f.on[101] {
+				t.Error("server restarted before firewall repair")
+			}
+			s.f.fwWriteFails = false
+			s.f.mu.Unlock()
+			s.sync()
+			if code, body := s.post(path, `{"action":"START"}`); code != http.StatusOK {
+				t.Fatalf("start after repair: %d %s", code, body)
+			}
+			s.f.mu.Lock()
+			defer s.f.mu.Unlock()
+			if s.f.startFW == nil || !slices.Equal(s.f.startFW.rules, []pve.FirewallRule{trusted}) {
+				t.Fatalf("start saw wrong firewall: %+v", s.f.startFW)
+			}
+		})
+	}
+}
+
+func TestUnsettledRestoreDoesNotReinstateProtection(t *testing.T) {
+	vm, labels := disksOf("scsi0", "nas:vm-101-disk-0", "root")
+	vm["tags"] = "proxcloud;pc-protected;pc-p-1794000000"
+	s := newRestoreSite(t, vm, labels)
+	s.f.mu.Lock()
+	s.f.sharedStorage, s.f.restoreLost = true, true
+	s.f.vms[101]["tags"] = "proxcloud"
+	s.f.mu.Unlock()
+	s.restore(http.StatusConflict, "does not know how the restore")
+	path := "/cloud/" + s.ids["101"] + "/action"
+	if code, body := s.post(path, `{"action":"ENABLE_PROTECTION"}`); code != http.StatusConflict || !strings.Contains(body, "backup restore is not settled") {
+		t.Fatalf("enable protection before repair: %d %s", code, body)
+	}
+	if code, body := s.post(path, `{"action":"GET_PROTECTION"}`); code != http.StatusOK || !strings.Contains(body, `"protection":null`) {
+		t.Fatalf("read protection before repair: %d %s", code, body)
+	}
+	s.sync()
+	s.f.mu.Lock()
+	s.f.restoreLost = false
+	s.f.mu.Unlock()
+	s.sync()
+	s.f.mu.Lock()
+	on, tags := s.f.haState != "", s.f.vms[101]["tags"]
+	s.f.mu.Unlock()
+	if on || tags != "proxcloud" {
+		t.Fatalf("restore reinstated protection: HA=%v tags=%q", on, tags)
+	}
+	server, err := s.repo.FindByID(t.Context(), s.ids["101"])
+	if err != nil || server == nil {
+		t.Fatalf("server row: %+v, %v", server, err)
+	}
+	if pending, err := s.repo.PendingVolumeRestore(t.Context(), server); err != nil || pending != nil {
+		t.Fatalf("the record stays: %+v, %v", pending, err)
+	}
+	if data, _ := server.Data["server"].(map[string]any); data["protection"] != nil {
+		t.Fatalf("restored protection was put on the billing row: %+v", data["protection"])
+	}
+}
+
+// The task ended well and then Proxmox did not answer for the config: the old volumes end, and the sync needs no vmgenid.
+func TestConfirmedRestoreOutlivesAnUnreadConfig(t *testing.T) {
+	for _, uid := range []bool{true, false} {
+		t.Run(fmt.Sprintf("volume UID %v", uid), func(t *testing.T) {
+			vm, labels := disksOf("scsi0", rootDisk, "root")
+			delete(vm, "vmgenid")
+			s := newRestoreSite(t, vm, labels)
+			if uid {
+				const uuid = "11111111-1111-4111-8111-000000000101"
+				for id, set := range map[string]pgdoc.M{s.ids["101"]: {"data.pveUUID": uuid}, s.ids["root"]: {"uid": pgdoc.NewID(), "data.volume.pveUUID": uuid}} {
+					if _, err := s.repo.DB().C("cloudResource").SetByID(t.Context(), id, set, nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			s.f.unreadAfter = 2 // the outbound policy reads it first, then the restore's end
+			s.restore(http.StatusConflict, "outbound filter could not be set")
+			s.f.mu.Lock()
+			if s.f.unread != 0 {
+				t.Errorf("%d reads of the config did not fail", s.f.unread)
+			}
+			s.f.mu.Unlock()
+			old, err := s.repo.FindByID(t.Context(), s.ids["root"])
+			if err != nil || (old == nil) != uid {
+				t.Fatalf("the old volume's row: %+v, %v", old, err)
+			}
+			s.sync()
+			if held, err := s.repo.ServersWithVolumeRestore(t.Context(), "svc", "p1"); err != nil || len(held) != 0 {
+				t.Fatalf("the record stays: %+v, %v", held, err)
+			}
+			if !uid {
+				s.matched("after the sync")
+			}
+		})
+	}
+}
+
+// A restore that fails half-way leaves the archive's firewall file on a VM without disks. The retry still gives the server
+// the groups it had before the first one, and nothing is written to the VM by the sync in between.
+func TestRetryOfAFailedRestoreKeepsTheGroups(t *testing.T) {
+	for _, lost := range []bool{true, false} {
+		t.Run(fmt.Sprintf("interrupted %v", lost), func(t *testing.T) {
+			vm, labels := disksOf("scsi0", rootDisk, "root")
+			s := newRestoreSite(t, vm, labels)
+			own := pve.FirewallRule{Type: "group", Action: "gtrusted", Enable: 1}
+			archived := pve.FirewallRule{Type: "group", Action: "garchive", Enable: 1}
+			s.f.fwGroups = []string{own.Action, archived.Action}
+			s.f.fw, s.f.backupFW = &egVM{rules: []pve.FirewallRule{own}}, &egVM{rules: []pve.FirewallRule{archived}}
+			s.f.on, s.f.restoreCuts, s.f.restoreLost, s.f.fwWriteFails = map[int]bool{101: true}, true, lost, true
+			if lost {
+				s.restore(http.StatusConflict, "does not know how the restore")
+			} else {
+				s.restore(http.StatusConflict, "its disks are gone")
+			}
+			s.f.mu.Lock()
+			s.f.restoreLost, s.f.fwWriteFails, s.f.writes = false, false, nil
+			s.f.mu.Unlock()
+			s.sync()
+			s.sync()
+			s.f.mu.Lock()
+			if len(s.f.writes) != 0 || s.f.on[101] {
+				t.Errorf("the sync changed a VM without disks: %v", s.f.writes)
+			}
+			s.f.mu.Unlock()
+			if code, body := s.post("/cloud/"+s.ids["101"]+"/action", `{"action":"START"}`); code != http.StatusConflict || !strings.Contains(body, "Restore a backup again") {
+				t.Fatalf("start without disks: %d %s", code, body)
+			}
+			// A retry that Proxmox ends the same way loses nothing either.
+			s.restore(http.StatusConflict, "its disks are gone")
+			s.f.mu.Lock()
+			s.f.restoreCuts, s.f.fw = false, s.f.backupFW.fwCopy()
+			s.f.mu.Unlock()
+			s.restore(http.StatusOK, "")
+			s.f.mu.Lock()
+			got := slices.Clone(s.f.fw.rules)
+			s.f.mu.Unlock()
+			if !slices.Equal(got, []pve.FirewallRule{own}) {
+				t.Fatalf("after the retry the rules are %+v, want %+v", got, own)
+			}
+			if held, err := s.repo.ServersWithVolumeRestore(t.Context(), "svc", "p1"); err != nil || len(held) != 0 {
+				t.Fatalf("the record stays: %+v, %v", held, err)
+			}
+		})
+	}
+}
+
+// An enable on shared storage that ended after the tag left no HA resource. A stop of that server, and the syncs after it,
+// put it under HA without starting it.
+func TestStopKeepsAServerOffWhoseProtectionIsHalfDone(t *testing.T) {
+	vm, labels := disksOf("scsi0", "nas:vm-101-disk-0", "root")
+	vm["tags"] = "proxcloud;pc-protected"
+	s := newRestoreSite(t, vm, labels)
+	s.f.sharedStorage = true
+	if code, body := s.post("/cloud/"+s.ids["101"]+"/action", `{"action":"STOP"}`); code != http.StatusOK {
+		t.Fatalf("stop: %d %s", code, body)
+	}
+	s.sync()
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	if s.f.on[101] || s.f.haState != "stopped" {
+		t.Fatalf("after the stop: runs %v, HA state %q", s.f.on[101], s.f.haState)
+	}
+}
+
 // A running server whose restore no request saw end is started by the sync, once the restore is settled and no action holds
 // the server. One that the customer stopped or started meanwhile is theirs.
 func TestServerRunsAgainAfterALostRestore(t *testing.T) {
@@ -354,15 +548,41 @@ func TestServerRunsAgainAfterALostRestore(t *testing.T) {
 				defer s.f.mu.Unlock()
 				return s.f.on[101]
 			}
+			first := pve.FirewallRule{Type: "group", Action: "gtrusted", Enable: 1}
+			second := pve.FirewallRule{Type: "group", Action: "gappteam", Enable: 1}
+			archived := pve.FirewallRule{Type: "group", Action: "garchive", Enable: 1}
+			local := pve.FirewallRule{Type: "in", Action: "DROP", Enable: 1}
+			s.f.fwGroups = []string{first.Action, second.Action, archived.Action}
+			s.f.fw = &egVM{rules: []pve.FirewallRule{first, second}}
+			s.f.backupFW = &egVM{rules: []pve.FirewallRule{second, archived, local}}
 			s.f.on, s.f.restoreLost = map[int]bool{101: true}, true
 			s.restore(http.StatusConflict, "does not know how the restore")
+			// The API stopped before its final firewall repair. The archive's rules are still on the VM.
+			s.f.mu.Lock()
+			s.f.fw = s.f.backupFW.fwCopy()
+			s.f.mu.Unlock()
 			s.sync()
 			if on() {
 				t.Fatal("started while the end of the restore is unknown")
 			}
 			if power != "" {
-				if code, body := s.post("/cloud/"+s.ids["101"]+"/action", `{"action":"`+power+`"}`); code != http.StatusOK {
-					t.Fatalf("%s: %d %s", power, code, body)
+				// Before the upgrade, only startAgain had the rules. The server row still identifies the VM.
+				if _, err := db.C("cloudResource").SetByID(t.Context(), s.ids["101"], pgdoc.M{"data.pveUUID": "11111111-1111-4111-8111-000000000101"}, []string{"volumeRestore.groups", "volumeRestore.vmUUID"}); err != nil {
+					t.Fatal(err)
+				}
+				path := "/cloud/" + s.ids["101"] + "/action"
+				body := `{"action":"` + power + `"}`
+				release, held, err := locks.Hold(t.Context(), "pve-rebuild-admission/svc/101", time.Minute, 0)
+				if err != nil || !held {
+					t.Fatalf("recovery admission: %v %v", held, err)
+				}
+				code, reply := s.post(path, body)
+				release()
+				if code != http.StatusConflict {
+					t.Fatalf("%s while recovery has admission: %d %s", power, code, reply)
+				}
+				if code, reply := s.post(path, body); code != http.StatusOK {
+					t.Fatalf("%s after recovery releases admission: %d %s", power, code, reply)
 				}
 			}
 			s.f.mu.Lock()
@@ -381,8 +601,19 @@ func TestServerRunsAgainAfterALostRestore(t *testing.T) {
 			if on() != (power == "") {
 				t.Fatalf("after the sync the server runs: %v", on())
 			}
+			s.f.mu.Lock()
+			got := slices.Clone(s.f.fw.rules)
+			s.f.mu.Unlock()
+			if want := []pve.FirewallRule{first, second, local}; !slices.Equal(got, want) {
+				t.Fatalf("after the sync the firewall rules are %+v, want %+v", got, want)
+			}
 			if left, err := s.repo.ServersToStartAgain(t.Context(), "svc", "p1"); err != nil || len(left) != 0 {
 				t.Fatalf("the record stays: %+v, %v", left, err)
+			}
+			if power == "STOP" {
+				if code, reply := s.post("/cloud/"+s.ids["101"]+"/action", `{"action":"START"}`); code != http.StatusOK || !on() {
+					t.Fatalf("manual start after repair: %d %s", code, reply)
+				}
 			}
 		})
 	}

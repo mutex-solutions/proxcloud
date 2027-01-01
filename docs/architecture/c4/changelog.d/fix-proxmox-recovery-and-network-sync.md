@@ -1,0 +1,5 @@
+## 2026-12-31: Recover Proxmox firewall rules and sync networks during volume copies
+
+The volume-restore record keeps the pre-restore group rules and VM identity. Confirmed disk settlement retires the exact fenced generations and can leave the record in place for settings repair. A successful task is put on that record before any later read or repair. Recovery checks the VM identity before repairing groups, setting the recorded outbound policy and dropping archive protection tags under the server group lock. After a restore that lost the disks the record keeps the group rules for the retry. HA resources are created in the power state the server has. Explicit power actions share admission with automatic restart recovery, and cancelling a legacy restart preserves its saved rules atomically.
+
+An open holder operation still fences disk reconciliation and VM-dependent cleanup on its provider. Network sync can continue with its own SDN inventory proof, and isolation uses verified subnets under the SDN apply lock. Other locations reconcile independently; dependent cleanup still sees aggregate inventory failures.

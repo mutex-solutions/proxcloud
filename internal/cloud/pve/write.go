@@ -1071,7 +1071,40 @@ func (s *Service) PowerAction(ctx context.Context, projectID, externalID, verb s
 		up, err = s.C.StartVM(ctx, vm.Node, vm.VMID)
 	case "STOP", "SHUTOFF", "SHUTDOWN":
 		if !vm.PoweredOn() {
-			return "", nil
+			// An accepted start may not have reached QEMU yet. Do not answer that the VM stayed stopped.
+			starting, err := s.C.TaskRunning(ctx, vm.Node, vm.VMID, "qmstart")
+			if err != nil {
+				return "", err
+			}
+			if starting {
+				return "", conflictf("The server is still starting. Try stopping it again in a moment")
+			}
+			status, err := s.C.GetVMStatus(ctx, vm.Node, vm.VMID)
+			if err != nil {
+				return "", err
+			}
+			if status.Status == "stopped" {
+				if !HasTag(vm.Tags, tagProtected) && !HasTag(status.Tags, tagProtected) {
+					return "", nil
+				}
+				// A finished qmstart of an HA VM only asked HA: QEMU stays stopped until HA starts it.
+				ha, err := s.C.ListHAResources(ctx)
+				if err != nil {
+					return "", err
+				}
+				if ha == nil {
+					return "", conflictf("The server's power state is not known. Try again in a moment")
+				}
+				sid := "vm:" + strconv.Itoa(vm.VMID)
+				if slices.ContainsFunc(ha, func(h HAResource) bool {
+					return h.SID == sid && h.State != "stopped" && h.State != "disabled" && h.State != "ignored"
+				}) {
+					return "", conflictf("HA has not stopped requesting the server to run. Try stopping it again in a moment")
+				}
+				return "", nil
+			} else if status.Status != "running" && status.Status != "paused" {
+				return "", conflictf("The server's power state is not known. Try again in a moment")
+			}
 		}
 		up, err = s.C.ShutdownVM(ctx, vm.Node, vm.VMID, 60) // forceStop: PVE stops a paused VM at once
 	case "REBOOT_SOFT", "SOFTREBOOT", "REBOOT":

@@ -30,6 +30,7 @@ func powerCluster(t *testing.T, vmStatus, vmTags, taskAnswer string, extra fakeR
 			fmt.Fprintf(w, `{"data":{"status":%q,"qmpstatus":%q,"name":"web","tags":%q}}`, vmStatus, vmStatus, vmTags)
 		},
 		"GET /api2/json/nodes/pve1/tasks/" + up + "/status": say(taskAnswer),
+		"GET /api2/json/nodes/pve1/tasks":                   say(`{"data":[]}`),
 	}
 	for _, verb := range []string{"start", "stop", "shutdown", "reboot", "reset"} {
 		routes["POST /api2/json/nodes/pve1/qemu/101/status/"+verb] = say(fmt.Sprintf(`{"data":%q}`, up))
@@ -73,6 +74,39 @@ func TestPowerActionReturnsAtAcceptance(t *testing.T) {
 			}
 			if (upid != "") != c.wantUPID {
 				t.Fatalf("UPID = %q, want non-empty = %v", upid, c.wantUPID)
+			}
+		})
+	}
+}
+
+func TestStopDoesNotSucceedWhileAStartIsPending(t *testing.T) {
+	s := powerCluster(t, "stopped", "proxcloud", `{"data":{"status":"running"}}`, fakeRoutes{
+		"GET /api2/json/nodes/pve1/tasks": say(`{"data":[{"type":"qmstart","id":"101","upid":"UPID:pve1:0:0:0:qmstart:101:u:"}]}`),
+	})
+	if _, err := s.PowerAction(t.Context(), "p1", "101", "STOP"); !errors.As(err, new(*ConflictError)) {
+		t.Fatalf("STOP while the start task runs: %v", err)
+	}
+}
+
+// The start task of an HA VM ends before HA starts QEMU: a STOP then cannot report success.
+func TestStopAfterACompletedHAStartReturnsConflict(t *testing.T) {
+	for _, c := range []struct {
+		name, resources string
+		conflict        bool
+	}{
+		{"HA wants started", `{"data":[{"sid":"vm:101","state":"started"}]}`, true},
+		{"HA state omitted", `{"data":[{"sid":"vm:101"}]}`, true},
+		{"HA wants stopped", `{"data":[{"sid":"vm:101","state":"stopped"}]}`, false},
+		{"another VM's resource", `{"data":[{"sid":"vm:102","state":"started"}]}`, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := powerCluster(t, "stopped", "proxcloud;pc-protected", `{"data":{"status":"stopped","exitstatus":"OK"}}`, fakeRoutes{
+				"GET /api2/json/nodes/pve1/tasks":     say(`{"data":[{"type":"qmstart","id":"101","endtime":1700000000}]}`),
+				"GET /api2/json/cluster/ha/resources": say(c.resources),
+			})
+			upid, err := s.PowerAction(t.Context(), "p1", "101", "STOP")
+			if upid != "" || (err != nil) != c.conflict || errors.As(err, new(*ConflictError)) != c.conflict {
+				t.Fatalf("STOP = %q, %v, want conflict = %v", upid, err, c.conflict)
 			}
 		})
 	}

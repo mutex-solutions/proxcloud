@@ -82,6 +82,15 @@ type rowsPVE struct {
 	// fw is VM 101's firewall file (nil: every read of it is empty), backupFW the one a restore brings back, and startFW
 	// what it said at the last start.
 	fw, backupFW, startFW *egVM
+	fwGroups              []string
+	fwWriteFails          bool
+	sharedStorage         bool
+	// haState is the state HA keeps VM 101 in ("" = it is not under HA).
+	haState string
+	// restoreCuts ends a restore as a full storage does: the archive's firewall file is there, the disks and the config are
+	// gone (cut). unreadAfter is how many reads of the current config fail once a restore is done.
+	restoreCuts, cut    bool
+	unreadAfter, unread int
 }
 
 // rowsMove is a qmigrate task of VM 101 in the list of node, which it left ("" status = OK).
@@ -125,6 +134,7 @@ func (f *rowsPVE) takeBackup(at time.Time) {
 // restore does what Proxmox does with the disks (pvetest.Restore), and moves what is written on them. The caller holds mu.
 func (f *rowsPVE) restore() {
 	was := maps.Clone(f.holds)
+	f.cut, f.unread = false, f.unreadAfter
 	if f.backupFW != nil {
 		f.fw = f.backupFW.fwCopy()
 	}
@@ -246,14 +256,29 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 		case len(parts) == 2 && parts[0] == "pools": // the pool of another project: no VM
 			data(map[string]any{"poolid": parts[1], "members": []any{}})
 		case path == "/cluster/ha/resources":
-			data([]any{})
+			if r.Method == http.MethodPost {
+				if f.on == nil {
+					f.on = map[int]bool{}
+				}
+				f.haState = r.PostFormValue("state")
+				f.on[101] = f.haState == "started"
+				data(nil)
+			} else if f.haState != "" {
+				data([]map[string]any{{"sid": "vm:101", "state": f.haState}})
+			} else {
+				data([]any{})
+			}
 		case path == "/access/permissions":
 			data(map[string]any{r.URL.Query().Get("path"): map[string]int{"VM.Audit": 1, "VM.PowerMgmt": 1, "Sys.Audit": 1}})
 		case path == "/storage":
-			data([]map[string]any{{"storage": "local-zfs", "type": "zfspool", "content": "images"}, {"storage": "nas", "type": "zfspool", "content": "images"}})
+			typeOfNAS := "zfspool"
+			if f.sharedStorage {
+				typeOfNAS = "nfs"
+			}
+			data([]map[string]any{{"storage": "local-zfs", "type": "zfspool", "content": "images"}, {"storage": "nas", "type": typeOfNAS, "content": "images"}})
 		case r.Method == http.MethodGet && len(parts) == 6 && parts[2] == "qemu" && parts[4] == "status":
 			id, _ := strconv.Atoi(parts[3])
-			data(map[string]any{"status": f.status(id), "qmpstatus": f.status(id), "name": cmp.Or(f.liveName[id], "srv"+parts[3]), "maxdisk": 10239 << 20})
+			data(map[string]any{"status": f.status(id), "qmpstatus": f.status(id), "name": cmp.Or(f.liveName[id], "srv"+parts[3]), "maxdisk": 10239 << 20, "tags": f.vms[id]["tags"]})
 		case r.Method == http.MethodPost && len(parts) == 6 && parts[2] == "qemu" && parts[4] == "status":
 			id, _ := strconv.Atoi(parts[3])
 			if f.on == nil {
@@ -263,7 +288,8 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 				f.startFW = f.fw.fwCopy()
 			}
 			data(upid)
-		case path == "/nodes/pve1/tasks" && f.restoreLost, strings.HasSuffix(path, "/status") && strings.Contains(path, ":qmrestore:") && f.restoreLost:
+		case path == "/nodes/pve1/tasks" && f.restoreLost && r.URL.Query().Get("typefilter") != "qmstart",
+			strings.HasSuffix(path, "/status") && strings.Contains(path, ":qmrestore:") && f.restoreLost:
 			http.Error(w, "no answer", http.StatusInternalServerError)
 		case len(parts) == 3 && parts[2] == "tasks":
 			out := []map[string]any{}
@@ -280,7 +306,7 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 			data("UPID:pve1:0:0:0:qmigrate:101:u:")
 		case path == "/nodes/pve1/storage/nas/content" && r.URL.Query().Get("content") == "backup":
 			data([]map[string]any{{"volid": "nas:backup/a", "content": "backup", "vmid": 101, "ctime": f.backupAt.Unix(), "size": 5, "notes": "proxcloud project=p1 service=svc server=srv101"}})
-		case f.node != "" && len(parts) == 5 && parts[4] == "content" && r.URL.Query().Get("content") == "images": // a site with moves: the size of a detached disk is only here
+		case (f.node != "" || f.cut) && len(parts) == 5 && parts[4] == "content" && r.URL.Query().Get("content") == "images": // a site with moves: the size of a detached disk is only here
 			out := []map[string]any{}
 			for vmid, vm := range f.vms {
 				for _, v := range vm {
@@ -297,14 +323,16 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 			}
 			data(raw)
 		case r.Method == http.MethodPost && path == "/nodes/pve1/qemu" && f.backup != nil:
-			if !f.restoreFails {
+			if f.restoreCuts {
+				f.vms[101], f.holds, f.cut, f.fw = map[string]string{"memory": "128"}, map[string]string{}, true, f.backupFW.fwCopy()
+			} else if !f.restoreFails {
 				f.restore()
 				if f.restoreLag > 0 {
 					f.listName, f.lagReads = map[int]string{101: "former"}, f.restoreLag
 				}
 			}
 			data("UPID:pve1:0:0:0:qmrestore:101:u:")
-		case strings.HasSuffix(path, "/status") && strings.Contains(path, ":qmrestore:") && f.restoreFails:
+		case strings.HasSuffix(path, "/status") && strings.Contains(path, ":qmrestore:") && (f.restoreFails || f.restoreCuts):
 			data(map[string]any{"status": "stopped", "exitstatus": "storage 'old' does not exist"})
 		case path == "/nodes/pve1/qemu/101/firewall/options" && r.Method == http.MethodPut && f.fw != nil:
 			_ = r.ParseForm()
@@ -313,6 +341,10 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 			}
 			data(nil)
 		case strings.HasPrefix(path, "/nodes/pve1/qemu/101/firewall/rules") && f.fw != nil:
+			if f.fwWriteFails && r.Method != http.MethodGet {
+				http.Error(w, "firewall write unavailable", http.StatusServiceUnavailable)
+				return
+			}
 			_ = r.ParseForm()
 			switch r.Method {
 			case http.MethodGet:
@@ -328,8 +360,27 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 			case http.MethodDelete:
 				pos, _ := strconv.Atoi(parts[len(parts)-1])
 				f.fw.rules = slices.Delete(f.fw.rules, pos, pos+1)
+			case http.MethodPut: // a move puts the rule before the one at moveto
+				pos, _ := strconv.Atoi(parts[len(parts)-1])
+				to, err := strconv.Atoi(r.Form.Get("moveto"))
+				if err != nil {
+					http.Error(w, "only a move is faked", http.StatusNotImplemented)
+					return
+				}
+				rule := f.fw.rules[pos]
+				f.fw.rules = slices.Insert(f.fw.rules, to, rule)
+				if pos > to {
+					pos++
+				}
+				f.fw.rules = slices.Delete(f.fw.rules, pos, pos+1)
 			}
 			data(nil)
+		case path == "/cluster/firewall/groups":
+			groups := make([]pve.FirewallGroup, len(f.fwGroups))
+			for i, name := range f.fwGroups {
+				groups[i].Group = name
+			}
+			data(groups)
 		case strings.HasPrefix(path, "/nodes/pve1/qemu/101/firewall/"), strings.HasPrefix(path, "/cluster/firewall/"):
 			data([]any{})
 		case path == "/cluster/replication":
@@ -414,6 +465,15 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 			vm, ok := f.vms[id]
 			if !ok {
 				http.Error(w, "no such VM", http.StatusInternalServerError)
+				return
+			}
+			if id == 101 && f.unread > 0 && r.URL.Query().Get("current") == "1" {
+				f.unread--
+				http.Error(w, "no answer", http.StatusInternalServerError)
+				return
+			}
+			if id == 101 && f.cut {
+				data(vm)
 				return
 			}
 			cfg := map[string]any{"name": "srv" + parts[3], "smbios1": fmt.Sprintf("uuid=11111111-1111-4111-8111-%012d", id), "boot": "order=scsi0", "digest": "d"}

@@ -144,11 +144,11 @@ func (h *Handler) pveSetEgressPolicy(ctx context.Context, w http.ResponseWriter,
 	httpx.OK(w, map[string]any{"result": *cr})
 }
 
-// restoreServerEgress is pve.Service.RestoreEgress: a restore brings back the outbound policy of the archive, and the
+// RestoreServerEgress is pve.Service.RestoreEgress: a restore brings back the outbound policy of the archive, and the
 // record, not that file, says what the server has to have. The lock puts a SET_EGRESS_POLICY sent meanwhile before or after.
-func (h *Handler) restoreServerEgress(ps *pve.Service) func(context.Context, *pve.ClusterResource) error {
+func RestoreServerEgress(db *pgdoc.DB, ps *pve.Service) func(context.Context, *pve.ClusterResource) error {
 	return func(ctx context.Context, vm *pve.ClusterResource) error {
-		db, serverID := h.cloud.DB(), fmt.Sprint(vm.VMID)
+		serverID := fmt.Sprint(vm.VMID)
 		_, err := db.WithAdvisoryLock(ctx, egressLockKey(ps.ServiceID, serverID), false, func() error {
 			deny, err := egressStore(db).Get(ctx, egressID(ps.ServiceID, serverID), &serverEgress{})
 			switch {

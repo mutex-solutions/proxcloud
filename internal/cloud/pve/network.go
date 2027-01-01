@@ -442,16 +442,23 @@ func (s *Service) TeardownProjectNetworks(ctx context.Context, projectID string)
 	return staged, s.setProjectIsolation(ctx, projectID, "", nil)
 }
 
-// SubnetCIDRs lists every subnet CIDR on the cluster — all zones, all projects,
-// foreign vnets too: the overlap check's ground truth. Read under the sdn-apply
-// lock it also covers staged-but-unapplied networks (no create race).
-// ponytail: one GET per vnet; fine at lab scale, cache when vnet counts grow.
+// maxProjectSubnets bounds the number of source/destination rule pairs one project can add.
+const maxProjectSubnets = 128
+
+// SubnetCIDRs lists every subnet CIDR on the cluster, including foreign vnets, for the overlap check.
 func (s *Service) SubnetCIDRs(ctx context.Context) ([]string, error) {
+	return s.SubnetCIDRsForCreate(ctx, "")
+}
+
+// SubnetCIDRsForCreate also enforces the subnet limit for the project adding a subnet. The caller holds
+// the SDN apply lock so concurrent creates cannot use the same budget or range.
+func (s *Service) SubnetCIDRsForCreate(ctx context.Context, projectID string) ([]string, error) {
 	vnets, err := s.C.ListSDNVnets(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var out []string
+	count := 0
 	for _, v := range vnets {
 		if v.State == "deleted" {
 			continue
@@ -460,8 +467,15 @@ func (s *Service) SubnetCIDRs(ctx context.Context) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
+		owner, _, owned := aliasProject(v.Alias)
 		for _, sub := range subs {
 			out = append(out, sub.CIDR)
+			if owned && owner == projectID && sub.State != "deleted" {
+				count++
+			}
+		}
+		if count >= maxProjectSubnets {
+			return nil, conflictf("This project has reached the limit of %d subnets on this Proxmox provider", maxProjectSubnets)
 		}
 	}
 	return out, nil

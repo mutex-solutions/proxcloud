@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -779,6 +780,34 @@ func TestReconcileIsolationKeepsAProjectOnBothSidesOfThePool(t *testing.T) {
 		if got := hostChain(*rules, "forward", packet{"", "10.60.100.10", "10.60.200.10", "tcp", 22}); got != "drop" {
 			t.Errorf("%d networks outside the pool: to another project's network: %s", outside, got)
 		}
+	}
+}
+
+func TestSubnetBudgetIncludesStagedSubnetsAcrossProjectNetworks(t *testing.T) {
+	var own []SDNSubnet
+	for i := range maxProjectSubnets - 1 {
+		own = append(own, SDNSubnet{CIDR: fmt.Sprintf("192.0.2.%d/32", i)})
+	}
+	pending := SDNSubnet{CIDR: "198.51.100.1/32", State: "deleted"}
+	s, _, _ := isolationFakeNodes(t, nil, map[string]func(http.ResponseWriter, *http.Request){
+		"GET /api2/json/cluster/sdn/vnets": say(`{"data":[{"vnet":"a","alias":"st:p1:a"},{"vnet":"b","alias":"st:p1:b","state":"new"},{"vnet":"c","alias":"st:p2:c"}]}`),
+		"GET /api2/json/cluster/sdn/vnets/a/subnets": func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": own})
+		},
+		"GET /api2/json/cluster/sdn/vnets/b/subnets": func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []SDNSubnet{pending}})
+		},
+		"GET /api2/json/cluster/sdn/vnets/c/subnets": say(`{"data":[{"cidr":"203.0.113.1/32"}]}`),
+	})
+	if got, err := s.SubnetCIDRsForCreate(t.Context(), "p1"); err != nil || !slices.Contains(got, "203.0.113.1/32") {
+		t.Fatalf("below the limit: %v", err)
+	}
+	pending.State = "new"
+	if _, err := s.SubnetCIDRsForCreate(t.Context(), "p1"); !errors.As(err, new(*ConflictError)) {
+		t.Fatalf("at the limit: %v", err)
+	}
+	if _, err := s.SubnetCIDRsForCreate(t.Context(), "p2"); err != nil {
+		t.Fatalf("another project's limit: %v", err)
 	}
 }
 

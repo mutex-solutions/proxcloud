@@ -25,8 +25,11 @@ func (s *Service) inventoryProtection(ctx context.Context, r ClusterResource, cf
 			job = &jobs[i]
 		}
 	}
-	if job == nil && !HasTag(r.Tags, tagProtected) {
+	if job == nil && !HasTag(cfg.Str("tags"), tagProtected) {
 		return nil, nil
+	}
+	if pending, err := s.pendingRestore(ctx, r.VMID); err != nil || pending != nil {
+		return nil, err
 	}
 	var ha []HAResource
 	err = s.C.inventoryRead(ctx, "/cluster/ha/resources", nil, &ha)
@@ -74,8 +77,7 @@ func (s *Service) inventoryProtection(ctx context.Context, r ClusterResource, cf
 	return pr, nil
 }
 
-// ReconcileVerifiedProtection retains the existing automatic HA healing, but
-// only after every project provider in this invocation succeeded. Recheck the
+// ReconcileVerifiedProtection heals HA after this location's project inventory is verified. Recheck the
 // same owned/current snapshot immediately before calling the existing healer.
 func (p *ServerSyncProvider) ReconcileVerifiedProtection(ctx context.Context) error {
 	if p.inventory == nil || !p.inventory.verified {

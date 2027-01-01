@@ -31,7 +31,7 @@ func protectionPVE(t *testing.T, lastSync int64, managed bool) (*Service, *[]str
 	})
 	mux.HandleFunc("/api2/json/cluster/ha/resources", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
-			calls = append(calls, "resource")
+			calls = append(calls, "resource "+r.PostFormValue("state"))
 			managed = true
 		}
 		if managed {
@@ -47,6 +47,9 @@ func protectionPVE(t *testing.T, lastSync int64, managed bool) (*Service, *[]str
 		}
 		reply(w, []HARule{})
 	})
+	mux.HandleFunc("/api2/json/nodes/a/qemu/7/status/current", func(w http.ResponseWriter, _ *http.Request) {
+		reply(w, map[string]any{"status": "running"})
+	})
 	mux.HandleFunc("/api2/json/nodes/a/qemu/7/config", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			calls = append(calls, "tags")
@@ -55,6 +58,7 @@ func protectionPVE(t *testing.T, lastSync int64, managed bool) (*Service, *[]str
 		}
 		reply(w, map[string]any{"tags": tagProtected})
 	})
+	mux.HandleFunc("/api2/json/nodes/a/tasks", func(w http.ResponseWriter, _ *http.Request) { reply(w, []NodeTask{}) })
 	mux.HandleFunc("/api2/json/nodes/a/tasks/", func(w http.ResponseWriter, _ *http.Request) {
 		reply(w, map[string]any{"status": "stopped", "exitstatus": "OK"})
 	})
@@ -79,7 +83,7 @@ func TestReconcileAddsHAOnlyAfterFirstSync(t *testing.T) {
 		t.Fatalf("after the first sync: %v, %v", pr, err)
 	}
 	// PVE refuses a rule over an unmanaged resource, so the order matters.
-	if want := "tags,resource,rule a,b strict=1"; strings.Join(*calls, ",") != want {
+	if want := "tags,resource started,rule a,b strict=1"; strings.Join(*calls, ",") != want {
 		t.Fatalf("calls = %v, want %s", *calls, want)
 	}
 }
@@ -230,6 +234,7 @@ func TestDeleteSeedVolumeRetainsUnjournaledLegacy(t *testing.T) {
 		uploaded = h.Filename
 		reply(w, "UPID:a:0:0:0:imgcopy::t:")
 	})
+	mux.HandleFunc("/api2/json/nodes/a/tasks", func(w http.ResponseWriter, _ *http.Request) { reply(w, []NodeTask{}) })
 	mux.HandleFunc("/api2/json/nodes/a/tasks/", func(w http.ResponseWriter, _ *http.Request) {
 		reply(w, map[string]any{"status": "stopped", "exitstatus": "OK"})
 	})
@@ -289,7 +294,7 @@ func sharedProtectionPVE(t *testing.T, disks map[string]any, tags string, manage
 	mux.HandleFunc("/api2/json/cluster/resources", func(w http.ResponseWriter, _ *http.Request) { reply(w, []any{}) })
 	mux.HandleFunc("/api2/json/cluster/ha/resources", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
-			calls = append(calls, "resource")
+			calls = append(calls, "resource "+r.PostFormValue("state"))
 			managed = true
 		}
 		if managed {
@@ -304,6 +309,10 @@ func sharedProtectionPVE(t *testing.T, disks map[string]any, tags string, manage
 		}
 		reply(w, []HARule{})
 	})
+	mux.HandleFunc("/api2/json/nodes/a/qemu/7/status/current", func(w http.ResponseWriter, _ *http.Request) {
+		reply(w, map[string]any{"status": "running"})
+	})
+	mux.HandleFunc("/api2/json/nodes/a/tasks", func(w http.ResponseWriter, _ *http.Request) { reply(w, []NodeTask{}) })
 	mux.HandleFunc("/api2/json/nodes/a/qemu/7/config", func(w http.ResponseWriter, _ *http.Request) {
 		cfg := map[string]any{"tags": tags}
 		for k, v := range disks {
@@ -374,7 +383,7 @@ func TestReconcileSharedAddsHAAtOnce(t *testing.T) {
 	if err != nil || pr["state"] != ProtectionActive || pr["mode"] != ProtectionModeShared {
 		t.Fatalf("%v, %v", pr, err)
 	}
-	if strings.Join(*calls, ",") != "resource" {
+	if strings.Join(*calls, ",") != "resource started" {
 		t.Fatalf("calls = %v", *calls)
 	}
 
@@ -383,6 +392,37 @@ func TestReconcileSharedAddsHAAtOnce(t *testing.T) {
 	pr, err = svc.ReconcileProtection(context.Background(), ClusterResource{VMID: 7, Node: "gone", Tags: tagProtected})
 	if err != nil || pr["state"] != ProtectionActive || len(*calls) != 0 {
 		t.Fatalf("managed: %v, %v, calls %v", pr, err, *calls)
+	}
+}
+
+// Protection follows the power state of the server: it never starts one that was stopped, also while the stop still runs.
+func TestHAStartsAsTheServerIs(t *testing.T) {
+	for _, tt := range []struct{ name, status, task, want string }{
+		{"running", "running", "", "started"},
+		{"stopped", "stopped", "", "stopped"},
+		{"start under way", "stopped", "qmstart", "started"},
+		{"stop under way", "running", "qmshutdown", "stopped"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			state := ""
+			_, c := fakePVE(t, fakeRoutes{
+				"GET /api2/json/nodes/a/tasks": func(w http.ResponseWriter, r *http.Request) {
+					out := []NodeTask{}
+					if r.URL.Query().Get("typefilter") == tt.task {
+						out = append(out, NodeTask{Type: tt.task})
+					}
+					reply(w, out)
+				},
+				"GET /api2/json/nodes/a/qemu/7/status/current": say(fmt.Sprintf(`{"data":{"status":%q}}`, tt.status)),
+				"POST /api2/json/cluster/ha/resources": func(w http.ResponseWriter, r *http.Request) {
+					state = r.PostFormValue("state")
+					reply(w, nil)
+				},
+			})
+			if err := (&Service{C: c}).addHA(t.Context(), ClusterResource{VMID: 7, Node: "a"}); err != nil || state != tt.want {
+				t.Fatalf("HA state %q, %v, want %q", state, err, tt.want)
+			}
+		})
 	}
 }
 
@@ -504,12 +544,17 @@ func (p *lifecyclePVE) service(t *testing.T) *Service {
 		reply(w, map[string]any{"tags": p.tags, "scsi0": "zfs:vm-7-disk-0,size=10G"})
 	})
 	mux.HandleFunc("/api2/json/nodes/a/qemu/7/status/current", func(w http.ResponseWriter, _ *http.Request) {
-		reply(w, map[string]any{"status": p.status()})
+		status := "running"
+		if p.status != nil {
+			status = p.status()
+		}
+		reply(w, map[string]any{"status": status})
 	})
 	mux.HandleFunc("/api2/json/nodes/a/qemu/7/status/", func(w http.ResponseWriter, r *http.Request) {
 		rec(strings.TrimPrefix(r.URL.Path, "/api2/json/nodes/a/qemu/7/status/"))
 		reply(w, "UPID:a:0:0:0:qmpower:7:t:")
 	})
+	mux.HandleFunc("/api2/json/nodes/a/tasks", func(w http.ResponseWriter, _ *http.Request) { reply(w, []NodeTask{}) })
 	mux.HandleFunc("/api2/json/nodes/a/tasks/", func(w http.ResponseWriter, _ *http.Request) {
 		reply(w, map[string]any{"status": "stopped", "exitstatus": "OK"})
 	})

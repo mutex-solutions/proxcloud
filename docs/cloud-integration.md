@@ -1056,8 +1056,9 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   in place: PVE destroys the VM's disks and rebuilds them and the config from the archive, and a running server comes
   back running. The archive also holds the VM's firewall file. The portal keeps the server in the security groups it had
   when the restore began, less those deleted since: every 5 s while the task runs, and once more after it, also when it
-  failed, and before the server starts (`waitKeepingGroups`, `setServerGroups`). Each group rule keeps its settings, and one
-  the archive does not have goes above the file's other rules. A lock per server (`lockServerGroups`) refuses adding or
+  failed, and before the server starts (`waitKeepingGroups`, `setServerGroups`). Each group rule keeps its settings. One
+  that the archive has too stays in its place among the file's other rules and is changed there. One that the archive does not
+  have goes below the group before it, or on top when it is the first. A lock per server (`lockServerGroups`) refuses adding or
   removing a group with 409 for the whole restore. When the groups cannot be set the answer is 409 and the server stays
   stopped. The file's other rules are the archive's. 409 up front, with nothing stopped, on a protected server, when the token lacks the privilege, when a
   volume (a detached one too) is not in the archive, when what the restore would produce breaks the project's quota
@@ -1098,9 +1099,14 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   operator ([vm-inventory-safety.md](vm-inventory-safety.md#volumes-held-after-a-restore)).
   **A server that ran is started again even when the API stopped in between.** A restore, a rollback and a resize write to the
   server's row (`startAgain`) that it ran, before they stop it. The next sync starts it once no task of the server runs
-  and the restore is settled. A power action accepted meanwhile ends the record, so a server that the customer stopped stays
-  stopped. The server also stays off, and the log says why, when its disks are gone or its security groups are not the ones
-  from before the restore. A resize that Proxmox refuses starts the server again at once.
+  and the restore is settled. Once the disk outcome is known, volume accounting is settled even if firewall repair needs
+  another sync. Recovery checks the VM identity before restoring the saved group rules, and sets the outbound policy that the server was
+  asked to have, whether or not the server is started again. It does not rewrite standalone rules. Protection tags from the
+  archive do not re-enable HA. After a restore that lost the disks the saved group rules wait for the retry, and nothing is
+  written to the VM meanwhile. Starting the server, changing its groups, or enabling or disabling protection returns 409 while recovery is
+  pending. A successful stop cancels the automatic restart, not the repair. If Proxmox returns a server error to an automatic
+  start, the next sync checks the power state and running tasks before retrying. The server stays off if its disks are gone or
+  its settings cannot be restored safely. A resize that Proxmox refuses starts the server again at once.
   With several Proxmox providers a restore after lost disks needs a backup that names its provider (made by v0.17.1 or later):
   the cut-down config has no UUID that could prove an older one, so the older ones are left out of the list, stay on the
   store when the server is deleted, and are named in the log. What a killed task had already written is freed right after, and by that retry or the server's delete if
@@ -1189,7 +1195,9 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   A node group with GPUs asks for the same switch, of all cards of its mapping (`kamajiNoGeForce`, `project/cloud_kamaji_gpu.go`).
 - **Subnets** (`ADD_SUBNET {cidr?, snat?}`, `REMOVE_SUBNET {cidr}`, `SET_SNAT {cidr, snat}` on a NETWORK): a vnet
   holds several subnets, from the same `cidrPool` with the same overlap check, and the project's isolation
-  ACCEPT covers them all. Removal withdraws rules naming the subnet before staging the deletion, so a later
+  ACCEPT covers them all. Each project can add up to 128 subnets per Proxmox cluster, across all its networks.
+  Creating a network or adding a subnet above the limit returns 409; existing networks are not changed.
+  Removal withdraws rules naming the subnet before staging the deletion, so a later
   apply can safely reuse its range. The subnet also leaves the file share exports and the network's row first.
   If the removal stops before anything is staged, the next sync puts it back. Sync waits for the verified inventory to match the live subnets before
   restoring project rules. A server picks one with `networkInterfaces[0].subnet`. A subnet with an allocated
@@ -2070,7 +2078,8 @@ Actions on a server: `GET_PROTECTION`, `ENABLE_PROTECTION`, `DISABLE_PROTECTION`
   use is qualified to open, and EFI and TPM disks of an ISO server count as disks (`media_move.go`,
   [rules](customer-iso.md#moves-and-protection-with-an-iso-attached)).
 - **Shared storage.** No job, no replica, `mode: shared` on the state, so it takes `Sys.Console` and not `VM.Replicate`. HA is
-  added at enable and the state is `active` from there. Measured on RBD: back up on another node about 2.5 minutes after a
+  added at enable and the state is `active` from there. HA takes over the power state that the server has: a stopped one stays
+  stopped (`addHA`), on local ZFS too. Measured on RBD: back up on another node about 2.5 minutes after a
   hard power-off. A failover loses what the guest had not flushed, as a power cut does. Not billed: `server_protection` rates a
   replica's space and there is none. No memory is held back for these VMs and there is no node-affinity rule, so a nearly full
   cluster, or shared storage restricted to some nodes, can fail a restart.

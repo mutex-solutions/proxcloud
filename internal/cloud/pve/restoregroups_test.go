@@ -29,6 +29,44 @@ func restoreOld(b *backupCluster) error {
 	return err
 }
 
+func TestSetServerGroupsKeepsMatchingRulesInPlace(t *testing.T) {
+	drop := FirewallRule{Type: "in", Action: "DROP", Enable: 1}
+	web, db, gone := groupRef("gwebwebw"), groupRef("gdbdbdbd"), groupRef("ggoneone")
+	dbOff := db
+	dbOff.Enable = 0
+	for _, tc := range []struct {
+		name                string
+		rules, groups, want []FirewallRule
+		writes              int
+	}{
+		{"obsolete", []FirewallRule{gone, drop, db, ownRule, gone}, []FirewallRule{db, gone}, []FirewallRule{drop, db, ownRule}, 2},
+		{"missing", []FirewallRule{drop, db, ownRule}, []FirewallRule{web, db}, []FirewallRule{web, drop, db, ownRule}, 1},
+		{"out of order", []FirewallRule{drop, db, web, ownRule}, []FirewallRule{web, db}, []FirewallRule{drop, web, db, ownRule}, 1},
+		{"settings of a later group", []FirewallRule{drop, web, db}, []FirewallRule{web, dbOff}, []FirewallRule{drop, web, dbOff}, 1},
+		{"settings of an earlier group", []FirewallRule{drop, dbOff, web}, []FirewallRule{db, web}, []FirewallRule{drop, db, web}, 1},
+		{"missing after a retained one", []FirewallRule{drop, web, ownRule}, []FirewallRule{web, db}, []FirewallRule{drop, web, db, ownRule}, 2},
+		{"a second copy", []FirewallRule{dbOff, drop, db}, []FirewallRule{db}, []FirewallRule{drop, db}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake, s := newSandboxFake(t)
+			fake.groups[web.Action], fake.groups[db.Action] = nil, nil
+			vm := fake.addVM(101, "web", "pc-p1")
+			vm.rules = tc.rules
+			row := &ClusterResource{Node: "pve1", VMID: 101}
+			if err := s.setServerGroups(t.Context(), row, tc.groups); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(vm.rules, tc.want) || len(fake.writes) != tc.writes {
+				t.Fatalf("rules %+v, want %+v; writes %v, want %d", vm.rules, tc.want, fake.writes, tc.writes)
+			}
+			fake.writes = nil
+			if err := s.setServerGroups(t.Context(), row, tc.groups); err != nil || len(fake.writes) != 0 {
+				t.Fatalf("reconcile again: %v, writes %v", err, fake.writes)
+			}
+		})
+	}
+}
+
 // A restore brings back the firewall file of the archive. Before the server starts, the file names the groups the server
 // was in when the restore began, each only while the cluster holds it: a node applies no firewall change while a VM on it
 // names a missing group, and a group the server has left opens its ports again. Rules that name no group stay as archived.

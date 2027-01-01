@@ -310,8 +310,9 @@ func groupRules(rules []FirewallRule) []FirewallRule {
 }
 
 // setServerGroups makes the VM's rules that name a group those of groups whose group the cluster holds, each with its
-// settings: one that is switched off stays so. Rules that name no group stay as they are. It takes the lock of a group
-// delete, so a group it names is not deleted meanwhile. The caller still holds the server lock.
+// settings: one that is switched off stays so. Rules that name no group stay as they are, and a group that is there keeps
+// its place among them: above a DROP its ACCEPTs would count. Only one in the wrong order moves, and only down. It takes the
+// lock of a group delete, so a group it names is not deleted meanwhile. The caller still holds the server lock.
 func (s *Service) setServerGroups(ctx context.Context, vm *ClusterResource, groups []FirewallRule) error {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
@@ -323,23 +324,78 @@ func (s *Service) setServerGroups(ctx context.Context, vm *ClusterResource, grou
 		want := slices.DeleteFunc(slices.Clone(groups), func(r FirewallRule) bool {
 			return !slices.ContainsFunc(held, func(g FirewallGroup) bool { return g.Group == r.Action })
 		})
-		if err := s.dropGroupRefs(ctx, vm.Node, vm.VMID, func(r FirewallRule) bool { return !slices.Contains(want, r) }); err != nil {
-			return err
+		const maxWrites = 256
+		for range maxWrites { // one write for each read: it moves the rules below it
+			rules, err := s.C.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
+			if err != nil {
+				return err
+			}
+			write := s.nextGroupRuleWrite(vm, rules, want)
+			if write == nil {
+				return nil
+			}
+			if err := write(ctx); err != nil {
+				return err
+			}
 		}
-		rules, err := s.C.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
-		if err != nil {
-			return err
+		return fmt.Errorf("pve: vm %d still has unexpected group references after %d writes", vm.VMID, maxWrites)
+	})
+}
+
+// nextGroupRuleWrite is the next step from rules to group rules that are want, in this order. Nil = they are.
+func (s *Service) nextGroupRuleWrite(vm *ClusterResource, rules, want []FirewallRule) func(context.Context) error {
+	plain := func(r FirewallRule) FirewallRule {
+		r.Pos, r.Digest = 0, ""
+		return r
+	}
+	var write func(context.Context) error
+	used, last := map[int]bool{}, -1
+	for _, w := range want {
+		at, best := -1, 0
+		for i, r := range rules {
+			if r.Type != "group" || r.Action != w.Action || used[i] {
+				continue
+			}
+			rank := 1
+			if plain(r) == w {
+				rank++
+			}
+			if i > last {
+				rank += 2
+			}
+			if rank > best {
+				at, best = i, rank
+			}
 		}
-		have := groupRules(rules)
-		for _, r := range slices.Backward(want) { // each new rule lands on top
-			if !slices.Contains(have, r) {
-				if err := s.C.putBackVMGroupRule(ctx, vm.Node, vm.VMID, r); err != nil {
-					return err
+		if at >= 0 {
+			used[at] = true
+		}
+		if write == nil {
+			switch {
+			case at < 0: // lands on top, and the next step moves it below the group before it
+				write = func(ctx context.Context) error { return s.C.putBackVMGroupRule(ctx, vm.Node, vm.VMID, w) }
+			case at < last:
+				r, to := rules[at], rules[last].Pos+1
+				write = func(ctx context.Context) error {
+					return s.C.moveVMFirewallRule(ctx, vm.Node, vm.VMID, r.Pos, to, r.Digest)
+				}
+			case plain(rules[at]) != w:
+				r := rules[at]
+				write = func(ctx context.Context) error {
+					return s.C.updateVMGroupRule(ctx, vm.Node, vm.VMID, r.Pos, r.Digest, w)
 				}
 			}
 		}
-		return nil
-	})
+		last = max(last, at)
+	}
+	for i, r := range rules { // first: a node applies no firewall change while a VM names a missing group
+		if r.Type == "group" && !used[i] {
+			return func(ctx context.Context) error {
+				return s.C.DeleteVMFirewallRule(ctx, vm.Node, vm.VMID, r.Pos, r.Digest)
+			}
+		}
+	}
+	return write
 }
 
 // tenantGroupID is the form of the ids CreateSecurityGroup makes.

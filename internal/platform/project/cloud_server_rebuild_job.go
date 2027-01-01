@@ -223,8 +223,7 @@ func (h *Handler) ServerRebuilding(ctx context.Context, serviceID, vmid string) 
 // power state and at the running tasks before each change.
 func isQuickAction(action string) bool {
 	switch action {
-	case "START", "STOP", "SHUTOFF", "SHUTDOWN", "REBOOT", "SOFTREBOOT", "REBOOT_SOFT", "HARDREBOOT", "REBOOT_HARD",
-		"REMOTECONTROL", "SERIAL_CONSOLE", "RENAME": // SET_PASSWORD is not one: it writes the server's seed back
+	case "REMOTECONTROL", "SERIAL_CONSOLE", "RENAME": // power actions must serialize with an automatic restart
 		return true
 	}
 	return false

@@ -814,9 +814,11 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 	if err != nil {
 		j.log.Error("syncjob: list the servers with an unsettled restore", "project", p.ID, "serviceId", es.ID, "err", err)
 	}
+	settler := *ps
+	settler.RestoreEgress = project.RestoreServerEgress(j.cloud.DB(), ps)
 	for i := range restored {
-		if err := ps.SettleVolumeRestore(ctx, j.cloud, &restored[i]); err != nil {
-			j.log.Warn("syncjob: a restore is not settled, its volumes stay held (docs/vm-inventory-safety.md)", "project", p.ID, "serviceId", es.ID, "server", restored[i].ExternalID, "err", err)
+		if err := settler.SettleVolumeRestore(ctx, j.cloud, &restored[i]); err != nil {
+			j.log.Warn("syncjob: a restore is not settled (docs/vm-inventory-safety.md)", "project", p.ID, "serviceId", es.ID, "server", restored[i].ExternalID, "err", err)
 		}
 	}
 	if j.stopped != nil {
@@ -829,8 +831,16 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 	// What an API process that died left open holds the volume rows, and nothing else ends it while nobody acts on the
 	// project. Neither step sends a change to Proxmox again; the first takes back one that a running server did not take.
 	// What they cannot prove stays held.
+	var holderOpen bool
 	if err := ps.SettleHolderOperation(ctx, p.ID); err != nil {
-		j.log.Warn("syncjob: a volume operation is open, the project's volumes stay held (docs/holder-operation-fencing.md)", "project", p.ID, "serviceId", es.ID, "err", err)
+		j.log.Warn("syncjob: a volume operation could not be settled (docs/holder-operation-fencing.md)", "project", p.ID, "serviceId", es.ID, "err", err)
+		if op, err := ps.HolderOperationStatus(ctx, p.ID); err == nil && op != nil {
+			holderOpen = true
+			if now.Sub(op.CreatedAt) >= cloud.MoveKeepFor {
+				j.log.Error("syncjob: volume operation is still open after three hours", "alert", "pve_holder_operation_stale",
+					"project", p.ID, "serviceId", es.ID, "operationId", op.ID, "createdAt", op.CreatedAt)
+			}
+		}
 	} else if err := ps.SettleDeadMoves(ctx, j.cloud, volumeProvider, now); err != nil {
 		j.log.Warn("syncjob: a volume's move mark is not ended, the project's volumes stay held (docs/vm-inventory-safety.md)", "project", p.ID, "serviceId", es.ID, "err", err)
 	}
@@ -846,12 +856,13 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 	if j.csiVolumes != nil {
 		provs = append(provs, j.csiVolumes(region, p.ID, es))
 	}
-	// The proof is one project's (pve.vmInventory: its pool, its VMs), so a failure stops this project's types that
-	// follow and its isolation and cleanup below, and no other project's: each proves its own inventory before any
-	// write. Asking for the provider here stopped every project synced after the failed one, at every run.
+	// A VM proof failure holds this project's other VM-dependent rows and cleanup on this service only: each service
+	// proves its own inventory. During an open holder operation, the network provider can prove its own SDN inventory
+	// independently of the copy. markInventoryFailure still records it for what depends on the whole run.
+	untrustedHere, networkVerified := false, false
 	for _, prov := range provs {
-		if inventoryFailed(ctx, "", p.ID) {
-			break
+		if untrustedHere && !(holderOpen && prov.Type() == cloud.TypeNetwork) {
+			continue
 		}
 		if prov.Type() == cloud.TypeFloatingIP { // made of the addresses in the table; the servers and networks are read
 			j.claimAddresses(ctx, ps, p, es, serverProvider)
@@ -860,6 +871,7 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 		if err != nil {
 			var untrusted *cloud.InventoryUntrustedError
 			if errors.As(err, &untrusted) {
+				untrustedHere = true
 				markInventoryFailure(ctx, es.ID, p.ID)
 				j.log.Warn("syncjob: provider visibility unverified; cached inventory preserved, the error names the cause (docs/vm-inventory-safety.md)", "project", p.ID, "serviceId", es.ID, "region", region, "type", prov.Type(), "err", err)
 			} else if errors.Is(err, errNetworkChanging) {
@@ -867,6 +879,8 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 			} else {
 				j.log.Error("syncjob: reconcile pve", "project", p.ID, "serviceId", es.ID, "region", region, "type", prov.Type(), "err", err)
 			}
+		} else if prov.Type() == cloud.TypeNetwork {
+			networkVerified = true
 		}
 		count += st.Created + st.Updated
 	}
@@ -878,8 +892,11 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 			j.log.Info("syncjob: a server is still being built, no row yet", "project", p.ID, "serviceId", es.ID, "vmid", vm.VMID, "name", vm.Name, "node", vm.Node)
 		}
 	}
-	if inventoryFailed(ctx, "", p.ID) {
-		return count // do not rewrite isolation or run cleanup from an untrusted read
+	if untrustedHere {
+		if holderOpen && networkVerified {
+			j.reconcileIsolation(ctx, ps, p, es)
+		}
+		return count // VM-dependent cleanup still needs proved VM inventory
 	}
 	if err := serverProvider.ReconcileVerifiedProtection(ctx); err != nil {
 		j.log.Warn("syncjob: verified protection reconcile", "project", p.ID, "serviceId", es.ID, "err", err)

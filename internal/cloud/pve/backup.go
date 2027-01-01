@@ -11,8 +11,10 @@ package pve
 // root-side sweep or a narrow /vms ACL would close that, add one if VMs get destroyed behind the portal in practice.
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -684,6 +686,9 @@ func (s *Service) RestoreServerBackup(ctx context.Context, projectID, externalID
 		if err != nil {
 			return err
 		}
+		if HasTag(cur.Str("tags"), tagProtected) {
+			return conflictf("Server %s is protected, and its replica would not follow a restore. Remove the protection first", vm.Name)
+		}
 		vols, err := guard(ctx, cur, backup)
 		if err != nil {
 			return err
@@ -709,6 +714,15 @@ func (s *Service) RestoreServerBackup(ctx context.Context, projectID, externalID
 		return time.Time{}, err
 	}
 	groups := groupRules(rules)
+	lost, err := s.pendingRestore(ctx, vm.VMID)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if lost == nil || lost.End != cloud.RestoreLostDisks || !restoreCutDown(before) {
+		lost = &cloud.VolumeRestore{}
+	} else if err := json.Unmarshal([]byte(lost.Groups), &groups); err != nil { // the file can be that of the failed restore's archive
+		return time.Time{}, err
+	}
 	if running {
 		if err := s.keepStartAgain(ctx, &cloud.StartAgain{Groups: groupsKey(groups)}); err != nil {
 			return time.Time{}, err
@@ -761,7 +775,9 @@ func (s *Service) RestoreServerBackup(ctx context.Context, projectID, externalID
 		}
 	}
 	if s.FenceRestoreVolumes != nil {
-		if err := s.FenceRestoreVolumes(ctx, restoreRecord(before), slotOf); err != nil {
+		rec := restoreRecord(before)
+		rec.Groups, rec.VMUUID = groupsKey(groups), cmp.Or(vmConfigUUID(before), lost.VMUUID)
+		if err := s.FenceRestoreVolumes(ctx, rec, slotOf); err != nil {
 			restart()
 			if errors.Is(err, cloud.ErrVolumeIdentity) {
 				err = conflictf("A volume of server %s is still moving. Try again when it is done", vm.Name)
@@ -770,13 +786,16 @@ func (s *Service) RestoreServerBackup(ctx context.Context, projectID, externalID
 		}
 	}
 	// The rows are settled whatever happened to ctx meanwhile.
-	settle := func(end cloud.RestoreEnd, cfg VMConfig) error {
+	settle := func(end cloud.RestoreEnd, cfg VMConfig, repair bool) error {
 		if s.FinishRestoreVolumes == nil {
 			return nil
 		}
+		if end == cloud.RestoreNotBegun && restoreCutDown(cfg) { // a retry that changed nothing: the next one still needs the groups
+			end, repair = cloud.RestoreLostDisks, true
+		}
 		work, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		err := s.FinishRestoreVolumes(work, end, cfg)
+		err := s.FinishRestoreVolumes(work, end, cfg, repair)
 		if err != nil {
 			slog.Error("pve restore: the volumes stay held", "project", projectID, "vmid", vm.VMID, "err", err)
 		}
@@ -794,14 +813,18 @@ func (s *Service) RestoreServerBackup(ctx context.Context, projectID, externalID
 			return time.Time{}, restoreEndUnknown(vm)
 		}
 		// Refused before it began: the disks are intact, so the server goes back to how it was.
-		_ = settle(end, cfg)
-		restart()
+		if settle(end, cfg, false) == nil {
+			restart()
+		}
 		return time.Time{}, backupDenied(err, store)
 	}
 	err = s.waitKeepingGroups(ctx, vm, up, groups)
+	if err == nil { // on record before anything else can fail: the config alone may not tell it later
+		_ = settle(cloud.RestoreDone, nil, true)
+	}
 	groupsErr := s.setServerGroups(groupsWork, vm, groups)
 	if groupsErr != nil { // the sync still takes out a group that is gone (CheckFirewall)
-		slog.Error("pve restore: security groups not set", "project", projectID, "vmid", vm.VMID, "rules", groups, "err", groupsErr)
+		slog.Error("pve restore: security groups not set", "project", projectID, "vmid", vm.VMID, "err", groupsErr)
 	}
 	// The archive's file also holds the outbound policy of its time.
 	egressErr := s.restoreEgress(groupsWork, vm)
@@ -827,15 +850,16 @@ func (s *Service) RestoreServerBackup(ctx context.Context, projectID, externalID
 		end, cfg := s.restoreEnd(ctx, vm, restoreRecord(before), known)
 		switch end {
 		case cloud.RestoreNotBegun:
-			_ = settle(end, cfg)
+			settleErr := settle(end, cfg, unset != nil)
 			if unset != nil {
-				s.dropStartAgain(ctx)
 				return time.Time{}, conflictf("The restore of server %s failed. Its disks are as they were, but %s", vm.Name, stays)
 			}
-			restart()
+			if settleErr == nil {
+				restart()
+			}
 			return time.Time{}, conflictf("The restore of server %s failed before it changed anything. Its disks are as they were. Try again, or ask your operator to look at the failed task", vm.Name)
 		case cloud.RestoreLostDisks:
-			_ = settle(end, cfg)
+			_ = settle(end, cfg, true)
 			s.dropStartAgain(ctx)
 			if perr := s.purgeRestoreLeftovers(ctx, vm); perr != nil { // the retry tries again, or the server's delete takes them
 				slog.Warn("pve restore: leftovers stay", "project", projectID, "vmid", vm.VMID, "err", perr)
@@ -843,35 +867,42 @@ func (s *Service) RestoreServerBackup(ctx context.Context, projectID, externalID
 			return time.Time{}, conflictf("The restore of server %s failed and its disks are gone. Restore a backup again, or delete the server", vm.Name)
 		case cloud.RestoreUnknown:
 			return time.Time{}, restoreEndUnknown(vm)
-		} // RestoreDone: the task did its work, only its answer was lost
+		case cloud.RestoreDone: // the task did its work, only its answer was lost
+			_ = settle(end, nil, true)
+		}
 	}
 	if recoveryProof != "" && s.SaveBackupRestoreProof != nil {
 		if err := s.SaveBackupRestoreProof(ctx, ""); err != nil {
 			slog.Warn("pve restore: could not clear backup proof", "project", projectID, "vmid", vm.VMID, "err", err)
 		}
 	}
-	restored, settleErr := s.C.GetVMConfigCurrent(ctx, vm.Node, vm.VMID)
+	after, cancelAfter := context.WithTimeout(groupsWork, opTimeout) // the restore may have used up ctx
+	defer cancelAfter()
+	restored, settleErr := s.C.GetVMConfigCurrent(after, vm.Node, vm.VMID)
 	if settleErr == nil {
-		settleErr = settle(cloud.RestoreDone, restored)
+		settleErr = sameVM(after, vm, restored)
 	}
-	tagErr := s.keepProtectionTags(ctx, vm, before.Str("tags"))
+	var tagErr error
+	if settleErr == nil {
+		tagErr = s.putProtectionTags(after, vm, restored, before.Str("tags"))
+		settleErr = settle(cloud.RestoreDone, restored, unset != nil || tagErr != nil)
+	}
 	if err := s.beforeMediaStart(ctx, projectID, vm, true); err != nil {
 		return archivedAt, err
 	}
 	if unset != nil {
-		s.dropStartAgain(ctx)
 		return archivedAt, conflictf("Server %s was restored, but %s", vm.Name, stays)
-	}
-	if running {
-		if err := s.startAgain(ctx, vm); err != nil {
-			return archivedAt, fmt.Errorf("pve restore: restart: %w", err)
-		}
 	}
 	if tagErr != nil {
 		return archivedAt, fmt.Errorf("pve restore: protection tags: %w", tagErr)
 	}
 	if settleErr != nil {
 		return archivedAt, conflictf("Server %s was restored, but the portal could not yet match its volumes to the restored disks. They cannot be changed until it has. Try again in a few minutes", vm.Name)
+	}
+	if running {
+		if err := s.startAgain(ctx, vm); err != nil {
+			return archivedAt, fmt.Errorf("pve restore: restart: %w", err)
+		}
 	}
 	return archivedAt, nil
 }
@@ -918,6 +949,8 @@ func (s *Service) restoreEnd(ctx context.Context, vm *ClusterResource, rec cloud
 	case restoreCutDown(cfg):
 		return cloud.RestoreLostDisks, cfg
 	case cfg.Str("lock") != "": // something works on it
+	case rec.End != cloud.RestoreUnknown:
+		return rec.End, cfg
 	case now.GenID == rec.GenID && (failed || empty || rec.GenID != "") && maps.Equal(now.Disks, rec.Disks):
 		return cloud.RestoreNotBegun, cfg
 	case !failed && rec.GenID != "" && now.GenID != "" && now.GenID != rec.GenID, !failed && empty && hasAttachedDisk(now):
@@ -944,8 +977,8 @@ func RestoredDisks(cfg VMConfig) map[string]cloud.RestoredDisk {
 	return out
 }
 
-// SettleVolumeRestore settles the volumes of a server whose restore nobody followed to its end: the API died, or lost
-// Proxmox. An error means that they stay held.
+// SettleVolumeRestore retries disk settlement and VM settings repair after an interrupted restore.
+// An error keeps the restart guard, even if the disk outcome could be settled.
 func (s *Service) SettleVolumeRestore(ctx context.Context, repo *cloud.Repo, server *cloud.CloudResource) error {
 	rec, err := repo.PendingVolumeRestore(ctx, server)
 	if err != nil || rec == nil {
@@ -960,7 +993,7 @@ func (s *Service) SettleVolumeRestore(ctx context.Context, repo *cloud.Repo, ser
 		if free, err := s.C.VMIDFree(ctx, vmid); err != nil || !free {
 			return errors.Join(cloud.ErrVolumeIdentity, err)
 		}
-		return repo.FinishVolumeRestore(ctx, server, cloud.RestoreLostDisks, nil)
+		return repo.FinishVolumeRestore(ctx, server, cloud.RestoreLostDisks, nil, false)
 	}
 	// The restore holds this lock for as long as it runs, from before the record is written.
 	work, release, err := s.lockServerGroups(ctx, vm, 0)
@@ -972,7 +1005,61 @@ func (s *Service) SettleVolumeRestore(ctx context.Context, repo *cloud.Repo, ser
 		return err
 	}
 	end, cfg := s.restoreEnd(work, vm, *rec, false)
-	return repo.FinishVolumeRestore(work, server, end, RestoredDisks(cfg))
+	expected := cmp.Or(rec.VMUUID, vmRowUUID(server))
+	if end == cloud.RestoreLostDisks {
+		if rec.End != cloud.RestoreLostDisks {
+			return repo.FinishVolumeRestore(work, server, end, nil, true)
+		}
+		// The groups wait for a retry. Only a VM that has the server's identity again, restored in Proxmox itself, takes them.
+		if restoreCutDown(cfg) || expected == "" || expected != vmConfigUUID(cfg) {
+			return nil
+		}
+		end = cloud.RestoreDone
+	}
+	if (end == cloud.RestoreDone || end == cloud.RestoreNotBegun) && expected != "" && expected != vmConfigUUID(cfg) {
+		return cloud.ErrVolumeIdentity
+	}
+	var repairErr error
+	if end == cloud.RestoreDone || end == cloud.RestoreNotBegun {
+		// The archive's firewall file is there from the start of the task, with the outbound policy of its time.
+		repairErr = errors.Join(s.repairRestoredVM(work, vm, cfg, expected, rec.Groups, end == cloud.RestoreDone), s.restoreEgress(work, vm))
+	}
+	return errors.Join(repairErr, repo.FinishVolumeRestore(work, server, end, RestoredDisks(cfg), repairErr != nil))
+}
+
+func (s *Service) repairRestoredVM(ctx context.Context, vm *ClusterResource, cfg VMConfig, expected, groups string, restored bool) error {
+	var want []FirewallRule
+	var fixGroups bool
+	if groups != "" {
+		if err := json.Unmarshal([]byte(groups), &want); err != nil {
+			return err
+		}
+		rules, err := s.C.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
+		if err != nil {
+			return err
+		}
+		fixGroups = !slices.Equal(groupRules(rules), want)
+	}
+	// A protected server cannot be a restore target. Any protection tags in the restored config came from the archive.
+	fixTags := restored && withoutProtectionTags(cfg.Str("tags")) != cfg.Str("tags")
+	if !fixGroups && !fixTags {
+		return nil
+	}
+	if expected == "" || expected != vmConfigUUID(cfg) {
+		return cloud.ErrVolumeIdentity
+	}
+	if vm.NodeDown || vm.StatusErr != nil || vm.Status != "stopped" {
+		return conflictf("The server must be stopped before its restore can be recovered")
+	}
+	if fixTags {
+		if err := s.putProtectionTags(ctx, vm, cfg, ""); err != nil {
+			return err
+		}
+	}
+	if fixGroups {
+		return s.setServerGroups(ctx, vm, want)
+	}
+	return nil
 }
 
 // restoreGroupsEvery is how often a running restore is held to the server's groups (a variable so tests can shrink it).

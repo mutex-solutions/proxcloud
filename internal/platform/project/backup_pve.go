@@ -112,21 +112,28 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 		defer func() { release() }() // what the restore holds of the quota
 		var replacing []cloud.VolumeMove
 		ps.FenceRestoreVolumes = func(tc context.Context, rec cloud.VolumeRestore, slotOf map[string]string) error {
-			var err error
-			if replacing, err = h.cloud.FenceRestoreVolumes(tc, cr, ps.VolumeIdentity); err != nil {
-				return err
-			}
-			return h.cloud.BeginVolumeRestore(tc, cr, rec, slotOf)
+			return h.cloud.DB().WithTx(tc, func(tc context.Context) error {
+				var err error
+				if replacing, err = h.cloud.FenceRestoreVolumes(tc, cr, ps.VolumeIdentity); err != nil {
+					return err
+				}
+				return h.cloud.BeginVolumeRestore(tc, cr, rec, slotOf)
+			})
 		}
-		ps.FinishRestoreVolumes = func(tc context.Context, end cloud.RestoreEnd, cfg pve.VMConfig) error {
+		ps.FinishRestoreVolumes = func(tc context.Context, end cloud.RestoreEnd, cfg pve.VMConfig, repair bool) error {
 			if end == cloud.RestoreDone && len(replacing) != 0 {
 				if err := h.cloud.EndRestoredVolumes(tc, replacing, time.Now().UTC()); err != nil {
 					return err
 				}
+				replacing = nil
 			}
-			return h.cloud.FinishVolumeRestore(tc, cr, end, pve.RestoredDisks(cfg))
+			var disks map[string]cloud.RestoredDisk
+			if cfg != nil {
+				disks = pve.RestoredDisks(cfg)
+			}
+			return h.cloud.FinishVolumeRestore(tc, cr, end, disks, repair)
 		}
-		ps.RestoreEgress = h.restoreServerEgress(ps)
+		ps.RestoreEgress = RestoreServerEgress(h.cloud.DB(), ps)
 		guard := h.pveRestoreGuard(ps, proj, es, cr, request, &release)
 		archivedAt, err = ps.RestoreServerBackup(ctx, proj.ID, cr.ExternalID, store, id, func(ctx context.Context, cur, archive pve.VMConfig) (map[string]pve.RestoreVolume, error) {
 			archived = map[string]string{}
@@ -255,7 +262,9 @@ func (h *Handler) pveDateRestoredVolumes(ctx context.Context, es *externalservic
 // settleVolumeRestore settles the volumes of an earlier restore of the server that the portal did not see end. While it
 // cannot, what the server's disks hold is not known, and nothing may be done to them by name.
 func (h *Handler) settleVolumeRestore(ctx context.Context, ps *pve.Service, server *cloud.CloudResource) error {
-	err := ps.SettleVolumeRestore(ctx, h.cloud, server)
+	scoped := *ps
+	scoped.RestoreEgress = RestoreServerEgress(h.cloud.DB(), ps)
+	err := scoped.SettleVolumeRestore(ctx, h.cloud, server)
 	if err == nil {
 		if err := ps.PlaceVolumes(ctx, server.ProjectID, server.ExternalID); err != nil {
 			return pveVolumeErr(err)

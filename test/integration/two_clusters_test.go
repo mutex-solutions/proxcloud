@@ -191,33 +191,37 @@ func TestTwoClustersCreateKeyRemembersTheRequestProvider(t *testing.T) {
 
 func TestTwoClustersShareOnlyTheUsersKeys(t *testing.T) {
 	s := newClusterSite(t, "a", "b", "c")
-	create := func(service string) cloud.CloudResource {
-		t.Helper()
-		code, answer := s.post("/cloud", `{"type":"KEYPAIR","data":{"name":"laptop"}}`, service)
-		var env struct{ Data cloud.CloudResource }
-		if code != 200 || json.Unmarshal([]byte(answer), &env) != nil || env.Data.UserID == "" {
-			t.Fatalf("key create on %s: status %d", service, code)
+	const body = `{"type":"KEYPAIR","data":{"name":"laptop"}}`
+	code, answer := s.post("/cloud", body, "a")
+	var env struct{ Data cloud.CloudResource }
+	if code != 200 || json.Unmarshal([]byte(answer), &env) != nil || env.Data.UserID == "" {
+		t.Fatalf("key create on a: status %d", code)
+	}
+	first := env.Data
+	key := first.Data["keypair"].(map[string]any)
+	for _, service := range []string{"b", "a"} {
+		if code, _ := s.post("/cloud", body, service); code != 409 {
+			t.Errorf("duplicate key on %s: got %d, want 409", service, code)
 		}
-		return env.Data
+		rows, err := s.repo.FindAllByUserID(t.Context(), first.UserID)
+		if err != nil || len(rows) != 1 || rows[0].ID != first.ID || rows[0].ServiceID != "a" || rows[0].Region != first.Region ||
+			rows[0].ExternalID != first.ExternalID || rows[0].Data["keypair"].(map[string]any)["public_key"] != key["public_key"] {
+			t.Fatalf("duplicate create on %s changed the stored key: %d rows, %v", service, len(rows), err)
+		}
 	}
-	first := create("a")
-	second := create("b")
-	if second.ID != first.ID || second.ServiceID != "a" || second.Region != first.Region || second.ExternalID != first.ExternalID {
-		t.Errorf("key moved or duplicated: %s on %s, now %s on %s", first.ID, first.ServiceID, second.ID, second.ServiceID)
-	}
-	// Old sites may have two different keys under the same name. Prefer a local one, never guess on a third provider.
+	// Old sites may have two different keys under the same name. Never guess on a third provider.
 	old := first
 	old.ServiceID = "b"
+	old.Data = map[string]any{"keypair": map[string]any{"name": "laptop", "public_key": "legacy", "fingerprint": "legacy-fingerprint"}}
 	if _, err := s.repo.Insert(t.Context(), &old); err != nil {
 		t.Fatal(err)
 	}
-	code, answer := s.post("/cloud", `{"type":"KEYPAIR","data":{"name":"laptop"}}`, "c")
-	if code != 409 || !strings.Contains(answer, first.Data["keypair"].(map[string]any)["fingerprint"].(string)) ||
-		!strings.Contains(answer, second.Data["keypair"].(map[string]any)["fingerprint"].(string)) {
+	code, answer = s.post("/cloud", body, "c")
+	if code != 409 || !strings.Contains(answer, key["fingerprint"].(string)) || !strings.Contains(answer, "legacy-fingerprint") {
 		t.Errorf("ambiguous key: status %d, want 409 with both fingerprints", code)
 	}
-	if got := create("b"); got.ServiceID != "b" {
-		t.Errorf("replaced the key on %s instead of b", got.ServiceID)
+	if code, _ := s.post("/cloud", body, "b"); code != 409 {
+		t.Errorf("duplicate local key on b: got %d, want 409", code)
 	}
 	for _, row := range []cloud.CloudResource{
 		{UserID: first.UserID, ProjectID: "p2", ExternalID: "foreign-project_" + first.UserID},
@@ -243,20 +247,21 @@ func TestTwoClustersShareOnlyTheUsersKeys(t *testing.T) {
 func TestTwoClustersConcurrentKeypairCreate(t *testing.T) {
 	s := newClusterSite(t, "a", "b")
 	for i := range 6 {
-		body := fmt.Sprintf(`{"type":"KEYPAIR","data":{"name":"key-%d"}}`, i)
-		ids := make(chan string, 2)
+		name := fmt.Sprintf("key-%d", i)
+		body := `{"type":"KEYPAIR","data":{"name":"` + name + `"}}`
+		codes := make(chan int, 2)
 		for _, provider := range []string{"a", "b"} {
 			go func() {
-				code, answer := s.post("/cloud", body, provider)
-				var env struct{ Data cloud.CloudResource }
-				if code != 200 || json.Unmarshal([]byte(answer), &env) != nil {
-					t.Errorf("key create on %s: status %d", provider, code)
-				}
-				ids <- env.Data.ID
+				code, _ := s.post("/cloud", body, provider)
+				codes <- code
 			}()
 		}
-		if a, b := <-ids, <-ids; a == "" || a != b {
-			t.Fatalf("two creates of key-%d returned rows %q and %q", i, a, b)
+		if a, b := <-codes, <-codes; min(a, b) != 200 || max(a, b) != 409 {
+			t.Fatalf("two creates of %s returned %d and %d, want 200 and 409", name, a, b)
+		}
+		n, err := s.db.C("cloudResource").Count(t.Context(), pgdoc.M{"type": cloud.TypeKeypair, "data.keypair.name": name})
+		if err != nil || n != 1 {
+			t.Fatalf("want one row for %s, got %d: %v", name, n, err)
 		}
 	}
 }

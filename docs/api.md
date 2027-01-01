@@ -643,6 +643,10 @@ segment. Use a random UUID, never a secret: intermediaries may log URLs. The res
 with `data.state` and, when known, `resourceId`, `serviceId`, `type` and the original `externalId` inside `data`.
 This read does not call the provider, return row contents or expose account keypairs.
 
+**Proxmox SSH keys.** `POST /api/v1/project/{id}/cloud` with `type: KEYPAIR` creates an account key.
+A new create with a name already used by the account returns `409`, even when the original key lives at another
+location. It does not replace the stored public key. To introduce a replacement, create it under a new name.
+
 | `state` | Client action |
 |---|---|
 | `IN_PROGRESS` | Poll after `Retry-After` seconds. |
@@ -937,6 +941,10 @@ can be sent again after 5 seconds. Requests that wait together are not served in
 they came. The second carries no `Retry-After`: only the operator ends it,
 and its reason is on the provider (`config.networkChanges`, below). A
 `SET_SNAT` to the value the subnet has already answers `200` and applies nothing.
+
+A project can add up to 128 subnets on each Proxmox cluster, counted across all its networks.
+Creating a network or calling `ADD_SUBNET` at this limit returns `409` without staging a change.
+Existing networks can still be updated or removed.
 
 `SET_SNAT` with `snat: false` answers when Proxmox has applied the change, and the subnet's servers lose their way out,
 open connections included, within a minute after that. Proxmox itself leaves its NAT rule on the nodes: this needs
@@ -1887,7 +1895,14 @@ Proxmox refuses at once keeps its error at the call: `409` for a server that is
 not running (`REBOOT`, `HARDREBOOT`) or whose host is down, `409` "The server is
 busy with another operation" for a lock timeout, `502` for a provider error. A
 power action on a server already in the state asked for (`START` of a running
-server, `STOP` of a stopped one) is a no-op `200`.
+server, `STOP` of a stopped one) is a no-op `200`. A `STOP` that races a start
+returns `409`, including while HA still requests a start but QEMU is stopped;
+retry once the server has started. If HA is in error and cannot start the server,
+you can disable protection (`DISABLE_PROTECTION`) and retry `STOP` without HA.
+If the portal cannot record the stop, it returns `503`; retry the stop. Starting
+a server, changing its security groups, or enabling or disabling protection returns
+`409` while backup restore recovery is pending, and after a restore that lost the
+disks until a backup is restored.
 
 - When the task ends, the row takes the live state (for a Protected server,
   after its HA stack has moved it, up to a minute). The next state sample (about

@@ -639,11 +639,14 @@ func TestRestoreKeepsTheOutboundPolicy(t *testing.T) {
 		name          string
 		now, archived *egVM
 		deny, lost    bool
+		stop          bool // the customer stops it before the sync settles the restore, and starts it after
 	}{
 		{name: "allow, archive filtered", now: file("ACCEPT", ""), archived: file("DROP", "8.8.8.8")},
 		{name: "allow, archive filtered, nobody saw the end", now: file("ACCEPT", ""), archived: file("DROP", "8.8.8.8"), lost: true},
 		{name: "deny, archive open", now: file("DROP", "9.9.9.9"), archived: file("ACCEPT", ""), deny: true},
 		{name: "deny, archive open, nobody saw the end", now: file("DROP", "9.9.9.9"), archived: file("ACCEPT", ""), deny: true, lost: true},
+		{name: "allow, archive filtered, nobody saw the end, then a stop", now: file("ACCEPT", ""), archived: file("DROP", "8.8.8.8"), lost: true, stop: true},
+		{name: "deny, archive open, nobody saw the end, then a stop", now: file("DROP", "9.9.9.9"), archived: file("ACCEPT", ""), deny: true, lost: true, stop: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			vm, labels := disksOf("scsi0", rootDisk, "root")
@@ -664,10 +667,27 @@ func TestRestoreKeepsTheOutboundPolicy(t *testing.T) {
 			}
 			if tc.lost {
 				s.restore(http.StatusConflict, "does not know how the restore")
+				path := "/cloud/" + s.ids["101"] + "/action"
+				if tc.stop {
+					if code, body := s.post(path, `{"action":"STOP"}`); code != http.StatusOK {
+						t.Fatalf("stop: %d %s", code, body)
+					}
+				}
 				s.f.mu.Lock()
 				s.f.fw, s.f.restoreLost = tc.archived.fwCopy(), false // the task wrote the file after the portal's own try
 				s.f.mu.Unlock()
 				s.sync()
+				if tc.stop {
+					s.f.mu.Lock()
+					on := s.f.on[101]
+					s.f.mu.Unlock()
+					if on {
+						t.Fatal("the sync started a server that was stopped")
+					}
+					if code, body := s.post(path, `{"action":"START"}`); code != http.StatusOK {
+						t.Fatalf("start after the sync: %d %s", code, body)
+					}
+				}
 			} else {
 				s.restore(http.StatusOK, "")
 			}
