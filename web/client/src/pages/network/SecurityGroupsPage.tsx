@@ -20,6 +20,7 @@ import {
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { apiFetch } from "@/lib/api"
+import { createOnce } from "@/lib/create-key"
 import { timeAgo } from "@/lib/format"
 import { useCloudCursorList, useCloudScope, useProjectId, useCanCreate } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
@@ -56,7 +57,7 @@ export default function SecurityGroupsPage() {
 
   const create = useMutation({
     mutationFn: () =>
-      apiFetch(`/project/${pid}/cloud`, {
+      createOnce(`/project/${pid}/cloud`, {
         method: "POST",
         body: { type: "SECURITY_GROUP", data: description.trim() ? { name, description: description.trim() } : { name } },
         cloud: scope,

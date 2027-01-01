@@ -26,7 +26,8 @@ type Pool = {
   assignedWaiting: number; counts?: Record<string, number> | null; bootFailures?: number; drainReason?: string
 }
 type Site = { evidence: "pass" | "trial"; trialUntil?: string }
-type Fleet = { pools: Pool[]; nodesByService: Record<string, Record<string, number>>; live: number; sites: Record<string, Site> }
+type Unproven = { id: string; poolId: string; serviceId: string; node: string; vmid: number; name: string; since?: string }
+type Fleet = { unproven?: Unproven[]; pools: Pool[]; nodesByService: Record<string, Record<string, number>>; live: number; sites: Record<string, Site> }
 type App = { id: string; config?: { purpose?: string; slug?: string } }
 type Problem = { check: string; message: string }
 type Draft = { problems: Problem[]; siteFile?: unknown; commitment?: string }
@@ -132,6 +133,7 @@ export default function RunnersPage() {
         {fleet.isPending ? <Skeleton className="h-40" /> : null}
         {f ? <Sites ids={siteIds} fleet={f} nameOf={nameOf} /> : null}
         {f ? <Pools pools={f.pools} nameOf={nameOf} /> : null}
+        {f?.unproven?.length ? <UnprovenSlots slots={f.unproven} nameOf={nameOf} canRelease={MANAGE.every(can)} released={() => void fleet.refetch()} /> : null}
 
         {MANAGE.every(can) ? <SiteForm providers={providers} />
           : me ? <p className="text-sm text-muted-foreground">To prepare or check a site you need {MANAGE.join(" and ")}.</p> : null}
@@ -200,6 +202,42 @@ function Pools({ pools, nameOf }: { pools: Pool[]; nameOf: (id: string) => strin
           {pools.length === 0 ? <TableRow><TableCell colSpan={8}>No project has a pool.</TableCell></TableRow> : null}
         </TableBody>
       </Table>
+    </section>
+  )
+}
+
+// The slots that the controller cannot settle alone, docs/github-runners.md "What cannot be proven stays held".
+function UnprovenSlots({ slots, nameOf, canRelease, released }: { slots: Unproven[]; nameOf: (id: string) => string; canRelease: boolean; released: () => void }) {
+  const release = useMutation({
+    mutationFn: (id: string) => apiFetch(`/admin/runners/slots/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    onSettled: released,
+  })
+  return (
+    <section aria-labelledby="runner-unproven" className="grid gap-3">
+      <h2 id="runner-unproven" className="text-eyebrow">Held slots</h2>
+      <p className="text-sm text-muted-foreground">
+        The portal asked for these VMs and could not find out whether they were made, so each keeps its place in the pool. Look in Proxmox
+        for a VM with the name: if there is one, delete it. Then release the slot.
+      </p>
+      <Table>
+        <TableHeader><TableRow><TableHead>VM name</TableHead><TableHead>Provider</TableHead><TableHead>Node</TableHead><TableHead>VM number</TableHead><TableHead>Since</TableHead>
+          {canRelease ? <TableHead><span className="sr-only">Actions</span></TableHead> : null}</TableRow></TableHeader>
+        <TableBody>
+          {slots.map((s) => (
+            <TableRow key={s.id}>
+              <TableCell className="font-mono">{s.name}</TableCell>
+              <TableCell>{nameOf(s.serviceId)}</TableCell>
+              <TableCell>{s.node}</TableCell>
+              <TableCell>{s.vmid}</TableCell>
+              <TableCell>{fmtDateTime(s.since)}</TableCell>
+              {canRelease ? <TableCell><Button variant="outline" size="sm" aria-label={`Release ${s.name}`} disabled={release.isPending} onClick={() => {
+                if (window.confirm(`Release the slot of ${s.name}? Do it only if ${s.node} has no VM with this name and runs no clone of the runner template. Otherwise a VM stays behind that nobody counts. Nothing is changed in Proxmox.`)) release.mutate(s.id)
+              }}>Release</Button></TableCell> : null}
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+      <ErrorNote title="The slot was not released" error={release.error} />
     </section>
   )
 }

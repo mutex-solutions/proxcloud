@@ -160,8 +160,11 @@ func (l *vaultQuota) admit(ctx context.Context, q vaultRequest, now time.Time) (
 		slot = vaultSlot{ID: pgdoc.NewID(), Pending: true}
 	case q.action == vaultRotate:
 		// Keep at most 100 versions. There is no implicit trim or retry.
-		if q.version >= 100 || (!slot.RotatedAt.IsZero() && now.Sub(slot.RotatedAt) < time.Hour) {
+		if q.version >= 100 {
 			return slot, vault.ErrConflict
+		}
+		if !slot.RotatedAt.IsZero() && now.Sub(slot.RotatedAt) < time.Hour {
+			return slot, errVaultRotatedLately
 		}
 		slot.Pending = true
 		slot.RotateVersion, slot.RotatedBefore, slot.RotatedAt = q.version, slot.RotatedAt, now

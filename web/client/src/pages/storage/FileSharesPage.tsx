@@ -19,6 +19,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select"
 import { apiFetch } from "@/lib/api"
+import { createOnce } from "@/lib/create-key"
 import { fmtBytes, timeAgo } from "@/lib/format"
 import { useCloudList, useLocations, useProjectId } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
@@ -79,7 +80,7 @@ export default function FileSharesPage() {
 
   const create = useMutation({
     mutationFn: () =>
-      apiFetch<CloudResource>(`/project/${pid}/cloud`, {
+      createOnce<CloudResource>(`/project/${pid}/cloud`, {
         method: "POST",
         cloud: scope,
         body: {

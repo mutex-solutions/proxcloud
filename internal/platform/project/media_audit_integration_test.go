@@ -189,6 +189,23 @@ func TestMediaAuditEvents(t *testing.T) {
 	want = append(want, event{"DELETE", id, media.UploadSource, audit.OutcomeSuccess})
 	check()
 
+	// While a copy may still occupy the spool a new import waits. Its source is not contacted.
+	pending := media.Row{ID: pgdoc.NewID(), ServiceID: "svc", ProjectID: "p2", State: media.Checking, Source: media.URLSource}
+	if err := repo.Insert(ctx, &pending); err != nil {
+		t.Fatal(err)
+	}
+	open := h.mediaOpen
+	h.mediaOpen = func(context.Context, string, func(netip.Addr) bool) (*safeurl.Source, error) {
+		t.Error("the source of a refused import was contacted")
+		return nil, io.ErrUnexpectedEOF
+	}
+	call("alice", http.MethodPost, "", `{"name":"Import","url":"https://example.org/a.iso","acceptedLicence":true}`, http.StatusConflict)
+	check()
+	h.mediaOpen = open
+	if _, err := repo.Edit(ctx, "svc", "p2", pending.ID, func(r *media.Row) error { r.State = media.Failed; return nil }); err != nil {
+		t.Fatal(err)
+	}
+
 	id = call("alice", http.MethodPost, "", `{"name":"Import","url":"https://example.org/a.iso?signature=s3cr3t","acceptedLicence":true}`, http.StatusCreated)
 	want = append(want, event{"CREATE", id, media.URLSource, audit.OutcomeSuccess})
 	check()

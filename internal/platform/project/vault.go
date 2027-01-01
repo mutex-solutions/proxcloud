@@ -218,6 +218,8 @@ func (a *vaultAudit) finish(w http.ResponseWriter, ctx context.Context, answer v
 		status = 404
 	case vault.ErrConflict:
 		status = 409
+	case errVaultRotatedLately:
+		status, message = 409, err.Error()
 	case vault.ErrRateLimited:
 		status = 429
 		w.Header().Set("Retry-After", "1")

@@ -189,7 +189,7 @@ func TestCreateStoreClaimRefusesStatus(t *testing.T) {
 				}
 			})
 			got, err := c.CreateStoreClaim(t.Context(), in)
-			if err != ErrStoreClaimUnconfirmed || NotFound(err) || got != (StoreClaimCreated{}) || calls.Load() != 1 {
+			if want := fmt.Sprintf("%v: HTTP %d", ErrStoreClaimUnconfirmed, code); !errors.Is(err, ErrStoreClaimUnconfirmed) || err.Error() != want || NotFound(err) || got != (StoreClaimCreated{}) || calls.Load() != 1 {
 				t.Fatalf("got %+v, err %v, calls %d", got, err, calls.Load())
 			}
 			if c.http.CheckRedirect != nil {

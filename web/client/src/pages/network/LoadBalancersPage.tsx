@@ -21,6 +21,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { apiFetch, type CloudScope } from "@/lib/api"
+import { createOnce } from "@/lib/create-key"
 import { fmtDate, timeAgo } from "@/lib/format"
 import { sameService, useCloudList, useCloudScope, useProjectId, useCanCreate, useLocationForm } from "@/lib/hooks"
 import { ExpiryNote } from "./CertificatesPage"
@@ -322,7 +323,7 @@ function CreateDialog({ open, onOpenChange, pid, scope, onCreated }: {
   const [flavorId, setFlavorId] = useState("")
   const [ha, setHa] = useState(true)
   const create = useMutation({
-    mutationFn: () => apiFetch<CloudResource>(`/project/${pid}/cloud`, {
+    mutationFn: () => createOnce<CloudResource>(`/project/${pid}/cloud`, {
       method: "POST", cloud: scope,
       body: { type: "LOAD_BALANCER", data: { name, networkId, publicNetworkId, flavorId, ha } },
     }),

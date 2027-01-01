@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { runnerImport } from 'vite'
 
 const opts = { resolve: { alias: { '@': new URL('../src', import.meta.url).pathname } } }
-const {module: {noNewData, vaultClient, overview, parseFields, validPath, cipherOK, plaintextOK}} = await runnerImport('./src/pages/vault/client.ts', opts)
+const {module: {noNewData, rotatedLately, vaultClient, overview, parseFields, validPath, cipherOK, plaintextOK}} = await runnerImport('./src/pages/vault/client.ts', opts)
 const {module: {vaultBindings}} = await runnerImport('./src/pages/vault/bindings.ts', opts)
 const {module: {SecretPanel, TransitPanel}} = await runnerImport('./src/pages/vault/panels.tsx', opts)
 const {module: {EnablePanel}} = await runnerImport('./src/pages/vault/EnablePanel.tsx', opts)
@@ -116,11 +116,12 @@ test('conflicts and backend/parser errors never echo body, retry or fabricate da
   assert.equal(mock.mock.callCount(),4)
 })
 
-test('only the exact answer about new data is recognised', async t => {
-  const responses = [Response.json({errors:{code:503,message:noNewData}},{status:503}),Response.json({errors:{message:`${noNewData} ${fields.example}`}},{status:503}),new Response(fields.example,{status:503}),Response.json({errors:{message:noNewData}},{status:409})]
+test('only the exact answers about new data and a recent rotation are recognised', async t => {
+  const responses = [Response.json({errors:{code:503,message:noNewData}},{status:503}),Response.json({errors:{message:`${noNewData} ${fields.example}`}},{status:503}),new Response(fields.example,{status:503}),Response.json({errors:{message:noNewData}},{status:409}),
+    Response.json({errors:{code:409,message:rotatedLately}},{status:409}),Response.json({errors:{message:`${rotatedLately} ${fields.example}`}},{status:409}),Response.json({errors:{message:rotatedLately}},{status:503})]
   t.mock.method(globalThis,'fetch',async () => responses.shift())
-  for (const [status, known] of [[503,true],[503,false],[503,false],[409,false]])
-    await assert.rejects(client().save('a',0,JSON.stringify(fields)), e => e.status === status && e.full === known && !e.message.includes(fields.example))
+  for (const [status, answer] of [[503,noNewData],[503,''],[503,''],[409,''],[409,rotatedLately],[409,''],[503,'']])
+    await assert.rejects(client().save('a',0,JSON.stringify(fields)), e => e.status === status && e.answer === answer && !e.message.includes(fields.example))
 })
 
 test('a reveal already in flight cannot return a value after the pane aborts', async t => {
@@ -309,7 +310,7 @@ test('a review is offered only in its state and by the project API; one page has
   assert.doesNotMatch(render(reviewed,{...changed,usable:false}), /Open Vault</)
   assert.match(render(reviewed,{...changed,usable:false}), /Remove this Vault below/)
   const other = render({...reviewed,canReview:false})
-  assert.match(other,/A Vault administrator of this project must review it/); assert.doesNotMatch(other,/<form/)
+  assert.match(other,/A Vault administrator of this project must review it.*this location is switched off at the moment/); assert.doesNotMatch(other,/<form/)
   const held = canAdmin => renderToStaticMarkup(createElement(Quarantine,{names:['shop/old'],canAdmin,release:assert.fail}))
   assert.match(held(true),/shop\/old.*Release…/); assert.doesNotMatch(held(false),/Release…/)
   assert.equal(renderToStaticMarkup(createElement(Quarantine,{names:[],canAdmin:true,release:assert.fail})),'')

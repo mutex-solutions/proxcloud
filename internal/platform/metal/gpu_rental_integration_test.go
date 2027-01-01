@@ -163,7 +163,11 @@ func TestBareMetalGPUQuota(t *testing.T) {
 	classes := []metal.Class{{Slug: "standard", Name: "Eight cards", VCPUs: 16, RAMMB: 65536, DiskGB: 960, GPUModel: "Test_H100", GPUCount: 8}}
 	f.s.SetClasses(classes)
 	f.b.runner.Rows = metal.CloudRows{Cloud: cloud.NewRepo(f.db), Classes: classes}
-	f.h.SetMetalRentals(project.MetalRentals{Runner: f.b.runner, Classes: classes, Images: []project.MetalImage{{ID: "debian", Name: "Debian"}}, Orders: true})
+	rentals := project.MetalRentals{Runner: f.b.runner, Classes: classes, Images: []project.MetalImage{{ID: "debian", Name: "Debian"}}, Orders: true}
+	f.h.SetMetalRentals(rentals)
+	f.refused(400, "not approved for servers with GPUs", "owner", "POST", "p/baremetal", orderBody, "k")
+	rentals.Images = []project.MetalImage{{ID: "debian", Name: "Debian", GPU: true}}
+	f.h.SetMetalRentals(rentals)
 	f.b.gpuImage()
 	quota := func(n int) {
 		t.Helper()
@@ -186,8 +190,8 @@ func TestBareMetalGPUQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 	offer, _ := f.call(200, "viewer", "GET", "p/baremetal/offers", "", "")
-	if c := offer["classes"].([]any)[0].(map[string]any); c["gpuModel"] != "test-h100" || c["gpuCount"] != 8.0 || c["available"] != true {
-		t.Fatalf("offer %v", c)
+	if c := offer["classes"].([]any)[0].(map[string]any); c["gpuModel"] != "test-h100" || c["gpuCount"] != 8.0 || c["available"] != true || offer["images"].([]any)[0].(map[string]any)["gpu"] != true {
+		t.Fatalf("offer %v", offer)
 	}
 	gpus := func(when string, usage, reserved int) {
 		t.Helper()

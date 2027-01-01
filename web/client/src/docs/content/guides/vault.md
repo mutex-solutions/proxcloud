@@ -54,7 +54,7 @@ A version that you deleted or destroyed after the backup can be back, and so can
 
 ## Use a Transit key
 
-An administrator can create a named, non-exportable key. The name starts and ends with a letter, a digit or `_`. Choose an existing key to encrypt or decrypt. For encryption, supply the bytes as standard padded base64; for decryption, supply the Vault ciphertext. Base64 is not encryption: handle the encoded plaintext like the original value. Store the ciphertext in your application. Rotation advances the key version but does not rewrite data already encrypted.
+An administrator can create a named, non-exportable key. The name starts and ends with a letter, a digit or `_`. Choose an existing key to encrypt or decrypt. For encryption, supply the bytes as standard padded base64; for decryption, supply the Vault ciphertext. Base64 is not encryption: handle the encoded plaintext like the original value. Store the ciphertext in your application. Rotation advances the key version but does not rewrite data already encrypted. A key can be rotated once an hour.
 
 Before retiring a version, decrypt any ciphertext you still need and re-encrypt it with the latest version. Check that your application can read the replacement. Under **Transit keys**, choose **List keys** and select the key. Vault administrators can then:
 

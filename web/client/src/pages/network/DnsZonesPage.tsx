@@ -17,6 +17,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select"
 import { apiFetch } from "@/lib/api"
+import { createOnce } from "@/lib/create-key"
 import { timeAgo } from "@/lib/format"
 import { useCloudList, useLocations, useProjectId } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
@@ -126,7 +127,7 @@ export default function DnsZonesPage() {
   })
   const create = useMutation({
     mutationFn: () =>
-      apiFetch<CloudResource>(`/project/${pid}/cloud`, {
+      createOnce<CloudResource>(`/project/${pid}/cloud`, {
         method: "POST",
         cloud: scope,
         body: { type: "DNS_ZONE", data: { name: ownership!.name, ownershipId: ownership!.id } },

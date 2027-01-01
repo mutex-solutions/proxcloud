@@ -41,6 +41,7 @@ import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
+import { createOnce } from "@/lib/create-key"
 import { mediaListKey, useCustomerMedia, useMediaCapabilities } from "@/lib/customer-media"
 import {
   canInstallFromMedia, isMediaAction, MEDIA_ACTIONS, mediaActionReason, mediaChangeReason, mediaEjectReason, mediaIsAttached, mediaNeedsEject, readyInstallMedia,
@@ -1868,7 +1869,7 @@ function SnapshotsTab({
 
   const create = useMutation({
     mutationFn: () =>
-      apiFetch<CloudResource>(`/project/${pid}/cloud`, {
+      createOnce<CloudResource>(`/project/${pid}/cloud`, {
         method: "POST",
         cloud: scope,
         body: {

@@ -14,7 +14,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
-import { apiFetch, newIdempotencyKey } from "@/lib/api"
+import { ApiError, apiFetch, newIdempotencyKey } from "@/lib/api"
 import { IMAGE_ISO, bareMetalKey, bareMetalPath, gpuText, useBareMetalOffers, type BareMetalOrder, type BareMetalServer } from "@/lib/baremetal"
 import { fmtGiB, fmtMiB, fmtMoney } from "@/lib/format"
 import { useCloudList, useProjectId } from "@/lib/hooks"
@@ -89,14 +89,16 @@ export default function BareMetalOrderPage() {
     )
   }
 
-  const chosen = o.classes.find((c) => c.id === classId && c.available)
-  // A class with GPU cards takes no ISO of the customer's own: the API refuses it.
-  const images = chosen?.gpuCount ? o.images.filter((i) => i.id !== IMAGE_ISO) : o.images
+  // Without an answer the order may have been placed, and may be what took the last machine: pressed again, it answers
+  // with that order.
+  const lost = order.isError && !(order.error instanceof ApiError && order.error.status < 500)
+  const chosen = o.classes.find((c) => c.id === classId && (c.available || lost))
+  const images = chosen?.gpuCount ? o.images.filter((i) => i.gpu) : o.images
   const image = images.some((i) => i.id === imageId) ? imageId : only(images)
   const ownISO = image === IMAGE_ISO
   const network = networkId || only(o.networks)
   const login = key || (!keypairs.isLoading && !keyNames.length ? PASTE : "")
-  const full = o.used >= o.limit
+  const full = !lost && o.used >= o.limit
   const badName = !!name && !HOST_NAME.test(name)
   const ready = HOST_NAME.test(name) && chosen && image && network && (ownISO || (login === PASTE ? publicKey.trim() : login)) && !full
   const submit = (e: FormEvent) => {
@@ -133,7 +135,10 @@ export default function BareMetalOrderPage() {
           ))}
         </fieldset>
         <div className="grid gap-4 sm:grid-cols-2">
-          <Choice id="metal-image" label="Image" value={image} options={images} onChange={setImageId} />
+          <div className="grid content-start gap-2">
+            <Choice id="metal-image" label="Image" value={image} options={images} onChange={setImageId} />
+            {images.length === 0 && <p className="text-xs text-muted-foreground">No image is approved for servers with GPUs yet. Ask your platform operator.</p>}
+          </div>
           <div className="grid content-start gap-2">
             <Choice
               id="metal-network" label="Network" value={network} onChange={setNetworkId}

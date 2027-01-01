@@ -464,7 +464,7 @@ on("DELETE /admin/integrations/:id", ({ params }) => {
 
 // ─── GitHub runners ───────────────────────────────────────────────────────────
 
-on("GET /admin/runners/fleet", () => ({ data: { pools: [], nodesByService: {}, live: 0, sites: {} } }))
+on("GET /admin/runners/fleet", () => ({ data: { pools: [], nodesByService: {}, live: 0, unproven: [], sites: {} } }))
 on("POST /admin/runners/prepare", ({ opts }) => ({ data: { id: (opts.body as Doc).serviceId, pool: "proxcloud-runners", zone: "pcrunzon", vnet: "pcrunnet" } }))
 on("POST /admin/runners/site-draft", () => ({
   data: { problems: [{ check: "pool", message: "the Proxmox pool proxcloud-runners is missing or is not the one the portal made: prepare the runner site first" }] },

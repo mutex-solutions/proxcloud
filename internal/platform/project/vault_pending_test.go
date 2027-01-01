@@ -82,7 +82,7 @@ func TestVaultRepairsLostMutationReplies(t *testing.T) {
 		t.Fatal("repair did not settle each reservation exactly once")
 	}
 	rotate.version = 2
-	if _, err := l.execute(t.Context(), fake, "child", "service", rotate, &audit); err != vault.ErrConflict || rotations != 1 {
+	if _, err := l.execute(t.Context(), fake, "child", "service", rotate, &audit); err != errVaultRotatedLately || rotations != 1 {
 		t.Fatal("repair reset the rotation cooldown")
 	}
 }
@@ -115,7 +115,7 @@ func TestVaultFailedRotationKeepsTheEarlierCooldown(t *testing.T) {
 			t.Fatal("the next rotation was refused:", err)
 		}
 		rotate.version = 4
-		if _, err := l.execute(t.Context(), fake, "child", "service", rotate, new(vaultAudit)); err != vault.ErrConflict {
+		if _, err := l.execute(t.Context(), fake, "child", "service", rotate, new(vaultAudit)); err != errVaultRotatedLately {
 			t.Fatal("a rotation that happened started no waiting time:", err)
 		}
 	}

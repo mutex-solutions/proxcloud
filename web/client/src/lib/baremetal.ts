@@ -4,7 +4,8 @@ import { ApiError, apiFetch } from "@/lib/api"
 export type BareMetalClass = { id: string; name: string; vcpus: number; ramMb: number; diskGb: number; gpuModel?: string; gpuCount?: number; available: boolean; currency?: string; monthlyPrice?: number }
 export type BareMetalOffers = {
   classes: BareMetalClass[]
-  images: { id: string; name: string }[]
+  // gpu: approved for a class with GPUs, which takes no other image.
+  images: { id: string; name: string; gpu?: boolean }[]
   networks: { id: string; name: string; cidr?: string }[]
   limit: number
   used: number
