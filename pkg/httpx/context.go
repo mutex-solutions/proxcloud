@@ -40,6 +40,7 @@ type ProjectToken struct {
 	ProjectID, Level string
 	MembershipID     string // a new invitation must not revive an old token
 	ReadRequest      bool
+	ScrapeRequest    bool            // matched GET of the project's metrics, not just any read
 	Credential       string          // token digest, never the bearer
 	ServiceAccount   *ServiceAccount // set only by a live service account lookup
 }

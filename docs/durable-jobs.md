@@ -328,6 +328,7 @@ has ended or is gone, the order is counted and waits like any other.
   `GET /api/v1/admin/durable-jobs` above. Keep management port private as before.
   `run-charge` now means durable enqueue acceptance, not synchronous completion.
   Old rabbit-selftest/fanout debug endpoints are gone.
+- To alert on jobs that wait too long and on dead charges, see [Monitoring](monitoring.md#jobs-charges-and-provider-metering).
 
 `PROXCLOUD_DB_READ_URL` opens a separate max-two-connection read-only history pool.
 Empty uses primary **for history only**. Configured-unavailable history returns

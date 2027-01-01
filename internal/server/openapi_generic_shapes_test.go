@@ -39,6 +39,7 @@ func TestOpenAPIGenericShapes(t *testing.T) {
 		Regions:           []platformconfig.RegionDisplayConfig{{ServiceID: "svc1", Region: "r1", Order: 2}},
 		DateConfiguration: &platformconfig.DateFormat{DateFormat: "DD/MM/YYYY"},
 		AuthStrategy:      "REMOTE_OIDC",
+		ProjectMetrics:    true,
 	}
 
 	userZero := user.User{}
@@ -82,7 +83,7 @@ func TestOpenAPIGenericShapes(t *testing.T) {
 	initZero := map[string]any{"id": "", "menu": map[string]any{"items": map[string]any{}}, "features": map[string]any{}, "kycRequests": []any{}}
 	initFilled := map[string]any{
 		"id": "p1", "menu": initMenuFilled, "features": map[string]any{"svc1": []string{"userData"}},
-		"kycRequests": []any{}, "version": "v1.2.3",
+		"kycRequests": []any{}, "version": "v1.2.3", "projectMetrics": true,
 	}
 
 	flavorZero := map[string]any{

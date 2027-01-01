@@ -94,6 +94,9 @@ func (h *Handler) initUI(w http.ResponseWriter, r *http.Request) {
 		"features":    features,
 		"kycRequests": []any{},
 	}
+	if h.metrics != nil {
+		out["projectMetrics"] = true
+	}
 	if h.svc.ShowVersion(r.Context()) {
 		out["version"] = version.String()
 	}

@@ -146,6 +146,12 @@ func (c *Client) inventoryVMPage(ctx context.Context, pool string) ([]ClusterRes
 					return nil, errors.New("project VM dimensions incomplete")
 				}
 			}
+			r.HasUse = true
+			for _, k := range []string{"cpu", "mem", "uptime"} { // a VM without them is proved and billed all the same
+				if raw, ok := fields[k]; !ok || string(raw) == "null" {
+					r.HasUse = false
+				}
+			}
 		}
 		page = append(page, r)
 		if (r.Type != "qemu" && r.Type != "lxc") || r.VMID <= 0 || seen[r.VMID] || r.ID != r.Type+"/"+strconv.Itoa(r.VMID) || r.Node == "" || strings.ContainsAny(r.Node, "/\\\x00") {

@@ -50,6 +50,8 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/health"
 	"github.com/mutex-solutions/proxcloud/internal/mailoutbox"
+	"github.com/mutex-solutions/proxcloud/internal/observability"
+	"github.com/mutex-solutions/proxcloud/internal/observability/pgmetrics"
 	"github.com/mutex-solutions/proxcloud/internal/oidc"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/account"
@@ -139,7 +141,25 @@ func run() error {
 		"appPort", cfg.Server.Port, "mgmtPort", cfg.Management.Port,
 		"durableJobs", "postgres-primary")
 
+	metricsSrv, operatorMetrics, err := metricsServer(cfg, log)
+	if err != nil {
+		return err
+	}
+	if operatorMetrics != nil {
+		observability.Use(operatorMetrics)
+		defer observability.Use(nil)
+	}
+
 	ctx := context.Background()
+	if err := observability.InitTracing(ctx, version.String(), log); err != nil {
+		return err
+	}
+	shutdownTracing := func() {
+		traceCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		observability.Shutdown(traceCtx)
+	}
+	defer shutdownTracing() // Also close the provider if startup fails.
 	// stopPlatformRuns cancels the platform runner at the stop signal, before the servers drain: its run gives its job
 	// back while the container's stop grace period still lasts.
 	stopPlatformRuns := func() {}
@@ -304,6 +324,7 @@ func run() error {
 		authStrategy = "REMOTE_OIDC"
 	}
 	pcfgH := platformconfig.NewHandler(platformconfig.NewRepo(pg), authStrategy, "")
+	pcfgH.SetProjectMetrics(cfg.Server.ProjectMetricsEnabled)
 
 	// Feature flags — reports the available feature set.
 	featureH := feature.NewHandler()
@@ -419,6 +440,7 @@ func run() error {
 	// Sandbox API keys (SHA-256 only) for the E2B-compatible API at /e2b.
 	projectH.SetSandboxKeys(pg.C("sandbox_api_keys"))
 	projectH.SetProjectTokens(pg.C("access_tokens"), cfg.Server.ProjectTokenMaxDays)
+	projectH.SetProjectMetrics(cfg.Server.ProjectMetricsEnabled)
 	// Tokens of the container registry (SHA-256 only). Without a registry provider none can be made.
 	projectH.SetRegistryTokens(pg.C("registry_tokens"))
 	// TLS certificates of load balancers, sealed with the portal's encryption key. blobKeys is nil when the key is
@@ -1024,6 +1046,7 @@ func run() error {
 		WithSandboxFactory(sandboxServiceFor).
 		// Also with the platform switched off: what it installed still runs.
 		WithPlatformVolumes(platformlife.NewStore(pg, enc).DatabaseVolumes)
+	wireServerUse(ctx, cfg.Server.ProjectMetricsEnabled, cloudRepo, syncJob, log)
 	// Sandbox release gates (docs/managed-sandbox.md §3): read through the Proxmox provider that fences the workers.
 	projectH.SetSandboxGates(syncJob.SandboxReleaseGates)
 	adminH.SetSandboxGates(syncJob.SandboxReleaseGates)
@@ -2150,7 +2173,17 @@ func run() error {
 			return err
 		}
 	}
-	errCh := make(chan error, 4)
+	errCh := make(chan error, 5)
+	if metricsSrv != nil {
+		readings := pgmetrics.New(pg.Pool, append(
+			durablejobs.Readings(pg.Pool, billingProv.Name() == billingprovider.Native),
+			syncJob.Readings(cfg.Jobs.SchedulerEnabled)...)...)
+		operatorMetrics.Registry().MustRegister(readings)
+		metricsCtx, stopMetrics := context.WithCancel(ctx)
+		defer stopMetrics()
+		go readings.Run(metricsCtx)
+		go serve(metricsSrv, "metrics", log, errCh)
+	}
 	if nativeSrv != nil {
 		go func() {
 			log.Info("listening", "server", "vault-native", "addr", nativeSrv.Addr)
@@ -2174,12 +2207,7 @@ func run() error {
 			return fmt.Errorf("csi gateway certificate: %w", err)
 		}
 		csiSrv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: getCert}
-		go func() {
-			log.Info("listening", "server", "csi-gateway", "addr", csiSrv.Addr)
-			if err := csiSrv.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				errCh <- fmt.Errorf("csi-gateway server: %w", err)
-			}
-		}()
+		go serve(csiSrv, "csi-gateway", log, errCh)
 	}
 
 	stop := make(chan os.Signal, 1)
@@ -2265,9 +2293,15 @@ func run() error {
 		drainTimers(jctx, log, sched, maintenance)
 	})
 	drain.Wait()
+	shutdownTracing()
 	// Last: the probes answer until the work is drained, so the kubelet sees a live pod throughout.
 	mctx, mcancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer mcancel()
+	if metricsSrv != nil {
+		if err := metricsSrv.Shutdown(mctx); err != nil {
+			_ = metricsSrv.Close()
+		}
+	}
 	_ = mgmtSrv.Shutdown(mctx)
 	log.Info("shutdown: drained")
 	return nil
@@ -2378,11 +2412,30 @@ func startUpdateCheck(ctx context.Context, pg *pgdoc.DB, uc *updatecheck.Checker
 // schedulerDrain is how long running scheduled jobs get to finish at shutdown before they are cancelled.
 const schedulerDrain = 30 * time.Second
 
+// wireServerUse lets the state sync keep the CPU and memory figures for the project scrapes. Switched off, it empties the
+// table a site had before and makes none. A table that cannot be made costs these figures, never the start of the API.
+func wireServerUse(ctx context.Context, on bool, repo *cloud.Repo, sync *syncjob.Job, log *slog.Logger) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if !on {
+		if err := repo.ClearServerUse(ctx); err != nil {
+			log.Warn("project metrics are off, and the old CPU and memory figures of the servers could not be removed", "err", err)
+		}
+		return
+	}
+	if err := repo.EnsureServerUse(ctx); err != nil {
+		log.Error("the table for the CPU and memory figures of the servers could not be made; the project metrics lack them until the API starts again", "err", err)
+		return
+	}
+	sync.WithServerUse(repo.SaveServerUse)
+}
+
 // startTimers starts the two schedulers, each behind its own switch: the scheduled jobs, which charge, are off unless
 // the operator turned them on; the maintenance jobs are on unless he turned them off.
 func startTimers(cfg *config.Config, sched, maintenance *scheduler.Scheduler, log *slog.Logger) {
 	if cfg.Jobs.SchedulerEnabled {
 		log.Warn("scheduled jobs ENABLED (charge cron + cloud metrics) — bills will be charged on a timer")
+		observability.Current().ExpectTask("minutelyCharge")
 		sched.Start()
 	} else {
 		log.Info("scheduled jobs are wired but NOT started (set PROXCLOUD_JOBS_SCHEDULER_ENABLED=true to enable)")
@@ -2470,6 +2523,17 @@ func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, 
 
 const projectDeletionBudget = 30 * time.Minute
 
+// chargeFn is the scheduled job that dispatches the charges of one time unit.
+func chargeFn(dispatch func(context.Context, string) error, timeUnit string, log *slog.Logger) func(context.Context) {
+	observability.Current().ChargeDispatchFailed(timeUnit, 0)
+	return func(ctx context.Context) {
+		if err := dispatch(ctx, timeUnit); err != nil {
+			log.Error("charge job", "timeUnit", timeUnit, "err", err)
+			observability.Current().ChargeDispatchFailed(timeUnit, 1)
+		}
+	}
+}
+
 // registerJobs wires the charge cron (minutely/hourly/monthly) + the usage metrics job
 // with the verified cron specs + lock names/durations. The charge crons
 // share AtMostFor 5m / AtLeastFor 30s; the metrics job uses AtMostFor 10m / AtLeastFor 30s.
@@ -2485,13 +2549,6 @@ const projectDeletionBudget = 30 * time.Minute
 // Jobs that are not about billing at all (metrics ingestion, cloud sync, project deletion) always
 // run — the external provider still depends on this pod keeping the resource cache fresh.
 func registerJobs(sched *scheduler.Scheduler, billingProvider string, chargeDispatch func(context.Context, string) error, metrics *metricsjob.Job, sync *syncjob.Job, savings *billing.SavingsService, suspension *billing.SuspensionJob, collect *payment.CollectService, txnScan *payment.TransactionScanner, deletion *project.DeletionJob, billSend *billing.BillSendService, sandboxes *project.Handler, log *slog.Logger) {
-	chargeFn := func(timeUnit string) func(context.Context) {
-		return func(ctx context.Context) {
-			if err := chargeDispatch(ctx, timeUnit); err != nil {
-				log.Error("charge job", "timeUnit", timeUnit, "err", err)
-			}
-		}
-	}
 	// The native-engine-only billing jobs. Under the external provider these are owned by the
 	// billing service instead; registering them here too would double every side effect.
 	nativeOnly := map[string]bool{
@@ -2505,9 +2562,9 @@ func registerJobs(sched *scheduler.Scheduler, billingProvider string, chargeDisp
 	}
 
 	jobs := []scheduler.Job{
-		{Name: "minutelyCharge", Spec: scheduler.MinutelyChargeSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 30 * time.Second, Fn: chargeFn(pricing.TimeUnitMinute)},
-		{Name: "hourlyCharge", Spec: scheduler.HourlyChargeSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 30 * time.Second, Fn: chargeFn(pricing.TimeUnitHour)},
-		{Name: "monthlyCharge", Spec: scheduler.MonthlyChargeSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 30 * time.Second, Fn: chargeFn(pricing.TimeUnitMonth)},
+		{Name: "minutelyCharge", Spec: scheduler.MinutelyChargeSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 30 * time.Second, Fn: chargeFn(chargeDispatch, pricing.TimeUnitMinute, log)},
+		{Name: "hourlyCharge", Spec: scheduler.HourlyChargeSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 30 * time.Second, Fn: chargeFn(chargeDispatch, pricing.TimeUnitHour, log)},
+		{Name: "monthlyCharge", Spec: scheduler.MonthlyChargeSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 30 * time.Second, Fn: chargeFn(chargeDispatch, pricing.TimeUnitMonth, log)},
 		{Name: "usageMetricsFetch", Spec: scheduler.UsageMetricsSpec, AtMostFor: 10 * time.Minute, AtLeastFor: 30 * time.Second, Fn: func(ctx context.Context) {
 			if err := metrics.Run(ctx); err != nil {
 				log.Error("usage metrics job", "err", err)
@@ -3047,9 +3104,38 @@ func jobResult(w http.ResponseWriter, out map[string]any, err error) {
 	httpx.OK(w, out)
 }
 
+func metricsServer(cfg *config.Config, log *slog.Logger) (*http.Server, *observability.Metrics, error) {
+	c := cfg.Metrics
+	if c.Addr == "" {
+		return nil, nil, nil
+	}
+	s := &http.Server{
+		Addr: c.Addr, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+		WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second,
+	}
+	if c.TLSCert != "" {
+		getCert, err := certfile.Files(c.TLSCert, c.TLSKey)
+		if err != nil {
+			return nil, nil, errors.New("cannot load PROXCLOUD_METRICS_TLS_CERT and PROXCLOUD_METRICS_TLS_KEY")
+		}
+		s.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: getCert}
+	} else {
+		log.Warn("operator metrics have no TLS; the bearer token crosses the network in clear text")
+	}
+	m := observability.NewMetrics(version.String())
+	s.Handler = m.Handler(c.Token)
+	return s, m, nil
+}
+
 func serve(s *http.Server, name string, log *slog.Logger, errCh chan<- error) {
 	log.Info("listening", "server", name, "addr", s.Addr)
-	if err := s.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	var err error
+	if s.TLSConfig != nil {
+		err = s.ListenAndServeTLS("", "")
+	} else {
+		err = s.ListenAndServe()
+	}
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		errCh <- fmt.Errorf("%s server: %w", name, err)
 	}
 }

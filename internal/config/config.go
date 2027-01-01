@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mutex-solutions/proxcloud/internal/platform/billingprovider"
 
@@ -46,7 +47,8 @@ type Config struct {
 		// on one replica: a token bucket of WriteBurst that refills at WriteRatePerMinute. 0 = no limit.
 		WriteRatePerMinute        int
 		WriteBurst                int
-		ProjectTokenMaxDays       int    // 0 disables creation only
+		ProjectTokenMaxDays       int // 0 disables creation only
+		ProjectMetricsEnabled     bool
 		GitHubBuildsLinkProjects  string // comma-separated exact project IDs; empty disables the link flow
 		GitHubBuildProjects       string // subset also allowed to queue builds
 		GitHubRunnersLinkProjects string // separate organization-admin flow; never enables VM execution
@@ -229,6 +231,8 @@ type Config struct {
 		// unauthenticated, network policy notwithstanding.
 		CallbackToken string
 	}
+	// Metrics serves operator scrapes on a private listener. An empty address disables it.
+	Metrics struct{ Addr, Token, TLSCert, TLSKey string }
 	// VaultNative is a separate mTLS server solely for enrolled native edges.
 	VaultNative struct{ Addr, TLSCert, TLSKey, ClientCAFile string }
 	// VaultOIDC is the confidential proxcloud-vault client of the customer realm.
@@ -474,6 +478,7 @@ func Load() (*Config, error) {
 	c.Jobs.SyncProjectTimeout = 5 * time.Minute
 	// The HTTP server's limits and its shutdown, and the primary pool's bounds (docs/configuration.md).
 	c.Server.ProjectTokenMaxDays = 365
+	c.Server.ProjectMetricsEnabled = boolEnv("PROXCLOUD_PROJECT_METRICS_ENABLED") || k.Bool("proxcloud.metrics.project-enabled")
 	c.Server.GitHubBuildsLinkProjects = os.Getenv("PROXCLOUD_GITHUB_BUILDS_LINK_PROJECTS")
 	c.Server.GitHubBuildProjects = os.Getenv("PROXCLOUD_GITHUB_BUILD_PROJECTS")
 	c.Server.GitHubRunnersLinkProjects = os.Getenv("PROXCLOUD_GITHUB_RUNNERS_LINK_PROJECTS")
@@ -550,6 +555,11 @@ func Load() (*Config, error) {
 	}
 	c.Billing.Token = envOr("PROXCLOUD_BILLING_TOKEN", k.String("proxcloud.billing.token"))
 	c.Billing.CallbackToken = envOr("PROXCLOUD_BILLING_CALLBACK_TOKEN", k.String("proxcloud.billing.callback-token"))
+
+	c.Metrics.Addr = envOr("PROXCLOUD_METRICS_ADDR", k.String("proxcloud.metrics.addr"))
+	c.Metrics.Token = envOr("PROXCLOUD_METRICS_TOKEN", k.String("proxcloud.metrics.token"))
+	c.Metrics.TLSCert = envOr("PROXCLOUD_METRICS_TLS_CERT", k.String("proxcloud.metrics.tls-cert"))
+	c.Metrics.TLSKey = envOr("PROXCLOUD_METRICS_TLS_KEY", k.String("proxcloud.metrics.tls-key"))
 
 	c.CSIGateway.Addr = envOr("PROXCLOUD_CSI_GATEWAY_ADDR", k.String("proxcloud.csi-gateway.addr"))
 	c.VaultNative.Addr = envOr("PROXCLOUD_VAULT_NATIVE_ADDR", k.String("proxcloud.vault-native.addr"))
@@ -639,6 +649,12 @@ func (c *Config) Validate() error {
 		if c.Billing.Token == "" {
 			missing = append(missing, `PROXCLOUD_BILLING_TOKEN (required when PROXCLOUD_BILLING_PROVIDER=external)`)
 		}
+	}
+	if c.Metrics.Addr != "" && (utf8.RuneCountInString(c.Metrics.Token) < 32 || strings.ContainsAny(c.Metrics.Token, " \t\r\n")) {
+		missing = append(missing, "PROXCLOUD_METRICS_TOKEN (at least 32 characters without whitespace required with PROXCLOUD_METRICS_ADDR)")
+	}
+	if (c.Metrics.TLSCert == "") != (c.Metrics.TLSKey == "") {
+		missing = append(missing, "PROXCLOUD_METRICS_TLS_CERT and PROXCLOUD_METRICS_TLS_KEY (set both or neither)")
 	}
 	if c.CSIGateway.Addr != "" && (c.CSIGateway.TLSCert == "" || c.CSIGateway.TLSKey == "") {
 		missing = append(missing, "PROXCLOUD_CSI_GATEWAY_TLS_CERT and PROXCLOUD_CSI_GATEWAY_TLS_KEY (required with PROXCLOUD_CSI_GATEWAY_ADDR)")

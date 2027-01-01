@@ -12,6 +12,41 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
+func TestMetricsTokenRoute(t *testing.T) {
+	a := New(nil)
+	a.SetRealms([]Realm{{Name: "main", IssuerURI: "customer"}})
+	a.SetProjectTokenLookup(func(context.Context, string) (string, httpx.ProjectToken, func(), error) {
+		return "member", httpx.ProjectToken{ProjectID: "p", Level: "metrics"}, nil, nil
+	})
+	r := chi.NewRouter()
+	r.Use(a.Enforce)
+	r.Route("/api/v1", func(r chi.Router) {
+		r.Get("/project/{id}/metrics", func(w http.ResponseWriter, r *http.Request) {
+			if !httpx.Token(r.Context()).ScrapeRequest {
+				t.Error("scrape flag missing")
+			}
+			w.WriteHeader(204)
+		})
+		r.Get("/project/{id}/resources/counts", func(w http.ResponseWriter, r *http.Request) { t.Error("ordinary read reached handler") })
+	})
+	for _, tc := range []struct {
+		method, path string
+		want         int
+	}{
+		{"GET", "p/metrics", 204}, {"GET", "other/metrics", 404}, {"GET", "p/resources/counts", 403},
+		{"HEAD", "p/metrics", 403}, {"POST", "p/metrics", 403}, {"GET", "p/metrics/", 403},
+		{"GET", "p%2Fmetrics", 403}, {"GET", "p%2Fother/metrics", 404},
+	} {
+		req := httptest.NewRequest(tc.method, "/api/v1/project/"+tc.path, nil)
+		req.Header.Set("Authorization", "Bearer pct_"+strings.Repeat("a", 40))
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != tc.want {
+			t.Errorf("%s %s: %d, want %d", tc.method, tc.path, w.Code, tc.want)
+		}
+	}
+}
+
 func TestProjectTokenAuthentication(t *testing.T) {
 	bearer := "pct_" + strings.Repeat("a", 40)
 	a := New(nil)

@@ -4,6 +4,7 @@ Use a project token for a script or MCP client that needs just one project. Sign
 
 ## Choose the least access the job needs
 
+- **Metrics** can only read the project’s [metrics for Prometheus](/docs/guides/project-metrics). You see it when your operator has switched project metrics on. Only a token can have this level, not a service account.
 - **Read** can list and inspect cloud resources but cannot get credentials or call actions, even actions that list data.
 - **Manage** can also change or delete resources and get cluster logins (kubeconfig), but cannot read S3 keys.
 - **Full** can also read S3 keys and connect DNS zones, but cannot manage the project itself.
@@ -17,6 +18,7 @@ No level gives access to your account, your organization, other projects, member
 3. Select **Create token**. Copy the token into your secret store before closing the dialog. You cannot display it again.
    You can have 50 valid tokens in a project. Revoke one you no longer use to make room.
 4. Have your secret store set `PROJECT_TOKEN` in the job’s environment. The dialog shows a curl command to count resources and an MCP configuration for clients that expand environment variables. Both send the token as a bearer, not in the URL.
+   A token of the level **Metrics** cannot use them: the dialog shows a [Prometheus job](/docs/guides/project-metrics#add-the-job-to-prometheus) instead.
 
 For MCP, give the tool the project ID. A project token cannot list your projects. A tool appearing in the list does not mean the token can run it.
 

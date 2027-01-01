@@ -220,6 +220,7 @@ type Handler struct {
 	// SetProjectTokens: expiring API tokens for a person or service account in one project.
 	accessTokens *pgdoc.Store
 	tokenMaxDays int
+	metrics      *projectMetrics
 	// sbKeys holds the sandbox API keys, SHA-256 only (SetSandboxKeys; nil = the E2B API refuses every key).
 	sbKeys *pgdoc.Store
 	// regTokens holds the container registry's tokens, SHA-256 only (SetRegistryTokens; nil = the token service refuses
@@ -520,6 +521,7 @@ func (h *Handler) Routes(r chi.Router) {
 	// POST /{id}/billing/{billingProfileId} → swap the project's billing profile
 	// (validity-gated on both profiles).
 	r.Post("/project/{id}/billing/{billingProfileId}", h.changeBillingProfile)
+	r.Get("/project/{id}/metrics", h.scrapeMetrics)
 	r.Get("/project/{id}/resources/counts", h.resourceCounts)
 	r.Get("/project/{id}/resource/count", h.resourceStats)
 	r.Get("/project/{id}/quota-usage", h.quotaUsage)

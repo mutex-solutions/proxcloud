@@ -64,8 +64,8 @@ pc_defaults:
     domain: ""                   # its recorded domain ID, 64 lowercase hex characters
     node: ""                     # the node's name in `k3s kubectl get nodes`
 
-  # More settings of the portal, as values of its Helm chart: api.extraEnv, api.extraVolumes, api.extraVolumeMounts,
-  # api.vaultNative and keycloakConfigCli.vault (docs/install.md, "More portal settings"). Never a secret: name a Secret.
+  # Extra environment and volumes, Vault and monitoring settings of the portal's Helm chart
+  # (docs/install.md, "More portal settings"). Never a secret: name a Secret.
   portal_values: {}
 
   preflight:

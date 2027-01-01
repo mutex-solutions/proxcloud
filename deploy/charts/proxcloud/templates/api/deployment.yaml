@@ -1,5 +1,34 @@
 {{- $iso := .Values.api.isoStaging | default dict -}}
 {{- $native := .Values.api.vaultNative | default dict -}}
+{{- $metrics := .Values.api.metrics | default dict -}}
+{{- $metricsTLS := and $metrics.enabled $metrics.tlsSecret -}}
+{{- $tracing := .Values.api.tracing | default dict -}}
+{{- $samplerArg := get $tracing "samplerArg" | toString -}}
+{{- $project := .Values.api.projectMetrics | default dict -}}
+{{- if and (hasKey $project "enabled") (not (kindIs "bool" $project.enabled)) -}}
+{{- fail "api.projectMetrics.enabled must be a boolean" -}}
+{{- end -}}
+{{- if and (or $tracing.headersSecret $tracing.caSecret) (not $tracing.endpoint) -}}
+{{- fail "Set api.tracing.endpoint when using api.tracing.headersSecret or api.tracing.caSecret" -}}
+{{- end -}}
+{{- if and $tracing.endpoint (not (regexMatch `^https?://[^/@?#\s]+(/[^?#\s]*)?$` $tracing.endpoint)) -}}
+{{- fail "api.tracing.endpoint must be an HTTP or HTTPS URL without credentials, query or fragment" -}}
+{{- end -}}
+{{- range .Values.api.extraEnv -}}
+{{- if and .value (has .name (list "PROXCLOUD_METRICS_TOKEN" "OTEL_EXPORTER_OTLP_HEADERS" "OTEL_EXPORTER_OTLP_TRACES_HEADERS")) -}}
+{{- fail (printf "Use a Secret reference for %s instead of a literal in api.extraEnv" .name) -}}
+{{- end -}}
+{{- if or (and $metrics.enabled (has .name (list "PROXCLOUD_METRICS_ADDR" "PROXCLOUD_METRICS_TOKEN")))
+          (and $metricsTLS (has .name (list "PROXCLOUD_METRICS_TLS_CERT" "PROXCLOUD_METRICS_TLS_KEY")))
+          (and $project.enabled (eq .name "PROXCLOUD_PROJECT_METRICS_ENABLED"))
+          (and $tracing.endpoint (or (eq .name "OTEL_EXPORTER_OTLP_ENDPOINT")
+              (and $tracing.headersSecret (eq .name "OTEL_EXPORTER_OTLP_HEADERS"))
+              (and $tracing.caSecret (eq .name "OTEL_EXPORTER_OTLP_CERTIFICATE"))
+              (and $tracing.sampler (eq .name "OTEL_TRACES_SAMPLER"))
+              (and $samplerArg (eq .name "OTEL_TRACES_SAMPLER_ARG")))) -}}
+{{- fail (printf "%s is already set by the chart; remove it from api.extraEnv" .name) -}}
+{{- end -}}
+{{- end -}}
 {{- $isoClaim := $iso.existingClaim | default "" -}}
 {{- $continuity := .Values.api.vaultContinuity | default dict -}}
 {{- $continuityPath := $continuity.hostPath | default "" -}}
@@ -78,9 +107,9 @@ spec:
         runAsUser: 10001
         seccompProfile:
           type: RuntimeDefault
-        {{- /* Only for the group that reads vault-native-tls. A volume driver applies it to every PVC of the pod, and ISO
+        {{- /* Only for the group that reads listener keys. A volume driver applies it to every PVC of the pod, and ISO
         staging refuses a directory or file whose private mode was changed: with that PVC the key's own mode does it. */}}
-        {{- if and $native.enabled (not $isoClaim) }}
+        {{- if and (or $native.enabled $metricsTLS) (not $isoClaim) }}
         fsGroup: 10001
         {{- end }}
       {{- if $continuityPath }}
@@ -134,7 +163,39 @@ spec:
             - name: csi-gateway
               containerPort: {{ .Values.api.csiGateway.port }}
             {{- end }}
+            {{- if $metrics.enabled }}
+            - name: metrics
+              containerPort: {{ $metrics.port | default 9464 }}
+            {{- end }}
           env:
+            {{- if $metrics.enabled }}
+            - {name: PROXCLOUD_METRICS_ADDR, value: {{ printf ":%v" ($metrics.port | default 9464) | quote }}}
+            - name: PROXCLOUD_METRICS_TOKEN
+              valueFrom: {secretKeyRef: {name: {{ $metrics.existingSecret | quote }}, key: token}}
+            {{- if $metricsTLS }}
+            - {name: PROXCLOUD_METRICS_TLS_CERT, value: /etc/proxcloud/metrics/tls.crt}
+            - {name: PROXCLOUD_METRICS_TLS_KEY, value: /etc/proxcloud/metrics/tls.key}
+            {{- end }}
+            {{- end }}
+            {{- if $tracing.endpoint }}
+            - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ $tracing.endpoint | quote }}}
+            {{- with $tracing.headersSecret }}
+            - name: OTEL_EXPORTER_OTLP_HEADERS
+              valueFrom: {secretKeyRef: {name: {{ . | quote }}, key: headers}}
+            {{- end }}
+            {{- if $tracing.caSecret }}
+            - {name: OTEL_EXPORTER_OTLP_CERTIFICATE, value: /etc/proxcloud/otel/ca.crt}
+            {{- end }}
+            {{- with $tracing.sampler }}
+            - {name: OTEL_TRACES_SAMPLER, value: {{ . | quote }}}
+            {{- end }}
+            {{- with $samplerArg }}
+            - {name: OTEL_TRACES_SAMPLER_ARG, value: {{ . | quote }}}
+            {{- end }}
+            {{- end }}
+            {{- if $project.enabled }}
+            - {name: PROXCLOUD_PROJECT_METRICS_ENABLED, value: "true"}
+            {{- end }}
             {{- if $continuityPath }}
             - {name: PROXCLOUD_VAULT_CONTINUITY_DIR, value: {{ $continuityMount }}}
             - {name: PROXCLOUD_VAULT_CONTINUITY_DOMAIN, value: {{ $continuityDomain | quote }}}
@@ -368,8 +429,14 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- if or .Values.api.applicationYml .Values.api.extraVolumeMounts .Values.api.csiGateway.enabled $isoClaim $native.enabled $continuityPath }}
+          {{- if or .Values.api.applicationYml .Values.api.extraVolumeMounts .Values.api.csiGateway.enabled $isoClaim $native.enabled $continuityPath $metricsTLS $tracing.caSecret }}
           volumeMounts:
+            {{- if $metricsTLS }}
+            - {name: metrics-tls, mountPath: /etc/proxcloud/metrics, readOnly: true}
+            {{- end }}
+            {{- if $tracing.caSecret }}
+            - {name: otel-ca, mountPath: /etc/proxcloud/otel, readOnly: true}
+            {{- end }}
             {{- if $continuityPath }}
             - {name: vault-continuity, mountPath: {{ $continuityMount }}}
             {{- end }}
@@ -399,8 +466,24 @@ spec:
             {{- toYaml . | nindent 12 }}
             {{- end }}
           {{- end }}
-      {{- if or .Values.api.applicationYml .Values.api.extraVolumes .Values.api.csiGateway.enabled $isoClaim $native.enabled $continuityPath }}
+      {{- if or .Values.api.applicationYml .Values.api.extraVolumes .Values.api.csiGateway.enabled $isoClaim $native.enabled $continuityPath $metricsTLS $tracing.caSecret }}
       volumes:
+        {{- if $metricsTLS }}
+        - name: metrics-tls
+          secret:
+            secretName: {{ $metrics.tlsSecret | quote }}
+            defaultMode: {{ ternary "0444" "0440" (ne $isoClaim "") }}
+            items:
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
+        {{- end }}
+        {{- with $tracing.caSecret }}
+        - name: otel-ca
+          secret:
+            secretName: {{ . | quote }}
+            defaultMode: 0444
+            items: [{key: ca.crt, path: ca.crt}]
+        {{- end }}
         {{- if $continuityPath }}
         # hostPath preserves the witness's file modes even when native TLS sets fsGroup.
         - name: vault-continuity

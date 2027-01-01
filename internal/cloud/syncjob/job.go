@@ -67,6 +67,7 @@ type Job struct {
 	ipInventory   *project.PublicIPRepo
 	audit         *audit.Service
 	incidents     PVEIncidentRecorder
+	saveUse       func(context.Context, []cloud.ServerUse) error
 	sdnLock       *lock.ShedLock
 	sdnWait       time.Duration
 	installedOn   func(ctx context.Context, serviceID string) (bool, error)

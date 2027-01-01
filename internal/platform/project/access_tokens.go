@@ -164,10 +164,18 @@ func (h *Handler) accessTokenCreate(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, httpx.BadRequest("Expected {name, level, expiresAt?} with an RFC 3339 expiry."))
 		return
 	}
+	if req.Level == "metrics" && h.metrics == nil {
+		h.fail(w, httpx.Forbidden("The operator has not enabled project metrics."))
+		return
+	}
 	req.Name = strings.TrimSpace(req.Name)
 	keys := rbac.TokenPermissions(req.Level)
 	if req.Name == "" || utf8.RuneCountInString(req.Name) > 100 || len(keys) == 0 {
-		h.fail(w, httpx.BadRequest("Use a name of 1 to 100 characters and a level of read, manage or full."))
+		levels := "read, manage or full"
+		if h.metrics != nil {
+			levels = "metrics, " + levels
+		}
+		h.fail(w, httpx.BadRequest("Use a name of 1 to 100 characters and a level of "+levels+"."))
 		return
 	}
 	now := time.Now().UTC()

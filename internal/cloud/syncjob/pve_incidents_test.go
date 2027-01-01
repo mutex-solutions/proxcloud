@@ -44,7 +44,7 @@ func TestIncidentSamplerRecordsBuildFailureOncePerProvider(t *testing.T) {
 	}}
 	es := &externalservice.ExternalService{ID: "provider", Config: map[string]any{"provider": "proxmox", "region": "region", "tokenId": "operator@pve!portal"}, Secret: map[string]any{"tokenSecret": "DO-NOT-PERSIST"}}
 	es.ObservationGeneration = externalservice.RawPVEObservationGeneration(es)
-	j.samplePVE(context.Background(), es, []project.Project{{ID: "project1"}, {ID: "project2"}})
+	j.samplePVE(context.Background(), es, []project.Project{{ID: "project1"}, {ID: "project2"}}, nil)
 	if r.begin != 1 || r.observe != 1 || r.result.Trust.VMs != pveincident.Untrusted || r.result.Trust.Protection != pveincident.Untrusted || len(r.result.Nodes) != 0 || len(r.result.Links) != 0 {
 		t.Fatal(r)
 	}

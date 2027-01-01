@@ -57,6 +57,25 @@ api:
   port: 8080
   managementPort: 8081
 
+  # Three independent opt-ins. See docs/monitoring.md for the scrape and certificate setup.
+  metrics:
+    enabled: false       # Private GET /metrics, with one target per API pod.
+    port: 9464           # Separate from the API, management, CSI and Vault listeners.
+    existingSecret: ""   # Required when enabled: key token, at least 32 characters without whitespace.
+    tlsSecret: ""        # kubernetes.io/tls for <service>.<namespace>.svc; empty means plain HTTP in the cluster.
+    from: []             # NetworkPolicy peers of the scraper. Empty admits no scraper.
+    serviceMonitor:
+      enabled: false     # Requires the Prometheus Operator ServiceMonitor CRD.
+      labels: {}         # Extra labels for your Prometheus serviceMonitorSelector.
+  tracing:
+    endpoint: ""         # OTLP HTTP/protobuf base URL, without credentials. Empty disables tracing.
+    headersSecret: ""    # Optional Secret with key headers (OTEL_EXPORTER_OTLP_HEADERS).
+    caSecret: ""         # Optional Secret with key ca.crt for the collector.
+    sampler: ""          # OTEL_TRACES_SAMPLER, e.g. parentbased_traceidratio.
+    samplerArg: ""       # OTEL_TRACES_SAMPLER_ARG, e.g. "0.1" for 10%.
+  projectMetrics:
+    enabled: false       # Let customers scrape their own projects through the public API.
+
   # Data-at-rest encryption key (PROXCLOUD_ENCRYPTION_DEFAULT_KEY). REQUIRED — no default:
   # set a strong random value (e.g. `openssl rand -hex 32`) or point api.existingSecret at a
   # pre-made Secret. A chart-managed install with this empty FAILS by design (a known key would

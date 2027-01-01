@@ -95,7 +95,12 @@ func TestPVEStateSyncReadsEachVMOncePerPass(t *testing.T) {
 	recorder := &wireRecorder{}
 	job := syncjob.New(project.NewRepo(db), externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("fixture")), repo, nil).WithProxmoxFactory(func(es *externalservice.ExternalService) (*pve.Service, error) {
 		return &pve.Service{C: c, ServiceID: es.ID, PoolPrefix: "pc-"}, nil
-	}).WithPVEIncidents(recorder)
+	}).WithPVEIncidents(recorder).WithServerUse(func(_ context.Context, use []cloud.ServerUse) error {
+		if len(use) != 0 { // the page above has no cpu, mem and uptime
+			t.Errorf("figures that Proxmox did not send: %+v", use)
+		}
+		return nil
+	})
 	for pass := 1; pass <= 2; pass++ {
 		mu.Lock()
 		clear(gets)

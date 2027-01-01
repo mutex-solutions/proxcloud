@@ -142,7 +142,7 @@ before relying on it, even if the first response already says so.
 |---|---|
 | 1 | The header itself |
 | 2 | `Retry-After` on a network change that met the site's network lock, and on a security group create or a rule add, edit or delete that met a busy firewall before its first write, and on those and a group delete that could not start for the provider's other security group changes ([Error model](#error-model), `409`) |
-| 3 | `GET /api/v1/project/{id}/public-networks` answers a project token of any level |
+| 3 | `GET /api/v1/project/{id}/public-networks` answers a `read`, `manage` or `full` project token |
 | 4 | Live NIC network and security group IDs on server detail reads; load balancer flavor, bucket object lock and cluster allowed CIDRs on resource reads; `result.rules` on security group rule writes |
 | 5 | `LIST_EXTENSIONS`, `ENABLE_EXTENSION` and `DISABLE_EXTENSION` on a managed PostgreSQL database |
 | 6 | Optional `data.expected` on `SET_NODE_GROUPS` and `UPDATE_CONFIG` protects a whole-set edit from overwriting a change since the last read |
@@ -150,6 +150,7 @@ before relying on it, even if the first response already says so.
 | 8 | `data.securityGroupIds` on a Proxmox server create picks groups by exact ID; `ifServerUUID` with `ifNoBackups` on a server delete refuses a VM that is not the one you read ([IaC contract](iac.md)) |
 | 9 | [Scoped lifecycle reads](iac.md#deletion-and-adoption) distinguish registered cluster and database rows from final release; [project locations](#project-locations) advertise eligible load balancer offers. |
 | 10 | `data.gatewayMode` on a Proxmox network create and `data.gateway` on a server create from an ISO ([Networks with your own gateway server](#networks-with-your-own-gateway-server)). The provider must also offer it. |
+| 11 | [Project metrics](#project-metrics) and the `metrics` token level. Check `data.projectMetrics` on `GET /api/v1/init/{projectId}` for site availability. |
 
 The [customer ISO media routes](customer-iso.md#project-api) and [server installation actions](customer-iso.md#install-a-server) are provider-gated. API level 6 alone does not indicate that a provider can import or boot media. `SERVER` accepts `data.source.type: "media"` instead of `imageId` only with qualified media and a bootable storage profile. The stopped-server actions are `ATTACH_MEDIA`, `BOOT_FROM_MEDIA`, `EJECT_MEDIA` and `SET_GUEST_AGENT`.
 
@@ -376,7 +377,7 @@ Example request body for `POST`:
 {"name":"inventory","level":"read"}
 ```
 
-`name` is 1 to 100 characters. `level` is `read`, `manage` or `full`. You must hold all the cloud resource permissions
+`name` is 1 to 100 characters. `level` is `metrics` (when enabled), `read`, `manage` or `full`. You must hold all the cloud resource permissions
 of that level. Optional `expiresAt` is a future RFC 3339 timestamp within the operator's limit (default 365 days).
 Without it, the token lasts 90 days or the operator's limit, whichever is shorter. You, or a service account, can have
 at most 50 valid tokens in a project; another one answers `409` until one is revoked or expires. The details are `id`, `name`, `hint`,
@@ -385,8 +386,47 @@ after a successful project request, `lastUsedAt` (updated at most once a minute)
 
 Send `Authorization: Bearer pct_…` to a [permitted resource route](auth.md#project-tokens) or `POST /mcp`.
 Another project gives the same response as for a nonmember: `404`, or `403` for the event stream. Project dashboard,
-search, pricing, project invitation and affiliate routes return `404` even in the token's own project. A request beyond
-the level or to an account or organization route returns `403`. An expired or revoked token returns `401`; a failed lookup returns `503`.
+search, pricing, project invitation and affiliate routes return `404` even in the token's own project for `read`, `manage` and `full`.
+A `metrics` token gets `403` on every other route of its project and cannot run MCP tools. A request beyond the level or to an account
+or organization route returns `403`. An expired or revoked token returns `401`; a failed lookup returns `503`.
+
+### Project metrics
+
+Point your Prometheus at `GET /api/v1/project/{id}/metrics` over HTTPS, one target per project. Scrapes are free.
+The values describe the portal's last known state, not a service guarantee. A scrape never contacts a provider.
+
+When the operator [enables project metrics](configuration.md), `GET /api/v1/init/{projectId}` includes `data.projectMetrics: true`.
+The public `GET /api/v1/platform-configuration/default` has the same field, which the console reads to show its guide without a session.
+Create a [project token](#project-tokens) with `{"name":"prometheus","level":"metrics"}` and use the returned `token` as the bearer.
+Use a [service account](#project-service-accounts) with level `read` for monitoring that should continue when the issuer leaves.
+`metrics` requires `project:cloud_resource:read` and grants only the scrape. `read`, `manage` and `full` tokens can also scrape.
+When the switch is off, the scrape returns `404`, creating a `metrics` token returns `403`, and you can still list and revoke tokens.
+Suspended projects still serve reads but refuse new tokens. Scrapes stop when deletion is scheduled.
+
+The response is Prometheus text (`text/plain; version=0.0.4; charset=utf-8`), not JSON. All series are gauges.
+Resource labels are `project_id`, `resource_id` (the API row ID), `region` and `type` (`server`, `database`, `cluster` or `load_balancer`).
+The `proxcloud_server_*` series and `proxcloud_sample_timestamp_seconds` have no `type`.
+
+| Series | Meaning |
+|---|---|
+| `proxcloud_resource_info` | `1` with the additional label `name` (up to 128 characters, without control characters). |
+| `proxcloud_resource_state` | `1` with `state` set to `running` (ACTIVE, READY), `stopped` (SHUTOFF, PAUSED, SUSPENDED, DOWN), `error` (ERROR, DEGRADED) or `other`. |
+| `proxcloud_database_disk_used_ratio` | Disk usage as a fraction of capacity for supported databases with a current reading. |
+| `proxcloud_cluster_nodes_desired`, `proxcloud_cluster_nodes_ready` | Sums of `replicas` and `ready_replicas` across node groups. A missing count omits that sum. |
+| `proxcloud_server_cpu_usage_ratio` | CPU use of a running server, from 0 to 1 of all its vCPUs. |
+| `proxcloud_server_vcpus` | vCPUs of a running server. |
+| `proxcloud_server_memory_used_bytes`, `proxcloud_server_memory_total_bytes` | Memory in use as Proxmox reports it, and the memory of the server. Without a guest agent or a balloon driver in the guest, the used figure includes the guest's cache. |
+| `proxcloud_server_uptime_seconds` | Time since the server started. |
+| `proxcloud_sample_timestamp_seconds` | Unix time of the reading, with `source="database"` (disk) or `source="server"` (CPU, memory and uptime). |
+| `proxcloud_truncated` | `1` if more than 2,000 rows match, otherwise `0`, including for an empty project. No labels. |
+
+The API takes the first 2,000 rows of the four types in ID order. It skips pending creates and migrations, moves in progress
+and load balancer appliances. Cluster machines remain visible. Missing or stale readings are absent, not zero.
+Server figures are at most about a minute old. They are absent for a server that does not run, for one whose last reading is over
+five minutes old (as in a suspended project), and when the operator does not run the scheduled jobs.
+Each API replica allows 10 scrapes a minute per token (otherwise per subject), burst 5. On `429`, wait for `Retry-After` seconds.
+Each replica can read and format eight scrapes at once. A ninth gets `503` with `Retry-After: 5` while all eight slots are busy.
+A failed read or a five-second read timeout gives `503`. Only the server figures are left out on their own when they cannot be read. The API releases the slot before writing the response and allows five seconds for the write.
 
 ### Project service accounts
 
@@ -394,7 +434,7 @@ Use a signed-in session with `iam:manage` in the project. Under `/api/v1/project
 
 | Method and suffix | Result in `data` |
 |---|---|
-| `POST` | Create an account with `name` and `level` as above. You must hold that level. No secret is issued. |
+| `POST` | Create an account with `name` and `level` (`read`, `manage` or `full`). You must hold that level. `metrics` is only a token level. No secret is issued. |
 | `GET` | List accounts. Before removing a member, use `?tokenMadeBy={sub}` to find accounts with unexpired access tokens, unexpired registry tokens, or sandbox keys that member issued. |
 | `PATCH /{accountId}` | Set `disabled` to `true` or `false`. Disabling revokes all credentials. Enabling requires the account's level and does not restore credentials. |
 | `DELETE /{accountId}` | Delete the account and revoke all its credentials. |
@@ -1055,7 +1095,7 @@ Each domain registers its own `Routes()` under `/api/v1` (see `AppRouter` in
 | `organizations` | Organizations, custom roles, org audit log (`organization:audit`: `OWNER`, `ADMIN` or a custom role with it) |
 | `billing-profile` / `bill` | Billing summaries, bills, payments, cards |
 | `project` | Projects and their cloud resources (servers, volumes, networks, security groups, keypairs, images (project templates), buckets, public-IP attach) |
-| `platform-configuration` | Public platform config (login bootstrap) |
+| `platform-configuration` | Public platform config (login bootstrap, `projectMetrics` when they are on) |
 | `features` | Available feature set |
 | `promotion` / `affiliate` | Deposit promos, affiliate program |
 | `catalog` | Cloud catalog (flavor categories, image groups) |
@@ -1187,8 +1227,8 @@ the project's `publicNetworkIds` allow-list. `null` or an omitted field allows
 all public networks; `[]` allows none. A bare `networkId` allows that network
 on every attached provider that has it. `serviceId/networkId` allows it only
 on the named provider. Both forms can appear in the same list. The GET answers a
-person who can see the project, and a [project token](#project-tokens) of any level
-(`read` is enough; before API level 3 a token got `404`). Each row is `id` and `name`. The GET response
+person who can see the project, and a [project token](#project-tokens) of level `read`, `manage` or `full`
+(before API level 3 a token got `404`). Each row is `id` and `name`. The GET response
 and the `networkId` in a server action still use bare network IDs. For more than one Proxmox provider, the operator console saves specific selections as `serviceId/networkId`. Older API versions ignore qualified entries. After rollback review and save the allow-list again, checking that a bare ID does not grant unintended access on another cluster.
 
 There are no floating IPs on Proxmox: public reachability is the

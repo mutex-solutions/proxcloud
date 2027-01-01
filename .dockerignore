@@ -3,6 +3,8 @@ bin
 docs
 *.md
 .env
+deploy/compose/metrics.env
+deploy/compose/otel.env
 # Keep the build context to ONLY what the Go build + the chart's wait-script need.
 # Exclude the secret-bearing values overlays, the seed scripts, tasks, and tests so the build
 # context (and pushed image) never carries credentials or non-build repo content.

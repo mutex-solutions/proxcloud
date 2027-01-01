@@ -1,9 +1,35 @@
 package config
 
 import (
+	"os"
 	"testing"
 	"time"
 )
+
+func TestProjectMetricsSwitch(t *testing.T) {
+	path := t.TempDir() + "/config.yaml"
+	t.Setenv("PROXCLOUD_CONFIG_FILE", path)
+	for _, tc := range []struct {
+		env, yaml string
+		want      bool
+	}{
+		{"", "", false}, {"true", "", true}, {"", "proxcloud:\n  metrics:\n    project-enabled: true\n", true},
+	} {
+		t.Setenv("PROXCLOUD_PROJECT_METRICS_ENABLED", tc.env)
+		if tc.yaml != "" {
+			if err := os.WriteFile(path, []byte(tc.yaml), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Server.ProjectMetricsEnabled != tc.want {
+			t.Errorf("switch: want %t for %+v", tc.want, tc)
+		}
+	}
+}
 
 // The limits and the shutdown budget have defaults that are on, and every one of them can be set or switched off.
 func TestServerLimitsAndPoolSettings(t *testing.T) {

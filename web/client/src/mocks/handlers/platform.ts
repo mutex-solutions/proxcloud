@@ -209,10 +209,12 @@ on("DELETE /project-invites/project/:pid/:inviteId", ({ params }) => {
 // operator's status page; exercises {{project.id}} substitution).
 // prj-staging is a site that serves less: no object storage, no volume snapshots and no container registry, so its
 // menu hides those pages and their URLs answer "not available" (e2e/acceptance-defects.spec.ts, e2e/registry.spec.ts).
+// It has no project metrics either (e2e/project-metrics.spec.ts).
 // Its registry entry is what a custom menu item called "Registry" leaves there on a site that has no registry.
 on("GET /init/:pid", ({ params }) => ({
   data: {
     ...uiMenu,
+    ...(params.pid === "prj-staging" ? {} : { projectMetrics: true }),
     features: {
       "svc-proxmox-1": params.pid === "prj-staging"
         ? ["serverSnapshots", "volumeRetype", "serverPassword"]
@@ -241,6 +243,7 @@ on("GET /init/:pid", ({ params }) => ({
     },
   },
 }))
+on("GET /platform-configuration/default", () => ({ data: { id: "default", projectMetrics: true } }))
 on("GET /features", () => ({ data: features }))
 on("POST /user", () => ({ data: {} }))
 on("POST /user/custom-info/:key", () => ({ data: {} }))

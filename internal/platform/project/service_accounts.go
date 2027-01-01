@@ -39,7 +39,7 @@ type storedServiceAccount struct {
 
 func (sa serviceAccount) covers(level string) bool {
 	keys := rbac.TokenPermissions(level)
-	return len(keys) > 0 && rbac.Covers(rbac.TokenPermissions(sa.Level), keys)
+	return sa.Level != "metrics" && len(keys) > 0 && rbac.Covers(rbac.TokenPermissions(sa.Level), keys)
 }
 
 func (sa storedServiceAccount) view(p *Project) serviceAccount {
@@ -127,7 +127,7 @@ func (h *Handler) serviceAccountCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	keys := rbac.TokenPermissions(req.Level)
-	if req.Name == "" || utf8.RuneCountInString(req.Name) > 100 || len(keys) == 0 {
+	if req.Name == "" || utf8.RuneCountInString(req.Name) > 100 || len(keys) == 0 || req.Level == "metrics" {
 		h.fail(w, httpx.BadRequest("Use a name of 1 to 100 characters and a level of read, manage or full."))
 		return
 	}

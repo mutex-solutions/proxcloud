@@ -147,7 +147,7 @@ for (const path of ["/project/:pid/access-tokens", `${servicePath}/:accountId/ac
     }
     if (params.accountId) {
       const account = accounts.find((a) => a.projectId === params.pid && a.id === params.accountId)
-      const levels = ["read", "manage", "full"]
+      const levels = ["metrics", "read", "manage", "full"]
       if (!account || account.disabled || levels.indexOf(level) > levels.indexOf(account.level)) {
         throw new ApiError(403, 403, "The service account is disabled or does not hold this level.")
       }

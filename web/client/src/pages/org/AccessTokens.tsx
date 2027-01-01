@@ -1,4 +1,5 @@
 import { useId, useMemo, useState } from "react"
+import { Link } from "react-router-dom"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { Copy, KeyRound, Plus, Trash2 } from "lucide-react"
@@ -18,6 +19,7 @@ import { ApiError, apiFetch } from "@/lib/api"
 import { config } from "@/lib/config"
 import { copy } from "@/lib/copy"
 import { fmtDateTime } from "@/lib/format"
+import { useUIMenu } from "@/lib/hooks"
 import { Snippet } from "@/pages/platform/SandboxApiKeys"
 
 export type ProjectToken = {
@@ -43,15 +45,17 @@ export type ServiceAccount = {
 const DAY = 86_400_000
 const DISABLED = "The operator has disabled new project tokens."
 const LEVELS = [
+  ["Metrics", "can only read this project’s metrics, for a monitoring system such as Prometheus."],
   ["Read", "can view cloud resources but cannot get credentials or run actions, even to list data."],
   ["Manage", "can also change or delete resources and get cluster logins, but not S3 keys."],
   ["Full", "can manage resources, get cluster logins and read S3 keys, but cannot manage members or billing."],
 ]
 
-export function LevelPicker({ level, onChange, disabled, maxLevel }: {
-  level: string; onChange: (level: string) => void; disabled: boolean; maxLevel?: string
+// metrics offers the level Metrics. Only a token can have it, never a service account.
+export function LevelPicker({ level, onChange, disabled, maxLevel, metrics }: {
+  level: string; onChange: (level: string) => void; disabled: boolean; maxLevel?: string; metrics?: boolean
 }) {
-  const choices = maxLevel ? LEVELS.slice(0, LEVELS.findIndex(([label]) => label.toLowerCase() === maxLevel) + 1) : LEVELS
+  const choices = LEVELS.slice(metrics ? 0 : 1, maxLevel ? LEVELS.findIndex(([label]) => label.toLowerCase() === maxLevel) + 1 : undefined)
   return (
     <fieldset className="grid gap-2 text-sm" disabled={disabled}>
       <legend className="mb-2 font-medium">Level</legend>
@@ -61,7 +65,7 @@ export function LevelPicker({ level, onChange, disabled, maxLevel }: {
           <span><strong>{label}</strong> {description}</span>
         </label>
       ))}
-      <p className="text-warning-text">S3 keys and cluster logins can still work after the token expires or is revoked.</p>
+      {level !== "metrics" && <p className="text-warning-text">S3 keys and cluster logins can still work after the token expires or is revoked.</p>}
     </fieldset>
   )
 }
@@ -69,6 +73,20 @@ export function LevelPicker({ level, onChange, disabled, maxLevel }: {
 function tokenPath(pid: string, account?: ServiceAccount) {
   const owner = account ? `/service-accounts/${encodeURIComponent(account.id)}` : ""
   return `/project/${pid}${owner}/access-tokens`
+}
+
+// The scrape job for one project. It names the file that holds the token, never the token.
+function prometheusJob(metricsUrl: string) {
+  const { protocol, host, pathname } = new URL(metricsUrl)
+  return `scrape_configs:
+  - job_name: proxcloud-project
+    scrape_interval: 60s
+    scheme: ${protocol.slice(0, -1)}
+    metrics_path: ${pathname}
+    authorization:
+      credentials_file: /etc/prometheus/proxcloud-token
+    static_configs:
+      - targets: ["${host}"]`
 }
 
 function CreateDialog({ pid, account, refresh, close, onDisabled }: {
@@ -84,6 +102,7 @@ function CreateDialog({ pid, account, refresh, close, onDisabled }: {
   const [error, setError] = useState("")
   const [secret, setSecret] = useState("")
   const api = new URL(config.apiUrl, window.location.origin).href.replace(/\/$/, "")
+  const metrics = useUIMenu(pid).data?.projectMetrics === true
   const mcp = api.replace(/\/api\/v1$/, "") + "/mcp"
 
   // Keep the one-time response out of the query and mutation caches. Closing unmounts this dialog.
@@ -129,14 +148,20 @@ function CreateDialog({ pid, account, refresh, close, onDisabled }: {
                 </Button>
               </div>
             </div>
-            <div className="grid grid-cols-1 gap-2 text-sm">
+            {level === "metrics" ? (
+              <div className="grid grid-cols-1 gap-2 text-sm">
+                <p className="wrap-anywhere">Save the token in <code>/etc/prometheus/proxcloud-token</code> on your Prometheus server, in a file that only Prometheus can read. Then add this job to <code>prometheus.yml</code>:</p>
+                <Snippet label="Prometheus job" text={prometheusJob(`${api}/project/${encodeURIComponent(pid)}/metrics`)} />
+                <p><Link className="underline" to="/docs/guides/project-metrics" target="_blank" rel="noopener noreferrer">Project metrics guide</Link></p>
+              </div>
+            ) : <div className="grid grid-cols-1 gap-2 text-sm">
               <p>Set <code>PROJECT_TOKEN</code> in your environment. Count resources with curl:</p>
               <Snippet label="curl example" text={`curl -H "Authorization: Bearer $PROJECT_TOKEN" \\\n  "${api}/project/${encodeURIComponent(pid)}/resources/counts"`} />
               <p>For an MCP client that expands environment variables:</p>
               <Snippet label="MCP example" text={JSON.stringify({ mcpServers: { proxcloud: {
                 type: "http", url: mcp, headers: { Authorization: "Bearer ${PROJECT_TOKEN}" },
               } } }, null, 2)} />
-            </div>
+            </div>}
             <DialogFooter><Button onClick={close}>Done</Button></DialogFooter>
           </>
         ) : (
@@ -145,7 +170,10 @@ function CreateDialog({ pid, account, refresh, close, onDisabled }: {
               <Label htmlFor={`${id}-name`}>Name</Label>
               <Input id={`${id}-name`} required disabled={pending} maxLength={100} placeholder="Nightly inventory" value={name} onChange={(e) => setName(e.target.value)} />
             </div>
-            <LevelPicker level={level} onChange={setLevel} disabled={pending} maxLevel={account?.level} />
+            <LevelPicker level={level} onChange={setLevel} disabled={pending} maxLevel={account?.level} metrics={metrics} />
+            {level === "metrics" && !account && (
+              <p role="status" className="text-sm text-warning-text">This token stops working when you leave the project. To keep monitoring going, use a token of a service account instead.</p>
+            )}
             <div className="grid gap-2">
               <Label htmlFor={`${id}-days`}>Expires after</Label>
               <Select value={days} onValueChange={setDays} disabled={pending}>

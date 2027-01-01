@@ -43,6 +43,7 @@ Legend: **env** = environment variable, **file** = `application.yml` key, **helm
 | Log level | — | `logging.level.root` | through `api.applicationYml` | `INFO` | Root log level. |
 | CORS origins | `PROXCLOUD_CORS_ALLOWED_ORIGINS` | — | `api.corsAllowedOrigins` | the origins of the UI and admin self URLs | Extra browser origins allowed to call the API (comma list), on top of the two consoles. |
 | Project token lifetime | `PROXCLOUD_PROJECT_TOKEN_MAX_DAYS` | — (env only) | through `api.extraEnv` | `365` | Maximum lifetime in days for new [project tokens](auth.md#project-tokens), from `1` to `365`. `0` stops creation. Existing tokens still work and can be revoked. |
+| Project metrics | `PROXCLOUD_PROJECT_METRICS_ENABLED` | `proxcloud.metrics.project-enabled` | `api.projectMetrics.enabled` | `false` | Set to `true` and restart every API replica to let customers [scrape project metrics](api.md#project-metrics) and issue `metrics` tokens, and to show their guide in the console. CPU, memory and uptime of the servers come from the scheduled job `pveStateSync`: a site whose [scheduler](jobs-scheduling.md) is off on every replica has none of these figures, and the rest of the scrape works. Turning it off stops scrapes and new `metrics` tokens without revoking existing ones. Customers can still list and revoke them. |
 | Request body cap | `PROXCLOUD_SERVER_MAX_BODY_BYTES` | — (env only) | through `api.extraEnv` | `1048576` (1 MiB) | The most a request body may hold on every route that has no cap of its own; `0` = no cap, except 16 MiB for a request with an AWS SigV4 signature. A larger body is answered `413`. The routes with their own bound are listed below. |
 | Write rate | `PROXCLOUD_SERVER_WRITE_RATE_PER_MINUTE`, `PROXCLOUD_SERVER_WRITE_BURST` | — (env only) | through `api.extraEnv` | `600`, `300` | One principal's mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) on one API pod: a bucket of `BURST` requests that refills at `RATE` a minute. Past it the answer is `429` with `Retry-After`, and its message names the same seconds. `RATE=0` = no limit. |
 | Shutdown delay | `PROXCLOUD_SERVER_SHUTDOWN_DELAY` | — (env only) | `api.shutdown.delaySeconds` | `5s` | How long a stopping pod stays up, already not ready, before it stops taking connections. |
@@ -103,6 +104,34 @@ and the next process resumes them (see [cloud-integration.md](cloud-integration.
 Rebuilds, server images and load balancer creates resume the same way. An image import from a URL that runs when
 the grace ends is cut, as any request is; what such a cut leaves is described with each. A second signal ends the wait.
 
+
+### Operator metrics
+
+[Prometheus scrape setup and series](monitoring.md#operator-metrics). Restart the API after changing these settings.
+
+| Concern | env | file | helm | Default | Meaning |
+|---------|-----|------|------|---------|---------|
+| Private listener | `PROXCLOUD_METRICS_ADDR` | `proxcloud.metrics.addr` | `api.metrics.enabled`, `api.metrics.port` | empty (off) | Address and port for `GET /metrics`, for example `:9464`. Set `api.metrics.from` to the scraper's NetworkPolicy peers; empty admits none. |
+| Bearer | `PROXCLOUD_METRICS_TOKEN` | `proxcloud.metrics.token` | `api.metrics.existingSecret` (key `token`) | empty | Required with the address. Supply at least 32 characters without whitespace from a secret, without the `Bearer ` prefix. |
+| TLS certificate and key | `PROXCLOUD_METRICS_TLS_CERT`, `PROXCLOUD_METRICS_TLS_KEY` | `proxcloud.metrics.tls-cert`, `proxcloud.metrics.tls-key` | `api.metrics.tlsSecret` (`tls.crt`, `tls.key`) | empty | Set both PEM file paths for TLS 1.2 or later. Without them the bearer travels in clear text. |
+
+### Operator traces
+
+[Collector setup, sampling and trace contents](monitoring.md#traces). These settings are environment variables only. Restart the API after changing them.
+
+| Environment variable | Helm | Default | Meaning |
+|---|---|---|---|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | `api.tracing.endpoint` | Empty | Base URL; the API appends `/v1/traces` to its path. Both endpoint variables empty disables tracing. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | `api.extraEnv` | Empty | Full trace export URL. Overrides the base URL and uses its path as given (`/` if omitted). |
+| `OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` | `api.extraEnv` | `http/protobuf` | Only HTTP/protobuf is supported; the trace-specific value takes precedence. |
+| `OTEL_SDK_DISABLED`, `OTEL_TRACES_EXPORTER` | `api.extraEnv` | Unset | `true` or `none`, respectively, disables tracing even with an endpoint set. |
+| `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS` | `api.tracing.headersSecret` (key `headers`), `api.extraEnv` with `secretKeyRef` for the override | None | Comma-separated `name=value` pairs. Percent-encode reserved characters in values. Supply credentials from a secret. |
+| `OTEL_EXPORTER_OTLP_TIMEOUT`, `OTEL_EXPORTER_OTLP_TRACES_TIMEOUT` | `api.extraEnv` | `10000` | Exporter timeout in milliseconds; batches are limited to ten seconds including retries. |
+| `OTEL_EXPORTER_OTLP_CERTIFICATE`, `OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE` | `api.tracing.caSecret` (key `ca.crt`), `api.extraEnv` for the override | System trust | Path to a PEM CA certificate file for an HTTPS collector. |
+| `OTEL_SERVICE_NAME` | `api.extraEnv` | `proxcloud-api` | Service name in the backend. Do not put sensitive values in it. |
+| `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | `api.tracing.sampler`, `api.tracing.samplerArg` | `parentbased_always_on`, unset | Sampling strategy, with a ratio from `0` to `1` for ratio samplers. |
+
+Trace-specific header, timeout and certificate variables override their generic counterparts. The endpoint must be an absolute `https` or `http` URL without credentials, a query or a fragment. Use verified HTTPS for traffic outside loopback.
 
 ### PostgreSQL (required)
 

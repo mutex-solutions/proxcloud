@@ -43,12 +43,15 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
+	"github.com/mutex-solutions/proxcloud/internal/observability"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -456,15 +459,30 @@ func (r *ServerJobRunner) RunOnce(ctx context.Context) (did bool, err error) {
 	if err != nil || j == nil {
 		return false, err
 	}
+	name := "server create"
+	switch j.Kind {
+	case durablejobs.LoadBalancerCreate:
+		name = "load balancer create"
+	case durablejobs.ImageCreate:
+		name = "image create"
+	}
+	ctx, span := observability.Start(ctx, name, trace.WithNewRoot())
+	defer func() {
+		if err != nil {
+			span.SetStatus(codes.Error, "")
+		}
+		span.End()
+	}()
 	renew := func(ctx context.Context) error { return r.Jobs.Renew(ctx, j, r.Lease) }
 	return true, durablejobs.WithLease(ctx, r.Lease, renew, func(work context.Context) error {
-		if j.Kind == durablejobs.LoadBalancerCreate {
+		switch j.Kind {
+		case durablejobs.LoadBalancerCreate:
 			return r.Handler.runLBCreate(work, r.Jobs, j)
-		}
-		if j.Kind == durablejobs.ImageCreate {
+		case durablejobs.ImageCreate:
 			return r.Handler.runImageJob(work, j)
+		default:
+			return r.Handler.runServerJob(work, r.Jobs, j)
 		}
-		return r.Handler.runServerJob(work, r.Jobs, j)
 	})
 }
 

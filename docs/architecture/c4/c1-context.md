@@ -34,6 +34,9 @@ flowchart LR
     rustfs["S3 store: RustFS"]:::impl
     nas["TrueNAS NAS"]:::impl
     prom["Prometheus-compatible metrics"]:::impl
+    scraper["Operator's Prometheus"]:::impl
+    projectProm["Customer's Prometheus"]:::impl
+    otlp["Operator's OTLP backend"]:::impl
     dns["DNS and ACME"]:::impl
     cfdns["Cloudflare DNS API"]:::impl
     dodns["DigitalOcean DNS API"]:::impl
@@ -69,6 +72,9 @@ flowchart LR
   pc -->|"WebSocket API: shares"| nas
   pve -->|"NFS, SMB, iSCSI"| nas
   pc -->|"PromQL traffic counters"| prom
+  scraper -->|"private GET /metrics, bearer"| pc
+  projectProm -->|"HTTPS, project token, resource states"| pc
+  pc -.->|"OTLP/HTTP traces, opt-in"| otlp
   dns -->|"hostnames and TLS"| pc
   reg -->|"images and charts"| pc
   pc -->|"once a day: random id, version, install method"| upd
@@ -103,6 +109,9 @@ flowchart LR
 | S3 store: RustFS | Tenant buckets and internal backups on sites without Ceph. | Implemented |
 | TrueNAS NAS | Capacity storage for Proxmox (NFS, SMB, iSCSI) and tenant file shares created through the TrueNAS WebSocket API. | Implemented (iSCSI not used) |
 | Prometheus-compatible metrics | Optional per-provider source for per-VM network traffic counters, used to bill traffic. Proxmox providers default to their own public-NIC counters instead. | Implemented |
+| Operator's Prometheus | Scrapes [operator metrics](../../monitoring.md#operator-metrics) from each API replica on its private listener with a dedicated bearer. Independent of traffic billing. | Implemented; off by default |
+| Customer's Prometheus | Scrapes [project metrics](../../api.md#project-metrics) over HTTPS with a project token. This free, optional read is separate from traffic billing. | Implemented |
+| Operator's OTLP backend | Receives [traces](../../monitoring.md#traces) over HTTP/protobuf from API replicas for requests, provider calls and durable create attempts. | Implemented; off by default |
 | DNS and ACME | Hostnames and TLS certificates for the portal, the API and Keycloak, provided by the hosting cluster (the chart renders the routes, not the certificates). The sandbox domain's wildcard certificate comes from an ACME CA through cert-manager on the services cluster (or a Secret the operator provides). | Implemented |
 | PowerDNS Authoritative | Tenant DNS zones and records over its HTTP API, owned through the zone's account field. All writes to records go through one component that locks the zone (C3, "DNS names"). An operator's connection test also asks the provider's name servers for one zone's SOA over TCP 53. The sandbox domain's zone: installer stage 56 writes its wildcard record and a TSIG key that may update that zone alone, which cert-manager on the services cluster uses for the DNS-01 challenge (RFC2136). | Implemented |
 | Cloudflare DNS API | `api.cloudflare.com`, a fixed address: with an API token of a project (or of the site) ProxCloud lists the domains the token sees, and on a check writes one TXT value at `_acme-challenge.<name>` and removes it by its record id. In a domain that a project connected, or that holds the site's own zone, it lists the records, adds some and deletes its own by their ids. It never replaces what stands at a name. Asked when somebody stores or checks a token, connects or edits such a domain, by the names engine for the records it looks after, by the services sync for the state of connected domains, and by the cleanup after a check that broke off, and for each order of a certificate: one TXT value per name, removed when the order ends. | Implemented |

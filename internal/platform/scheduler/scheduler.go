@@ -11,6 +11,7 @@ import (
 
 	"github.com/robfig/cron/v3"
 
+	"github.com/mutex-solutions/proxcloud/internal/observability"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 )
 
@@ -167,6 +168,15 @@ func (s *Scheduler) Register(j Job) error {
 	return err
 }
 
+// Next is when a job with this spec (one of the constants above) is due after t.
+func Next(spec string, t time.Time) time.Time {
+	due, err := cron.NewParser(cron.Second | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow).Parse(spec)
+	if err != nil {
+		panic(err) // a constant: Register refuses it too
+	}
+	return due.Next(t)
+}
+
 func (s *Scheduler) Start() { s.c.Start() }
 
 // Stop stops the cron and cancels the runs in progress without waiting for them.
@@ -230,23 +240,32 @@ func (s *Scheduler) RunLocked(ctx context.Context, name string, atMostFor, atLea
 		defer cancel()
 	}
 	started := time.Now()
-	runRecovered(runCtx, name, fn)
+	panicked := runRecovered(runCtx, name, fn)
+	took, outcome := time.Since(started), "returned"
 	switch {
 	case ctx.Err() != nil:
-		slog.Warn("scheduled job cancelled: the process is stopping", "job", name, "ran", time.Since(started).Round(time.Second))
+		outcome = "cancelled"
+		slog.Warn("scheduled job cancelled: the process is stopping", "job", name, "ran", took.Round(time.Second))
 	case runCtx.Err() != nil:
+		outcome = "timeout"
 		slog.Warn("scheduled job hit its time limit and was cancelled; what it did not get to waits for its next run",
 			"job", name, "limit", runTimeout(atMostFor), "atMostFor", atMostFor)
 	}
+	if panicked {
+		outcome = "panic"
+	}
+	observability.Current().ObserveTask(name, outcome, took)
 	return true, nil
 }
 
-// runRecovered runs fn, converting a panic into an error log (job name + stack).
-func runRecovered(ctx context.Context, name string, fn func(ctx context.Context)) {
+// runRecovered runs fn, converting a panic into an error log (job name + stack), and reports whether there was one.
+func runRecovered(ctx context.Context, name string, fn func(ctx context.Context)) (panicked bool) {
 	defer func() {
 		if r := recover(); r != nil {
+			panicked = true
 			slog.Error("scheduled job panic", "job", name, "panic", r, "stack", string(debug.Stack()))
 		}
 	}()
 	fn(ctx)
+	return false
 }

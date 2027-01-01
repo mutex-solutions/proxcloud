@@ -42,6 +42,8 @@ type ClusterResource struct {
 
 	// NodeDown: a qemu row whose node is not online (see markNodeDown). The VM exists, nothing else in the row counts.
 	NodeDown bool `json:"-"`
+	// HasUse: the row of a project's VM had its cpu, mem and uptime, so that a 0 in them is a reading (inventoryVMPage).
+	HasUse bool `json:"-"`
 	// StatusErr: ResolveVM could not read the node, so Status is the /cluster/resources one, which reads running for a paused VM.
 	StatusErr error `json:"-"`
 }

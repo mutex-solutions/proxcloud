@@ -19,7 +19,7 @@ flowchart TB
     gw["Gateway / Ingress<br/>HTTPRoute or Ingress per host"]:::impl
     webc["web/client SPA<br/>React, nginx"]:::impl
     weba["web/admin SPA<br/>React, nginx"]:::impl
-    api["proxcloud-api (Go)<br/>:8080 /api/v1, /admin-api/v1, /e2b, /mcp, SSE<br/>:8081 health, job triggers, callbacks<br/>CSI gateway listener (off by default)"]:::impl
+    api["proxcloud-api (Go)<br/>:8080 /api/v1, /admin-api/v1, /e2b, /mcp, SSE<br/>:8081 health, job triggers, callbacks<br/>Separate CSI gateway and metrics listeners (off by default)"]:::impl
     sched["Scheduler and jobs<br/>in the API process, PostgreSQL lock"]:::impl
     pg["PostgreSQL<br/>pgdoc JSONB document store"]:::impl
     workers["Bounded durable workers<br/>PostgreSQL primary, always running"]:::impl
@@ -33,6 +33,12 @@ flowchart TB
   pve["Proxmox VE API :8006"]:::impl
   s3off["Operator-provided S3 backup store"]:::impl
 
+  scraper["Operator's Prometheus"]:::impl
+  otlp["Operator's OTLP backend"]:::impl
+  scraper -->|"private GET /metrics per replica, bearer"| api
+  projectProm["Customer's Prometheus"]:::impl
+  projectProm -->|"HTTPS, project token, optional scrape"| gw
+  api -.->|"bounded OTLP/HTTP span batches, opt-in"| otlp
   browser --> gw
   gw --> webc
   gw --> weba
@@ -75,7 +81,8 @@ router in `internal/server/server.go`).
 
 | Surface | Port | Auth | Purpose | Status |
 |---|---|---|---|---|
-| `/api/v1/**` | 8080 | OIDC bearer (customer or admin realm) or personal access key `pk.sk` | Customer API, plus the operator routes under `/api/v1/admin/**` (admin realm, permission-gated) | Implemented |
+| `/api/v1/**` | 8080 | OIDC bearer (customer or admin realm), personal access key `pk.sk` or project token on selected routes | Customer API, plus the operator routes under `/api/v1/admin/**` (admin realm, permission-gated) | Implemented |
+| `GET /api/v1/project/{id}/metrics` | 8080 | Project token (`metrics` or higher) or customer with `project:cloud_resource:read` | The customer's Prometheus scrapes last known resource states and the servers' last CPU and memory figures. Token checks and the bounded queries use the writable primary, never the optional reader or a provider. | Implemented, off by default |
 | `/admin-api/v1/**` | 8080 | AWS SigV4 (`hmac_keys`) or the admin-api realm (its client has no flow on the realms the chart and Compose derive, so there it is SigV4) | Public admin API for automation | Implemented |
 | `/mcp` + `/.well-known/oauth-protected-resource` (also as `/.well-known/oauth-protected-resource/mcp`; metadata on `GET` and `HEAD`) | 8080 | OIDC bearer (RFC 9728 discovery names one authorization server, the customer realm, whose public client `proxcloud-mcp` agents sign in with; the audience of that name binds a token to `/mcp`, required with `PROXCLOUD_AUTH_MCP_REQUIRE_AUDIENCE`, logged when missing otherwise) or a `pk.sk` API key | MCP server; tools dispatch in-process through the app router. Every answer of the MCP handler (except its `OPTIONS 204` and body-cap `413`) carries `X-Accel-Buffering: no`: a `subscriptions/listen` stream stays open after its first event, and a proxy must not hold it. The operator check `GET /api/v1/admin/mcp/reach` asks these paths, the identity provider's metadata URLs and a listen stream from the API itself, through its public URL and the edge (the stream with the caller's own bearer, sent only to that URL) | Implemented |
 | `/api/v1/events/{projectId}` | 8080 | OIDC bearer (a short-lived stream token is not built yet) | Server-sent events per project; the membership and the credential are checked again while a stream is open | Implemented |
@@ -84,6 +91,7 @@ router in `internal/server/server.go`).
 | `/actuator/health*`, `/__build` | 8081 | none; not routed by the chart's gateway or ingress | Liveness, readiness, build info | Implemented |
 | `POST /debug/<job>` | 8081 | none; not routed by the chart's gateway or ingress | Manual job triggers, `gen-hmac-key` included, only with `PROXCLOUD_JOBS_DEBUG_TRIGGERS` on (development and lab); the scheduler does not mount them. Production runs a job on demand through `/api/v1/admin/job/*` (admin credential) | Implemented |
 | Billing service callbacks | 8081 | shared token | Suspend/resume and mail callbacks from an external billing service | Implemented |
+| `GET /metrics` | `PROXCLOUD_METRICS_ADDR` (off when empty) | Dedicated bearer; optional TLS 1.2 or later | [Prometheus metrics](../../monitoring.md#operator-metrics) for this replica. Only the operator's scraper should reach this port, never through the public gateway. | Implemented |
 | CSI gateway `/api2/json/**` | `PROXCLOUD_CSI_GATEWAY_ADDR` (TLS only; off when empty) | per-cluster credential `csi@proxcloud!<clusterId>`, only its SHA-256 stored | The PVE calls a tenant cluster's proxmox-csi controller may make, each checked for ownership, sent on with one gateway token per Proxmox provider, which the API makes (stage 10 of a platform's first install, or the operator's action) or the installer does. Called by the proxmox-csi controllers of new tenant clusters, which run on the services cluster (`PROXCLOUD_CSI_GATEWAY_URL`); only the services nodes reach the port (chart NetworkPolicy) | Implemented |
 | Load balancer gateway `PUT /lb/v1/state` | the same listener | per-cluster credential `lb@proxcloud!<clusterId>`, only its SHA-256 stored | A tenant cluster's whole load balancer state (its Services of type LoadBalancer with their load balancer annotations and affinity, its nodes, and for a Service that ends TLS the hashes of the Secrets it names; a Secret itself only when the portal's answer asked for its hash; beside the state, the Services that are being deleted, each with its keep-address annotation as the object has it then; protocol 2 from v0.11.1, which only adds to 1); stored, then the cluster's balancer pair converges in the background. On Docker Compose the listener is opt-in (`--cluster-gateway <address>`, published on that address, self-signed certificate made by the API). Called by each cluster's load balancer controller (`cmd/lb-controller` in the `proxcloud-api` image, on the services cluster next to the control plane, cluster chart 0.1.17; from chart 0.1.19 it sends when a watch of the tenant's Services, Nodes and named TLS Secrets says something changed, and every 30 s), egress limited to DNS, its namespace's control planes and the gateway | Implemented; new clusters get the controller from the BOM's tenant chart when every gate holds; not run on a lab |
 | `/e2b/**` | 8080 | a project's `e2b_` sandbox API key (`X-API-Key` or bearer), only its SHA-256 stored | E2B-compatible sandbox API ([e2b-compat.md](../../e2b-compat.md)) | Implemented |
@@ -310,6 +318,13 @@ them equal. Vault can use a dedicated local continuity disk and a separate priva
 listener on port 9446, outside Traefik. The Kubernetes portal can mount the same kind of
 continuity disk on a single pinned API replica.
 
+[Monitoring](../../monitoring.md#switch-it-on) is opt-in on both deployments.
+Helm adds a headless Service for per-pod scrapes, a NetworkPolicy for scraper peers
+and optionally a ServiceMonitor. Compose publishes TCP 9464 on a specified host
+address with mandatory TLS, outside Traefik. Both take the bearer and OTLP headers
+from Kubernetes Secrets or API-only environment files. Trace export to the operator's
+collector and customer scrapes on the regular API are independent of this listener.
+
 `vm-export-tools.yml` builds the image the VM export containers run from
 (`images/vm_export/tools/Containerfile`) and pushes it to GHCR under one tag it never replaces,
 after a smoke test and the Trivy gate. `images/vm_export/capsule.py` pins one reviewed
@@ -524,6 +539,8 @@ boundaries rather than an unqualified `Implemented` component label.
 | The portal's sandbox identity in a function namespace (`fn-*`) | ClusterRole `proxcloud-function-namespace` of the sandbox chart: Deployments, their scale, Secrets write-only, pod lists, logs, the quota. Shared placement: a RoleBinding per namespace, which an admission policy holds to `fn-*` and to that role; separate placement: cluster-wide rules. Policy `proxcloud-function-objects` holds its Deployments, scales and Secrets to `fn-*` tenant namespaces in both. In the chart (0.2.0 and newer) behind `functions.enabled`; the platform BOM pins such a chart from 0.13.0, and a platform renders it only with `spec.sandbox.functions` ticked (placement `shared`). Not run on a lab | Implemented |
 | A VM or a browser console to `/api/v1/nocloud/`, `/api/v1/console/` | A per-VM seed token or a console token in the path | Implemented |
 | Management port `:8081` | On the cluster Service only, never on the gateway or ingress. Billing callbacks are mounted only when a shared token is configured | Implemented |
+| Operator's Prometheus to each API replica | A separate port accepts only `GET /metrics`. Every scrape needs the configured bearer. Use verified TLS and restrict access to the scraper. | Implemented; off by default |
+| API replica to operator's OTLP backend | Sends [operator traces](../../monitoring.md#traces) from a private tracer provider over HTTP/protobuf. Use verified TLS and supply backend credentials through secret-backed headers. No trace context is accepted from callers or propagated to providers. | Implemented; off by default |
 | API to Proxmox | Privilege-separated API token with the `ProxCloudPlatform` role; test connection warns on missing privileges and on `root@pam`. With `PROXCLOUD_PLATFORM_ENABLED` the API also holds the managed-services platform's `capmox@pve!capi` and `csi@pve!csi`, pasted write-only and sealed with the data key in `platformSecret` (never returned or audited); the preflight reads with both; a platform run (`platform.run/v1`, behind the flag and `PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED`) clones, configures, firewalls and deletes the seed VM in `proxcloud-seed` and uploads and deletes its `pcplat-` CD with the CAPI token. The API then reaches the seed's k3s API on 6443 over TLS pinned to a CA it generated, with a 3-hour bootstrap token, then the seed's stored service-account token | Implemented (platform run: not run against a real Proxmox) |
 | Services cluster to Proxmox | CAPMOX with `capmox@pve!capi` (`ProxCloudCAPI` on the services pool, its boot and ISO stores, `PVETemplateUser` on `pc-templates`) and proxmox-csi with `csi@pve!csi` (`ProxCloudCSI` on the services pool and its boot store), never `/pool` or `/storage` as a whole; each user also holds its own row on that pool, so a later `/pool` grant to it does not reach the services VMs (the portal can no longer write one: it holds no `Permissions.Modify` on `/pool`). The mint role's `Permissions.Modify` on `/storage` still lets a stolen portal token grant itself `Datastore.Allocate` on the boot store and reach those VMs' disks (accepted for M1, [ADR 0009](../../adr/0009-managed-services-platform-lifecycle.md#a8-risks-accepted-for-the-first-milestone) A8). The console's managed-services script (`GET /api/v1/admin/setup/proxmox-script?managedServices=true&bootStorage=<store>`) writes the same rows, the portal's mint grant, and pool `proxcloud-seed`, where only the CAPI token holds a role (nothing runs there yet). That fences the seed VM, not its disk on the boot store: the CSI token's `Datastore.Allocate` there opens every volume on it, the seed's included (accepted for M1, ADR 0009 A2 "Limit"). Installs before 2026-11-15 keep their broader token rows until an operator removes them ([proxmox-permissions.md](../../proxmox-permissions.md#managed-services)) | Implemented |
 | Tenant to tenant on the SDN | Cluster firewall rules (forward and input DROP inside the CIDR pool, per-project ACCEPT), reconciled every sync; non-overlapping CIDRs; optional per-project EVPN zone | Implemented |
