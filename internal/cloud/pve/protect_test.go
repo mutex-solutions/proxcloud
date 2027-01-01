@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve/pvetest"
 )
 
 // protectionPVE answers the protection reads and records the writes in order.
@@ -512,7 +514,7 @@ func (p *lifecyclePVE) service(t *testing.T) *Service {
 		reply(w, map[string]any{"status": "stopped", "exitstatus": "OK"})
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { t.Errorf("unexpected %s %s", r.Method, r.URL.Path) })
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewServer(pvetest.StoreTags(mux))
 	t.Cleanup(srv.Close)
 	svc, err := NewService(Config{APIURL: srv.URL, TokenID: "t", Secret: "s"}, "svc", "pc-")
 	if err != nil {
@@ -617,8 +619,8 @@ func TestFirstSyncStampsBeforeHA(t *testing.T) {
 
 func TestKeepProtectionTags(t *testing.T) {
 	for name, tt := range map[string]struct{ now, before, want string }{
-		"snapshot older than the enable": {"fl-a;proxcloud", "fl-b;pc-protected;pc-p-9;proxcloud", "fl-a;proxcloud;pc-protected;pc-p-9"},
-		"snapshot of an earlier enable":  {"pc-protected;pc-p-1;proxcloud", "pc-protected;pc-p-9;proxcloud", "proxcloud;pc-protected;pc-p-9"},
+		"snapshot older than the enable": {"fl-a;proxcloud", "fl-b;pc-protected;pc-p-9;proxcloud", "fl-a;pc-p-9;pc-protected;proxcloud"},
+		"snapshot of an earlier enable":  {"pc-protected;pc-p-1;proxcloud", "pc-protected;pc-p-9;proxcloud", "pc-p-9;pc-protected;proxcloud"},
 		"snapshot from before a disable": {"pc-protected;pc-p-1;proxcloud", "proxcloud", "proxcloud"},
 		"same protection":                {"fl-a;pc-protected;pc-p-9", "fl-b;pc-protected;pc-p-9", "fl-a;pc-protected;pc-p-9"},
 	} {

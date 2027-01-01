@@ -577,29 +577,7 @@ func (x *Executor) inTemplatePool(ctx context.Context, node string, vmid int) (b
 // write that landed although its task wait failed). It is not "owned" any more by design.
 func finished(cfg pve.VMConfig, p VMPayload) bool {
 	return isTemplate(cfg) && cfg.Str("name") == TemplateName(p) &&
-		(sameTags(cfg.Str("tags"), TemplateTags(p)) || sameTags(cfg.Str("tags"), legacyTemplateTags(p)))
-}
-
-func sameTags(a, b string) bool {
-	set := func(s string) map[string]bool {
-		m := map[string]bool{}
-		for _, t := range strings.Split(s, ";") {
-			if t = strings.TrimSpace(t); t != "" {
-				m[t] = true
-			}
-		}
-		return m
-	}
-	x, y := set(a), set(b)
-	if len(x) != len(y) {
-		return false
-	}
-	for t := range x {
-		if !y[t] {
-			return false
-		}
-	}
-	return true
+		(pve.SameTags(cfg.Str("tags"), TemplateTags(p)) || pve.SameTags(cfg.Str("tags"), legacyTemplateTags(p)))
 }
 
 func (x *Executor) createAndImport(ctx context.Context, jobID string, p VMPayload, r *Receipt, f Fence) error {

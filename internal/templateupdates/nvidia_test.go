@@ -324,7 +324,7 @@ func TestNvidiaMakesAnImage(t *testing.T) {
 				t.Fatalf("made %v, the receipt says %d: %v", made, r.VMID, pv.calls)
 			}
 			vm := pv.vms[r.VMID]
-			if !vm.template || vm.cfg.Str("name") != want.name || vm.cfg.Str("tags") != want.tags {
+			if !vm.template || vm.cfg.Str("name") != want.name || !pve.SameTags(vm.cfg.Str("tags"), want.tags) {
 				t.Fatalf("template %v %q %q", vm.template, vm.cfg.Str("name"), vm.cfg.Str("tags"))
 			}
 			// The config of the result is the list of an import, no key more and none less.
@@ -418,7 +418,7 @@ func TestNvidiaKilledAfterEveryStep(t *testing.T) {
 				there := false
 				for _, row := range pv.rows() {
 					if row.VMID != 9300 && row.Pool == pve.TemplatePool && (servesLine(row, p.plain()) || servesLine(row, p.made())) {
-						if there = true; row.Name != p.Name() || !sameTags(row.Tags, p.Tags()) {
+						if there = true; row.Name != p.Name() || !pve.SameTags(row.Tags, p.Tags()) {
 							t.Fatalf("%s: killed after call %d: %+v is offered", variant, n, row)
 						}
 						if last := pv.calls[len(pv.calls)-1]; !strings.HasPrefix(last, "config") {
@@ -553,7 +553,7 @@ func TestNvidiaChecksAgainBeforeItPublishes(t *testing.T) {
 		}, NvidiaBaseGone},
 		"changed": {func(_ *NvidiaExecutor, pv *nvidiaPVE) {
 			for _, vm := range pv.vms {
-				if vm.template && strings.HasPrefix(vm.cfg.Str("tags"), "proxcloud;pc-tu-nvidia-") {
+				if vm.template && strings.Contains(vm.cfg.Str("tags"), "pc-tu-nvidia-") {
 					vm.cfg["digest"] = "other"
 				}
 			}

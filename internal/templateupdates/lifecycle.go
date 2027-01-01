@@ -375,7 +375,7 @@ func setTags(ctx context.Context, pv LifecyclePVE, node string, vmid int, cfg pv
 		return lcErr(http.StatusBadGateway, "pve_tag_write_failed", fmt.Sprintf("Proxmox did not take the tag change on VM %d (changed concurrently, or unreachable); nothing else was changed — try again", vmid))
 	}
 	after, err := pv.GetVMConfig(ctx, node, vmid)
-	if err != nil || !sameTags(after.Str("tags"), tags) {
+	if err != nil || !pve.SameTags(after.Str("tags"), tags) {
 		return lcErr(http.StatusBadGateway, "pve_tag_readback", fmt.Sprintf("The tag change on VM %d could not be read back; check the template", vmid))
 	}
 	return nil
@@ -918,7 +918,7 @@ func (s *Service) publishCatalog(ctx context.Context, pv LifecyclePVE, id, confi
 		return nil, ErrBlocklisted
 	}
 	want := publishedTags(cfg.Str("tags"), p)
-	if sameTags(cfg.Str("tags"), want) {
+	if pve.SameTags(cfg.Str("tags"), want) {
 		out.Unchanged = true
 		return out, nil
 	}
@@ -1096,7 +1096,7 @@ func (s *Service) Withdraw(ctx context.Context, pvFor PVEResolver, users Templat
 				continue
 			}
 			want := withdrawnTags(cfg.Str("tags"))
-			if sameTags(cfg.Str("tags"), want) {
+			if pve.SameTags(cfg.Str("tags"), want) {
 				continue
 			}
 			if err := setTags(ctx, pr.pv, c.Node, c.VMID, cfg, want); err != nil {

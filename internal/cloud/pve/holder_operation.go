@@ -504,6 +504,9 @@ func (s *Service) observeHolder(ctx context.Context, op *HolderOperation, recove
 			r = s.C.WaitTaskBounded(ctx, op.UPID, budget)
 		}
 	}
+	if recovery && r.Outcome == TaskUncertain && s.configTaskGone(ctx, op, r.Err) {
+		r.Outcome, r.Err = TaskSucceeded, nil // or not: the read back decides
+	}
 	if r.Outcome == TaskUncertain {
 		return fmt.Errorf("%w: %v", holderPending(op), r.Err)
 	}
@@ -582,6 +585,18 @@ func (s *Service) observeHolder(ctx context.Context, op *HolderOperation, recove
 // unstartedAfter is how old an operation without a task ID has to be before settleUnstarted looks at it: far past any
 // request that could still be on its way to a worker (Client's timeout, Proxmox's own lock waits).
 const unstartedAfter = 15 * time.Minute
+
+// configTaskGone: err says that Proxmox has removed the log of op's task, as its daily cleanup does with old ones, and the
+// node runs no task on the VM. The change of a config is over then, and the config itself shows whether it was made.
+func (s *Service) configTaskGone(ctx context.Context, op *HolderOperation, err error) bool {
+	var ae *APIError
+	if op.Proof.Kind != "config" || op.Proof.Volume != nil || op.CreatedAt.IsZero() || time.Since(op.CreatedAt) < unstartedAfter ||
+		!errors.As(err, &ae) || ae.Status != 400 || strings.TrimSpace(ae.Errors["upid"]) != "no such task" {
+		return false
+	}
+	busy, err := s.rebuildTaskActive(ctx, op.Proof.Source.Node, op.Proof.Source.VMID)
+	return err == nil && !busy
+}
 
 // settleUnstarted closes a row whose dispatch brought no task ID back: a refusal the portal did not know, or a lost
 // answer. Age alone settles nothing. Proxmox must run no task on the VM, and the VMs must read back where they were, with
@@ -765,9 +780,12 @@ func (s *Service) holderEffect(ctx context.Context, p holderProof, failed bool) 
 				*p.allocated = volid
 				continue
 			}
-			if strings.HasPrefix(k, "scsi") && strings.Contains(v, ":") && !strings.Contains(v, "vm-") {
-				store, size, _ := strings.Cut(v, ":")
-				n, _ := strconv.Atoi(size)
+			if k == "tags" {
+				if !SameTags(cfg.Str(k), v) {
+					return false, nil
+				}
+			} else if store, asked := allocationStore(v); asked && strings.HasPrefix(k, "scsi") {
+				n, _ := strconv.Atoi(v[len(store)+1:])
 				found := false
 				for _, d := range ParseDisks(cfg) {
 					if d.Slot == k && d.Storage == store && d.SizeGiB >= n {

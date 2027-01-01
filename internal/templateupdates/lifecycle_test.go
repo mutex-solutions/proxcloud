@@ -29,7 +29,7 @@ func TestPublishedTagsOS(t *testing.T) {
 	if !strings.HasPrefix(got, "proxcloud;pc-public;pc-img-debian-13;pc-v-202611110000;") {
 		t.Fatalf("lead: %s", got)
 	}
-	if !sameTags(got, "proxcloud;pc-public;pc-img-debian-13;pc-v-202611110000;pc-src-999999999999;pc-tu-import") {
+	if !pve.SameTags(got, "proxcloud;pc-public;pc-img-debian-13;pc-v-202611110000;pc-src-999999999999;pc-tu-import") {
 		t.Fatalf("published tags: %s", got)
 	}
 	if publishedTags(got, p) != got {

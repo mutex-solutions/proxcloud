@@ -66,6 +66,21 @@ New holders send an unguessable SMBIOS UUID in their first CREATE. VMID reuse an
 blankness are not identity. The normal pool-scoped Config.Options authorization
 must admit that parameter; a refusal stays safe, not an automatic permission grant.
 
+Tags are compared without order and letter case. Proxmox sorts them, drops duplicates and stores them in lower case
+(datacenter option `tag-style`, by default alphabetical), so they do not read back as the text that was sent. From v0.4.0
+to v0.19 the portal compared the text. On a default Proxmox the tags of a carrier, the empty VM that takes a disk on shared
+storage to another node, then never matched, and the row of its config change stayed open. The next sync, volume action
+or administrator's poll settles such a row as `SUCCEEDED` and sends nothing. The volume is still detached on its old VM:
+attach it again. That attach makes a carrier of its own.
+
+The carrier of the earlier attempt stays until the project is torn down: a stopped VM `pc-holder-<node>` with the tag
+`pc-carrier` and no disk. It costs a VM ID and no money. An operator can delete it in Proxmox once the project has no open
+operation and the VM has no disk.
+
+Proxmox removes the logs of old tasks once a day and then answers `no such task` for them. A config change whose row is
+at least 15 minutes old settles all the same when the node lists no running task for the VM: the VM's config, read back as
+above, decides between `SUCCEEDED` and `FAILED`. Every other kind of operation stays held without its task.
+
 A task that ends `WARNINGS: N` did its work, as Proxmox itself counts it. A delete that
 could not free one disk settles as `SUCCEEDED`; the API log has `a task ended with
 warnings` with the UPID, and the task's log in Proxmox names the disk that is left.
@@ -169,7 +184,8 @@ POST /api/v1/admin/service/{provider}/holder-operations/{project}/poll?operation
 
 This never sends the operation again. It can take back a change of the operation that is still pending
 ([above](#a-change-that-the-running-server-did-not-take)). A stale operation ID requires another status
-read. Known task still running/unreadable or insufficient readback remains held.
+read. Known task still running/unreadable or insufficient readback remains held (a config change whose task log Proxmox
+has removed is read back, see [above](#observation-budgets-and-outcomes)).
 A row without a UPID settles only by the proof in
 [Operations without a UPID](#operations-without-a-upid). There is **no force-clear API**.
 

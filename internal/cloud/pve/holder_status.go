@@ -60,7 +60,7 @@ func (s *Service) SettleHolderOperation(ctx context.Context, project string) err
 		if time.Since(op.CreatedAt) < unstartedAfter {
 			return holderPending(op)
 		}
-	} else if st, err := s.C.TaskStatus(ctx, op.UPID); err != nil || st.Status != "stopped" {
+	} else if st, err := s.C.TaskStatus(ctx, op.UPID); err != nil && !s.configTaskGone(ctx, op, err) || err == nil && st.Status != "stopped" {
 		return errors.Join(holderPending(op), err)
 	}
 	return s.withoutLeaseWait().PollHolderOperation(ctx, project, op.ID)

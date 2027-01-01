@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve/pvetest"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 )
 
@@ -271,6 +272,9 @@ func (f *smokePVE) SetVMConfig(_ context.Context, node string, vmid int, params 
 	f.lastConfig = maps.Clone(params)
 	for k, v := range params {
 		if k != "digest" {
+			if k == "tags" {
+				v = pvetest.StoredTags(v)
+			}
 			vm.cfg[k] = v
 		}
 	}
@@ -559,7 +563,7 @@ func protectedIntact(t *testing.T, pv *smokePVE) {
 			}
 		}
 	}
-	if !sameTags(pv.vms[9300].cfg.Str("tags"), TemplateTags(smokePayloadFor("os").importPayload())) && !strings.Contains(pv.vms[9300].cfg.Str("tags"), "pc-k8s") {
+	if !pve.SameTags(pv.vms[9300].cfg.Str("tags"), TemplateTags(smokePayloadFor("os").importPayload())) && !strings.Contains(pv.vms[9300].cfg.Str("tags"), "pc-k8s") {
 		t.Fatalf("the template's tags changed: %s", pv.vms[9300].cfg.Str("tags"))
 	}
 }
@@ -778,7 +782,7 @@ func TestSmokeCloudInitShape(t *testing.T) {
 	}
 	if seen.Str("net0") != "virtio,bridge=vmbr0,tag=29" || seen.Str("ipconfig0") != "ip=192.0.2.50/24,gw=192.0.2.1" ||
 		!strings.HasPrefix(seen.Str("sshkeys"), "ssh-ed25519%20") || seen.Str("cipassword") != "" ||
-		!sameTags(seen.Str("tags"), "proxcloud;pc-tu-smoke;"+SmokeOwnerTag(smokeJob)) {
+		!pve.SameTags(seen.Str("tags"), "proxcloud;pc-tu-smoke;"+SmokeOwnerTag(smokeJob)) {
 		t.Fatalf("test VM config: %+v", seen)
 	}
 }
