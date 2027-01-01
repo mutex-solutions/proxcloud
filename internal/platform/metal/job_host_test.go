@@ -41,7 +41,8 @@ func hostBench(t *testing.T) (*bench, metal.NewHost, *bytes.Buffer) {
 	if err := providers.Ensure(b.ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := providers.InsertOne(b.ctx, pgdoc.M{"_id": "pve", "type": externalservice.TypeCloud, "config": pgdoc.M{"provider": "proxmox", "apiUrl": "https://198.51.100.2:8006"}}); err != nil {
+	network := pgdoc.M{"isolation": pve.IsolationEVPN, "cidrPool": "192.0.2.0/24", "zones": pgdoc.M{"tenant": pgdoc.M{"kind": "evpn"}}}
+	if _, err := providers.InsertOne(b.ctx, pgdoc.M{"_id": "pve", "type": externalservice.TypeCloud, "config": pgdoc.M{"provider": "proxmox", "apiUrl": "https://198.51.100.2:8006", "network": network}}); err != nil {
 		t.Fatal(err)
 	}
 	in := metal.NewHost{Node: "new-node", Serial: "new-chassis", DataMAC: "02:00:00:00:01:02", Address: "198.51.100.8",
@@ -341,6 +342,20 @@ func TestDiskSerialHasOneOwner(t *testing.T) {
 type fleetFunc func() []metal.Member
 
 func (f fleetFunc) Read(context.Context) ([]metal.Member, error) { return f(), nil }
+
+func TestHostEnrollmentRequiresProbeNetwork(t *testing.T) {
+	b, in, _ := hostBench(t)
+	// A shared EVPN zone cannot run the per-project probe. Once a host is enrolled, the provider's network is held.
+	if _, err := b.db.C("externalService").SetByID(b.ctx, "pve", pgdoc.M{"config.network.isolation": pve.IsolationShared}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.runner.EnrollHost(b.ctx, in, "operator", b.es); !errors.Is(err, metal.ErrConflict) || !strings.Contains(err.Error(), pve.IsolationEVPN) {
+		t.Fatalf("enrolled on an untestable network: %v", err)
+	}
+	if id, err := b.store.BlockingProvider(b.ctx, "pve"); err != nil || id != "" {
+		t.Fatalf("provider cannot be corrected: %q, %v", id, err)
+	}
+}
 
 func TestHostEnrollmentHoldsProviders(t *testing.T) {
 	b, in, _ := hostBench(t)

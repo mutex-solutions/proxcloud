@@ -21963,7 +21963,7 @@
     "responses": {"200": {"description": "Hosts and optional next marker.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostList"}}}}, "400": {"description": "Invalid request.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "401": {"description": "Authentication required."}, "403": {"description": "Operator access required."}, "404": {"description": "Route disabled or host not found."}}
    },
    "post": {
-    "summary": "Enrol a new server and start its check",
+    "summary": "Enrol a new server on a provider with per-project EVPN and start its check",
     "description": "Requires admin:service:manage. Available only with a hosts block in the Metal site file.",
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostEnrollment"}}}},
     "responses": {"201": {"description": "Host.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostEntity"}}}}, "400": {"description": "Invalid request.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "401": {"description": "Authentication required."}, "403": {"description": "Operator access required."}, "404": {"description": "Route disabled or host not found."}, "409": {"description": "Job, host state, safety check, or restore fence blocks the change.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "502": {"description": "Proxmox or install engine data could not be read.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}}
@@ -22048,7 +22048,7 @@
     "responses": {"200": {"description": "Hosts and optional next marker.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostList"}}}}, "400": {"description": "Invalid request.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "401": {"description": "Authentication required."}, "403": {"description": "Operator access required."}, "404": {"description": "Route disabled or host not found."}}
    },
    "post": {
-    "summary": "Enrol a new server and start its check",
+    "summary": "Enrol a new server on a provider with per-project EVPN and start its check",
     "description": "Requires an Admin API SigV4 key or an Admin API realm and client token. Available only with a hosts block in the Metal site file.",
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostEnrollment"}}}},
     "responses": {"201": {"description": "Host.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostEntity"}}}}, "400": {"description": "Invalid request.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "401": {"description": "Authentication required."}, "403": {"description": "Operator access required."}, "404": {"description": "Route disabled or host not found."}, "409": {"description": "Job, host state, safety check, or restore fence blocks the change.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}, "502": {"description": "Proxmox or install engine data could not be read.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/MetalHostError"}}}}}

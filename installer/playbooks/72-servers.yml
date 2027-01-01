@@ -99,7 +99,7 @@
         - name: Keep only the public explanation of a refused request
           vars:
             status: "{{ ansible_failed_result.status | default(0) }}"
-            message: "{{ ansible_failed_result.json.errors.message | default('') }}"
+            message: "{{ ansible_failed_result.json.error.message | default('') }}"
           ansible.builtin.set_fact:
             pc_failure: >-
               {{ ansible_failed_task.name }}{% if 400 <= status | int < 500 and message is string and message %}:

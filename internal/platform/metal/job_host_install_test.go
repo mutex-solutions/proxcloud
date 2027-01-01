@@ -184,6 +184,10 @@ func TestHostInstallBeforeInsert(t *testing.T) {
 		{"different MAC", "MAC is missing", func(b *bench) { b.engine.mac = "02:00:00:00:00:02" }},
 		{"member", "belongs to Proxmox member", func(b *bench) { b.runner.Fleet.(testFleet)[0].Disks = []pve.NodeDisk{{Serial: "data"}} }},
 		{"unreadable", "cannot read members", func(b *bench) { b.runner.Fleet = unreadableFleet{} }},
+		{"member after inspection", "belongs to Proxmox member", func(b *bench) {
+			b.until("host_install_insert")
+			b.runner.Fleet.(testFleet)[0].Disks = []pve.NodeDisk{{Serial: "new-disk"}}
+		}},
 		{"on", "server is on", func(b *bench) { b.engine.power = "power on" }},
 		{"changed BMC", "enrolled BMC", func(b *bench) {
 			b.until("host_install_insert")
@@ -221,6 +225,19 @@ func TestHostInstallBeforeInsert(t *testing.T) {
 		t.Fatalf("not held by fence: %+v", h)
 	}
 	b.noInstall()
+}
+
+func TestHostMemberBeforeInstallerBoot(t *testing.T) {
+	b, in, _ := hostInstallBench(t)
+	b.approve(in)
+	b.until("host_install_boot")
+	b.runner.Fleet.(testFleet)[0].Disks = []pve.NodeDisk{{Serial: in.RootDisk}}
+	b.hostStopped("belongs to Proxmox member")
+	for _, call := range b.engine.calls {
+		if strings.HasPrefix(call, "power ") || strings.HasPrefix(call, "boot ") {
+			t.Fatalf("changed power or boot device after a member claimed the disk: %v", b.engine.calls)
+		}
+	}
 }
 
 func TestHostInstall(t *testing.T) {

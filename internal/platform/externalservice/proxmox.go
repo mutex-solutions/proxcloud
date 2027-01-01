@@ -555,6 +555,18 @@ func (e *ExternalService) PVENetworkConfig() PVENetwork {
 	return out
 }
 
+// CheckHostProbe is shared by enrollment and the test itself. Enrollment holds the provider's network settings.
+func (n PVENetwork) CheckHostProbe() error {
+	if n.Isolation != pve.IsolationEVPN {
+		return errors.New("the networks of this provider are not isolated with EVPN per project (config.network.isolation must be evpn-per-project)")
+	}
+	if z, ok := n.Zones[n.DefaultZone]; !ok || z.Type() != "evpn" || n.CIDRPool == "" {
+		return errors.New("the provider has no default zone of type EVPN or no network pool (config.network.defaultZone, cidrPool)")
+	}
+	_, err := ParseCIDRPool(n.CIDRPool)
+	return err
+}
+
 // ParseCIDRPool parses config.network.cidrPool, the range tenant networks are carved from: IPv4, /24 or larger.
 func ParseCIDRPool(pool string) (netip.Prefix, error) {
 	p, err := netip.ParsePrefix(pool)

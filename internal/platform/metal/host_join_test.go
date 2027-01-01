@@ -172,6 +172,28 @@ func (j *joinBench) places() []string {
 	return out
 }
 
+func TestHostActionsStayWithTheirSite(t *testing.T) {
+	j := newJoinBench(t)
+	j.put(metal.HostTesting, true, "")
+	j.exec(`UPDATE metal_hosts SET test=jsonb_set(test,'{started_at}',to_jsonb(now()-interval '1 hour'))`)
+	j.runner.Wiring.Site = "other-site" // same provider, different engine
+	if list, err := j.svc.Hosts(j.ctx, "", 10); err != nil || len(list) != 0 {
+		t.Fatalf("another site's list: %v, %v", list, err)
+	}
+	if _, err := j.svc.Host(j.ctx, j.m.ID); !errors.Is(err, metal.ErrNotFound) {
+		t.Fatalf("read another site's server: %v", err)
+	}
+	j.now(metal.HostTesting, true) // reading the other site must not expire this test
+	j.put(metal.HostChecked, false, "")
+	if _, err := j.runner.RecheckHost(j.ctx, j.m.ID, "operator"); !errors.Is(err, metal.ErrNotFound) {
+		t.Fatalf("rechecked on a different engine: %v", err)
+	}
+	if _, err := j.svc.Cancel(j.ctx, j.m.ID); !errors.Is(err, metal.ErrNotFound) {
+		t.Fatalf("cancelled on a different engine: %v", err)
+	}
+	j.now(metal.HostChecked, false)
+}
+
 func TestHostJoinsAndOpens(t *testing.T) {
 	j := newJoinBench(t)
 	j.exec(`UPDATE metal_hosts SET state='installed',installed_at=now()`)

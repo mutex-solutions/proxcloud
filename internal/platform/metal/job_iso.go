@@ -103,7 +103,7 @@ func (r *machineRun) clearISO(ctx context.Context) error {
 // A rental needs its customer port. A host needs the site's checked image, also after a change of replica.
 func (r *machineRun) isoSource(ctx context.Context) (string, error) {
 	if r.host != nil {
-		if err := r.hostImageReady(ctx); err != nil {
+		if err := r.hostInstallReady(ctx, *r.host); err != nil {
 			return "", refusal(err.Error())
 		}
 		return r.HostMedia.URL(r.mc.ID, r.m.Generation), nil
@@ -165,7 +165,7 @@ func (r *machineRun) bootISO(ctx context.Context) error {
 			return err
 		}
 		if r.host != nil {
-			if err := r.hostImageReady(ctx); err != nil {
+			if err := r.hostInstallReady(ctx, *r.host); err != nil {
 				return refusal(err.Error())
 			}
 			if inserted, err := r.Engine.MediaInserted(ctx, r.mc.NodeUUID); err != nil {

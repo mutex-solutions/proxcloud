@@ -117,7 +117,6 @@ func (r *machineRun) inspectHost(ctx context.Context) error {
 		return err
 	}
 	now := time.Now().UTC()
-	r.m.work.Identified, r.m.work.Inspected, r.m.work.InspectedAt = true, n.Inspected, now
 	found := HostFound{Check: r.m.Generation, At: now, MACs: inv.MACs}
 	for _, d := range inv.Disks {
 		found.Disks = append(found.Disks, HostDisk{Name: d.Name, Serial: d.Serial, SizeBytes: d.Size})
@@ -125,6 +124,7 @@ func (r *machineRun) inspectHost(ctx context.Context) error {
 	if err := r.checkHostMembers(ctx, *r.host, hostDiskSerials(found.Disks)); err != nil {
 		return refusal(err.Error())
 	}
+	r.m.work.Identified, r.m.work.Inspected, r.m.work.InspectedAt = true, n.Inspected, now
 	if r.m.Step == stepHostInstallInspect {
 		var approval hostApprovalRecord
 		if err := r.Store.db.Pool.QueryRow(ctx, `SELECT approval FROM metal_hosts WHERE machine_id=$1 AND state='installing'`, r.mc.ID).Scan(&approval); err != nil {
