@@ -7424,7 +7424,7 @@
   "/api/v1/events/{projectId}": {
    "get": {
     "operationId": "getEventsByProjectId",
-    "description": "Authenticated bearer. Opens the project's event stream; requires membership of the project.",
+    "description": "Authenticated bearer. Opens the project's event stream; requires membership of the project. The stream ends when the caller may no longer open it or when its token expires: open a new one with a fresh token.",
     "parameters": [
      {
       "in": "path",

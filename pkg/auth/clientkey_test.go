@@ -133,6 +133,13 @@ func TestVerifyClientKeyScopeAndExpiry(t *testing.T) {
 		_, ok := a.authenticate(req)
 		return ok
 	}
+	// An open stream ends with the key, so the request context has its verified end, apart from a sign-in's.
+	end := time.Now().Add(time.Hour)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/account/details", nil)
+	req.Header.Set("Authorization", "Bearer "+pk+"."+sk)
+	if rc, ok := withKey(ClientKey{ExpiresAt: end}).authenticate(req); !ok || !rc.KeyExpiry.Equal(end) || !rc.SignInExpiry.IsZero() {
+		t.Fatalf("key with an end: %v, %+v", ok, rc)
+	}
 	full := withKey(ClientKey{})
 	if !try(full, http.MethodPost, "/api/v1/project/p/cloud") {
 		t.Fatal("a token without a scope is a full token")

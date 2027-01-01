@@ -21,7 +21,7 @@ import (
 func TestStreamAuthGate(t *testing.T) {
 	pool := NewPool()
 	h := NewHandler(pool)
-	h.SetMembership(func(userID, projectID string) (bool, error) {
+	h.SetMembership(func(_ context.Context, userID, projectID string) (bool, error) {
 		if userID == "unread" {
 			return false, errors.New("the store did not answer")
 		}

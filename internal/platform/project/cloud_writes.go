@@ -1780,11 +1780,29 @@ func consoleBackend(raw string) (*url.URL, error) {
 	return &url.URL{Scheme: scheme, Host: u.Host, Path: u.Path, RawQuery: u.RawQuery}, nil
 }
 
+// consoleRecheck is how often an open console asks consoleAllowed again.
+var consoleRecheck = 15 * time.Second
+
+// consoleAllowed reports whether the person a console token was given to could get one now (cloudAction). A database that
+// does not answer is an error after 5 seconds.
+func (h *Handler) consoleAllowed(ctx context.Context, tok *cloud.CloudDownload) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if u, err := h.users.Live(ctx, tok.Metadata[consoleSub]); err != nil || u == nil {
+		return false, err
+	}
+	p, err := h.svc.repo.FindByID(ctx, tok.ProjectID)
+	if err != nil || p == nil || p.Deleting() || p.IsDisabled() {
+		return false, err
+	}
+	return h.policy.HasProjectPermission(ctx, tok.Metadata[consoleSub], p, rbac.ProjectCloudResourceManage)
+}
+
 // cloudConsoleProxy reverse-proxies the console WebSocket to the PVE node. Whitelisted — the
 // console token IS the auth (same model as the download route: a bearer header cannot ride on a
 // WebSocket handshake). This is what keeps the PVE API OFF the public internet: the browser only
 // ever talks to ProxCloud. httputil.ReverseProxy carries the HTTP/1.1
-// Upgrade through natively.
+// Upgrade through natively. The session ends when the person it was opened for may no longer open one.
 func (h *Handler) cloudConsoleProxy(w http.ResponseWriter, r *http.Request) {
 	if h.downloads == nil {
 		h.fail(w, httpx.NotFound("Console not found"))
@@ -1797,6 +1815,13 @@ func (h *Handler) cloudConsoleProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	// Type check keeps a download token from being replayed as a console token (and vice versa).
 	if tok == nil || tok.Type != cloud.DownloadTypeConsole {
+		h.fail(w, httpx.NotFound("Console not found"))
+		return
+	}
+	if ok, err := h.consoleAllowed(r.Context(), tok); err != nil {
+		h.fail(w, httpx.AccessUnchecked(err))
+		return
+	} else if !ok {
 		h.fail(w, httpx.NotFound("Console not found"))
 		return
 	}
@@ -1854,7 +1879,27 @@ func (h *Handler) cloudConsoleProxy(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 	}
-	proxy.ServeHTTP(w, r)
+	// The end of ctx closes both sides of the relay. So does a check that fails: nothing is relayed for a person whose
+	// permission is not known. They open the console again from the server's page.
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	go func() {
+		for tick := time.Tick(consoleRecheck); ; {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick:
+				if ok, err := h.consoleAllowed(ctx, tok); err != nil || !ok {
+					if err != nil && ctx.Err() == nil {
+						slog.Warn("console closed: the permission could not be checked", "err", err)
+					}
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	proxy.ServeHTTP(w, r.WithContext(ctx))
 }
 
 // wsClientFrame is payload as one masked binary WebSocket frame, the way a browser sends it (RFC 6455 §5.2).

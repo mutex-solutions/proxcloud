@@ -236,7 +236,7 @@ func (s *Service) canAccess(ctx context.Context, sub string, p *Project, key str
 }
 
 // IsProjectMember reports whether sub is an explicit member of the project and still belongs to
-// its organization (the gate of the project's event stream).
+// its organization (the gate of the project's event stream). A person whose delete has begun is none, as in user.Require.
 func (s *Service) IsProjectMember(ctx context.Context, projectID, sub string) (bool, error) {
 	p, err := s.repo.FindByID(ctx, projectID)
 	if err != nil {
@@ -244,6 +244,9 @@ func (s *Service) IsProjectMember(ctx context.Context, projectID, sub string) (b
 	}
 	if p == nil || !p.IsMember(sub) {
 		return false, nil
+	}
+	if u, err := s.users.Live(ctx, sub); err != nil || u == nil {
+		return false, httpx.AccessUnchecked(err)
 	}
 	return s.CanAccess(ctx, sub, p)
 }

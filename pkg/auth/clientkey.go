@@ -91,7 +91,7 @@ func (a *Authenticator) verifyClientKey(r *http.Request, pk, sk string) (*httpx.
 	if key.Scope == PATScopeRead && !patReadAllowed(r) {
 		return nil, false
 	}
-	return &httpx.RequestContext{Sub: key.Sub, Issuer: issuer, PAT: true}, true
+	return &httpx.RequestContext{Sub: key.Sub, Issuer: issuer, PAT: true, KeyExpiry: key.ExpiresAt}, true
 }
 
 // The preview is a read, but it can inspect many indexes. Keep it under the POST rate limit.

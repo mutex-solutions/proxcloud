@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -27,7 +26,7 @@ type KCAdmin struct {
 	base, realm, clientID, secret string
 	http                          *http.Client
 
-	mu    sync.Mutex
+	mu    ctxLock
 	token string
 	exp   time.Time
 }
@@ -48,8 +47,10 @@ func NewKCAdmin(issuer, discoveryURI, clientID, secret string) (*KCAdmin, error)
 }
 
 func (k *KCAdmin) accessToken(ctx context.Context) (string, error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
+	if err := k.mu.lock(ctx); err != nil {
+		return "", err
+	}
+	defer k.mu.unlock()
 	if k.token != "" && time.Now().Before(k.exp) {
 		return k.token, nil
 	}

@@ -31,8 +31,27 @@ type snapshot struct {
 	retired   map[string]struct{} // permanently retired platform-issued aliases, including when no providers remain
 }
 
+// ctxLock is a mutex whose wait ends with the caller's context: its holder may be reading the database or Keycloak. The
+// zero value is unlocked.
+type ctxLock struct {
+	once sync.Once
+	held chan struct{}
+}
+
+func (l *ctxLock) lock(ctx context.Context) error {
+	l.once.Do(func() { l.held = make(chan struct{}, 1) })
+	select {
+	case l.held <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (l *ctxLock) unlock() { <-l.held }
+
 type snapshotCache struct {
-	mu   sync.Mutex
+	mu   ctxLock
 	cur  *snapshot
 	load time.Time
 }
@@ -44,8 +63,10 @@ func (s *Service) snapshot(ctx context.Context) (*snapshot, error) {
 }
 
 func (s *Service) readSnapshot(ctx context.Context, allowStale bool) (*snapshot, error) {
-	s.snap.mu.Lock()
-	defer s.snap.mu.Unlock()
+	if err := s.snap.mu.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer s.snap.mu.unlock()
 	if s.snap.cur != nil && time.Since(s.snap.load) < snapshotTTL {
 		return s.snap.cur, nil
 	}
@@ -90,9 +111,9 @@ func (s *Service) readSnapshot(ctx context.Context, allowStale bool) (*snapshot,
 }
 
 func (s *Service) invalidate() {
-	s.snap.mu.Lock()
+	_ = s.snap.mu.lock(context.Background()) // never ends without the lock
 	s.snap.cur = nil
-	s.snap.mu.Unlock()
+	s.snap.mu.unlock()
 }
 
 // Guard decides whether an authenticated request may proceed. It returns "" or a refusal code. It
