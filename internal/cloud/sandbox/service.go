@@ -322,6 +322,9 @@ func (s *Service) live(ctx context.Context, projectID string) ([]map[string]any,
 	return out, nil
 }
 
+// ErrCreateRefused: the cluster refused the Sandbox itself, so nothing was created.
+var ErrCreateRefused = errors.New("sandbox: create refused")
+
 // CreateSandbox validates the spec, enforces the per-project concurrency limits against the
 // LIVE cluster (not the cache, which lags), and applies the Sandbox CR. Returns the cache row's
 // data payload. A preallocated spec.ID requires its exact opaque CREATE proof;
@@ -334,7 +337,7 @@ func (s *Service) CreateSandbox(ctx context.Context, spec *Spec) (map[string]any
 	if err := spec.Validate(s.cfg); err != nil {
 		return nil, err
 	}
-	runtimeAnnotations, err := s.consumeRuntimeCreate(spec)
+	envelope, err := s.checkRuntimeCreate(spec)
 	if err != nil {
 		return nil, err
 	}
@@ -368,6 +371,15 @@ func (s *Service) CreateSandbox(ctx context.Context, spec *Spec) (map[string]any
 	if err != nil {
 		return nil, err
 	}
+	if spec.BeforeCreate != nil {
+		if err := spec.BeforeCreate(spec.ID); err != nil {
+			return nil, err
+		}
+	}
+	runtimeAnnotations, err := consumeRuntimeCreate(spec, envelope)
+	if err != nil {
+		return nil, err
+	}
 	if s.cfg.Envd {
 		// envd always requires its access token (E2B's `secure` is always on).
 		spec.envdToken = newToken()
@@ -378,12 +390,11 @@ func (s *Service) CreateSandbox(ctx context.Context, spec *Spec) (map[string]any
 	cr := BuildCR(s.cfg, s.serviceID, *spec, shutdown)
 	stampRuntimeCreate(cr, runtimeAnnotations)
 	armStartup(cr, s.cfg, spec.TimeoutSeconds, s.now())
-	if spec.BeforeCreate != nil {
-		if err := spec.BeforeCreate(spec.ID); err != nil {
-			return nil, err
-		}
-	}
 	if err := s.api.ApplyCR(ctx, CRGroup, CRVersion, CRPlural, cr); err != nil {
+		if clusterRefused(err) { // e.g. the ResourceQuota, which still counts a sandbox that is being deleted
+			spec.RuntimePins.Refuse()
+			return nil, fmt.Errorf("%w: %w", ErrCreateRefused, err)
+		}
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		_ = s.DeleteSandbox(cleanup, spec.ProjectID, spec.ID)

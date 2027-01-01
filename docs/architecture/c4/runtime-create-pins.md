@@ -31,10 +31,11 @@ Both physical registry-delete paths remain unconditional HOLD.
 - **Project application:** resolves an early candidate, freezes the effective
   validated request, owns the standalone runtime-start state machine, and invokes
   only the two CREATE-scoped readiness callers.
-- **Sandbox service:** verifies and consumes the opaque proof before any Kubernetes
-  call, renders the actual CR, then independently observes its owning live Pod.
+- **Sandbox service:** checks the frozen proof before namespace setup and consumes
+  it once after admission, before rendering and applying the CR. It independently
+  observes the actual Pod and its owner.
 - **Registry pin engine:** DB-only BeginPins/factory/typed-observation operations on
-  a writable PostgreSQL PRIMARY. Its public API is unchanged.
+  a writable PostgreSQL PRIMARY. Checking and consuming the proof are local.
 - **PostgreSQL:** persists the standalone `sandbox_runtime_start` owner, pin and
   dispatch marker. The runtime owner survives deletion/archive of billing rows.
 - **Kubernetes controller and Pod:** external effects; neither ReadyCandidate nor
@@ -51,9 +52,9 @@ E2B CREATE ───┘   -> frozen validated/defaulted Spec + reserved server s
                   -> standalone AuthorizeRuntimeDispatch [one opaque proof]
                   -> owner epoch CAS DISPATCHING
                   -> existing withSandboxStart rotation fence
-                     -> low-level Consume(full spec), DB-free, once
-                     -> namespace/quota/list -> CR + pod-template annotations
-                     -> sole Apply
+                     -> Check(full spec) -> namespace/quota/list -> BeforeCreate
+                     -> Consume(full spec), DB-free, once
+                     -> CR + pod-template annotations -> sole Apply
                   -> CREATE-only WaitReady + current end/deadline check
                   -> independently GET current CR + actual owned Pod
                   -> owner first-UID/epoch CAS OBSERVING
@@ -111,9 +112,15 @@ a database round trip.
 
 Positive refusal before the factory—or positive cancellation of its locally
 UNUSED proof—may commit a non-reusable failed tombstone and release its precise
-unbound Pending receipt. Rotation refusal before the callback follows that rule.
-A used/lost/ambiguous proof cannot be canceled. Apply errors, lost commit responses,
-caller disconnects and cache/readiness failures retain Pending/Bound/Unknown, with
+unbound Pending receipt. This covers rotation, namespace setup, live quota and
+`BeforeCreate` refusals. Only a successful release returns the original admission
+error (such as `429`) or asks the client to retry a changed selection. The earlier
+Check grants no permission to apply: cancellation and Consume still compete for
+one atomic bit. A used proof can be canceled in one case only: the API server answered
+the Apply of the Sandbox itself with a definite refusal (400, 401, 403, 404, 413, 422
+or 429, for example `exceeded quota`), so nothing was stored. A lost/ambiguous proof
+cannot be canceled. Other Apply errors, a refused egress policy after the Apply,
+lost commit responses and cache/readiness failures retain Pending/Bound/Unknown, with
 fixed operator-hold diagnostics and a server-generated operation ID. There is no
 retry under that operation, no remint after restart and no claim of a durable
 proof-used bit. Value copies share the proof's same local once bit.

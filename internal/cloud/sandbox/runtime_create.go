@@ -169,11 +169,9 @@ func RuntimeCreateSpec(cfg Config, service string, in Spec) (registrypins.Runtim
 	return registrypins.RuntimeSpec{ServiceID: service, SandboxID: spec.ID, Mode: registrypins.RuntimeCreate, Image: image, Fingerprint: hex.EncodeToString(sum[:])}, nil
 }
 
-// consumeRuntimeCreate runs BEFORE namespace creation, quota writes, list calls
-// or any other cluster access. A supplied proof is always consumed, even in the
-// fake/legacy constructor. Production requires it for every owned managed image,
-// including a provider builtin pointing into the managed namespace.
-func (s *Service) consumeRuntimeCreate(spec *Spec) (map[string]string, error) {
+// Check the frozen envelope before any cluster access, even in the fake/legacy
+// constructor. Keep the proof cancellable until the last pre-Apply refusal.
+func (s *Service) checkRuntimeCreate(spec *Spec) (*registrypins.RuntimeSpec, error) {
 	_, protected, err := RuntimeCreateImage(s.cfg, *spec)
 	if err != nil {
 		return nil, err
@@ -192,7 +190,14 @@ func (s *Service) consumeRuntimeCreate(spec *Spec) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	op, nonce, err := spec.RuntimePins.Consume(spec.ProjectID, envelope)
+	return &envelope, spec.RuntimePins.Check(spec.ProjectID, envelope)
+}
+
+func consumeRuntimeCreate(spec *Spec, envelope *registrypins.RuntimeSpec) (map[string]string, error) {
+	if envelope == nil {
+		return nil, nil
+	}
+	op, nonce, err := spec.RuntimePins.Consume(spec.ProjectID, *envelope)
 	if err != nil {
 		return nil, err
 	}

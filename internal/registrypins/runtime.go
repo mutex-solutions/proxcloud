@@ -56,14 +56,32 @@ type RuntimeProof struct {
 	state *proofState
 }
 
+// Check rejects a stale or mismatched proof before namespace and quota checks.
+// It grants no dispatch: cancellation can still win until Consume succeeds.
+func (p *RuntimeProof) Check(project string, spec RuntimeSpec) error {
+	if p == nil || p.state == nil || p.op.ProjectID != project || p.spec != spec || p.state.used.Load() {
+		return ErrConflict
+	}
+	return nil
+}
+
 // Consume is DB/network-free so it can run inside the caller's existing project
 // transaction immediately before the one external effect. Mismatches do not use
 // the envelope. A lost/used/canceled proof can never authorize redispatch.
 func (p *RuntimeProof) Consume(project string, spec RuntimeSpec) (operation, nonce string, err error) {
-	if p == nil || p.state == nil || p.op.ProjectID != project || p.spec != spec || !p.state.used.CompareAndSwap(false, true) {
+	if p.Check(project, spec) != nil || !p.state.used.CompareAndSwap(false, true) {
 		return "", "", ErrConflict
 	}
 	return p.op.ID, p.op.Generation, nil
+}
+
+// Refuse records that the cluster definitely refused the one apply this proof was
+// consumed for, so nothing was stored. CancelUnusedRuntimeDispatch then settles the
+// dispatch. Never call it for a lost, timed out or failed answer, or after the apply.
+func (p *RuntimeProof) Refuse() {
+	if p != nil && p.state != nil && p.state.used.Load() {
+		p.state.refused.Store(true)
+	}
 }
 
 // rejectRuntimeDispatch runs under the existing host -> global operation locks
@@ -145,9 +163,10 @@ func (s *Store) AuthorizeRuntimeDispatch(ctx context.Context, op Operation, spec
 
 // CancelUnusedRuntimeDispatch invalidates all local proof copies BEFORE the DB
 // CAS. Only an exact never-observed authorized marker becomes known_no_effect.
+// A used proof qualifies once, and only after Refuse.
 // DB errors/ambiguity burn the envelope but retain the nonexpiring reference hold.
 func (s *Store) CancelUnusedRuntimeDispatch(ctx context.Context, p *RuntimeProof) error {
-	if p == nil || p.state == nil || !p.op.valid() || p.host != s.host || !p.state.used.CompareAndSwap(false, true) {
+	if p == nil || p.state == nil || !p.op.valid() || p.host != s.host || (!p.state.used.CompareAndSwap(false, true) && !p.state.refused.CompareAndSwap(true, false)) {
 		return ErrConflict
 	}
 	return s.transaction(ctx, func(tc context.Context, tx pgx.Tx) error {

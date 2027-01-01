@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/providers"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -81,6 +82,7 @@ type runtimeCreateAPI struct {
 	db, independent *pgdoc.DB
 	applies, calls  int
 	failApply       bool
+	refuse          map[string]error // by plural: ApplyCR stores nothing and answers this
 	badNonce        bool             // the pod answers a wrong runtime nonce: the pin check after Ready fails
 	nodes           []map[string]any // nil = one ready 8 CPU / 32 GiB node (room for the tests' sandboxes)
 	before          func(context.Context, map[string]any) error
@@ -134,8 +136,8 @@ func (a *runtimeCreateAPI) ListCRs(context.Context, string, string, string, stri
 	return nil, nil
 }
 func (a *runtimeCreateAPI) ApplyCR(ctx context.Context, _, _, plural string, obj map[string]any) error {
-	if plural != sandbox.CRPlural {
-		return nil
+	if err := a.refuse[plural]; err != nil || plural != sandbox.CRPlural {
+		return err
 	}
 	if _, err := a.db.Tx(ctx); err != nil {
 		return fmt.Errorf("existing rotation transaction missing: %w", err)
@@ -423,27 +425,49 @@ func TestRuntimeCreatePostgresPinFailureAfterReadyIsNotBilled(t *testing.T) {
 }
 
 func TestRuntimeCreatePostgresRotationRefusalCancelsUnusedAndApplyUnknownCannotReplay(t *testing.T) {
-	for _, mode := range []string{"rotation", "ambiguous"} {
+	for _, mode := range []string{"rotation", "namespace", "before-create", "cluster-quota", "invalid", "server-error", "egress", "ambiguous"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newRuntimePGFixture(t)
-			ctx := context.Background()
+			attempt := &createAttempt{}
+			ctx := context.WithValue(t.Context(), createAttemptKey{}, attempt)
 			s := f.spec(t, "requested:stable")
-			if mode == "rotation" {
+			want, state, n, wantErr := buildPinFailed, registrypins.Released, 0, errRuntimeStartRetry
+			dispatched := false
+			switch mode {
+			case "cluster-quota":
+				wantErr = &kamajik8s.APIError{Status: 403, Message: `sandboxes "sbx-1" is forbidden: exceeded quota: proxcloud-sandbox`}
+				f.api.refuse = map[string]error{sandbox.CRPlural: wantErr}
+			case "invalid":
+				wantErr = &kamajik8s.APIError{Status: 422, Message: "invalid"}
+				f.api.refuse = map[string]error{sandbox.CRPlural: wantErr}
+			case "server-error": // the write may have been stored
+				f.api.refuse = map[string]error{sandbox.CRPlural: &kamajik8s.APIError{Status: 500, Message: "exceeded quota"}}
+				want, state, dispatched, wantErr = buildPinUnknown, registrypins.Unknown, true, errRuntimePinState
+			case "egress": // the sandbox was stored before its policy was refused
+				f.api.refuse = map[string]error{sandbox.CNPPlural: &kamajik8s.APIError{Status: 403, Message: "exceeded quota"}}
+				want, state, n, dispatched, wantErr = buildPinUnknown, registrypins.Unknown, 1, true, errRuntimePinState
+			case "rotation":
 				if err := f.a.C("sandbox_safety").Upsert(ctx, "rotation:sandbox", pgdoc.M{"active": true}); err != nil {
 					t.Fatal(err)
 				}
-			} else {
+			case "namespace":
+				wantErr = errors.New("namespace unavailable")
+				f.api.before = func(context.Context, map[string]any) error { return wantErr }
+			case "before-create":
+				wantErr = errors.New("caller stopped")
+				s.BeforeCreate = func(string) error { return wantErr }
+			case "ambiguous":
 				f.api.failApply = true
+				want, state, n, dispatched, wantErr = buildPinUnknown, registrypins.Unknown, 1, true, errRuntimePinState
 			}
 			_, err := f.h.createSandboxResource(ctx, f.c.proj, f.c.es, f.c.ss, &s)
-			if !errors.Is(err, errRuntimePinState) || strings.Contains(err.Error(), "fixture-payload") {
-				t.Fatalf("unsafe error %v", err)
-			}
 			o := f.owner(t, s.ID)
 			p := f.pins(t, o)[0]
-			want, state, n := buildPinFailed, registrypins.Released, 0
-			if mode == "ambiguous" {
-				want, state, n = buildPinUnknown, registrypins.Unknown, 1
+			if attempt.dispatched != dispatched {
+				t.Fatalf("dispatched=%v, expected %v", attempt.dispatched, dispatched)
+			}
+			if !errors.Is(err, wantErr) || strings.Contains(err.Error(), "fixture-payload") {
+				t.Fatalf("unsafe error %v", err)
 			}
 			if o.State != want || p.State != state || f.api.applies != n {
 				t.Fatalf("owner %+v pin %+v applies %d", o, p, f.api.applies)
@@ -509,19 +533,25 @@ func TestRuntimeCreatePostgresCandidateDriftAndCrossDBInheritedTransaction(t *te
 				}
 				switch mode {
 				case "tag":
-					d.Tags["stable"] = "different"
+					// A second replica publishes a ready replacement, even with the same image digest.
+					next := d.Builds[0]
+					next.BuildID = "build-two"
+					d.Builds = append(d.Builds, next)
+					d.Tags["stable"] = next.BuildID
 				case "settings":
 					d.Builds[0].Workdir = "/different"
 				case "deleting":
 					d.Deleting = true
 				}
-				if _, err := f.h.sbTemplates.Replace(ctx, d.ID, &d); err != nil {
+				if _, err := f.b.C("sandbox_templates").Replace(ctx, d.ID, &d); err != nil {
 					t.Fatal(err)
 				}
 			}
+			attempt := &createAttempt{}
+			ctx = context.WithValue(ctx, createAttemptKey{}, attempt)
 			_, err := f.h.createSandboxResource(ctx, f.c.proj, f.c.es, f.c.ss, &s)
-			if !errors.Is(err, errRuntimePinState) {
-				t.Fatal(err)
+			if status, msg := e2bError(err); status != 503 || !strings.Contains(msg, "retry") || strings.Contains(msg, "operator") || attempt.dispatched {
+				t.Fatalf("drift: %d %s, dispatched=%v", status, msg, attempt.dispatched)
 			}
 			o := f.owner(t, s.ID)
 			if o.State != buildPinFailed || f.pins(t, o)[0].State != registrypins.Released || f.api.calls != 0 || f.api.applies != 0 {

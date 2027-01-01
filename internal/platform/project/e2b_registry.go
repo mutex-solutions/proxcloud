@@ -109,15 +109,15 @@ func (h *Handler) SyncSandboxBuilds(ctx context.Context) {
 			if c == nil {
 				continue
 			}
-			// A missing pod means failure only once the build is past its deadline: until then it may be about to be
-			// recorded by a poll.
-			gone := bl.CreatedAt != nil && time.Since(*bl.CreatedAt) > sandbox.BuildTimeout+5*time.Minute
 			if t.Kind == "snapshot" && !buildTerminal(bl) { // its result also starts the storage billing (an API restart lost the follower)
-				if _, err := h.finishSnapshot(ctx, c, t, bl, gone); err != nil {
+				if _, err := h.finishSnapshot(ctx, c, t, bl, false); err != nil {
 					slog.Warn("build sync: snapshot", "template", t.ID, "err", err)
 				}
 				continue
 			}
+			// A missing pod means failure only once the build is past its deadline: until then it may be about to be
+			// recorded by a poll.
+			gone := bl.CreatedAt != nil && time.Since(*bl.CreatedAt) > sandbox.BuildTimeout+5*time.Minute
 			h.syncBuildPod(ctx, c, t, bl, gone)
 		}
 		if t.Deleting && t.Kind == "snapshot" { // of a sandbox that is gone or a capture that failed: nobody else tries again

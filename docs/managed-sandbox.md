@@ -1971,9 +1971,17 @@ the 20-template limit). Taking one:
 The capture (exec and upload, seconds) happens in the request; for a named snapshot the assembly finishes in the
 background, and whoever sees its pod finish first records it (the request's follower, a waiting resume or create, the
 build status read, or job `sandboxBuildSync` after an API restart). The layer in the bucket goes with the pod. The size
-billed is the size of the archive as uploaded, counted while it is checked. A named snapshot taken again keeps only its
-newest ready build: the previous one leaves the record, and the registry prune deletes its image (section 7.4). Its
-CPU, memory and GPU change with that build too, so a capture that fails leaves the snapshot as it was.
+billed counts each retained image digest once. Taking a named snapshot again changes the default image, CPU, memory
+and GPU together when assembly succeeds. A failed capture leaves the previous default usable.
+
+Native and E2B creates by name or ID (including `:default`) wait up to 60 seconds for a replacement. If assembly
+is still running, retry the create after `503`. If no assembly pod exists at the end of the wait, the previous ready
+default can start instead. A create, a build status read or `sandboxBuildSync` marks a capture with no pod as failed
+after 16 minutes (the capture deadline plus one minute). A template change between selection and launch can also
+ask for a retry. Quota refusals return `429` and release the unused image reference, also when the namespace's
+ResourceQuota refuses the sandbox because it still counts one that is being deleted. Any other refusal of the sandbox
+by the cluster releases the reference too. A lost answer, a timeout or a server error of the cluster holds it, and
+only a held reference needs operator recovery.
 
 ### 8.2 Pause, resume, fork
 
@@ -2059,8 +2067,8 @@ the workers' VM firewall opens that one address and port (`SandboxFirewall.Porta
 A stored snapshot is a `SANDBOX_SNAPSHOT` row (`kind` `pause` or `snapshot`, `sizeGB` of the uploaded layer) from the
 moment its image is ready until a resume, a kill of the paused sandbox, `DELETE /templates/{id}` or the project's
 teardown ends it. The charge rates `size_gb` per GB-hour (`sandbox_snapshot`, `hour` rules), each hour once across
-charges. A named snapshot taken again keeps its row and start; its size is that of the one image it keeps. The time a resumed
-or forked sandbox runs bills as `sandbox`, on a new row from the resume.
+charges. A named snapshot taken again keeps its row and start; its size counts each retained image digest once.
+The time a resumed or forked sandbox runs bills as `sandbox`, on a new row from the resume.
 
 ### 8.5 Suspension and teardown (D9)
 

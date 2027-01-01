@@ -23,6 +23,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
@@ -97,6 +98,7 @@ func (c *pauseCluster) ApplyCore(_ context.Context, plural string, obj map[strin
 	if plural != "pods" {
 		return nil
 	}
+	c.stall("assemble")
 	c.pmu.Lock()
 	defer c.pmu.Unlock()
 	md := obj["metadata"].(map[string]any)
@@ -609,6 +611,110 @@ func TestE2BSlowSiteHeldLifecycleKeepsNamedCaptureAndPinnedCreate(t *testing.T) 
 	pc.release()
 	if c, b := f.e2b(key, http.MethodPost, "/sandboxes", `{"templateID":"late","timeout":60}`); c != 201 {
 		t.Fatal("named ready pinnedCREATE", c, b)
+	}
+
+	// The size is stored before the assembly pod exists. A create can use the old default
+	// after its wait, but must not fail the new build: the pod can still arrive.
+	pc.pmu.Lock()
+	pc.hold = true
+	pc.pmu.Unlock()
+	pc.mu.Lock()
+	pc.after = map[string]func(){"assemble": func() {
+		start := time.Now()
+		if c, _ := f.e2b(key, http.MethodPost, "/sandboxes", `{"templateID":"late:default","timeout":60}`); c != 201 || time.Since(start) < project.SnapshotRequestWait {
+			t.Errorf("create before pod: %d after %v", c, time.Since(start))
+		}
+	}}
+	pc.mu.Unlock()
+	if c, b := f.e2b(key, http.MethodPost, "/sandboxes/"+id+"/snapshots", `{"name":"late"}`); c != 201 {
+		t.Fatal(c, b)
+	}
+	if c, b := f.e2b(key, http.MethodPost, "/sandboxes", `{"templateID":"late:default","timeout":60}`); c != 503 || !strings.Contains(b, "still being assembled") {
+		t.Errorf("E2B did not wait for replacement: %d", c)
+	}
+	if c, b := f.do(sbxA, http.MethodPost, "/project/pa/cloud", `{"type":"SANDBOX","data":{"template":"late","timeoutSeconds":60}}`); c != 503 || !strings.Contains(b, "still being assembled") {
+		t.Errorf("native create did not wait for replacement: %d", c)
+	}
+	pc.release()
+	if c, _ := f.e2b(key, http.MethodPost, "/sandboxes", `{"templateID":"late","timeout":60}`); c != 201 {
+		t.Fatal("replacement ready", c)
+	}
+}
+
+func TestSnapshotAbandonedRetakeKeepsReadyDefault(t *testing.T) {
+	old := project.SnapshotRequestWait
+	project.SnapshotRequestWait = time.Second
+	t.Cleanup(func() { project.SnapshotRequestWait = old })
+	for _, mode := range []string{"create", "sync"} {
+		t.Run(mode, func(t *testing.T) {
+			f, _, key, _ := newPauseFixture(t)
+			const tpl = "0123456789abcdef0123"
+			mustInsert(t, f.db, "sandbox_templates", pgdoc.M{
+				"_id": tpl, "projectId": "pa", "serviceId": "sbx", "name": "late", "kind": "snapshot", "cpu": 1, "memoryGiB": 1,
+				"tags": pgdoc.M{"default": "first"}, "stagedLayers": []string{"second"},
+				"builds": []any{
+					pgdoc.M{"buildID": "first", "status": "ready", "image": "192.0.2.226/t/pa/" + tpl + "@sha256:" + strings.Repeat("a", 64)},
+					pgdoc.M{"buildID": "second", "status": "building", "createdAt": time.Now().Add(-16*time.Minute - 30*time.Second), "sizeBytes": 42},
+				},
+			})
+			if mode == "sync" {
+				f.h.SyncSandboxBuilds(t.Context())
+			} else if c, _ := f.e2b(key, http.MethodPost, "/sandboxes", `{"templateID":"`+tpl+`:default","timeout":60}`); c != http.StatusCreated {
+				t.Errorf("create from previous default: %d", c)
+			}
+			var doc struct {
+				Builds       []struct{ Status string }
+				StagedLayers []string
+				Tags         map[string]string
+			}
+			if ok, err := f.db.C("sandbox_templates").Get(t.Context(), tpl, &doc); err != nil || !ok || len(doc.Builds) != 2 || doc.Builds[1].Status != sandbox.BuildError || doc.Tags["default"] != "first" || len(doc.StagedLayers) != 0 {
+				t.Fatalf("abandoned build: %+v, %v", doc, err)
+			}
+		})
+	}
+}
+
+func TestSnapshotCreateOverQuotaReleasesRuntimePin(t *testing.T) {
+	f, _, key, _ := newPauseFixture(t)
+	if ok, err := f.db.C("externalService").SetByID(t.Context(), "sbx", pgdoc.M{"config.sandbox.limits": pgdoc.M{"maxConcurrent": 1}}, nil); err != nil || !ok {
+		t.Fatal(err)
+	}
+	id := f.e2bCreate(key)
+	if c, b := f.e2b(key, http.MethodPost, "/sandboxes/"+id+"/snapshots", `{"name":"late"}`); c != 201 {
+		t.Fatal(c, b)
+	}
+	const want = "sandbox quota exceeded: at most 1 sandboxes may run at once"
+	if c, b := f.e2b(key, http.MethodPost, "/sandboxes", `{"templateID":"late","timeout":60}`); c != 429 || !strings.Contains(b, want) {
+		t.Errorf("E2B over quota: %d", c)
+	}
+	if c, b := f.do(sbxA, http.MethodPost, "/project/pa/cloud", `{"type":"SANDBOX","data":{"template":"late","timeoutSeconds":60}}`); c != 429 || !strings.Contains(b, want) {
+		t.Errorf("native over quota: %d", c)
+	}
+	// The namespace's ResourceQuota still counts a killed sandbox for a moment; the portal's own count does not.
+	if c, b := f.e2b(key, http.MethodDelete, "/sandboxes/"+id, ""); c != http.StatusNoContent {
+		t.Fatal(c, b)
+	}
+	refuse := func(err error) {
+		f.cluster.mu.Lock()
+		defer f.cluster.mu.Unlock()
+		f.cluster.refuse = err
+	}
+	refuse(&kamajik8s.APIError{Status: http.StatusForbidden, Message: `sandboxes "sbx-1" is forbidden: exceeded quota: proxcloud-sandbox`})
+	const inUse = "sandbox quota exceeded: the project's sandbox resources are in use"
+	if c, b := f.e2b(key, http.MethodPost, "/sandboxes", `{"templateID":"late","timeout":60}`); c != 429 || !strings.Contains(b, inUse) {
+		t.Errorf("E2B over the cluster's quota: %d %s", c, b)
+	}
+	if c, b := f.do(sbxA, http.MethodPost, "/project/pa/cloud", `{"type":"SANDBOX","data":{"template":"late","timeoutSeconds":60}}`); c != 429 || !strings.Contains(b, inUse) {
+		t.Errorf("native over the cluster's quota: %d %s", c, b)
+	}
+	refuse(nil)
+	var released, held int
+	if err := f.db.Pool.QueryRow(t.Context(), `SELECT count(*) FILTER (WHERE p.state='released' AND d.state='known_no_effect' AND o.doc->>'state'='pre_dispatch_failed'), count(*) FILTER (WHERE p.state<>'released')
+		FROM registry_pin p LEFT JOIN registry_runtime_dispatch d USING (operation) LEFT JOIN sandbox_runtime_start o ON o.id=p.operation::text`).Scan(&released, &held); err != nil || released != 4 || held != 0 || f.cluster.count() != 0 {
+		t.Fatalf("released %d, held %d, live %d: %v", released, held, f.cluster.count(), err)
+	}
+	if c, b := f.e2b(key, http.MethodPost, "/sandboxes", `{"templateID":"late","timeout":60}`); c != 201 {
+		t.Fatalf("create once the quota is free again: %d %s", c, b)
 	}
 }
 
