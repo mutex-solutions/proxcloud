@@ -1832,6 +1832,16 @@ func (h *Handler) pveLBReplace(ctx context.Context, u *user.User, es *externalse
 	if herr := h.lbCanBuild(ctx, es, proj, lb); herr != nil {
 		return herr
 	}
+	ps, err := h.pveFor(es)
+	if err != nil {
+		return upstreamErr(computeBackend, err)
+	}
+	if id, err := lbUnreached(ctx, ps, ps.PoolFor(proj.ID), lb); err != nil {
+		return upstreamErr(computeBackend, err)
+	} else if id != "" {
+		slog.Warn("load balancer: the token does not see an appliance in the project's pool, and it is not known to be gone; no replace", "project", proj.ID, "lb", lb.ID, "vm", id)
+		return errLBUnseen
+	}
 	work, built, ok, err := h.lbBuildLock(context.WithoutCancel(ctx), cr.ExternalID)
 	if err != nil {
 		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Load balancers cannot be changed right now")
@@ -1980,6 +1990,12 @@ func (h *Handler) lbReplaceStep(ctx context.Context, u *user.User, es *externals
 		if err != nil {
 			return lbReplaceWhy(externalID, err, lbNoRecord)
 		}
+		// Before the row forgets it: a delete finds an appliance the token does not see by the row alone.
+		if id, err := lbUnreached(ctx, ps, ps.PoolFor(proj.ID), lb); err != nil {
+			return lbReplaceWhy(externalID, err, lbNoBackend)
+		} else if id != "" {
+			return "the platform cannot see the VM of appliance " + id + ", so it cannot remove it. Ask your operator to check the permissions of the platform's Proxmox token"
+		}
 		if !lbMayDestroy(lb.Appliances, old) {
 			return "appliance " + old + " carries the traffic, and the other one is not ready to take the address"
 		}
@@ -1996,6 +2012,10 @@ func (h *Handler) lbReplaceStep(ctx context.Context, u *user.User, es *externals
 		}
 		if vm, ok := vms[old]; ok && pve.LBOfTags(vm.Tags) == lb.ID && vm.Pool == ps.PoolFor(proj.ID) {
 			if err := h.lbDestroyVM(ctx, es, proj, old, lb.ID); err != nil {
+				// It may have gone out of sight since the check: a delete waits for it as for the VM of a failed build.
+				if _, serr := h.lbEdit(context.WithoutCancel(ctx), es, externalID, func(lb *loadBalancer) { lb.Left = old }); serr != nil {
+					slog.Error("load balancer: record an appliance that could not be removed", "lb", lb.ID, "vm", old, "err", serr)
+				}
 				return "the old appliance " + old + " could not be removed: " + lbReplaceWhy(externalID, err, "its virtual machine could not be deleted")
 			}
 		}

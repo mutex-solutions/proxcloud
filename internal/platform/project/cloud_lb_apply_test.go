@@ -60,6 +60,30 @@ func TestLBDestroyVMStopsAtLeaseLossOrFreeID(t *testing.T) {
 	}
 }
 
+// A delete takes an appliance that is not listed for gone only when its number is free: before that nothing of the
+// balancer goes, neither the appliance that is listed nor an address.
+func TestLBDeleteWaitsForAnApplianceOutOfSight(t *testing.T) {
+	h, f, es, lb := lbApplyFixture(t)
+	ps, err := h.pveFor(es)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.unseen = true
+	if err := h.lbDestroy(t.Context(), ps, es, &Project{ID: "p1"}, lb); !errors.Is(err, errLBUnseen) || len(f.log) != 0 {
+		t.Fatalf("delete of a pair out of sight: %v, wrote %v", err, f.log)
+	}
+	for _, want := range []bool{true, false} { // out of sight, then gone
+		f.unseen, f.gone = want, !want
+		if id, err := lbUnreached(t.Context(), ps, "pc-p1", lb); err != nil || (id != "") != want {
+			t.Fatalf("out of sight %v: %q, %v", want, id, err)
+		}
+	}
+	f.gone = false
+	if id, err := lbUnreached(t.Context(), ps, "pc-elsewhere", lb); err != nil || id != "301" {
+		t.Fatalf("appliances in another pool: %q, %v", id, err)
+	}
+}
+
 // A pair's hash is recorded only for a config the appliance was seen to serve, and a recorded one is checked on
 // every pass (drill N2-2: the hash was stored while HAProxy ran the package's config, the pair refused connections
 // for 458 s and read ACTIVE; N2-5: a stopped keepalived or HAProxy was never started again).

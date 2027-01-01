@@ -48,6 +48,7 @@ type lbBuildWire struct {
 	booting bool   // while set, a VM that is made has no guest agent yet
 	clones  int
 	lags    bool   // while set, the list does not show a VM that was made
+	hidden  string // a VM the token does not see: not listed, and its number is held
 	late    string // a VM the list still calls stopped, whatever its node says
 	mute    string // a VM whose status its node does not answer
 	imageGb int    // the disk of the template
@@ -153,6 +154,9 @@ func (f *lbBuildWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			for id, vm := range f.vms {
 				if f.lags {
 					break
+				}
+				if id == f.hidden {
+					continue
 				}
 				f.mu.Lock()
 				status := map[bool]string{true: "stopped", false: "running"}[f.guests[id].stopped || f.late == id]

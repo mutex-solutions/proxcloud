@@ -51,8 +51,13 @@ now, a guest still holds that row's VMID and the token does not see it in the pr
 (`/pool/<pool>` when the token lost `VM.Audit` on the project pool, else `/vms/<id>`).
 [vm-inventory-safety.md](vm-inventory-safety.md) has the rule and the repair. The cleanup of server seed CDs uses the
 same answer and needs none of these rights either
-([server-seed-safety.md](server-seed-safety.md#proof-with-the-default-grants)). Do not add a `/vms` ACL or remove a
-fence row for it.
+([server-seed-safety.md](server-seed-safety.md#proof-with-the-default-grants)). Do not add an ACL on `/vms` itself or
+remove a fence row for it.
+
+**A delete needs the same proof.** If the token loses `VM.Audit` on a VM, or the VM is moved out of the project's pool,
+the portal does not take it for gone: a delete of the server or the load balancer answers `409`, and the deletion of the
+project waits, with the VM number as the reason. The VM keeps its row, its bill and its addresses until the token sees it
+again. [A VM the portal cannot see](vm-inventory-safety.md#a-vm-the-portal-cannot-see) has the steps.
 
 If a sync warns **provider visibility unverified / cached inventory preserved** for a NETWORK row:
 

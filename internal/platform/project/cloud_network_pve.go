@@ -343,6 +343,9 @@ func (h *Handler) pveDeleteNetwork(ctx context.Context, w http.ResponseWriter, e
 		if inUse {
 			return httpx.NewError(http.StatusConflict, http.StatusConflict, "Network is in use by a server")
 		}
+		if err := h.pveServersSeen(ctx, ps, es.ID, proj.ID); err != nil {
+			return pveVolumeErr(err)
+		}
 		// A freed CIDR may be carved for another tenant next, so no export may still list it.
 		cidrs := networkCIDRs(cr)
 		return h.withShareAccessRevoked(ctx, proj.ID, cidrs, func() error {

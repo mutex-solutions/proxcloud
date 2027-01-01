@@ -102,8 +102,8 @@ The load balancer pass acts on one absence, an appliance missing from the VM lis
 row's retirement is proved below: the appliance is gone only when its VMID is free in the whole cluster. One the
 token merely cannot see reads `down`, "the platform cannot see its VM" (a single appliance: `DOWN`, "The platform
 cannot see the load balancer's VM, and changes nothing until it can"), nothing is pushed to it, and the row never
-says to delete or replace a balancer for it. A member's server the pass cannot see is marked `missing` and left out
-of the config until it is seen again, as on a tenant's own change in that state; the row keeps the member.
+says to delete or replace a balancer for it. A delete of such a balancer, or a replace of its appliances, answers 409 and changes nothing. A member's
+server the pass cannot see is marked `missing` and left out of the config until it is seen again, as on a tenant's own change in that state; the row keeps the member.
 
 ## Proving real retirement
 
@@ -148,8 +148,8 @@ A held VMID keeps the row, and the warning says which:
 
 - `VM exists outside the expected pool`: the token sees the guest in another
   pool, and it has the row's SMBIOS UUID (the VM itself, moved), or the UUID of
-  one of the two is unknown (a row from before UUIDs were stored, a container,
-  a locked config). Move the VM back, or reconcile its owner by hand. A `VOLUME`
+  one of the two is unknown (a row from before UUIDs were stored, a locked
+  config). Move the VM back, or reconcile its owner by hand. A `VOLUME`
   row with this warning whose VM nobody moved is a row written before v0.14.1
   onto a reused VM number: see [billing.md](billing.md#volume-rows-that-hold-another-projects-disk-from-older-releases).
 - `a guest this token cannot see holds the VMID`, with the path: `/pool/<pool>`
@@ -161,31 +161,40 @@ A held VMID keeps the row, and the warning says which:
 In the last case the token cannot tell its own VM from a foreign one, so the row
 stays, and one such row stops that project's SERVER sync and what follows it
 (volumes, networks, isolation rules) before anything is changed, at every run,
-until the guest that holds the number is gone. The sync's warning for it ends
-with the cause above; it no longer says to repair token permissions, because
-here there is nothing to repair: do not add a `/vms` ACL and do not remove a
-fence row for it.
+until the token sees the guest that holds the number or that guest is gone.
+[A VM the portal cannot see](#a-vm-the-portal-cannot-see) has what to do.
 
-When the old VM is known to be gone, delete the server through the API
-(`DELETE /api/v1/project/{id}/cloud/{resourceId}`). Read from the code, not run
-on a lab: every step of that delete (backups, protection, kept volumes, stop,
-destroy) looks the VM up by VMID in the project pool among the guests the token
-sees, finds none and does nothing in Proxmox; the handler then drops the
-server's seed token and CD, gives back the addresses recorded for that server
-id, archives the VOLUME rows that name it and archives the row. The same route
-serves the row of a managed cluster's worker (the lab's stale row was one): a
-worker's row is an ordinary SERVER row of the project. From v0.18.0 the route
-refuses a worker of a cluster the project has (409, [api.md](api.md#route-groups)),
-but by the tags of the VM it finds, and here it finds none. A list that comes
-back without data is not taken for one without the VM: the delete answers 502
-and the row stays. A load balancer's VM row is refused (409: delete the load
-balancer). If the guest that took the number is one the token sees in another
-pool, the delete is refused instead (`vm <id> is not in project pool`), and
-that case is the `VM exists outside the expected pool` one above.
+A pool that names a VM which the VM list lacks stops the project in the same way.
+The warning, and the reason in `meteringWaits`, name the pool and the numbers:
+`pool pc-p1 contains a VM missing from the page: 101, 102`.
 
 No new grants are installed. A root/seed-reader result cannot substitute for the
 configured credential. Native explicit DELETE continues its existing positive
-owned-task retirement path, unchanged.
+owned-task retirement path for a VM that the token sees.
+
+## A delete needs the same proof
+
+From v0.20.0 no delete takes a VM that the token does not list for one that is gone.
+Before anything is changed or given back, the VM must be proved gone by the rule
+above: its number is free in the whole cluster, or another guest has it. Until then
+the row, its bill, addresses, volumes, firewall groups and quota stay:
+
+| Action | While the VM is hidden from the token |
+|---|---|
+| Delete of a server, also repeated or with `ifNoBackups` | `409`: the platform cannot see the VM, with its number |
+| Any other action that needs the VM: volumes, images, power, rebuild | `409`, nothing is changed |
+| Delete of a network or a security group | `409`, also if the VM does not use it: the token cannot tell |
+| Delete of a load balancer | `409`, also if only one VM of a pair is hidden |
+| **Replace appliances** of a load balancer | `409`, also if only one VM of the pair is hidden. If a VM gets hidden while the replace runs, the replace stops with the reason in `replaceFault` |
+| Deletion of a project | the project stays `DELETE_IN_PROGRESS` and the job tries again; nothing of that provider is removed. The reason, with the VM number, is in the project's `provisionFailures` ([api.md](api.md)) |
+
+A VM that somebody destroyed in Proxmox leaves a free number, so its server can be
+deleted at once, with the documented grants. If the number cannot be asked because
+Proxmox does not answer, the delete fails as for any other outage and can be
+repeated.
+
+If the number went to another VM that the token sees in another pool, the delete of the
+old server answers `404`. The next sync retires that row by the UUID.
 
 ## Orphan allocation safety and limits
 
@@ -230,6 +239,21 @@ there is no distributed PVE CAS claim.
 4. Resolve durable holder/seed/migration intent before retries. Re-run sync with a
    fresh invocation; failure state is invocation-local. A recovered known refresh
    preserves existing row IDs rather than resurrecting guessed deletions.
+
+### A VM the portal cannot see
+
+A `409` that says the platform cannot see the VM, a `provisionFailures` entry or a sync warning names a VM number. Look
+at that VMID in Proxmox as an administrator:
+
+- **It is the customer's VM, in the project's pool.** An ACL hides it, for example `NoAccess` for the portal's token on
+  `/vms/<id>`. Remove that ACL. The next sync and the delete then work as usual.
+- **It is the customer's VM, in another pool or in none.** Move it back to the project's pool.
+- **It is another guest that got the number of a deleted VM.** Give the portal's token `VM.Audit` on `/vms/<id>` for that
+  one guest and run a sync. It sees another SMBIOS UUID and retires the old row. Remove the ACL afterwards. If
+  the row has no `data.pveUUID`, there is nothing to compare: the row waits until the number is free. Do not give the token
+  `VM.Audit` on `/vms` itself, and do not remove a fence ACL of a pool.
+
+Tested against a fake Proxmox API with PostgreSQL. Not run on a lab.
 
 ### A volume row left marked as moving
 

@@ -311,7 +311,10 @@ func reconcileOneEgress(ctx context.Context, db *pgdoc.DB, a *audit.Service, ps 
 		return nil // another VM's policy took over this id since the list
 	}
 	vm, err := ps.ResolveVM(ctx, rec.ProjectID, rec.ServerID)
+	var unseen *pve.VMUnseenError
 	switch {
+	case errors.As(err, &unseen):
+		return nil // not read: nothing is changed on the word of an incomplete list
 	// Tested first: ErrBuilding wraps ErrNotInProject, and a create writes its record before its build gets its name.
 	case errors.Is(err, pve.ErrBuilding):
 		return nil

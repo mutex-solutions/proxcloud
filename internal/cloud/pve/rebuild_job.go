@@ -388,24 +388,18 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 		st.KeepStopped = false // never stop the next owner of this VMID
 		return next("donor-cleanup")
 	}
+	var unseen *VMUnseenError
+	if errors.As(err, &unseen) {
+		return ErrRebuildUnsettled // a census that omitted the VM is not a deletion receipt
+	}
 	if err != nil && !errors.Is(err, ErrNotInProject) {
 		if free, e := s.C.VMIDFree(ctx, st.VMID); e == nil && free {
 			return gone()
 		}
 		return err
 	}
-	if errors.Is(err, ErrNotInProject) {
-		return gone()
-	}
 	if vm == nil {
-		free, err := s.C.VMIDFree(ctx, st.VMID)
-		if err != nil {
-			return err
-		}
-		if free {
-			return gone()
-		}
-		return ErrRebuildUnsettled // a census that omitted the VM is not a deletion receipt
+		return gone()
 	}
 	if vm.NodeDown || vm.StatusErr != nil || vm.Lock != "" || !vm.PoweredOn() && vm.Status != "stopped" {
 		return ErrRebuildUnsettled

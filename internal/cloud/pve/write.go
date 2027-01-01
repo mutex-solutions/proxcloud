@@ -826,6 +826,7 @@ func sameVM(ctx context.Context, vm *ClusterResource, cfg VMConfig) error {
 // per-op ownership re-check (platform-is-the-PDP): a cached row names the vmid,
 // but the pool is re-verified against the live cluster before any mutation.
 // Under a ctx of BindVM the VM is also held to be the one the operation began with.
+// No VM and no error means that the VM is proved gone (VMGone), not only missing from the list.
 func (s *Service) ResolveVM(ctx context.Context, projectID, externalID string) (*ClusterResource, error) {
 	vmid, err := strconv.Atoi(externalID)
 	if err != nil {
@@ -890,13 +891,18 @@ func (s *Service) ResolveVM(ctx context.Context, projectID, externalID string) (
 			return r, nil
 		}
 	}
-	if b := boundTo(ctx, vmid); b != nil {
-		if b.requireUUID || ctx.Value(applianceIdentityKey{}) != nil {
-			return nil, conflictf("The server's VM is no longer visible; its deletion could not be verified")
-		}
+	b := boundTo(ctx, vmid)
+	if b != nil && (b.requireUUID || ctx.Value(applianceIdentityKey{}) != nil) {
+		return nil, conflictf("The server's VM is no longer visible; its deletion could not be verified")
+	}
+	// The caller archives the row and gives back what it held: a list that only hides the VM is no reason for that.
+	if err := s.VMGone(ctx, rows, vmid, ""); err != nil {
+		return nil, err
+	}
+	if b != nil {
 		b.gone = true
 	}
-	return nil, nil // vanished — caller archives the row
+	return nil, nil
 }
 
 // ReadServerData projects the node's current VM config and any available guest addresses.

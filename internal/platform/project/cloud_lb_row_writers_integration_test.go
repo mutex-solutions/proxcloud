@@ -5,6 +5,7 @@ package project
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -561,6 +562,82 @@ func TestLBReplaceKeepsTheOneThatServes(t *testing.T) {
 	defer mu.Unlock()
 	if !pairActive(lb) || lb.ReplaceFault != "" || len(there) != 2 || !there[0] || there[1] {
 		t.Fatalf("%s %q, fault %q; %s was there at the clones: %v", lb.Status, lb.StatusMessage, lb.ReplaceFault, serves, there)
+	}
+}
+
+// A replace takes no appliance that the token does not see for one that is gone: the row keeps naming it, so that a delete
+// still waits for it and the address is not given to another customer while it runs.
+func TestLBReplaceWaitsForAnApplianceOutOfSight(t *testing.T) {
+	ctx := context.Background()
+	defer func(d time.Duration) { lbListWait = d }(lbListWait)
+	lbListWait = time.Second
+	s := newLBBuildSite(t, 3, "net-1")
+	s.personLB(true)
+	lb := s.personLBUntil("the create", nil, pairActive)
+	old := lb.Appliances[0].ServerID
+	es, proj := s.site()
+	hide := func(id string) {
+		s.f.vm.Lock()
+		defer s.f.vm.Unlock()
+		s.f.hidden = id
+	}
+	move := func(pool string) {
+		s.f.vm.Lock()
+		defer s.f.vm.Unlock()
+		s.f.vms[old].pool = pool
+	}
+	kept := func(what string) {
+		t.Helper()
+		if err := s.h.pveDeleteLoadBalancer(ctx, es, proj, s.personRow()); !errors.Is(err, errLBUnseen) {
+			t.Fatalf("%s: the delete: %v", what, err)
+		}
+		held, err := s.h.publicIPs.ForServer(ctx, "svc", LBAddressOwner(lb.ID))
+		if err != nil || len(held) != 1 || len(s.f.built()) != 2 || s.f.clones != 2 {
+			t.Fatalf("%s: %v, addresses %+v, VMs %+v, %d clones", what, err, held, s.f.built(), s.f.clones)
+		}
+	}
+	for _, c := range []struct {
+		what     string
+		out, end func()
+	}{
+		{"hidden", func() { hide(old) }, func() { hide("") }},
+		{"in another pool", func() { move("elsewhere") }, func() { move("pc-p1") }},
+	} {
+		c.out()
+		if herr := s.replace(); herr != errLBUnseen {
+			t.Fatalf("%s: the replace: %+v", c.what, herr)
+		}
+		// It went out of sight after the replace had begun.
+		if why := s.h.lbReplaceStep(ctx, nil, es, proj, s.ps, s.personRow().ExternalID, old); !strings.Contains(why, "cannot see the VM of appliance "+old) {
+			t.Fatalf("%s: the step: %q", c.what, why)
+		}
+		row, err := lbOfRow(s.personRow())
+		if err != nil || len(row.Appliances) != 2 || row.Appliances[0].ServerID != old || row.ServerID != lb.ServerID || row.Replacing != "" {
+			t.Fatalf("%s: the row: %v, %+v", c.what, err, row)
+		}
+		kept(c.what)
+		c.end()
+	}
+
+	// Out of sight only once the switch away from it has begun: the row no longer lists it, and remembers it.
+	s.f.vm.Lock()
+	s.f.before = func(r *http.Request) bool {
+		if strings.Contains(r.URL.Path, "/qemu/"+old+"/agent/") {
+			hide(old)
+		}
+		return true
+	}
+	s.f.vm.Unlock()
+	if why := s.h.lbReplaceStep(ctx, nil, es, proj, s.ps, s.personRow().ExternalID, old); !strings.Contains(why, "could not be removed") {
+		t.Fatalf("hidden during the switch: %q", why)
+	}
+	kept("hidden during the switch")
+
+	s.f.vm.Lock()
+	s.f.before, s.f.hidden = nil, ""
+	s.f.vm.Unlock()
+	if err := s.h.pveDeleteLoadBalancer(ctx, es, proj, s.personRow()); err != nil || len(s.f.built()) != 0 {
+		t.Fatalf("the delete once it is seen: %v, VMs %+v", err, s.f.built())
 	}
 }
 

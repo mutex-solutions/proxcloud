@@ -1419,6 +1419,9 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 		} else if held {
 			return httpx.NewError(http.StatusConflict, http.StatusConflict, "This security group belongs to a Kubernetes cluster and is deleted with it")
 		}
+		if err := h.pveServersSeen(ctx, ps, es.ID, proj.ID); err != nil {
+			return pveVolumeErr(err)
+		}
 		// The service refuses (409) while a VM references the group, naming every one, or a rule of another group
 		// allows its members, under the lock an attach takes (pve.DeleteSecurityGroup). That lock is its first step:
 		// one that stays taken refused the delete before it read or wrote anything. A busy firewall may follow the

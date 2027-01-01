@@ -850,9 +850,10 @@ a cancelled one keeps the data, but the logins from before it have to be issued 
 namespace once, after the final charge, and goes on when the last one is gone. A teardown that ends with resources it could not delete
 leaves the project `DELETED` and on record, logged by the job at each run (`alert`
 `project_deletion_incomplete`): `DELETE /admin-api/v1/projects/{id}` runs it again.
-While an object store refuses to delete the project's buckets, the project stays `DELETE_IN_PROGRESS` and the job tries again.
+While an object store refuses to delete the project's buckets, or a Proxmox provider cannot remove the project's VMs or
+cannot see one of them, the project stays `DELETE_IN_PROGRESS` and the job tries again.
 The operator reads the reason per provider in `provisionFailures` (`GET /api/v1/admin/project/{id}`) and
-`provision_failures` (Admin API). It is gone once the buckets are.
+`provision_failures` (Admin API). It is gone once the buckets or VMs are.
 
 A customer's bills: `GET /api/v1/bill/{billingProfileId}` (list) and `GET /api/v1/bill/{billingProfileId}/{billId}`
 answer `sentAt`, the instant the bill was issued, and `dueAt`, the instant it is due (RFC 3339), on a `SENT` or `PAID`
@@ -1202,6 +1203,11 @@ removing protection and again before moving volumes. Before destroying the VM,
 it checks that the VM is still visible and that no data disk remains in its
 configuration. A late refusal can leave the VM stopped, with protection or
 backups already removed.
+
+The delete answers `409` and changes nothing while the platform cannot see the server's VM and its number is still in
+use. The operator has to check the permissions of the platform's Proxmox token
+([vm-inventory-safety.md](vm-inventory-safety.md#a-vm-the-portal-cannot-see)). A server whose VM is really gone is deleted
+as usual.
 
 **Delete only if the server has no backups.** Use
 `DELETE /api/v1/project/{id}/cloud/{resourceId}?type=SERVER&ifNoBackups=true`.
@@ -1770,7 +1776,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   one that holds the address last, and only while the other one is up to take the address. A delete answers `409` while
   it runs. Refused while the project is suspended, like any change, and refused with the reason, before anything is
   destroyed, when a new appliance could not be built: the flavor is not active, or the image or the public network is
-  not available. `replacing` goes when the replace ends, or at the next check of the load balancer after the portal
+  not available. Also `409`, with nothing changed, while the platform cannot see the VM of an appliance and its number is
+  still in use ([vm-inventory-safety.md](vm-inventory-safety.md#a-vm-the-portal-cannot-see)). `replacing` goes when the replace ends, or at the next check of the load balancer after the portal
   stopped in the middle of it. `replaceFault` then says why a replace stopped early, until the next one starts.
 - **`GET_HEALTH`** answers `result` (each member's state as HAProxy sees it, and for a UDP pool as the kernel's
   IPVS table holds it: `UP` in the table, `DOWN` taken out by its check; for a pair, the appliance holding the

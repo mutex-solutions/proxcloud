@@ -61,6 +61,7 @@ func TestCloudDeleteIfNoBackups(t *testing.T) {
 		deleteVolumes                                                                         bool
 		noInventory, multiProvider, noLock, vmMissing, vmReplaced, holdBackupLock, cancelLock bool
 		vmUUIDMissing, interruptedClaim, cancelAfterCommit                                    bool
+		vmHidden                                                                              bool // the VM runs and the token does not see it
 		activeTask, lateInventory                                                             string
 		visibility, disappear, destroyResult                                                  string
 		keepVolume                                                                            bool
@@ -170,6 +171,8 @@ func TestCloudDeleteIfNoBackups(t *testing.T) {
 		{name: "pending_migration", guard: true, row: `{"projectId":"p1","serviceId":"svc","externalId":"101","type":"SERVER","pendingMigration":"handover"}`, wantStatus: 409, noInventory: true},
 		{name: "failed_create_row", guard: true, row: `{"projectId":"p1","serviceId":"svc","externalId":"pc-build-test","type":"SERVER","data":{"server":{"status":"ERROR"}}}`, wantStatus: 409, noInventory: true},
 		{name: "missing_vm", guard: true, vmMissing: true, wantStatus: 503, noInventory: true},
+		{name: "hidden_vm", vmHidden: true, wantStatus: 409, noInventory: true, dataVolume: true},
+		{name: "hidden_vm_guarded", guard: true, vmHidden: true, wantStatus: 409, noInventory: true, dataVolume: true},
 		{name: "missing_vm_uuid", guard: true, vmUUIDMissing: true, wantStatus: 409, noInventory: true},
 		{name: "missing_cached_uuid", guard: true, row: `{"projectId":"p1","serviceId":"svc","externalId":"101","type":"SERVER"}`, wantStatus: 409, noInventory: true},
 		{name: "different_vm_uuid", guard: true, vmReplaced: true, wantStatus: 409, noInventory: true},
@@ -442,7 +445,7 @@ func TestCloudDeleteIfNoBackups(t *testing.T) {
 						vmListsAfterStop++
 					}
 					vanished := tc.disappear == "inventory" && inventoryRead || tc.disappear == "stop" && stopped || tc.disappear == "dispatch" && vmListsAfterStop >= 2
-					if tc.vmMissing || destroyed && !tc.keepVolume || vanished || r.URL.Query().Get("type") != "vm" {
+					if tc.vmMissing || tc.vmHidden || destroyed && !tc.keepVolume || vanished || r.URL.Query().Get("type") != "vm" {
 						fmt.Fprint(w, `{"data":[]}`)
 					} else if destroyed {
 						fmt.Fprint(w, `{"data":[`+holderRow+`]}`)
@@ -453,6 +456,13 @@ func TestCloudDeleteIfNoBackups(t *testing.T) {
 						}
 						fmt.Fprint(w, `{"data":[`+row+`]}`)
 					}
+				case "GET /api2/json/cluster/nextid":
+					if tc.vmMissing || destroyed {
+						fmt.Fprintf(w, `{"data":%q}`, r.URL.Query().Get("vmid"))
+						return
+					}
+					w.WriteHeader(http.StatusBadRequest)
+					fmt.Fprint(w, `{"errors":{"vmid":"VM 101 already exists"}}`)
 				case "GET " + p8VMPath + "/status/current":
 					status := "running"
 					if stopped {

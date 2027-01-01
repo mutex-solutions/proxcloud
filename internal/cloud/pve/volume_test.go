@@ -1,6 +1,7 @@
 package pve
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -131,7 +132,7 @@ func volCluster(t *testing.T, cfg101 string, writes map[string][]url.Values, ove
 			fmt.Fprint(w, `{"data":{"scsi0":"local-zfs:vm-103-disk-0,size=10G"}}`)
 		},
 		"GET /api2/json/cluster/nextid": func(w http.ResponseWriter, r *http.Request) {
-			fmt.Fprint(w, `{"data":"900"}`)
+			fmt.Fprintf(w, `{"data":%q}`, cmp.Or(r.URL.Query().Get("vmid"), "900"))
 		},
 		"GET /api2/json/nodes/pve2/qemu/900/config": func(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, `{"data":{"tags":"pc-holder;proxcloud"}}`)

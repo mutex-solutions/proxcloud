@@ -181,6 +181,9 @@ func TestAServersNumberThatWentToAClusterMachine(t *testing.T) {
 				}
 				return `{"data":{"status":"stopped","tags":"` + tags + `"}}`, true
 			}
+			if strings.HasPrefix(read, "/cluster/nextid") && *looks < look {
+				return `{"data":"301"}`, true // only asked when there is no VM yet
+			}
 			if read != vmList {
 				return "", false
 			}

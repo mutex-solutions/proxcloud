@@ -183,8 +183,8 @@ func TestOperatorDeleteNamesWhatItDeleted(t *testing.T) {
 	do("/admin/hmac-keys/" + id)
 	do("/admin/organizations/" + orgID + "/roles/" + roleID)
 
-	role := auditEvents(t, db, pgdoc.M{"resourceType": "ORGANIZATION"})[0]
-	if role.ResourceID != orgID || role.ResourceMetadata["roleId"] != roleID {
+	role := auditEvents(t, db, pgdoc.M{"resourceType": "ORGANIZATION_ROLE"})[0]
+	if role.ResourceID != roleID || role.ResourceMetadata["organizationId"] != orgID {
 		t.Errorf("a role: %+v", role)
 	}
 	events := auditEvents(t, db, pgdoc.M{"resourceType": "HMAC_KEY"})

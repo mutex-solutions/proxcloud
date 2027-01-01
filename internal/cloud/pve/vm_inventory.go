@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"reflect"
 	"slices"
@@ -282,7 +283,11 @@ func (s *Service) readVMInventory(ctx context.Context, project, typ string, samp
 		inv.configs[r.VMID] = cfg
 	}
 	if len(members) != 0 {
-		return bad(errors.New("pool contains a VM missing from the page"))
+		ids := []string{}
+		for _, id := range slices.Sorted(maps.Keys(members)) {
+			ids = append(ids, strconv.Itoa(id))
+		}
+		return bad(fmt.Errorf("pool %s contains a VM missing from the page: %s (the token has no VM.Audit on it, or Proxmox does not list it yet)", pool.PoolID, strings.Join(ids, ", ")))
 	}
 	return inv, nil
 }
@@ -651,29 +656,18 @@ func sameVMPool(a, b *PoolInfo) bool {
 	return slices.Equal(x, y)
 }
 
-// vmGone proves that the VM of a cached row is gone: no guest anywhere in the
-// cluster holds its VMID, or the guest that holds it is one the token reads and
-// has another SMBIOS UUID (Proxmox hands out the lowest free VMID, so a VM of
-// another project takes the number). A VMID held by a guest the token cannot
-// see keeps the row: a VM moved out of the project pool or hidden by an ACL is
-// still this portal's, and the token cannot tell it from a foreign guest. The
-// holder's config is read at each call, not from the pass's answers: a row is
-// archived on it.
+// vmGone is VMGone for a cached row, on the pass's own page.
 func (v *vmInventory) vmGone(ctx context.Context, typ string, id int, uuid string) error {
 	ext := strconv.Itoa(id)
-	if r := v.row(id); r != nil {
-		cfg, err := v.svc.inventoryCurrentConfig(freshReads(ctx), r.Node, id, "")
-		if now := vmConfigUUID(cfg); err != nil || r.Type != "qemu" || uuid == "" || now == "" || now == uuid {
-			return vmInventoryError(typ, ext, "VM exists outside the expected pool; owner transition needs operator reconciliation", err)
-		}
+	err := v.svc.VMGone(ctx, v.page, id, uuid)
+	var unseen *VMUnseenError
+	switch {
+	case err == nil:
 		return nil
-	}
-	free, err := v.svc.C.VMIDFree(ctx, id)
-	if err != nil {
+	case errors.Is(err, errVMListed):
+		return vmInventoryError(typ, ext, "VM exists outside the expected pool; owner transition needs operator reconciliation", err)
+	case !errors.As(err, &unseen):
 		return vmInventoryError(typ, ext, "cannot read whether the VMID is free", err)
-	}
-	if free {
-		return nil
 	}
 	// Name what the token is missing: its project pool, or this one VMID.
 	cause := v.svc.C.vmInventoryPermission(ctx, "/pool/"+v.pool.PoolID, "VM.Audit", true)
