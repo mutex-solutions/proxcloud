@@ -16,6 +16,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/ironic"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
@@ -300,7 +301,7 @@ func TestBareMetalHoldsABillingMove(t *testing.T) {
 	}
 	move := func(when, held string) {
 		t.Helper()
-		disable, err := f.h.HoldForOperatorMove(f.ctx, "p", "new", "org")
+		disable, err := f.h.HoldForOperatorMove(f.ctx, "p", &billing.BillingProfile{ID: "new", Status: billing.StatusNew})
 		if held == "" && (err != nil || !disable) || held != "" && (err == nil || !strings.Contains(err.Error(), held)) {
 			t.Fatalf("%s: disable %t, %v, want %q", when, disable, err, held)
 		}

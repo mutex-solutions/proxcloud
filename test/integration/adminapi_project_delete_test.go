@@ -18,6 +18,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/admin"
 	"github.com/mutex-solutions/proxcloud/internal/platform/adminapi"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
@@ -480,7 +481,7 @@ func TestConsoleProjectUpdateSeesWhatChangedMeanwhile(t *testing.T) {
 	mustInsert(t, e.db, "project", pgdoc.M{"_id": "p1", "name": "before", "status": project.StatusEnabled, "organizationId": "o1"})
 	var meanwhile func() error
 	h := admin.NewHandler(admin.NewRepo(e.db), nil, user.NewRepo(e.db), nil, nil, nil, nil, nil, nil, nil, "", "test-iss", "test-cid")
-	h.SetProjectCloudOps(&admin.ProjectCloudOps{HoldForMove: func(context.Context, string, string, string) (bool, error) { return false, meanwhile() }})
+	h.SetProjectCloudOps(&admin.ProjectCloudOps{HoldForMove: func(context.Context, string, *billing.BillingProfile) (bool, error) { return false, meanwhile() }})
 	r := chi.NewRouter()
 	h.Routes(r)
 	e.console = r

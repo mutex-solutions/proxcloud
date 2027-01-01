@@ -30,7 +30,6 @@ package admin
 import (
 	"context"
 	"encoding/json"
-	"maps"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -343,7 +342,8 @@ func (h *Handler) organizationCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 // organizationUpdate handles organization updates (ADMIN_ORGANIZATION_UPDATE): load the org (404 when absent),
-// set name/description/billingProfileId only when the request field is non-null, save, and return the dto.
+// write name/description/billingProfileId only when the request field is non-null, and return the dto. The other fields are
+// left as they are stored by now: a billing profile changed since the load must not come back without a settlement.
 func (h *Handler) organizationUpdate(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, orgUpdatePerm) {
 		return
@@ -354,27 +354,27 @@ func (h *Handler) organizationUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
-	org, err := h.repo.OrgFindByID(r.Context(), id)
+	before, err := h.repo.OrgFindByID(r.Context(), id)
 	if httpx.WriteError(w, err) {
 		return
 	}
-	if org == nil {
+	if before == nil {
 		httpx.WriteError(w, httpx.NotFound("Organization not found"))
 		return
 	}
-	before := maps.Clone(org)
+	set := pgdoc.M{}
 	if req.Name != nil {
-		if org["name"], err = httpx.Name(*req.Name); httpx.WriteError(w, err) {
+		if set["name"], err = httpx.Name(*req.Name); httpx.WriteError(w, err) {
 			return
 		}
 	}
 	if req.Description != nil {
-		org["description"] = *req.Description
+		set["description"] = *req.Description
 	}
 	if req.BillingProfileID != nil {
-		org["billingProfileId"] = *req.BillingProfileID
+		set["billingProfileId"] = *req.BillingProfileID
 	}
-	write := func(ctx context.Context) error { return h.repo.OrgReplace(ctx, id, org) }
+	write := func(ctx context.Context) error { return h.repo.orgs.Update(ctx, id, set) }
 	// A new billingProfileId moves every project that pays through the organization: settled on both profiles, with the hold
 	// a project move has (ProjectCloudOps.MoveOrganization).
 	if req.BillingProfileID != nil && h.projectCloud != nil && h.projectCloud.MoveOrganization != nil {
@@ -386,9 +386,16 @@ func (h *Handler) organizationUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// UPDATE ORGANIZATION: record a field-level diff of the before/after snapshots.
-	after, _ := h.repo.OrgFindByID(r.Context(), id)
+	after, err := h.repo.OrgFindByID(r.Context(), id)
+	if httpx.WriteError(w, err) {
+		return
+	}
+	if after == nil { // deleted meanwhile
+		httpx.WriteError(w, httpx.NotFound("Organization not found"))
+		return
+	}
 	audit.RecordSnapshots(r.Context(), before, after)
-	dto, err := h.orgToDto(r.Context(), org)
+	dto, err := h.orgToDto(r.Context(), after)
 	if httpx.WriteError(w, err) {
 		return
 	}

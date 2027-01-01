@@ -558,7 +558,10 @@ nothing accrues. That is what the charge does (`billingjob/stopped.go`):
   disabled in the same transaction. A project the hold disables is still charged up to the move on the
   profile left: it was being rated there until then. The Admin API's `POST /admin-api/v1/billing_profiles`
   with an `organization_id` re-points that organization at the `NEW` profile it makes, through the same
-  move; a refusal removes the new profile again.
+  move; a refusal removes the new profile again. A project that moves into the organization at the same time is either
+  settled with the others, or its move is refused with `409` because the payer changed: try it again. Two changes of one
+  organization's profile take turns, and each settles with the profile that the one before it left.
+  A change of an organization's name or description alone never writes the profile, so it cannot undo a move made at the same time.
 
 The same holds across a month boundary: a new month's bill is opened by the held passes too, so a
 profile suspended on the 31st and resumed on the 2nd starts the new month's items at the resume.
@@ -1191,6 +1194,8 @@ transaction's, so a settle retried after a failure cannot mint a second one. The
 scanner re-drives a deposit left `PROCESSING` for 20 minutes), sends a thank-you email, and best-
 effort settles the targeted bill, then re-reviews suspension. The settle does not end with the request. When the bill
 step fails or never runs, a repeated callback repeats it, and so does the scanner for a day while the bill is `SENT`.
+If the credit has been spent elsewhere, the bill stays `SENT` until there is enough credit or someone pays it another way.
+Retries still check the balance but no longer log insufficient credit as an error.
 
 Whichever path settles a payment (a deposit, an order or contract that no longer takes it, a card charge for a bill or
 for credit), a stored amount that is not above zero (zero, below zero or missing) settles nothing: no credit, nothing
@@ -1696,8 +1701,11 @@ The review runs before the paid-bill mail and does not end with the request. Eve
 each `SUSPENDED` profile that the job itself suspended, so a review that failed or never ran is made up within 30 minutes.
 A suspension by an operator in the console or through the Admin API (`suspendedBy` on the process) is left to the operator
 or to a payment. Only a payment that settles at that moment counts: the pass, a repeated callback, the scanner's repeat of a
-deposit's bill step and a charge refused as too small leave such a suspension as it is (`WithoutNewPayment`). The job writes
-only its own fields of a process, so a suspension that an operator makes while the job sends its warning keeps its mark.
+deposit's bill step and a charge refused as too small leave such a suspension as it is (`WithoutNewPayment`).
+If an operator suspends the profile during the warning, the job does not send a second suspension notice. If the operator
+suspends it again during a review, a cloud resume or the resume email, the process stays open for the next payment.
+The older review cannot reactivate the profile or close the new suspension. A pass that read the debt before the operator
+suspended the profile changes nothing either: the job suspends a profile only while it is still `ACTIVE`.
 
 A suspend, resume or activation applies to the projects the profile pays for: attached to it directly, or in an organization
 that references it with no profile of their own. The project's status moves first, on a fresh read, with a retry when another
@@ -1708,9 +1716,23 @@ long as the VMs take, and a member opening a project during it must find the pro
 never undoes the suspension: the profile stays `SUSPENDED`, and every `autoSuspensionJob` pass walks each `SUSPENDED` profile again,
 whatever suspended it and whether or not automatic suspension is on. A project an operator enables under a suspended profile is
 disabled again by that pass; to keep it up, resume the profile. The pass reads each profile again just before its walk, so one
-resumed while an earlier one is being walked is left alone.
+resumed while an earlier one is being walked is left alone. The walk asks the same for each project: one that another profile
+pays for by now, or whose profile is `ACTIVE` again, keeps running with its sandboxes. While a walk works on a project, a move of
+that project to another payer, or a new profile for its organization, answers `409`: try it again when the walk is done.
 
-**A resume brings back what a suspension paused, and nothing else.** PVE keeps no record of why a VM is paused, so the walk writes
+**A resume brings back what a suspension paused, and nothing else.** The walk checks the current payer before enabling each
+project and before resuming each VM. It enables a project only if billing allows it, but in a project that is already `ENABLED`
+only a `SUSPENDED` payer or an operator's disable keeps a VM paused. So an operator's enable also brings back the VMs of a
+project whose profile is `NEW` or `SKIP`, or that has none. Suspension and resume walks of billing and an operator's disable or
+enable take turns on each project across API replicas. A disable waits up to ten minutes for a walk that is at work on the
+project, then answers `409`: try it again. If a VM resume is already in flight, the new suspension or the disable waits for it
+and pauses that VM again. That holds too when the portal lost sight of the task (a failed poll, a restart): the walk asks PVE
+for a resume or a pause that is still running on a marked VM, waits up to two minutes for its end, and reads the VM again. One
+that runs longer, or a task list that PVE does not answer, is logged and left to the next pass. For a project that an operator
+disabled, every `autoSuspensionJob` pass pauses the marked VMs that still run, whatever the status of the profile; it deletes no
+sandboxes and resumes nothing there.
+
+PVE keeps no record of why a VM is paused, so the walk writes
 `pausedBySuspension` on the VM's `cloudResource` row before it pauses the VM, and the resume leg only touches marked rows: a VM
 stopped by a tenant, or paused by someone else, stays as it is, including one a member stopped while the project was held. The
 mark clears once a resume has read the VM as running or stopped on its node. A failed node read leaves the VM to the next pass,
@@ -1774,8 +1796,12 @@ project when nothing holds it any more: billing is unconfigured or the paying pr
 sets that flag, so the operator can keep it down past a resume.
 
 Moving a project to a `NEW` profile, or to an organization with no profile or a deleted one, disables it. The move is refused with
-a 409 while the project holds anything billing rates: a VM, a rented physical server (from its order to its return), volume, bucket, file share, public IP, image, Kubernetes cluster,
-managed database, or images in the container registry (as last measured, so for up to about an hour after the last delete).
+a 409 while the project holds anything billing rates, including a VM, a rented physical server (from its order to its return),
+volume, bucket, file share, public IP, image, Kubernetes cluster, managed database, sandbox, build, sandbox snapshot (including
+one kept for a paused sandbox), function (even when idle), or images in the container registry (as last measured, so for up to
+about an hour after the last delete). A move that overlaps a sandbox or function start can return 409 before the resource
+appears in the console. Builds and snapshots count from reservation. If the move disables the project first, the create
+checks the project again and refuses to start. A sandbox that has ended no longer counts, also while its row waits for the last charge.
 Storage counts because S3 keys already issued keep working while the project sits `DISABLED` and unrated. With
 billing unconfigured profiles stay `NEW` for good and nothing is rated, so none of this applies and the project stays as it is.
 A provider that has been removed has nothing left to ask, so only the project's rows count. A provider that is there and cannot

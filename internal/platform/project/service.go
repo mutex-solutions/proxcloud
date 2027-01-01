@@ -2,6 +2,7 @@ package project
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -321,11 +322,19 @@ func (s *Service) Rename(ctx context.Context, sub, id, name string) (*Project, e
 	return p, nil
 }
 
-// BillingAllowsEnabled reports whether nothing on the billing side holds the project DISABLED: billing is not configured, or the
-// profile that pays for it (its own, else the organization's) is ACTIVE.
+// BillingAllowsEnabled checks the current payer before a cloud resume. Even without automatic
+// billing, a manual suspension must not be undone by an older walk. Only a SUSPENDED payer holds a project that is
+// ENABLED: an operator can enable one whose payer is NEW, SKIP or missing, and its VMs come back with it.
 func (s *Service) BillingAllowsEnabled(ctx context.Context, p *Project) (bool, error) {
-	reason, _, err := s.BillingHold(ctx, p)
-	return err == nil && reason == "", err
+	reason, _, err := s.payerHold(ctx, p)
+	if err != nil || reason == ReasonBillingProfileSuspended {
+		return false, err
+	}
+	if reason == "" || p.IsEnabled() {
+		return true, nil
+	}
+	_, _, configured, err := s.billing.Configuration(ctx)
+	return !configured && err == nil, err
 }
 
 // BillingHold says what on the billing side holds a DISABLED project down: "" when nothing does (billing is not configured,
@@ -337,6 +346,10 @@ func (s *Service) BillingHold(ctx context.Context, p *Project) (reason, profileS
 	if err != nil || !configured {
 		return "", "", err
 	}
+	return s.payerHold(ctx, p)
+}
+
+func (s *Service) payerHold(ctx context.Context, p *Project) (reason, profileStatus string, err error) {
 	bpID := p.BillingProfileID
 	if bpID == "" {
 		o, err := s.orgRepo.FindByID(ctx, p.OrganizationID)
@@ -348,7 +361,7 @@ func (s *Service) BillingHold(ctx context.Context, p *Project) (reason, profileS
 		}
 		bpID = o.BillingProfileID
 	}
-	bp, err := s.billing.FindByID(ctx, bpID)
+	bp, err := s.billing.FindByIDReadOnly(ctx, bpID)
 	switch {
 	case err != nil:
 		return "", "", err
@@ -411,9 +424,16 @@ func (s *Service) SaveIfStatus(ctx context.Context, p *Project, expect string) (
 // ChangeBillingProfile attaches p.BillingProfileID, a profile of the organization p was read in, to the project. A status
 // change or a move to another organization that won meanwhile is a 409.
 func (s *Service) ChangeBillingProfile(ctx context.Context, p *Project, expect string) error {
-	ok, err := s.repo.ChangeBillingProfile(ctx, p, expect)
-	if err == nil && !ok {
-		err = errProjectChanged
+	// Under the organization's lock: a change of the organization's profile lists the projects that pay through it.
+	err := s.orgRepo.InOrganization(ctx, p.OrganizationID, func(ctx context.Context) error {
+		ok, err := s.repo.ChangeBillingProfile(ctx, p, expect)
+		if err == nil && !ok {
+			err = errProjectChanged
+		}
+		return err
+	})
+	if errors.Is(err, org.ErrNotFound) { // the project left it, and it was deleted
+		return errProjectChanged
 	}
 	return err
 }

@@ -651,12 +651,7 @@ func TestPromotionRedeemNeedsBillingProfileUpdate(t *testing.T) {
 	ctx := context.Background()
 	o := f.org("acme", map[string]string{"owner": rbac.RoleOwner, "admin": rbac.RoleAdmin, "mia": rbac.RoleMember})
 	f.person("stranger")
-	org0, err := f.orgs.FindByID(ctx, o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	org0.BillingProfileID = "bp-1"
-	if err := f.orgs.Save(ctx, org0); err != nil {
+	if err := f.orgs.Update(ctx, o, pgdoc.M{"billingProfileId": "bp-1"}); err != nil {
 		t.Fatal(err)
 	}
 	mustInsert(t, f.db, "billingProfile", pgdoc.M{"_id": "bp-1", "organizationId": o, "status": billing.StatusActive})

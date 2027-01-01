@@ -383,6 +383,12 @@ func (h *Handler) createSandboxResource(ctx context.Context, proj *Project, es *
 	if err := ss.CheckCapacity(ctx, spec, h.sandboxMaxMachines(ctx, es)); err != nil {
 		return nil, err
 	}
+	return h.withBillingAdmission(ctx, proj, func(locked context.Context) (*cloud.CloudResource, error) {
+		return h.startSandboxResource(locked, proj, es, ss, caller, spec)
+	})
+}
+
+func (h *Handler) startSandboxResource(ctx context.Context, proj *Project, es *externalservice.ExternalService, ss *sandbox.Service, caller, spec *sandbox.Spec) (*cloud.CloudResource, error) {
 	markCreateDispatch(ctx, es.ID, cloud.TypeSandbox, "")
 	owner, pinStore, err := h.prepareRuntimeCreate(ctx, proj, es, ss, spec)
 	caller.ID = spec.ID

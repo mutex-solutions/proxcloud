@@ -269,7 +269,7 @@ func (j *SuspensionJob) executeBillingProfile(ctx context.Context, global *prici
 	}
 	if proc == nil {
 		proc = j.createProcess(cfg, profile, baseCurrency, now)
-		if err := j.repo.SaveSuspensionProcess(ctx, proc); err != nil {
+		if ok, err := j.repo.openSuspension(ctx, proc); err != nil || !ok {
 			return false, err
 		}
 		// create → auditSystem(CREATE, ORGANIZATION).
@@ -278,7 +278,7 @@ func (j *SuspensionJob) executeBillingProfile(ctx context.Context, global *prici
 	// Before-suspension dunning: mark + send each not-yet-sent notification whose limit has been
 	// crossed (setSentAt/setBalance → save → notifyCustomerBeforeSuspension).
 	if n := pricing.MarkNotificationsToSend(cfg, proc.Notifications, dueAts, balance, now); n > 0 {
-		if err := j.repo.setSuspension(ctx, proc.ID, pgdoc.M{"notifications": proc.Notifications}); err != nil {
+		if ok, err := j.repo.setSuspension(ctx, proc, pgdoc.M{"notifications": proc.Notifications}); err != nil || !ok {
 			return false, err
 		}
 		template := "notify_customer_before_suspension" // DUE_DATE
@@ -296,10 +296,7 @@ func (j *SuspensionJob) executeBillingProfile(ctx context.Context, global *prici
 		})
 	}
 	if cfg.SuspendedAt != nil && suspensionEligible(profile, cfg, *cfg.SuspendedAt, balance, dueAts, now) {
-		if err := j.suspend(ctx, proc, profile, balance, baseCurrency); err != nil {
-			return false, err
-		}
-		return true, nil
+		return j.suspend(ctx, proc, profile, balance, baseCurrency)
 	}
 	return false, nil
 }
@@ -310,6 +307,12 @@ type ctxKeyNoNewPayment struct{}
 // a suspension that an operator made; only a payment ends one of those.
 func WithoutNewPayment(ctx context.Context) context.Context {
 	return context.WithValue(ctx, ctxKeyNoNewPayment{}, true)
+}
+
+// NoNewPayment reports whether this is a retry or review marked with WithoutNewPayment.
+func NoNewPayment(ctx context.Context) bool {
+	repeat, _ := ctx.Value(ctxKeyNoNewPayment{}).(bool)
+	return repeat
 }
 
 // ReviewBillingProfile reviews a billing profile: when a profile with an
@@ -348,15 +351,20 @@ func (j *SuspensionJob) ReviewBillingProfile(ctx context.Context, profile *Billi
 	if err != nil || proc == nil {
 		return err
 	}
-	if repeat, _ := ctx.Value(ctxKeyNoNewPayment{}).(bool); repeat && proc.Status == SuspensionSuspended && proc.SuspendedBy != "" {
+	if NoNewPayment(ctx) && proc.Status == SuspensionSuspended && proc.SuspendedBy != "" {
 		return nil
 	}
 	if proc.Status == SuspensionSuspended {
-		if err := j.resume(ctx, profile); err != nil {
+		if ok, err := j.repo.applySuspension(ctx, proc, profile, StatusActive); err != nil || !ok {
 			return err
 		}
+		resumeClouds(ctx, j.clouds, profile.ID, j.log)
+		j.log.Info("resumed billing profile (auto)", "id", profile.ID)
+		notify(ctx, j.notifier, "notify_customer_is_resumed", profile, map[string]any{
+			"fullName": profileFullName(profile),
+		})
 	}
-	if err := j.repo.setSuspension(ctx, proc.ID, pgdoc.M{"status": SuspensionResolved}); err != nil {
+	if ok, err := j.repo.setSuspension(ctx, proc, pgdoc.M{"status": SuspensionResolved}); err != nil || !ok {
 		return err
 	}
 	// reviewBillingProfile → auditSystem(UNSUSPEND, ORGANIZATION, {billingProfile}).
@@ -383,18 +391,10 @@ func (j *SuspensionJob) createProcess(cfg *pricing.BillingAutomaticSuspensionCon
 	}
 }
 
-// suspend flips the process → SUSPENDED and the profile → SUSPENDED status
-// (the billing-level part of suspendBillingProfile), then runs the live cloud suspend through CloudSuspender (nil-safe). The
-// saves come first: a member opening a project the walk has just disabled must find the profile SUSPENDED, and a save failing
-// with projects already down would leave them down with nothing to retry. Failing here leaves nothing touched, and the next pass
-// carries on from whichever process status was saved.
-func (j *SuspensionJob) suspend(ctx context.Context, proc *SuspensionProcess, profile *BillingProfile, balance decimal.Decimal, currency string) error {
-	if err := j.repo.setSuspension(ctx, proc.ID, pgdoc.M{"status": SuspensionSuspended}); err != nil {
-		return err
-	}
-	profile.Status = StatusSuspended
-	if err := j.repo.setFields(ctx, profile, pgdoc.M{"status": profile.Status}); err != nil {
-		return err
+// Commit both statuses first: a member opening a project the walk has disabled must find the profile SUSPENDED.
+func (j *SuspensionJob) suspend(ctx context.Context, proc *SuspensionProcess, profile *BillingProfile, balance decimal.Decimal, currency string) (bool, error) {
+	if ok, err := j.repo.applySuspension(ctx, proc, profile, StatusSuspended); err != nil || !ok {
+		return false, err
 	}
 	suspendClouds(ctx, j.repo, j.clouds, profile.ID, j.log)
 	j.log.Info("suspended billing profile (auto)", "id", profile.ID)
@@ -403,22 +403,5 @@ func (j *SuspensionJob) suspend(ctx context.Context, proc *SuspensionProcess, pr
 	})
 	// suspend → auditSystem(SUSPEND, ORGANIZATION, {billingProfile, balance}).
 	j.auditEvent(audit.ActionSuspend, proc.ID, profile, map[string]any{"balance": balance.StringFixed(2)})
-	return nil
-}
-
-// resume flips the profile → ACTIVE (the billing-level part of unsuspendBillingProfile).
-// The live cloud resume runs through CloudSuspender (nil-safe).
-func (j *SuspensionJob) resume(ctx context.Context, profile *BillingProfile) error {
-	profile.Status = StatusActive
-	if err := j.repo.setFields(ctx, profile, pgdoc.M{"status": profile.Status}); err != nil {
-		return err
-	}
-	// unsuspendBillingProfile: status flip first, then the live cloud resume (UNPAUSE +
-	// project ENABLED), best-effort.
-	resumeClouds(ctx, j.clouds, profile.ID, j.log)
-	j.log.Info("resumed billing profile (auto)", "id", profile.ID)
-	notify(ctx, j.notifier, "notify_customer_is_resumed", profile, map[string]any{
-		"fullName": profileFullName(profile),
-	})
-	return nil
+	return true, nil
 }

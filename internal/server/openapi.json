@@ -10373,7 +10373,7 @@
      "401": {"$ref": "#/components/responses/Unauthorized"},
      "403": {"$ref": "#/components/responses/Error"},
      "404": {"$ref": "#/components/responses/Error", "description": "The project was not found, or the billing profile does not exist or belongs to another organization."},
-     "409": {"$ref": "#/components/responses/Error", "description": "Project deletion, a concurrent change, or billable resources prevent moving to the requested profile."},
+     "409": {"$ref": "#/components/responses/Error", "description": "Project deletion, a concurrent change, or billable resources prevent moving to the requested profile. Billable resources include sandboxes, builds, sandbox snapshots and functions."},
      "503": {"$ref": "#/components/responses/Error"},
      "default": {"$ref": "#/components/responses/Error"}
     },
@@ -13023,6 +13023,7 @@
      "401": {
       "$ref": "#/components/responses/Unauthorized"
      },
+     "409": {"$ref": "#/components/responses/Error", "description": "A concurrent change prevents the move, or, with billing configured, billable resources prevent moving to an organization with a NEW or missing billing profile. Billable resources include sandboxes, builds, sandbox snapshots and functions."},
      "default": {
       "$ref": "#/components/responses/Error"
      }

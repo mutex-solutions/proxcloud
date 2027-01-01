@@ -342,6 +342,9 @@ func TestTemplateCopyNeedsBothKeysButRunDoesNot(t *testing.T) {
 	ss := sandbox.NewWithAPI(api, cfg, "svc")
 	h.sandboxFor = func(*externalservice.ExternalService) (*sandbox.Service, error) { return ss, nil }
 	caller := &e2bCaller{proj: &Project{ID: "p", Status: StatusEnabled}, es: &externalservice.ExternalService{ID: "svc"}, ss: ss}
+	if err := h.sbTemplates.DB().C("project").Upsert(ctx, "p", caller.proj); err != nil { // a build start reads it again
+		t.Fatal(err)
+	}
 	doc := &sandboxTemplateDoc{ID: "app", Name: "app", ProjectID: "p", ServiceID: "svc", UploadKey: "test", Builds: []templateBuild{{BuildID: "build", Status: sandbox.BuildWaiting}}}
 	if err := h.sbTemplates.Upsert(ctx, doc.ID, doc); err != nil {
 		t.Fatal(err)

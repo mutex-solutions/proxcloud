@@ -56,18 +56,38 @@ func (r *Repo) AllSuspensionsByBillingProfile(ctx context.Context, bpID string) 
 	return findTyped[SuspensionProcess](ctx, r.suspensions, pgdoc.M{"billingProfileId": bpID})
 }
 
-// markSuspensions marks every open process of the profile as suspended by source, not by the job. An older release can have
-// left more than one.
-func (r *Repo) markSuspensions(ctx context.Context, bpID, source string) error {
-	_, err := r.suspensions.SetFields(ctx, pgdoc.M{"billingProfileId": bpID, "status": pgdoc.M{"$in": []string{SuspensionInProgress, SuspensionSuspended}}},
-		pgdoc.M{"status": SuspensionSuspended, "suspendedBy": source, "updatedAt": time.Now().UTC()}, nil)
-	return err
+// lockStatus locks the profile's row until the transaction ends and answers its status now. An operator's suspension and the
+// job's own both take it first, so the job never acts on a profile that an operator has suspended since the job read it.
+func (r *Repo) lockStatus(ctx context.Context, bpID string) (string, error) {
+	var bp BillingProfile
+	_, err := r.profiles.GetForUpdate(ctx, bpID, &bp)
+	return bp.Status, err
 }
 
-// resolveSuspensions ends every SUSPENDED process of the profile.
-func (r *Repo) resolveSuspensions(ctx context.Context, bpID string) error {
-	_, err := r.suspensions.SetFields(ctx, pgdoc.M{"billingProfileId": bpID, "status": SuspensionSuspended},
-		pgdoc.M{"status": SuspensionResolved, "updatedAt": time.Now().UTC()}, nil)
+// operatorSuspension updates the same rows in the same order as applySuspension. Older releases could
+// leave several open processes, so mark all of them on suspend and end all suspended ones on resume.
+func (r *Repo) operatorSuspension(ctx context.Context, bp *BillingProfile, status, source string) error {
+	if err := r.suspensions.Ensure(ctx); err != nil {
+		return err
+	}
+	filter := pgdoc.M{"billingProfileId": bp.ID, "status": SuspensionSuspended}
+	set := pgdoc.M{"status": SuspensionResolved, "updatedAt": time.Now().UTC()}
+	if status == StatusSuspended {
+		filter["status"] = pgdoc.M{"$in": []string{SuspensionInProgress, SuspensionSuspended}}
+		set["status"], set["suspendedBy"] = SuspensionSuspended, source
+	}
+	err := r.profiles.DB().WithTx(ctx, func(tc context.Context) error {
+		if _, err := r.lockStatus(tc, bp.ID); err != nil {
+			return err
+		}
+		if _, err := r.suspensions.SetFields(tc, filter, set, nil); err != nil {
+			return err
+		}
+		return r.setFields(tc, bp, pgdoc.M{"status": status})
+	})
+	if err == nil {
+		bp.Status = status
+	}
 	return err
 }
 
@@ -83,10 +103,58 @@ func (r *Repo) SaveSuspensionProcess(ctx context.Context, sp *SuspensionProcess)
 	return nil
 }
 
-// setSuspension writes the named fields of a process and no other: an operator can mark it (markSuspensions) while the
-// job, which read it before, sends a mail.
-func (r *Repo) setSuspension(ctx context.Context, id string, set pgdoc.M) error {
-	set["updatedAt"] = time.Now().UTC()
-	_, err := r.suspensions.SetByID(ctx, id, set, nil)
-	return err
+// openSuspension is SaveSuspensionProcess while the profile is still ACTIVE. Without a process an operator's suspension has
+// nothing to mark, and one opened after it would be the job's own, which the next pass ends.
+func (r *Repo) openSuspension(ctx context.Context, sp *SuspensionProcess) (opened bool, err error) {
+	if err := r.suspensions.Ensure(ctx); err != nil {
+		return false, err
+	}
+	err = r.profiles.DB().WithTx(ctx, func(tc context.Context) error {
+		status, err := r.lockStatus(tc, sp.BillingProfileID)
+		if err != nil || status != StatusActive {
+			return err
+		}
+		opened = true
+		return r.SaveSuspensionProcess(tc, sp)
+	})
+	return opened, err
+}
+
+// applySuspension claims the process the job reviewed and changes the profile in the same transaction.
+// Only an ACTIVE profile is suspended. A resume keeps the process open through the cloud walk and mail, so an operator can
+// mark it again.
+func (r *Repo) applySuspension(ctx context.Context, sp *SuspensionProcess, bp *BillingProfile, status string) (bool, error) {
+	var claimed bool
+	err := r.profiles.DB().WithTx(ctx, func(tc context.Context) error {
+		now, err := r.lockStatus(tc, bp.ID)
+		if err != nil || status == StatusSuspended && now != StatusActive {
+			return err
+		}
+		ok, err := r.setSuspension(tc, sp, pgdoc.M{"status": SuspensionSuspended})
+		if err != nil || !ok {
+			return err
+		}
+		claimed = true
+		return r.setFields(tc, bp, pgdoc.M{"status": status})
+	})
+	if err == nil && claimed {
+		bp.Status = status
+	}
+	return claimed, err
+}
+
+// setSuspension updates only the process the job reviewed. During a warning or resume an operator can suspend
+// the profile again, even with the same status and suspendedBy. operatorSuspension changes updatedAt in that case too.
+func (r *Repo) setSuspension(ctx context.Context, sp *SuspensionProcess, set pgdoc.M) (bool, error) {
+	filter := pgdoc.M{"_id": sp.ID, "status": sp.Status, "updatedAt": nil}
+	if sp.UpdatedAt != nil {
+		filter["updatedAt"] = *sp.UpdatedAt
+	}
+	now := time.Now().UTC()
+	set["updatedAt"] = now
+	ok, err := r.suspensions.SetFieldsOne(ctx, filter, set, nil)
+	if ok {
+		sp.UpdatedAt = &now // a warning and a suspension can fall in the same pass
+	}
+	return ok, err
 }

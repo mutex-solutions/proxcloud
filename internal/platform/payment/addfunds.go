@@ -171,8 +171,8 @@ func grossOrZero(d *decimal.Decimal) decimal.Decimal {
 	return *d
 }
 
-// SetBillPayer wires the pay-bill leg (when the deposit targeted a specific bill —
-// the freshly-minted credit settles it). Nil → no-op.
+// SetBillPayer wires PayBillWithCredits for a deposit targeting a bill. On success it also reviews
+// suspension before sending the bill-paid email. Nil skips the bill payment.
 func (s *AddFundsService) SetBillPayer(f func(ctx context.Context, profile *billing.BillingProfile, billID string) error) {
 	s.billPayer = f
 }
@@ -584,7 +584,12 @@ func (s *AddFundsService) afterDeposit(ctx context.Context, profile *billing.Bil
 	}
 	s.billing.ActivateOnPayment(ctx, profile.ID, billing.SourceDeposit)
 	if txn.BillID != "" && s.billPayer != nil {
-		if err := s.billPayer(ctx, profile, txn.BillID); err != nil && !errors.Is(err, billing.ErrBillAlreadyPaid) {
+		switch err := s.billPayer(ctx, profile, txn.BillID); {
+		case err == nil:
+			return // PayBillWithCredits reviewed this payment before the mail. A later suspension must stand.
+		case errors.Is(err, billing.ErrBillAlreadyPaid), billing.NoNewPayment(ctx) && errors.Is(err, billing.ErrNotEnoughCredit):
+			// The bill was paid or the credit was spent elsewhere before the retry.
+		default:
 			slog.Error("payment: the bill of a deposit could not be paid from its credit", "txn", txn.ID, "bill", txn.BillID, "err", err)
 		}
 	}

@@ -612,6 +612,11 @@ only to a caller with `billing_profile:read` in that organization. Everybody els
 `currency`: enough to tell whether the profile is suspended. `unpaidBills` of `GET /project/{id}/resource/count` is `0` there
 for a caller without `billing_profile:read_invoices` in that organization. Before v0.20.0 both answered every member of the project.
 
+With billing configured, `POST /api/v1/project/{id}/billing/{billingProfileId}` and `PUT /api/v1/project/{id}/organization`
+return `409` if a project with billable resources would move to a `NEW` profile or an organization without a billing profile.
+This includes sandboxes, builds, sandbox snapshots and functions. While a create or a suspension works on the project, or when
+the billing profile of the target organization changes during the move, the move can also return `409`; try it again later. [Billing](billing.md#10-suspension-lifecycle-dunning) describes the move rules.
+
 ### Creating a resource once: `Idempotency-Key`
 
 `POST /api/v1/project/{id}/cloud` (every resource type) takes an optional request header `Idempotency-Key`: 1 to

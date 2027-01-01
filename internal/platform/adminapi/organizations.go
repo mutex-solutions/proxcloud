@@ -147,7 +147,7 @@ func (h *Handler) orgCreate(w http.ResponseWriter, r *http.Request) {
 	if req.BillingProfileID != "" && !h.billingProfileKnown(w, r, req.BillingProfileID) {
 		return
 	}
-	o := &org.Organization{Name: name, Description: req.Description, CustomInfo: map[string]any{}}
+	o := &org.Organization{Name: name, Description: req.Description, BillingProfileID: req.BillingProfileID, CustomInfo: map[string]any{}}
 	saved, err := h.orgs.Insert(r.Context(), o)
 	if err != nil {
 		badRequest(w, err.Error())
@@ -155,13 +155,6 @@ func (h *Handler) orgCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.OwnerSub != "" {
 		_, _ = h.orgs.AddMember(r.Context(), saved.ID, req.OwnerSub, "OWNER")
-	}
-	if req.BillingProfileID != "" {
-		saved.BillingProfileID = req.BillingProfileID
-		if err := h.orgs.Save(r.Context(), saved); err != nil {
-			badRequest(w, err.Error())
-			return
-		}
 	}
 	h.logAdmin(r, audit.ActionCreate, "ORGANIZATION", saved.ID, saved.Name)
 	writeEntity(w, h.mapOrg(r, saved))
@@ -182,6 +175,7 @@ func (h *Handler) orgUpdate(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &req) {
 		return
 	}
+	set := pgdoc.M{}
 	if req.Name != nil {
 		if strings.TrimSpace(*req.Name) == "" {
 			badRequest(w, "name is required")
@@ -191,17 +185,20 @@ func (h *Handler) orgUpdate(w http.ResponseWriter, r *http.Request) {
 			badRequest(w, err.Error())
 			return
 		}
+		set["name"] = o.Name
 	}
 	if req.Description != nil {
 		o.Description = *req.Description
+		set["description"] = o.Description
 	}
 	if req.BillingProfileID != nil {
 		if *req.BillingProfileID != "" && !h.billingProfileKnown(w, r, *req.BillingProfileID) {
 			return
 		}
 		o.BillingProfileID = *req.BillingProfileID
+		set["billingProfileId"] = o.BillingProfileID
 	}
-	if err := h.saveOrganization(r.Context(), o, req.BillingProfileID != nil); err != nil {
+	if err := h.saveOrganization(r.Context(), o.ID, set); err != nil {
 		saveOrganizationErr(w, err)
 		return
 	}
@@ -391,15 +388,16 @@ func (h *Handler) ownerCount(r *http.Request, orgID string) int {
 	return n
 }
 
-// saveOrganization writes o. With newProfile, o.BillingProfileID is the profile it pays with from now on: that moves every
+// saveOrganization writes the fields in set. A billingProfileId is the profile it pays with from now on: that moves every
 // project of the organization with no profile of its own, settled on both profiles, with the hold a project move has
 // (project.Handler.MoveOrganizationBilling).
-func (h *Handler) saveOrganization(ctx context.Context, o *org.Organization, newProfile bool) error {
-	write := func(ctx context.Context) error { return h.orgs.Save(ctx, o) }
-	if !newProfile || h.moveOrganization == nil {
+func (h *Handler) saveOrganization(ctx context.Context, id string, set pgdoc.M) error {
+	write := func(ctx context.Context) error { return h.orgs.Update(ctx, id, set) }
+	profileID, moves := set["billingProfileId"].(string)
+	if !moves || h.moveOrganization == nil {
 		return write(ctx)
 	}
-	return h.moveOrganization(ctx, o.ID, o.BillingProfileID, write)
+	return h.moveOrganization(ctx, id, profileID, write)
 }
 
 // saveOrganizationErr writes an error of saveOrganization. The move's refusals (409 while a project holds something billable,

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -259,7 +260,8 @@ func TestMoveOntoWhatCannotPayHoldsOrRefuses(t *testing.T) {
 			}
 		})
 	}
-	for _, rowType := range []string{cloud.TypeBucket, cloud.TypeVolume, cloud.TypeFloatingIP, cloud.TypeShare, cloud.TypeImage, cloud.TypeServer} {
+	for _, rowType := range []string{cloud.TypeBucket, cloud.TypeVolume, cloud.TypeFloatingIP, cloud.TypeShare, cloud.TypeImage, cloud.TypeServer,
+		cloud.TypeSandbox, cloud.TypeSandboxSnapshot, cloud.TypeFunction} {
 		t.Run("refused while it holds "+rowType, func(t *testing.T) {
 			f.seed(t, pgdoc.M{"status": project.StatusEnabled})
 			hold(t, rowType)
@@ -272,6 +274,22 @@ func TestMoveOntoWhatCannotPayHoldsOrRefuses(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a reserved build or snapshot holds the move before its billing row exists", func(t *testing.T) {
+		f.seed(t, pgdoc.M{"status": project.StatusEnabled})
+		templates := f.db.C("sandbox_templates")
+		f.h.SetSandboxTemplates(templates)
+		for _, tc := range []struct {
+			kind, status string
+			want         int
+		}{{"", "building", 409}, {"snapshot", "ready", 409}, {"", "ready", 200}} {
+			if err := templates.Upsert(t.Context(), "template", pgdoc.M{"projectId": "p1", "kind": tc.kind, "builds": []pgdoc.M{{"status": tc.status}}}); err != nil {
+				t.Fatal(err)
+			}
+			if code, body := f.do(http.MethodPost, "/project/p1/billing/bp-new-o1", ""); code != tc.want {
+				t.Fatalf("%s %s: %d %s", tc.kind, tc.status, code, body)
+			}
+		}
+	})
 	t.Run("a DISABLED project cannot park what it holds either", func(t *testing.T) {
 		f.seed(t, pgdoc.M{"status": project.StatusDisabled, "billingProfileId": "bp-cur"})
 		hold(t, cloud.TypeBucket)
@@ -685,7 +703,7 @@ func TestAdminWritesLeaveTheStatusAlone(t *testing.T) {
 	repo := project.NewRepo(db)
 	const iss, cid = "test-iss", "test-cid"
 	h := admin.NewHandler(admin.NewRepo(db), nil, nil, nil, nil, nil, nil, nil, nil, nil, "", iss, cid)
-	h.SetProjectCloudOps(&admin.ProjectCloudOps{PauseServers: func(context.Context, string, bool) error { return nil }})
+	h.SetProjectCloudOps(&admin.ProjectCloudOps{PauseServers: func(context.Context, string, bool, bool) error { return nil }})
 	router := chi.NewRouter()
 	h.Routes(router)
 	do := func(method, path, body string) int {
@@ -763,5 +781,163 @@ func TestConditionalWriteHasOneWinner(t *testing.T) {
 		if wins.Load() != 1 {
 			t.Fatalf("run %d: %d winners", i, wins.Load())
 		}
+	}
+}
+
+// An organization loses its billing profile while a project with a sandbox moves into it. Whichever commits first, the project
+// never ends ENABLED with nobody to pay: the move finds the new payer, or the organization's change finds the project.
+func TestProjectArrivalAndOrganizationPayerChange(t *testing.T) {
+	f := newSuspendedFixture(t)
+	mustInsert(t, f.db, "billingProfile", pgdoc.M{"_id": "bp-o6", "organizationId": "o6", "status": billing.StatusActive})
+	mustInsert(t, f.db, "organization", pgdoc.M{"_id": "o6", "name": "o6", "billingProfileId": "bp-o6"})
+	mustInsert(t, f.db, "organization_members", pgdoc.M{"organizationId": "o6", "sub": suspendedSub, "roles": []string{"OWNER"}})
+	clearProfile := func() error {
+		return f.h.MoveOrganizationBilling(context.Background(), "o6", "", func(ctx context.Context) error {
+			_, err := f.db.C("organization").SetByID(ctx, "o6", pgdoc.M{"billingProfileId": ""}, nil)
+			return err
+		})
+	}
+	for name, move := range map[string]func(project.BillingMover) (int, string){
+		"client": func(mover project.BillingMover) (int, string) {
+			f.h.SetBillingMover(mover)
+			return f.do(http.MethodPut, "/project/p1/organization", `{"organizationId":"o6"}`)
+		},
+		"operator": func(mover project.BillingMover) (int, string) {
+			return f.operatorUpdate(mover, `{"name":"p","organizationId":"o6"}`)
+		},
+	} {
+		start := func(t *testing.T) {
+			f.seed(t, pgdoc.M{"status": project.StatusEnabled})
+			mustInsert(t, f.db, "cloudResource", pgdoc.M{"_id": "r1", "projectId": "p1", "serviceId": "dns", "externalId": "r1", "type": cloud.TypeSandbox})
+			if _, err := f.db.C("organization").SetByID(t.Context(), "o6", pgdoc.M{"billingProfileId": "bp-o6"}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Run(name+": the payer goes first", func(t *testing.T) {
+			start(t)
+			code, body := move(func(ctx context.Context, _ string, write func(context.Context) error) error {
+				if err := clearProfile(); err != nil { // after the hold, before the write
+					return err
+				}
+				return write(ctx)
+			})
+			if p := f.stored(t); code != http.StatusConflict || p.OrganizationID != "o1" || p.Status != project.StatusEnabled {
+				t.Fatalf("%d %s, %+v", code, body, p)
+			}
+		})
+		t.Run(name+": the project goes first", func(t *testing.T) {
+			start(t)
+			cleared := make(chan error, 1)
+			code, body := move(func(ctx context.Context, _ string, write func(context.Context) error) error {
+				return f.db.WithTx(ctx, func(ctx context.Context) error {
+					if err := write(ctx); err != nil {
+						return err
+					}
+					go func() { cleared <- clearProfile() }()
+					return untilOneWaits(f.db, func() bool { return len(cleared) > 0 })
+				})
+			})
+			if code != http.StatusOK {
+				t.Fatalf("%d %s", code, body)
+			}
+			var refused *httpx.HTTPError
+			if err := <-cleared; !errors.As(err, &refused) || refused.Status != http.StatusConflict {
+				t.Fatalf("the organization lost its payer under a project with a sandbox: %v", err)
+			}
+		})
+	}
+}
+
+// The target organization pays with a NEW profile, with an ACTIVE one while the hold is decided, and with the NEW one again at
+// the write. The hold must be decided on the payer that the write is compared with.
+func TestOperatorMoveDecidesOnOnePayer(t *testing.T) {
+	f := newSuspendedFixture(t)
+	f.seed(t, pgdoc.M{"status": project.StatusEnabled})
+	mustInsert(t, f.db, "cloudResource", pgdoc.M{"_id": "r1", "projectId": "p1", "serviceId": "dns", "externalId": "r1", "type": cloud.TypeSandbox, "data": pgdoc.M{"status": "RUNNING"}})
+	pay := func(profile string) {
+		t.Helper()
+		if ok, err := f.db.C("organization").SetByID(t.Context(), "o2", pgdoc.M{"billingProfileId": profile}, nil); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+	}
+	mustInsert(t, f.db, "billingProfile", pgdoc.M{"_id": "bp-o2", "organizationId": "o2", "status": billing.StatusActive})
+	code, body := f.operatorUpdateWith(&admin.ProjectCloudOps{HoldForMove: func(ctx context.Context, id string, next *billing.BillingProfile) (bool, error) {
+		pay("bp-o2")
+		defer pay("bp-new")
+		return f.h.HoldForOperatorMove(ctx, id, next)
+	}}, `{"name":"p","organizationId":"o2"}`)
+	if p := f.stored(t); code != http.StatusConflict || p.OrganizationID != "o1" || p.Status != project.StatusEnabled {
+		t.Fatalf("a project with a sandbox moved to a payer that cannot pay: %d %s, %+v", code, body, p)
+	}
+}
+
+// An operator disabled the project, which deleted its last sandbox. The row stays for the charge, and nothing syncs or archives
+// it while the project is DISABLED: it must not hold the move, and the move must not take it away.
+func TestEndedSandboxHoldsNoMove(t *testing.T) {
+	f := newSuspendedFixture(t)
+	for status, want := range map[string]int{"RUNNING": http.StatusConflict, "DELETED": http.StatusOK} {
+		f.seed(t, pgdoc.M{"status": project.StatusDisabled, "disabledByOperator": true})
+		mustInsert(t, f.db, "cloudResource", pgdoc.M{"_id": "r1", "projectId": "p1", "serviceId": "dns", "externalId": "r1", "type": cloud.TypeSandbox,
+			"data": pgdoc.M{"status": status, "runningSince": "2026-10-10T08:00:00Z", "endedAt": "2026-10-10T09:00:00Z"}})
+		if code, body := f.operatorUpdate(nil, `{"name":"p","organizationId":"o2"}`); code != want {
+			t.Errorf("%s: %d %s, want %d", status, code, body, want)
+		}
+		if ok, err := f.db.C("cloudResource").Exists(t.Context(), pgdoc.M{"_id": "r1"}); err != nil || !ok {
+			t.Errorf("%s: the row is gone: %v", status, err)
+		}
+	}
+}
+
+// operatorUpdate is the operator console's PUT of p1.
+func (f *suspendedFixture) operatorUpdate(mover project.BillingMover, body string) (int, string) {
+	return f.operatorUpdateWith(&admin.ProjectCloudOps{HoldForMove: f.h.HoldForOperatorMove, BillingMove: mover}, body)
+}
+
+func (f *suspendedFixture) operatorUpdateWith(ops *admin.ProjectCloudOps, body string) (int, string) {
+	h := admin.NewHandler(admin.NewRepo(f.db), nil, nil, nil, nil, billing.NewRepo(f.db), nil, nil, nil, nil, "", "test-iss", "test-cid")
+	h.SetProjectCloudOps(ops)
+	r := chi.NewRouter()
+	h.Routes(r)
+	req := httptest.NewRequest(http.MethodPut, "/admin/project/p1", strings.NewReader(body))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "admin-sub", Issuer: "test-iss", Azp: "test-cid"})))
+	return w.Code, w.Body.String()
+}
+
+// untilOneWaits returns once a statement waits for a lock. A call that ended instead did not wait.
+func untilOneWaits(db *pgdoc.DB, ended func() bool) error {
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		var waiting int
+		if err := db.Pool.QueryRow(context.Background(), `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+			return err
+		}
+		if waiting > 0 {
+			return nil
+		}
+		if ended() || time.Now().After(deadline) {
+			return errors.New("the other call did not wait")
+		}
+	}
+}
+
+// An operator renames a project while a create or a suspension walk holds its payer: a rename moves nothing and goes through.
+func TestRenameWhileThePayerIsHeld(t *testing.T) {
+	f := newSuspendedFixture(t)
+	f.seed(t, pgdoc.M{"status": project.StatusEnabled, "billingProfileId": "bp-cur"})
+	if err := project.WithPayerKept(t.Context(), f.db, "p1", func(context.Context) error {
+		for body, want := range map[string]int{
+			`{"name":"renamed","organizationId":"o1","billingProfileId":"bp-cur"}`:    http.StatusOK,
+			`{"name":"renamed","organizationId":"o1","billingProfileId":"bp-active"}`: http.StatusConflict,
+		} {
+			if code, answer := f.operatorUpdate(nil, body); code != want {
+				t.Errorf("%s: %d %s, want %d", body, code, answer, want)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if p := f.stored(t); p.Name != "renamed" || p.BillingProfileID != "bp-cur" {
+		t.Fatalf("%+v", p)
 	}
 }

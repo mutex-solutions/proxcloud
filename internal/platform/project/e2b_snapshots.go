@@ -1144,9 +1144,27 @@ func (h *Handler) startSavedReady(ctx context.Context, c *e2bCaller, saved map[s
 		return "", nil, err
 	}
 
+	row, err := h.withBillingAdmission(ctx, c.proj, func(locked context.Context) (*cloud.CloudResource, error) {
+		return h.startSavedResource(locked, c, saved, id, image, shutdown)
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	if err := h.e2bWaitReady(ctx, c, row); err != nil {
+		h.cleanupFailedStartup(ctx, c, row)
+		return "", nil, e2bStatusErr{http.StatusServiceUnavailable, "the sandbox did not start in time"}
+	}
+	if err := startupResponseAlive(ctx, row.Data); err != nil {
+		h.cleanupFailedStartup(ctx, c, row)
+		return "", nil, err
+	}
+	return id, row, nil
+}
+
+func (h *Handler) startSavedResource(ctx context.Context, c *e2bCaller, saved map[string]any, id, image string, shutdown time.Time) (*cloud.CloudResource, error) {
 	q := c.es.SandboxProjectQuota(c.proj.Quota)
 	if err := h.withSandboxStart(ctx, c.es.ID, func(tc context.Context) error { return c.ss.ResumeSandbox(tc, c.proj.ID, saved, image, shutdown, &q) }); err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	now := time.Now().UTC()
 	// A new billing row: the old one (DELETED at the pause) is archived, and the charge rates archived rows to their end.
@@ -1168,17 +1186,8 @@ func (h *Handler) startSavedReady(ctx context.Context, c *e2bCaller, saved map[s
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		_ = c.ss.DeleteSandbox(cleanup, c.proj.ID, id)
 		cancel()
-		return "", nil, err
 	}
-	if err := h.e2bWaitReady(ctx, c, row); err != nil {
-		h.cleanupFailedStartup(ctx, c, row)
-		return "", nil, e2bStatusErr{http.StatusServiceUnavailable, "the sandbox did not start in time"}
-	}
-	if err := startupResponseAlive(ctx, row.Data); err != nil {
-		h.cleanupFailedStartup(ctx, c, row)
-		return "", nil, err
-	}
-	return id, row, nil
+	return row, err
 }
 
 // resumePaused brings a paused sandbox back under its id and returns its E2B Sandbox. It passes the usage gate first:

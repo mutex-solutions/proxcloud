@@ -788,13 +788,9 @@ func (h *Handler) changeBillingProfile(w http.ResponseWriter, r *http.Request) {
 	// Nothing here enables a project: this is a member's action. A DISABLED one comes up when its profile activates, or on the
 	// next open once it is on a profile that pays.
 	expect := proj.Status
-	if err := h.holdForProfile(r.Context(), proj, target); err != nil {
-		h.fail(w, err)
-		return
-	}
 	was := proj.BillingProfileID
-	proj.BillingProfileID = target.ID
-	if err := h.moveBilling(r.Context(), proj.ID, func(ctx context.Context) error {
+	if err := h.moveBilling(r.Context(), proj, target, func(ctx context.Context) error {
+		proj.BillingProfileID = target.ID
 		return h.svc.ChangeBillingProfile(ctx, proj, expect)
 	}); err != nil {
 		h.fail(w, err)
@@ -840,6 +836,9 @@ func (h *Handler) holdForProfile(ctx context.Context, proj *Project, target *bil
 var billableRows = []struct{ rowType, what string }{
 	{cloud.TypeKubernetesCluster, "a Kubernetes cluster"},
 	{cloud.TypeDatabaseCluster, "a managed database"},
+	{cloud.TypeSandbox, "a sandbox or build"},
+	{cloud.TypeSandboxSnapshot, "a sandbox snapshot"},
+	{cloud.TypeFunction, "a function"},
 	{cloud.TypeServer, "a server"},
 	{cloud.TypeBaremetalServer, "a rented physical server"},
 	{cloud.TypeVolume, "a volume"},
@@ -879,9 +878,30 @@ func (h *Handler) billableResource(ctx context.Context, proj *Project) (string, 
 		if err != nil {
 			return "", err
 		}
-		// A project that emptied its registry keeps the row, which bills nothing for the time since.
-		if slices.ContainsFunc(rows, func(r cloud.CloudResource) bool { return r.Type != cloud.TypeRegistry || registryUsedBytes(&r) > 0 }) {
+		if slices.ContainsFunc(rows, func(r cloud.CloudResource) bool {
+			switch r.Type {
+			case cloud.TypeRegistry: // a project that emptied its registry keeps the row, which bills nothing for the time since
+				return registryUsedBytes(&r) > 0
+			case cloud.TypeSandbox: // the row of one that ended stays for its last charge, in a DISABLED project until it is enabled
+				return r.Data["status"] != sandbox.StatusDeleted
+			}
+			return true
+		}) {
 			return b.what, nil
+		}
+	}
+	if h.sbTemplates != nil {
+		// A build reserves its worker before launch. A snapshot can outlive the source sandbox
+		// and becomes ready before the sync writes its storage row.
+		reserved, err := h.sbTemplates.Exists(ctx, pgdoc.M{"projectId": proj.ID, "$or": []pgdoc.M{
+			{"builds.0.import": nil, "builds": pgdoc.M{"$elemMatch": pgdoc.M{"status": sandbox.BuildBuilding}}},
+			{"kind": "snapshot", "builds": pgdoc.M{"$elemMatch": pgdoc.M{"status": sandbox.BuildReady}}},
+		}})
+		if err != nil {
+			return "", err
+		}
+		if reserved {
+			return "a sandbox build or snapshot", nil
 		}
 	}
 	if h.metalRentals != nil { // a rental gets its row at its delivery, and the machine runs on the project's network before that
@@ -932,11 +952,11 @@ func billableUnknown(proj *Project, serviceID string, cause error) error {
 		"A provider of this project cannot be reached, so what the project holds there is not known. Try again later")
 }
 
-// HoldForOperatorMove is the hold on an operator's move of an ENABLED or DISABLED project (own profile and organization as they
-// will be afterwards): what the client paths apply through holdForProfile, without their refusals about leaving a profile, which
+// HoldForOperatorMove is the hold on an operator's move of an ENABLED or DISABLED project to next, the profile that GuardPayer
+// read (nil = none): what the client paths apply through holdForProfile, without their refusals about leaving a profile, which
 // are the operator's to overrule. True means the move has to disable the project. A move that leaves the paying profile as it is
 // holds nothing.
-func (h *Handler) HoldForOperatorMove(ctx context.Context, projectID, ownProfileID, organizationID string) (bool, error) {
+func (h *Handler) HoldForOperatorMove(ctx context.Context, projectID string, next *billing.BillingProfile) (bool, error) {
 	proj, err := h.svc.GetProjectByID(ctx, projectID)
 	if err != nil {
 		return false, err
@@ -946,10 +966,6 @@ func (h *Handler) HoldForOperatorMove(ctx context.Context, projectID, ownProfile
 		return false, nil
 	}
 	cur, err := h.paidByProfile(ctx, proj)
-	if err != nil {
-		return false, err
-	}
-	next, err := h.paidByProfile(ctx, &Project{BillingProfileID: ownProfileID, OrganizationID: organizationID})
 	if err != nil {
 		return false, err
 	}
@@ -1258,12 +1274,11 @@ func (h *Handler) updateOrganization(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	expect := proj.Status
-	var next *billing.BillingProfile // stays nil for an organization with no profile, or a deleted one
-	if target.BillingProfileID != "" {
-		if next, err = h.billing.FindByID(r.Context(), target.BillingProfileID); err != nil {
-			h.fail(w, err)
-			return
-		}
+	// nil for an organization with no profile, or a deleted one
+	next, guard, err := GuardPayer(r.Context(), h.svc.repo.col.DB(), h.svc.orgRepo, "", target.ID)
+	if err != nil {
+		h.fail(w, err)
+		return
 	}
 	if next != nil {
 		if err := profileValidForChanging(r.Context(), bal, next, now); err != nil {
@@ -1271,16 +1286,14 @@ func (h *Handler) updateOrganization(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := h.holdForProfile(r.Context(), proj, next); err != nil {
-		h.fail(w, err)
-		return
-	}
 	// The memberships move with it: only members of the target organization stay (MoveToOrganization). The
 	// billing mover bills the source up to the move and starts the target there, in the same transaction.
 	before := *proj
-	if err := h.moveBilling(r.Context(), proj.ID, func(ctx context.Context) error {
-		_, err := h.svc.MoveToOrganization(ctx, proj, target.ID, u.Sub, expect)
-		return err
+	if err := h.moveBilling(r.Context(), proj, next, func(ctx context.Context) error {
+		return guard(ctx, func(ctx context.Context) error {
+			_, err := h.svc.MoveToOrganization(ctx, proj, target.ID, u.Sub, expect)
+			return err
+		}, before.OrganizationID)
 	}); err != nil {
 		h.fail(w, err)
 		return
