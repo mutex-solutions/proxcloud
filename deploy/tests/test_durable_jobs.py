@@ -10,6 +10,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -64,6 +65,26 @@ def migration(mode="retain"):
 
 
 class ChartTests(unittest.TestCase):
+    def test_rollback_runbook_renders_before_stopping_and_reuses_options(self):
+        docs = (CHART / "README.md").read_text().split("### Going back from 0.20.0", 1)[1].replace("\\\n", " ")
+        preflight, restore = docs.split("kubectl -n proxcloud scale deploy/proxcloud-api", 1)
+        template = shlex.split(next(line for line in preflight.splitlines() if line.startswith("helm template ")))
+        upgrade = shlex.split(next(line for line in restore.splitlines() if line.startswith("helm upgrade ")))
+        self.assertEqual([arg for arg in template[2:] if arg not in ("--is-upgrade", ">/dev/null")], upgrade[2:])
+        self.assertIn("--is-upgrade", template)
+        # The current chart shares the previous chart's guard against upgrades without explicit migration values.
+        with tempfile.TemporaryDirectory() as directory:
+            old = Path(directory) / "old.yaml"
+            old.write_text("api: {encryptionKey: validation-only}\npostgresql: {auth: {password: validation-only}}\n")
+            evidence = Path(directory) / "migration-values.yaml"
+            evidence.write_text(yaml.safe_dump({"jobsMigration": migration("cutover")}))
+            replacements = {"$previous_chart": str(CHART), "$previous_values": str(old), evidence.name: str(evidence)}
+            result = run([replacements.get(arg, arg) for arg in template if arg != ">/dev/null"])
+            self.assertEqual(result.returncode, 0, result.stderr)
+        env = api_env(doc for doc in yaml.safe_load_all(result.stdout) if doc)
+        self.assertNotIn("PROXCLOUD_JOBS_SCHEDULER_ENABLED", env)
+        self.assertEqual(env["PROXCLOUD_JOBS_MAINTENANCE_ENABLED"]["value"], "false")
+
     def test_default_broker_absent_primary_only(self):
         docs = render()
         env = api_env(docs)

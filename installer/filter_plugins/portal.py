@@ -102,6 +102,9 @@ def _vault_problem(values, keycloak):
             path, own = posixpath.normpath(mount["mountPath"]) + "/", "/etc/proxcloud/vault-native/"
             if mount["name"] == "vault-native-tls" or path.startswith(own) or own.startswith(path):
                 return ".api.extraVolumeMounts must not cover the Vault listener's TLS files"
+        if not any(row["name"] == "PROXCLOUD_PLATFORM_ENABLED" and row.get("value", "").lower() == "true"
+                   for row in api.get("extraEnv", [])):
+            return '.api.vaultNative needs PROXCLOUD_PLATFORM_ENABLED with value: "true" in api.extraEnv'
     vault = values.get("keycloakConfigCli", {}).get("vault", {})
     hosts = vault.get("hosts")
     if hosts:

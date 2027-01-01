@@ -204,7 +204,36 @@ class SandboxEntryBootTests(unittest.TestCase):
         configure = tasks[names.index("Configure the VM")]
         self.assertLess(names.index("Configure the VM"), names.index("Start the VM"))
         self.assertEqual(configure["when"], "pc_vm_config.json.data.ciuser is not defined")
-        self.assertIn("combine(vm.extra | default({}))", configure["block"][0]["pinned_uri"]["body"])
+        post = next(t for t in configure["block"] if t["name"] == "Set the configuration")
+        self.assertIn("combine(vm.extra | default({}))", post["pinned_uri"]["body"])
+
+    def test_clone_does_not_configure_an_existing_vm_outside_its_pool(self):
+        loader = DataLoader()
+        tasks = loader.load_from_file(str(PLAYBOOKS / "tasks/clone-vm.yml"))
+        names = [t["name"] for t in tasks]
+        guard = names.index("Refuse a VM ID that another VM has")
+        self.assertLess(guard, names.index("Configure the VM"))
+        for vmid, allowed in ((41, False), (42, True)):
+            variables = {"vm": {"name": "pc-entry", "node": "pve1", "vmid": 42},
+                         "pc_vm_config": {"json": {"data": {"name": "pc-entry"}}},
+                         "pc_vm_pool": {"json": {"data": {"members": [{"type": "qemu", "node": "pve1", "vmid": vmid}]}}}}
+            templar = Templar(loader=loader, variables=variables)
+            checks = tasks[guard]["ansible.builtin.assert"]["that"]
+            self.assertEqual(all(templar.template("{{ %s }}" % check) for check in checks), allowed)
+
+    def test_boot_disk_grows_before_cloud_init_marks_the_vm_configured(self):
+        loader = DataLoader()
+        tasks = loader.load_from_file(str(PLAYBOOKS / "tasks/clone-vm.yml"))
+        block = next(t["block"] for t in tasks if t["name"] == "Configure the VM")
+        names = [t["name"] for t in block]
+        self.assertLess(names.index("Resize the boot disk"), names.index("Wait for the resize"))
+        self.assertLess(names.index("Wait for the resize"), names.index("Set the configuration"))
+        resize = block[names.index("Resize the boot disk")]
+        for size, grows in (("5120M", True), ("60G", False), ("1T", False)):
+            variables = {**resize["vars"], "vm": {"disk": 60},
+                         "pc_vm_config": {"json": {"data": {"scsi0": f"store:vm-42-disk-0,size={size}"}}}}
+            templar = Templar(loader=loader, variables=variables)
+            self.assertEqual(templar.template("{{ %s }}" % resize["when"]), grows, size)
 
 
 class UpdateCheckNoticeTests(unittest.TestCase):

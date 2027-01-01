@@ -47,7 +47,7 @@
       loop: [zones, vnets]
       register: pc_sdn
     # The portal creates the default zone with the first tenant network, after stage 60: a first install skips the
-    # cluster and says so, and a re-run of this stage (or of make install) builds it.
+    # cluster and says so. Stage 56 also skips; stage 60 can still register the Proxmox provider.
     - name: Find the zone
       ansible.builtin.set_fact:
         pc_sbx_zone: "{{ pc_sdn.results[0].json.data | selectattr('zone', 'eq', pc_sandbox_zone) | list }}"
@@ -58,8 +58,8 @@
           ansible.builtin.debug:
             msg: >-
               SKIPPED: EVPN zone {{ pc_sandbox_zone }} does not exist yet. Create a tenant network once (the portal
-              creates the zone), or set sandbox.network.zone to an existing EVPN zone no tenant uses, then run stage
-              55 again.
+              creates the zone), or set sandbox.network.zone to an existing EVPN zone no tenant uses, then rerun
+              stages 55, 56 and 60.
         - name: Remember the skip
           ansible.builtin.set_fact: {pc_sbx_skip: true}
         - name: Stop here

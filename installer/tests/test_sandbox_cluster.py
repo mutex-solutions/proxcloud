@@ -116,6 +116,22 @@ class SandboxClusterTests(unittest.TestCase):
             self.assertTrue(fits(v, groups["sandbox-system"], True, selector, tolerations), "no node for the controller: no sandbox starts")
             self.assertFalse(fits(v, groups["sandbox"], True, selector, tolerations), "the controller may land beside tenant code")
 
+    def test_edge_waits_for_the_sandbox_network(self):
+        loader = DataLoader()
+        plays = loader.load_from_file(str(PLAYBOOKS / "56-sandbox-edge.yml"))
+        site = loader.load_from_file(str(PLAYBOOKS / "site.yml"))
+        self.assertEqual([p["import_playbook"] for p in site][-3:],
+                         ["55-sandbox-registry.yml", "56-sandbox-edge.yml", "60-register.yml"])
+        for skipped in (True, None):  # Stage 55 set the fact, or found the zone and did not set it.
+            variables = {"pc_sandbox_edge_on": True, "pc": {"sandbox": {
+                "entry": {"public": {"bridge": "vmbr0"}}, "powerdns": {"api_url": "https://dns.example.org"}}},
+                "hostvars": {"localhost": {"pc_sbx_skip": True} if skipped else {}}}
+            templar = Templar(loader=loader, variables=variables)
+            for play in plays:
+                with self.subTest(skipped=skipped, play=play["name"]):
+                    stop = next(t for t in play["tasks"] if t.get("ansible.builtin.meta") == "end_play")
+                    self.assertEqual(templar.template("{{ %s }}" % stop["when"]), bool(skipped))
+
     def test_stage_counts_both_groups(self):
         # Both groups take addresses from sandbox.network.nodes, and the IPv6 check counts every Node: on a site that had
         # no system group its machines join during this stage, so the stage checks the range for both and waits for both.

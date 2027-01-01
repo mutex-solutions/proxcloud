@@ -32,6 +32,7 @@ class PVE:
         self.roles = {k: set(v) for k, v in BUILTIN.items()}
         self.users, self.groups, self.pools, self.acl = {}, {}, [], []  # users: id → token names; groups: id → members
         self.mappings = []
+        self.fail_token = None
         self.stores = [{"storage": "local", "type": "dir", "content": "iso,import", "path": "/var/lib/vz"},
                        {"storage": "local-zfs", "type": "zfspool", "content": "images"}]
         self.log = []  # (write, could the portal token create a token for each service user afterwards)
@@ -114,8 +115,11 @@ def serve(pve):
             u = urlparse(self.path)
             path = u.path.removeprefix("/api2/json/")
             flat = lambda s: {k: v[0] for k, v in parse_qs(s).items()}  # noqa: E731
+            status = 200
             try:
-                if self.command == "GET":
+                if self.command == "POST" and path == pve.fail_token:
+                    status, data = 503, None
+                elif self.command == "GET":
                     data = pve.get(path, flat(u.query))
                 else:
                     data = pve.write(self.command, path, flat(self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()))
@@ -125,7 +129,7 @@ def serve(pve):
                 self.wfile.write(repr(e).encode())
                 return
             body = json.dumps({"data": data}).encode()
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -179,6 +183,27 @@ class IdentityMigration(unittest.TestCase):
             self.assertFalse(pve.can_mint(TOKEN, user), user)
         # A cluster token's pool rows pass on Pool.Allocate and the role's own privileges (PVE::API2::ACL).
         self.assertLessEqual({"Pool.Allocate"} | pve.roles["ProxCloudCAPI"], pve.privs(TOKEN, "/pool/pc-p1"))
+
+    def test_partial_mint_keeps_the_one_time_secrets_for_retry(self):
+        pve = PVE()
+        pve.fail_token = "access/users/capmox@pve/token/capi"
+        result = stage10(pve, self.site)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(pve.users[PORTAL], ["platform"])
+        self.assertEqual(pve.users["capmox@pve"], [])
+        generated = Path(self.site) / "generated"
+        for name in ("platform", "packer"):
+            token = generated / f"token-{name}"
+            self.assertEqual(token.read_text(), "secret\n")
+            self.assertEqual(token.stat().st_mode & 0o777, 0o600)
+        self.assertFalse((generated / "token-capi").exists())
+
+        pve.fail_token = None
+        result = stage10(pve, self.site)
+        self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr)
+        self.assertEqual(pve.users[PORTAL], ["platform"])
+        self.assertEqual(pve.users["capmox@pve"], ["capi"])
+        self.narrow(pve)
 
     def test_new_site_then_an_older_one(self):
         pve = PVE()

@@ -673,6 +673,19 @@ class ComposeFileTests(unittest.TestCase):
             "traefik:v3.7.23", "postgres:17.12-alpine", "quay.io/keycloak/keycloak:26.8.4",
             "docker.io/adorsys/keycloak-config-cli:6.5.1-26.5.5"})
 
+    def test_keycloak_init_leaves_password_quoting_to_psql(self):
+        with tempfile.TemporaryDirectory() as directory:
+            psql = Path(directory) / "psql"
+            psql.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\nexec /bin/cat\n")
+            psql.chmod(0o700)
+            password = "example'password"
+            result = subprocess.run(["/bin/sh", COMPOSE / "postgres-init/10-keycloak.sh"],
+                                    env={"PATH": directory, "POSTGRES_USER": "proxcloud", "POSTGRES_DB": "proxcloud",
+                                         "KEYCLOAK_DB_PASSWORD": password}, capture_output=True, text=True, check=True)
+        self.assertNotIn(password, result.stdout)
+        self.assertIn("\\getenv pw KEYCLOAK_DB_PASSWORD\n", result.stdout)
+        self.assertIn("CREATE ROLE keycloak LOGIN PASSWORD :'pw';", result.stdout)
+
     def test_every_install_path_runs_the_same_keycloak(self):
         # The chart's values.yaml counts: without a tag there the subchart runs the older version it was released with.
         image = r"(?m)^    image: quay\.io/keycloak/keycloak:(\S+)$"
@@ -1851,6 +1864,15 @@ class ScriptRealRunTests(unittest.TestCase):
                                 cwd=install.dir, capture_output=True, text=True, timeout=60, env=shell)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)["services"]["api"]["environment"]
+
+    def test_postgres_password_stays_out_of_the_api_url(self):
+        install = self.installed()
+        env = install.dir / ".env"
+        password = "path/with#reserved"
+        env.write_text(re.sub(r"(?m)^PG_PASSWORD=.*$", f"PG_PASSWORD='{password}'", env.read_text()))
+        api = self.compose_api_env(install)
+        self.assertEqual(api["PROXCLOUD_DB_URL"], "postgres://proxcloud@postgres:5432/proxcloud?sslmode=disable")
+        self.assertEqual(api["PGPASSWORD"], password)
 
     def test_the_vm_catalog_mode_comes_from_env(self):
         # The three optional .env keys reach the API (docs/template-updates.md, 2a); a shell variable does not.

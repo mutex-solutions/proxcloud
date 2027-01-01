@@ -38,15 +38,42 @@
   pinned_uri: {url: "{{ pc_api }}/nodes/{{ vm.node }}/qemu/{{ vm.vmid }}/config"}
   register: pc_vm_config
 
-- name: Refuse a known VM ID that another VM has
-  when: vm.exists | default(false)
+- name: Check the pool for an existing VM not already checked by the caller
+  when: pc_vm_state.status == 200 and not (vm.exists | default(false))
+  pinned_uri:
+    url: "{{ pc_api }}/pools/{{ vm.pool | default(pc.pve.system_pool) }}"
+  register: pc_vm_pool
+
+- name: Refuse a VM ID that another VM has
   ansible.builtin.assert:
-    that: pc_vm_config.json.data.name | default('') == vm.name
-    fail_msg: "VM {{ vm.vmid }} on {{ vm.node }} is named {{ pc_vm_config.json.data.name | default('nothing') }}, not {{ vm.name }}. It was not changed: rename it if it is that VM, else choose another VM ID."
+    that:
+      - pc_vm_config.json.data.name | default('') == vm.name
+      - not (pc_vm_config.json.data.template | default(false) | bool)
+      - >-
+        pc_vm_pool is skipped or
+        pc_vm_pool.json.data.members | selectattr('type', 'eq', 'qemu') | selectattr('node', 'eq', vm.node)
+        | map(attribute='vmid') | map('int') | select('eq', vm.vmid | int) | list | length == 1
+    fail_msg: "VM {{ vm.vmid }} on {{ vm.node }} is not the expected {{ vm.name }} in the installer pool. It was not changed."
 
 - name: Configure the VM
   when: pc_vm_config.json.data.ciuser is not defined
   block:
+    # Write ciuser last. A retry after the resize can finish configuring without resizing again.
+    - name: Resize the boot disk
+      vars:
+        disk_size: "{{ pc_vm_config.json.data.scsi0.split(',')[1:] | select('match', '^size=') | first | replace('size=', '') }}"
+      when: disk_size | human_to_bytes < vm.disk | int * 1024 ** 3
+      pinned_uri:
+        url: "{{ pc_api }}/nodes/{{ vm.node }}/qemu/{{ vm.vmid }}/resize"
+        method: PUT
+        body_format: form-urlencoded
+        body: {disk: scsi0, size: "{{ vm.disk }}G"}
+      changed_when: true
+      register: pc_resize
+    - name: Wait for the resize
+      when: pc_resize is changed
+      ansible.builtin.include_tasks: pve-wait.yml
+      vars: {wait_upid: "{{ pc_resize.json.data }}"}
     - name: Set the configuration
       pinned_uri:
         url: "{{ pc_api }}/nodes/{{ vm.node }}/qemu/{{ vm.vmid }}/config"
@@ -73,17 +100,6 @@
     - name: Wait for the configuration
       ansible.builtin.include_tasks: pve-wait.yml
       vars: {wait_upid: "{{ pc_vm_set.json.data }}"}
-    - name: Resize the boot disk
-      pinned_uri:
-        url: "{{ pc_api }}/nodes/{{ vm.node }}/qemu/{{ vm.vmid }}/resize"
-        method: PUT
-        body_format: form-urlencoded
-        body: {disk: scsi0, size: "{{ vm.disk }}G"}
-      changed_when: true
-      register: pc_resize
-    - name: Wait for the resize
-      ansible.builtin.include_tasks: pve-wait.yml
-      vars: {wait_upid: "{{ pc_resize.json.data }}"}
 
 - name: Read the VM status
   pinned_uri: {url: "{{ pc_api }}/nodes/{{ vm.node }}/qemu/{{ vm.vmid }}/status/current"}
