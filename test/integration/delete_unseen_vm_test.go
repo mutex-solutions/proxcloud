@@ -65,6 +65,10 @@ func TestDeleteOfAServerTheTokenCannotSee(t *testing.T) {
 			t.Errorf("%s of a hidden VM: %d %s, wrote %v", action, code, body, w)
 		}
 	}
+	// An image of it looks the server up by itself.
+	if code, body := g.do(http.MethodPost, "/project/p1/cloud", `{"serviceId":"pve","region":"r1","type":"IMAGE","data":{"name":"img","serverId":"srv"}}`); code != http.StatusConflict || !strings.Contains(body, "cannot see the VM") || len(g.wrote()) != 0 {
+		t.Errorf("image of a hidden VM: %d %s", code, body)
+	}
 	// Its network and its security group may be in use by the VM, which the token cannot tell.
 	mustInsert(t, g.db, "cloudResource", pgdoc.M{"_id": "net", "serviceId": "pve", "projectId": "p1", "region": "r1", "type": cloud.TypeNetwork,
 		"externalId": "vother", "data": pgdoc.M{"network": pgdoc.M{"name": "n"}}})

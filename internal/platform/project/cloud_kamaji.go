@@ -339,6 +339,7 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.failKubeconfig(w, cr, err)
 			return true
 		}
+		w.Header().Set("Cache-Control", "no-store")
 		httpx.OK(w, map[string]any{"result": map[string]any{"kubeconfig": string(kc)}})
 		return true
 

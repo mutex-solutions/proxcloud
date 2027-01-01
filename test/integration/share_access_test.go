@@ -24,6 +24,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
@@ -114,6 +115,10 @@ func (n *exportNAS) serve(t *testing.T, projectID string) string {
 				if n.noExport {
 					result = []any{}
 				}
+			case "user.create":
+				result = map[string]any{"id": 21, "uid": 3021}
+			case "sharing.smb.create":
+				result = map[string]any{"id": 12}
 			case "sharing.nfs.create":
 				result = map[string]any{"id": 11}
 			case "filesystem.setperm":
@@ -203,6 +208,27 @@ func TestShareQuotaSerializesCreatesAndResizes(t *testing.T) {
 	}
 	if accepted != 1 {
 		t.Fatalf("accepted %d orders of 6 GiB under a 10 GiB quota, want 1", accepted)
+	}
+}
+
+// The password of an SMB share is in the answer to its create and nowhere else, so nothing may keep that answer.
+func TestShareCreateAnswerIsNotCached(t *testing.T) {
+	f := newSbxFixture(t, nil)
+	f.h.SetSDNLock(lock.New(f.db))
+	nas := &exportNAS{}
+	mustInsert(t, f.db, "externalService", pgdoc.M{"_id": "nas", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
+		"config": pgdoc.M{"provider": "truenas", "apiUrl": nas.serve(t, "pa"), "username": "u", "insecureTls": true, "parentDataset": "tank/shares"},
+		"secret": pgdoc.M{"apiKey": "k"}})
+	if _, err := f.db.C("project").SetByID(t.Context(), "pa", pgdoc.M{"services": []pgdoc.M{{"serviceId": "nas", "provider": "truenas"}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	mustInsert(t, f.db, "cloudResource", pgdoc.M{"_id": "network", "projectId": "pa", "type": cloud.TypeNetwork, "data": pgdoc.M{"network": pgdoc.M{"cidr": "192.0.2.0/24"}}})
+	req := httptest.NewRequest(http.MethodPost, "/project/pa/cloud", strings.NewReader(`{"type":"SHARE","data":{"name":"docs","protocol":"SMB","sizeGb":1}}`))
+	req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: sbxA}))
+	w := httptest.NewRecorder()
+	f.router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"password":"`) || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("create an SMB share: %d, a password %v, Cache-Control %q", w.Code, strings.Contains(w.Body.String(), `"password":"`), w.Header().Get("Cache-Control"))
 	}
 }
 

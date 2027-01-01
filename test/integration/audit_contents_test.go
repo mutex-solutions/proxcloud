@@ -236,6 +236,42 @@ func TestOrganizationAuditIncludesNativeVault(t *testing.T) {
 	}
 }
 
+// The custom info of a person is read with every read of the person, so it has a size: the key, the value and the entries.
+func TestCustomInfoHasLimits(t *testing.T) {
+	db := freshPG(t)
+	mustInsert(t, db, "users", pgdoc.M{"_id": "user-1", "sub": "u1", "email": "a@example.invalid"})
+	r := chi.NewRouter()
+	account.NewHandler(user.NewRepo(db), audit.NewService(audit.NewRepo(db), nil), db.C("client_api_keys")).Routes(r)
+	set := func(key, value string, want int) {
+		t.Helper()
+		if w := doAdmin(r, &httpx.RequestContext{Sub: "u1", Issuer: "i"}, http.MethodPost, "/user/custom-info/"+key+"?value="+value, ""); w.Code != want {
+			t.Errorf("a key of %d and a value of %d bytes: %d %s, want %d", len(key), len(value), w.Code, w.Body, want)
+		}
+	}
+	set("k", strings.Repeat("v", 1001), http.StatusBadRequest)
+	set(strings.Repeat("k", 101), "v", http.StatusBadRequest)
+	set(strings.Repeat("k", 100), strings.Repeat("v", 1000), http.StatusOK)
+	for i := 1; i < user.MaxCustomInfo; i++ {
+		set(fmt.Sprint("key", i), "v", http.StatusOK)
+	}
+	set("one-more", "v", http.StatusConflict)
+	set("key1", "changed", http.StatusOK)
+
+	// What an older version stored past the limit stays: it can be changed and removed.
+	many := pgdoc.M{"long": strings.Repeat("v", 5000)}
+	for i := range 2 * user.MaxCustomInfo {
+		many[fmt.Sprint("key", i)] = "v"
+	}
+	if _, err := db.C("users").SetByID(t.Context(), "user-1", pgdoc.M{"customInfo": many}, nil); err != nil {
+		t.Fatal(err)
+	}
+	set("long", "short", http.StatusOK)
+	set("one-more", "v", http.StatusConflict)
+	if w := doAdmin(r, &httpx.RequestContext{Sub: "u1", Issuer: "i"}, http.MethodDelete, "/user/custom-info/key1", ""); w.Code != http.StatusOK {
+		t.Errorf("remove: %d %s", w.Code, w.Body)
+	}
+}
+
 func TestTokensAndCustomInfoAreInThePersonsSecurityLog(t *testing.T) {
 	db := freshPG(t)
 	mustInsert(t, db, "users", pgdoc.M{"_id": "user-1", "sub": "u1", "email": "a@example.invalid"})

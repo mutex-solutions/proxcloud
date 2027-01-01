@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -142,6 +143,45 @@ func TestWarmOwnershipDigestAndBudget(t *testing.T) {
 	es, _ := s.warmEntries(context.Background())
 	if len(es) != 1 {
 		t.Fatal("disk/count cap", len(es))
+	}
+}
+
+// The limits are the provider's. A project that prepares one image after another gives up its own oldest, not another
+// project's; one without an entry still gets a place.
+func TestWarmEvictsTheProjectsOwnImageFirst(t *testing.T) {
+	f := &warmFake{fakeAPI: newFake()}
+	cfg := warmTestConfig(f)
+	cfg.Warming = WarmConfig{Enabled: true, MaxImages: 2, MaxImageGiB: 1, MaxTotalGiB: 2, TTLSeconds: 600}
+	s := NewWithAPI(f, cfg, "warm-fair")
+	now := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { now = now.Add(time.Second); return now }
+	other, third := strings.Repeat("b", 24), strings.Repeat("c", 24)
+	for _, p := range []string{other, third} {
+		f.secrets[NamespaceFor(p)+"/"+TemplatePullSecret] = map[string][]byte{".dockerconfigjson": warmAuthDocument()}
+	}
+	for _, step := range []struct{ project, digest, want string }{
+		{other, "a", "b:a"},
+		{warmProject, "b", "0:b b:a"},
+		{warmProject, "c", "0:c b:a"},
+		{warmProject, "d", "0:d b:a"},
+		{third, "e", "0:d c:e"}, // it has none: the oldest of all goes
+	} {
+		ref := warmRegistry + "/" + step.project + "/0123456789abcdef0123@sha256:" + strings.Repeat(step.digest, 64)
+		if _, err := s.PrepareImage(t.Context(), step.project, Template{Image: ref}, 0); err != nil {
+			t.Fatal(err)
+		}
+		es, err := s.warmEntries(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, e := range es {
+			got = append(got, e.ProjectID[:1]+":"+e.Image[len(e.Image)-1:])
+		}
+		slices.Sort(got)
+		if strings.Join(got, " ") != step.want {
+			t.Fatalf("after %s prepared %s: %v, want %s", step.project[:1], step.digest, got, step.want)
+		}
 	}
 }
 func TestWarmingRequiresRuntimeCapability(t *testing.T) {

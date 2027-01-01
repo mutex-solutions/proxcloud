@@ -6,14 +6,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/mutex-solutions/proxcloud/internal/cloud/cephcred"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/account"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
@@ -228,5 +233,12 @@ func TestMemberKeysAreNotCached(t *testing.T) {
 		f := newSbxFixture(t, gatesHold)
 		f.enableE2B()
 		noStore(t, f.router, "/project/pa/sandbox-api-keys")
+	})
+	t.Run("personal access token", func(t *testing.T) {
+		db := freshPG(t)
+		mustInsert(t, db, "users", pgdoc.M{"_id": "user-1", "sub": sbxA, "email": "a@example.invalid"})
+		r := chi.NewRouter()
+		account.NewHandler(user.NewRepo(db), audit.NewService(audit.NewRepo(db), slog.Default()), db.C("client_api_keys")).Routes(r)
+		noStore(t, r, "/user/api-keys")
 	})
 }

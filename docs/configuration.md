@@ -254,7 +254,8 @@ provider ([proxmox-permissions.md](proxmox-permissions.md#the-csi-gateway-token)
 of managed services, or `POST /api/v1/admin/service/{id}/block-volumes` (**Turn on block volumes** on the provider's
 page). Without them the gateway answers its clusters with an error, and new clusters get no block volumes. The two are
 one value: a provider update that names `csiGatewayTokenId` without a `csiGatewaySecret` beside it leaves both as they
-are, and an empty `csiGatewayTokenId` clears both.
+are, and an empty `csiGatewayTokenId` clears both. A new address of the provider needs the token
+[replaced or cleared](api.md#credentials-of-a-provider).
 
 ### Physical servers
 

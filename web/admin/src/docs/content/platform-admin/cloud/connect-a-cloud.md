@@ -27,7 +27,7 @@ Open **System → Cloud providers**, choose **Add provider**, and pick the **Pro
 | Region | A short key for this cluster, e.g. `pve`. It is set once and never changes, and no two clusters have the same one. The name customers see is `config.regions.<region>.displayName`, which you can change through `PUT /api/v1/admin/service/{id}`. |
 | API URL | The cluster API endpoint, e.g. `https://pve1.example.com:8006`. |
 | API token ID | The full token identity, e.g. `proxcloud@pve!platform`. |
-| Token secret | The token's secret. It is encrypted at rest and never returned by the API. When you edit the provider later, leaving it blank keeps the stored secret. |
+| Token secret | The token's secret. It is encrypted at rest and never returned by the API. When you edit the provider later, leaving it blank keeps the stored secret. Enter it again when you add or change an API URL: the stored secret is sent only to the addresses it was entered for, in **Test connection** too. If the provider has a token for block volumes, **Save** then also makes a new one; remove the old one in Proxmox. |
 | TLS certificate fingerprint | Optional SHA-256 pin for a self-signed cluster certificate (`pvenode cert info` prints it). Empty means the system CA pool is used. |
 | Skip TLS verification | Last resort. Prefer the fingerprint pin. |
 | Pool prefix | Default `pc-`. Each project gets the pool `<prefix><projectId>`, which is its tenancy boundary. Don't give your management pool a name that starts with this prefix. A second portal on the same cluster needs its own prefix. |

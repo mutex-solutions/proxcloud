@@ -94,6 +94,22 @@ def same_pve_endpoint(config, primary, failover):
     return not endpoints(primary, failover).isdisjoint(endpoints(config.get("apiUrl"), config.get("apiUrls")))
 
 
+def new_pve_addresses(config, connection):
+    """The addresses of the connection that the stored provider lacks. The portal wants the tokens again for them."""
+    from urllib.parse import urlsplit
+
+    def origins(c):
+        out = {}
+        for url in [c.get("apiUrl")] + (c.get("apiUrls") or []):
+            if isinstance(url, str) and url.strip():
+                u = urlsplit(url.strip().lower())
+                out.setdefault((u.scheme, u.hostname, u.port or {"https": 443, "http": 80}.get(u.scheme)), url)
+        return out
+
+    stored = origins(config)
+    return [url for origin, url in origins(connection).items() if origin not in stored]
+
+
 def pve_connection(site, api_url, existing=None, fingerprint=""):
     """Stage 60's connection overlay, not a replacement provider document. Null optional site values keep
     the console's endpoints/trust. A new CA explicitly selects verification, never the insecure bypass.
@@ -860,6 +876,7 @@ class FilterModule:
             "pc_pve_connection": pve_connection,
             "pc_registered_pve_provider": registered_pve_provider,
             "pc_same_pve_endpoint": same_pve_endpoint,
+            "pc_new_pve_addresses": new_pve_addresses,
             "pc_fio_class": fio_class,
             "pc_template_nodes": template_nodes,
             "pc_node_stock": node_stock,

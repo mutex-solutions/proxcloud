@@ -838,16 +838,22 @@ func (h *Handler) pveSubnetAction(client context.Context, w http.ResponseWriter,
 			slog.Error("pve network: refresh subnets", "network", cr.ExternalID, "err", err)
 		}
 	}
-	unchanged := false // SET_SNAT to what the subnet has: no network reload for nothing
-	if action == "SET_SNAT" {
-		var err error
-		if unchanged, err = ps.SubnetSNATIs(ctx, proj.ID, cr.ExternalID, cidr, snat); err != nil {
-			h.fail(w, pveVolumeErr(err))
-			return true
-		}
-	}
 	added := ""
-	if !unchanged && !h.withSDNLock(ctx, client, w, ps, func(ctx context.Context) error {
+	if !h.withSDNLock(ctx, client, w, ps, func(ctx context.Context) error {
+		// As pveDeleteNetwork: the change before this one may have deleted the network.
+		now, err := h.cloud.FindByID(ctx, cr.ID)
+		if err != nil {
+			return err
+		}
+		if now == nil {
+			return httpx.NotFound("Resource not found")
+		}
+		*cr = *now
+		if action == "SET_SNAT" { // to what the subnet has: no network reload for nothing
+			if unchanged, err := ps.SubnetSNATIs(ctx, proj.ID, cr.ExternalID, cidr, snat); err != nil || unchanged {
+				return err
+			}
+		}
 		if err := h.checkMetalVNet(ctx, es.ID, cr.ExternalID); err != nil {
 			return err
 		}

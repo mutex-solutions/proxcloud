@@ -56,6 +56,26 @@ test("a replaced token the portal did not make is named with the command that re
   await expect(page.getByLabel("command that removes the replaced token", { exact: true })).toHaveText("pveum user token remove csi@pve gateway")
 })
 
+test("a new API URL takes the token away and makes another one", async ({ page }) => {
+  await open(page, "ready", { token: "csi@pve!gateway-0a1b2c3d" })
+  await provider(page, PVE)
+  const save = button(page, "Save").first()
+  await page.getByLabel(/Other API URLs for failover/).fill("https://pve9.example:8006")
+  await expect(page.getByText("Save also makes a new token for the block volumes of tenant clusters.")).toContainText("csi@pve!gateway-0a1b2c3d stays in Proxmox")
+  await page.getByLabel("Token secret (enter it again for the new API URL)").fill("again")
+  await save.click()
+  await expect.poll(async () => (await calls(page, "POST", pvePath)).map((c) => c.body)).toEqual([{ rotate: false }])
+  const puts = await calls(page, "PUT", `/admin/service/${PVE}`)
+  expect(puts.map((c) => c.body.config.csiGatewayTokenId)).toEqual([""])
+  await expect(stateLine(page)).toContainText("Block volumes are on")
+  await expect(page.getByText("Save also makes a new token")).toHaveCount(0)
+  // The next save leaves the token alone.
+  await save.click()
+  await expect.poll(() => calls(page, "PUT", `/admin/service/${PVE}`)).toHaveLength(2)
+  expect((await calls(page, "PUT", `/admin/service/${PVE}`))[1].body.config).not.toHaveProperty("csiGatewayTokenId")
+  expect(await calls(page, "POST", pvePath)).toHaveLength(1)
+})
+
 test("with the listener off every page says how to turn it on, and no token is offered", async ({ page }) => {
   const kubernetes = await open(page, "ready", { gateway: false, token: "" })
   const how = "run ./proxcloud-up.sh install --cluster-gateway <address> on the portal's host"

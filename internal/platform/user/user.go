@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/mail"
 	"regexp"
@@ -574,8 +575,11 @@ func (r *Repo) UpdateName(ctx context.Context, sub, first, last string) (*User, 
 	return u, true, nil
 }
 
+// MaxCustomInfo is how many customInfo entries a user may have: every read of the user reads them all.
+const MaxCustomInfo = 50
+
 // SetCustomInfo sets customInfo[key]=value (initializing the map) and returns
-// the whole map (echoes the full customInfo).
+// the whole map (echoes the full customInfo). A new key past MaxCustomInfo is a 409; a stored one can still change.
 func (r *Repo) SetCustomInfo(ctx context.Context, sub, key string, value any) (map[string]any, error) {
 	u, err := r.FindBySub(ctx, sub)
 	if err != nil || u == nil {
@@ -583,6 +587,9 @@ func (r *Repo) SetCustomInfo(ctx context.Context, sub, key string, value any) (m
 	}
 	if u.CustomInfo == nil {
 		u.CustomInfo = map[string]any{}
+	}
+	if _, stored := u.CustomInfo[key]; !stored && len(u.CustomInfo) >= MaxCustomInfo {
+		return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("You already have %d custom info entries. Remove one first.", MaxCustomInfo))
 	}
 	u.CustomInfo[key] = value
 	if err := r.replaceCustomInfo(ctx, sub, u.CustomInfo); err != nil {

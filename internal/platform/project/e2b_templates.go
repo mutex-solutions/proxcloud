@@ -142,6 +142,9 @@ type sandboxTemplateDoc struct {
 	// snapshot must never recreate a retired build ID with a fresh operation.
 	RetiredBuildIDs map[string]string `json:"retiredBuildIDs,omitempty"`
 	Deleting        bool              `json:"deleting,omitempty"`
+	// StagedLayers are the builds of a snapshot whose layer the build bucket may hold, from before the capture until
+	// dropLayer deleted it. Each counts as a build slot for the next snapshot, also when its build is over.
+	StagedLayers []string `json:"stagedLayers,omitempty"`
 	// Kind "snapshot": a sandbox's filesystem (e2b_snapshots.go), taken from SourceSandbox. Internal: a pause's or a
 	// fork's snapshot, hidden from the template lists and from their limit.
 	Kind          string              `json:"kind,omitempty"`
@@ -314,6 +317,7 @@ func mergeConcurrent(t, cur *sandboxTemplateDoc) {
 	t.ManagedBuild = t.ManagedBuild || cur.ManagedBuild
 	t.Aliases = append([]string(nil), cur.Aliases...)
 	t.ServiceID = cmp.Or(cur.ServiceID, t.ServiceID) // stamped meanwhile (StampSandboxRecords)
+	t.StagedLayers = cur.StagedLayers
 	t.RetiredBuilds = cur.RetiredBuilds
 	t.RetiredBuildIDs = cur.RetiredBuildIDs
 	for _, b := range cur.RetiredBuilds {
@@ -748,11 +752,13 @@ func (h *Handler) reserveContext(ctx context.Context, bs *buildStore, projectID,
 		return err
 	}
 	for deadline := time.Now().Add(contextLockWait); ; {
-		if err := db.WithTryAdvisoryLock(ctx, "sandbox-context:"+projectID, check); err != nil || checked {
+		// An error before the check ran is a lock session that was not free in time: other work holds them all for now.
+		err := db.WithTryAdvisoryLock(ctx, "sandbox-context:"+projectID, check)
+		if checked {
 			return out, err
 		}
 		if time.Now().After(deadline) {
-			return nil, errors.New("the project's other context uploads are still being checked")
+			return nil, cmp.Or(err, errors.New("the project's other context uploads are still being checked"))
 		}
 		select {
 		case <-ctx.Done():

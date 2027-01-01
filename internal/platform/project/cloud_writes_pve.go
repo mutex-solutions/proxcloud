@@ -3092,10 +3092,15 @@ func sgBusyRetry(he *httpx.HTTPError, err error, firstWrite bool) *httpx.HTTPErr
 	return he
 }
 
-// serverLookupErr answers a ResolveVM that gave no server: one still being built says so, any other is missing.
+// serverLookupErr answers a ResolveVM that gave no server: one still being built says so, one that is gone or in another
+// project's pool is missing. Any other error says nothing about the server, so it keeps its own answer: a VM the portal's
+// token cannot see (pve.VMUnseenError) is a 409, and a Proxmox that does not answer is no missing server.
 func serverLookupErr(err error) *httpx.HTTPError {
 	if errors.Is(err, pve.ErrBuilding) {
 		return errServerBuilding
+	}
+	if err != nil && !errors.Is(err, pve.ErrNotInProject) {
+		return pveVolumeErr(err)
 	}
 	return httpx.NotFound("Server not found")
 }

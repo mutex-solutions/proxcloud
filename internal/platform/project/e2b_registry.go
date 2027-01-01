@@ -61,6 +61,13 @@ func (h *Handler) SyncSandboxBuilds(ctx context.Context) {
 	}
 	for i := range all {
 		t := &all[i]
+		for _, id := range t.StagedLayers { // left by a build that is over: the bucket did not delete it then
+			if b := t.build(id); b == nil || buildTerminal(b) {
+				if c := callerOf(t); c != nil {
+					h.dropLayer(ctx, c.ss.Config(), t.ProjectID, t.ID, id)
+				}
+			}
+		}
 		// Retain an expired internal fork copy before any retirement/cleanup
 		// can change its metadata or references while saved starts are held.
 		if t.Internal && t.Kind == "snapshot" && t.ForkUntil != nil && time.Now().After(*t.ForkUntil) && !sandbox.SavedLifecycleAvailable(sandbox.Config{}) {
@@ -113,9 +120,13 @@ func (h *Handler) SyncSandboxBuilds(ctx context.Context) {
 			}
 			h.syncBuildPod(ctx, c, t, bl, gone)
 		}
-		if t.Deleting && t.Internal { // its sandbox is gone, so nobody else tries again
-			if c := callerOf(t); c != nil {
+		if t.Deleting && t.Kind == "snapshot" { // of a sandbox that is gone or a capture that failed: nobody else tries again
+			if c := callerOf(t); c != nil && t.Internal {
 				h.dropSnapshot(ctx, c, t.ID)
+			} else if c != nil {
+				if err := h.deleteTemplate(ctx, c.ss, t); err != nil {
+					slog.Warn("build sync: delete snapshot", "template", t.ID, "err", err)
+				}
 			}
 		}
 	}

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,7 +37,9 @@ func TestConsoleEndsWithTheAccessOfItsPerson(t *testing.T) {
 	t.Cleanup(func() { consoleRecheck = before })
 
 	// The node: it sends back what it gets.
+	var calls atomic.Int32
 	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
 		c, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return
@@ -99,6 +102,19 @@ func TestConsoleEndsWithTheAccessOfItsPerson(t *testing.T) {
 	refused(token("", "p"))
 
 	url := token("owner-p", "p")
+	// The provider moved since the link was made: the old address does not get the token of the new one.
+	setAPI := func(address string) {
+		t.Helper()
+		if _, err := db.C("externalService").SetByID(ctx, "pve", pgdoc.M{"config.apiUrl": address}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setAPI("https://192.0.2.9:8006")
+	refused(url)
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("the old address was called %d times", n)
+	}
+	setAPI(node.URL)
 	// The database does not answer: the check gives up and the console ends. The link is good again after it.
 	if err := db.WithTx(ctx, func(locked context.Context) error {
 		tx, err := db.Tx(locked)

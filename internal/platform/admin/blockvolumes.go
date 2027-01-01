@@ -178,6 +178,8 @@ func (h *Handler) ensureGatewayToken(ctx context.Context, es *externalservice.Ex
 		return "", conflict(off.State.Message)
 	case errors.Is(err, pve.ErrTokenPolicy):
 		return "", conflict(pve.ErrTokenPolicy.Error())
+	case errors.Is(err, externalservice.ErrAddressChanged):
+		return "", conflict("The addresses of the Proxmox provider changed meanwhile. Try again.")
 	case csigw.Refused(err):
 		return "", conflict("Proxmox refused the gateway token: " + strings.TrimSuffix(err.Error(), ".") +
 			". Run the managed-services script again as root on a node, then try again.").WithCause(err)

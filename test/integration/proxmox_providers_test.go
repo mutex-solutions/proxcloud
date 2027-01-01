@@ -134,7 +134,7 @@ func TestProxmoxRegionIsSetOnce(t *testing.T) {
 	a := rig.mustAddPVE(t, pveBody("A", "sg1", deadPVE, nil, nil))
 	put := func(cfg string, want int) {
 		t.Helper()
-		if code, out := rig.do(t, http.MethodPut, "/admin/service/"+a, `{"config":`+cfg+`}`); code != want {
+		if code, out := rig.do(t, http.MethodPut, "/admin/service/"+a, `{"secret":{"tokenSecret":"s"},"config":`+cfg+`}`); code != want {
 			t.Errorf("PUT %s: %d %v, want %d", cfg, code, out, want)
 		}
 	}
@@ -271,7 +271,7 @@ func TestOneProxmoxProviderPerCluster(t *testing.T) {
 	// cluster is down.
 	move := func(url string, want int) {
 		t.Helper()
-		if code, out := rig.do(t, http.MethodPut, "/admin/service/"+idB, fmt.Sprintf(`{"config":{"apiUrl":%q}}`, url)); code != want {
+		if code, out := rig.do(t, http.MethodPut, "/admin/service/"+idB, fmt.Sprintf(`{"config":{"apiUrl":%q},"secret":{"tokenSecret":"s"}}`, url)); code != want {
 			t.Errorf("B moved to %s: %d %v, want %d", url, code, out, want)
 		}
 	}
@@ -294,7 +294,7 @@ func TestTheOnlyProxmoxProviderIsNotCompared(t *testing.T) {
 	defer silent.Close()
 	id := rig.mustAddPVE(t, pveBody("A", "sg1", a.url, nil, nil))
 	put := func(urls ...string) (int, map[string]any) {
-		body, _ := json.Marshal(pgdoc.M{"config": pgdoc.M{"apiUrls": urls}})
+		body, _ := json.Marshal(pgdoc.M{"config": pgdoc.M{"apiUrls": urls}, "secret": pgdoc.M{"tokenSecret": "s"}})
 		return rig.do(t, http.MethodPut, "/admin/service/"+id, string(body))
 	}
 	for _, url := range []string{other.url, "http://" + silent.Addr().String()} {
@@ -347,7 +347,7 @@ func TestTwoProvidersMovedToOneCluster(t *testing.T) {
 	rig.mustAddPVE(t, pveBody("A", "sg1", newMemberPVE(t, 0, "a1=192.0.2.11").url, nil, nil))
 	b := rig.mustAddPVE(t, pveBody("B", "sg2", newMemberPVE(t, 0, "b1=192.0.2.21").url, nil, nil))
 	c := rig.mustAddPVE(t, pveBody("C", "sg3", newMemberPVE(t, 0, "c1=192.0.2.41").url, nil, nil))
-	move := `{"config":{"apiUrl":"` + third.url + `"}}`
+	move := `{"config":{"apiUrl":"` + third.url + `"},"secret":{"tokenSecret":"s"}}`
 	inner := 0
 	third.asked = func() {
 		if third.asked = nil; inner == 0 {
@@ -365,7 +365,7 @@ func TestTwoProvidersMovedToOneCluster(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if code, out := rig.do(t, http.MethodPut, "/admin/service/"+b, `{"config":{"apiUrls":["`+more.url+`"]}}`); code != http.StatusConflict || !strings.Contains(fmt.Sprint(out["errors"]), "were changed at the same time") {
+	if code, out := rig.do(t, http.MethodPut, "/admin/service/"+b, `{"config":{"apiUrls":["`+more.url+`"]},"secret":{"tokenSecret":"s"}}`); code != http.StatusConflict || !strings.Contains(fmt.Sprint(out["errors"]), "were changed at the same time") {
 		t.Errorf("a save over other addresses than it read: %d %v", code, out)
 	}
 }
@@ -393,7 +393,7 @@ func TestEveryAddressLeadsToTheCluster(t *testing.T) {
 		{[]string{bToo.url, deadPVE}, http.StatusOK}, // a node that is down now
 		{[]string{newMemberPVE(t, 0, "b1=192.0.2.21", "b2=").url}, http.StatusOK},
 	} {
-		body, _ := json.Marshal(pgdoc.M{"config": pgdoc.M{"apiUrls": tc.urls}})
+		body, _ := json.Marshal(pgdoc.M{"config": pgdoc.M{"apiUrls": tc.urls}, "secret": pgdoc.M{"tokenSecret": "s"}})
 		if code, out := rig.do(t, http.MethodPut, "/admin/service/"+id, string(body)); code != tc.want {
 			t.Errorf("apiUrls %v: %d %v, want %d", tc.urls, code, out, tc.want)
 		}
@@ -412,7 +412,7 @@ func TestAClusterRegisteredTwiceStaysEditable(t *testing.T) {
 	id, _ := twin["_id"].(string)
 	put := func(cfg pgdoc.M, want int, say string) {
 		t.Helper()
-		body, _ := json.Marshal(pgdoc.M{"config": cfg})
+		body, _ := json.Marshal(pgdoc.M{"config": cfg, "secret": pgdoc.M{"tokenSecret": "s"}})
 		if code, out := rig.do(t, http.MethodPut, "/admin/service/"+id, string(body)); code != want || !strings.Contains(fmt.Sprint(out["errors"]), say) {
 			t.Errorf("PUT %v: %d %v, want %d %q", cfg, code, out, want, say)
 		}
@@ -544,7 +544,7 @@ func TestASaveKeepsTheFilledFields(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	put("old", `{"config":{"apiUrl":"`+next.url+`"}}`, http.StatusOK)
+	put("old", `{"config":{"apiUrl":"`+next.url+`"},"secret":{"tokenSecret":"s"}}`, http.StatusOK)
 	if got := cfg("old")["region"]; got != "r1" {
 		t.Errorf("the region written meanwhile is gone: %v", got)
 	}

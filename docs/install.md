@@ -313,7 +313,15 @@ primary endpoint, falling back to `api_url`. `cluster_ca` below also counts for 
 installer uses a bastion/forward. To register failover, explicitly supply **every
 additional portal-reachable** endpoint under `pve.portal_api_urls`. Stage 60 copies
 the list, in order, into the existing provider field `config.apiUrls`; it does not
-discover, probe or replace addresses with the installer-side endpoint.
+discover or replace addresses with the installer-side endpoint.
+
+The portal sends a stored token only to the addresses it was entered for. When a registered provider gets a
+new address, stage 60 first tests the installer's platform token through the portal at each new address alone, then
+saves it with them. If one of them does not answer or does not accept that token, for example because you replaced it
+in the console, the stage stops and changes nothing on the provider. Correct the address, or change the addresses in
+the console, enter the token's secret there, and run the stage again. The token for block volumes of tenant clusters is
+replaced in the same run: the installer's own (`csi@pve!gateway`) is entered again, and one that the portal made gets a
+successor. If that last step fails, press **Turn on block volumes** on the provider's page.
 
 ```yaml
 proxcloud:

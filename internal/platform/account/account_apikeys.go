@@ -148,6 +148,7 @@ func (h *Handler) createAPIKey(w http.ResponseWriter, r *http.Request) {
 	}
 	h.apiKeyAudit(u, audit.ActionCreate, pk)
 	// token = the Bearer value the user pastes into a client / TF provider — shown exactly once.
+	w.Header().Set("Cache-Control", "no-store")
 	httpx.OK(w, map[string]any{
 		"id":          pk,
 		"token":       pk + "." + sk,

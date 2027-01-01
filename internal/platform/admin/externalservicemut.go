@@ -1310,9 +1310,11 @@ func metricsBlockErr(raw any) *httpx.HTTPError {
 	return prometheusPlaintextErr(str(p["url"]), slices.Collect(maps.Keys(headers)))
 }
 
-// sentCredential is an address in a provider's config and the stored secrets that the portal sends there as they are.
+// sentCredential is the addresses of one service in a provider's config and the stored secrets that the portal sends there
+// as they are. names are the secrets' fields, for the refusal.
 type sentCredential struct {
-	origin  string
+	origins []string
+	names   string
 	secrets []string
 }
 
@@ -1320,10 +1322,31 @@ func sentCredentials(doc pgdoc.M) []sentCredential {
 	cfg, _ := doc["config"].(map[string]any)
 	secret, _ := doc["secret"].(map[string]any)
 	m, _ := cfg["metrics"].(map[string]any)
+	sb, _ := cfg["sandbox"].(map[string]any)
+	registry, _, _ := strings.Cut(str(sb["templateRegistry"]), "/")
 	return []sentCredential{
-		{urlOrigin(storedPromURL(m)), []string{str(secret["prometheusBearerToken"]), str(secret["prometheusBasicPassword"])}},
-		{urlOrigin(str(cfg["apiUrl"])), []string{str(secret["apiKey"])}}, // PowerDNS and TrueNAS
+		{origins(storedPromURL(m)), "prometheusAuth", []string{str(secret["prometheusBearerToken"]), str(secret["prometheusBasicPassword"])}},
+		{origins(str(cfg["apiUrl"])), "secret.apiKey", []string{str(secret["apiKey"])}}, // PowerDNS and TrueNAS
+		{origins(registry), "secret.registryGcPassword, secret.registryMirror", []string{str(secret["registryGcPassword"]), str(secret["registryMirror"])}},
+		{origins((&externalservice.ExternalService{Config: cfg}).PVEConfig().Endpoints()...), pveSecretNames,
+			[]string{str(secret["tokenSecret"]), str(secret["seedInventoryTokenSecret"]), str(secret["mediaCAPITokenSecret"]), str(secret["csiGatewaySecret"])}},
 	}
+}
+
+// pveSecretNames are the token secrets of a Proxmox provider: each goes to every address of it. Nobody can enter the CSI
+// gateway's again when the portal made it: it is cleared with the move and made anew (csigw.Tokens.Ensure).
+const pveSecretNames = "secret.tokenSecret, and secret.seedInventoryTokenSecret and secret.mediaCAPITokenSecret if the provider has them; " +
+	"for the block volumes token send an empty config.csiGatewayTokenId and turn block volumes on again after the save"
+
+// origins are the urlOrigin of every address that is set.
+func origins(addresses ...string) []string {
+	var out []string
+	for _, a := range addresses {
+		if o := urlOrigin(a); o != "" {
+			out = append(out, o)
+		}
+	}
+	return out
 }
 
 // movedCredentialErr refuses a save that would send a stored credential to another server: whoever may edit the provider
@@ -1332,12 +1355,12 @@ func sentCredentials(doc pgdoc.M) []sentCredential {
 // is set. Without one, the same credential for the new address has to follow in a second save.
 func movedCredentialErr(was, now []sentCredential) *httpx.HTTPError {
 	for i, c := range now {
-		if c.origin == "" || c.origin == was[i].origin {
+		if !slices.ContainsFunc(c.origins, func(o string) bool { return !slices.Contains(was[i].origins, o) }) {
 			continue
 		}
 		for j, s := range c.secrets {
 			if s != "" && s == was[i].secrets[j] {
-				return httpx.BadRequest("Enter the credential again for the new address: the stored one is sent only to the server it was entered for")
+				return httpx.BadRequest("Enter the credential again for the new address: the stored one is sent only to the server it was entered for (" + c.names + ")")
 			}
 		}
 	}
@@ -1809,6 +1832,10 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 				} else {
 					m[at.key] = pair[i]
 				}
+			}
+			// Made for the addresses of the row, which this save may change.
+			if movedCredentialErr(sentCredentials(now), sentCredentials(doc)) != nil {
+				return httpx.NewError(http.StatusConflict, http.StatusConflict, "The block volumes token changed while the addresses were being saved. Read the provider again before saving")
 			}
 		}
 		before := &externalservice.ExternalService{ID: id, Config: stored, Secret: now["secret"], Status: str(now["status"]), Type: str(now["type"])}

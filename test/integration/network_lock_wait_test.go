@@ -148,6 +148,35 @@ func TestNetworkRequestsWaitForTheLock(t *testing.T) {
 		t.Fatalf("the cluster's addresses: %v %v", held, err)
 	}
 
+	// The network went away while a change of its subnets waited, in Proxmox too.
+	cidr, _ := rows[0].Data["network"].(map[string]any)["cidr"].(string)
+	for action, data := range map[string]map[string]any{
+		"ADD_SUBNET": {}, "REMOVE_SUBNET": {"cidr": cidr}, "SET_SNAT": {"cidr": cidr, "snat": true}, // what the subnet has
+	} {
+		vnets, subnets := rig.site.vnets, rig.site.subnets
+		archived := rows[0]
+		if w := behind(http.MethodPost, path+"/action", map[string]any{"action": action, "data": data}, func() {
+			if err := rig.rows.DeleteAndArchive(ctx, &archived, time.Now().UTC()); err != nil {
+				t.Error(err)
+			}
+			rig.site.set(func() { rig.site.vnets, rig.site.subnets = nil, map[string][]map[string]any{} })
+		}); w.Code != http.StatusNotFound || len(rig.site.taken()) != 0 {
+			t.Fatalf("%s on a network that is gone: %d %s", action, w.Code, w.Body)
+		}
+		// Gone from Proxmox already when the request comes, and its row not yet.
+		mustInsert(t, rig.db, "cloudResource", pgdoc.M{"_id": rows[0].ID, "type": cloud.TypeNetwork, "serviceId": "pve", "projectId": "p1", "externalId": vnet, "data": rows[0].Data})
+		archived = rows[0]
+		if w := behind(http.MethodPost, path+"/action", map[string]any{"action": action, "data": data}, func() {
+			if err := rig.rows.DeleteAndArchive(ctx, &archived, time.Now().UTC()); err != nil {
+				t.Error(err)
+			}
+		}); w.Code != http.StatusNotFound || len(rig.site.taken()) != 0 {
+			t.Fatalf("%s on a network that is being deleted: %d %s", action, w.Code, w.Body)
+		}
+		rig.site.set(func() { rig.site.vnets, rig.site.subnets = vnets, subnets })
+		mustInsert(t, rig.db, "cloudResource", pgdoc.M{"_id": rows[0].ID, "type": cloud.TypeNetwork, "serviceId": "pve", "projectId": "p1", "externalId": vnet, "data": rows[0].Data})
+	}
+
 	// The network went away while its removal waited.
 	if w := behind(http.MethodDelete, path, nil, func() {
 		if err := rig.rows.DeleteAndArchive(ctx, &rows[0], time.Now().UTC()); err != nil {

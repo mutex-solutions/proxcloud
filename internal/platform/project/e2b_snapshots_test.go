@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -71,6 +72,12 @@ func TestCheckLayerRefusesALargeUnpackedSize(t *testing.T) {
 		if _, err := checkLayer(bytes.NewReader(c.layer), limit); !errors.Is(err, c.want) {
 			t.Errorf("%s: %v, want %v", name, err, c.want)
 		}
+	}
+	// Nor may the archive itself be larger, whatever it unpacks to: the bucket stores it as it comes.
+	var empty bytes.Buffer
+	_ = gzip.NewWriter(&empty).Close()
+	if n, err := checkLayer(io.MultiReader(bytes.NewReader(files(1, 10)), bytes.NewReader(bytes.Repeat(empty.Bytes(), limit/empty.Len()+1))), limit); !errors.Is(err, errSnapshotTooLarge) {
+		t.Errorf("an archive of %d bytes that unpacks to nothing more: %v", n, err)
 	}
 	if code, msg := e2bError(errSnapshotTooLarge); code != 400 || !strings.Contains(msg, "20 GiB") {
 		t.Errorf("answer: %d %q", code, msg)

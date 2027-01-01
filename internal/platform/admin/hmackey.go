@@ -127,6 +127,7 @@ func (h *Handler) hmacKeyGenerate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The generate response carries the plaintext secret (shown once, client must save it).
+	w.Header().Set("Cache-Control", "no-store")
 	httpx.OK(w, map[string]any{"id": doc["_id"], "secretKey": doc["secretKey"], "description": req.Description, "createdAt": doc["createdAt"]})
 }
 

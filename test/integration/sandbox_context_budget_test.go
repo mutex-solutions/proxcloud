@@ -159,3 +159,30 @@ func TestContextUploadsLeaveLockSessionsToOthers(t *testing.T) {
 		t.Errorf("another project's lock beside 40 uploads, after %s: %v", time.Since(began), err)
 	}
 }
+
+// An upload waits for its turn also when other work holds every lock session for a while.
+func TestContextUploadWaitsForALockSession(t *testing.T) {
+	f, _, key := newTemplateFixture(t)
+	bucket := &contextBucket{started: make(chan struct{}, 8), hold: make(chan struct{})}
+	bucket.status.Store(http.StatusOK)
+	close(bucket.hold)
+	srv := httptest.NewServer(bucket)
+	defer srv.Close()
+	if _, err := f.db.C("externalService").SetByID(t.Context(), "sbx", pgdoc.M{"config.sandbox.buildStorage.endpoint": srv.URL}, nil); err != nil {
+		t.Fatal(err)
+	}
+	tid, _ := requestBuild(t, f, key, "app")
+	path := contextUploadPath(t, f, key, tid, "hash-one")
+	for i := range 8 { // the whole pool
+		release, ok, err := f.db.TryAdvisoryLock(t.Context(), fmt.Sprint("other-work-", i))
+		if err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		time.AfterFunc(2500*time.Millisecond, release)
+	}
+	w := httptest.NewRecorder()
+	f.router.ServeHTTP(w, httptest.NewRequest(http.MethodPut, path, strings.NewReader("x")))
+	if w.Code != http.StatusOK {
+		t.Fatalf("an upload while every lock session was taken for 2.5 seconds: %d %s", w.Code, w.Body)
+	}
+}

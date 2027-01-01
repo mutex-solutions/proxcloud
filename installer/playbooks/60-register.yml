@@ -86,6 +86,11 @@
            ['storageProfiles', 'defaultStorageProfile', 'storageClasses', 'templates', 'backupStorage', 'importStorage', 'installerNetwork'])
           | items2dict) | combine(pc_provider_connection)
           | combine({'network': saved_network | combine(provider_base.config.network)}) }}
+    # The portal sends a stored token only to the addresses it was entered for.
+    new_addresses: "{{ pc_service.config | pc_new_pve_addresses(pc_provider_connection) }}"
+    provider_moves: "{{ new_addresses | length > 0 }}"
+    # The CSI gateway's token is one of them. Its secret is known here only for the installer's own token.
+    gateway_token: "{{ pc_service.config.csiGatewayTokenId | default('', true) }}"
     provider_base:
       name: "{{ pc.provider.name }}"
       type: CLOUD
@@ -250,6 +255,26 @@
     - name: Verify the provider from the second read before updating it
       when: *other_location
       ansible.builtin.fail: *refuse_location
+    # A token that was replaced in the console must not be overwritten with the installer's own.
+    # Each alone: beside another address, one that does not answer would pass.
+    - name: Test the platform token at each new address of the provider
+      loop: "{{ new_addresses }}"
+      proxcloud_api:
+        access_key: "{{ api_key.id }}"
+        secret_key: "{{ api_key.secretKey }}"
+        url: "{{ pc_svc_api }}/admin/service/proxmox/auth"
+        method: POST
+        body: "{{ pc_provider_connection | combine({'apiUrl': item, 'apiUrls': [], 'tokenId': pc_service.config.tokenId, 'tokenSecret': lookup('ansible.builtin.file', pc_gen ~ '/token-platform') | trim}) }}"
+        ok_status: [200, 400]
+      register: pc_moved_provider
+      no_log: true
+    - name: Refuse a new address the platform token does not open
+      when: pc_moved_provider.results | rejectattr('status', 'equalto', 200) | list | length > 0
+      ansible.builtin.fail:
+        msg: >-
+          The provider gets a new Proxmox address that does not answer or does not accept the installer's platform token. Check
+          pve.portal_api_url and pve.portal_api_urls. If the token was replaced in the console, change the addresses there
+          and enter its secret again, then run this stage again.
     - name: Keep the configuration of an existing provider in line
       when: (pc_service.config | combine(provider_update)) != pc_service.config
       proxcloud_api:
@@ -257,12 +282,14 @@
         secret_key: "{{ api_key.secretKey }}"
         url: "{{ pc_svc_api }}/admin/service/{{ pc_service.id }}"
         method: PUT
-        body: {name: "{{ pc.provider.name }}", config: "{{ provider_update }}"}
+        body: >-
+          {{ {'name': pc.provider.name, 'config': provider_update | combine({'csiGatewayTokenId': ''} if provider_moves and gateway_token else {})}
+             | combine({'secret': {'tokenSecret': lookup('ansible.builtin.file', pc_gen ~ '/token-platform') | trim}} if provider_moves else {}) }}
       no_log: true
     # The CSI gateway calls PVE with csi@pve!gateway (stage 10), read from the compute provider. Written once, so a
-    # rotation done in the console stays.
+    # rotation done in the console stays. The save above cleared it for a new address.
     - name: Give the provider the CSI gateway token
-      when: pc.mode == 'split' and (pc_service.config.csiGatewayTokenId | default('')) == ''
+      when: pc.mode == 'split' and (gateway_token == '' or gateway_token == 'csi@pve!gateway' and provider_moves)
       proxcloud_api:
         access_key: "{{ api_key.id }}"
         secret_key: "{{ api_key.secretKey }}"
@@ -273,6 +300,14 @@
           config: {csiGatewayTokenId: csi@pve!gateway}
           secret: {csiGatewaySecret: "{{ lookup('ansible.builtin.file', pc_gen ~ '/token-gateway') | trim }}"}
       no_log: true
+    - name: Make the portal's own block volumes token again (if this fails, press Turn on block volumes in the console)
+      when: provider_moves and gateway_token != '' and (pc.mode != 'split' or gateway_token != 'csi@pve!gateway')
+      proxcloud_api:
+        access_key: "{{ api_key.id }}"
+        secret_key: "{{ api_key.secretKey }}"
+        url: "{{ pc_svc_api }}/admin/service/{{ pc_service.id }}/block-volumes"
+        method: POST
+        body: {rotate: false}
     # Layer 1 of the sandbox network: the sync fences every VM of the sandbox pool and takes the unsecured taint off
     # with the kubeconfig stage 55 minted (nodes only). Workers take no tenant pods until this has run.
     - name: Give the provider the sandbox workers

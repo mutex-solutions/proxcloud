@@ -55,6 +55,7 @@ import {
   proxmoxFormValid,
   saveProvider,
   type ProxmoxFormState,
+  replacesGatewayToken,
 } from "./proxmoxForm"
 import { DbaasProviderForm } from "./dbaasProvider"
 import {
@@ -395,7 +396,9 @@ function CapacityProfileNotes({ cfg }: { cfg: Record<string, any> }) {
 function ProxmoxConnectionTab({ id, provider }: TabProps) {
   const [form, setForm] = useState<ProxmoxFormState>(() => proxmoxFormFromService(provider))
   const save = useEsSave(id)
+  const qc = useQueryClient()
   const submit = () => {
+    const newGatewayToken = replacesGatewayToken(form)
     // The connection keys come from the same mapping as Add provider, so a field of the form is never left out.
     const current = { ...form, storedConfig: asObj(provider.config) }
     const { apiUrl, tokenId, fingerprint, apiUrls, caCert, insecureTls, poolPrefix, regions, network, guestDns } = proxmoxFormToBody(current).config
@@ -412,17 +415,21 @@ function ProxmoxConnectionTab({ id, provider }: TabProps) {
           network,
           ...(dnsChanged ? { guestDns: guestDns ?? [] } : {}),
           ...(locationChanged ? { regions } : {}),
+          ...(newGatewayToken ? { csiGatewayTokenId: "" } : {}),
         },
         ...(form.tokenSecret.trim() ? { secret: { tokenSecret: form.tokenSecret.trim() } } : {}),
       },
     }, {
       onSuccess: () => {
-        if (locationChanged || dnsChanged) {
-          setForm((f) => ({
-            ...f,
-            ...(dnsChanged && f.guestDns === form.guestDns ? { guestDns: (guestDns ?? []).join("\n") } : {}),
-            storedConfig: { ...f.storedConfig, ...(locationChanged ? { regions } : {}), ...(dnsChanged ? { guestDns: guestDns ?? [] } : {}) },
-          }))
+        setForm((f) => ({
+          ...f,
+          ...(dnsChanged && f.guestDns === form.guestDns ? { guestDns: (guestDns ?? []).join("\n") } : {}),
+          storedConfig: { ...f.storedConfig, apiUrl, apiUrls, ...(newGatewayToken ? { csiGatewayTokenId: "" } : {}), ...(locationChanged ? { regions } : {}), ...(dnsChanged ? { guestDns: guestDns ?? [] } : {}) },
+        }))
+        if (newGatewayToken) {
+          apiFetch(`/admin/service/${id}/block-volumes`, { method: "POST", body: { rotate: false } })
+            .catch((e) => toast.error(`Block volumes of tenant clusters are off until you press Turn on block volumes: ${errMsg(e)}`))
+            .finally(() => void qc.invalidateQueries({ queryKey: ["admin-get"] }))
         }
       },
     })
