@@ -32,7 +32,20 @@ func ValidPath(s string) bool {
 	return len(s) <= 512 && s != "." && fs.ValidPath(s) && !strings.Contains(s, `\`) && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
+// Fetch stages a source that must hold the named Dockerfile.
 func Fetch(ctx context.Context, link, workspace, rootDir, dockerfile string) error {
+	if !ValidPath(dockerfile) {
+		return invalid
+	}
+	return fetch(ctx, link, workspace, rootDir, dockerfile)
+}
+
+// FetchBuildpacks stages a source that needs no Dockerfile, only the context directory.
+func FetchBuildpacks(ctx context.Context, link, workspace, rootDir string) error {
+	return fetch(ctx, link, workspace, rootDir, "")
+}
+
+func fetch(ctx context.Context, link, workspace, rootDir, dockerfile string) error {
 	if !ValidURL(link) {
 		return invalid
 	}
@@ -55,8 +68,9 @@ func Fetch(ctx context.Context, link, workspace, rootDir, dockerfile string) err
 	return extract(resp.Body, workspace, rootDir, dockerfile, maxBytes, maxEntries)
 }
 
+// extract requires a regular dockerfile under rootDir or, when dockerfile is empty, that rootDir is a directory.
 func extract(src io.Reader, workspace, rootDir, dockerfile string, limit int64, entries int) error {
-	if rootDir != "" && !ValidPath(rootDir) || !ValidPath(dockerfile) {
+	if rootDir != "" && !ValidPath(rootDir) || dockerfile != "" && !ValidPath(dockerfile) {
 		return invalid
 	}
 	root, err := os.OpenRoot(workspace)
@@ -66,6 +80,10 @@ func extract(src io.Reader, workspace, rootDir, dockerfile string, limit int64, 
 	defer root.Close()
 	// Mount a fresh emptyDir; Mkdir (not MkdirAll) forbids stale files or links.
 	if err = root.Mkdir("source", 0755); err != nil {
+		return invalid
+	}
+	// fsGroup makes the volume setgid; the exported image must not inherit that bit from the source.
+	if dockerfile == "" && root.Chmod("source", 0755) != nil {
 		return invalid
 	}
 	dst, err := root.OpenRoot("source")
@@ -151,6 +169,13 @@ func extract(src io.Reader, workspace, rootDir, dockerfile string, limit int64, 
 		if _, err := dst.Stat(link); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return invalid
 		}
+	}
+	if dockerfile == "" {
+		// Not a link: the exporter would put only the link in the image, and the build would seem good.
+		if st, err := dst.Lstat(path.Join(".", rootDir)); err != nil || !st.IsDir() {
+			return invalid
+		}
+		return nil
 	}
 	st, err := dst.Stat(path.Join(rootDir, dockerfile))
 	if err != nil || !st.Mode().IsRegular() {

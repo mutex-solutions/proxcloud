@@ -219,9 +219,17 @@ func TestFunctionBuildLostDispatchRetries(t *testing.T) {
 	}
 }
 func TestFunctionBuildLogsBounded(t *testing.T) {
-	stages := []sandbox.BuildLogStage{{Phase: "fetch", Lines: []string{"token=never-store", "ok\x00\x1b", strings.Repeat("x", sandbox.BuildStageLogBytes)}}, {Phase: "private", Lines: []string{"hidden"}}}
+	stages := []sandbox.BuildLogStage{
+		{Phase: "fetch", Lines: []string{"token=never-store", "ok\x00\x1b", strings.Repeat("x", sandbox.BuildStageLogBytes)}},
+		{Phase: "run-image", Lines: []string{"pull failed", "token=never-store"}},
+		{Phase: "creator", Lines: []string{"compile failed\x00", "Authorization: Bearer never-store"}},
+		{Phase: "private", Lines: []string{"hidden"}},
+	}
 	logs, complete := archiveBuildLogs(stages)
-	if !complete || len(logs) != 1 || !logs[0].Truncated || strings.ContainsAny(logs[0].Text, "\x00\x1b") || strings.Contains(logs[0].Text, "never-store") {
+	if !complete || len(logs) != 3 || !logs[0].Truncated || strings.ContainsAny(logs[0].Text, "\x00\x1b") || strings.Contains(logs[0].Text, "never-store") {
+		t.Fatal(logs)
+	}
+	if logs[1].Phase != "run-image" || logs[1].Text != "pull failed\ntoken=[REDACTED]\n" || logs[2].Phase != "creator" || logs[2].Text != "compile failed\nAuthorization: Bearer [REDACTED]\n" {
 		t.Fatal(logs)
 	}
 	raw, _ := json.Marshal(buildRecord{Attempts: []buildAttempt{{Log: logs}}}.buildView)

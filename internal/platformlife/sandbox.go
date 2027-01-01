@@ -216,7 +216,13 @@ func (s Spec) sandboxRange() netip.Prefix {
 // rules. What needs the site (the tenant pool, blocked and management networks) is sandboxSiteProblems.
 func (s Spec) validateSandbox(bad func(string, ...any), prefix netip.Prefix, points map[string]netip.Addr, c ClusterSpec, nodes, lbs addrRange, rangesOK bool) {
 	sb := s.Sandbox
-	if sb == nil || sb.Placement == SandboxOff {
+	if sb == nil {
+		return
+	}
+	if f := sb.Functions; f != nil && f.Builds != nil && f.Builds.Buildpacks && (!f.Builds.Enabled || !f.Enabled || sb.Placement != SandboxShared) {
+		bad("spec.sandbox.functions.builds.buildpacks requires function builds and functions enabled on shared sandboxes")
+	}
+	if sb.Placement == SandboxOff {
 		return
 	}
 	if sb.Placement != SandboxShared && sb.Placement != SandboxSeparate {

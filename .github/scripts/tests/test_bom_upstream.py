@@ -22,6 +22,7 @@ spec = importlib.util.spec_from_file_location("bom_upstream", ROOT / ".github/sc
 bu = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bu)
 bu.time.sleep = bu.bv.time.sleep = lambda _: None  # retries without the wait
+ROWS = bu.rows_for((ROOT / bu.BOM).read_text(encoding="utf-8"))
 
 NOW = datetime(2026, 12, 25, 5, 0, tzinfo=timezone.utc)
 TODAY = NOW.date()
@@ -87,7 +88,7 @@ def oci_image(host, path, tag, created="2026-12-01T00:00:00Z"):
 
 
 def row(name):
-    return next(r for r in bu.ROWS if r.name == name)
+    return next(r for r in ROWS if r.name == name)
 
 
 def entry(which, version, refs=()):
@@ -135,14 +136,14 @@ class RowsTests(unittest.TestCase):
     """The table and this repository."""
 
     def test_every_third_party_pin_has_a_row(self):
-        self.assertEqual(bu.uncovered(ROOT, bu.ROWS), [],
+        self.assertEqual(bu.uncovered(ROOT, ROWS), [],
                          "a third-party version is pinned here without a row in ROWS of .github/scripts/bom_upstream.py: say there "
                          "where upstream publishes it and which line we follow")
 
     def test_every_row_finds_its_pins(self):
-        entries = bu.pins([ROOT], bu.ROWS)
-        self.assertEqual({e["row"].name for e in entries}, {r.name for r in bu.ROWS})
-        self.assertEqual(len({r.name for r in bu.ROWS}), len(bu.ROWS))
+        entries = bu.pins([ROOT], ROWS)
+        self.assertEqual({e["row"].name for e in entries}, {r.name for r in ROWS})
+        self.assertEqual(len({r.name for r in ROWS}), len(ROWS))
         for e in entries:
             self.assertRegex(e["version"], r"^((?:v|release-)?\d|debug$)", e["row"].name)
         # The newest patch of each Kubernetes minor we have node images for, and what the BOM names.
@@ -155,12 +156,12 @@ class RowsTests(unittest.TestCase):
 
     def test_images_of_the_cluster_chart_and_the_services_cluster_are_pinned_by_digest(self):
         # A tag can be published again. The row reads the digest too, so a new version is not taken with the old one's.
-        entries = {e["row"].name: e for e in bu.pins([ROOT], bu.ROWS)}
+        entries = {e["row"].name: e for e in bu.pins([ROOT], ROWS)}
         for name in ("proxmox-csi-controller", "csi-attacher", "csi-provisioner", "csi-resizer"):
             for ref in entries[name]["refs"] or [""]:
                 self.assertRegex(ref, r":v[\d.]+@sha256:[0-9a-f]{64}$", name)
         services = re.search(r"^  kube_vip: (\S+)", (ROOT / bu.INSTALLER).read_text(encoding="utf-8"), re.M).group(1)
-        vip = next(e for e in bu.pins([ROOT], bu.ROWS) if e["row"].name == "kube-vip" and e["version"] == services.split("@")[0])
+        vip = next(e for e in bu.pins([ROOT], ROWS) if e["row"].name == "kube-vip" and e["version"] == services.split("@")[0])
         self.assertEqual(vip["refs"], ["ghcr.io/kube-vip/kube-vip:" + services])
         self.assertRegex(services, r"@sha256:[0-9a-f]{64}$")
 
@@ -172,7 +173,7 @@ class RowsTests(unittest.TestCase):
 
     def test_every_alpine_pin_has_the_form_its_row_looks_for(self):
         # Else the run on main says "does not list the pinned version", after the merge.
-        self.assertEqual([(e["row"].name, e["version"]) for e in bu.pins([ROOT], bu.ROWS)
+        self.assertEqual([(e["row"].name, e["version"]) for e in bu.pins([ROOT], ROWS)
                           if e["version"].endswith("-alpine") and not re.fullmatch(e["row"].match, e["version"])], [])
 
     def test_a_new_component_without_a_row_is_found_wherever_it_is_pinned(self):
@@ -198,9 +199,9 @@ class RowsTests(unittest.TestCase):
                 self.assertIn(old, text)
                 Path(tmp, path).parent.mkdir(parents=True)
                 Path(tmp, path).write_text(text, encoding="utf-8")
-                self.assertEqual(bu.uncovered(tmp, bu.ROWS), [])
+                self.assertEqual(bu.uncovered(tmp, ROWS), [])
                 Path(tmp, path).write_text(text.replace(old, new, 1), encoding="utf-8")
-                found = bu.uncovered(tmp, bu.ROWS)
+                found = bu.uncovered(tmp, ROWS)
                 self.assertTrue(found and all(what in f for f in found), found)
         self.assertIn("charts-mirror", bom)
 
@@ -214,16 +215,16 @@ class RowsTests(unittest.TestCase):
     def test_each_place_of_a_row_is_missed_when_it_alone_is_taken_out(self):
         # Not only the row as a whole: the installer's k3s must not hide that the BOM's downloads lost theirs.
         silent = set()
-        for r in bu.ROWS:
+        for r in ROWS:
             for n, (path, _) in enumerate(r.pins):
-                rows = [o._replace(pins=r.pins[:n] + r.pins[n + 1:]) if o is r else o for o in bu.ROWS]
+                rows = [o._replace(pins=r.pins[:n] + r.pins[n + 1:]) if o is r else o for o in ROWS]
                 with tempfile.TemporaryDirectory() as tmp:
                     if not bu.uncovered(tree(tmp, {path: (ROOT / path).read_text(encoding="utf-8")}), rows):
                         silent.add((r.name, path))
         self.assertEqual(silent, self.BY_HAND)
 
     def test_the_images_that_are_scanned_are_the_ones_that_run(self):
-        refs = {(e["row"].name, ref) for e in bu.pins([ROOT], bu.ROWS) for ref in e["refs"]}
+        refs = {(e["row"].name, ref) for e in bu.pins([ROOT], ROWS) for ref in e["refs"]}
         compose = re.search(r"^    image: (postgres:\S+)", (ROOT / bu.COMPOSE).read_text(), re.M).group(1)
         self.assertEqual([ref for name, ref in refs if name == "postgres-compose"], [compose])  # and not the postgres:5432 of an address
         gateway = "deploy/charts/proxcloud-services-gateway/"
@@ -257,7 +258,7 @@ class RowsTests(unittest.TestCase):
         for go, found in (('x = "%s"\n' % image, []), ('x = "%s"\ny = "%s"\n' % (image, other), ["%s line 2: %s" % (run, other)]),
                           ('x = "%s"\n' % image.replace(A, B), ["%s line 1: %s" % (run, image.replace(A, B))])):
             with self.subTest(go=go), tempfile.TemporaryDirectory() as tmp:
-                self.assertEqual(bu.uncovered(tree(tmp, {chart: "image: %s\n" % image, run: go}), bu.ROWS), found)
+                self.assertEqual(bu.uncovered(tree(tmp, {chart: "image: %s\n" % image, run: go}), ROWS), found)
 
     def test_our_own_charts_and_images_and_comments_need_no_row(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -265,7 +266,7 @@ class RowsTests(unittest.TestCase):
             path.parent.mkdir(parents=True)
             path.write_text("a:\n  x: ghcr.io/mutex-solutions/ours:1.0\n  # e.g. quay.io/some/thing:v1\n"
                             '  y: {repoURL: "oci://ghcr.io/mutex-solutions/charts", chart: ours, version: "0.1.0"}\n')
-            self.assertEqual(bu.uncovered(tmp, bu.ROWS), [])
+            self.assertEqual(bu.uncovered(tmp, ROWS), [])
 
     def test_a_pin_that_moved_to_another_place_is_an_error_and_not_a_silent_gap(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -281,7 +282,7 @@ class RowsTests(unittest.TestCase):
     def test_the_holds_in_the_repository_are_complete_and_name_a_component(self):
         # Not whether they still run, nor whether the version is still pinned: that is the check's question. A test must
         # not turn red with the calendar, and a forward merge brings a release line's hold to a main that moved the pin.
-        self.assertLessEqual({component for component, _ in bu.holds_of(ROOT)}, {r.name for r in bu.ROWS})
+        self.assertLessEqual({component for component, _ in bu.holds_of(ROOT)}, {r.name for r in ROWS})
 
     def test_the_scanner_is_the_one_of_the_security_scan(self):
         texts = [(ROOT / ".github" / n).read_text(encoding="utf-8") for n in ("actions/bom-upstream/action.yml", "workflows/security-scan.yml")]
@@ -384,6 +385,31 @@ generated: "2026-12-25T00:00:00Z"
         self.assertEqual((e["newer"], e["rebuilt"]), (None, None))
         e = judged("postgresql", "18.7-standard-trixie", web, [ref + A])
         self.assertEqual((e["newer"], e["rebuilt"], e["since"]), (None, index, "2026-12-20"))
+
+    @mock.patch.object(bu, "ROWS", ())
+    def test_buildpacks_watch_upstream_amd64_and_scan_both_mirrors(self):
+        urls, refs = {}, []
+        bom = "release: 0.20.0\nimages:\n"
+        for kind, tag in (("builder", "0.3.745"), ("run", "0.1.282")):
+            path = f"paketobuildpacks/{kind}-jammy-full"
+            answers, index, platform, _ = oci_image(bu.HUB, path, tag)
+            urls.update(answers)
+            urls[f"https://{bu.HUB}/v2/{path}/tags/list?n=1000"] = json.dumps({"tags": [tag, "latest"]}).encode()
+            refs.append(f"ghcr.io/mutex-solutions/proxcloud-buildpacks-{kind}:{tag}@{platform}")
+            bom += f'  buildpacks{kind.title()}: "{refs[-1]}"\n'
+        scanner = mock.Mock(side_effect=lambda ref: scanned(ref, fixable=[finding()]))
+        with tempfile.TemporaryDirectory() as tmp:
+            tree(tmp, {bu.BOM: bom, bu.HOLDS: '{"holds": []}'})
+            _, entries, problems = bu.check(tmp, bu.Upstream(Web(urls)), "trivy", scanner=scanner, workers=1)
+            self.assertEqual(problems, [])
+            self.assertEqual([e["state"] for e in entries], ["current", "current"], entries)
+            self.assertEqual(scanner.call_args_list, [mock.call(ref) for ref in refs])
+            # The upstream index is not the mirrored manifest; changing the latter must be noticed.
+            changed = judged(entries[-1]["row"], tag, Web(urls), [refs[-1].replace(platform, index)])
+            self.assertEqual(changed["rebuilt"], platform)
+            tree(tmp, {bu.BOM: bom[:bom.index("  buildpacksRun:")]})
+            with self.assertRaisesRegex(bu.Unreadable, "no pin of buildpacks-run"):
+                bu.check(tmp, bu.Upstream(Web(urls)))
 
     def test_a_pin_without_a_tag_is_compared_with_the_tag_of_its_version(self):
         urls, index, *_ = oci_image(bu.HUB_MIRROR, "library/haproxy", "3.2.29", "2026-12-20T00:00:00Z")

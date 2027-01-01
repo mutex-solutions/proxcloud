@@ -76,7 +76,7 @@ func (b *buildRecord) activeAttempt() *buildAttempt {
 func functionBuildTag(attemptID string) string { return "proxcloud-b-" + attemptID }
 
 func (b *buildRecord) job() FunctionBuildJob {
-	j := FunctionBuildJob{ProjectID: b.ProjectID, ServiceID: b.ServiceID, FunctionID: b.FunctionID, BuildID: b.ID, RegistryID: b.RegistryID, Commit: b.Commit, RootDir: b.RootDir, Dockerfile: b.Dockerfile}
+	j := FunctionBuildJob{ProjectID: b.ProjectID, ServiceID: b.ServiceID, FunctionID: b.FunctionID, BuildID: b.ID, RegistryID: b.RegistryID, Commit: b.Commit, RootDir: b.RootDir, Dockerfile: b.Dockerfile, BuildMethod: b.BuildMethod}
 	if len(b.Attempts) != 0 {
 		a := &b.Attempts[len(b.Attempts)-1]
 		j.AttemptID, j.PodUID, j.DispatchedAt = a.ID, a.PodUID, a.DispatchedAt

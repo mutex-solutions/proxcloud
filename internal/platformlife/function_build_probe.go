@@ -23,6 +23,7 @@ const functionBuildTrust = "On this platform a build always runs on a machine of
 
 type FunctionBuildSettings struct {
 	Enabled               bool     `json:"enabled"`
+	Buildpacks            bool     `json:"buildpacks,omitempty"`
 	AcknowledgeSharedNode bool     `json:"acknowledgeSharedNode"`
 	RegistryMirrors       []string `json:"registryMirrors"` // nil = default; [] disables
 }
@@ -111,6 +112,9 @@ func (in *Installation) functionBuildProblem(b *BOM) string {
 	}
 	if b == nil || b.Feature(FeatureSandbox) == nil || !versionAtLeast(b.Feature(FeatureSandbox).Chart.Version, "0.3.1") || !validWorkerImage(b.Images.FunctionFetch, "proxcloud-function-fetch") {
 		return "Function builds require sandbox chart 0.3.1 or newer and a published fetch helper pinned in the installed BOM."
+	}
+	if v.Buildpacks && (b.Images.BuildpacksBuilder == "" || b.Images.BuildpacksRun == "") {
+		return "Buildpacks requires both the builder and run images pinned in the platform BOM. Upgrade the platform before enabling Buildpacks."
 	}
 	return ""
 }

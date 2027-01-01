@@ -2,9 +2,10 @@ package platformlife
 
 import (
 	"encoding/json"
-	"github.com/mutex-solutions/proxcloud/internal/functionarchive"
 	"strings"
 	"testing"
+
+	"github.com/mutex-solutions/proxcloud/internal/functionarchive"
 )
 
 func sampleControls() functionarchive.CanarySet {
@@ -71,6 +72,57 @@ func TestFunctionBuildProbeConsent(t *testing.T) {
 		t.Fatal(v)
 	}
 }
+
+func TestFunctionBuildpacksSettings(t *testing.T) {
+	in := validInstallation(t)
+	in.Spec.Sandbox, in.Spec.Registry = sharedSandbox(), withRegistry()
+	builds := &FunctionBuildSettings{Enabled: true, AcknowledgeSharedNode: true}
+	fn := &SandboxFunctions{Enabled: true, PortalURL: portalURL, Builds: builds}
+	in.Spec.Sandbox.Functions = fn
+	bom := functionsBOM(t)
+	bom.Images.BuildpacksBuilder, bom.Images.BuildpacksRun = "", ""
+	for _, raw := range []string{`{}`, `{"buildpacks":false}`} {
+		if err := json.Unmarshal([]byte(raw), builds); err != nil {
+			t.Fatal(err)
+		}
+		if b, err := json.Marshal(builds); err != nil || strings.Contains(string(b), "buildpacks") || in.SandboxProblems() != nil {
+			t.Fatalf("legacy site changed: %s, %v", b, err)
+		}
+	}
+	if err := json.Unmarshal([]byte(`{"buildpacks":true}`), builds); err != nil || !builds.Buildpacks {
+		t.Fatal("site opt-in not decoded", err)
+	}
+	if plan, err := PlanFor(in, ""); err != nil || !strings.Contains(strings.Join(plan.Blocking, " "), "Buildpacks") {
+		t.Fatalf("plan did not explain missing pins: %v, %v", plan.Blocking, err)
+	}
+	const repo = ownRepo + "proxcloud-buildpacks-"
+	builder := repo + "builder:0.3.745@sha256:" + strings.Repeat("a", 64)
+	run := repo + "run:0.1.282@sha256:" + strings.Repeat("b", 64)
+	for _, pair := range [][2]string{{builder, ""}, {"", run}, {builder, run}} {
+		bom.Images.BuildpacksBuilder, bom.Images.BuildpacksRun = pair[0], pair[1]
+		if why := in.functionBuildProblem(bom.BOM); (why == "") != (pair[0] != "" && pair[1] != "") {
+			t.Fatalf("unexpected qualification for %v: %q", pair, why)
+		}
+	}
+	if err := in.Validate(); err != nil || in.SandboxProblems() != nil {
+		t.Fatalf("ready site: %v, %v", err, in.SandboxProblems())
+	}
+	for _, enabled := range []*bool{&builds.Enabled, &fn.Enabled} {
+		*enabled = false
+		if err := in.ValidateForSave(nil); err == nil || !strings.Contains(err.Error(), "builds.buildpacks") {
+			t.Fatal("accepted Buildpacks without its parent", err)
+		}
+		*enabled = true
+	}
+	for _, enabled := range []*bool{&builds.AcknowledgeSharedNode, &in.Spec.Registry.Enabled} {
+		*enabled = false
+		if in.SandboxProblems() == nil {
+			t.Fatal("accepted Buildpacks without shared-node consent or registry")
+		}
+		*enabled = true
+	}
+}
+
 func TestFunctionBuildProbeKeyBindsFixtureInventory(t *testing.T) {
 	v := sampleControls()
 	p := FunctionBuildProbe{RunID: "run", SandboxGeneration: "sb", FirewallGeneration: "fw"}

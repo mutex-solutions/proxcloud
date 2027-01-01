@@ -38,7 +38,7 @@ func (s *Service) ObserveFunctionBuild(ctx context.Context, j FunctionBuildJob) 
 	for _, key := range []string{"initContainerStatuses", "containerStatuses"} {
 		for _, stage := range containerStatuses(p, key) {
 			switch str(stage["name"]) {
-			case "fetch", "kaniko", "prepare-output", "push":
+			case "fetch", "kaniko", "run-image", "creator", "prepare-output", "push":
 			default:
 				continue
 			}
@@ -158,7 +158,7 @@ func (s *Service) FunctionBuildLogs(ctx context.Context, j FunctionBuildJob) ([]
 		for _, cs := range containerStatuses(p, key) {
 			name := str(cs["name"])
 			switch name {
-			case "fetch", "kaniko", "prepare-output", "push":
+			case "fetch", "kaniko", "run-image", "creator", "prepare-output", "push":
 			default:
 				continue
 			}

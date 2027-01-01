@@ -79,6 +79,9 @@ type Images struct {
 	SandboxImport string `yaml:"sandboxImport,omitempty" json:"sandboxImport,omitempty"`
 	// FunctionFetch is absent until a published source-staging helper is pinned. No implicit fallback.
 	FunctionFetch string `yaml:"functionFetch,omitempty" json:"functionFetch,omitempty"`
+	// The builder and its matching run image are mirrored and qualified together.
+	BuildpacksBuilder string `yaml:"buildpacksBuilder,omitempty" json:"buildpacksBuilder,omitempty"`
+	BuildpacksRun     string `yaml:"buildpacksRun,omitempty" json:"buildpacksRun,omitempty"`
 }
 
 // CAPI is the Cluster API providers of each cluster.
@@ -252,12 +255,17 @@ var (
 	workloadGrps = []string{"", "all", "system", "kamaji", "dbaas"}
 	// docker.yml publishes a commit tag before the release that can first pin it.
 	workerImageTag = regexp.MustCompile(`^(dev-[0-9a-f]{7}|v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?)$`)
+	paketoImageTag = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 )
 
 func validWorkerImage(ref, pkg string) bool {
+	return validImagePin(ref, pkg, workerImageTag)
+}
+
+func validImagePin(ref, pkg string, tags *regexp.Regexp) bool {
 	name, digest, _ := strings.Cut(ref, "@")
 	tag, ok := strings.CutPrefix(name, ownRepo+pkg+":")
-	return ok && workerImageTag.MatchString(tag) && sha256Digest.MatchString(digest)
+	return ok && len(tag) <= 128 && tags.MatchString(tag) && sha256Digest.MatchString(digest)
 }
 
 // ownPackage: ref (a chart repo or an image name) is a package this repository builds and publishes at its own tags.
@@ -372,6 +380,14 @@ func (b *BOM) Validate() error {
 	}
 	if ref := b.Images.FunctionFetch; ref != "" && !validWorkerImage(ref, "proxcloud-function-fetch") {
 		bad("images.functionFetch: expected a function-fetch commit or release tag pinned by digest")
+	}
+	if b.Images.BuildpacksBuilder != "" || b.Images.BuildpacksRun != "" {
+		if !validImagePin(b.Images.BuildpacksBuilder, "proxcloud-buildpacks-builder", paketoImageTag) {
+			bad("images.buildpacksBuilder: expected the mirrored builder release pinned by digest")
+		}
+		if !validImagePin(b.Images.BuildpacksRun, "proxcloud-buildpacks-run", paketoImageTag) {
+			bad("images.buildpacksRun: expected the mirrored run image release pinned by digest")
+		}
 	}
 	if b.Images.Rustfs != "" {
 		image("images.rustfs", b.Images.Rustfs)

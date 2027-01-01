@@ -42,6 +42,8 @@ type sourceChoice struct {
 	RootDir      string `json:"rootDir"`
 	Dockerfile   string `json:"dockerfile"`
 	AutoDeploy   bool   `json:"autoDeploy"`
+	// BuildMethod is empty for a Dockerfile build, as in every older record.
+	BuildMethod string `json:"buildMethod,omitempty"`
 }
 type sourceView struct {
 	sourceChoice

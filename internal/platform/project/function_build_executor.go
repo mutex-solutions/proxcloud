@@ -8,6 +8,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 )
 
 // Install the observer even when starts are disabled: the next sync must still
@@ -22,16 +23,7 @@ func (h *Handler) ConfigureManagedFunctionBuildExecutor(enabled bool) {
 
 type managedFunctionExecutor struct{ h *Handler }
 
-// Read-only projection. No route accepts this evidence and this change never
-// manufactures a successful probe. A future platform probe must bind its own
-// positive AND negative controls to the exact run, providers and policy inputs.
-type functionProbeReceipt struct {
-	FirewallGeneration                                                                                                string // opaque generation of the owning PVE provider and its configured worker fence
-	RunID, BOMSHA, SandboxGeneration, RegistryGeneration                                                              string
-	PlatformPrefix, RegistryAddress, FetchImage                                                                       string
-	KubernetesAPIBlocked, StoreBlocked, PortalBlocked, NodeBlocked, ControlPlaneBlocked, FunctionBlocked, SMTPBlocked bool
-	PublicReachable, RegistryUnauthorized                                                                             bool
-}
+// Read-only projection of the site's settings and the evidence recorded by Apply.
 type buildInstallation struct {
 	ProvisionedBy, LastRunID, ServiceID string
 	Spec                                struct {
@@ -44,10 +36,7 @@ type buildInstallation struct {
 			Placement string
 			Functions struct {
 				Enabled bool
-				Builds  struct {
-					Enabled         bool
-					RegistryMirrors []string
-				}
+				Builds  platformlife.FunctionBuildSettings
 			}
 		}
 	}
@@ -60,7 +49,7 @@ type buildInstallation struct {
 			Placement string
 			Functions struct {
 				TokenVersion string
-				BuildProbe   *functionProbeReceipt
+				BuildProbe   *platformlife.FunctionBuildProbe
 			}
 		}
 		Registry struct {
@@ -74,7 +63,8 @@ func (in buildInstallation) enables(j FunctionBuildJob) bool {
 	s := in.Spec.Sandbox
 	return in.ProvisionedBy == "portal" && in.Status.Providers.Sandbox == j.ServiceID &&
 		in.Status.Providers.Registry == j.RegistryID && s.Placement == "shared" &&
-		in.Spec.Registry.Enabled && s.Functions.Enabled && s.Functions.Builds.Enabled
+		in.Spec.Registry.Enabled && s.Functions.Enabled && s.Functions.Builds.Enabled &&
+		(j.BuildMethod != sandbox.FunctionBuildpacksMethod || s.Functions.Builds.Buildpacks)
 }
 
 func (in buildInstallation) qualify(j FunctionBuildJob, host, sbGen, regGen, fwGen string) (sandbox.FunctionBuildSite, error) {
@@ -94,8 +84,46 @@ func (in buildInstallation) qualify(j FunctionBuildJob, host, sbGen, regGen, fwG
 	if mirrors == nil {
 		mirrors = []string{"mirror.gcr.io"}
 	}
-	return sandbox.FunctionBuildSite{RegistryHost: host, RegistryAddress: p.RegistryAddress, PlatformPrefix: p.PlatformPrefix, FetchImage: p.FetchImage, Mirrors: mirrors}, nil
+	site := sandbox.FunctionBuildSite{RegistryHost: host, RegistryAddress: p.RegistryAddress, PlatformPrefix: p.PlatformPrefix, FetchImage: p.FetchImage, Mirrors: mirrors}
+	if j.BuildMethod == sandbox.FunctionBuildpacksMethod {
+		bom, ok := platformlife.Lookup(st.BOM.SHA256)
+		if !ok || bom.Images.BuildpacksBuilder == "" || bom.Images.BuildpacksRun == "" || p.FetchImage == "" || p.FetchImage != bom.Images.FunctionFetch {
+			return sandbox.FunctionBuildSite{}, sandbox.ErrFunctionBuildFence
+		}
+		site.BuildpacksBuilder, site.BuildpacksRun = bom.Images.BuildpacksBuilder, bom.Images.BuildpacksRun
+	}
+	return site, nil
 }
+
+// functionBuildpacksOffered checks only stored site and provider state. The
+// destination is a host prefix, not an attempt; dispatch checks live policy and capacity.
+func (h *Handler) functionBuildpacksOffered(ctx context.Context, p *Project, serviceID string) bool {
+	if p == nil || !p.IsEnabled() || !h.buildProjects[p.ID] || !p.HasService(serviceID) ||
+		!h.fnScheduler || h.buildExecutor == nil || h.buildLimit <= 0 || h.fns == nil || h.functionFor == nil {
+		return false
+	}
+	x := managedFunctionExecutor{h}
+	j := FunctionBuildJob{ProjectID: p.ID, ServiceID: serviceID, BuildMethod: sandbox.FunctionBuildpacksMethod}
+	sb, err := x.provider(ctx, j)
+	if err != nil {
+		return false
+	}
+	if _, off := sb.SandboxOffSince(); off {
+		return false
+	}
+	fs, err := h.functionFor(sb)
+	if err != nil || !h.functionsOffered(sb, fs) {
+		return false
+	}
+	id, host, err := h.buildRegistry(ctx, &functionDoc{ServiceID: serviceID}, p)
+	if err != nil {
+		return false
+	}
+	j.RegistryID, j.Destination = id, host+"/"
+	ss, _, err := x.offered(ctx, j, sb)
+	return err == nil && ss != nil
+}
+
 func (x managedFunctionExecutor) provider(ctx context.Context, j FunctionBuildJob) (*externalservice.ExternalService, error) {
 	if x.h.esSvc == nil || x.h.sandboxFor == nil {
 		return nil, sandbox.ErrFunctionBuildFence

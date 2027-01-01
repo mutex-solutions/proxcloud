@@ -1,0 +1,165 @@
+# Release qualification only, never tenant input. Substitute ATTEMPT (a fresh ID),
+# EGRESS_MBPS (the site's limit) and DESTINATION (a fresh, scoped Function tag).
+# After creating the Pod, give its UID two immutable, individually owned inputs:
+# build-${ATTEMPT}: ConfigMap with source.tar (one small, trusted Node or Maven project at its root)
+# build-${ATTEMPT}-push: Secret with .dockerconfigjson for only that destination.
+apiVersion: v1
+kind: Pod
+metadata:
+  namespace: sbx-build
+  name: build-${ATTEMPT}
+  annotations: {kubernetes.io/egress-bandwidth: "${EGRESS_MBPS}M"}
+spec:
+  runtimeClassName: gvisor
+  nodeSelector:
+    node-restriction.kubernetes.io/proxcloud-node-group: sandbox
+    kubernetes.io/os: linux
+    kubernetes.io/arch: amd64
+  priorityClassName: proxcloud-build
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  activeDeadlineSeconds: 1800
+  terminationGracePeriodSeconds: 5
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1001
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile: {type: RuntimeDefault}
+  volumes:
+    - {name: workspace, emptyDir: {sizeLimit: 2Gi}}
+    - {name: platform, emptyDir: {sizeLimit: 16Mi}}
+    - {name: scratch, emptyDir: {sizeLimit: 2032Mi}}
+    - {name: run, emptyDir: {sizeLimit: 2Gi}}
+    - {name: out, emptyDir: {sizeLimit: 4Gi}}
+    - name: archive
+      configMap: {name: "build-${ATTEMPT}"}
+    - name: writer
+      secret:
+        secretName: build-${ATTEMPT}-push
+        items: [{key: .dockerconfigjson, path: config.json}]
+  initContainers:
+    - name: fetch
+      image: &helper docker.io/library/python:3.12-slim@sha256:05a994d2344eb364cc186910f4fc8786a38215f39f00d0acc25bff33a08f4177
+      securityContext: &restricted
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+      resources: &small
+        limits: {cpu: "1", memory: 128Mi, ephemeral-storage: 10Gi}
+        requests: {cpu: 100m, memory: 128Mi, ephemeral-storage: 10Gi}
+      volumeMounts:
+        - {name: archive, mountPath: /archive, readOnly: true}
+        - {name: workspace, mountPath: /workspace}
+        - {name: platform, mountPath: /platform}
+        - {name: scratch, mountPath: /scratch}
+        - {name: out, mountPath: /out}
+      command: [python3, -I, -S, -c]
+      args:
+        - |
+          import os, tarfile
+          from pathlib import Path
+          os.umask(0o022)
+          # Create the mount point as UID 1001 so creator can write app/ beside run/.
+          Path('/out/layout.invalid/run').mkdir(parents=True)
+          app = Path('/workspace/source')
+          app.mkdir()
+          app.chmod(0o755)  # do not propagate the volume's setgid bit
+          with tarfile.open('/archive/source.tar', 'r:') as archive:
+              for entry in archive:
+                  if not (entry.isdir() or entry.isfile()):
+                      raise SystemExit('invalid fixture')
+                  entry.mode = 0o755 if entry.isdir() else 0o644
+                  archive.extract(entry, app, filter='data')
+          for name in ('layers', 'home', 'tmp'):
+              Path('/scratch', name).mkdir()
+          Path('/platform/run.toml').write_text('[[images]]\nimage = "layout.invalid/run:base"\n')
+          with open('/platform/order.toml', 'x') as order:
+              for name, version in [('go','4.25.1'), ('python','2.74.0'), ('java','25.1.0'), ('nodejs','11.2.1')]:
+                  order.write(f'[[order]]\n[[order.group]]\nid = "paketo-buildpacks/{name}"\nversion = "{version}"\n')
+                  order.write('[[order.group]]\nid = "paketo-buildpacks/procfile"\nversion = "5.15.10"\noptional = true\n')
+    - name: run-image
+      image: &crane gcr.io/go-containerregistry/crane:v0.22.1@sha256:1f968817b95790bed063f71175aa6b8ff879fa17064020415f3e18bb6e6a36e1
+      securityContext: *restricted
+      resources: &transfer
+        limits: {cpu: "1", memory: 512Mi, ephemeral-storage: 10Gi}
+        requests: {cpu: 100m, memory: 512Mi, ephemeral-storage: 10Gi}
+      volumeMounts: [{name: run, mountPath: /out/layout.invalid/run}]
+      args: [pull, --format=oci, --platform=linux/amd64, docker.io/paketobuildpacks/run-jammy-full@sha256:377c0a5b802ff406fd6b0fafd7171199dbca85717d93ec6fc2a55fb92596e56d, /out/layout.invalid/run/base]
+    - name: creator
+      image: docker.io/paketobuildpacks/builder-jammy-full@sha256:80a4779e8c236065f00b23ed76795b28c8709766d0c65a6167e10817af88fe33
+      securityContext: *restricted
+      resources:
+        limits: {cpu: "1", memory: 2Gi, ephemeral-storage: 10Gi}
+        requests: {cpu: 250m, memory: 2Gi, ephemeral-storage: 10Gi}
+      volumeMounts:
+        - {name: workspace, mountPath: /workspace}
+        - {name: platform, mountPath: /platform, readOnly: true}
+        - {name: scratch, mountPath: /layers, subPath: layers}
+        - {name: scratch, mountPath: /home/cnb, subPath: home}
+        - {name: scratch, mountPath: /tmp, subPath: tmp}
+        - {name: out, mountPath: /out}
+        - {name: run, mountPath: /out/layout.invalid/run, readOnly: true}
+      env:
+        - {name: CNB_PLATFORM_API, value: "0.15"}
+        - {name: CNB_EXPERIMENTAL_MODE, value: warn}
+        - {name: HOME, value: /home/cnb}
+        - {name: TMPDIR, value: /tmp}
+      command: [/cnb/lifecycle/creator]
+      args: [-layout, -layout-dir, /out, -run, /platform/run.toml, -run-image, "layout.invalid/run:base",
+             -app, /workspace/source, -layers, /layers, -platform, /platform, -order, /platform/order.toml,
+             -skip-restore, "layout.invalid/app:result"]
+    - name: prepare-output
+      image: *helper
+      securityContext: *restricted
+      resources: *small
+      volumeMounts: [{name: out, mountPath: /out}]
+      command: [python3, -I, -S, -c]
+      args:
+        - |
+          import json, os, stat
+          from pathlib import Path
+          def check(ok):
+              if not ok:
+                  raise SystemExit('invalid output')
+          image = Path('/out/layout.invalid/app/result')
+          for path in (image.parent.parent, image.parent, image):
+              check(stat.S_ISDIR(path.lstat().st_mode))
+          # No writer remains. Validate before changing any mode or exposing blobs to push.
+          def walk(path):
+              for item in path.iterdir():
+                  info = item.lstat()
+                  if stat.S_ISDIR(info.st_mode):
+                      yield from walk(item)
+                  else:
+                      check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+                  yield item
+          for i, item in enumerate(walk(image)):
+              check(i < 10000)
+          index = image / 'index.json'
+          check(index.stat().st_size <= 1048576)
+          manifest, = json.loads(index.read_bytes())['manifests']
+          check(manifest['mediaType'] in ('application/vnd.oci.image.manifest.v1+json',
+                                          'application/vnd.docker.distribution.manifest.v2+json') and not manifest.get('urls'))
+          # Moving a directory changes its parent link and needs write access before chmod.
+          check(not os.path.lexists('/out/image'))
+          image = image.rename('/out/image')
+          for item in walk(image):
+              item.chmod(0o555 if item.is_dir() else 0o444)
+          image.chmod(0o555)
+  containers:
+    - name: push
+      image: *crane
+      securityContext:
+        runAsUser: 65532
+        runAsGroup: 65532
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+      resources: *transfer
+      volumeMounts:
+        - {name: out, mountPath: /out, readOnly: true}
+        - {name: writer, mountPath: /docker, readOnly: true}
+      env: [{name: DOCKER_CONFIG, value: /docker}]
+      args: [push, /out/image, "${DESTINATION}", --image-refs, /dev/termination-log]
