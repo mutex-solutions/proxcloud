@@ -193,7 +193,7 @@ func TestVaultMoveFromTheLastCandidate(t *testing.T) {
 		for _, c := range up.Changes {
 			rows = append(rows, c.Name)
 		}
-		want := []string{"release", "tenantCharts.database"}
+		want := []string{"release", "tenantCharts.database", "capi", "capi-tenant", "platform"}
 		i := slices.IndexFunc(up.Effects, func(e Effect) bool { return e.Service == "Vault" })
 		if tc.voters == 0 {
 			if !slices.Equal(rows, want) || i >= 0 {
@@ -204,7 +204,7 @@ func TestVaultMoveFromTheLastCandidate(t *testing.T) {
 		if !slices.Equal(rows, append(want, FeatureVault)) || i < 0 {
 			t.Fatalf("%d voters: rows %q, effects %+v", tc.voters, rows, up.Effects)
 		}
-		if row := up.Changes[2]; row.From != "0.5.0" || row.To != "0.5.1" || row.Class != ClassChart || !strings.Contains(row.Impact, tc.impact) {
+		if row := up.Changes[len(want)]; row.From != "0.5.0" || row.To != "0.5.1" || row.Class != ClassChart || !strings.Contains(row.Impact, tc.impact) {
 			t.Errorf("%d voters: %+v", tc.voters, row)
 		}
 		if e := up.Effects[i]; !e.Interrupts || !strings.Contains(e.What, tc.effect) {
