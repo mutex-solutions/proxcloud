@@ -489,6 +489,15 @@ func TestGuestInvitations(t *testing.T) {
 			t.Errorf("foreign audit contains %s", key)
 		}
 	}
+	// A guest's address counts in the guest's organization alone: a removal there takes the pending invitation along, and
+	// neither joining nor leaving another organization touches the one that it sent to the same address.
+	inviteOrg(own)
+	f.want("owner", http.MethodDelete, "/organizations/"+own+"/member/"+rc.Sub, "", http.StatusOK)
+	for id, want := range map[string]bool{own: false, other: true} {
+		if found, err := f.orgs.HasPendingInvite(ctx, id, g.Email); err != nil || found != want {
+			t.Errorf("pending invitation of %s after the removals: %t (%v), want %t", id, found, err, want)
+		}
+	}
 }
 
 func membershipsBut(p *project.Project, sub string) []project.Membership {

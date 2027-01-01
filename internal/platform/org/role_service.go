@@ -21,7 +21,7 @@ type RoleService struct{ repo *Repo }
 func NewRoleService(repo *Repo) *RoleService { return &RoleService{repo: repo} }
 
 // Create validates + persists a new custom role (name uppercased; reserved/pattern
-// checks; permissions validated + non-empty; unique per org).
+// checks; permissions validated + non-empty; a free name in the org, RequireFreeRoleName).
 func (s *RoleService) Create(ctx context.Context, orgID, name, description string, permissions []string) (*Role, error) {
 	if name == rbac.RoleBasic {
 		return nil, validateRoleName(name)
@@ -33,12 +33,8 @@ func (s *RoleService) Create(ctx context.Context, orgID, name, description strin
 	if err := validateRolePermissions(permissions, nil); err != nil {
 		return nil, err
 	}
-	exists, err := s.repo.ExistsRoleByOrgAndName(ctx, orgID, normalized)
-	if err != nil {
+	if err := s.repo.RequireFreeRoleName(ctx, orgID, normalized); err != nil {
 		return nil, err
-	}
-	if exists {
-		return nil, httpx.BadRequest(fmt.Sprintf("A role with name '%s' already exists in this organization", normalized))
 	}
 	return s.repo.InsertRole(ctx, &Role{
 		OrganizationID: orgID, Name: normalized, Description: description, Permissions: permissions,

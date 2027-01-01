@@ -16,16 +16,20 @@ import (
 // affiliateAmount is the fixed credit amount reported for a known cfy.
 const affiliateAmount = 10
 
+// checksPerMinute bounds the referral lookups of one account.
+const checksPerMinute = 30
+
 type Handler struct {
 	repo     *Repo
 	projects *project.Service
 	orgs     *org.Service
 	billing  *billing.Repo
 	users    *user.Repo
+	checks   *httpx.Limiter // referral lookups per account
 }
 
 func NewHandler(repo *Repo, projects *project.Service, orgs *org.Service, billingRepo *billing.Repo, users *user.Repo) *Handler {
-	return &Handler{repo: repo, projects: projects, orgs: orgs, billing: billingRepo, users: users}
+	return &Handler{repo: repo, projects: projects, orgs: orgs, billing: billingRepo, users: users, checks: httpx.NewLimiter(checksPerMinute)}
 }
 
 func (h *Handler) Routes(r chi.Router) {
@@ -39,8 +43,12 @@ func fail(w http.ResponseWriter, err error) {
 }
 
 // check reports a fixed affiliate amount when cfy matches a user id OR a billing-profile
-// id: 200 {"amount":10} or a bare 404 (empty body). No User — authenticated only.
+// id: 200 {"amount":10} or a bare 404 (empty body), and 429 past checksPerMinute. No User — authenticated only.
 func (h *Handler) check(w http.ResponseWriter, r *http.Request) {
+	if !h.checks.Allow(httpx.RC(r.Context()).Sub) {
+		fail(w, httpx.NewError(http.StatusTooManyRequests, http.StatusTooManyRequests, "Too many requests"))
+		return
+	}
 	cfy := r.URL.Query().Get("cfy")
 	ok, err := h.exists(r.Context(), cfy)
 	if err != nil {

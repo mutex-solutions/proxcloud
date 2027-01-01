@@ -24,7 +24,9 @@ If the person is already part of your organization, skip the email round-trip: u
 
 To give someone a place in the organization itself, with an organization role, use **Invite to organization** on the Members page: type their email address, pick a role, tick the projects they should join (the project you are in is ticked; none ticked means the organization only; the list holds the projects you can see), and click **Send invite**. They become a member only when they accept, signed in with that address, which their account must have verified. The invitation is valid for 7 days, and on a site without mail the dialog shows its link to copy, as above. The answer is the same whether or not someone already has an account with the address, and the person is not in the member list until they accept.
 
-Whoever may manage the organization's members also sees **Pending organization invitations** on the Members page: address, role, projects and expiry of each, with **Copy link** and **Revoke**. A revoked invitation's link stops working; you can invite the person again. Revoking follows the rule of removing a member: an invitation to the owner role is revoked by an owner only.
+Whoever may manage the organization's members also sees **Pending organization invitations** on the Members page: address, role, projects and expiry of each, with **Copy link** and **Revoke**. A revoked invitation's link stops working; you can invite the person again. Revoking follows the rule of removing a member: an invitation to the owner role is revoked by an owner only. Inviting the same address again replaces its pending invitation, so it follows the same rule.
+
+You can send 20 invitations a minute, and 10 an hour to one address. After that, wait or use **Copy link** of the pending invitation. When someone is removed from the organization, its pending invitations to their address go too: to bring them back, send a new one.
 
 Giving a role other than member needs the right to manage roles, and nobody can give a role with more rights than their own. The admin role is given by an owner or admin only, because it opens every project of the organization. If the person who sent an invitation loses the right to give its role before it is accepted, accepting it fails: ask for a new invitation.
 
@@ -70,7 +72,7 @@ When your provider has switched on access grants, choose `Basic` for someone who
 
 Only someone who holds everything a project owner holds can make a member an owner, change an owner's role or remove an owner: a project owner, an owner or admin of the organization, or someone whose custom organization role holds the same permissions. Someone who may only manage the project's members adds and removes regular members; the Members page does not offer them the owner role.
 
-New invitees arrive as a regular member. That lets them create and manage cloud resources, but **not** rename or delete the project, invite anyone else, or remove members — those stay with owners and admins. If your operator has enabled custom roles, you'll find them under **Organization → Roles**. A role's name starts with a letter and holds letters, digits and underscores only; it is stored in upper case (`BILLING_VIEWER`).
+New invitees arrive as a regular member. That lets them create and manage cloud resources, but **not** rename or delete the project, invite anyone else, or remove members — those stay with owners and admins. If your operator has enabled custom roles, you'll find them under **Organization → Roles**. A role's name starts with a letter and holds letters, digits and underscores only; it is stored in upper case (`BILLING_VIEWER`). Members keep the name of a role that was deleted, without its rights. Give them another role, and revoke pending invitations with that role, before you create a role of the same name.
 
 ### When something is refused
 

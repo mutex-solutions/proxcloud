@@ -179,8 +179,8 @@ func (h *Handler) organizationRoleGet(w http.ResponseWriter, r *http.Request) {
 
 // organizationRoleCreate creates a role:
 //
-//	upper-case the name → validate the name → validate the permissions → reject with 400 when a role
-//	with that name already exists in the org → build and persist the role (404 when the organization
+//	upper-case the name → validate the name → validate the permissions → reject with 400 when a role,
+//	a member or a pending invitation of the org has that name (org.Repo.RequireFreeRoleName) → build and persist the role (404 when the organization
 //	does not exist) → return the DTO.
 func (h *Handler) organizationRoleCreate(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, organizationRolePerm) {
@@ -206,21 +206,16 @@ func (h *Handler) organizationRoleCreate(w http.ResponseWriter, r *http.Request)
 		httpx.WriteError(w, verr)
 		return
 	}
-	exists, err := h.repo.OrganizationRoleExistsByName(r.Context(), orgID, name)
-	if httpx.WriteError(w, err) {
-		return
-	}
-	if exists {
-		httpx.WriteError(w, httpx.BadRequest(fmt.Sprintf("A role with name '%s' already exists in this organization", name)))
-		return
-	}
 	doc := pgdoc.M{"organizationId": orgID, "name": name, "permissions": perms}
 	// description: set from the request value (null when absent → omitted).
 	if req.Description != nil {
 		doc["description"] = *req.Description
 	}
 	var saved pgdoc.M
-	err = h.repo.orgs.InOrganization(r.Context(), orgID, func(ctx context.Context) (err error) {
+	err := h.repo.orgs.InOrganization(r.Context(), orgID, func(ctx context.Context) (err error) {
+		if err := h.repo.orgs.RequireFreeRoleName(ctx, orgID, name); err != nil {
+			return err
+		}
 		saved, err = h.repo.InsertDoc(ctx, organizationRoleCollection, doc)
 		return err
 	})

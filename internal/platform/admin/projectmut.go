@@ -499,6 +499,7 @@ func (h *Handler) projectSync(w http.ResponseWriter, r *http.Request) {
 // Guards: a blank name is 400; a blank organizationId is 400 when the project has one (a body
 // that leaves the field out must not detach it, while a project with none may leave it blank);
 // an organizationId that differs from the stored one must name an existing organization (404);
+// its memberships and credentials then follow the rules of a customer's move (project.SettleOperatorMove);
 // a project on its way out, or moved to another organization meanwhile, is refused (409).
 func (h *Handler) projectUpdate(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, projectUpdatePerm) {
@@ -565,10 +566,7 @@ func (h *Handler) projectUpdate(w http.ResponseWriter, r *http.Request) {
 			return httpx.NewError(http.StatusConflict, http.StatusConflict, "The project changed meanwhile. Try again")
 		}
 		if err == nil && req.OrganizationId != existingOrg {
-			if err := project.MoveVaultOwner(ctx, h.repo.db, id, existingOrg, req.OrganizationId); err != nil {
-				return err
-			}
-			return project.DisableServiceAccounts(ctx, h.repo.db, id, existingOrg, operatorEvent(httpx.RC(ctx)))
+			return project.SettleOperatorMove(ctx, h.repo.db, h.repo.orgs, id, existingOrg, req.OrganizationId, operatorEvent(httpx.RC(ctx)))
 		}
 		return err
 	}

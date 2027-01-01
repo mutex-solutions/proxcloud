@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/mutex-solutions/proxcloud/internal/platform/affiliate"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 func TestOpenAPIAffiliateAndCallbacks(t *testing.T) {
@@ -36,7 +37,7 @@ func TestOpenAPIAffiliateAndCallbacks(t *testing.T) {
 		}
 		return op, ok["content"].(object)["application/json"].(object)["schema"].(object)
 	}
-	op, check := get("affiliate/check", "200", "401", "404", "default")
+	op, check := get("affiliate/check", "200", "401", "404", "429", "default")
 	params := op["parameters"].([]any)
 	if len(params) != 1 || params[0].(object)["name"] != "cfy" || params[0].(object)["in"] != "query" || params[0].(object)["required"] != true {
 		t.Errorf("check params %v", params)
@@ -74,11 +75,12 @@ func TestOpenAPIAffiliateAndCallbacks(t *testing.T) {
 
 	// Neither rejection needs a datastore or a configured provider.
 	r := chi.NewRouter()
-	new(affiliate.Handler).Routes(r)
+	affiliate.NewHandler(nil, nil, nil, nil, nil).Routes(r)
 	new(org.BillingHandler).Routes(r)
 	for _, path := range []string{"/affiliate/check", "/affiliate/check?cfy="} {
 		w := httptest.NewRecorder()
-		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		r.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "ann"})))
 		if w.Code != 404 || w.Body.Len() != 0 {
 			t.Errorf("%s: status %d, %d response bytes", path, w.Code, w.Body.Len())
 		}
