@@ -89,12 +89,19 @@ func TestFailureNeverKeepsProviderText(t *testing.T) {
 		})
 		_, err := s.All(t.Context())
 		want := Failure{Op: "GET", ProviderID: "dns", Status: code}
-		if err != want || err.Error() != "powerdns: GET failed" || errors.Unwrap(err) != nil || s.SafeError(err) != want {
-			t.Errorf("HTTP %d: expected only the operation, status and provider", code)
+		switch code {
+		case 0:
+			want.Reason = "the connection failed"
+		case 200:
+			want.Reason = "the answer is not from the PowerDNS API"
+		}
+		if err != want || strings.Contains(err.Error(), secret) || errors.Unwrap(err) != nil || s.SafeError(err) != want {
+			t.Errorf("HTTP %d: expected only the operation, status, provider and a fixed reason, got %v", code, err)
 		}
 		if code == 409 || code == 422 {
-			if err := s.patch(t.Context(), "example.org."); !errors.Is(err, ErrZone) || strings.Contains(err.Error(), secret) {
-				t.Errorf("HTTP %d: expected a local refusal", code)
+			set := RRSet{Name: "www.example.org.", Type: "A", Records: []Record{{Content: "192.0.2.1"}}}
+			if err := s.patch(t.Context(), "example.org.", set); !errors.Is(err, ErrZone) || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), "www.example.org. (A)") {
+				t.Errorf("HTTP %d: expected a local refusal that names the record, got %v", code, err)
 			}
 		}
 	}

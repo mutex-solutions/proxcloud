@@ -2,16 +2,22 @@ package powerdns
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
 )
@@ -175,6 +181,52 @@ func TestConnectionTestWantsAVersion(t *testing.T) {
 	}
 	if _, checks, err := s.Test(t.Context()); err == nil || !strings.Contains(err.Error(), "names no PowerDNS version") {
 		t.Fatalf("%+v %v", checks, err)
+	}
+}
+
+// The operator must see what is wrong with the server, and no address: customers' requests log the same error.
+func TestConnectionTestSaysWhy(t *testing.T) {
+	serve := func(make func(http.Handler) *httptest.Server, answer http.HandlerFunc) string {
+		srv := make(answer)
+		srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	status := func(code int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "S3CRET-XYZ", code) }
+	}
+	closed := httptest.NewServer(status(200))
+	closed.Close()
+	plain := serve(httptest.NewServer, status(200))
+	silent := serve(httptest.NewServer, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	for want, address := range map[string]string{
+		"connection refused": closed.URL,
+		"the certificate comes from an authority that the portal does not trust": serve(httptest.NewTLSServer, status(200)),
+		"HTTP 502": serve(httptest.NewServer, status(502)),
+		"HTTP 200: the answer is not from the PowerDNS API": plain,
+		"the server does not speak HTTPS on this port":      strings.Replace(plain, "http:", "https:", 1),
+		"no answer in time": silent,
+	} {
+		s, err := New(address, "", "k", []string{"ns1.example.net"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.HTTP.Timeout = 2 * time.Second
+		if _, _, err := s.Test(t.Context()); err == nil || err.Error() != "powerdns: GET failed: "+want {
+			t.Errorf("got %v, want %s", err, want)
+		}
+	}
+	for want, err := range map[string]error{
+		"no such host":                                    &net.DNSError{Err: "no such host", Name: "dns.internal", IsNotFound: true},
+		"the host name cannot be looked up":               &net.DNSError{Err: "server misbehaving", Name: "dns.internal"},
+		"the certificate has expired or is not valid yet": &tls.CertificateVerificationError{Err: x509.CertificateInvalidError{Reason: x509.Expired}},
+		"the certificate is for another host name":        &tls.CertificateVerificationError{Err: x509.HostnameError{Certificate: &x509.Certificate{}, Host: "dns.internal"}},
+		"no route to the server":                          &net.OpError{Op: "dial", Err: syscall.EHOSTUNREACH},
+		"the request was cancelled":                       context.Canceled,
+	} {
+		if got := transportReason(&url.Error{Op: "Get", URL: "https://dns.internal", Err: err}); got != want {
+			t.Errorf("%v: %q, want %q", err, got, want)
+		}
 	}
 }
 
