@@ -404,7 +404,7 @@ func TestVaultReservationAndCAS(t *testing.T) {
 		t.Fatal("update changed the reserved identity or its version was not kept")
 	}
 	l.growth = false
-	if _, err := l.admit(t.Context(), q, time.Now()); err != vault.ErrUnavailable {
+	if _, err := l.admit(t.Context(), q, time.Now()); err != vault.ErrNoNewData {
 		t.Fatal("unsafe storage growth")
 	}
 	q.action = vaultReveal

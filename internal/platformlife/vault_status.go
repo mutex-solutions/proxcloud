@@ -39,6 +39,9 @@ type VaultSiteStatus struct {
 	Custody           *VaultCustodyStatus `json:"custody,omitempty"`
 	LastExport        *VaultExportReceipt `json:"lastExport,omitempty"`
 	Recovery          string              `json:"recovery,omitempty"`
+	// NoNewData is the last measurement of this portal, if it found no room: reads
+	// go on, and nobody can enable, write or add a login.
+	NoNewData *VaultGate `json:"noNewData,omitempty"`
 	// Certificates are the private ones, not the public one of the workload edge.
 	Certificates *VaultCertificateStatus `json:"certificates,omitempty"`
 	ProviderID   string                  `json:"providerId,omitempty"`
@@ -87,6 +90,7 @@ func (j *VaultJobs) Status(ctx context.Context, id string) (VaultSiteStatus, err
 	now := time.Now().UTC()
 	s := r.siteStatus(in, now, j.Enabled, r != nil && j.anchored(ctx, r))
 	s.Certificates = j.Store.certificateStatus(ctx, in, now)
+	s.takesNoData(j.vaultRoomGate(id))
 	if s.Phase != vaultPublished && s.Phase != vaultBackupStale {
 		return s, nil
 	}
@@ -196,7 +200,7 @@ func (s VaultSiteStatus) Check() Check {
 	if s.Next != "" {
 		c.Message += " " + s.Next
 	}
-	if s.Phase != vaultPublished && s.Phase != vaultReady {
+	if s.Phase != vaultPublished && s.Phase != vaultReady || s.NoNewData != nil {
 		c.Status = CheckWarn
 	}
 	if s.Certificates != nil && s.Certificates.Warn {

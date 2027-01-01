@@ -83,6 +83,31 @@ test("only the 404 of a new login keeps the panel open", async ({ page }) => {
   await expect(page.getByRole("button", { name: "List application logins" })).toHaveCount(0)
 })
 
+test("a Vault without room says so and keeps what is typed", async ({ page }) => {
+  await open(page, ["*"])
+  const message = "This Vault takes no new data at the moment. What it holds can still be read. Try again later or ask your platform operator"
+  await page.route(`${API}/project/p1/vault/secrets?**`, (route) => route.request().method() === "PUT"
+    ? route.fulfill({ status: 503, headers: CORS, json: { errors: { code: 503, message } } }) : route.fallback())
+  await page.getByRole("button", { name: "Secrets", exact: true }).click()
+  await page.getByRole("textbox", { name: "New path" }).fill("shop/new")
+  const fields = page.getByRole("textbox", { name: "All fields" })
+  await fields.fill('{"user":"demo"}')
+  await page.getByRole("button", { name: "Create secret" }).click()
+  await expect(page.getByText(`${message}.`)).toBeVisible()
+  await expect(fields).toHaveValue('{"user":"demo"}')
+
+  // The same for a project that is enabled just when the room has run out.
+  await page.route(`${API}/project/p1/vault?**`, (route) => route.request().method() === "GET" ? route.fulfill({ headers: CORS, json: { data: {
+    ...VAULT, state: "disabled", canEnable: true, canRead: false, canWrite: false, canAdmin: false, secretCount: 0, secretLimit: 10, keyCount: 0, keyLimit: 10 } } }) : route.fallback())
+  await page.route(`${API}/project/p1/vault/enable?**`, (route) => route.request().method() === "POST"
+    ? route.fulfill({ status: 503, headers: CORS, json: { errors: { code: 503, message } } }) : route.fallback())
+  await page.getByRole("button", { name: "Close Vault" }).click()
+  await page.getByRole("button", { name: "Check Vault status" }).click()
+  await page.getByRole("button", { name: /^Enable for project/ }).click()
+  await page.getByRole("button", { name: "Confirm enable" }).click()
+  await expect(page.getByText(`${message}.`)).toBeVisible()
+})
+
 // The sign-in service renews the access token two seconds from now. sid: the session that it answers for.
 async function renews(page: Page, sid: string) {
   const now = Math.floor(Date.now() / 1000), part = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url")

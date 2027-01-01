@@ -451,7 +451,11 @@ func (v *vaultProvider) manageApps(ctx context.Context, t vaultTarget, q vaultRe
 			}
 			return nil
 		}
-		if !growth || !v.nativeReady(ctx, in) {
+		if !growth {
+			return noNewVaultData(ctx, t, q.action)
+		}
+		if !v.nativeReady(ctx, in) {
+			logVaultGate(t, q.action, "workload_edge", "the workload edge is not enrolled or is not what was enrolled")
 			return vault.ErrUnavailable
 		}
 		item := appGrantItem(quota, q.grant, q.path)
@@ -540,7 +544,11 @@ func (v *vaultProvider) manageApps(ctx context.Context, t vaultTarget, q vaultRe
 		if ok, err := table.Get(ctx, selected.ID, &current); err != nil || !ok || current != selected {
 			return vault.ErrIdentity
 		}
-		if creating && (!growth || !selected.matches(scope, quota) || !v.nativeReady(ctx, in)) {
+		if creating && !growth {
+			return noNewVaultData(ctx, t, q.action)
+		}
+		if creating && (!selected.matches(scope, quota) || !v.nativeReady(ctx, in)) {
+			logVaultGate(t, q.action, "workload_edge", "the workload edge or the granted item changed during the request")
 			return vault.ErrUnavailable
 		}
 		return v.withAppNamespace(ctx, in, scope, func(n vault.Namespace, parent string) error {
@@ -605,6 +613,9 @@ func (v *vaultProvider) manageApps(ctx context.Context, t vaultTarget, q vaultRe
 			return nil
 		})
 	})
+	if err == vault.ErrNoNewData {
+		return nil, err
+	}
 	if err != nil || answer == nil {
 		return nil, vault.ErrUnavailable
 	}

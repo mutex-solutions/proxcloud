@@ -1,4 +1,4 @@
-import { enableOffered, VaultError, type Overview, type Target, type VaultClient } from './client'
+import { enableOffered, noNewData, VaultError, type Overview, type Target, type VaultClient } from './client'
 
 // One reviewed overview, one explicit attempt. Consume it before awaiting anything (including rapid clicks).
 // Cancel only suppresses late results; the server may already have received the request.
@@ -16,7 +16,7 @@ export function enableAttempt(info: Overview, target: Target, makeClient: (signa
       } catch (e) {
         if (controller.signal.aborted) return
         const status = e instanceof VaultError ? e.status : 0
-        onFailure(status === 401 || status === 403 ? 'Vault enable was refused. Check your session and permissions before checking status.' :
+        onFailure(e instanceof VaultError && e.full ? `${noNewData}.` : status === 401 || status === 403 ? 'Vault enable was refused. Check your session and permissions before checking status.' :
           'Vault enable was not confirmed. Check status in this location before taking further action. The console did not retry the request.')
       }
     },

@@ -163,9 +163,12 @@ func (v *vaultProvider) fenceRemoval(ctx context.Context, row vaultBindingRecord
 type vaultRemovalSite interface {
 	vaultAccess
 	vaultGrantJournal
-	BackupHealth(context.Context, string) (platformlife.VaultJobHealth, error)
+	vaultBackupClock
 	RunSnapshot(context.Context, string, bool) error
 }
+
+// Without this line a method that VaultJobs loses stops every removal, and only on a real site.
+var _ vaultRemovalSite = (*platformlife.VaultJobs)(nil)
 
 func removalEntry(b vault.Binding) platformlife.VaultFenceEntry {
 	return platformlife.VaultFenceEntry{Action: "delete_namespace", ProjectID: b.ProjectID, SubjectID: b.Path[strings.LastIndexByte(b.Path, '-')+1:]}
@@ -202,11 +205,11 @@ func (v *vaultProvider) finishRemoval(ctx context.Context, id string) error {
 	if row.Phase == vaultRemoving {
 		if n := stone.Inventory.counts(); n.Secrets+n.Keys > 0 {
 			// Nothing has changed since the fence, so a copy from after it has all there was.
-			health, err := site.BackupHealth(ctx, o.Installation)
+			lastGood, _, err := site.VaultBackupTaken(ctx, o.Installation)
 			if err != nil {
 				return err
 			}
-			if !health.LastGood.After(stone.RequestedAt) {
+			if !lastGood.After(stone.RequestedAt) {
 				if err := site.RunSnapshot(ctx, o.Installation, true); err != nil {
 					return err
 				}

@@ -205,6 +205,9 @@ func (s *Store) withVaultJob(ctx context.Context, id string, op vaultOperation, 
 		ran = true
 		in, err := s.vaultInstallation(ctx, id, op == vaultAdmission)
 		if err != nil {
+			if op == vaultAdmission || op == vaultMutation {
+				logVaultGate(id, "platform_run", err)
+			}
 			return err
 		}
 		state, err := s.vaultJob(ctx, id)
@@ -225,6 +228,9 @@ func (s *Store) withVaultJob(ctx context.Context, id string, op vaultOperation, 
 		})
 	}
 	if !ran {
+		if op == vaultAdmission || op == vaultMutation {
+			logVaultGate(id, "site_lock", "another operation holds the site, or the database did not answer")
+		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			return ErrVaultBusy
 		}
@@ -260,6 +266,7 @@ type VaultJobs struct {
 	cluster  vaultRenewCluster // the same for the clients of a renewal
 	proofMu  sync.Mutex
 	proofs   map[string]*vaultProof // by installation; only for WithVaultRead
+	full     map[string]*VaultGate  // by installation, under proofMu; only for Status
 
 	// Wired by the project service, which owns grants, sessions and inventory.
 	BlockGrant      func(context.Context, *Installation, string, VaultFenceEntry) error
@@ -399,7 +406,11 @@ func (j *VaultJobs) takeSnapshot(ctx context.Context, in *Installation, r *vault
 				if err != nil || !current.matches(in) || !current.Attempting || !current.LastAttempt.Equal(r.LastAttempt) {
 					return VaultSpace{}, ErrVaultJobsState
 				}
-				return observeVaultStore(ctx, in, rt.Workload)
+				room, err := observeVaultStore(ctx, in, rt.Workload)
+				if err != nil {
+					j.logger().Warn("vault: no room for a snapshot", "installation", in.ID, "gate", vaultGateStoreRoom, "read", err)
+				}
+				return room, err
 			}
 			if r.RetentionDays == 0 {
 				// The disk size is conservative for an installation with

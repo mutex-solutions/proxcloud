@@ -150,7 +150,7 @@ func (l *vaultQuota) admit(ctx context.Context, q vaultRequest, now time.Time) (
 		return slot, vault.ErrNotFound
 	}
 	if (create || q.action == vaultWrite || q.action == vaultRestore || q.action == vaultRotate) && !l.growth {
-		return slot, vault.ErrUnavailable
+		return slot, noNewVaultData(ctx, vaultTarget{project: l.Binding.ProjectID, service: l.Binding.ServiceID}, q.action)
 	}
 	switch {
 	case create:

@@ -151,6 +151,7 @@ func (h *Handler) withVaultApp(ctx context.Context, installation, namespace, act
 		err = v.admit(locked, t, action, func(c context.Context, in *platformlife.Installation, growth bool) error {
 			current, quota, err := v.appScope(c, t, row.Owner.Organization, in)
 			if err != nil || current != row || !v.nativeReady(c, in) {
+				logVaultGate(t, action, "workload_edge", "the workload edge or the project's record is not what was enrolled")
 				return vault.ErrUnavailable
 			}
 			quota.growth = growth
@@ -176,7 +177,7 @@ func (h *Handler) withVaultApp(ctx context.Context, installation, namespace, act
 		if a.record(ctx, audit.OutcomeFailure) != nil {
 			return vault.ErrUnavailable
 		}
-		if err == vault.ErrDenied || err == vault.ErrRateLimited || err == vault.ErrNotFound || err == vault.ErrConflict || err == vault.ErrInvalid {
+		if err == vault.ErrDenied || err == vault.ErrRateLimited || err == vault.ErrNotFound || err == vault.ErrConflict || err == vault.ErrInvalid || err == vault.ErrNoNewData {
 			return err
 		}
 		if !called && errors.Is(err, context.DeadlineExceeded) {

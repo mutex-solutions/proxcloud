@@ -84,6 +84,9 @@ func nativeError(w http.ResponseWriter, err error) {
 		nativeFailure(w, 409)
 	case vault.ErrRateLimited:
 		nativeFailure(w, 429)
+	case vault.ErrNoNewData:
+		w.WriteHeader(503)
+		_, _ = io.WriteString(w, `{"errors":["this vault takes no new data at the moment"]}`)
 	default:
 		nativeFailure(w, 503)
 	}

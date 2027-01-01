@@ -445,12 +445,16 @@ func TestVaultNativeSignInClosed(t *testing.T) {
 			t.Error(tc.name, w.Code, s.calls, w.Body.String())
 		}
 	}
+	w := httptest.NewRecorder()
+	if nativeError(w, vault.ErrNoNewData); w.Code != 503 || w.Body.String() != `{"errors":["this vault takes no new data at the moment"]}` {
+		t.Error("a full Vault", w.Code, w.Body.String())
+	}
 	peer, s := nativeRequest()
 	s.denied = true
 	r := httptest.NewRequest("GET", callback+"state=st_x&code=private-code", nil)
 	r.TLS = peer.TLS
 	r.Header.Set("X-Vault-Namespace", nativeTestNS)
-	w := httptest.NewRecorder()
+	w = httptest.NewRecorder()
 	(vaultNativeHandler{s, s}).ServeHTTP(w, r)
 	if w.Code != 403 || strings.Contains(w.Body.String(), "private-code") {
 		t.Error("refusal", w.Code, w.Body.String())

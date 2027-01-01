@@ -208,10 +208,12 @@ func (s *Store) WithVaultProvisioner(ctx context.Context, expected *Installation
 	}
 	in, err := s.Get(ctx, expected.ID)
 	if err != nil || in == nil || in.ID != expected.ID || in.Rev != expected.Rev || in.ServiceID != expected.ServiceID || in.recordedVault() == nil || !reflect.DeepEqual(in.Status.Vault, expected.Status.Vault) {
+		logVaultGate(expected.ID, "provisioner", "the installation changed during the request")
 		return vault.ErrIdentity
 	}
 	sec, err := s.Secrets(ctx, in.ID)
 	if err != nil || sec == nil || sec.ID != in.ID || sec.Vault == nil || sec.Vault.Provisioner == (vaultCredentialBlob{}) {
+		logVaultGate(in.ID, "provisioner", "the stored login of the portal could not be read")
 		return vault.ErrUnavailable
 	}
 	var c *vault.Client
@@ -220,16 +222,24 @@ func (s *Store) WithVaultProvisioner(ctx context.Context, expected *Installation
 	} else {
 		_, wl := RollClients(ctx, in, sec)
 		if wl == nil {
+			logVaultGate(in.ID, "provisioner", "the platform cluster could not be reached through the seed")
 			return vault.ErrUnavailable
 		}
 		if c, err = in.VaultPrivateRuntime(ctx, wl, sec, s.Keys); err != nil {
+			logVaultGate(in.ID, "provisioner", "the recorded disk, the identity of the portal or the active voter could not be verified")
 			return err
 		}
 		defer c.CloseIdleConnections()
 	}
 	var role vaultAppRole
 	if err := in.openVaultCredential(s.Keys, vaultLoginPurpose, sec.Vault.Provisioner, &role); err != nil {
+		logVaultGate(in.ID, "provisioner", "the stored login of the portal could not be opened")
 		return err
 	}
-	return c.WithProvisioner(ctx, role.RoleID, role.SecretID, func(token string) error { return use(c, token) })
+	used := false
+	err = c.WithProvisioner(ctx, role.RoleID, role.SecretID, func(token string) error { used = true; return use(c, token) })
+	if err != nil && !used {
+		logVaultGate(in.ID, "provisioner_login", err)
+	}
+	return err
 }

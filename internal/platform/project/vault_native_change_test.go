@@ -347,7 +347,7 @@ func TestVaultNativeChangesPostgres(t *testing.T) {
 
 	// Without space only what stores nothing new goes on.
 	f.g.growth = false
-	check(writerToken, "write", "orders/db", put(10), "", vault.ErrUnavailable)
+	check(writerToken, "write", "orders/db", put(10), "", vault.ErrNoNewData)
 	check(writerToken, "delete", "orders/db", `{"versions":["10"]}`, "", nil)
 	check(writerToken, "decrypt", "orders", sealed, `{"plaintext":"ZGVtbw=="}`, nil)
 	f.g.growth = true

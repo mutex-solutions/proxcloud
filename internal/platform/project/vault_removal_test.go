@@ -60,8 +60,8 @@ type removalSite struct {
 	cut       bool // the journal has the entry, and the portal stops there
 }
 
-func (s *removalSite) BackupHealth(context.Context, string) (platformlife.VaultJobHealth, error) {
-	return platformlife.VaultJobHealth{LastGood: s.lastGood}, nil
+func (s *removalSite) VaultBackupTaken(context.Context, string) (time.Time, bool, error) {
+	return s.lastGood, false, nil
 }
 func (s *removalSite) RunSnapshot(_ context.Context, id string, force bool) error {
 	if id != s.in.ID || !force {
@@ -89,6 +89,17 @@ func (freshVaultSetup) reconcile(_ context.Context, i vault.Intent) (vault.Bindi
 }
 func (freshVaultSetup) prepare(context.Context, vault.Binding) error { return nil }
 func (freshVaultSetup) verify(context.Context, vault.Binding) error  { return nil }
+
+// Every removal and every login change asks the real site for these methods at run time.
+func TestVaultRealSiteCanRemove(t *testing.T) {
+	var access vaultAccess = (*platformlife.VaultJobs)(nil)
+	if _, ok := access.(vaultRemovalSite); !ok {
+		t.Error("no removal can finish on a real site")
+	}
+	if _, ok := access.(vaultGrantJournal); !ok {
+		t.Error("no login can be made or revoked on a real site")
+	}
+}
 
 func TestVaultRemovalPostgres(t *testing.T) {
 	db := kamajiGroupsLeaseDB(t)

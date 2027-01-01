@@ -16,12 +16,13 @@ const (
 // reads. It counts for the same installation revision, journal head, snapshot
 // and custody only, and never replaces the checks of the protected record.
 type vaultProof struct {
-	in           *Installation
-	record       *vaultJobRecord
-	client       *vault.Client // checked: disk, mounts, version and cluster
-	native, room bool
-	at           time.Time // before the check started
-	refreshing   bool      // under VaultJobs.proofMu
+	in         *Installation
+	record     *vaultJobRecord
+	client     *vault.Client // checked: disk, mounts, version and cluster
+	native     bool
+	full       *VaultGate // nil: there is room for new data
+	at         time.Time  // before the check started
+	refreshing bool       // under VaultJobs.proofMu
 }
 
 func (p *vaultProof) covers(in *Installation, r *vaultJobRecord, location, region string, now time.Time) bool {
@@ -85,8 +86,11 @@ func (j *VaultJobs) WithVaultRead(ctx context.Context, id, service, location, re
 	}
 	return j.Store.withVaultJob(ctx, id, vaultAdmission, func(locked context.Context, in *Installation, r *vaultJobRecord) error {
 		now := time.Now().UTC()
-		if !r.accessMatches(in, service, location, region, now) || !j.anchored(locked, r) {
-			return ErrVaultAccessClosed
+		if !r.accessMatches(in, service, location, region, now) {
+			return vaultRefused(id, "record", r.recordState(in, now))
+		}
+		if !j.anchored(locked, r) {
+			return vaultRefused(id, "continuity", "the continuity storage does not confirm the head of the journal")
 		}
 		p := j.vaultProof(id)
 		if !p.covers(in, r, location, region, now) {
@@ -99,7 +103,7 @@ func (j *VaultJobs) WithVaultRead(ctx context.Context, id, service, location, re
 		} else if now.Sub(p.at) >= vaultProofRefresh {
 			j.refreshVaultProof(p, location, region)
 		}
-		if err := use(context.WithValue(locked, vaultProofKey{}, p), in, p.room && r.backupAllowsGrowth(now)); err != nil {
+		if err := use(context.WithValue(locked, vaultProofKey{}, p), in, p.full == nil && r.backupAllowsGrowth(now)); err != nil {
 			return err
 		}
 		return j.checkVaultResult(locked, in, r, location, region, vaultAdmission)
@@ -116,11 +120,11 @@ func (j *VaultJobs) proveVaultSite(ctx context.Context, in *Installation, r *vau
 		p.client, _ = rt.Client.(*vault.Client)
 		edge, _ := rt.Workload.(nativeInventory)
 		p.native = edge != nil && verifyNativeEdge(check, in, edge) == nil
-		p.room = observeVaultGrowth(check, in, rt.Workload, current.LastGood.Size)
+		p.full = observeVaultGrowth(check, in, rt.Workload, current.LastGood.Size)
 		rt.Backup.closeIdleConnections()
 		if check.Err() != nil {
 			rt.Client.CloseIdleConnections()
-			err = ErrVaultAccessClosed
+			err = vaultRefused(in.ID, "check_time", "the checks of the site took longer than 30 seconds, or the request ended")
 		}
 	}
 	if err != nil {
@@ -129,6 +133,7 @@ func (j *VaultJobs) proveVaultSite(ctx context.Context, in *Installation, r *vau
 		}
 		return nil, err
 	}
+	j.noteVaultRoom(in.ID, p.full)
 	j.setVaultProof(in.ID, p)
 	return p, nil
 }

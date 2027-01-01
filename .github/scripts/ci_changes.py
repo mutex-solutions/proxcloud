@@ -119,7 +119,7 @@ RULES = (
     ("web_admin", r"web/admin/e2e-smoke/platform-sell-mariadb\.json$", ("go_test",)),
     # Read by TestWriteToolsAreClassified (internal/platform/mcp): the docs list of destructive replace tools.
     ("web_admin", r"web/admin/src/docs/content/reference/mcp-server\.md$", ("go_test",)),
-    ("web_client", r"web/client/src/(docs/content/guides/vault\.md|pages/vault/ConnectPanel\.tsx)$", ("go_test",)),
+    ("web_client", r"web/client/src/(docs/content/guides/vault\.md|pages/vault/(ConnectPanel\.tsx|client\.ts))$", ("go_test",)),
     # web/Dockerfile, nginx.conf, the entrypoint, web/tests: both console images, and the installer job
     # (web/tests/test_runtime_baseline.py).
     ("web_shared", r"web/(?!client/|admin/)", ("installer", "web-client", "web-admin", "filesystem")),
