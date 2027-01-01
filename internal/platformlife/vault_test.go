@@ -139,6 +139,18 @@ func TestVaultChartMoveChangesOnlyTheVoters(t *testing.T) {
 				t.Fatal(err)
 			}
 			was, is := byKindName(t, helm, pinnedChart(t, old), c.Name, c.Namespace, values), byKindName(t, helm, pinnedChart(t, c.Chart), c.Name, c.Namespace, values)
+			if in.Vault.Native != nil {
+				recorded, _ := nativeFixture(t)
+				recorded.Spec.Vault.Host, recorded.Status.Vault.Workload.Host = in.Vault.Host, in.Vault.Host
+				for version, objects := range map[string]map[string]map[string]any{from: was, c.Chart.Version: is} {
+					recorded.Status.Components[0].Version = version
+					cfg, ok := nativeConfig(recorded)
+					name := nativeConfigName("bao-"+in.ID+"-native", cfg)
+					if !ok || str(objects["ConfigMap/"+name], "data", "haproxy.cfg") != cfg {
+						t.Errorf("the portal does not recognize the edge of chart %s", version)
+					}
+				}
+			}
 			sets := 0
 			for _, name := range differing(was, is) {
 				switch {
@@ -286,6 +298,7 @@ func TestVaultNativeApplication(t *testing.T) {
 			recorded, _ := nativeFixture(t)
 			recorded.Spec.Vault.Host, recorded.Status.Vault.Workload.Host = in.Vault.Host, in.Vault.Host
 			recorded.Status.Vault.Native.UI = in.Vault.UI
+			recorded.Status.Components[0].Version = "0.5.2" // The chart in this tree, not the last published one.
 			liveConfig, ok := nativeConfig(recorded)
 			if !ok || !strings.HasSuffix(liveConfig, "\n") || strings.HasSuffix(liveConfig, "\n\n") {
 				t.Fatal("live verification must expect a single trailing newline")

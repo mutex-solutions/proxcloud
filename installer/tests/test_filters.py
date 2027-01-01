@@ -95,13 +95,18 @@ import yaml  # noqa: E402
 
 NET = yaml.safe_load(open(os.path.join(os.path.dirname(__file__), "..", "playbooks", "group_vars", "all", "defaults.yml")))["pc_defaults"]["network"]
 assert f.tenant_network_problem(NET) == "", f.tenant_network_problem(NET)
-for edit in [{"kind": "simple"}, {"kind": "vlan", "bridge": "vmbr1"}, {"isolation": "evpn"}, {"isolation": "evpn-per-project"},
+for edit in [{"blocked_cidrs": ["192.0.2.5", "198.51.100.0/24", "2001:db8::/32"]}, {"kind": "simple"}, {"kind": "vlan", "bridge": "vmbr1"}, {"isolation": "evpn"}, {"isolation": "evpn-per-project"},
              {"cidr_pool": "10.100.0.0/24"}, {"cidr_pool": "10.100.0.1/16"}, {"default_zone": "zone1234"}, {"kind": "overlay", "isolation": "evpn"},
              {"kind": "vlan", "bridge": "vmbr1", "vlan_min": 1, "vlan_max": 4094}, {"kind": "vlan", "bridge": "vmbr1", "vlan_min": 7, "vlan_max": 7},
              {"kind": "vlan", "bridge": "vmbr1", "vlan_min": "100", "vlan_max": " 199 "}, {"kind": "vlan", "bridge": "vmbr1", "vlan_min": 100.0, "vlan_max": "199.0"},
              {"kind": "simple", "vlan_min": 0, "vlan_max": "x"}]:
     assert f.tenant_network_problem(dict(NET, **edit)) == "", (edit, f.tenant_network_problem(dict(NET, **edit)))
 for edit, want in [
+    ({"blocked_cidrs": "192.0.2.0/24"}, "network.blocked_cidrs must be a list"),
+    ({"blocked_cidrs": None}, "network.blocked_cidrs must be a list"),
+    ({"blocked_cidrs": ["192.0.2.3", 7]}, "network.blocked_cidrs[1]"),
+    ({"blocked_cidrs": ["192.0.2.0/33"]}, "network.blocked_cidrs[0]"),
+    ({"blocked_cidrs": ["::ffff:192.0.2.1/64"]}, "network.blocked_cidrs[0]"),
     ({"kind": "vxlan"}, "network.kind must be evpn, simple or vlan"),
     ({"kind": "vlan"}, "network.kind vlan needs network.bridge"),  # the shipped bridge is ""
     ({"kind": "simple", "isolation": "evpn"}, "network.kind must be evpn"),

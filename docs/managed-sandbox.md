@@ -1474,6 +1474,12 @@ TAG=<tag>`, prints each reference with its digest); the `sandbox-templates` work
 
 A new sandbox provider from **Managed services** also offers `browser`, `node`, `claude`, `codex`, `gemini`, `opencode` and `amp`, pinned to the digests in `deploy/templates/images.yaml`. An upgrade does not change existing providers' lists. To add missing names, open the sandbox provider in **System → Cloud providers**, choose **Add this release's templates that are missing**, review the **Templates** list and save. This does not replace an existing entry. To undo it, remove only the added lines and save again. Customers choose a built-in template by name when starting a sandbox. Only the two default SDK images above are pulled ahead; the others pull at first start.
 
+The desktop build checks out noVNC and websockify at the commits in its Dockerfile, verifies both
+revisions and installs a fixed NumPy version. The CPU and GPU interpreter builds install Node.js 22
+through apt with a signing key scoped to the NodeSource repository. To rotate it, verify the new
+fingerprint independently and update `deploy/templates/code-interpreter/nodesource.asc` and its test.
+These changes reach sites through the next reviewed template image digests.
+
 The code interpreter's startup uses the provider's phased readiness budget; size its CPU and timeout for the real
 site. Historical SB5 measurements under the former fixed 50 s limit took 37–40 s at 1 vCPU on an idle nested node
 and failed on a busy node; they are not a current startup SLA.

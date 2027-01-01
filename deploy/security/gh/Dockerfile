@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker.io/docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # SOURCE-ONLY, artifact evaluation candidate. NOT a runtime installation.
 # Future owner-authorized isolated CI only (not executed during source review):
 # docker buildx build --target artifacts --output type=local,dest=result/gh-source \

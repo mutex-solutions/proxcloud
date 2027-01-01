@@ -537,6 +537,18 @@ func TestParseCIDRPool(t *testing.T) {
 }
 
 // A network block is refused when its tenant networks would fail, and kept when it is only not set up yet.
+func TestPVENetworkHostBlocks(t *testing.T) {
+	network := map[string]any{"blockedCidrs": []any{"192.0.2.1"}, "peerBlockedCidrs": []string{"2001:db8::1"}, "sandboxCidrs": []any{"198.51.100.1"}}
+	if err := ValidatePVENetwork(network, nil); err != nil {
+		t.Fatal(err)
+	}
+	n := (&ExternalService{Config: map[string]any{"network": network}}).PVENetworkConfig()
+	if !slices.Equal(n.BlockedCIDRs, []string{"192.0.2.1/32", "2001:db8::1/128"}) || !slices.Equal(n.SandboxCIDRs, []string{"198.51.100.1/32"}) ||
+		!slices.Equal(n.LocalBlockedCIDRs, []string{"192.0.2.1"}) || !slices.Equal(n.PeerCIDRs, []string{"2001:db8::1"}) {
+		t.Fatalf("effective blocks and original lists: %+v", n)
+	}
+}
+
 func TestValidatePVENetwork(t *testing.T) {
 	tests := []struct {
 		name, network string // JSON, as a save body carries it
@@ -544,6 +556,14 @@ func TestValidatePVENetwork(t *testing.T) {
 	}{
 		{"no network", `null`, ""},
 		{"empty", `{}`, ""},
+		{"valid isolation lists", `{"blockedCidrs":[],"sandboxCidrs":["198.51.100.0/24"],"peerBlockedCidrs":["203.0.113.2"]}`, ""},
+		{"single blocked string", `{"blockedCidrs":"192.0.2.0/24"}`, "blockedCidrs must be an array"},
+		{"null blocked list", `{"blockedCidrs":null}`, "blockedCidrs must be an array"},
+		{"non-string entry", `{"blockedCidrs":["192.0.2.1",42]}`, "blockedCidrs must be an array"},
+		{"empty entry", `{"peerBlockedCidrs":[""]}`, "peerBlockedCidrs must be an array"},
+		{"wrong prefix", `{"peerBlockedCidrs":["192.0.2.0/33"]}`, "peerBlockedCidrs[0]"},
+		{"sandbox object", `{"sandboxCidrs":{}}`, "sandboxCidrs must be an array"},
+		{"sandbox IPv6", `{"sandboxCidrs":["2001:db8::/64"]}`, "sandboxCidrs[0] must be an IPv4"},
 		{"the console's create form", `{"isolation":"shared","blockedCidrs":["192.0.2.0/24"]}`, ""},
 		{"a zone per project, no zone yet", `{"isolation":"evpn-per-project","evpnController":"pcx"}`, ""},
 		{"the documented example", `{"defaultZone":"overlay","zones":{"overlay":{"kind":"evpn","controller":"proxcloud","asn":65000,"peers":["10.0.0.1"],"exitNodes":["pve1"],"mtu":1450}},
@@ -619,6 +639,8 @@ func TestValidatePVENetworkStored(t *testing.T) {
 		name, network, stored string // JSON
 		wantErr               string // "" = accepted
 	}{
+		{"unchanged malformed list", `{"blockedCidrs":"192.0.2.1"}`, `{"blockedCidrs":"192.0.2.1"}`, ""},
+		{"changed malformed list", `{"blockedCidrs":"192.0.2.2"}`, `{"blockedCidrs":"192.0.2.1"}`, "blockedCidrs must be an array"},
 		{"the stored problem kept", `{"cidrPool":"10.100.0.0/26"}`, `{"cidrPool":"10.100.0.0/26"}`, ""},
 		{"the stored problem fixed", `{"cidrPool":"10.100.0.0/16"}`, `{"cidrPool":"10.100.0.0/26"}`, ""},
 		{"another wrong pool", `{"cidrPool":"10.100.0.0/25"}`, `{"cidrPool":"10.100.0.0/26"}`, "not 10.100.0.0/25"},

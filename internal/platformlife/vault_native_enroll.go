@@ -205,7 +205,7 @@ func enrollNativeEdge(ctx context.Context, in *Installation, b *BOM, seed, wl *k
 	if revision := str(app, "status", "sync", "revision"); revision != c.Chart.Version && revision != c.Chart.Digest {
 		return false, ErrVaultPreserved
 	}
-	cfg, ok := renderNativeConfig(v, n.UI)
+	cfg, ok := renderNativeConfig(in, n.UI)
 	if !ok || inspectNativeEdge(ctx, in, wl, cfg, &n) != nil {
 		return false, ErrVaultPreserved
 	}

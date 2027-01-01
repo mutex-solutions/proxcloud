@@ -90,6 +90,8 @@ func TestSetupStatus(t *testing.T) {
 		{"configured, database only", ready(),
 			map[string]string{stepConnect: stateDone, stepNetwork: stateDone, stepStorage: stateDone, stepTemplates: stateUnknown, stepCatalog: stateDone, stepGoLive: stateUnknown},
 			map[string]string{"storage/importStore": stateDone, "templates/images": stateUnknown, "golive/attachPolicy": stateTodo}},
+		{"malformed isolation list without live checks", ready(map[string]any{"network": map[string]any{"blockedCidrs": "192.0.2.0/24"}}),
+			map[string]string{stepNetwork: stateTodo}, map[string]string{"network/network-cidrs": stateTodo}},
 		{"configured and live", withLive(ready(), liveOK()),
 			map[string]string{stepConnect: stateDone, stepNetwork: stateDone, stepStorage: stateDone, stepTemplates: stateDone, stepCatalog: stateDone, stepGoLive: stateTodo},
 			map[string]string{"connect/firewall-datacenter": stateDone, "storage/importStore": stateDone, "templates/images": stateDone}},

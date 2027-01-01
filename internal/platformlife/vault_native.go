@@ -57,13 +57,22 @@ func nativeConfig(in *Installation) (string, bool) {
 	if !vaultUUIDs(w.NamespaceUID, w.SealSecretUID, w.ClaimUID, w.VolumeUID, n.ServiceUID, n.DeploymentUID, n.ConfigUID, n.PolicyUID, n.TLSSecretUID) {
 		return "", false
 	}
-	return renderNativeConfig(v, n.UI)
+	return renderNativeConfig(in, n.UI)
 }
 
-func renderNativeConfig(v *VaultSpec, ui bool) (string, bool) {
+func renderNativeConfig(in *Installation, ui bool) (string, bool) {
+	// The installed chart, not the portal build, determines the immutable ConfigMap's bytes and name.
+	var chart Chart
+	for _, c := range in.Status.Components {
+		if c.Name == FeatureVault {
+			chart.Version = c.Version
+			break
+		}
+	}
+	v := in.Spec.Vault
 	n := v.Native
 	var b strings.Builder
-	if nativeConfigTemplate.Execute(&b, map[string]any{"Values": map[string]any{"privateHost": v.Host, "ui": map[string]any{"enabled": ui}, "native": map[string]any{"portalHost": n.PortalHost, "portalAddress": n.PortalAddress}}}) != nil {
+	if nativeConfigTemplate.Execute(&b, map[string]any{"Chart": chart, "Values": map[string]any{"privateHost": v.Host, "ui": map[string]any{"enabled": ui}, "native": map[string]any{"portalHost": n.PortalHost, "portalAddress": n.PortalAddress}}}) != nil {
 		return "", false
 	}
 	return strings.TrimSpace(b.String()) + "\n", true

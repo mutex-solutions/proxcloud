@@ -17,6 +17,13 @@
 - name: Clone the template
   when: pc_vm_state.status != 200
   block:
+    # Proxmox can finish the clone after this run stops. A retry would skip this whole block.
+    - name: Forget the previous system VM's SSH key before cloning
+      when: vm.pool is not defined  # The sandbox entry has its own pool and no installer SSH connection.
+      ansible.builtin.known_hosts:
+        path: "{{ pc_vm_known_hosts }}"
+        name: "{{ vm.ip | split('/') | first }}"
+        state: absent
     - name: Clone
       pinned_uri:
         url: "{{ pc_api }}/nodes/{{ vm.node }}/qemu/{{ vm.source_vmid }}/clone"

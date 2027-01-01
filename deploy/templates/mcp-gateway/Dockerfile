@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker.io/docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # mcp-gateway: what the E2B SDKs start for Sandbox.create(mcp={...}) (docs/managed-sandbox.md §9): the base template
 # plus the ProxCloud mcp-gateway (cmd/mcp-gateway) and the MCP servers it runs as local processes. Remote servers need
 # nothing here. Build context "src" is the repository root (build.sh).

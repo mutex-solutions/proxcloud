@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker.io/docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # proxcloud-sandbox-runtime: carries the two static binaries every sandbox pod needs
 # (E2B's envd and our sandbox-init). Run as an init container on each sandbox-cluster node
 # to install them into /opt/proxcloud-sandbox/bin (pods mount that dir read-only at /.proxcloud).

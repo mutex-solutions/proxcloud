@@ -47,6 +47,9 @@ func (h *Handler) platformSiteDefaults(ctx context.Context, in *platformlife.Ins
 	}
 	was := readOf(doc)
 	cfg := ensureConfig(doc)
+	if err := externalservice.ValidatePVEIsolationCIDRs(cfg["network"], nil); err != nil {
+		return &siteChanges{Problem: err.Error()}
+	}
 	network := ensureMap(cfg, "network")
 	n := es.PVENetworkConfig()
 	out := &siteChanges{}

@@ -63,7 +63,7 @@
         groups: rustfs
         ansible_host: "{{ v.ip | split('/') | first }}"
         ansible_user: "{{ v.user }}"
-        ansible_ssh_common_args: "{{ pc.mgmt.ssh_common_args }}"
+        ansible_ssh_common_args: "{{ pc_vm_ssh_common_args }}"
       changed_when: false
 
 - name: Install RustFS

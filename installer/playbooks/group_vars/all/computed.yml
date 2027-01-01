@@ -25,6 +25,10 @@ pc_sso_client_secret: "{{ lookup('ansible.builtin.password', pc_gen ~ '/sso-clie
 pc_rustfs_access_key: "{{ lookup('ansible.builtin.password', pc_gen ~ '/rustfs-access-key chars=ascii_lowercase,digits length=20') }}"
 pc_rustfs_secret_key: "{{ lookup('ansible.builtin.password', pc_gen ~ '/rustfs-secret-key ' ~ pc_alnum) }}"
 
+# Keep installer-created VM keys separate from the operator's own known_hosts.
+pc_vm_known_hosts: "{{ pc_gen }}/known_hosts"
+pc_vm_ssh_common_args: "-o UserKnownHostsFile={{ pc_vm_known_hosts | quote }} {{ pc.mgmt.ssh_common_args }}"
+
 # The key new platform VMs accept (mgmt VMs, RustFS VM).
 pc_key_candidates: ["{{ lookup('env', 'HOME') }}/.ssh/id_rsa.pub", "{{ lookup('env', 'HOME') }}/.ssh/id_ed25519.pub"]
 pc_ssh_public_key: "{{ pc.mgmt.ssh_public_key or lookup('ansible.builtin.file', pc_key_candidates | select('file') | first) }}"

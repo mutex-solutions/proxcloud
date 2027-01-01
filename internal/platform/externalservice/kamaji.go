@@ -45,6 +45,7 @@ package externalservice
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -312,6 +313,9 @@ func intOf(v any) int {
 
 // strList reads a config array of strings, skipping blanks.
 func strList(v any) []string {
+	if items, ok := v.([]string); ok { // Typed lists before a database round trip.
+		return slices.Clone(items)
+	}
 	items, _ := v.([]any)
 	out := make([]string, 0, len(items))
 	for _, it := range items {

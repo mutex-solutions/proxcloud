@@ -110,6 +110,7 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -450,7 +451,15 @@ func (e *ExternalService) PVENetworkConfig() PVENetwork {
 		EVPNController:    str(n["evpnController"]),
 		ApplyGuardOff:     str(n["applyGuard"]) == "off",
 	}
-	out.BlockedCIDRs = append(slices.Clip(out.LocalBlockedCIDRs), out.PeerCIDRs...)
+	out.BlockedCIDRs = slices.Concat(out.LocalBlockedCIDRs, out.PeerCIDRs)
+	// Firewall and import checks consume prefixes. Keep the original lists for edits and peer comparisons.
+	for _, list := range [][]string{out.BlockedCIDRs, out.SandboxCIDRs} {
+		for i, entry := range list {
+			if ip, err := netip.ParseAddr(entry); err == nil {
+				list[i] = netip.PrefixFrom(ip, ip.BitLen()).String()
+			}
+		}
+	}
 	if str(n["isolation"]) == pve.IsolationEVPN {
 		out.Isolation = pve.IsolationEVPN
 	}
@@ -511,6 +520,39 @@ func ParseCIDRPool(pool string) (netip.Prefix, error) {
 	return p.Masked(), nil
 }
 
+// ValidatePVEIsolationCIDRs checks the raw lists before strList can discard a bad value.
+// Compare the values themselves so an unchanged legacy problem can be reported without echoing the input.
+func ValidatePVEIsolationCIDRs(raw, stored any) error {
+	n, _ := raw.(map[string]any)
+	old, _ := stored.(map[string]any)
+	for _, key := range []string{"blockedCidrs", "sandboxCidrs", "peerBlockedCidrs"} {
+		value, supplied := n[key]
+		if prior, ok := old[key]; !supplied || ok && reflect.DeepEqual(prior, value) {
+			continue
+		}
+		items := strList(value)
+		list, array := value.([]any)
+		_, typed := value.([]string)
+		if !typed && (!array || len(items) != len(list)) {
+			return fmt.Errorf("config.network.%s must be an array of IP addresses or CIDR strings", key)
+		}
+		for i, item := range items {
+			ip, err := netip.ParseAddr(item)
+			if err != nil {
+				prefix, _ := netip.ParsePrefix(item)
+				ip = prefix.Addr()
+			}
+			if !ip.IsValid() || ip.Zone() != "" || ip.Is4In6() {
+				return fmt.Errorf("config.network.%s[%d] must be an IP address or CIDR string", key, i)
+			}
+			if key == "sandboxCidrs" && !ip.Is4() {
+				return fmt.Errorf("config.network.sandboxCidrs[%d] must be an IPv4 address or CIDR string", i)
+			}
+		}
+	}
+	return nil
+}
+
 // ValidatePVENetwork checks the config.network value a save carries (raw; nil is no network) against the block it
 // replaces (stored; nil on a create). It refuses what is wrong and lets through what is missing: a provider is stored
 // before its network is set up, and the setup checks of the connection test report what is still to do. A refused
@@ -521,6 +563,9 @@ func ParseCIDRPool(pool string) (netip.Prefix, error) {
 // block back with every save, and a block from before this check may work (EnsureZone uses a zone that exists in
 // Proxmox as it is), so it must not lock the provider.
 func ValidatePVENetwork(raw, stored any) error {
+	if err := ValidatePVEIsolationCIDRs(raw, stored); err != nil {
+		return err
+	}
 	old := pveNetworkProblems(stored)
 	for _, p := range pveNetworkProblems(raw) {
 		if !slices.Contains(old, p) {

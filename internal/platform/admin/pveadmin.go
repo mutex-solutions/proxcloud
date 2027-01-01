@@ -269,6 +269,9 @@ func pveConnectionTest(ctx context.Context, cfg pve.Config, es *externalservice.
 	out.Checks = append(out.Checks, versionCheck(out.Version), templatePoolCheck(ctx, cc))
 	importStorage := ""
 	if es != nil {
+		if err := externalservice.ValidatePVEIsolationCIDRs(es.Config["network"], nil); err != nil {
+			add("network-cidrs", checkFail, err.Error())
+		}
 		netCfg := es.PVENetworkConfig()
 		mgmt, complete, mgmtErr := cc.ManagementCIDRs(ctx)
 		out.Checks = append(out.Checks, zoneCheck(netCfg, zs, zoneErr), cidrPoolCheck(netCfg.CIDRPool, mgmt, complete, mgmtErr), storageProfileCheck(es))

@@ -402,8 +402,11 @@ func TestProviderIsolationWidensItsOwnSet(t *testing.T) {
 		"GET /api2/json/cluster/firewall/options": func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":{"enable":1}}`) },
 	})
 	sbx := []string{"10.110.0.0/24"}
-	// One more blocked network, then one that covers the range in place: every DROP in place is kept, so it is written.
-	for _, blocked := range [][]string{{"10.90.0.0/26"}, {"10.90.0.0/26", "10.91.0.0/24"}, {"10.90.0.0/24", "10.91.0.0/24"}} {
+	// Upgrade a bare host DROP to its prefix, then widen the set. Every DROP in place is still covered.
+	for _, blocked := range [][]string{
+		{"10.90.0.1"}, {"10.90.0.1/32"}, {"10.90.0.0/26"},
+		{"10.90.0.0/26", "10.91.0.0/24"}, {"10.90.0.0/24", "10.91.0.0/24"},
+	} {
 		n := *writes
 		if err := a.ReconcileProviderIsolation(ctx, "10.100.0.0/16", blocked, sbx); err != nil || *writes == n {
 			t.Fatalf("a set that fences more (%v): err %v, %d writes", blocked, err, *writes-n)

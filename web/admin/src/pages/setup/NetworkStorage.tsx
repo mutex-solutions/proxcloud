@@ -18,7 +18,7 @@ import { apiFetch } from "@/lib/api"
 import { useAdminGet } from "@/lib/hooks"
 import { cidr4 } from "@/pages/platform/model"
 import type { CloudProvider } from "@/pages/system/CloudProvidersPage"
-import { saveProvider } from "@/pages/system/proxmoxForm"
+import { blockedNetworksText, saveProvider } from "@/pages/system/proxmoxForm"
 import { CopyBlock, ErrorNote, LINK, StepCard } from "./common"
 import { errMsg, readProvider, useClusterInfo, useInvalidateSetup, type SetupStep } from "./shared"
 
@@ -122,7 +122,7 @@ function NetworkForm({ serviceId, cfg, peers: others }: { serviceId: string; cfg
   const [peers, setPeers] = useState<string | null>(storedZone.peers ? storedZone.peers.join(", ") : null)
   const [exitNodes, setExitNodes] = useState<string[]>(storedZone.exitNodes ?? [])
   const [cidrPool, setCidrPool] = useState<string>(stored.cidrPool || defaults.pool)
-  const [blocked, setBlocked] = useState<string>((stored.blockedCidrs ?? []).join("\n"))
+  const [blocked, setBlocked] = useState<string>(blockedNetworksText(stored.blockedCidrs))
   const [pub, setPub] = useState({ id: "", name: "Internet", cidr: "", gateway: "", ranges: "" })
   const peerText = peers ?? nodeIPs.join(", ")
 

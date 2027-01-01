@@ -274,6 +274,10 @@ ROWS = (
     # The tag has a dot, so that postgres:5432 of an address is no pin.
     Row("postgres-compose", "oci:docker.io/library/postgres", 1, (image("postgres", COMPOSE, r"(?P<v>\d+\.[\w.-]+)"),),
         match=r"\d+\.\d+-alpine"),
+    Row("dockerfile", "oci:docker.io/docker/dockerfile", 1,
+        tuple(("deploy/" + path, r"^# syntax=(?P<ref>docker\.io/docker/dockerfile:(?P<v>\d+\.\d+\.\d+)@sha256:[0-9a-f]{64})$")
+              for path in ("Dockerfile", "sandbox-proxy.Dockerfile", "sandbox-runtime.Dockerfile", "sandbox-import.Dockerfile",
+                           "templates/mcp-gateway/Dockerfile", "security/gh/Dockerfile")), match=r"\d+\.\d+\.\d+"),
     Row("helm", "github:helm/helm", 1, (key("helm"),)),  # on the management host, no image
     Row("packer", "github:hashicorp/packer", 1, (key("packer"),)),
     Row("packer-plugin-proxmox", "github:hashicorp/packer-plugin-proxmox", 1, (key("packer_plugin_proxmox"),)),
@@ -283,7 +287,7 @@ ROWS = (
 UNREADABLE = {name: "one C program without package data" for name in ("pause", "busybox", "busybox-keycloak")}
 
 # Where a third-party pin may stand (uncovered() below), and the pins that need no row.
-SEARCHED = (BOM, INSTALLER, "deploy/charts/*/values.yaml", "deploy/charts/*/Chart.yaml", "deploy/charts/*/templates/**/*.*",
+SEARCHED = (BOM, INSTALLER, "deploy/**/*Dockerfile", "deploy/charts/*/values.yaml", "deploy/charts/*/Chart.yaml", "deploy/charts/*/templates/**/*.*",
             "deploy/charts/*/files/agent-sandbox/*.yaml", "deploy/sandbox-cluster/**/*.yaml", COMPOSE, IRONIC_COMPOSE,
             "installer/playbooks/templates/*", "internal/cloud/**/*.go", "internal/platformlife/*.go")
 NOT_SEARCHED = {"internal/platformlife/plan.go": "the moves from one BOM to the next, which its tests compare with the BOM"}
@@ -329,6 +333,8 @@ def numbers(version):
 
 def uncommented(path, text):
     """The text with its comments blanked (every offset stays), so that an example in a comment is no pin."""
+    if path.endswith("Dockerfile"):  # The syntax directive selects an image; the bases are checked separately.
+        return text.partition("\n")[0] if text.startswith("# syntax=") else ""
     return text if path.endswith(".md") else _COMMENTS.sub(lambda m: " " * len(m.group()), text)
 
 

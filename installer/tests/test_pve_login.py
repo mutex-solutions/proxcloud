@@ -161,7 +161,10 @@ class Login(unittest.TestCase):
         """The storage driver and the machine provider get a Proxmox token and accept any certificate. The
         guide must name each stage that gives them one; a program that learns to check leaves this list and the guide."""
         root = INSTALLER.parent
-        self.assertIn("/api2/json\n    insecure: true", (root / "installer/playbooks/files/services-platform.sh").read_text())
+        services = (root / "installer/playbooks/files/services-platform.sh").read_text()
+        self.assertIn("/api2/json\n    insecure: true", services)
+        self.assertIn("--from-file=config.yaml=/dev/stdin", services)
+        self.assertNotIn("/tmp/pc-csi", services)
         given = re.compile(r"^ +CSI_TOKEN_SECRET:|(?:services|sandbox)-cluster\.yml\.j2", re.M)
         stages = {f.name for f in PLAYBOOKS.rglob("*.yml") if given.search(f.read_text())}
         self.assertEqual(stages, {"50-services-cluster.yml", "55-sandbox-cluster.yml"})

@@ -98,6 +98,14 @@
         "cidrs": {"type": "array", "maxItems": 8, "items": {"type": "string"}, "description": "IPv4 addresses or canonical /24 to /32 networks dedicated to the portal.", "examples": [["192.0.2.20/32"]]}
        }
       },
+      "network": {
+       "type": ["object", "null"], "description": "On a Proxmox provider, a new or changed malformed isolation list returns 400. Stored problems appear in configNotes and Platform setup.",
+       "properties": {
+        "blockedCidrs": {"type": "array", "items": {"type": "string"}, "description": "IP addresses or CIDR ranges tenants must not reach."},
+        "sandboxCidrs": {"type": "array", "items": {"type": "string"}, "description": "Sandbox IPv4 addresses or CIDR ranges."},
+        "peerBlockedCidrs": {"type": "array", "items": {"type": "string"}, "description": "IP addresses or CIDR ranges. Only a confirmed peer fence can change this list."}
+       }
+      },
       "installerNetwork": {
        "type": "object", "description": "Installer-managed inputs to peer fence proposals, installation overlap checks, and platform access validation.",
        "properties": {

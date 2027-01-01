@@ -521,6 +521,8 @@ func TestPVENetworkValidatedOnSave(t *testing.T) {
 	h := &Handler{}
 	ctx := httpx.WithRC(t.Context(), &httpx.RequestContext{SigV4KeyID: "pk-test"})
 	for body, want := range map[string]string{
+		`{"name":"p","config":{"provider":"proxmox","network":{"blockedCidrs":"192.0.2.0/24"}}}`:                   "blockedCidrs must be an array",
+		`{"name":"p","config":{"provider":"proxmox","network":{"peerBlockedCidrs":false}}}`:                        "peerBlockedCidrs must be an array",
 		`{"name":"p","config":{"provider":"proxmox","guestDns":["127.0.0.1"]}}`:                                    "config.guestDns[0] must be a plain unicast IPv4 resolver address",
 		`{"name":"p","config":{"provider":"proxmox","network":{"cidrPool":"10.100.0.0/25"}}}`:                      "config.network.cidrPool must be an IPv4 range of /24 or larger",
 		`{"name":"p","config":{"provider":"proxmox","network":{"zones":{"overlay12":{"kind":"evpn"}}}}}`:           "is the Proxmox SDN zone id, of 1 to 8 characters",
@@ -533,6 +535,11 @@ func TestPVENetworkValidatedOnSave(t *testing.T) {
 		}
 	}
 
+	legacy := pgdoc.M{"config": pgdoc.M{"provider": "proxmox", "network": pgdoc.M{"blockedCidrs": "192.0.2.0/24"}}}
+	shapeExternalService(legacy)
+	if notes, _ := legacy["configNotes"].([]string); len(notes) != 1 || !strings.Contains(notes[0], "blockedCidrs must be an array") {
+		t.Fatalf("missing warning on the stored provider: %v", notes)
+	}
 	stored := func() pgdoc.M { // a block from before the check: its pool is too small
 		return pgdoc.M{"config": pgdoc.M{"provider": "proxmox", "network": map[string]any{"cidrPool": "10.100.0.0/26"}}}
 	}

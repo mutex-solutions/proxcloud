@@ -374,6 +374,9 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 		audit.RecordSnapshots(ctx, pgdoc.M{}, pgdoc.M{"config.platformAccess": cfg["platformAccess"]})
 	}
 	if cfg["provider"] == "proxmox" {
+		if err := externalservice.ValidatePVENetwork(cfg["network"], nil); err != nil {
+			return nil, httpx.BadRequest(err.Error())
+		}
 		n, _ := cfg["network"].(map[string]any)
 		delete(n, "peerBlockedCidrs")
 	}
@@ -419,9 +422,6 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 			return nil, httpx.BadRequest(err.Error())
 		}
 		if err := externalservice.ValidatePVEGuestDNS(cfg["guestDns"]); err != nil {
-			return nil, httpx.BadRequest(err.Error())
-		}
-		if err := externalservice.ValidatePVENetwork(cfg["network"], nil); err != nil {
 			return nil, httpx.BadRequest(err.Error())
 		}
 	}

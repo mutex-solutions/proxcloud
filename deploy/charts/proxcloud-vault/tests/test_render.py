@@ -262,6 +262,11 @@ class VaultChart(unittest.TestCase):
         cm = docs["ConfigMap", cfg_name]
         cfg = cm["data"]["haproxy.cfg"]
         self.assertTrue(cfg.endswith("\n") and not cfg.endswith("\n\n"))
+        self.assertIn("  maxconn 256\n", cfg)
+        self.assertIn("  stick-table type ip size 100k expire 30s store conn_cur\n"
+                      "  tcp-request connection track-sc0 src\n"
+                      "  tcp-request connection reject if { sc_conn_cur(0) gt 64 }\n", cfg)
+        self.assertEqual(docs["Service", name]["spec"]["externalTrafficPolicy"], "Local")
         self.assertEqual(cfg_name, name + "-" + hashlib.sha256(cfg.encode()).hexdigest()[:32])
         self.assertTrue(cm["immutable"])
         self.assertEqual(vols["tls"]["secret"]["secretName"], native["tlsSecret"])

@@ -12,6 +12,16 @@ class BaseToolchainTests(unittest.TestCase):
         self.base = (ROOT / "deploy/templates/base/Dockerfile").read_text()
         self.mcp = (ROOT / "deploy/templates/mcp-gateway/Dockerfile").read_text()
 
+    def test_desktop_sources_are_immutable(self):
+        recipe = (ROOT / "deploy/templates/desktop/Dockerfile").read_text()
+        self.assertRegex(recipe, r"pip install --no-cache-dir numpy==\d+\.\d+\.\d+ ")
+        self.assertNotIn("git clone", recipe)
+        for repo, directory, pin in (("e2b-dev/noVNC", "/opt/noVNC", "novnc"),
+                                     ("novnc/websockify", "/opt/noVNC/utils/websockify", "websockify")):
+            self.assertRegex(recipe, rf" {pin}=[0-9a-f]{{40}} ")
+            self.assertIn(f'git -C {directory} fetch --depth 1 https://github.com/{repo}.git "${pin}"', recipe)
+            self.assertIn(f'test "$(git -C {directory} rev-parse HEAD)" = "${pin}"', recipe)
+
     def test_donor_is_exact_same_glibc_release_and_shared(self):
         ref = "docker.io/library/node:22-bookworm-slim@sha256:47725aca53d3295ec2d3be8f62726599b3033cc262edc2c7e429909b3ac599fc"
         self.assertIn("FROM " + ref + " AS node-toolchain", self.base)

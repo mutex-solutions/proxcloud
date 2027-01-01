@@ -1287,6 +1287,11 @@ func shapeExternalService(d pgdoc.M) {
 			d["configNotes"] = notes
 		}
 	}
+	if cfg, _ := d["config"].(map[string]any); cfg["provider"] == "proxmox" {
+		if err := externalservice.ValidatePVEIsolationCIDRs(cfg["network"], nil); err != nil {
+			d["configNotes"] = []string{err.Error()}
+		}
+	}
 	// A dbaas config the provider's Validate refuses (the egress fence beside an operator-configured backup store)
 	// is named on the row here: the Check row of config.database.egressFence, readable without a cluster. The note
 	// reads config alone and carries no secret.
@@ -1324,7 +1329,8 @@ func (h *Handler) serviceByID(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if len(notes) > 0 {
-				doc["configNotes"] = notes
+				existing, _ := doc["configNotes"].([]string)
+				doc["configNotes"] = append(existing, notes...)
 			}
 		}
 	}
