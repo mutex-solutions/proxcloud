@@ -446,6 +446,8 @@ bucket. The pace for a rotational disk was set by hand. Then a new bucket got 4 
 
 ### Clients
 
+An overloaded store can return HTTP `503` with the S3 error code `SlowDown`. S3 clients retry this response with backoff when they can replay the request. If retries run out, lower client concurrency. The gateway's per-address rate limit is separate and returns `429 SlowDown`.
+
 From gateway chart 0.3.2 the current AWS CLIs and SDKs upload with their default settings. They send a PUT chunked, with
 a checksum after the data and no `Content-Length`. **Up to chart 0.3.1 (ProxCloud `v0.16.0` and `v0.16.1`) the gateway
 refuses these uploads with an HTML 400**, which the AWS CLI prints as `An error occurred () when calling the PutObject

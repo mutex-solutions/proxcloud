@@ -90,6 +90,8 @@ mgmt:
 
 An upgrade restarts the management servers one at a time when changing these flags. Test and soak the settings on a separate cluster first. In lab database power-cut trials, writes returned in about 33–43 seconds with the shorter node timer, HTTP/2 timeouts and operator election settings together, versus about 75–90 seconds with stock node timers. These are lab observations, not a recovery guarantee.
 
+A frozen management host behaves differently from one that loses power. In testing, new sign-ins failed for up to about 90 seconds while a host was frozen, and again for up to a minute after it resumed. Existing signed-in sessions kept working. These are observations, not recovery guarantees.
+
 Standard Traefik Ingress routes for the API, consoles and sign-in retry connection failures before forwarding a request. They do not evict failed backends with per-backend passive checks. Measure recovery on these product routes under hard host loss and check that writes are not replayed; do not infer their timing from a stand-in that uses passive health checks.
 
 The probe establishes connectivity from the installer, not continuous availability, successful failover or a verified restore. A failed kube-vip process can leave a stale address during backoff. Validate loss of each host, application writes, client reconnects, backup and recovery under load on the actual candidate.

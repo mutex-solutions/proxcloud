@@ -2722,7 +2722,8 @@
       "$ref": "#/components/responses/404"
      },
      "409": {
-      "$ref": "#/components/responses/409"
+      "$ref": "#/components/responses/409",
+      "description": "An extension can conflict. The project is suspended or being deleted, or the sandbox is still starting or busy."
      },
      "429": {
       "$ref": "#/components/responses/429"
@@ -2923,7 +2924,8 @@
       "$ref": "#/components/responses/404"
      },
      "409": {
-      "$ref": "#/components/responses/409"
+      "$ref": "#/components/responses/409",
+      "description": "The project is suspended or being deleted, or the sandbox is still starting or busy."
      },
      "429": {
       "$ref": "#/components/responses/429"
@@ -4009,7 +4011,8 @@
       "$ref": "#/components/responses/404"
      },
      "409": {
-      "$ref": "#/components/responses/409"
+      "$ref": "#/components/responses/409",
+      "description": "The project is suspended or being deleted, the build already started, or its parent template changed before launch. If the parent changed, start a new build."
      },
      "429": {
       "$ref": "#/components/responses/429"

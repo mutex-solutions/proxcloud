@@ -199,7 +199,7 @@ Cluster API provider for Kamaji then gives Cluster API the kubeconfig with the S
 source range, worker or API server, and workers go on joining by the load balancer address, which the ConfigMap `cluster-info` of the cluster
 names. The [maintenance job](jobs-scheduling.md#maintenance-jobs) `clusterAPIAccess` does it every minute, for a new cluster
 as soon as its API has an address, for one that is restricted later and for those that exist, also of disabled projects.
-An open cluster is left alone. The portal owns the field on these clusters: when the load balancer address changes, the job writes the new one.
+An open cluster that has never had the field set is left alone. If the job set it, it keeps the field current when the load balancer address changes, even after the cluster is opened again.
 
 It needs `patch` on `kamajicontrolplanes.controlplane.cluster.x-k8s.io`: `make services` brings the right on a site made by
 the installer (`make upgrade` alone does not), platform chart 0.1.12 on managed services, and on a management cluster you
@@ -212,7 +212,7 @@ restricted cluster:
 kubectl get tenantcontrolplanes -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,ENDPOINT:.status.controlPlaneEndpoint,ADVERTISED:.spec.networkProfile.advertiseAddress,RANGES:.spec.networkProfile.loadBalancerSourceRanges'
 ```
 
-Rolling the portal back to v0.19.1 or stopping the `clusterAPIAccess` maintenance job does not clear an address it already set. To undo it, first stop that job and confirm that Cluster API can reach the tenant load balancer address under the intended source ranges. Otherwise clearing the field can stall worker creation, scaling and replacement. On the **management** cluster, take the `KamajiControlPlane` name from the affected `TenantControlPlane`'s owner reference and clear the field on that one object:
+Rolling back to v0.19.1 or disabling maintenance jobs keeps any advertise address the portal already set. To clear it, first stop `clusterAPIAccess` on all API replicas (`api.jobs.maintenanceEnabled: false` in Helm stops all maintenance jobs). Confirm that Cluster API can reach the tenant load balancer address under the intended source ranges. Otherwise clearing the field can stall worker creation, scaling and replacement. On the **management** cluster, verify which cluster owns the field. Take the `KamajiControlPlane` name from that cluster's `TenantControlPlane` owner reference and clear only the address set by the portal:
 
 ```sh
 kubectl -n "$namespace" patch kamajicontrolplanes.controlplane.cluster.x-k8s.io "$control_plane" \
@@ -483,6 +483,8 @@ sequenceDiagram
   each Proxmox host, so several workers can be away at once. The registry page counts a worker as ready for a registry only
   when it was set up for that one (node label `proxcloud.io/registry-identity-<hash of the host>`): the workers of the first
   registry stay **waiting** for the second until they are replaced.
+
+During a Kubernetes upgrade, a public request can fail while a worker behind a load balancer is replaced. The longest gap observed in testing was 1.8 seconds. Clients should retry requests that are safe to repeat.
 
 ### A Kubernetes version change stays at Updating
 
@@ -1992,8 +1994,10 @@ attached).
   with the store, so the portal's own token is asked then whether the store still exists. When the error still says that
   the gateway token lacks `Datastore.Allocate` on the store, press **Check and repair** on the provider's page: it gives
   the token its rows on the stores of deleted volumes too, as long as their cluster is not released.
-- Once a deleted cluster's workers are gone, the release revokes the credential, then deletes every disk the registry
-  still holds for it, `Retain` PersistentVolumes included: with the cluster gone nothing can mount them. A disk whose
+- Without lifecycle registration, once a deleted cluster's workers are gone, the release revokes the credential, then
+  deletes every disk the registry still holds for it, including `Retain` PersistentVolumes. In testing the disks went
+  about 5 to 6 minutes after the cluster disappeared. This is not a deadline. With lifecycle registration, drain the
+  volumes [before deleting the cluster](#optional-cluster-lifecycle-registration). A disk whose
   create began less than 15 minutes ago and that is not on its store yet holds the release until it shows up or the time
   is over. A disk PVE refuses to delete (still in use) keeps the cluster's marker too, and the sweep tries again; the
   cluster's PVE tokens, addresses and dataset are released in the meantime. Its volume is `deleting` from the first try on

@@ -162,6 +162,10 @@ The cluster page says what a PersistentVolumeClaim can use:
 
 Where a location has no block volumes, or none for some Kubernetes versions, the create form says so before you create a cluster. A claim then stays Pending unless the cluster has another StorageClass. Only your operator can change that.
 
+When you delete a cluster that allows automatic volume cleanup, its block disks are deleted separately, even for `Retain` volumes. In testing, they were deleted about 5 to 6 minutes after the cluster disappeared. Copy data you need before deleting the cluster. Some clusters require you to remove these volumes before deletion instead.
+
+**Tiếng Việt:** Khi bạn xóa cụm có hỗ trợ dọn ổ đĩa tự động, các ổ đĩa khối sẽ bị xóa riêng, kể cả ổ đĩa có chính sách `Retain`. Trong thử nghiệm, quá trình này mất khoảng 5 đến 6 phút sau khi cụm biến mất. Hãy sao lưu dữ liệu cần giữ trước khi xóa cụm. Với một số cụm, bạn phải xóa các ổ đĩa này trước khi xóa cụm.
+
 ### Turn on block volumes
 
 A cluster made before its location had block volumes does not get them by itself. Its page then has **Turn on block volumes**:
@@ -212,6 +216,10 @@ The platform writes a login that can only pull into the namespace, as the Secret
 - **You choose when, as long as your operator has not applied it.** Apply **Platform update available** on the cluster page at a quiet hour: requests to the cluster's API can be slow or fail for some seconds. With high availability other API servers of the cluster serve meanwhile.
 - **Your operator can apply it too**, to all clusters, for example soon after an upgrade of the platform. The effect is the same.
 - **"Another cluster at this location is replacing its API servers for the same update."** Some updates go to one cluster after the other. Nothing was changed: apply it again in a few minutes.
+
+During a Kubernetes upgrade, a public request can fail while a worker behind a load balancer is replaced. The longest gap observed in testing was 1.8 seconds. Retry only requests that are safe to repeat.
+
+**Tiếng Việt:** Khi nâng cấp Kubernetes, yêu cầu qua địa chỉ công khai có thể thất bại trong lúc thay nút phía sau bộ cân bằng tải. Gián đoạn dài nhất quan sát được trong thử nghiệm là 1,8 giây. Chỉ gửi lại những yêu cầu có thể lặp lại an toàn.
 
 ## Load balancer addresses
 

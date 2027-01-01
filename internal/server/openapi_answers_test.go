@@ -86,6 +86,21 @@ func TestOpenAPISandboxTemplateDelete(t *testing.T) {
 	wantValid(t, doc, schema, `{"data":{"removed":true}}`, false)
 }
 
+func TestOpenAPISandboxBuildConflicts(t *testing.T) {
+	doc := cloudCoreDocument(t)
+	for suffix, reason := range map[string]string{
+		"builds":              "already in use",
+		"{templateId}/builds": "leaves the failed child under its name",
+	} {
+		path := "/api/v1/project/{id}/sandbox-templates/" + suffix
+		response := cloudCoreObject(t, doc, "paths", path, "post", "responses", "409")
+		description, _ := response["description"].(string)
+		if response["$ref"] != "#/components/responses/Error" || !strings.Contains(description, reason) {
+			t.Errorf("%s: 409 does not document %q with the error envelope: %v", path, reason, response)
+		}
+	}
+}
+
 // The document refuses the request bodies that the API refuses, and no others.
 func TestOpenAPIRequestsMatchTheAPI(t *testing.T) {
 	doc := cloudCoreDocument(t)

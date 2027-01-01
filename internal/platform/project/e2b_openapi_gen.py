@@ -98,6 +98,16 @@ ANSWERS = {
     ("post", "/v2/templates/{templateID}/builds/{buildID}"): ("404", "409"),
 }
 
+TIMEOUT_CONFLICT = "The project is suspended or being deleted, or the sandbox is still starting or busy."
+CONFLICTS = {
+    "/sandboxes": "The project is suspended, or no sandbox machine has room for the requested size or GPUs. Nothing was created.",
+    "/sandboxes/{sandboxID}/timeout": TIMEOUT_CONFLICT,
+    "/sandboxes/{sandboxID}/refreshes": "An extension can conflict. " + TIMEOUT_CONFLICT,
+    "/v2/templates/{templateID}/builds/{buildID}": (
+        "The project is suspended or being deleted, the build already started, or its parent template changed before launch. "
+        "If the parent changed, start a new build."),
+}
+
 GPU = {"type": "object", "description": "ProxCloud extension: whole GPUs of a model the location offers.",
        "required": ["model"], "properties": {"model": {"type": "string", "examples": ["nvidia-3090"]},
                                              "count": {"type": "integer", "minimum": 1, "default": 1}}}
@@ -152,9 +162,8 @@ def main():
         else:
             for status in EVERY + ANSWERS.get((m, p), ()):
                 op["responses"].setdefault(status, {"$ref": "#/components/responses/" + status})
-        if (m, p) == ("post", "/sandboxes"):
-            op["responses"]["409"]["description"] = ("The project is suspended, or no sandbox machine has room for the "
-                                                     "requested size or GPUs. Nothing was created.")
+        if m == "post" and p in CONFLICTS:
+            op["responses"]["409"]["description"] = CONFLICTS[p]
         if (m, p) == ("post", "/v2/sandboxes"):
             # The same handler: no Idempotency-Key, no Should-Retry, and the answers of the older route.
             del op["parameters"]
