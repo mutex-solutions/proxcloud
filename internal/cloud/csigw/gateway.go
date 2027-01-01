@@ -17,6 +17,7 @@ import (
 	"io"
 	"log/slog"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -703,7 +704,7 @@ func (h *Handler) quota(ctx context.Context, c *call, addGiB int) error {
 // reserve runs fn, a quota check and the registry write it allows, under the project's lock, so concurrent creates
 // and resizes cannot each pass on the same usage.
 func (h *Handler) reserve(ctx context.Context, c *call, fn func(ctx context.Context) error) error {
-	return h.Reg.Locked(ctx, "csigw-quota:"+c.cred.ComputeServiceID+"/"+c.cred.ProjectID, func(tc context.Context) error {
+	return h.Reg.Locked(ctx, quotaLock(c.cred.ComputeServiceID, c.cred.ProjectID), func(tc context.Context) error {
 		current, err := h.Reg.Credential(tc, c.cred.ID)
 		if err != nil {
 			return err
@@ -715,25 +716,24 @@ func (h *Handler) reserve(ctx context.Context, c *call, fn func(ctx context.Cont
 	})
 }
 
-// onPVE reports whether store s on node already holds a disk called name, under any vmid directory.
-func (h *Handler) onPVE(ctx context.Context, c *call, node, s, name string) (string, bool, error) {
-	raw, err := c.gw.Raw(ctx, http.MethodGet, "/nodes/"+node+"/storage/"+s+"/content", nil)
+// onPVE is the volid of v's disk (Volume.isDisk) on its node, "" when the store does not list it.
+func (h *Handler) onPVE(ctx context.Context, c *call, v *Volume) (string, error) {
+	raw, err := c.gw.Raw(ctx, http.MethodGet, "/nodes/"+v.Node+"/storage/"+v.Storage+"/content", nil)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	var list []struct {
 		VolID string `json:"volid"`
 	}
 	if err := json.Unmarshal(raw, &list); err != nil {
-		return "", false, err
+		return "", err
 	}
 	for _, e := range list {
-		_, disk, _ := strings.Cut(e.VolID, ":")
-		if disk[strings.LastIndex(disk, "/")+1:] == name {
-			return e.VolID, true, nil
+		if v.isDisk(e.VolID) {
+			return e.VolID, nil
 		}
 	}
-	return "", false, nil
+	return "", nil
 }
 
 // #5 POST /nodes/{n}/storage/{s}/content: a new disk. Its row goes in first, so a name taken by anyone is refused and two
@@ -767,12 +767,13 @@ func (h *Handler) contentCreate(ctx context.Context, c *call) (json.RawMessage, 
 	} else if v != nil {
 		return h.existing(v, c)
 	}
-	if err := h.unused(ctx, c, n, s, name); err != nil {
+	v := &Volume{ID: id, ClusterID: c.cred.ID, ProjectID: c.cred.ProjectID, ComputeServiceID: c.cred.ComputeServiceID,
+		Storage: s, Node: n, VolID: s + ":" + name, SizeBytes: size, State: StateCreating}
+	if err := unused(ctx, c, v); err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC()
-	v := &Volume{ID: id, ClusterID: c.cred.ID, ProjectID: c.cred.ProjectID, ComputeServiceID: c.cred.ComputeServiceID,
-		Storage: s, Node: n, VolID: s + ":" + name, SizeBytes: size, State: StateCreating, CreatedAt: &now}
+	v.CreatedAt = &now
 	if err := h.reserve(ctx, c, func(ctx context.Context) error {
 		if err := h.quota(ctx, c, gibUp(size)); err != nil {
 			return err
@@ -785,7 +786,7 @@ func (h *Handler) contentCreate(ctx context.Context, c *call) (json.RawMessage, 
 	}
 	raw, err := c.gw.Raw(ctx, http.MethodPost, c.path(), c.params)
 	if err != nil {
-		h.createFailed(ctx, c, v, name)
+		h.createFailed(ctx, c, v, err)
 		return nil, err
 	}
 	var volid string
@@ -793,33 +794,75 @@ func (h *Handler) contentCreate(ctx context.Context, c *call) (json.RawMessage, 
 	if !strings.HasPrefix(volid, s+":") {
 		volid = s + ":" + name
 	}
-	return raw, h.Reg.UpdateVolume(ctx, id, pgdoc.M{"state": StateReady, "volid": volid})
+	to := *v
+	to.State, to.VolID = StateReady, volid
+	if same, err := h.Reg.SwapVolume(ctx, v, &to); err != nil || same {
+		return raw, err
+	}
+	// The row went on without this answer: a sync found the disk, or the cluster's release took it.
+	cur, err := h.Reg.Volume(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if cur == nil {
+		return nil, conflict("volume %s is gone", name)
+	}
+	return h.existing(cur, c)
 }
 
-// unused refuses a name the store on node already has a disk under. Such a disk has no row (the row was looked up
-// first): an older disk, another cluster's from before the gateway, which a create must not take over.
-func (h *Handler) unused(ctx context.Context, c *call, node, s, name string) error {
-	if _, found, err := h.onPVE(ctx, c, node, s, name); err != nil {
+// unused refuses a name the store already has a disk under, in any "<vmid>/" directory and on any node that lists it
+// (census.find asks them). Such a disk has no row (the row was looked up first): an older disk, another cluster's from before the gateway, which a create must not
+// take over. When that cannot be told the create fails, and the plugin tries again.
+func unused(ctx context.Context, c *call, v *Volume) error {
+	stores := newCensus(c.gw)
+	if _, _, err := stores.find(ctx, v); err != nil {
 		return err
-	} else if found {
-		return conflict("volume name is taken")
+	}
+	for _, l := range stores.lists {
+		if len(l.disks[diskBase(v.VolID)]) > 0 {
+			return conflict("volume name is taken")
+		}
 	}
 	return nil
 }
 
+// refused: PVE refused the call, or the request never left. Any other failure (a timeout, a lost connection, a proxy or
+// the API node that got no answer from the disk's node) says nothing: PVE may still be making or growing the disk.
+func refused(err error) bool {
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
+		return true
+	}
+	var ae *pve.APIError
+	if !errors.As(err, &ae) {
+		return false
+	}
+	switch ae.Status {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return false
+	}
+	return ae.Status < 595 // 595 to 599 are the API node's own, for a node it got no answer from
+}
+
 // createFailed settles the row of a create PVE did not confirm. The name was unused before, so a disk under it now is
-// this create's: the row turns ready and the plugin's retry gets it. No disk, the row goes. No answer from PVE either,
-// the row stays creating for the registry reconciler, so a disk is never left without a row.
-func (h *Handler) createFailed(ctx context.Context, c *call, v *Volume, name string) {
-	volid, found, err := h.onPVE(ctx, c, v.Node, v.Storage, name)
+// this create's: the row turns ready and the plugin's retry gets it. No disk and a real refusal (cause), the row goes.
+// Otherwise the row stays creating for the registry reconciler (VolumeRows.settle), so a disk that shows up later is
+// never left without a row. A row that a sync or the cluster's release changed meanwhile is left to them.
+func (h *Handler) createFailed(ctx context.Context, c *call, v *Volume, cause error) {
+	volid, err := h.onPVE(ctx, c, v)
 	switch {
 	case err != nil:
 		h.log().Error("csi gateway: create not confirmed, row kept creating", "volume", v.ID, "err", err)
 		return
-	case found:
-		err = h.Reg.UpdateVolume(ctx, v.ID, pgdoc.M{"state": StateReady, "volid": volid})
+	case volid != "":
+		to := *v
+		to.State, to.VolID = StateReady, volid
+		_, err = h.Reg.SwapVolume(ctx, v, &to)
+	case !refused(cause):
+		h.log().Warn("csi gateway: create not answered and no disk yet, row kept creating", "volume", v.ID, "err", cause)
+		return
 	default:
-		err = h.Reg.DeleteVolume(ctx, v.ID)
+		_, err = h.Reg.DropVolume(ctx, v)
 	}
 	if err != nil {
 		h.log().Error("csi gateway: row of a failed create", "volume", v.ID, "err", err)
@@ -865,33 +908,30 @@ func (h *Handler) contentDelete(ctx context.Context, c *call) (json.RawMessage, 
 	if err := h.onNode(ctx, c, v, n); err != nil {
 		return nil, err
 	}
-	if err := h.Reg.UpdateVolume(ctx, v.ID, pgdoc.M{"state": StateDeleting}); err != nil {
+	if err := h.Reg.MoveVolume(ctx, v.ID, StateReady, StateDeleting); err != nil {
 		return nil, err
 	}
 	raw, err := c.gw.Raw(ctx, http.MethodDelete, c.path(), c.params)
 	if err != nil {
-		state := StateReady
+		// Back to ready only from deleting: another delete of the disk may have closed the row.
+		undo := func() error { return h.Reg.MoveVolume(ctx, v.ID, StateDeleting, StateReady) }
 		if pve.IsNotFound(err) {
-			state = StateDeleted
+			undo = func() error { return h.closeVolume(ctx, v.ID) }
 		}
-		if uerr := h.setState(ctx, v.ID, state); uerr != nil {
+		if uerr := undo(); uerr != nil {
 			h.log().Error("csi gateway: volume state after a failed delete", "volume", v.ID, "err", uerr)
 		}
 		return nil, err
 	}
 	var upid string
 	if _ = json.Unmarshal(raw, &upid); upid == "" {
-		return raw, h.setState(ctx, v.ID, StateDeleted)
+		return raw, h.closeVolume(ctx, v.ID)
 	}
 	return raw, h.task(ctx, c, raw, "delete", v.ID, 0)
 }
 
-func (h *Handler) setState(ctx context.Context, id, state string) error {
-	set := pgdoc.M{"state": state}
-	if state == StateDeleted {
-		set["deletedAt"] = time.Now().UTC()
-	}
-	return h.Reg.UpdateVolume(ctx, id, set)
+func (h *Handler) closeVolume(ctx context.Context, id string) error {
+	return h.Reg.UpdateVolume(ctx, id, pgdoc.M{"state": StateDeleted, "deletedAt": time.Now().UTC()})
 }
 
 // task records the UPID an answer carries, so the cluster may poll it and the gateway can apply its result.
@@ -1127,8 +1167,10 @@ func (h *Handler) vmResize(ctx context.Context, c *call) (json.RawMessage, error
 		return nil, err
 	}
 	// The row takes the new size as the call is accepted, not when a task poll comes (which the cluster may skip), so
-	// quota and billing count it at once. Resize only grows; a smaller size is PVE's to refuse.
-	var before int64
+	// quota and billing count it at once. ResizingAt keeps the sync from taking the disk's old size back before the disk
+	// has grown (Store.growing). A disk only grows, so a size below the row's is refused here: PVE would take one while the
+	// larger resize before it is still on its way, and a refusal of that one would then give back the size of both.
+	var before, reserved Volume
 	if err := h.reserve(ctx, c, func(ctx context.Context) error {
 		cur, err := h.Reg.Volume(ctx, v.ID)
 		if err != nil {
@@ -1137,21 +1179,27 @@ func (h *Handler) vmResize(ctx context.Context, c *call) (json.RawMessage, error
 		if cur == nil {
 			return deny("volume %s is not owned by this cluster", v.VolID)
 		}
-		if before = cur.SizeBytes; size <= before {
-			return nil
+		if before, reserved = *cur, *cur; size < before.SizeBytes {
+			return conflict("volume %s has %d GiB or is growing to that, and a volume cannot shrink", v.VolID, gibUp(before.SizeBytes))
 		}
-		if err := h.quota(ctx, c, gibUp(size)-gibUp(before)); err != nil {
+		if err := h.quota(ctx, c, gibUp(size)-gibUp(before.SizeBytes)); err != nil {
 			return err
 		}
-		return h.Reg.UpdateVolume(ctx, v.ID, pgdoc.M{"sizeBytes": size})
+		now := time.Now().UTC()
+		reserved.SizeBytes, reserved.ResizingAt = size, &now
+		if same, err := h.Reg.SwapVolume(ctx, &before, &reserved); err != nil || same {
+			return err
+		}
+		return conflict("volume %s has just changed", v.VolID)
 	}); err != nil {
 		return nil, err
 	}
 	raw, err := c.gw.Raw(ctx, http.MethodPut, c.path(), c.params)
-	var ae *pve.APIError
-	if errors.As(err, &ae) && size > before {
-		// Refused: the disk kept its size. Any other failure leaves the larger size for the reconciler to correct.
-		if uerr := h.Reg.UpdateVolume(ctx, v.ID, pgdoc.M{"sizeBytes": before}); uerr != nil {
+	if err != nil && refused(err) {
+		// The disk kept its size, unless a later resize was let through. A retry to the size the row has gives back the time
+		// of the resize before it, or retries would keep the sync from ever correcting that size. Any other failure leaves
+		// the larger size for the reconciler to correct.
+		if _, uerr := h.Reg.SwapVolume(ctx, &reserved, &before); uerr != nil {
 			h.log().Error("csi gateway: size of a refused resize", "volume", v.ID, "err", uerr)
 		}
 	}
@@ -1192,7 +1240,7 @@ func (h *Handler) taskStatus(ctx context.Context, c *call) (json.RawMessage, err
 		Status     string `json:"status"`
 		ExitStatus string `json:"exitstatus"`
 	}
-	if json.Unmarshal(raw, &st) == nil && st.Status == "stopped" && t.VolumeID != "" {
+	if json.Unmarshal(raw, &st) == nil && st.Status == "stopped" {
 		if err := h.finish(context.WithoutCancel(ctx), t, pve.TaskOK(st.ExitStatus)); err != nil {
 			return nil, err
 		}
@@ -1200,6 +1248,8 @@ func (h *Handler) taskStatus(ctx context.Context, c *call) (json.RawMessage, err
 	return raw, nil
 }
 
+// finish marks a stopped task done and applies its result. The size of a resize is on the row since the call was accepted
+// (vmResize); a sync may have taken the disk's smaller one since, and a later resize may have raised it.
 func (h *Handler) finish(ctx context.Context, t *Task, ok bool) error {
 	first, err := h.Reg.FinishTask(ctx, t.ID)
 	if err != nil || !first {
@@ -1207,11 +1257,12 @@ func (h *Handler) finish(ctx context.Context, t *Task, ok bool) error {
 	}
 	switch {
 	case t.Kind == "delete" && ok:
-		return h.setState(ctx, t.VolumeID, StateDeleted)
+		return h.closeVolume(ctx, t.VolumeID)
 	case t.Kind == "delete":
-		return h.setState(ctx, t.VolumeID, StateReady)
+		// Only the row this delete left behind: a later delete may have closed it.
+		return h.Reg.MoveVolume(ctx, t.VolumeID, StateDeleting, StateReady)
 	case t.Kind == "resize" && ok:
-		return h.Reg.UpdateVolume(ctx, t.VolumeID, pgdoc.M{"sizeBytes": t.SizeBytes})
+		return h.Reg.GrowVolume(ctx, t.VolumeID, t.SizeBytes)
 	}
 	return nil
 }

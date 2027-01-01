@@ -1382,7 +1382,7 @@ func KamajiFactory(esSvc *externalservice.Service, shares shareRowFinder, pveFor
 	var release func(ctx context.Context, clusterID string) error
 	if csi != nil {
 		release = func(ctx context.Context, clusterID string) error {
-			return csi.Reg.ReleaseCluster(ctx, clusterID, csi.GW)
+			return csi.Reg.ReleaseCluster(ctx, clusterID, csi.GW, csi.Portal)
 		}
 	}
 	return func(es *externalservice.ExternalService) (*kamaji.Service, error) {
@@ -1422,6 +1422,9 @@ func KamajiFactory(esSvc *externalservice.Service, shares shareRowFinder, pveFor
 		ks.OnClusterGone(gone)
 		if repo, ok := shares.(*cloud.Repo); ok && ips != nil && pveFor != nil && esSvc != nil {
 			ks.CheckRegistered = func(ctx context.Context, a cloud.ClusterLifecycle) error {
+				if err := settleCSI(ctx, ks, repo, csi, a); err != nil {
+					return err
+				}
 				if err := checkRegisteredInfrastructure(ctx, repo, ips, a); err != nil {
 					return err
 				}
@@ -1622,8 +1625,9 @@ func (h *Handler) blockVolumesOff(chart string, shared bool, compute *externalse
 type CSIGateway struct {
 	Reg      *csigw.Store
 	Endpoint csigw.Endpoint
-	// GW builds the gateway's PVE client of a compute provider (csigw.ProviderClients), for the release.
-	GW func(ctx context.Context, serviceID string) (*pve.Client, error)
+	// GW builds the gateway's PVE client of a compute provider (csigw.ProviderClients), for the release, and Portal the
+	// portal's own, which tells it whether a store was removed.
+	GW, Portal func(ctx context.Context, serviceID string) (*pve.Client, error)
 	// Tokens grants the gateway's Proxmox token a cluster's pool and stores and mints the cluster's credential.
 	Tokens *csigw.Tokens
 	// CallWait is how long a migration waits for the new controller's first call (0: a minute).

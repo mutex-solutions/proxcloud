@@ -210,7 +210,23 @@ func (s *Store) liveCredentials(ctx context.Context, serviceID string) ([]Creden
 	return rows, nil
 }
 
-// liveStorages are the stores that hold a disk of any cluster on a compute provider, also of one being released.
+// releaseTries is how long after its last try the release of a cluster counts as not finished. Each try revokes the
+// credential anew (ReleaseCluster), and the sweep makes one at each sync.
+const releaseTries = 24 * time.Hour
+
+// liveStorages are the stores that hold a disk of any cluster on a compute provider, also of one being released, and those
+// of the deleted volumes of every cluster that is not released: the sync and the release look for their disks too.
 func (s *Store) liveStorages(ctx context.Context, serviceID string) ([]string, error) {
-	return s.vols.Distinct(ctx, "storage", pgdoc.M{"computeServiceId": serviceID, "state": pgdoc.M{"$ne": StateDeleted}})
+	var creds []Credential
+	if err := s.creds.Find(ctx, pgdoc.M{"computeServiceId": serviceID}, &creds); err != nil {
+		return nil, err
+	}
+	ids := []string{}
+	for _, c := range creds {
+		if c.RevokedAt == nil || time.Since(*c.RevokedAt) < releaseTries {
+			ids = append(ids, c.ID)
+		}
+	}
+	return s.vols.Distinct(ctx, "storage", pgdoc.M{"computeServiceId": serviceID,
+		"$or": []pgdoc.M{{"state": pgdoc.M{"$ne": StateDeleted}}, {"clusterId": pgdoc.M{"$in": ids}}}})
 }

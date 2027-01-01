@@ -48,7 +48,7 @@ func (t *Tokens) locked(ctx context.Context, serviceID string, fn func(ctx conte
 }
 
 // scope is where the gateway's token needs its rows: the pools and stores of the clusters that hold a credential, the
-// stores of the profiles a new cluster is offered, and every store that still holds a cluster's disk.
+// stores of the profiles a new cluster is offered, and every store that holds a cluster's disk or may (liveStorages).
 func (t *Tokens) scope(ctx context.Context, es *externalservice.ExternalService, creds []Credential) (pools, stores []string, err error) {
 	if stores, err = t.Reg.liveStorages(ctx, es.ID); err != nil {
 		return nil, nil, err

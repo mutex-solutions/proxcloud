@@ -47,9 +47,16 @@ The default role is not expanded by this opt-in. The compute provider also needs
 node membership and ACL visibility, and permission to verify revocation of cluster tokens.
 
 Before deleting, drain all CSI volumes and complete outstanding tasks through their existing owner. A registry
-row or an incomplete task blocks registered deletion: the portal cannot prove disk generation and attachments
-from a name and never deletes a CSI disk in this path. Choose gateways at creation: the portal refuses later
-gateway installation and migration. Do not replace Secrets manually; changed identities require reconciliation.
+row or a task that still runs blocks registered deletion: the portal cannot prove disk generation and attachments
+from a name and never deletes a CSI disk in this path. The delete asks Proxmox for each task that no controller
+polled to its end: one that stopped, or whose log Proxmox no longer has, does not block. Neither does one on a node that
+was removed from the Proxmox cluster, once the task is older than an hour; a node that is only offline has to come back.
+The release asks again before it takes the workers' firewall group and tokens away, so a task that Proxmox reported only
+after the delete had closed the cluster's access to the gateway does not hold it for good either.
+The delete also looks for the disks of volumes that the registry holds as deleted: one that is still there is a volume again and
+has to be drained. When the cluster has no PersistentVolume for it any more, nothing in the cluster can delete it: delete
+the disk on Proxmox, and the next sync closes the volume. Choose gateways at creation: the portal refuses later gateway
+installation and migration. Do not replace Secrets manually; changed identities require reconciliation.
 Keep the provider, credentials and sync enabled through cleanup. The `proxcloud.io/cluster-delete-acceptance`
 finalizer preserves Kubernetes' original
 zero-grace deletion timestamp until it is committed. Never remove it to clear a stuck operation.
@@ -1951,12 +1958,39 @@ attached).
 - The tenant's disks are VOLUME rows of the project (`data.volume.k8sCluster`), from the registry, at the size PVE
   reports, and bill like volumes from the disk's creation. The portal refuses to delete or change them itself (409):
   the PersistentVolumeClaim owns them. The sync's reconcile leaves a `creating` row alone for 15 minutes; after that it
-  makes the row `ready` if PVE has the disk (a create whose answer was lost) and drops it if not. It closes a row whose
-  disk is gone, and takes size and volid from PVE.
+  makes the row `ready` if PVE has the disk (a create whose answer was lost) and drops it if not. Until then a retry of
+  that create gets a 409, and afterwards the same disk. It closes a row whose disk is gone, and takes size and volid from PVE.
+  A resize counts with its new size once it is let through. Only a clear refusal by Proxmox gives the old size back at
+  once; after a timeout or a lost connection the new size stays, since the disk may still grow. The sync takes a smaller
+  size from PVE only when the resize is older than 15 minutes and its task does not run any more. A retry that Proxmox
+  refuses does not start the 15 minutes again. A resize to less than the size that counts gets a 409.
+- **When a disk counts as gone.** Proxmox lists a store as empty, without an error, on a node where a shared volume group
+  is not active or a shared directory is not mounted. So the store must be active on the node that made the disk, and for
+  a shared store no other node where it is active may list the disk. If that node is offline, or has the store no more,
+  the other nodes decide. Only a node that Proxmox calls `offline` is left out; one of `unknown` status is asked too. A
+  store that cannot be read, or is not active on that node, a node that gives no list of its stores, or a list of nodes
+  that is empty, changes nothing: the disk stays attachable and billed, and the release of a deleted cluster tries again later.
+  On a file store the disk is the file in the directory `9999/`. A file of the same name in another VM's directory is not
+  the cluster's: it opens no row, is not billed and is never deleted.
+- A create asks the same nodes first. A name that any of them lists without a record is refused with a 409, and while a
+  node cannot be read the create fails and the provisioner tries again. So on a shared store new volumes wait while a node
+  that Proxmox does not call `offline` gives no answer.
+- Up to v0.20.0-rc.1 one empty list closed the row of a live disk: it left the bill and could not be attached again. The
+  sync opens such a row again once a node lists the disk, unless the cluster is released. The API logs
+  `csi gateway: the disk of a closed row is on its store, the row is open again`. The disk bills from then on, the time
+  between is not charged. A cluster deleted before that sync has such disks deleted with the others. So its release, and the
+  delete of a cluster with a lifecycle registration, also look for the disks of deleted volumes and wait while that cannot
+  be told. Bring the node or the store back, or remove it from Proxmox when it is gone for good: a deleted volume whose node
+  or store the Proxmox cluster no longer has holds nothing. Proxmox deletes the gateway token's right on a store together
+  with the store, so the portal's own token is asked then whether the store still exists. When the error still says that
+  the gateway token lacks `Datastore.Allocate` on the store, press **Check and repair** on the provider's page: it gives
+  the token its rows on the stores of deleted volumes too, as long as their cluster is not released.
 - Once a deleted cluster's workers are gone, the release revokes the credential, then deletes every disk the registry
-  still holds for it, `Retain` PersistentVolumes included: with the cluster gone nothing can mount them. A disk PVE
-  refuses to delete (still in use) keeps the cluster's marker, and the sweep tries again; the cluster's PVE tokens,
-  addresses and dataset are released in the meantime. The release does not look which VM a disk is attached to: one that
+  still holds for it, `Retain` PersistentVolumes included: with the cluster gone nothing can mount them. A disk whose
+  create began less than 15 minutes ago and that is not on its store yet holds the release until it shows up or the time
+  is over. A disk PVE refuses to delete (still in use) keeps the cluster's marker too, and the sweep tries again; the
+  cluster's PVE tokens, addresses and dataset are released in the meantime. Its volume is `deleting` from the first try on
+  and bills until the disk is gone. The release does not look which VM a disk is attached to: one that
   somebody attached to another VM by hand is deleted too, so copy the data you want to keep. Before each delete the API log
   has `csi gateway: deleting a disk of a deleted cluster` (level `INFO`, so not with
   `logging.level.root` at `WARN` or `ERROR`) with `cluster`, `project` and `volume`.
@@ -2027,12 +2061,13 @@ the version's image names first is left out too: a cluster of that version then 
 other profile has a store there. The customer's create form names such versions.
 
 **New token** on the same page replaces the token while volumes stay attached: the new one gets the rows of every live
-cluster and of every store that still holds a cluster's disk before it is saved, and the old one is deleted after. A
-token the portal did not make (its id is not `csi@pve!gateway-<8 hex>`, as the installer's `csi@pve!gateway`) is left on
-Proxmox and named, with the command that removes it. When the database does not say whether the new token was saved,
-neither token is deleted and the error names the new one: press **Check and repair**, then remove the token the
-provider's page does not show. The rights are read in one call to Proxmox; missing rows are written one by one, so a
-new token takes one write per project that has a cluster and must be done within 60 seconds.
+cluster, of every store that still holds a cluster's disk and of the stores of deleted volumes whose cluster is not
+released, before it is saved, and the old one is deleted after. A token the portal did not make (its id is not
+`csi@pve!gateway-<8 hex>`, as the installer's `csi@pve!gateway`) is left on Proxmox and named, with the command that
+removes it. When the database does not say whether the new token was saved, neither token is deleted and the error names
+the new one: press **Check and repair**, then remove the token the provider's page does not show. The rights are read in
+one call to Proxmox; missing rows are written one by one, so a new token takes one write per project that has a cluster
+and must be done within 60 seconds.
 
 **What the listener changes for load balancers.** The load balancer controllers of clusters call the same listener,
 and that stays a separate choice: a cluster gets a controller only when the Kubernetes provider also has
