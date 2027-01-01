@@ -92,7 +92,7 @@ func (p *Plan) NeedKamajiCPU(ctx context.Context, in *Installation, capi *pve.Cl
 	for _, u := range []*Upgrade{p.Upgrade, p.Replacement} {
 		if u != nil && !u.InProgress && len(u.Effects) > 0 &&
 			slices.ContainsFunc(u.Changes, func(c PlanChange) bool {
-				return c.Cluster != ClusterSeed && c.Class == ClassChart && c.Name != storeTmpRow &&
+				return c.Cluster != ClusterSeed && c.Class == ClassChart && !restartsStores(c.Name) &&
 					(c.Name != evictRow || slices.Contains(strings.Split(c.To, ", "), "kamaji"))
 			}) {
 			moves = append(moves, u)

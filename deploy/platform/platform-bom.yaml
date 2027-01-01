@@ -216,6 +216,7 @@ components:
     stateful: true
     feature: objectstore
     tmpDir: /data/.rustfs.sys/tmp   # where RustFS unpacks its count of a large bucket: without it the store stops counting its buckets
+    countIops: 4000                # disk operations a second it may use to count: at its own 100 a new bucket has no size for hours beside 200,000 objects
   - name: objectstore-internal     # internal RustFS store for platform backups, only with spec.objectStore (feature objectstore)
     cluster: workload
     wave: 2

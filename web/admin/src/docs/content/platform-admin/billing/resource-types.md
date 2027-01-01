@@ -42,6 +42,8 @@ A Proxmox provider meters the traffic of public NICs out of the box; see [Connec
 
 The sync reads the size of a bucket every 15 minutes when the store answers. An hourly rule bills each hour at the size known at the end of it, so hours in which a bucket was empty cost nothing with a price on `size_gb`, while a price on `quota_gb` or on existence is owed for them too. A minute rule does the same for each minute. A monthly rule charges the largest size of the month: a bucket that shrinks gets nothing back.
 
+A new bucket on RustFS has size 0 until the store has counted it, and the hours before are billed at 0. When a store that has run for more than an hour lacks the size of a bucket older than an hour, or gives no sizes at all, its page under **Cloud providers** says so and since when.
+
 If the portal can tell that RustFS last counted a bucket before a restart, billing keeps the last known size until RustFS counts the bucket again. This can take minutes or, on large stores, hours. Uploads and deletions during that time affect the bill after the count.
 
 If RustFS omits its response date or any online server's uptime, billing uses the reported size even if it is stale. The same applies if no count finishes within 24 hours of startup. The installer's RustFS VM does not report count times, so billing uses its reported sizes too.

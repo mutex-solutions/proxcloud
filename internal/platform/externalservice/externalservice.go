@@ -7,6 +7,7 @@ package externalservice
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/metrics"
@@ -315,6 +316,32 @@ func (e *ExternalService) RGWUIDFor(projectID string) string {
 func (e *ExternalService) cephAdminKeys() (access, secret string) {
 	m := e.secretMap()
 	return str(m["adminAccessKey"]), str(m["adminSecretKey"])
+}
+
+// BucketSizes is config.bucketSizes: why the last services sync had no sizes for buckets of a RustFS store, and since when.
+// Not there while it has them all. The sync is its only writer.
+type BucketSizes struct {
+	Reason string    `json:"reason"` // operator text: it can name a bucket
+	Since  time.Time `json:"since"`
+	At     time.Time `json:"at"`
+}
+
+// BucketSizes reads config.bucketSizes; zero = no size is missing.
+func (e *ExternalService) BucketSizes() (state BucketSizes) {
+	if b, err := json.Marshal(e.Config["bucketSizes"]); err != nil || json.Unmarshal(b, &state) != nil {
+		return BucketSizes{}
+	}
+	return state
+}
+
+// SetBucketSizes stores config.bucketSizes, or takes it away without a reason (a partial update, as DetectPVECapabilities).
+func (s *Service) SetBucketSizes(ctx context.Context, id string, state BucketSizes) error {
+	set, unset := map[string]any{"config.bucketSizes": state}, []string(nil)
+	if state.Reason == "" {
+		set, unset = nil, []string{"config.bucketSizes"}
+	}
+	_, err := s.repo.col.SetByID(ctx, id, set, unset)
+	return err
 }
 
 // CephConfig assembles the ceph-s3 connection config for client.NewCephS3. projectAccess/Secret are the

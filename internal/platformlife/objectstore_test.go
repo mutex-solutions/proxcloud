@@ -61,6 +61,7 @@ func TestObjectStoreDeclarations(t *testing.T) {
 		"moving pin":       func(c *Component) { c.Chart.Version = "0.0.0+latest" },
 		"pending":          func(c *Component) { c.Chart.Digest = pendingDigest },
 		"tmpDir elsewhere": func(c *Component) { c.TmpDir = "/tmp" }, // on the read-only root
+		"countIops of 1":   func(c *Component) { c.CountIOPS = 1 },   // no count would end
 	} {
 		t.Run(name, func(t *testing.T) {
 			bad := withObjectStores(t, base)
@@ -74,6 +75,8 @@ func TestObjectStoreDeclarations(t *testing.T) {
 				want = "digest pending"
 			} else if name == "tmpDir elsewhere" {
 				want = "tmpDir"
+			} else if name == "countIops of 1" {
+				want = "countIops"
 			}
 			if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("want an error containing %q, got %v", want, err)

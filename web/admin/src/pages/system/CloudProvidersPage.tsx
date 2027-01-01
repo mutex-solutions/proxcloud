@@ -85,6 +85,8 @@ export type CloudProvider = {
     // Proxmox: whether tenant clusters' workers still reached their API servers after ProxCloud's last network applies
     // (absent until one was looked at). ok false = on nodes none does; reason says what to look at and what to run.
     tenantPath?: { ok?: boolean; nodes?: string[]; reason?: string; at?: string }
+    // RustFS: why the last services sync had no sizes for buckets, and since when (absent while it has them all).
+    bucketSizes?: { reason?: string; since?: string; at?: string }
     regions?: Record<string, unknown>
     services?: Record<string, Record<string, boolean>>
     notOffered?: string[]

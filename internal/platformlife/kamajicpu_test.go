@@ -68,7 +68,7 @@ func TestKamajiCPU(t *testing.T) {
 				}
 			}
 			// Only a change to the Kamaji controller itself puts an extra pod on a kamaji machine.
-			for _, move := range []PlanChange{{Name: evictRow, To: "cnpg, proxmox-csi"}, {Name: storeTmpRow}, {Name: evictRow, To: "argocd, kamaji"}} {
+			for _, move := range []PlanChange{{Name: evictRow, To: "cnpg, proxmox-csi"}, {Name: storeTmpRow}, {Name: storeCountRow}, {Name: evictRow, To: "argocd, kamaji"}} {
 				move.Cluster, move.Class = ClusterName, ClassChart
 				rows := []PlanChange{move}
 				p := Plan{Upgrade: &Upgrade{Changes: rows, Effects: in.effects(rows)}}

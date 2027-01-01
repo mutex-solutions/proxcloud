@@ -317,7 +317,43 @@ func (j *Job) RunWithResult(ctx context.Context, serviceID string) (int, bool, e
 		total += j.syncDisabledKamajiProjects(ctx, disabled, esCache, true)
 	}
 	j.sweepKamajiOrphans(ctx)
+	j.checkBucketSizes(ctx, projects)
 	return total, j.detectProxmoxCapabilities(ctx, serviceID), nil
+}
+
+// checkBucketSizes stores, once per sync cycle and after its projects, what the RustFS stores did not say of their buckets'
+// sizes as config.bucketSizes {reason, since, at}: the provider's page shows it. The client has logged it. It is taken
+// away by the first sync that reads the store and misses nothing, or once no enabled project can ask the store.
+func (j *Job) checkBucketSizes(ctx context.Context, projects []project.Project) {
+	services, err := j.services.ListByType(ctx, externalservice.TypeCloud)
+	if err != nil {
+		j.log.Error("syncjob: list services for the sizes of buckets", "err", err)
+		return
+	}
+	for i := range services {
+		es := &services[i]
+		if !es.IsRustFS() {
+			continue
+		}
+		prev := es.BucketSizes()
+		next := externalservice.BucketSizes{At: j.now()}
+		var asked bool
+		next.Reason, next.Since, asked = client.RustFSUnmeasured(ctx, es.CephConfig("", "", "", ""))
+		if next.Reason == "" && prev.Reason == "" {
+			continue
+		}
+		if _, gone := es.DataGoneSince(); !asked && !gone && slices.ContainsFunc(projects, func(p project.Project) bool { return p.HasService(es.ID) }) {
+			continue // this sync did not get to the store: what is known of it stays
+		}
+		if next.Since.IsZero() { // the store did not say it: since the sync that found it first
+			if next.Since = next.At; prev.Reason != "" {
+				next.Since = prev.Since
+			}
+		}
+		if err := j.services.SetBucketSizes(ctx, es.ID, next); err != nil {
+			j.log.Error("syncjob: save which sizes of buckets are missing", "serviceId", es.ID, "err", err)
+		}
+	}
 }
 
 // syncDisabledKamajiProjects runs only the Kubernetes leg for disabled projects: their clusters keep

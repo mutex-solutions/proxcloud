@@ -2675,12 +2675,34 @@ count look newer or older than it is.
 - RustFS stops reporting a bucket's certification after a write. A sync that misses it may have to wait for another count.
 - If `/info` lacks a valid `Date` or an uptime for every online server, lists no online server, or returns `403`, `404` or `405`,
   the portal logs this and uses the reported sizes. Other failures, including a timeout, keep the last sizes.
-- A store without `usage_value_state`, such as the installer's RustFS 1.0.4, is read as before, without `/info`.
+- A store without `usage_value_state`, such as the installer's RustFS 1.0.4, is read as before, without `/info`. An answer that
+  lists no bucket at all does ask for it, to see how long the store has run.
 - If the bucket row changes during a read, the portal drops that refresh. A successful quota read takes effect even when
   the size stays the same. Removing a quota makes `quota_gb` fall back to used space. A failed read keeps the old quota.
 - A store that runs on can still answer with an old size. RustFS stops a count
   after 30 minutes and can then go back to an older count of a bucket it did not get through, until a count has ended. And for some seconds
   it can give what a count found of a bucket that has changed since.
+
+### When a RustFS store gives no sizes
+
+A bucket whose size is not known keeps its last one, and a new bucket has 0, also on the bill. The services sync says so in two cases:
+
+- The store cannot be reached, refuses the admin key, or gives no usable answer to one of the sync's reads: the buckets and quotas of a
+  project, `/datausageinfo` and `/info`. One project for which a read fails is enough.
+- The store has run for more than an hour and does not list a bucket that exists and is older than an hour.
+
+The log of the API then has one `WARN` line per store and sync: `rustfs: the store does not say the sizes of its buckets` or
+`rustfs: the store has not counted a bucket`, which names the first such bucket. The provider keeps the reason as `config.bucketSizes`:
+
+```json
+{"reason": "The store has not counted the bucket photos yet.", "since": "2027-01-01T08:00:00Z", "at": "2027-01-01T10:00:00Z"}
+```
+
+`since` is the time the bucket was made or the store started, whichever is later, by the store's clock. Where the store
+said nothing it is the first sync that found it so. The provider's page in the admin console shows it. The first sync that reads
+the store and finds nothing missing takes it away. A sync that does not get to the store leaves it as it is, unless no enabled project uses
+the provider any more or its data was deleted. It changes no size and no bill. How long a count takes, and what sets its pace, is in
+[managed-object-storage.md](managed-object-storage.md#how-long-a-count-takes).
 
 ## Ceph RGW S3 object storage
 

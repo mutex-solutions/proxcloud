@@ -132,8 +132,12 @@ type Component struct {
 	EvictAfterSeconds int `yaml:"evictAfterSeconds,omitempty" json:"evictAfterSeconds,omitempty"`
 	// TmpDir is where an object store puts its temporary files (storeTmpDir). Empty in the BOMs of the releases before it:
 	// their stores have no place for any, and render as they did.
-	TmpDir string         `yaml:"tmpDir,omitempty" json:"tmpDir,omitempty"`
-	Values map[string]any `yaml:"values,omitempty" json:"values,omitempty"` // Helm values the component always gets
+	TmpDir string `yaml:"tmpDir,omitempty" json:"tmpDir,omitempty"`
+	// CountIOPS is how many disk operations a second the tenant store may spend on counting its buckets (storeCountEnv).
+	// 0 in the BOMs of the releases before it: their stores keep RustFS's own pace, and render as they did. The internal
+	// store has none: nothing reads its sizes.
+	CountIOPS int            `yaml:"countIops,omitempty" json:"countIops,omitempty"`
+	Values    map[string]any `yaml:"values,omitempty" json:"values,omitempty"` // Helm values the component always gets
 }
 
 const (
@@ -490,6 +494,9 @@ func (b *BOM) Validate() error {
 		}
 		if c.TmpDir != "" && (c.Cluster != ClusterWorkload || !isStoreComponent(c.Name) || c.TmpDir != storeTmpDir) {
 			bad("%s: tmpDir %q: only for the object stores, and only %s", field, c.TmpDir, storeTmpDir)
+		}
+		if n := c.CountIOPS; n != 0 && (c.Cluster != ClusterWorkload || c.Name != objectStoreTenant || n < 100 || n > 10000) {
+			bad("%s: countIops %d: 100 to 10000, and only for the tenant object store", field, n)
 		}
 		chart(field, c.Chart)
 		for _, v := range c.UpgradeFrom {

@@ -4383,7 +4383,9 @@ are several, `errors.details.problems`.
   they leave a lost machine sooner ([managed-services.md](managed-services.md#a-system-machine-that-is-off)). Where a run has begun to install the object stores it holds
   `{cluster: "pc-platform", name: "objectstore.tmpDir", to: "<directory>", class: "chart", stage: "workload-platform", impact}` when both
   object stores restart once for a place for temporary files, as in the move to 0.18.0
-  ([managed-object-storage.md](managed-object-storage.md#the-size-of-a-large-bucket)). `upgrade.changes` holds `{cluster: "pc-platform", name: "controlPlane.memory", from: "4 GiB",
+  ([managed-object-storage.md](managed-object-storage.md#the-size-of-a-large-bucket)). A move from a later release in which only the customers' store restarts,
+  for [the pace of its count](managed-object-storage.md#how-long-a-count-takes), has the same object with the name `objectstore.countIops` and
+  `to: "<n> disk operations per second"`. `upgrade.changes` holds `{cluster: "pc-platform", name: "controlPlane.memory", from: "4 GiB",
   to: "6 GiB or more", class: "refused", blocking}` while a control plane machine, in the settings or as it runs, has less than an
   upgrade needs; the same text is in `upgrade.blocking` as `controlPlane.memory: ...` and is the reason of the
   `409 upgrade_refused` of a run with `targetBom` ([managed-services.md](managed-services.md#memory-of-the-control-plane)). `changes` holds

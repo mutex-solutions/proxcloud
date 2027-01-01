@@ -132,6 +132,28 @@ test("a provider whose site firewall is not enforcing says so, with the reason",
   await expect(row).toHaveCount(0)
 })
 
+// The sync stores why a RustFS store gave no size for a bucket (config.bucketSizes). A store that gives them all shows nothing.
+test("a store that does not count its buckets says so and since when", async ({ page }) => {
+  const reason = "The store has not counted the bucket photos yet."
+  const svc = (bucketSizes?: object) => ({
+    id: "svc-s3", name: "Store one", type: "CLOUD", status: "PUBLIC",
+    config: { provider: "rustfs", s3Endpoint: "https://s3.example", region: "us-east-1", regions: { az1: { name: "az1" } }, bucketSizes },
+  })
+  const row = page.getByRole("alert").filter({ hasText: "Bucket sizes are not measured since" })
+  await page.goto("/system/cloud-providers")
+  await expect(page.getByRole("button", { name: "Add provider" })).toBeVisible()
+  await recordCalls(page, { "GET /admin/service/svc-s3": svc({ reason, since: "2027-01-01T08:00:00Z", at: "2027-01-01T10:00:00Z" }) })
+  await navigate(page, "/system/cloud-providers/svc-s3")
+  await expect(row).toContainText(reason)
+
+  await page.goto("/system/cloud-providers")
+  await expect(page.getByRole("button", { name: "Add provider" })).toBeVisible()
+  await recordCalls(page, { "GET /admin/service/svc-s3": svc() })
+  await navigate(page, "/system/cloud-providers/svc-s3")
+  await expect(page.getByText("RustFS (S3) connection")).toBeVisible()
+  await expect(row).toHaveCount(0)
+})
+
 // #1167: the sync stores whether a network change would be refused (config.networkChanges). Paused is a red row with
 // the reason and what to run; a site where changes go through shows nothing.
 test("a provider whose network changes are paused says why and what to run", async ({ page }) => {

@@ -2404,6 +2404,15 @@ export default function CloudProviderDetailPage() {
           <span className="font-mono">config.network.applyGuard: "off"</span> switches the pause off.
         </p>
       ) : null}
+      {p.config?.bucketSizes?.reason ? (
+        <p role="alert" className="mb-4 rounded-md border border-destructive/40 p-3 text-sm break-words text-destructive">
+          Bucket sizes are not measured
+          {p.config.bucketSizes.since ? ` since ${new Date(p.config.bucketSizes.since).toLocaleString()}` : ""}:{" "}
+          {p.config.bucketSizes.reason} Customers see the last known sizes and are billed by them, and a new bucket has size 0. Read by
+          the services sync{p.config.bucketSizes.at ? ` at ${new Date(p.config.bucketSizes.at).toLocaleString()}` : ""}; this
+          clears on the first sync that gets every size.
+        </p>
+      ) : null}
       {p.config?.tenantPath?.ok === false ? (
         <p role="alert" className="mb-4 rounded-md border border-destructive/40 p-3 text-sm break-words text-destructive">
           Tenants may be cut off from the platform: {p.config.tenantPath.reason ?? "no reason was recorded"}.

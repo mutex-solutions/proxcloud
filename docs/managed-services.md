@@ -4752,7 +4752,8 @@ uploads and downloads after it stops taking new connections. The client must rep
 record, the record of database chart 0.8.2, which new databases get, the three rows of platform chart 0.1.12, and one row more for object storage, for a container registry, for sandboxes and for a Vault, where they run:
 
 - **Object storage:** gateway 0.5.5 replaces both gateway pods one at a time, because its configuration changes. New requests can fail for some seconds, and a pod has
-  295 seconds to finish open transfers. The client must repeat any that are cut. The stores keep running. From then on object names can have a percent sign, and one
+  295 seconds to finish open transfers. The client must repeat any that are cut. Before that, in wave 2, the customers' store restarts once, because it [counts its buckets faster](managed-object-storage.md#how-long-a-count-takes)
+  from then on (the row `objectstore.countIops`): it does not answer until its one pod is back, which took 28 to 54 seconds in earlier upgrades. The store of the database backups keeps running. Object names can then have a percent sign, and one
   source address holds at most 256 open connections to each gateway pod: clients behind one NAT address share them.
 - **Container registry:** chart 0.3.2 replaces the single pod, for a newer front. Pushes and pulls fail until it is back; the old pod gives open transfers up to
   20 seconds to finish before the new one starts. Retry what was cut. Where [mirrors](registry-mirrors.md) are on, their worker restarts too, and a copy under way starts again
@@ -4766,7 +4767,7 @@ record, the record of database chart 0.8.2, which new databases get, the three r
   lets Cluster API into the clusters with [Allowed API CIDRs](managed-k8s.md#kubernetes-api-access), and they get, scale and repair their workers again. Nothing restarts for it.
 - **Function builds** use a newer source helper, without a row in the plan. The helper of the candidate refuses every source archive that GitHub sends. Nothing restarts for it.
 
-From 0.19.x everything above for the candidate applies, with gateway 0.5.5, platform chart 0.1.12, database chart 0.8.2, registry chart 0.3.2, sandbox chart 0.3.3 and Vault chart 0.5.1 in place of 0.5.4, 0.1.11, 0.8.0, 0.3.0, 0.3.2 and 0.5.0.
+From 0.19.x everything above for the candidate applies, with gateway 0.5.5, platform chart 0.1.12, database chart 0.8.2, registry chart 0.3.2, sandbox chart 0.3.3 and Vault chart 0.5.1 in place of 0.5.4, 0.1.11, 0.8.0, 0.3.0, 0.3.2 and 0.5.0. The customers' object store restarts once too.
 The proxy of the sandboxes then does not keep its connections: they are cut once, as above.
 
 **To 0.19.1, with services gateway 0.5.2.** Upgrading the portal alone leaves the platform on its own charts. From 0.19.0 or
@@ -4983,6 +4984,7 @@ lists every difference. The upgrade is allowed when every difference is one of t
 | platform cluster `vault` | chart | Only on a platform with a [Vault](managed-vault.md). From 0.5.0 to 0.5.1 the run restarts nothing: the voters take the new chart when [the operator restarts them](managed-vault.md#three-voters), and applications cannot log in through the workload edge until then |
 | `sandbox` on the platform or a separate cluster | chart | Only where sandboxes are built. From 0.2.7 to 0.3.0 the node setup, telemetry and template prepull pods restart. From 0.3.0 to 0.3.2 the node setup pods and the agent-sandbox controller restart. The proxy stays up in both. To 0.3.3 the node setup pods restart and the proxy's replicas are replaced one at a time: a connection still open about two minutes later is cut once |
 | platform cluster `objectstore.tmpDir` | chart | No component moves: from the BOM that first gives the two object stores a place for temporary files (that of 0.18.0) their pods have the variable `TMPDIR`, and both are replaced once for it ([The size of a large bucket](managed-object-storage.md#the-size-of-a-large-bucket)). In the plan only where a run has begun to install the stores, not where this apply is the first to ask for them |
+| platform cluster `objectstore.countIops` | chart | No component moves: from the BOM that first sets how many disk operations a second the customers' object store may use to count its buckets (the one after 0.20.0-rc.1) its pod has three more variables `RUSTFS_SCANNER_…` and is replaced once for them ([How long a count takes](managed-object-storage.md#how-long-a-count-takes)). Shown where `objectstore.tmpDir` would be. A move that brings both has only that row, because it is one restart |
 | seed `pc-platform` (chart `proxmox-kamaji-cluster`) | chart | The Application moves to the new chart version. ArgoCD syncs the Cluster API objects of the platform cluster that the new chart renders differently, after the check that no machine is replaced (below). On a move that replaces machines it moves with the first step of the roll. The 0.12.0 BOM moves it from 0.1.16 to 0.1.19, which renders the same objects for a platform without a sandbox group; the 0.17.0 BOM to 0.2.1, which renders the same objects for a platform without a group that [autoscales](#node-autoscaling) |
 | platform cluster `barman-cloud` (chart `plugin-barman-cloud`, in `cnpg`'s namespace), new in the 0.16.0 BOM | added | The CloudNativePG backup plugin joins `cnpg`'s namespace with its `barmancloud.cnpg.io` CRDs and its controller. It starts no engine pod and no database restarts; no machine is replaced ([Optional stateful components](#optional-stateful-components-feature-selection-and-the-delete-data-approval) and [managed-object-storage.md](managed-object-storage.md)) |
 | platform cluster `objectstore`, `objectstore-internal` (chart `rustfs`, feature `objectstore`) and `services-gateway` (chart `proxcloud-services-gateway`), new in the 0.16.0 BOM | added | Nothing, on a platform whose settings hold no enabled `spec.objectStore`: the components are rendered only for that setting (`BOM.For`), and the record does not list them. With an enabled store block a move that replaces no machine applies them ([Optional stateful components](#optional-stateful-components-feature-selection-and-the-delete-data-approval)). Every other addition is refused |
@@ -5647,11 +5649,12 @@ wrote stays in the installed entry, and the next hop's row may replace it), a `n
 an installed key, and a map merges key by key, at any depth (`resources.limits.cpu`, `telemetry.disabled`).
 Two moves have a row today, `kamaji` and `kamaji-etcd` ([A Kamaji and etcd move](#a-kamaji-and-etcd-move));
 [A Cilium move](#a-cilium-move) says why Cilium needs none. A move with no row changes no values; any value the
-row does not name, in the installed entry or in the target, is refused. Three changes have their own plan rows when the chart stays:
+row does not name, in the installed entry or in the target, is refused. Four changes have their own plan rows when the chart stays:
 `image.pullPolicy: IfNotPresent` on `kamaji` 26.12.4-edge or 26.12.5-edge leaves the controller image and tag unchanged,
 `evictAfterSeconds` of a component adds tolerations to its pods
 ([Controllers that leave a lost machine sooner](#a-system-machine-that-is-off)), and `tmpDir` of the two object stores adds the variable
-`TMPDIR` ([The size of a large bucket](managed-object-storage.md#the-size-of-a-large-bucket)). Upgrades from 0.17.x and 0.18.x
+`TMPDIR` ([The size of a large bucket](managed-object-storage.md#the-size-of-a-large-bucket)). `countIops` of the customers' object store adds
+the variables for [the pace of its count](managed-object-storage.md#how-long-a-count-takes) in the same way. Upgrades from 0.17.x and 0.18.x
 that move Kamaji to 26.12.5-edge take the pull policy in the `workload/kamaji` chart row, not in a separate
 `kamaji.image.pullPolicy` row. The release that moves a chart writes the delta in the same pull request as its `upgradeFrom`.
 

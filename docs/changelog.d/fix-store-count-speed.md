@@ -1,0 +1,6 @@
+### Fixed
+
+- **A new bucket on managed object storage has its size, and is billed by it, within minutes and not hours.** The store counts its buckets in the background and kept itself to 100 disk operations a second on many virtual disks. It may now use 4000. On a test machine with 200,000 small objects a new bucket had its size after 4 to 7 minutes; before, one count alone would have taken about 3 hours. On a slow disk uploads can take some milliseconds longer while the store counts. Upgrade the platform to get this: an update of the portal alone does not change the pace.
+- **The customers' object store restarts once in that upgrade**, from every earlier release, 0.20.0-rc.1 included. It does not answer until its pod is back, which took 28 to 54 seconds in earlier upgrades, and a transfer that is open must be repeated. Afterwards it counts all its buckets again. The upgrade plan has the row `objectstore.countIops` for it.
+- Hours before the first count of a bucket stay billed at size 0, as before. Nothing that was charged changes.
+- **A RustFS store that gives no sizes is no longer silent.** When it does not answer, or has not counted a bucket that is older than an hour, the log of the API has one warning per store and sync, and the provider's page in the admin console says why and since when.

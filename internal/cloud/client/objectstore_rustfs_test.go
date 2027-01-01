@@ -1,12 +1,14 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -381,6 +383,120 @@ func syncPhotos(t *testing.T, cc *Client, row map[string]any) (map[string]any, f
 		t.Fatal(err)
 	}
 	return stored, bill[0].Values["size_gb"].(float64)
+}
+
+// A store that does not say the sizes of its buckets, or has not counted one that exists for more than an hour, is logged once
+// in each sync, however many projects it has, and the sync learns the reason. A new bucket and a store that has just started
+// have time.
+func TestRustFSSaysWhichSizesAreMissing(t *testing.T) {
+	const hour = 60 * 60
+	refuses := func(status int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }
+	}
+	for _, c := range []struct {
+		name   string
+		store  countingStore
+		lacks  bool   // the store does not list photos
+		made   int64  // when photos was made
+		gone   bool   // the caller of the sync has gone away
+		fails  string // the path that answers 500
+		reason string
+		since  int64
+		log    string
+	}{
+		{name: "counted", store: countingStore{at: 9 * hour, up: 9 * hour, counted: 60, last: 60}},
+		{name: "no sizes", store: countingStore{at: 9 * hour, up: 9 * hour, down: true},
+			reason: "The store does not say the sizes of its buckets: it answers /datausageinfo with HTTP 503.", log: "does not say the sizes"},
+		{name: "no start", store: countingStore{at: 9 * hour, up: 9 * hour, last: 60, info: refuses(http.StatusServiceUnavailable)},
+			reason: "The store does not say the sizes of its buckets: it answers /info with HTTP 503.", log: "does not say the sizes"},
+		{name: "the start is no JSON", store: countingStore{at: 9 * hour, up: 9 * hour, last: 60, info: refuses(http.StatusOK)},
+			reason: "The store does not say the sizes of its buckets: its answer could not be read.", log: "does not say the sizes"},
+		{name: "no buckets of one project", store: countingStore{at: 9 * hour, up: 9 * hour, counted: 60, last: 60}, fails: "info-canned-policy?format=json&name=pc-p1",
+			reason: "The store does not say the sizes of its buckets: it answers /info-canned-policy with HTTP 500.", log: "does not say the sizes"},
+		{name: "no quota", store: countingStore{at: 9 * hour, up: 9 * hour, counted: 60, last: 60}, fails: "quota/videos?format=json",
+			reason: "The store does not say the sizes of its buckets: it answers /quota/videos with HTTP 500.", log: "does not say the sizes"},
+		{name: "not when a bucket was made", store: countingStore{at: 9 * hour, up: 9 * hour, last: 60}, lacks: true, fails: "/?x-id=ListBuckets",
+			reason: "The store does not say the sizes of its buckets: its answer could not be read.", log: "nor when it was made"},
+		{name: "the caller left", store: countingStore{at: 9 * hour, up: 9 * hour}, gone: true},
+		{name: "not counted since it was made", store: countingStore{at: 9 * hour, up: 9 * hour, last: 60}, lacks: true, made: 7 * hour,
+			reason: "The store has not counted 2 buckets yet, photos among them.", since: 7 * hour, log: "has not counted a bucket"},
+		{name: "not counted since the store started", store: countingStore{at: 9 * hour, up: 2 * hour, last: 60}, lacks: true, made: 60,
+			reason: "The store has not counted 2 buckets yet, photos among them.", since: 7 * hour, log: "has not counted a bucket"},
+		{name: "a new bucket", store: countingStore{at: 9 * hour, up: 9 * hour, last: 60}, lacks: true, made: 8*hour + 60},
+		{name: "a store that has just started", store: countingStore{at: 9 * hour, up: hour, last: 60}, lacks: true, made: 60},
+		{name: "a store that does not say its start", store: countingStore{at: 9 * hour, last: 60, info: refuses(http.StatusForbidden)}, lacks: true, made: 60, log: "lacks a date or uptime"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var logged bytes.Buffer
+			old := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+			t.Cleanup(func() { slog.SetDefault(old) })
+			c.store.zero = 1_700_000_000
+			lists, leave := 0, func() {}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch path := strings.TrimPrefix(r.URL.Path, "/rustfs/admin/v3/"); {
+				case c.fails != "" && strings.TrimPrefix(r.URL.RequestURI(), "/rustfs/admin/v3/") == c.fails:
+					w.WriteHeader(http.StatusInternalServerError)
+				case path == "datausageinfo" && c.gone:
+					leave()
+					<-r.Context().Done()
+				case r.URL.Path == "/":
+					lists++
+					_, _ = io.WriteString(w, `<ListAllMyBucketsResult><Buckets>`)
+					for _, name := range []string{"photos", "videos"} {
+						_, _ = fmt.Fprintf(w, `<Bucket><Name>%s</Name><CreationDate>%s</CreationDate></Bucket>`, name, time.Unix(c.store.zero+c.made, 0).UTC().Format(time.RFC3339))
+					}
+					_, _ = io.WriteString(w, `</Buckets></ListAllMyBucketsResult>`)
+				case path == "info-canned-policy" && r.URL.Query().Get("name") == "pc-p2":
+					_, _ = io.WriteString(w, `{"policy":{"Statement":[{"Effect":"Allow","Action":["s3:*"],"Resource":["arn:aws:s3:::videos"]}]}}`)
+				case path == "datausageinfo" && c.lacks:
+					w.Header().Set("Date", time.Unix(c.store.zero+c.store.at, 0).UTC().Format(http.TimeFormat))
+					_, _ = io.WriteString(w, `{"buckets_usage":{"old":{"size":5,"objects_count":1,"usage_value_state":"carried"}}}`)
+				case path == "datausageinfo" && !c.store.down: // photos and videos
+					rec := httptest.NewRecorder()
+					c.store.ServeHTTP(rec, r)
+					_, entry, _ := strings.Cut(rec.Body.String(), `"buckets_usage":{"photos":`)
+					_, _ = io.WriteString(w, strings.TrimSuffix(rec.Body.String(), "}}")+`,"videos":`+strings.TrimSuffix(entry, "}}")+"}}")
+				default:
+					c.store.ServeHTTP(w, r)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			cfg := ObjectStoreConfig{S3Endpoint: srv.URL, Region: "us-east-1", AdminAccessKey: "AK", AdminSecretKey: "SK"}
+			for run := 1; run <= 2; run++ {
+				logged.Reset()
+				lists = 0
+				ctx, cancel := context.WithCancel(WithRustFSUsage(t.Context()))
+				leave = cancel
+				for _, uid := range []string{"pc-p1", "pc-p2"} {
+					cfg.RGWUID = uid
+					cc, err := NewRustFS(t.Context(), cfg)
+					if err != nil {
+						t.Fatal(err)
+					}
+					unlisted := strings.HasSuffix(c.fails, "name="+uid)
+					if rows, err := cc.ListBuckets(ctx); !c.gone && ((err != nil) != unlisted || (len(rows) != 1) != unlisted) {
+						t.Fatalf("%v %v", rows, err)
+					}
+				}
+				cancel()
+				want := 0
+				if c.log != "" {
+					want = 1
+				}
+				if got := strings.Count(logged.String(), "level=WARN"); got != want || !strings.Contains(logged.String(), c.log) || lists > 1 {
+					t.Errorf("run %d: %d lines, want %d with %q, %d lists of the buckets: %s", run, got, want, c.log, lists, logged.String())
+				}
+				reason, since, asked := RustFSUnmeasured(ctx, cfg)
+				if at := since.Unix() - c.store.zero; !asked || reason != c.reason || (c.since != 0) != !since.IsZero() || c.since != 0 && at != c.since {
+					t.Errorf("run %d: %q since %v", run, reason, since)
+				}
+			}
+			if reason, _, asked := RustFSUnmeasured(WithRustFSUsage(t.Context()), cfg); reason != "" || asked {
+				t.Errorf("a sync that did not ask the store: %q, asked %v", reason, asked)
+			}
+		})
+	}
 }
 
 // The size on the row, and on the bill, over a store's restart. Every case runs with the store's clock right and wrong.

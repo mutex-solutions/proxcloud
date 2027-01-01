@@ -177,17 +177,17 @@ func TestStoreChartValues(t *testing.T) {
 	}
 }
 
-// The place for temporary files comes with the platform release. An apply on a kept one, also with a newer portal, renders
+// The place for temporary files and the pace of the count come with the platform release. An apply on a kept one, also with a newer portal, renders
 // its stores as before: another pod would restart them, and no plan says so.
-func TestStoreTmpDirComesWithTheBOM(t *testing.T) {
+func TestStoreSettingsComeWithTheBOM(t *testing.T) {
 	prev, err := Previous()
 	if err != nil {
 		t.Fatal(err)
 	}
 	ri := renderInput()
 	ri.ObjectStore = storeRunInstallation(t).Spec.ObjectStore
-	kept := 0
-	for _, b := range append(prev, must(Current())) {
+	kept, cur := 0, must(Current())
+	for _, b := range append(prev, cur) {
 		has := versionAtLeast(b.Release, "0.18.0") // its candidates too
 		for _, c := range b.Components {
 			if !isStoreComponent(c.Name) {
@@ -202,8 +202,19 @@ func TestStoreTmpDirComesWithTheBOM(t *testing.T) {
 			if has {
 				want = 5
 			}
-			if got := containerEnv(map[string]any{"env": env})["TMPDIR"]; len(env) != want || has != (got == storeTmpDir) {
-				t.Errorf("%s %s: TMPDIR %q in %v", b.Release, c.Name, got, env)
+			pace := map[string]string{"RUSTFS_SCANNER_IDLE_MODE": "", "RUSTFS_SCANNER_DISK_IO_BUDGET_IOPS": "", "RUSTFS_SCANNER_DISK_IO_BUDGET_BYTES_PER_SEC": ""}
+			if b.Release == cur.Release && c.Name == objectStoreTenant { // nothing reads the sizes of the other
+				want = 8
+				pace = map[string]string{"RUSTFS_SCANNER_IDLE_MODE": "false", "RUSTFS_SCANNER_DISK_IO_BUDGET_IOPS": "4000", "RUSTFS_SCANNER_DISK_IO_BUDGET_BYTES_PER_SEC": "67108864"}
+			}
+			got := containerEnv(map[string]any{"env": env})
+			if len(env) != want || has != (got["TMPDIR"] == storeTmpDir) {
+				t.Errorf("%s %s: TMPDIR %q in %v", b.Release, c.Name, got["TMPDIR"], env)
+			}
+			for name, value := range pace {
+				if got[name] != value {
+					t.Errorf("%s %s: %s %q, want %q", b.Release, c.Name, name, got[name], value)
+				}
 			}
 		}
 	}
@@ -214,7 +225,7 @@ func TestStoreTmpDirComesWithTheBOM(t *testing.T) {
 
 // The plan and what customers are told name the restart, where a store can be and only there: not where the same apply is the
 // first that asks for object storage.
-func TestStoreTmpDirMoveInThePlan(t *testing.T) {
+func TestStoreRestartsInThePlan(t *testing.T) {
 	cur := must(Current())
 	// Stores that a run has begun to install may be there, also when nothing but its journal says so.
 	records := map[string]func(*Installation){
@@ -223,7 +234,7 @@ func TestStoreTmpDirMoveInThePlan(t *testing.T) {
 		"first enable": func(*Installation) {},
 		"off":          func(in *Installation) { in.Spec.ObjectStore = nil },
 	}
-	for _, release := range []string{"0.16.1", "0.17.1", "0.18.0-rc.1", "0.18.0", "0.18.1", "0.19.0"} {
+	for _, release := range []string{"0.16.1", "0.17.1", "0.18.0-rc.1", "0.18.0", "0.18.1", "0.19.1", "0.20.0-rc.1"} {
 		for name, record := range records {
 			in := storeRunInstallation(t)
 			record(in)
@@ -232,7 +243,7 @@ func TestStoreTmpDirMoveInThePlan(t *testing.T) {
 			if err != nil || up == nil {
 				t.Fatalf("no move from %s: %v", release, err)
 			}
-			i := slices.IndexFunc(up.Changes, func(c PlanChange) bool { return c.Name == storeTmpRow })
+			i := slices.IndexFunc(up.Changes, func(c PlanChange) bool { return restartsStores(c.Name) })
 			e := slices.IndexFunc(up.Effects, func(e Effect) bool { return e.Service == "Object storage" })
 			if name == "first enable" || name == "off" { // neither store nor gateway restarts
 				if i >= 0 || e >= 0 || slices.ContainsFunc(up.Changes, func(c PlanChange) bool { return c.Name == servicesGateway }) {
@@ -240,7 +251,7 @@ func TestStoreTmpDirMoveInThePlan(t *testing.T) {
 				}
 				continue
 			}
-			// All six gateways roll. Only the stores before 0.18.0-rc.1 need the temporary directory.
+			// Every gateway rolls, and every store restarts: once, also where it gets the temporary directory and the pace.
 			drain := "295 seconds"
 			if release == "0.16.1" {
 				drain = "30 seconds"
@@ -249,16 +260,20 @@ func TestStoreTmpDirMoveInThePlan(t *testing.T) {
 				t.Fatalf("from %s, %s: %+v", release, name, up.Effects)
 			}
 			what := up.Effects[e].What
-			if strings.HasPrefix(release, "0.18.") || release == "0.19.0" {
-				if i >= 0 || !strings.HasPrefix(what, "The stores keep running.") {
-					t.Errorf("from %s, %s: unexpected store restart: %s", release, name, what)
-				}
-				continue
-			}
-			if i < 0 || !strings.HasPrefix(what, storeRestart) || !strings.Contains(what, "54 seconds") {
+			if i < 0 || slices.ContainsFunc(up.Changes[i+1:], func(c PlanChange) bool { return restartsStores(c.Name) }) || !strings.Contains(what, "54 seconds") {
 				t.Fatalf("from %s, %s: missing store restart or duration: %s", release, name, what)
 			}
-			if c := up.Changes[i]; c.Class != ClassChart || c.Stage != stageWorkloadPlatform || c.Blocking != "" || c.To != storeTmpDir || !strings.Contains(c.Impact, storeRestart) ||
+			restart := storeRestart
+			if versionAtLeast(release, "0.18.0") {
+				restart = tenantStoreRestart
+			}
+			if c := up.Changes[i]; c.Class != ClassChart || c.Stage != stageWorkloadPlatform || c.Blocking != "" || !strings.HasPrefix(what, restart) || !strings.HasPrefix(c.Impact, restart) {
+				t.Errorf("from %s: %s %+v", release, what, c)
+			} else if restart == tenantStoreRestart {
+				if c.Name != storeCountRow || !strings.HasPrefix(c.To, "4000 disk operations") || !strings.Contains(c.Impact, "no hour before that is billed at it") {
+					t.Errorf("from %s: %+v", release, c)
+				}
+			} else if c.Name != storeTmpRow || c.To != storeTmpDir ||
 				!strings.Contains(c.Impact, "a bucket that was emptied since can be charged at its old size") ||
 				!strings.Contains(c.Impact, "A bucket that is written to all the time can keep a wrong size after the count too") || !strings.Contains(c.Impact, "no hour before that is billed at them") {
 				t.Errorf("from %s: %+v", release, c)
@@ -267,6 +282,11 @@ func TestStoreTmpDirMoveInThePlan(t *testing.T) {
 	}
 	if rows := Classify(cur.BOM, cur.BOM); len(rows) != 0 {
 		t.Errorf("no move: %+v", rows)
+	}
+	// A move of the gateway alone leaves the stores.
+	alone := storeRunInstallation(t).effects([]PlanChange{{Cluster: ClusterWorkload, Name: servicesGateway, Class: ClassChart, From: "0.5.4", To: "0.5.5"}})
+	if !slices.ContainsFunc(alone, func(e Effect) bool { return strings.HasPrefix(e.What, "The stores keep running.") }) {
+		t.Errorf("the gateway alone: %+v", alone)
 	}
 }
 
