@@ -255,7 +255,7 @@ func pveConnectionTest(ctx context.Context, cfg pve.Config, es *externalservice.
 	}
 	// Best-effort enrichment: a token narrow enough to miss one of these should not
 	// fail the whole test — the form renders what it can.
-	if ns, err := cc.Nodes(ctx); err == nil {
+	if ns, err := cc.AllNodes(ctx); err == nil {
 		out.Nodes = ns
 	}
 	ss, storageErr := cc.ListStorage(ctx)

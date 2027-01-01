@@ -268,7 +268,7 @@ func (c *Client) PinClusterISO(ctx context.Context, clusterID, store string) (wa
 
 // firstBootISO names a bootstrap ISO on store, asking every online node (a local store has one copy per node).
 func (c *Client) firstBootISO(ctx context.Context, store string) (string, error) {
-	nodes, err := c.Nodes(ctx)
+	nodes, err := c.AllNodes(ctx)
 	if err != nil {
 		return "", err
 	}

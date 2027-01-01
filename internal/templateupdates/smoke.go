@@ -347,7 +347,7 @@ type SmokePVE interface {
 	FreeVMID(ctx context.Context, from int) (int, error)
 	PassOver(ctx context.Context, node string, src int, o pve.CloneOpts, err error) error
 	GetVMStatus(ctx context.Context, node string, vmid int) (*pve.VMStatus, error)
-	Nodes(ctx context.Context) ([]pve.Node, error)
+	AllNodes(ctx context.Context) ([]pve.Node, error)
 	WaitTaskWarned(ctx context.Context, upid pve.UPID) (bool, error)
 	StorageContents(ctx context.Context, node, storage, content string, vmid int) ([]pve.StorageContent, error)
 	DeleteStorageVolume(ctx context.Context, node, storage, vol string) error
@@ -554,7 +554,7 @@ func (x *SmokeExecutor) addressFree(ctx context.Context, jobID string, p SmokePa
 	for _, o := range others {
 		has, err := x.hasAddress(ctx, o)
 		if err != nil {
-			nodes, nerr := x.PVE.Nodes(ctx)
+			nodes, nerr := x.PVE.AllNodes(ctx)
 			if nerr != nil {
 				return nerr // the provider does not answer at all
 			}

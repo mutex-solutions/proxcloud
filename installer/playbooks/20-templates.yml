@@ -23,7 +23,10 @@
     - ansible.builtin.include_tasks: tasks/pve-ca.yml
     - name: Decide the nodes
       ansible.builtin.set_fact:
-        pc_template_nodes: "{{ pc_nodes | pc_template_nodes(pc_default_shared | bool, pc.templates.per_node) }}"
+        # The portal tests a closed node with a VM cloned there, so that node gets its own copies on shared storage too.
+        pc_template_nodes: >-
+          {{ pc_nodes | pc_template_nodes(pc_default_shared | bool, pc.templates.per_node)
+             | union([pc_node] if pc_node_closed | default(false) | bool else []) | sort }}
 
 - name: Build the templates
   hosts: "{{ hostvars.localhost.pc_mgmt_target | default('mgmt:&!mgmt', true) }}"

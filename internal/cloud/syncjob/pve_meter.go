@@ -598,7 +598,7 @@ func (j *Job) pollPVETasks(ctx context.Context, es *externalservice.ExternalServ
 		j.log.Error("syncjob: build pve client for task poll", "serviceId", es.ID, "err", err)
 		return 0
 	}
-	nodes, err := ps.C.Nodes(ctx)
+	nodes, err := ps.C.AllNodes(ctx)
 	if err != nil {
 		j.log.Warn("syncjob: list nodes for task poll", "serviceId", es.ID, "err", err)
 		return 0

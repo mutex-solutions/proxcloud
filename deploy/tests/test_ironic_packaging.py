@@ -106,6 +106,14 @@ class IronicPackagingTest(unittest.TestCase):
         with_iso = helm('-f', FIXTURE, '--set-string', 'isoServer.cidr=192.0.2.20/32', '--set', 'isoServer.port=3000')
         added = [rule for rule in with_iso['NetworkPolicy', 'example-ironic-engine']['spec']['egress'] if rule not in policy['egress']]
         self.assertEqual([{'to': [{'ipBlock': {'cidr': '192.0.2.20/32'}}], 'ports': [{'protocol': 'TCP', 'port': 3000}]}], added)
+        # The address of a new Proxmox server, here inside the BMC network: four ports more and nothing else.
+        with_hosts = helm('-f', FIXTURE, '--set-string', 'networks.hosts=203.0.113.20/32')
+        opened = with_hosts.pop(('NetworkPolicy', 'example-ironic-engine'))['spec']
+        for side, peer, ports in (('ingress', 'from', (6385, 8443)), ('egress', 'to', (9999, 8443))):
+            self.assertEqual([{peer: [{'ipBlock': {'cidr': '203.0.113.20/32'}}], 'ports': [{'protocol': 'TCP', 'port': p} for p in ports]}],
+                             [rule for rule in opened[side] if rule not in policy[side]])
+            self.assertEqual(policy[side], [rule for rule in opened[side] if rule in policy[side]])
+        self.assertEqual({k: v for k, v in rendered.items() if k != ('NetworkPolicy', 'example-ironic-engine')}, with_hosts)
         self.assertEqual('engine', db_policy['ingress'][0]['from'][0]['podSelector']['matchLabels']['app.kubernetes.io/component'])
 
     def test_helm_requires_safe_inputs(self):
@@ -115,6 +123,8 @@ class IronicPackagingTest(unittest.TestCase):
             ('endpoints.agent=http://x.example.invalid', 'HTTPS origin'),
             ('networks.install=0.0.0.0/0', 'non-/0 IPv4 CIDR'),
             ('isoServer.cidr=0.0.0.0/0', 'non-/0 IPv4 CIDR'),
+            ('networks.hosts=0.0.0.0/0', 'networks.hosts must be an explicit non-/0 IPv4 CIDR'),
+            ('networks.hosts=198.51.100.7', 'non-/0 IPv4 CIDR'),
             ('networks.bmc=198.51.100.8/32', 'non-overlapping'),
             ('ipa.kernelSHA256=not-a-hash', 'verified SHA-256'),
         )

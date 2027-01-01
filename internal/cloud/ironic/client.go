@@ -122,7 +122,12 @@ type NodeSpec struct {
 	MAC                string
 	Address            netip.Prefix // of the install agent on the service network
 	Gateway            netip.Addr   // of the service network; invalid = no route
+	OffOnly            bool         // inspect with OffOnly
 }
+
+// OffOnly is the inspect interface of our engine package for a server that is not proven to be the right one. It refuses
+// one that is on, and never switches off or restarts it. An engine without it refuses the record.
+const OffOnly = "proxcloud-off-only"
 
 func (n NodeSpec) valid() bool {
 	bmc, err := url.Parse(n.BMC)
@@ -155,6 +160,10 @@ func (c *Client) CreateNode(ctx context.Context, n NodeSpec) error {
 	if !n.valid() {
 		return fmt.Errorf("%w: incomplete node", ErrRefused)
 	}
+	inspect := "agent"
+	if n.OffOnly {
+		inspect = OffOnly
+	}
 	return c.create(ctx, "/v1/nodes", n.UUID, map[string]any{
 		"uuid": n.UUID, "name": "metal-" + n.MachineID, "driver": "redfish",
 		"driver_info": map[string]any{
@@ -162,7 +171,7 @@ func (c *Client) CreateNode(ctx context.Context, n NodeSpec) error {
 			"redfish_username": n.Username, "redfish_password": n.Password,
 			"deploy_forces_oob_reboot": true,
 		},
-		"boot_interface": "redfish-virtual-media", "deploy_interface": "direct", "inspect_interface": "agent",
+		"boot_interface": "redfish-virtual-media", "deploy_interface": "direct", "inspect_interface": inspect,
 		"management_interface": "redfish", "power_interface": "redfish", "network_interface": "noop",
 		"properties": n.properties(), "network_data": n.networkData(),
 	})

@@ -60,6 +60,10 @@ spec:
       ports: [{protocol: TCP, port: 6386}]
     - from: [{ipBlock: {cidr: {{ .Values.networks.install | quote }}}}]
       ports: [{protocol: TCP, port: 6385}, {protocol: TCP, port: 8443}]
+    {{- with .Values.networks.hosts }}
+    - from: [{ipBlock: {cidr: {{ . | quote }}}}]
+      ports: [{protocol: TCP, port: 6385}, {protocol: TCP, port: 8443}]
+    {{- end }}
     - from: [{ipBlock: {cidr: {{ .Values.networks.bmc | quote }}}}]
       ports: [{protocol: TCP, port: 8444}]
     - from:
@@ -79,6 +83,10 @@ spec:
       ports: [{protocol: TCP, port: 443}]
     - to: [{ipBlock: {cidr: {{ .Values.networks.install | quote }}}}]
       ports: [{protocol: TCP, port: 9999}, {protocol: TCP, port: 8443}]
+    {{- with .Values.networks.hosts }}
+    - to: [{ipBlock: {cidr: {{ . | quote }}}}]
+      ports: [{protocol: TCP, port: 9999}, {protocol: TCP, port: 8443}]
+    {{- end }}
     {{- with .Values.isoServer }}
     {{- if .cidr }}
     - to: [{ipBlock: {cidr: {{ .cidr | quote }}}}]

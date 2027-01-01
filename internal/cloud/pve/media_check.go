@@ -98,7 +98,7 @@ func mediaStoreActive(stores []NodeStorage, store string) bool {
 // MediaInventory lists every ISO file of the store. The store is on one node or
 // shared, so any online node that reaches it sees all of its files.
 func (c *Client) MediaInventory(ctx context.Context, store string) ([]StorageContent, error) {
-	nodes, err := c.Nodes(ctx)
+	nodes, err := c.AllNodes(ctx)
 	if err != nil {
 		return nil, err
 	}

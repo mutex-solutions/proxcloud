@@ -100,6 +100,9 @@ func (s *Service) takeImportUpload(ctx context.Context) (context.Context, func()
 // Content-Length, so size must be exact. A client of its own: the shared timeout would bound the whole body (ctx bounds
 // this), and a connection reused from an earlier call can be closed under a body that cannot be sent again.
 func (c *Client) UploadImportFile(ctx context.Context, node, storage, filename string, src io.Reader, size int64, checksum, algorithm string) (UPID, error) {
+	if err := c.refuseClosed(ctx, node); err != nil {
+		return "", err
+	}
 	return c.uploadSizedFile(ctx, node, storage, filename, "import", src, size, checksum, algorithm)
 }
 

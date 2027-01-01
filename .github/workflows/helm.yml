@@ -49,6 +49,8 @@ on:
     paths:
       - 'deploy/charts/**'
       - 'deploy/tests/fixtures/ironic-fake-values.yaml'
+      - 'deploy/tests/test_ironic_inspection.py'
+      - 'deploy/compose/compose.ironic.yaml'  # names the engine image of that test
       - 'deploy/platform/platform-bom.yaml'  # pins the RustFS image the services gateway is tested with
       - '.github/workflows/helm.yml'  # the registry chart's tests run its publish step
       - '.github/scripts/install_helm.sh'
@@ -228,6 +230,9 @@ jobs:
           CHART_NAMESPACE: ironic
           CHART_EXAMPLE: deploy/tests/fixtures/ironic-fake-values.yaml
         run: *lint-opt-in-chart
+
+      - name: Test the inspection of new servers in the engine image
+        run: python3 -B deploy/tests/test_ironic_inspection.py -v
 
   # ---- tag v*: the proxcloud app chart at the tag version ----------------------
   publish:

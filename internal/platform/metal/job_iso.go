@@ -93,21 +93,40 @@ AND NOT EXISTS (SELECT 1 FROM "pveCustomerMedia" f WHERE f.doc->'stagedFor' ? l.
 	return nil
 }
 
+func (r *machineRun) clearISO(ctx context.Context) error {
+	if err := r.quiet(ctx); err != nil {
+		return err
+	}
+	return r.eject(ctx)
+}
+
+// A rental needs its customer port. A host needs the site's checked image, also after a change of replica.
+func (r *machineRun) isoSource(ctx context.Context) (string, error) {
+	if r.host != nil {
+		if err := r.hostImageReady(ctx); err != nil {
+			return "", refusal(err.Error())
+		}
+		return r.HostMedia.URL(r.mc.ID, r.m.Generation), nil
+	}
+	if _, _, err := r.attached(ctx); err != nil {
+		return "", err
+	}
+	return r.ISO.mediaURL(r.l.ID), nil
+}
+
 // insertISO has the engine put the ISO into the empty drive. Only what the BMC shows counts: the engine can note an error
 // and have inserted it, and its answer comes before it has read the first byte.
 func (r *machineRun) insertISO(ctx context.Context) error {
 	const what = waiting("the BMC to insert the ISO")
-	if r.ISO == nil { // switched off after the customer sent the ISO
+	if r.host == nil && r.ISO == nil { // switched off after the customer sent the ISO
 		return refusal("installations from an ISO are switched off on this site")
 	}
 	if r.m.work.Sent == nil {
-		if err := r.quiet(ctx); err != nil {
+		if err := r.clearISO(ctx); err != nil {
 			return err
 		}
-		if err := r.eject(ctx); err != nil {
-			return err
-		}
-		if _, _, err := r.attached(ctx); err != nil {
+		source, err := r.isoSource(ctx)
+		if err != nil {
 			return err
 		}
 		if err := r.again(ctx, 3, "the BMC does not insert the ISO. The engine's log has the cause"); err != nil {
@@ -116,7 +135,7 @@ func (r *machineRun) insertISO(ctx context.Context) error {
 		if err := r.ask(ctx, ""); err != nil {
 			return err
 		}
-		if err := r.Engine.AttachISO(ctx, r.mc.NodeUUID, r.ISO.mediaURL(r.l.ID)); err != nil {
+		if err := r.Engine.AttachISO(ctx, r.mc.NodeUUID, source); err != nil {
 			return err
 		}
 		return what
@@ -145,7 +164,16 @@ func (r *machineRun) bootISO(ctx context.Context) error {
 		if err := r.quiet(ctx); err != nil {
 			return err
 		}
-		if _, _, err := r.attached(ctx); err != nil {
+		if r.host != nil {
+			if err := r.hostImageReady(ctx); err != nil {
+				return refusal(err.Error())
+			}
+			if inserted, err := r.Engine.MediaInserted(ctx, r.mc.NodeUUID); err != nil {
+				return err
+			} else if !inserted {
+				return refusal("the Proxmox install image is no longer in the drive")
+			}
+		} else if _, _, err := r.attached(ctx); err != nil {
 			return err
 		}
 		if err := r.Engine.SetBootDevice(ctx, r.mc.NodeUUID, "cdrom", false); err != nil {
@@ -174,6 +202,11 @@ func (r *machineRun) runISO(ctx context.Context) error {
 // ejectISO leaves the disk as the only thing the machine can start from. The machine is off, and the ISO is no longer
 // served.
 func (r *machineRun) ejectISO(ctx context.Context) error {
+	if r.host != nil {
+		if err := r.quiet(ctx); err != nil {
+			return err
+		}
+	}
 	if err := r.eject(ctx); err != nil {
 		return err
 	}

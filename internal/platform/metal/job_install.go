@@ -232,21 +232,29 @@ func (r *machineRun) deploy(ctx context.Context) error {
 	return refuse("the engine's record went to state %q", n.Provision)
 }
 
-// installed is the engine's record of this rental's finished installation, and of nothing else. An installation from an
-// ISO has none before its last step.
+// installed checks the engine's assignment. A host never gets one; a rental installed from
+// an ISO gets one only at adoption.
 func (r *machineRun) installed(ctx context.Context) (ironic.Record, error) {
 	n, err := r.record(ctx)
 	state, instance := "active", r.instance()
-	if strings.HasPrefix(r.m.Step, installingISO) && r.m.Step != stepISOAdopt {
+	if r.host != nil || strings.HasPrefix(r.m.Step, installingISO) && r.m.Step != stepISOAdopt {
 		state, instance = "manageable", ""
 	}
 	if err == nil && (n.Provision != state || n.Instance != instance) {
 		err = refuse("the engine's record is in state %q or serves another assignment", n.Provision)
 	}
+	if err == nil && r.host != nil {
+		if n.Inspected != r.m.work.Inspected {
+			return n, refusal("the inspection of the server changed during installation")
+		}
+		if n.Pending || n.Maintenance {
+			return n, waiting("the engine is busy with the machine or cannot reach its BMC")
+		}
+	}
 	return n, err
 }
 
-// quiet is asked before the project's network is connected: nothing has switched the machine on.
+// quiet checks that nothing switched the machine on before a network or boot change.
 func (r *machineRun) quiet(ctx context.Context) error {
 	n, err := r.installed(ctx)
 	switch {
@@ -255,6 +263,9 @@ func (r *machineRun) quiet(ctx context.Context) error {
 	case n.Switching:
 		return waiting("the engine is busy with the machine")
 	case n.Power != isOff:
+		if r.host != nil {
+			return refusal("the server is not off before the boot device change")
+		}
 		return refusal("the machine is on before its network was ready")
 	}
 	return nil
@@ -396,7 +407,12 @@ func (r *machineRun) start(ctx context.Context) error {
 		if err := r.quiet(ctx); err != nil {
 			return err
 		}
-		if _, _, err := r.attached(ctx); err != nil {
+		if r.host != nil {
+			// Also on a retry after a lost disk start, never boot with the ISO still in the drive.
+			if err := r.eject(ctx); err != nil {
+				return err
+			}
+		} else if _, _, err := r.attached(ctx); err != nil {
 			return err
 		}
 	}
@@ -420,7 +436,15 @@ func (r *machineRun) switchOn(ctx context.Context) error {
 		return err
 	case n.Switching:
 	case n.Power == "power on":
+		if r.m.Step == stepHostInstallBoot {
+			r.m.work.InstallerStarted = *r.m.work.Sent
+		}
 		return nil
+	case r.m.Step == stepHostInstallBoot:
+		// Off can also mean the installer finished while we were away. Never send this start twice.
+		if n.Power == isOff && time.Since(*r.m.work.Sent) >= minInstallTime {
+			return refusal("it is not known whether the installer ran: check again")
+		}
 	default: // the request got lost, or the BMC refused it
 		r.m.work.Sent = nil
 		if err := r.save(ctx); err != nil {

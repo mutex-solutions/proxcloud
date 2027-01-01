@@ -134,7 +134,7 @@ DROP INDEX IF EXISTS metal_worker_cluster_open;`)
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, stockSchema+maintenanceSchema+portSchema+biosSchema+fenceSchema)
+		_, err = tx.Exec(ctx, stockSchema+maintenanceSchema+portSchema+biosSchema+fenceSchema+hostSchema)
 		return err
 	})
 }
@@ -156,7 +156,6 @@ func receipt(row row) (r Receipt, err error) {
 	return r, rowError(err)
 }
 
-const insertDisks = `INSERT INTO metal_machine_disks (machine_id, serial) SELECT $1, unnest($2::text[])`
 const machines = `SELECT id, identity, qualification_ref, enrolled_at, enrolled_by, class, node_uuid, root_disk, stock_state, stock_reason FROM metal_machines`
 const leaseColumns = `id, project_id, machine_id, request_id, approval_ref, generation, revision, assignment_state, created_at, created_by, assignment_mode, rental_order`
 const leases = `SELECT ` + leaseColumns + ` FROM metal_leases`
@@ -194,13 +193,40 @@ func (s *Store) Enroll(ctx context.Context, in Enrollment, actor string) (Machin
 			m.ID, in.Identity, in.QualificationRef, m.EnrolledAt, actor); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, insertDisks, m.ID, in.Identity.DiskSerials)
-		return err
+		return s.claimDisks(ctx, tx, m.ID, in.Identity.DiskSerials)
 	})
 	if err != nil {
 		return Machine{}, writeError(err)
 	}
 	return m, nil
+}
+
+// claimDisks records the disks of a machine with their literal serials. Two serials that differ only in case or padding are
+// one disk, as in diskSerialKey. The lock and not a unique index keeps that: an index would stop the start of a portal whose
+// older rows have such a pair.
+func (s *Store) claimDisks(ctx context.Context, tx pgx.Tx, id string, serials []string) error {
+	if err := s.db.LockXact(ctx, "metal-disk-serials"); err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx, `SELECT serial FROM metal_machine_disks WHERE machine_id<>$1`, id)
+	if err != nil {
+		return err
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	taken := make(map[string]bool, len(held))
+	for _, serial := range held {
+		taken[diskSerialKey(serial)] = true
+	}
+	for _, serial := range serials {
+		if taken[diskSerialKey(serial)] {
+			return ErrConflict
+		}
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO metal_machine_disks (machine_id, serial) SELECT $1, unnest($2::text[])`, id, serials)
+	return writeError(err)
 }
 
 // lockProject is also the project deletion write lock. No provider calls run
@@ -273,7 +299,7 @@ func (s *Store) Reserve(ctx context.Context, in Reservation, actor string) (Leas
 		if status != "ENABLED" {
 			return fmt.Errorf("%w: project is not enabled", ErrConflict)
 		}
-		m, err := machine(tx.QueryRow(ctx, machines+` WHERE id=$1 FOR UPDATE`, in.MachineID))
+		m, err := machine(tx.QueryRow(ctx, machines+` WHERE id=$1 AND `+notHost+` FOR UPDATE`, in.MachineID))
 		if err != nil {
 			return err
 		}
@@ -392,7 +418,7 @@ RETURNING `+receiptColumns,
 }
 
 func (s *Store) Machines(ctx context.Context, marker string, limit int) ([]Machine, error) {
-	rows, err := s.db.Pool.Query(ctx, machines+` WHERE id >= $1 ORDER BY id LIMIT $2`, marker, limit)
+	rows, err := s.db.Pool.Query(ctx, machines+` WHERE `+notHost+` AND id >= $1 ORDER BY id LIMIT $2`, marker, limit)
 	if err != nil {
 		return nil, err
 	}

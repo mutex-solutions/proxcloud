@@ -2,7 +2,8 @@
 #   make install INVENTORY=inventory/mysite
 INVENTORY ?= inventory/example
 VENV      := $(CURDIR)/.venv
-PLAYBOOK  := ANSIBLE_CONFIG=$(CURDIR)/ansible.cfg $(VENV)/bin/ansible-playbook -i $(abspath $(INVENTORY))/hosts.yml -e pc_site_dir=$(abspath $(INVENTORY))
+SERVERS   := $(wildcard $(abspath $(INVENTORY))/servers.yml)
+PLAYBOOK  := ANSIBLE_CONFIG=$(CURDIR)/ansible.cfg $(VENV)/bin/ansible-playbook -i $(abspath $(INVENTORY))/hosts.yml$(if $(SERVERS), -i $(SERVERS)) -e pc_site_dir=$(abspath $(INVENTORY))
 ARGS      ?=
 
 .PHONY: deps preflight install storage-rebench templates upgrade services identity-check add-node remove-node mgmt-scale rustfs-upgrade rustfs-rollback backup-key gateway-move test
@@ -34,6 +35,9 @@ services: deps        ; $(PLAYBOOK) playbooks/mgmt-hosts.yml playbooks/00-prefli
 # What stage 10 would grant, align and take away, writing nothing: the items skipped with "does not support check
 # mode" are the changes, and the last task prints which ISO stores the services token sees today.
 identity-check: deps  ; $(PLAYBOOK) playbooks/10-pve-identity.yml --check -v $(ARGS)
+.PHONY: servers server-media
+servers: deps         ; @$(VENV)/bin/python servers.py $(abspath $(INVENTORY))
+server-media: deps    ; ANSIBLE_HOST_KEY_CHECKING=True $(PLAYBOOK) playbooks/mgmt-hosts.yml playbooks/73-server-media.yml $(ARGS)
 # make add-node NODE=pve4 [NODE_IP=10.0.0.14]: the host must be in the inventory group `pve`.
 add-node: deps        ; $(PLAYBOOK) playbooks/mgmt-hosts.yml playbooks/mgmt-probe.yml playbooks/70-add-node.yml -e pc_node=$(NODE) $(ARGS)
 remove-node: deps     ; $(PLAYBOOK) playbooks/71-remove-node.yml -e pc_node=$(NODE) $(ARGS)
@@ -47,3 +51,4 @@ backup-key: deps      ; $(PLAYBOOK) playbooks/mgmt-hosts.yml playbooks/mgmt-prob
 # mode=split with mgmt.ha: make gateway-move TO=vip|first [CHECK=<cluster id>] (ha-inventory.md).
 gateway-move: deps    ; $(PLAYBOOK) playbooks/mgmt-hosts.yml playbooks/mgmt-probe.yml playbooks/48-gateway-address.yml -e pc_gateway_to=$(TO) -e pc_gateway_check=$(CHECK) $(ARGS)
 test: deps            ; $(VENV)/bin/python tests/test_filters.py && $(VENV)/bin/python tests/test_identity_migration.py && $(VENV)/bin/python tests/test_icmp_guard.py && $(VENV)/bin/python tests/test_snat_cleanup.py && $(VENV)/bin/python tests/test_gateway_nodes.py && $(VENV)/bin/python tests/test_postgresql_catalog.py && $(VENV)/bin/python tests/test_sandbox_mirror.py && $(VENV)/bin/python tests/test_services_argocd.py && $(VENV)/bin/python tests/test_database_stops.py && $(VENV)/bin/python tests/test_tenant_etcd.py && $(VENV)/bin/python tests/test_services_control_plane.py && $(VENV)/bin/python tests/test_sandbox_cluster.py && $(VENV)/bin/python tests/test_local_images.py && $(VENV)/bin/python tests/test_sdn_apply_check.py && $(VENV)/bin/python tests/test_gpu_scan.py && $(VENV)/bin/python tests/test_remove_node.py && $(VENV)/bin/python tests/test_programs.py && $(VENV)/bin/python tests/test_management.py && $(VENV)/bin/python tests/test_gateway_move.py && $(VENV)/bin/python tests/test_portal_settings.py && $(VENV)/bin/python tests/test_registration.py && $(VENV)/bin/python tests/test_pve_login.py
+	$(VENV)/bin/python tests/test_add_node.py && $(VENV)/bin/python tests/test_servers.py && $(VENV)/bin/python tests/test_server_media.py

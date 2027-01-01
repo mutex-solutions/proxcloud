@@ -65,14 +65,17 @@ type Config struct {
 	GuestDNS []string
 	// ReservedPlatformMemory is Service.ReservedPlatformMemory.
 	ReservedPlatformMemory map[string]int64
+	// ClosedNodes reads this provider's placement exclusions. Nil means none.
+	ClosedNodes func(context.Context) ([]string, error) `json:"-"`
 }
 
 // Client is a thin transport over one PVE cluster's API.
 type Client struct {
-	bases   []string // ".../api2/json", the configured order
-	token   string   // "PVEAPIToken=user@realm!tokenid=secret"
-	tokenID string   // "user@realm!tokenid", for the commands an error names
-	http    *http.Client
+	bases       []string // ".../api2/json", the configured order
+	token       string   // "PVEAPIToken=user@realm!tokenid=secret"
+	tokenID     string   // "user@realm!tokenid", for the commands an error names
+	http        *http.Client
+	closedNodes func(context.Context) ([]string, error)
 }
 
 // ProviderAddress is the configured primary, not the last node that answered. Two API
@@ -175,9 +178,10 @@ func New(cfg Config) (*Client, error) {
 		timeout = 30 * time.Second
 	}
 	return &Client{
-		bases:   bases,
-		token:   AuthHeaderFor(cfg),
-		tokenID: cfg.TokenID,
+		bases:       bases,
+		token:       AuthHeaderFor(cfg),
+		tokenID:     cfg.TokenID,
+		closedNodes: cfg.ClosedNodes,
 		http: &http.Client{
 			Timeout: timeout,
 			// The API never redirects, and a redirect would take the token to an address nobody entered it for.

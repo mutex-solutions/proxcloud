@@ -1148,8 +1148,9 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   disappears from the token's listing (PVE filters by the same check), so it stays on the store until an operator
   removes it; its notes name the project. Backups are not billed yet.
 - **Image import** (`POST /project/{id}/cloud` `IMAGE {name, url, format?, checksum?, checksumAlgorithm?, profile?}`, offered
-  when `config.importStorage` names a store with `import` content): the portal fetches the URL and streams it to PVE's
-  upload API, a VM takes it with `import-from` on the profile's boot storage, and it becomes the project's template. **A
+  when `config.importStorage` names a store with `import` content): before fetching the URL, the portal chooses an open,
+  online node with both stores active and the most free space on the profile's boot storage. It checks that the node is
+  still open before streaming the image to PVE's upload API. A VM takes it with `import-from` and becomes the project's template. **A
   node never sees the URL.** PVE's `download-url` follows redirects with no way to turn that off, so a server answering the
   portal with an image and the node with a 302 would reach the node's network, and no check in the portal could see it.
   The fetch (`pkg/safeurl`) allows http and https without credentials, and refuses, at connect time, any address that is

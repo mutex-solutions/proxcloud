@@ -33,9 +33,10 @@ The console of a signed-in operator has the page **System > Physical servers** w
 | Field | Meaning |
 | --- | --- |
 | `site`, `serviceId` | The region of the machines, as in their enrolled `site`, and the provider their nodes belong to |
-| `wire` | The bridge that carries the machine wires on every eligible node, the path MTU (1280 to 9216), and the image slug and storage for port VMs. Always required |
+| `wire` | The bridge that carries the machine wires on every eligible node, the path MTU (1280 to 9216), and the image slug and storage for port VMs. Required, except on a site that has `hosts` and no `rental`: there it may be left out as a whole |
 | `engine` | Optional. The portal API of the [Ironic site package](ironic-packaging.md): an `https://` origin, the CA that signs its certificate, and the basic-auth login of its `portal/htpasswd`. It turns on the [record comparison](#optional-compare-an-offline-lease-to-an-ironic-node-record) and replaces the gateway socket |
 | `rental` | Optional, needs `engine`. Settings for installs by the engine; opens the [rental stock routes](metal-delivery.md#rental-stock-setup) and supplies the class slugs. All of it but `isoBaseURL` is required once it is there |
+| `hosts` | Optional, needs `engine`. How new servers are installed as Proxmox nodes. All of it is required once it is there |
 
 `rental` has these fields:
 
@@ -44,6 +45,53 @@ The console of a signed-in operator has the page **System > Physical servers** w
 - `images`: `slug`, `name`, `source` (below `file:///artifacts/os-images/`), `sha256`, `format` (`qcow2` or `raw`), and optional `gpu`. `gpu: true` approves the image for machines with GPU cards, see [GPU machines](metal-delivery.md#gpu-machines)
 - `classes`: `slug`, `name`, `vcpus`, `ramMb`, `diskGb`. For [machines with GPUs](metal-gpu-profiles.md#rent-out-machines-with-gpus) also `gpuModel` and `gpuCount` (1 to 64), and optionally `gpuProfile` with `gpuProfileVersion`
 - `isoBaseURL`, optional: the `http://` or `https://` origin, without a path, where the engine reaches this API. It turns on [installations from a customer's own ISO](metal-iso.md#allow-it-for-operators). The image slug `iso` is reserved for them
+
+`hosts` has these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `iso`, `isoSHA256` | Absolute path of the prepared Proxmox installer, the same file for every API replica, and its SHA-256. `make server-media` makes it. The API reads the whole file once before it uses it, and again when another file is there |
+| `baseURL` | The `http://` or `https://` origin, without a path, where the install engine reaches this API to get the image. The [engine's network policy](ironic-packaging.md#rendering-and-site-network-boundary) must let it out to there |
+| `cidr`, `gateway` | The management network of the cluster, IPv4, and its gateway. A new server gets a static address in it |
+| `dns`, `domain` | Address of the resolver and the domain of the nodes, in lower case: node `pve-4` is installed as `pve-4.<domain>` |
+| `filesystem` | `ext4`, `xfs` or `zfs`, on one disk |
+| `sshKeys` | 1 to 20 public keys, one line each, without options. They are the only way to log in as `root`: the root password is random and nobody gets it |
+| `mailto` | Where the node sends its mail |
+| `country`, `keyboard`, `timezone` | As the installer of Proxmox names them, such as `de`, `en-us`, `Europe/Berlin` |
+| `testTarget` | `ip:port`, IPv4, outside `cidr`, that a customer's server may reach. The test of a new node connects to it |
+
+```json
+"hosts": {
+  "iso": "/var/lib/proxcloud-server-media/proxmox.iso",
+  "isoSHA256": "<64 hexadecimal digits>",
+  "baseURL": "http://192.0.2.10:3000",
+  "cidr": "198.51.100.0/24", "gateway": "198.51.100.1",
+  "dns": "192.0.2.53", "domain": "pve.example",
+  "filesystem": "zfs",
+  "sshKeys": ["ssh-ed25519 AAAA… ops@example"],
+  "mailto": "ops@example.com",
+  "country": "de", "keyboard": "en-us", "timezone": "Europe/Berlin",
+  "testTarget": "192.0.2.80:443"
+}
+```
+
+The image is one file for all servers. It holds a placeholder for the answer file, and the API puts the answer of one server in its place while it serves the image to the engine. A server's address in the image has a token that belongs to one installation of that server.
+
+Before enrolling a new node, leave the server powered off. Give ProxCloud its node name, static address, chassis serial, management MAC, and Redfish login. Use an unused address in `hosts.cidr`, not the gateway, network or broadcast address, and a separate address for Redfish. The API checks every registered Proxmox provider, including disabled providers. Its token must be able to read the member list and have `Sys.Audit` on `/` or each `/nodes/{node}` to list disks. All members must be online, and at least one member of the destination provider must have its address in `hosts.cidr`.
+
+The check boots the inspection system only if the server is off. Right before that, it gives the server a new record at the engine, because only then does the engine read the power from the BMC on request. Leave the server off until the check ends. If somebody starts it in the seconds between the two, the engine refuses the inspection, sends no power-off and no reset, and the check stops. An inspection that gets no answer leaves the server on as well. This needs the inspect interface `proxcloud-off-only` of the [engine package](ironic-packaging.md): chart `0.1.2` or later, or the Compose files of that time. An engine without it refuses the new server. The check matches the serial and MAC, rejects disk serials already reported by a cluster member or enrolled to another machine (upper and lower case count as the same), and lists what it found. It does not erase or install anything and cannot tell whether a disk is empty. If the check stops, read the reason and check the server's power at its BMC before trying again. To correct an identity or login entered incorrectly, cancel and enroll again.
+
+When the server is `checked`, compare the reported disks with the hardware. **Installation erases everything on the selected disk.** Back up anything you need first. Choose the system disk by serial and type the chassis serial exactly to approve this check. A disk serial containing a wildcard cannot be used. ProxCloud checks the server again before inserting the image. If the chassis, management MAC, disk serials or disk sizes no longer match, it stops without starting the installer.
+
+Leave power and virtual media under the install engine's control. The installer boots once and powers off on success. ProxCloud waits for two readings at least a minute apart, ejects the image, starts the server from disk and removes the engine record, the saved BMC login and the root password hash. `installed` does not mean the node has joined the cluster yet.
+
+If the installer powers off in under three minutes or runs for over 90 minutes, check the console and power state at the BMC. Do the same if the portal lost contact after requesting the installer boot and never saw the server running. A `stopped` installation may already have written the disk. ProxCloud does not start the installer again without a fresh check and approval.
+
+After the installation, the node name is closed for placement before the server joins the cluster, and it stays closed until the node is opened. In between, ProxCloud runs one VM on the node in a throwaway EVPN network. The VM must open a connection to `testTarget` (a refused one is not enough) and must not reach port 8006 of the new node or of another member. The node needs an Ubuntu or Debian template for this, and the provider must isolate its networks with EVPN. ProxCloud removes the VM and the network after the test. If something is left, the test has not passed and the result names it. If an SDN zone with the ID of the test's zone is there already, the test stops, changes nothing and names it. Before opening, ProxCloud reads the node again: its address in the cluster, that it is online, the quorum, the nftables host firewall, the storage of the default storage profile, and that it has no VMs besides the templates. The portal sees only the VMs in its own pools, so `make servers` looks for all others as root right before it asks the portal to open. If a check fails, the node stays closed and the answer names every reason.
+
+A stopped server never installs itself again: a retry goes on with the join, or with a new check if the installation did not finish. You can cancel a server only while it is not a member of any registered cluster, and not while it is joining: wait until `make servers` has reported the end of the join or its failure. Take a node that has joined out with `make remove-node` first. Cancelling does not touch the server's power.
+
+Before going back to a version that does not support `hosts`, open or cancel any new node in progress, then remove the `hosts` section from the site file.
 
 With the Helm chart, mount one existing Secret that holds the three files and set the variable through the values the chart already has:
 

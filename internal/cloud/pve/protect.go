@@ -73,6 +73,9 @@ func (c *Client) ListReplicationJobs(ctx context.Context) ([]ReplicationJob, err
 
 // CreateReplicationJob adds job <guest>-0.
 func (c *Client) CreateReplicationJob(ctx context.Context, guest int, target, schedule string) (string, error) {
+	if err := c.refuseClosed(ctx, target); err != nil {
+		return "", err
+	}
 	id := strconv.Itoa(guest) + "-0"
 	err := c.post(ctx, "/cluster/replication", url.Values{
 		"id": {id}, "type": {"local"}, "target": {target}, "schedule": {schedule},
@@ -585,7 +588,7 @@ func (s *Service) disableProtectionOn(ctx context.Context, vm *ClusterResource) 
 			return nil
 		}
 	}
-	nodes, err := s.C.Nodes(ctx)
+	nodes, err := s.C.AllNodes(ctx)
 	if err != nil {
 		return err
 	}

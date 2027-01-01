@@ -411,7 +411,7 @@ func (x *acq) offNode(ctx context.Context, c *pve.Client, node string) (bool, er
 	if !x.run.LostPlatform {
 		return false, nil
 	}
-	nodes, err := c.Nodes(ctx)
+	nodes, err := c.AllNodes(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -453,7 +453,7 @@ func findVolume(ctx context.Context, csi *pve.Client, node, storage, vol string)
 		}
 		return node, nil
 	}
-	nodes, err := csi.Nodes(ctx)
+	nodes, err := csi.AllNodes(ctx)
 	if err != nil {
 		return "", err
 	}

@@ -1006,6 +1006,15 @@ func TestPVEGuestDNSCheck(t *testing.T) {
 	}
 }
 
+func TestPVEConnectionTestListsClosedNodes(t *testing.T) {
+	cfg := fakeCluster(t, nil)
+	cfg.ClosedNodes = func(context.Context) ([]string, error) { return []string{"pve1"}, nil }
+	out, err := pveConnectionTest(t.Context(), cfg, nil, true, true)
+	if err != nil || len(out.Nodes) != 1 || out.Nodes[0].Node != "pve1" {
+		t.Fatalf("connection test nodes: %v, %v", out.Nodes, err)
+	}
+}
+
 // Bridges and the fingerprint of a refused certificate say how the site is wired: only a caller who may change the
 // provider gets them.
 func TestPVEConnectionTestDetails(t *testing.T) {

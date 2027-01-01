@@ -18,7 +18,7 @@ var ErrNoRecord = errors.New("Ironic holds no such record")
 // ManualCleanEnd is the event the engine writes when every step of a clean on request succeeded.
 const ManualCleanEnd = "manual_cleaning_end"
 
-const recordFields = "uuid,name,driver,driver_info,provision_state,target_provision_state,power_state,target_power_state,maintenance,fault,reservation,instance_uuid,inspection_finished_at,properties"
+const recordFields = "uuid,name,driver,driver_info,provision_state,target_provision_state,power_state,target_power_state,maintenance,fault,reservation,instance_uuid,inspection_finished_at,properties,inspect_interface"
 
 // Record is what the engine says of a node. BMC and SystemID are what it talks to; the login is never read.
 type Record struct {
@@ -31,6 +31,7 @@ type Record struct {
 	Inspected                         string // when the last inspection succeeded, by the engine's clock; "" = never or running
 	SkipsDisks                        bool   // an erase would leave disks out
 	Vendor                            string // as the BMC names it; "" = the engine has not read it yet
+	OffOnly                           bool   // an inspection leaves a machine that is on alone
 }
 
 // Record reads a node by its UUID. ErrNoRecord is the engine's own answer, ErrRead anything uncertain.
@@ -51,6 +52,7 @@ func (c *Client) Record(ctx context.Context, id string) (Record, error) {
 		Instance        json.RawMessage `json:"instance_uuid"`
 		Inspected       string          `json:"inspection_finished_at"`
 		Properties      map[string]any  `json:"properties"`
+		Inspect         string          `json:"inspect_interface"`
 	}
 	if !ValidUUID(id) {
 		return Record{}, ErrRead
@@ -74,7 +76,7 @@ func (c *Client) Record(ctx context.Context, id string) (Record, error) {
 	return Record{UUID: w.UUID, Name: w.Name, Driver: w.Driver, BMC: w.DriverInfo.Address, SystemID: w.DriverInfo.System,
 		Provision: w.Provision, Power: w.Power, Fault: w.Fault, Maintenance: *w.Maintenance,
 		Pending: moving || switching, Switching: switching,
-		Instance: instance, Inspected: w.Inspected, SkipsDisks: skips, Vendor: vendor}, nil
+		Instance: instance, Inspected: w.Inspected, SkipsDisks: skips, Vendor: vendor, OffOnly: w.Inspect == OffOnly}, nil
 }
 
 func (c *Client) fetch(ctx context.Context, path string, limit int64, out any) error {
@@ -406,6 +408,37 @@ func (c *Client) EndMaintenance(ctx context.Context, id string) error {
 	}
 	_, err := c.write(ctx, http.MethodDelete, "/v1/nodes/"+id+"/maintenance", nil, http.StatusAccepted)
 	return err
+}
+
+// DeleteNode removes a record whose UUID and ownership the caller has verified. Without
+// maintenance, Ironic allows only enroll, manageable, adopt failed, and optionally available.
+// Maintenance bypasses the state and assignment checks, not protection or conductor locks.
+func (c *Client) DeleteNode(ctx context.Context, id string) error {
+	if !ValidUUID(id) || c.user == "" {
+		return ErrRefused
+	}
+	path := "/v1/nodes/" + id
+	for _, call := range []struct {
+		method, path string
+		status       int
+	}{
+		{http.MethodPut, path + "/maintenance", http.StatusAccepted},
+		{http.MethodDelete, path, http.StatusNoContent},
+	} {
+		status, _, err := c.do(ctx, call.method, call.path, nil)
+		switch {
+		case err != nil:
+			return err
+		case status == http.StatusNotFound:
+			return nil
+		case status == call.status:
+		case status >= 400 && status < 500:
+			return fmt.Errorf("%w: status %d", ErrRefused, status)
+		default:
+			return ErrUncertain
+		}
+	}
+	return nil
 }
 
 type Disk struct {

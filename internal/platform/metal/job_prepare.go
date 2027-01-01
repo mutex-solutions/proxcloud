@@ -35,6 +35,22 @@ const (
 )
 
 var machineSteps = map[string]machineStep{
+	stepHostEnroll:  {run: (*machineRun).enrollHost, next: stepHostManage, limit: 45 * time.Minute},
+	stepHostManage:  {run: (*machineRun).manage, next: stepHostInspect, limit: 15 * time.Minute},
+	stepHostInspect: {run: (*machineRun).inspectHost, next: stepHostChecked, limit: 90 * time.Minute, commit: (*machineRun).checkedHost},
+	stepHostStop:    {run: (*machineRun).failOff, next: stepQuarantined, opt: always, commit: (*machineRun).quarantine},
+
+	stepHostInstallEnroll:  {run: (*machineRun).enrollHost, next: stepHostInstallManage, limit: 45 * time.Minute},
+	stepHostInstallManage:  {run: (*machineRun).manage, next: stepHostInstallInspect, limit: 15 * time.Minute},
+	stepHostInstallInspect: {run: (*machineRun).inspectHost, next: stepHostInstallClear, limit: 90 * time.Minute},
+	stepHostInstallClear:   {run: (*machineRun).clearISO, next: stepHostInstallInsert, limit: 15 * time.Minute},
+	stepHostInstallInsert:  {run: (*machineRun).insertISO, next: stepHostInstallBoot, limit: 2 * time.Hour},
+	stepHostInstallBoot:    {run: (*machineRun).bootISO, next: stepHostInstallRun, limit: 15 * time.Minute},
+	stepHostInstallRun:     {run: (*machineRun).runHostInstaller, next: stepHostInstallEject, limit: 90 * time.Minute, opt: always},
+	stepHostInstallEject:   {run: (*machineRun).ejectISO, next: stepHostInstallStart, limit: 15 * time.Minute, opt: always},
+	stepHostInstallStart:   {run: (*machineRun).start, next: stepHostInstallForget, limit: 15 * time.Minute},
+	stepHostInstallForget:  {run: (*machineRun).forgetHost, next: stepHostInstalled, limit: 45 * time.Minute, commit: (*machineRun).installedHost},
+
 	stepEnroll:     {run: (*machineRun).enroll, next: stepManage, limit: 45 * time.Minute}, // earlier work of the engine may have to end first
 	stepManage:     {run: (*machineRun).manage, next: stepConnect, limit: 15 * time.Minute},
 	stepConnect:    {run: (*machineRun).connect, next: stepInspect, limit: 30 * time.Minute},
@@ -172,6 +188,17 @@ func (r *machineRun) spec(ctx context.Context) (ironic.NodeSpec, error) {
 	if n.BMC, n.Username, n.Password, err = r.login(ctx, r.mc.ID); err != nil {
 		return n, err
 	}
+	if r.host != nil {
+		a, cidr, gateway, err := r.hostNetwork(r.m.Address)
+		if err != nil {
+			return n, refusal("the host address no longer fits the management network of the site file")
+		}
+		n.Address, n.Gateway, n.OffOnly = netip.PrefixFrom(a, cidr.Bits()), gateway, true
+		if n.RootDisk == "" {
+			n.RootDisk = "-" // NodeSpec requires a value. An inspection does not select a root device.
+		}
+		return n, nil
+	}
 	a, err := netip.ParseAddr(r.m.Address)
 	if err != nil || !r.Network.CIDR.Contains(a) {
 		return n, refusal("the agent address is not in the service network of the site file any more")
@@ -278,10 +305,20 @@ func (r *machineRun) record(ctx context.Context) (ironic.Record, error) {
 	if err != nil {
 		return n, err
 	}
+	return n, r.checkRecord(n)
+}
+
+func (r *machineRun) checkRecord(n ironic.Record) error {
 	if n.Name != "metal-"+r.mc.ID || n.SystemID != r.systemPath() || n.Instance != "" && n.Instance != r.instance() {
-		return n, refusal("the engine's record of this machine was changed")
+		return refusal("the engine's record of this machine was changed")
 	}
-	return n, nil
+	if r.host != nil && (n.Driver != "redfish" || strings.TrimSuffix(n.BMC, "/") != strings.TrimSuffix(r.host.BMCAddress, "/")) {
+		return refusal("the engine's record no longer points to the enrolled BMC")
+	}
+	if r.host != nil && !n.OffOnly {
+		return refusal("the engine's record of this machine would let an inspection switch off a running server")
+	}
+	return nil
 }
 
 // manage lets the engine log in to the BMC and read the power state.
@@ -308,6 +345,9 @@ func (r *machineRun) manage(ctx context.Context) error {
 	case n.Provision == "manageable":
 		return nil
 	case slices.Contains([]string{"enroll", "available", "clean failed", "inspect failed"}, n.Provision):
+		if r.host != nil {
+			r.m.work.PowerAsked = time.Now().UTC()
+		}
 		if err := r.again(ctx, 3, "the engine could not log in to the BMC and read the power state. Check the address, the login and the certificate of the BMC"); err != nil {
 			return err
 		}
@@ -455,7 +495,12 @@ func (r *machineRun) look(ctx context.Context) (inv ironic.Inventory, n ironic.R
 		if n, err = r.idle(ctx); err != nil {
 			return
 		}
-		if err = r.connected(ctx); err != nil {
+		if r.host != nil {
+			err = r.powerJustRead()
+		} else {
+			err = r.connected(ctx)
+		}
+		if err != nil {
 			return
 		}
 		if err = r.ask(ctx, n.Inspected); err != nil {
@@ -473,7 +518,11 @@ func (r *machineRun) look(ctx context.Context) (inv ironic.Inventory, n ironic.R
 	case n.Provision == "inspecting" || n.Provision == "inspect wait":
 		err = waiting("the inspection of the machine")
 	case n.Provision == "inspect failed":
-		err = r.failed(ctx, "the inspection failed")
+		what := "the inspection failed"
+		if r.host != nil {
+			what += ". The engine does not start it while the server is on"
+		}
+		err = r.failed(ctx, what)
 	case n.Provision != "manageable":
 		err = refuse("the engine's record went to state %q", n.Provision)
 	case n.Pending || n.Maintenance:
@@ -487,7 +536,11 @@ func (r *machineRun) look(ctx context.Context) (inv ironic.Inventory, n ironic.R
 		return
 	}
 	if inv, err = r.Engine.Inventory(ctx, n.UUID); err == nil {
-		err = r.compare(inv)
+		if r.host != nil {
+			err = r.compareHost(inv)
+		} else {
+			err = r.compare(inv)
+		}
 	}
 	return
 }
@@ -707,6 +760,15 @@ func (r *machineRun) publish(ctx context.Context) error {
 // failure that record can be wrong. A BMC that no inspection has matched to this machine gets no request.
 func (r *machineRun) failOff(ctx context.Context) error {
 	w := &r.m.work
+	if r.host != nil {
+		if !w.Identified {
+			r.m.Reason += ". The machine may still be running the inspection system. It was not switched off"
+			return nil
+		}
+		if r.host.State == HostChecking {
+			return nil // Checking never sends a power-off request, even after a match.
+		}
+	}
 	if !w.Identified {
 		if w.Port { // the engine may have started it for the inspection
 			r.m.Reason += ". No inspection has matched this BMC to the machine, so no power request was sent: check that the machine is off"
@@ -725,7 +787,7 @@ func (r *machineRun) failOff(ctx context.Context) error {
 	switch {
 	case err != nil:
 		return err
-	case n.SystemID != r.systemPath():
+	case n.SystemID != r.systemPath() || r.host != nil && r.checkRecord(n) != nil:
 		r.m.Reason += ". The engine's record points to another machine, so this one was not switched off"
 		return nil
 	case w.Sent != nil && n.Power == isOff && !n.Switching:

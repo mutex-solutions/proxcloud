@@ -26,9 +26,12 @@ networks:
   install: ""
   bmc: ""
   dns: ""
+  # Only for new Proxmox servers (hosts of the portal's site file): the address that such a server gets in the
+  # management network, as a /32, or that network. Opens the agent and media ports of networks.install for it.
+  hosts: ""
 
-# Only for customers' own installation ISOs: where rental.isoBaseURL of the portal's site file leads. The conductor
-# downloads the ISO there. An empty cidr allows nothing.
+# Only for customers' own installation ISOs and new Proxmox servers: where rental.isoBaseURL and hosts.baseURL of the
+# portal's site file lead. The conductor downloads the ISO there. An empty cidr allows nothing.
 isoServer:
   cidr: ""
   port: 443

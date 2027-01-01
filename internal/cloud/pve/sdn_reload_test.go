@@ -144,6 +144,7 @@ func TestSDNReloadMembershipWithoutTasks(t *testing.T) {
 					fmt.Fprint(w, `{"data":[]}`)
 				},
 			})
+			c.closedNodes = func(context.Context) ([]string, error) { return []string{"pve1"}, nil } // still a member
 			members, tasks := c.SDNReloads(context.Background())
 			if !maps.Equal(members, tc.want) || len(tasks) != 0 {
 				t.Fatalf("members %v, want %v; tasks %v, want none", members, tc.want, tasks)

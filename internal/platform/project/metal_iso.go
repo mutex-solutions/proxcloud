@@ -38,13 +38,19 @@ func (h *Handler) metalISORoutes(r chi.Router, base string) {
 	r.Post("/metal/installed/{token}", h.withMetalISO((*metal.Maintainer).ISOInstalled))
 }
 
+// SetMetalHosts lets the engine fetch a host's image even at a site without rentals.
+func (h *Handler) SetMetalHosts(r *metal.Maintainer) { h.metalHosts = r }
+
 func (h *Handler) withMetalISO(serve func(*metal.Maintainer, http.ResponseWriter, *http.Request)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if h.metalRentals == nil {
+		switch {
+		case h.metalRentals != nil:
+			serve(h.metalRentals.Runner, w, r)
+		case h.metalHosts != nil && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+			serve(h.metalHosts, w, r)
+		default:
 			http.NotFound(w, r)
-			return
 		}
-		serve(h.metalRentals.Runner, w, r)
 	}
 }
 

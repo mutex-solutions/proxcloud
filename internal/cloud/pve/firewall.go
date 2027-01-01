@@ -165,18 +165,23 @@ func (c *Client) NodesWithoutNFTables(ctx context.Context) ([]string, error) {
 		if n.Status != "online" {
 			continue
 		}
-		var opts struct {
-			NFTables int `json:"nftables"`
-		}
-		if err := c.get(ctx, "/nodes/"+url.PathEscape(n.Node)+"/firewall/options", nil, &opts); err != nil {
+		if on, err := c.NodeNFTables(ctx, n.Node); err != nil {
 			return nil, err
-		}
-		if opts.NFTables < 1 {
+		} else if !on {
 			out = append(out, n.Node)
 		}
 	}
 	slices.Sort(out)
 	return out, nil
+}
+
+// NodeNFTables reads whether the host firewall of one node is the nftables one.
+func (c *Client) NodeNFTables(ctx context.Context, node string) (bool, error) {
+	var opts struct {
+		NFTables int `json:"nftables"`
+	}
+	err := c.get(ctx, "/nodes/"+url.PathEscape(node)+"/firewall/options", nil, &opts)
+	return opts.NFTables >= 1, err
 }
 
 // FirewallNotEnforcing reads whether the site applies firewall rules at all, and answers why not (reason "" = it

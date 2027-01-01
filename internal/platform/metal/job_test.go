@@ -62,6 +62,7 @@ type fakeEngine struct {
 	firmware string
 	mark     string // of the portal
 	away     bool   // does not answer
+	old      bool   // its package does not know ironic.OffOnly
 	login    string // the password that the BMC takes for its power; "" = any
 	drop     int    // accept this many inspections and erases without doing them
 	bios     fakeBIOS
@@ -121,6 +122,8 @@ func (e *fakeEngine) serve(w http.ResponseWriter, r *http.Request) {
 		e.t.Errorf("the engine is asked to boot an ISO itself: %s", b)
 	}
 	switch path := r.Method + " " + r.URL.Path; {
+	case path == "POST /v1/nodes" && e.old && in["inspect_interface"] == ironic.OffOnly:
+		answer(400, nil)
 	case path == "POST /v1/nodes":
 		if e.node != nil {
 			answer(409, nil)
@@ -213,6 +216,16 @@ func (e *fakeEngine) serve(w http.ResponseWriter, r *http.Request) {
 		answer(200, map[string]any{"history": e.history})
 	case path == "GET "+id+"/bios":
 		answer(200, map[string]any{"bios": e.bios.list()})
+	case path == "PUT "+id+"/maintenance":
+		e.node["maintenance"] = true
+		answer(202, nil)
+	case path == "DELETE "+id:
+		if e.node["maintenance"] != true {
+			e.t.Error("deleted a node that is not in maintenance")
+		}
+		e.calls = append(e.calls, "delete")
+		e.node, e.soon, e.ports = nil, nil, map[string]map[string]any{}
+		answer(204, nil)
 	case path == "DELETE "+id+"/maintenance":
 		e.calls = append(e.calls, "end maintenance")
 		e.node["maintenance"], e.node["fault"] = false, nil
@@ -383,6 +396,10 @@ func (e *fakeEngine) request(target string) {
 		e.soon = []func(){end(e.cacheVendor)}
 	case "inspect":
 		e.state("inspecting", "manageable")
+		if e.node["inspect_interface"] == ironic.OffOnly && e.power != "power off" {
+			e.soon = []func(){func() { e.event("inspection", "ERROR"); e.state("inspect failed", "manageable") }}
+			return
+		}
 		e.node["inspection_finished_at"] = nil
 		e.soon = []func(){busy("inspect wait"), end(func() { e.node["inspection_finished_at"] = e.now() })}
 	case "clean":

@@ -160,6 +160,7 @@ func (e *ExternalService) PVEConfig() pve.Config {
 
 		GuestDNS:               e.PVEGuestDNS(),
 		ReservedPlatformMemory: reservedPlatformMemory(e.Config),
+		ClosedNodes:            e.closedNodes,
 	}
 }
 

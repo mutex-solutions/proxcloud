@@ -153,7 +153,7 @@ func (f *smokePVE) ClusterResources(context.Context, string) ([]pve.ClusterResou
 	return out, nil
 }
 
-func (f *smokePVE) Nodes(context.Context) ([]pve.Node, error) {
+func (f *smokePVE) AllNodes(context.Context) ([]pve.Node, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.read()

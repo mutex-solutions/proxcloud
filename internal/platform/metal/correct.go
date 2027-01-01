@@ -19,6 +19,9 @@ type Correction struct {
 // lockUnused locks a machine that neither a job nor a customer uses: enrolled and never prepared, or quarantined with its
 // port VMs proven gone. l is the rental whose authorized return waits for the machine; without one it is empty.
 func (s *Store) lockUnused(ctx context.Context, tx pgx.Tx, id string) (m Machine, l Lease, err error) {
+	if err = refuseHost(tx.QueryRow(ctx, isHost, id)); err != nil {
+		return m, l, err
+	}
 	l, err = lease(tx.QueryRow(ctx, leases+` WHERE machine_id=$1 AND `+activeLease, id))
 	switch {
 	case err == nil:
@@ -92,7 +95,7 @@ func (s *Store) CorrectIdentity(ctx context.Context, id string, in Correction) (
 		if _, err := tx.Exec(ctx, `DELETE FROM metal_machine_disks WHERE machine_id=$1`, id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, insertDisks, id, in.Identity.DiskSerials); err != nil {
+		if err := s.claimDisks(ctx, tx, id, in.Identity.DiskSerials); err != nil {
 			return err
 		}
 		m = before

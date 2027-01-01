@@ -587,7 +587,7 @@ func intOf(v any) int {
 // while the disk is billed and in use on the new one. notFound comes back when no node has it. A node that cannot say is
 // an error of its own, so the holder counts as unread instead of its volume being archived while only out of sight.
 func (s *Service) holderElsewhere(ctx context.Context, vm ClusterResource, notFound error) (string, VMConfig, error) {
-	nodes, err := s.C.Nodes(ctx)
+	nodes, err := s.C.AllNodes(ctx)
 	if err != nil {
 		return "", nil, err
 	}

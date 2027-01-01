@@ -133,9 +133,10 @@ type Handler struct {
 	// NICs cannot attach).
 	publicIPs    *PublicIPRepo
 	metalNetwork *metal.Store
-	metalSite    *metal.Wiring // SetMetalSite; nil = no Metal site file
-	metalWake    chan struct{} // starts a pass over the ports before the next tick
-	metalRentals *MetalRentals // SetMetalRentals; nil = no rental site
+	metalSite    *metal.Wiring     // SetMetalSite; nil = no Metal site file
+	metalWake    chan struct{}     // starts a pass over the ports before the next tick
+	metalRentals *MetalRentals     // SetMetalRentals; nil = no rental site
+	metalHosts   *metal.Maintainer // SetMetalHosts; serves only the installer image
 	// idempotency remembers creates that carried an Idempotency-Key (nil refuses keyed requests);
 	// idempotencyMAC keys the HMAC of their bodies.
 	idempotency    *pgdoc.Store

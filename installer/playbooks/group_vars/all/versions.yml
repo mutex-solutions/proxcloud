@@ -7,6 +7,9 @@
 # services.k8s_version stays at 1.35.10: `make upgrade` would order it for the sandbox cluster's machines, whose node
 # templates (services.templates) the operator builds for one version and has to build again first.
 pc_versions:
+  # https://enterprise.proxmox.com/iso/SHA256SUMS (amd64)
+  pve_iso: 9.2-1
+  pve_iso_sha256: 4e88fe416df9b527624a175f24c9aa07c714d3332afb1ee3dbf3879573ef2c6c
   k3s: v1.35.12+k3s1
   argocd_chart: 10.14.0        # argo-cd; stage 40 from oci://ghcr.io/mutex-solutions/charts-mirror, stage 50 from upstream
   cnpg_chart: 0.29.2           # https://cloudnative-pg.github.io/charts

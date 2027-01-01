@@ -1,0 +1,361 @@
+# servers.py holds the site lock across these plays and 70-add-node.yml.
+- name: Follow the portal's decision
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    pending: "{{ pc_gen }}/server-next.json"
+    server: "{{ lookup('file', pending) | from_json if pending is file else {} }}"
+    added: "{{ pc_site_dir }}/servers.yml"
+    inventory: "{{ lookup('file', added) | from_yaml if added is file else {} }}"
+    api_key: "{{ lookup('file', pc_gen ~ '/admin-api-key.json') | from_json }}"
+    hosts_url: "http://{{ pc_ip.stdout }}:8080/admin-api/v1/metal/hosts"
+    member_ssh: /root/.ssh
+  module_defaults:
+    proxcloud_api:
+      access_key: "{{ api_key.id }}"
+      secret_key: "{{ api_key.secretKey }}"
+  tasks:
+    # Proxmox merges duplicate RSA keys by keeping the first comment. After removing our
+    # temporary line, let the joined node register its own cluster key under its normal name.
+    - name: Refresh the joined node's cluster SSH entry
+      when: pc_server_step == 'test'
+      delegate_to: "{{ pc_node }}"
+      ansible.builtin.command: pvecm updatecerts
+    # The portal's token sees only the guests in its own pools. Root on a member sees them all.
+    - name: Read all guests before opening
+      when: pc_server_step == 'open'
+      delegate_to: "{{ pc_join_member }}"
+      ansible.builtin.command: pvesh get /cluster/resources --type vm --output-format json
+      register: pc_resources
+      changed_when: false
+    - name: Refuse guests besides the templates before opening
+      when: pc_server_step == 'open'
+      vars:
+        others: "{{ pc_resources.stdout | from_json | pc_other_guests(pc_node) }}"
+      ansible.builtin.assert:
+        that: others | length == 0
+        fail_msg: "The node has guests besides the templates in pool pc-templates: {{ others | join(', ') }}. Move or delete them, then retry."
+    - name: Contact the portal through the management server
+      when: pc_server_step in ['next', 'test', 'wait', 'open', 'stop']
+      delegate_to: "{{ hostvars.localhost.pc_mgmt_target }}"
+      become: true
+      no_log: true
+      block:
+        - name: Find the API
+          ansible.builtin.command: k3s kubectl -n {{ pc.namespace }} get svc proxcloud-api -o jsonpath={.spec.clusterIP}
+          register: pc_ip
+          changed_when: false
+        - name: Read servers
+          when: pc_server_step == 'next'
+          proxcloud_api:
+            url: "{{ hosts_url }}"
+            ok_status: [200, 404]
+          register: pc_list
+        - name: Request a test or open the tested server
+          when: pc_server_step in ['test', 'open']
+          proxcloud_api:
+            url: "{{ hosts_url }}/{{ server.id }}/{{ pc_server_step }}"
+            method: POST
+            ok_status: [200, 202]
+          register: pc_action
+          failed_when: >-
+            pc_action.status not in [200, 202] or pc_action.json.data.id != server.id or
+            pc_action.json.data.state not in (['testing', 'tested'] if pc_server_step == 'test' else ['open'])
+        - name: Wait up to fifteen minutes for the server test
+          when: pc_server_step == 'wait'
+          proxcloud_api: {url: "{{ hosts_url }}"}
+          register: pc_poll
+          vars:
+            state: "{{ pc_poll.json.data | selectattr('id', 'eq', server.id) | map(attribute='state') | first | default('') }}"
+          until: state != 'testing'
+          failed_when: state not in ['testing', 'tested']
+          delay: 10
+          retries: 90
+        - name: Report the failed step
+          when: pc_server_step == 'stop'
+          proxcloud_api:
+            url: "{{ hosts_url }}/{{ server.id }}/stop"
+            method: POST
+            body: {reason: "{{ lookup('env', 'PC_SERVER_REASON') }}"}
+        - name: Check the server against both inventories
+          when: pc_server_step == 'next' and pc_list.status == 200
+          delegate_to: localhost
+          no_log: false
+          ansible.builtin.set_fact:
+            selected: >-
+              {{ pc_list.json.data | pc_next_server(server, groups, hostvars,
+                 lookup('file', pc_site_dir ~ '/hosts.yml') | from_yaml, inventory) }}
+        - name: Close the name for the join
+          when: pc_server_step == 'next' and selected.state | default('') in ['installed', 'joining']
+          proxcloud_api:
+            url: "{{ hosts_url }}/{{ selected.id }}/join"
+            method: POST
+          register: pc_join
+          failed_when: >-
+            pc_join.status != 200 or pc_join.json.data.id != selected.id or
+            pc_join.json.data.state != 'joining' or pc_join.json.data.closed is not true
+      rescue:
+        - name: Keep only the public explanation of a refused request
+          vars:
+            status: "{{ ansible_failed_result.status | default(0) }}"
+            message: "{{ ansible_failed_result.json.errors.message | default('') }}"
+          ansible.builtin.set_fact:
+            pc_failure: >-
+              {{ ansible_failed_task.name }}{% if 400 <= status | int < 500 and message is string and message %}:
+              {{ (message | replace(api_key.id, '[redacted]') | replace(api_key.secretKey, '[redacted]')).split() | join(' ') }}{% endif %}
+        - name: Report the portal failure
+          no_log: false
+          ansible.builtin.fail:
+            msg: "{{ pc_failure[:500] }}"
+    - name: Stage the selected server
+      when: pc_server_step == 'next' and pc_list.status == 200
+      block:
+        - name: Save the server identity for recovery
+          when: selected.id is defined
+          ansible.builtin.copy:
+            dest: "{{ pending }}"
+            content: "{{ selected | to_json }}"
+            mode: '0600'
+        - name: Stage only the new node
+          when: selected.id is defined
+          ansible.builtin.copy:
+            dest: "{{ pc_gen }}/server-next.yml"
+            content: "{{ selected | pc_server_inventory(true) | to_nice_yaml }}"
+            mode: '0600'
+        - name: Return the live state to this timer tick
+          when: selected.state is defined and selected.state != 'stopped'
+          ansible.builtin.copy:
+            dest: "{{ pc_server_status }}"
+            content: "{{ 'joining' if selected.state == 'installed' else selected.state }}"
+            mode: '0600'
+    # A lost connection does not end `pvecm add` on the node. Let it end, or a join cut short here stays half done.
+    - name: Let a join that still runs on the node end
+      when: pc_server_step == 'cleanup'
+      delegate_to: "{{ pc_node }}"
+      ansible.builtin.command: flock -w 120 /run/lock/proxcloud-join true
+      changed_when: false
+      failed_when: false
+      ignore_unreachable: true
+    # The node may be out of reach for good. Without this access it cannot start to add itself to the cluster any more.
+    - name: Remove only this join's temporary access
+      when: pc_server_step == 'cleanup'
+      delegate_to: "{{ pc_join_member }}"
+      ansible.builtin.lineinfile:
+        path: "{{ member_ssh }}/authorized_keys"
+        regexp: ' proxcloud-join-{{ pc_node }}$'
+        state: absent
+      no_log: true
+    - name: Wait until the member adds no node
+      when: pc_server_step == 'cleanup'
+      delegate_to: "{{ pc_join_member }}"
+      ansible.builtin.command: pgrep -f '[p]vecm addnode'
+      register: pc_adding
+      changed_when: false
+      until: pc_adding.rc == 1
+      failed_when: pc_adding.rc != 1
+      retries: 30
+      delay: 2
+    - name: Finish an open server, also after an interrupted run
+      when: pc_server_step == 'finish'
+      block:
+        - name: Let HA use the open node
+          delegate_to: "{{ pc_join_member }}"
+          ansible.builtin.command: ha-manager crm-command node-maintenance disable {{ pc_node }}
+        - name: Publish the whole inventory atomically
+          ansible.builtin.copy:
+            dest: "{{ added }}"
+            content: "{{ inventory | combine(server | pc_server_inventory, recursive=true) | to_nice_yaml }}"
+            mode: '0600'
+
+- name: Prepare the installed node
+  hosts: "{{ pc_node if pc_server_step | default('') == 'prepare' else 'localhost' }}"
+  gather_facts: false
+  vars:
+    server: "{{ lookup('file', pc_gen ~ '/server-next.json') | from_json }}"
+    pc_etc_pve: /etc/pve
+    node_ssh: /root/.ssh
+    member_ssh: /root/.ssh
+    members: "{{ pc_cluster.stdout | from_json | selectattr('type', 'eq', 'node') | list }}"
+    member_ip: "{{ members | selectattr('name', 'eq', pc_join_member) | map(attribute='ip') | first }}"
+    joined: "{{ pc_node in members | map(attribute='name') }}"
+  tasks:
+    - name: Check the new machine before making any changes
+      when: pc_server_step == 'prepare'
+      block:
+        - name: Wait for root SSH
+          ansible.builtin.wait_for_connection: {timeout: 600}
+        - name: Wait for the join of an interrupted run
+          ansible.builtin.command: flock -w 120 /run/lock/proxcloud-join true
+          changed_when: false
+        - name: Check the chassis serial
+          ansible.builtin.command: cat /sys/class/dmi/id/product_serial
+          register: pc_serial
+          changed_when: false
+          failed_when: pc_serial.rc != 0 or pc_serial.stdout | trim != server.serial
+        - name: Check the host name
+          ansible.builtin.command: hostname -s
+          register: pc_name
+          changed_when: false
+          failed_when: pc_name.rc != 0 or pc_name.stdout != pc_node
+        - name: Check the card carrying the approved address, including a Proxmox bridge
+          ansible.builtin.shell: |
+            set -eo pipefail
+            dev=$(ip -o -4 addr show to {{ server.address | quote }}/32 | awk '{print $2}')
+            test -n "$dev"
+            if [ -d "/sys/class/net/$dev/bridge" ]; then
+              # brif entries point to brport, not the interface directory. Ignore virtual ports.
+              set --
+              for port in /sys/class/net/"$dev"/brif/*; do
+                if [ -e "/sys/class/net/${port##*/}/device" ]; then set -- "$@" "${port##*/}"; fi
+              done
+              test "$#" = 1
+              dev=$1
+            fi
+            cat "/sys/class/net/$dev/address"
+          args: {executable: /bin/bash}
+          register: pc_mac
+          changed_when: false
+          failed_when: pc_mac.rc != 0 or pc_mac.stdout | lower != server.data_mac | lower
+        - name: Check the single physical disk below the root filesystem
+          ansible.builtin.shell: |
+            set -eo pipefail
+            root=$(findmnt -n -o SOURCE /)
+            if [[ $root != /dev/* ]]; then
+              root=$(zpool status -LP "${root%%/*}" | awk '$1 ~ /^\/dev\// {print $1}')
+            fi
+            disk=$(lsblk -snro TYPE,PATH -- "$root" | awk '$1 == "disk" {print $2}')
+            [[ $disk == /dev/* && $disk != *$'\n'* ]]
+            udevadm info --query=property --name="$disk" | grep -E '^ID_(SERIAL_SHORT|SCSI_SERIAL)=' | cut -d= -f2-
+          args: {executable: /bin/bash}
+          register: pc_disk
+          changed_when: false
+          failed_when: pc_disk.rc != 0 or server.root_disk not in pc_disk.stdout_lines
+        - name: Read live membership through the existing member
+          delegate_to: "{{ pc_join_member }}"
+          ansible.builtin.command: pvesh get /cluster/status --output-format json
+          register: pc_cluster
+          changed_when: false
+        - name: Require the same name and address on a repeat
+          ansible.builtin.assert:
+            that:
+              - member_ip | length > 0
+              - members | selectattr('name', 'ne', pc_node) | selectattr('ip', 'eq', server.address) | length == 0
+              - not joined or (members | selectattr('name', 'eq', pc_node) | first).ip == server.address
+        - name: Refuse a foreign cluster or a half join
+          ansible.builtin.shell: |
+            set -e
+            cd {{ pc_etc_pve | quote }}
+            {% if joined %}
+            test -s corosync.conf
+            pvesh get /cluster/status --output-format json
+            {% else %}
+            test ! -e corosync.conf
+            echo '[]'
+            {% endif %}
+          register: pc_local
+          changed_when: false
+        - name: Verify the new node sees the same member
+          when: joined
+          ansible.builtin.assert:
+            that: pc_local.stdout | from_json | selectattr('type', 'eq', 'node') | selectattr('name', 'eq', pc_join_member) | selectattr('ip', 'eq', member_ip) | length == 1
+    - name: Align packages and arrange SSH only on a fresh node
+      when: pc_server_step == 'prepare' and not joined
+      block:
+        # On a member, the template builder and portal test must be able to clean up their interrupted work.
+        - name: Refuse guests before joining
+          ansible.builtin.command: pvesh get /nodes/{{ pc_node }}/{{ item }} --output-format json
+          loop: [qemu, lxc]
+          register: pc_guests
+          changed_when: false
+          failed_when: pc_guests.rc != 0 or pc_guests.stdout | from_json | length != 0
+        - name: Read the exact package version
+          delegate_to: "{{ pc_join_member }}"
+          ansible.builtin.command: dpkg-query -W -f=${Version} pve-manager
+          changed_when: false
+          register: pc_package
+        # Only active source files and the public keyrings they reference. Never apt auth.conf or a subscription.
+        - name: Read the member's package sources and public keyrings
+          delegate_to: "{{ pc_join_member }}"
+          ansible.builtin.shell: |
+            set -eo pipefail
+            cd /
+            for f in etc/apt/sources.list etc/apt/sources.list.d/*.{list,sources}; do
+              if [ -f "$f" ]; then set -- "$@" "$f"; fi
+            done
+            test "$#" -gt 0
+            keys=$(grep -hoE '/(etc/apt/(keyrings|trusted\.gpg\.d)|usr/share/keyrings)/[a-zA-Z0-9_.+-]+\.(gpg|asc|pgp)' "$@" | sort -u || true)
+            for key in $keys; do set -- "$@" "${key#/}"; done
+            tar -chzf - -- "$@" | base64 -w0
+          args: {executable: /bin/bash}
+          register: pc_sources
+          changed_when: false
+          no_log: true
+        - name: Use the same sources and disable unmatched ISO defaults
+          ansible.builtin.shell: |
+            set -eo pipefail
+            cd /
+            archive=$(mktemp)
+            trap 'rm -f "$archive"' EXIT
+            base64 -d > "$archive"
+            files=$(tar -tzf "$archive")
+            tar -xzf "$archive"
+            for f in etc/apt/sources.list etc/apt/sources.list.d/*.{list,sources}; do
+              if [ -f "$f" ] && ! grep -Fxq "$f" <<< "$files"; then
+                test ! -e "$f.disabled"
+                mv -- "$f" "$f.disabled"
+              fi
+            done
+          args:
+            executable: /bin/bash
+            stdin: "{{ pc_sources.stdout }}"
+          no_log: true
+        - name: Upgrade packages with pve-manager pinned to the member version
+          ansible.builtin.shell: |
+            set -eo pipefail
+            export DEBIAN_FRONTEND=noninteractive
+            pin=$(mktemp)
+            trap 'rm -f "$pin"' EXIT
+            version={{ pc_package.stdout | quote }}
+            printf 'Package: pve-manager\nPin: version %s\nPin-Priority: 1001\n' "$version" > "$pin"
+            apt-get -o APT::Update::Error-Mode=any update
+            apt-get -y --no-remove --allow-downgrades -o Dpkg::Options::=--force-confold \
+              -o Dir::Etc::Preferences="$pin" dist-upgrade
+            test "$(dpkg-query -W -f='${Version}' pve-manager)" = "$version"
+            latest=$(ls -1 /boot/vmlinuz-*-pve | sort -V | tail -1)
+            if [ "$latest" != "/boot/vmlinuz-$(uname -r)" ]; then echo reboot; fi
+          args: {executable: /bin/bash}
+          register: pc_update
+          no_log: true
+        - name: Boot the upgraded kernel once
+          when: pc_update.stdout_lines | last | default('') == 'reboot'
+          ansible.builtin.reboot: {reboot_timeout: 600}
+        - name: Read the member's host key over the installer connection
+          delegate_to: "{{ pc_join_member }}"
+          ansible.builtin.command: cat /etc/ssh/ssh_host_ed25519_key.pub
+          register: pc_hostkey
+          changed_when: false
+        - name: Pin the member for pvecm
+          ansible.builtin.lineinfile:
+            path: "{{ node_ssh }}/known_hosts"
+            line: "{{ member_ip }} {{ pc_hostkey.stdout }}"
+            create: true
+            mode: '0600'
+        - name: Get the public half of the node's root key, creating a pair only if missing
+          ansible.builtin.shell: |
+            set -e
+            cd {{ node_ssh | quote }}
+            for key in id_rsa id_ed25519 id_ecdsa; do
+              if [ -f "$key" ]; then exec ssh-keygen -y -P '' -f "$key"; fi
+            done
+            test ! -e id_rsa.pub
+            ssh-keygen -q -t rsa -b 4096 -N '' -f id_rsa
+            ssh-keygen -y -f id_rsa
+          register: pc_pubkey
+        - name: Allow this key for the join
+          delegate_to: "{{ pc_join_member }}"
+          ansible.builtin.lineinfile:
+            path: "{{ member_ssh }}/authorized_keys"
+            regexp: ' proxcloud-join-{{ pc_node }}$'
+            line: "{{ pc_pubkey.stdout.split()[:2] | join(' ') }} proxcloud-join-{{ pc_node }}"
+          no_log: true

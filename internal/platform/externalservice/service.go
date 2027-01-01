@@ -38,6 +38,8 @@ type Service struct {
 	enc  *textcrypt.Encryptor
 	// SignInIssuer is the customers' sign-in issuer of this portal (ControlPlaneEgress).
 	SignInIssuer string
+	// ClosedNodes lists Proxmox nodes not yet open for placement on this provider.
+	ClosedNodes func(ctx context.Context, serviceID string) ([]string, error) `json:"-"`
 }
 
 func NewService(repo *Repo, enc *textcrypt.Encryptor) *Service {
@@ -179,6 +181,10 @@ func (s *Service) decrypt(es *ExternalService) *ExternalService {
 		es.Config = m
 	}
 	es.Secret = s.enc.DecryptObject(normalize(es.Secret))
+	if read := s.ClosedNodes; read != nil && es.IsProxmox() {
+		id := es.ID
+		es.closedNodes = func(ctx context.Context) ([]string, error) { return read(ctx, id) }
+	}
 	return es
 }
 

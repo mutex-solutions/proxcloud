@@ -199,7 +199,8 @@ type fakePVE struct {
 	lateNew bool // with dropNew: the disk shows up only when the test adds late to content
 	late    []map[string]any
 	// onResize runs before a resize is answered, other calls go on meanwhile; a status other than 0 is the answer.
-	onResize func() int
+	onResize    func() int
+	closedNodes func(context.Context) ([]string, error)
 }
 
 const (
@@ -353,7 +354,7 @@ func newRig(t *testing.T) *rig {
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	client := func(context.Context, string) (*pve.Client, error) {
-		return pve.New(pve.Config{APIURL: srv.URL, TokenID: "csi@pve!gateway", Secret: "x"})
+		return pve.New(pve.Config{APIURL: srv.URL, TokenID: "csi@pve!gateway", Secret: "x", ClosedNodes: f.closedNodes})
 	}
 	reg := &memReg{creds: map[string]*Credential{}, vols: map[string]*Volume{}, tasks: map[string]*Task{}}
 	reg.creds["c1"] = &Credential{ID: "c1", ProjectID: "p1", ComputeServiceID: "svc", Pool: "pc-p1",
@@ -662,6 +663,56 @@ func copyRefused(t *testing.T, r *rig, body, name string) {
 	if v, _ := r.reg.Volume(context.Background(), VolumeID("svc", "local-zfs", name)); v != nil {
 		t.Fatalf("row %+v", v)
 	}
+}
+
+func TestClosedNodeGateway(t *testing.T) {
+	r := newRig(t)
+	const storage = j + "/nodes/pve1/storage/local-zfs"
+	if w := r.do(c1, "GET", storage+"/status", ""); w.Code != 200 {
+		t.Fatal("warm storage cache:", w.Code)
+	}
+	var unavailable error
+	r.pve.closedNodes = func(context.Context) ([]string, error) { return []string{"pve1"}, unavailable }
+	const resources = j + "/cluster/resources?type="
+	for _, typ := range []string{"node", "storage"} {
+		w := r.do(c1, "GET", resources+typ, "")
+		if w.Code != 200 {
+			t.Fatal(typ, w.Code)
+		}
+		mustContain(t, w.Body.String(), "pve2")
+		mustLack(t, w.Body.String(), "pve1")
+		mustLack(t, w.Body.String(), "other-store")
+	}
+	const name = "vm-9999-pvc-" + u3
+	create := func(want int) {
+		t.Helper()
+		w := r.do(c1, "POST", storage+"/content", q("filename", name, "vmid", "9999", "size", "1G"))
+		if w.Code != want || r.reg.vols[VolumeID("svc", "local-zfs", name)] != nil {
+			t.Fatalf("create: %d, %s; want %d and no row", w.Code, w.Body, want)
+		}
+		noWrites(t, r)
+	}
+	create(409)
+	// A closed node is still a member: its tasks and the disks of its shared stores are looked up as before.
+	if nodeRemoved(t.Context(), "pve1", "svc", []func(context.Context, string) (*pve.Client, error){r.h.PVE}) {
+		t.Fatal("a closed node was taken for a removed one")
+	}
+	r.pve.content["nas"] = []map[string]any{}
+	cl, err := r.h.PVE(t.Context(), "svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, node, err := newCensus(cl).find(t.Context(), &Volume{Node: "pve1", Storage: "nas", VolID: "nas:" + name}); err != nil || node != "" {
+		t.Fatalf("absent disk of a closed node: %q, %v", node, err)
+	}
+	unavailable = context.DeadlineExceeded
+	create(502)
+	if w := r.do(c1, "GET", resources+"node", ""); w.Code != 502 {
+		t.Fatalf("unknown gate: %d", w.Code)
+	}
+	w := r.do(c1, "GET", resources+"vm", "")
+	mustContain(t, w.Body.String(), `"vmid":101`)
+	mustLack(t, w.Body.String(), `"vmid":102`)
 }
 
 func TestCreateRefusedByPVELeavesNoRow(t *testing.T) {
