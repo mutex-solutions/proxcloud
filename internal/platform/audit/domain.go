@@ -12,6 +12,8 @@ const (
 	InterfaceUserAccount = "USER_ACCOUNT"
 	InterfaceAdminArea   = "ADMIN_AREA"
 	InterfaceSystemJob   = "SYSTEM_JOB"
+	InterfaceVaultApp    = "VAULT_APP"
+	InterfaceVaultNative = "VAULT_NATIVE"
 	InterfaceCSIGateway  = "CSI_GATEWAY"
 	InterfaceLBGateway   = "LB_GATEWAY"
 

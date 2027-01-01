@@ -825,6 +825,13 @@ Each domain registers its own `Routes()` under `/api/v1` (see `AppRouter` in
 | `streaming` | SSE real-time event stream (`/events/{projectId}`); at most 20 open streams per user on one API pod, then `429` |
 | `callbacks` | Payment confirmations of the console (customer bearer) and the Web SSO callback (public) |
 
+`GET /api/v1/organizations/{id}/audit` and `/audit/export` under the same organization require membership and
+`organization:audit`. Both include `CLIENT_AREA`, `VAULT_APP` and `VAULT_NATIVE` events recorded for that organization,
+including previously recorded Vault events. On both routes, `outcome=INTENT` selects records written before a Vault operation
+runs, not its `SUCCESS` or `FAILURE` result. CSV and JSON exports have the same visibility and are capped at 10,000 events.
+`GET /api/v1/account/audit` shows only the caller's `USER_ACCOUNT` events. Operators with `admin:audit:read` can search and
+export across interfaces from `/api/v1/admin/audit`; operator-only diagnostics are not returned by customer endpoints.
+
 The portal's version: `GET /api/v1/admin/me` always answers `version` to an operator, and `maintenanceOff: true` while the
 [maintenance jobs](jobs-scheduling.md#maintenance-jobs) are switched off.
 `GET /api/v1/init/{projectId}` answers it to the members who read the project's cloud resources, unless the

@@ -127,7 +127,7 @@ func (h *Handler) withVaultApp(ctx context.Context, installation, namespace, act
 		return err
 	}
 	called := false
-	a := vaultAudit{attempt: pgdoc.NewID(), service: t.service, log: h.audit.Log, event: audit.AuditEvent{EventContext: audit.ContextProject, Action: action, RequestInterface: "VAULT_APP", ResourceType: "VAULT", ProjectID: t.project, OrganizationID: row.Owner.Organization}}
+	a := vaultAudit{attempt: pgdoc.NewID(), service: t.service, log: h.audit.Log, event: audit.AuditEvent{EventContext: audit.ContextProject, Action: action, RequestInterface: audit.InterfaceVaultApp, ResourceType: "VAULT", ProjectID: t.project, OrganizationID: row.Owner.Organization}}
 	err = v.db.WithAdvisoryLockWait(ctx, "vault:"+row.ID, vaultReadOnly(action), vaultProjectWait, func(locked context.Context) error {
 		called = true
 		epoch, err := h.checkAppProject(locked, t, row)
@@ -138,7 +138,7 @@ func (h *Handler) withVaultApp(ctx context.Context, installation, namespace, act
 			return vault.ErrRateLimited
 		}
 		if action != vaultNativeLogin {
-			a.event.RequestInterface = "VAULT_NATIVE"
+			a.event.RequestInterface = audit.InterfaceVaultNative
 		}
 		if err := a.record(locked, "INTENT"); err != nil {
 			return err

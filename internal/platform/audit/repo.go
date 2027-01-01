@@ -27,14 +27,16 @@ type Filter struct {
 	ProjectID        string
 	ActorID          string
 	RequestInterface string
-	EventContext     string
-	ResourceType     string
-	ResourceID       string
-	Action           string
-	Outcome          string
-	From             *time.Time
-	To               *time.Time
-	Search           string
+	// A non-nil allowlist further restricts the interface; an empty list matches nothing.
+	RequestInterfaces []string
+	EventContext      string
+	ResourceType      string
+	ResourceID        string
+	Action            string
+	Outcome           string
+	From              *time.Time
+	To                *time.Time
+	Search            string
 	// Operator keeps AuditEvent.InternalReason and AuditActor.Role in the answer. Not a criterion: the organization and account readers
 	// leave it false, so a reader added later does not show a tenant a backend's error.
 	Operator bool
@@ -55,7 +57,13 @@ func (f Filter) redact(docs []AuditEvent) {
 
 func (f Filter) criteria() pgdoc.M {
 	m := pgdoc.M{}
-	if f.RequestInterface != "" {
+	if f.RequestInterfaces != nil {
+		allowed := pgdoc.M{"$in": f.RequestInterfaces}
+		if f.RequestInterface != "" {
+			allowed["$eq"] = f.RequestInterface
+		}
+		m["requestInterface"] = allowed
+	} else if f.RequestInterface != "" {
 		m["requestInterface"] = f.RequestInterface
 	}
 	if f.EventContext != "" {

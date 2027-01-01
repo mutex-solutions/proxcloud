@@ -65,6 +65,12 @@ If the version changed or the request was interrupted, check status and reload t
 
 Revealed values and Transit results hide after 30 seconds. Closing the Vault or hiding the browser tab clears pending drafts and results. An accepted write may still complete after you leave; inspect the history before repeating it.
 
+## Review Vault activity
+
+**Organization → Audit log** and its export show recorded Vault activity for your organization, including console actions and sign-ins, reads, writes, and refusals at the native address. This includes earlier events. You need `organization:audit`, which organization owners, admins, and custom roles with that permission hold. The personal **Security log** does not show these events.
+
+An `INTENT` event records an attempt before the operation runs; it does not report success or failure. Vault audit events can identify the user or application login and the affected item by ID, but do not contain secret paths, values, or tokens. Operators with audit access can view the events in the operator audit log. Operator and system events do not appear in the organization log.
+
 ## Use the OpenBao command line
 
 Open **Connect** in the location. It shows the address and the namespace of this project. Choose **Get a CLI token** and have the terminal ready: the token is shown once, for 30 seconds. It reads every secret of this project and location, and it can write only if you ask for that and have the right. It never administers Vault. It ends after one hour or with your sign-in, whichever is first: at most five minutes unless your operator allows longer sign-ins. You can have five open tokens at a time.
