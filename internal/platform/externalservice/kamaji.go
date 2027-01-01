@@ -319,7 +319,7 @@ func strList(v any) []string {
 	items, _ := v.([]any)
 	out := make([]string, 0, len(items))
 	for _, it := range items {
-		if s := str(it); s != "" {
+		if s := strings.TrimSpace(str(it)); s != "" {
 			out = append(out, s)
 		}
 	}

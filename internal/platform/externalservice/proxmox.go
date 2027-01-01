@@ -537,6 +537,7 @@ func ValidatePVEIsolationCIDRs(raw, stored any) error {
 			return fmt.Errorf("config.network.%s must be an array of IP addresses or CIDR strings", key)
 		}
 		for i, item := range items {
+			item = strings.TrimSpace(item) // strList trims what it reads
 			ip, err := netip.ParseAddr(item)
 			if err != nil {
 				prefix, _ := netip.ParsePrefix(item)
