@@ -862,11 +862,13 @@ period, `/now`, the operator's two and `DELETE /admin-api/v1/projects/{id}`) ans
 both numbers: `?vaultSecretCount=3&vaultKeyCount=1`. The message names them, and so does `errors.details` outside the
 Admin API. The scheduled delete stops every login at once and keeps the data for the five minutes of the grace period;
 a cancelled one keeps the data, but the logins from before it have to be issued again. The teardown deletes each Vault
-namespace once, after the final charge, and goes on when the last one is gone. A teardown that ends with resources it could not delete
-leaves the project `DELETED` and on record, logged by the job at each run (`alert`
-`project_deletion_incomplete`): `DELETE /admin-api/v1/projects/{id}` runs it again.
-While an object store refuses to delete the project's buckets, or a Proxmox provider cannot remove the project's VMs or
-cannot see one of them, the project stays `DELETE_IN_PROGRESS` and the job tries again.
+namespace once, after the final charge, and goes on when the last one is gone. If teardown leaves resources with a
+retryable deletion path, the job keeps the project `DELETE_IN_PROGRESS` and retries after 10 minutes, then 30 minutes,
+then hourly. `project_deletion_incomplete` logs the next attempt time. If only resources with no safe deletion path remain,
+the project stays `DELETED` and the alert asks for operator action. `DELETE /admin-api/v1/projects/{id}` can queue a retry
+without waiting for the delay, but does not bypass ownership checks or holds, repeat the final charge, or send another notice.
+While an object store cannot revoke the project's credentials, or a Proxmox provider cannot remove the project's VMs or
+cannot see one of them, the project stays `DELETE_IN_PROGRESS` and the job keeps its existing retry behavior.
 The operator reads the reason per provider in `provisionFailures` (`GET /api/v1/admin/project/{id}`) and
 `provision_failures` (Admin API). It is gone once the buckets or VMs are.
 
@@ -4891,8 +4893,10 @@ API key and registry token of a user who stays, for example after you disabled t
 answers `{id, ended}` with the number ended. Service accounts and sign-ins are not touched.
 
 A project delete (`DELETE /admin-api/v1/projects/{id}`) answers `202` and flags the project for the deletion job, as the
-console's delete-now does; a repeat is the same `202` with no write and no second audit event, and `GET` answers `404`
-once the job is done. `409 PROJECT_DELETION_UNAVAILABLE` while the scheduler is off. An organization delete (`DELETE
+console's delete-now does. A repeat while work is already due returns `202` with no write or additional audit event.
+A repeat during retry backoff or after an operator resolves a blocker queues another attempt for the next sweep and is
+recorded in the audit log. `GET` answers `404` once the job is done. `409 PROJECT_DELETION_UNAVAILABLE` while the scheduler
+is off. An organization delete (`DELETE
 /admin-api/v1/organizations/{id}`) answers `204` and takes the memberships, pending invitations and custom roles with it;
 it refuses with `409 ORGANIZATION_HAS_PROJECTS` while any project is in it and `409 ORGANIZATION_HAS_SSO` while it has a
 configured identity provider or a domain claim. The operator console and the customer API run the same organization

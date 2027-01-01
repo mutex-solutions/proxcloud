@@ -9,15 +9,11 @@ unknown id answers `404`.
 **Where the implementation differs from the design as first merged**, each because the
 code showed the design unsafe or unworkable:
 
-- A project is `DELETED` not only after a clean teardown whose document removal
-  failed. `TeardownProject` also ends `DELETED` when it could not delete some
-  resources and no provider's own leg failed (a database whose delete was refused, a
-  bucket that could not be emptied). Removing the document then would orphan them
-  silently. So the sweep removes a `DELETED` project's document only when no
-  `cloudResource` row of it is left, and logs `project_deletion_incomplete`
-  otherwise; and a `DELETE` of such a project (or of a `DELETED` one with no
-  schedule, which no sweep selects) starts another teardown instead of promising a
-  removal that never comes.
+- The sweep keeps a project's document while teardown leaves cloud resources.
+  Retryable leftovers stay `DELETE_IN_PROGRESS` with a stored retry time.
+  If only leftovers requiring operator action remain, the project stays `DELETED`
+  with its resource records intact. A `DELETED` project with no resource rows needs
+  only document removal.
 - An SSO **draft** does not refuse the organization delete. `sso.Service.Draft` stores
   one whenever the SSO page is opened, the console offers no way to remove it, and
   the Admin API has none: every organization whose SSO page was ever opened could
@@ -208,28 +204,34 @@ interval, tears the project down, and removes the doc.
 | Current status | Answer | Effect |
 |---|---|---|
 | `ENABLED`, `DISABLED`, `SCHEDULED_FOR_DELETION` | `202 Accepted`, `{"data":{…project with status DELETE_IN_PROGRESS…}}` | `DeleteNowIdempotent` delegates to `DeleteNow`: status `DELETE_IN_PROGRESS`, `scheduledForDeletionAt` set to now minus the grace; leaving `ENABLED` stamps `billingStoppedAt` (`Repo.SaveIfStatus`) |
-| `DELETE_IN_PROGRESS` with a schedule (a retrying or already accepted deletion) | `202 Accepted`, the project as it stands | no write, no new audit event (idempotent repeat) |
+| `DELETE_IN_PROGRESS` waiting for a retry delay | `202 Accepted`, the project as it stands | clear the delay so the next sweep can try; this explicit retry is audited |
+| `DELETE_IN_PROGRESS` with a schedule and no pending delay | `202 Accepted`, the project as it stands | no write, no new audit event (idempotent repeat) |
 | `DELETE_IN_PROGRESS` without a schedule (a row flagged by an old admin delete-now) | `202 Accepted`, project as it stands | `DeleteNowIdempotent` delegates to `DeleteNow`, which gives it the past schedule it lacks, so the sweep can finish it |
 | `DELETED`, scheduled, with no cloud resource on record (a clean teardown whose doc removal failed) | `202 Accepted`, the project as it stands | no write, no audit event; the next sweep removes the doc |
 | `DELETED` with cloud resources on record, or without a schedule | `202 Accepted`, the project with status `DELETE_IN_PROGRESS` | handed to the job again, as the first row: another teardown |
 
-The Admin API calls `project.Service.DeleteNowIdempotent`, which writes the same
-flag as `DeleteNow` (`flagForDeletion`) and, for the two repeat rows, returns the
-stored project unchanged with no write and no error; it also reports whether it
-accepted a new deletion, which is what the audit event follows. The customer API and console keep calling `DeleteNow`, which still
-refuses `DELETE_IN_PROGRESS` with a schedule and `DELETED` with the existing
-`400` ("Project is deleting/deleted. Cannot delete it"): their contract and the
-pinned integration tests (`test/integration/project_status_test.go`,
-`project_status_member_test.go`, `admin_project_delete_test.go`) do not
-change, and the console never reaches a 200 no-write path, so its
-`auditMiddleware` writes no second event. The stranded
-`DELETED` doc is finished by the sweep: `ScheduledForDeletion` also selects
-`DELETED` rows whose `scheduledForDeletionAt` is past the grace, and the job on
-one only removes the doc (no charge, no teardown — the teardown already ran),
-unless `cloudResource` rows of the project are left: then the doc stays, since it is
-the only record of whose they are, and the job logs it at each run. `DELETED`
-therefore stops being terminal for the doc delete, and for an explicit Admin API
-`DELETE` over resources left; no other status transition changes.
+The Admin API audits a request that queues a deletion or advances a retry, not an
+unchanged repeat. The customer API and console keep calling `DeleteNow`, which
+still refuses `DELETE_IN_PROGRESS` with a schedule and `DELETED` with `400`
+("Project is deleting/deleted. Cannot delete it").
+
+If teardown leaves resources with a retryable deletion path, the sweep tries again
+in 10 minutes, then 30 minutes, then every hour. The project document stores the
+next attempt time and backoff step so restarts and replica changes do not reset
+them. `project_deletion_incomplete` logs once per incomplete attempt, with the
+reason and `nextAttemptAt` when scheduled. A managed Kubernetes cluster whose
+deletion is still retryable keeps its Proxmox pool and network in place. A
+previously `DELETED` project with a schedule and resources left can also resume.
+With no resources left, the sweep retries only document removal.
+
+If only leftovers with no safe deletion path remain (missing provider or binding,
+unsupported resources, or a refusal to delete an unverified legacy cluster or
+database), the sweep keeps the document, logs that operator action is needed,
+and does not try teardown again automatically. Existing migration and Metal
+holds, Vault and provider identity checks, and asynchronous release guards still
+apply. After resolving a blocker, submit the Admin API `DELETE` again to queue a
+pass without waiting for any delay. Retrying an incomplete teardown does not
+run final billing again or send another customer notice.
 
 A concurrent status change between read and write is a `409 CONFLICT` ("The
 project changed meanwhile. Try again") from `SaveIfStatus`. A repeat after the
@@ -541,23 +543,20 @@ new screens. Changes:
   - `dns_ownership` and `cloudIdempotency`: `DeleteMany({"projectId": p.ID})`.
   - Existing orphan rows from earlier deletions are harmless and left alone (invites
     answer `404`).
-- `project.Service.DeleteNowIdempotent` (Admin API only) flags the project as
-  `DeleteNow` does for `ENABLED`, `DISABLED`, `SCHEDULED_FOR_DELETION`,
-  `DELETE_IN_PROGRESS` without a schedule and a `DELETED` one the sweep will not
-  finish, and returns the stored project unchanged (no write, no error) for
-  `DELETE_IN_PROGRESS` with a schedule and for any other `DELETED`. What `DeleteNow`
-  accepts is unchanged, so the customer API and the console keep their `400`;
+- `project.Service.DeleteNowIdempotent` (Admin API only) queues newly accepted
+  deletions, resumes incomplete teardowns on request, and returns the stored project
+  unchanged for work already due or clean teardowns awaiting document removal. What
+  `DeleteNow` accepts is unchanged, so the customer API and the console keep their `400`;
   `cmd/api` wires `DeleteNowIdempotent` for the Admin API as it wires `DeleteNow` for
   the console.
 - `project.Repo.Save` and `SaveIfStatus` no longer write `organizationId` and
   `billingProfileId`. `MoveIfStatus` writes both, for `MoveToOrganization` only;
   `ChangeBillingProfile` writes the profile, for the customer's billing profile change,
   on the condition that the stored `organizationId` is the one that was read.
-- Deletion sweep: `Repo.ScheduledForDeletion` also selects `DELETED` rows whose
-  `scheduledForDeletionAt` is past the grace, and `DeletionJob.deleteProject`
-  on a `DELETED` project only calls `repo.Delete` (no charge, no teardown), and only
-  when `Repo.ResourcesLeft` counts none; a failure leaves it for the next sweep. This
-  finishes the stranded-doc case.
+- Deletion sweep: `Repo.ScheduledForDeletion` selects past-due deletions, including
+  those left `DELETED`. `DeletionJob.deleteProject` removes a `DELETED` document
+  only when `Repo.ResourcesLeft` counts none, and resumes older incomplete teardowns
+  without charging them again. A failed document removal is retried on the next sweep.
 - Admin API: `DELETE` routes in `organizations.go` and `projects.go`;
   `errNoDeletionJob` mapped to `409 PROJECT_DELETION_UNAVAILABLE`.
 - Tests whose `Allow` lists change: `adminapi_test.go`
@@ -567,12 +566,11 @@ new screens. Changes:
 
 ## Migration
 
-No schema, index or document change; new routes and cleanup of rows that
-already exist. A project an older release left `DELETED` is removed by the first
-sweep, unless cloud resources are still on record for it. An installation with the scheduler off answers `409` on project
-delete as it does on the console delete-now; nothing becomes unreachable. The
-project statuses and the job are unchanged, so an in-flight deletion from an
-older release finishes under the same sweep.
+No schema or index migration is required. Retry bookkeeping is added to a
+project document when needed. The sweep can resume an older `DELETED` project
+with a deletion schedule and resources on record; if it has none, the sweep
+finishes removing the document. An installation with the scheduler off still
+answers `409` on project delete as it does on the console delete-now.
 
 ## Tests
 

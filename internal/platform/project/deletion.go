@@ -3,17 +3,26 @@ package project
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"runtime/debug"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 )
 
 // deletion.go runs the executeProjectDeletion cron: projects past their deletion grace window get
-// their cloud resources cascade-deleted, then the project doc is removed. A failure leaves the
-// project DELETE_IN_PROGRESS, so the next sweep retries: part of it may already be gone.
+// their cloud resources cascade-deleted, then the project doc is removed.
+
+type deletionRetry struct {
+	NextAt *time.Time `json:"nextAt,omitempty"`
+	Step   int        `json:"step,omitempty"`
+}
+
+var deletionRetryDelays = [...]time.Duration{10 * time.Minute, 30 * time.Minute, time.Hour}
 
 // ResourceDeleter cascades a project's cloud-resource deletion (per-provider delete). The
 // production impl deletes each CloudResource via the cloud WriteService; tests use a fake.
@@ -140,10 +149,7 @@ func (j *DeletionJob) ExecuteAll(ctx context.Context) (int, error) {
 	}
 }
 
-// deleteProject: ENABLED → skip (deletion was canceled);
-// SCHEDULED_FOR_DELETION → DELETE_IN_PROGRESS; cascade-delete the cloud resources; on success
-// remove the doc; on error stay in progress for the next sweep. DELETED → only remove the doc. Returns whether the
-// project was deleted.
+// deleteProject claims due work, tears down what remains and removes the project only when no resources are left.
 func (j *DeletionJob) deleteProject(ctx context.Context, p *Project) bool {
 	if p.Status == StatusEnabled || p.Status == StatusDisabled {
 		j.log.Debug("project no longer scheduled for deletion (canceled)", "id", p.ID)
@@ -158,19 +164,29 @@ func (j *DeletionJob) deleteProject(ctx context.Context, p *Project) bool {
 		return false
 	}
 	if p.Status == StatusDeleted {
-		// Torn down in an earlier sweep, the document's delete failed. A teardown that left resources ends DELETED too: that
-		// document stays, as the only thing that still says whose they are.
 		left, err := j.repo.ResourcesLeft(ctx, p.ID)
 		if err != nil {
 			j.log.Error("project deletion: count what the teardown left", "id", p.ID, "err", err)
 			return false
 		}
-		if left > 0 {
-			j.log.Error("project deletion: the teardown left resources, the project is kept; delete it again through the Admin API to retry",
-				"alert", "project_deletion_incomplete", "id", p.ID, "resources", left)
+		if left == 0 {
+			return j.removeDoc(ctx, p)
+		}
+		if p.DeletionRetry != nil && p.DeletionRetry.NextAt == nil {
+			return false // the last attempt asked for an operator
+		}
+		if !p.HasServices() {
+			j.recordIncomplete(ctx, p, &incompleteTeardown{left: int(left)}, errors.New("project has no provider bindings"))
 			return false
 		}
-		return j.removeDoc(ctx, p)
+	}
+	if p.Status == StatusDeleted || p.DeletionRetry != nil && p.DeletionRetry.NextAt != nil {
+		if ok, err := j.repo.resumeDeletion(ctx, p, j.now()); err != nil || !ok {
+			if err != nil {
+				j.log.Error("project deletion: resume teardown", "id", p.ID, "err", err)
+			}
+			return false
+		}
 	}
 	if p.Status == StatusScheduledForDeletion {
 		claimed, err := j.repo.claimDeletion(ctx, p)
@@ -188,7 +204,7 @@ func (j *DeletionJob) deleteProject(ctx context.Context, p *Project) bool {
 	// project for the next sweep: deleting first would lose the charge for good. A cycle that needs an
 	// operator (its bill is issued already) is the one failure that cannot clear by itself, so it is
 	// logged for reconciliation and the deletion goes on.
-	if j.finalCharge != nil {
+	if j.finalCharge != nil && p.DeletionRetry == nil {
 		if err := j.finalCharge(ctx, p); err != nil {
 			if !errors.Is(err, pricing.ErrChargeReconciliation) {
 				j.log.Error("project deletion: final charge failed, retrying on the next sweep", "id", p.ID, "err", err)
@@ -198,14 +214,57 @@ func (j *DeletionJob) deleteProject(ctx context.Context, p *Project) bool {
 				"alert", "project_final_charge_unbilled", "id", p.ID, "billingStoppedAt", p.BillingStoppedAt, "err", err)
 		}
 	}
-	if err := j.deleter.DeleteProjectResources(ctx, p.ID); errors.Is(err, errRegistryDraining) || errors.Is(err, errVaultRemoving) || errors.Is(err, errNetworkBusy) {
-		j.log.Info("project deletion: waits for the next sweep", "id", p.ID, "reason", err)
-		return false
-	} else if err != nil {
-		j.log.Error("project deletion: cascade cloud delete failed, retrying on the next sweep", "id", p.ID, "err", err)
+	if err := j.deleter.DeleteProjectResources(ctx, p.ID); err != nil {
+		var incomplete *incompleteTeardown
+		switch {
+		case errors.As(err, &incomplete), p.DeletionRetry != nil:
+			j.recordIncomplete(ctx, p, incomplete, err)
+		case errors.Is(err, errRegistryDraining) || errors.Is(err, errVaultRemoving) || errors.Is(err, errNetworkBusy):
+			j.log.Info("project deletion: waits for the next sweep", "id", p.ID, "reason", err)
+		default:
+			j.log.Error("project deletion: cascade cloud delete failed, retrying on the next sweep", "id", p.ID, "err", err)
+		}
 		return false
 	}
 	return j.removeDoc(ctx, p)
+}
+
+func (j *DeletionJob) recordIncomplete(ctx context.Context, p *Project, incomplete *incompleteTeardown, cause error) {
+	status := StatusDeleted // manual-only remnants: teardown has already marked the project
+	retry := deletionRetry{}
+	if p.DeletionRetry != nil {
+		retry.Step = p.DeletionRetry.Step
+	}
+	if incomplete == nil || incomplete.retry {
+		status = StatusDeleteInProgress
+		step := min(max(retry.Step, 0), len(deletionRetryDelays)-1)
+		next := j.now().Add(deletionRetryDelays[step])
+		retry.NextAt = &next
+		retry.Step = min(step+1, len(deletionRetryDelays)-1)
+	}
+	ok, err := j.repo.col.SetFieldsOne(ctx, pgdoc.M{"_id": p.ID, "status": status}, pgdoc.M{"deletionRetry": retry}, nil)
+	if err != nil {
+		j.log.Error("project deletion: record incomplete teardown", "id", p.ID, "err", err)
+		return
+	}
+	if !ok {
+		return
+	}
+	// A Kubernetes error body can echo credentials. Keep the status, not the body.
+	var apiErr *kamajik8s.APIError
+	if errors.As(cause, &apiErr) {
+		cause = fmt.Errorf("kubernetes api: %d", apiErr.Status)
+	}
+	attrs := []slog.Attr{slog.String("alert", "project_deletion_incomplete"), slog.String("id", p.ID), slog.Any("err", cause)}
+	if incomplete != nil {
+		attrs = append(attrs, slog.Int("resources", incomplete.left))
+	}
+	msg := "project deletion: teardown incomplete; no automatic retry, resolve the blocker and retry through the Admin API"
+	if retry.NextAt != nil {
+		msg = "project deletion: teardown incomplete; automatic retry scheduled"
+		attrs = append(attrs, slog.Time("nextAttemptAt", *retry.NextAt))
+	}
+	j.log.LogAttrs(ctx, slog.LevelError, msg, attrs...)
 }
 
 func (j *DeletionJob) removeDoc(ctx context.Context, p *Project) bool {

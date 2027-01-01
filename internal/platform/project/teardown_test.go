@@ -42,7 +42,7 @@ func TestSortCloudResourcesForDeletionPutsServerBeforeBootVolume(t *testing.T) {
 	}
 }
 
-// A pass that needs a re-run must stay where the deletion job looks: DELETED is never looked at again.
+// A pass with retryable work stays in progress and keeps its deletion schedule.
 func TestTeardownOutcome(t *testing.T) {
 	past := time.Now().UTC().Add(-time.Hour)
 	p := &Project{Status: StatusDeleteInProgress}

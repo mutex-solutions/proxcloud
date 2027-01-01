@@ -73,6 +73,8 @@ type Project struct {
 	// members, who read it with its usage (GET /project/{id}/quota-usage).
 	FunctionQuota          map[string]any `json:"functionQuota,omitempty"`
 	ScheduledForDeletionAt *time.Time     `json:"scheduledForDeletionAt,omitempty"`
+	// DeletionRetry is internal. Once teardown has left resources, retries do not run final billing again.
+	DeletionRetry *deletionRetry `json:"deletionRetry,omitempty"`
 	// StatusBeforeDeletion is the status a cancelled deletion restores. DisabledByOperator marks a DISABLED an operator set,
 	// which a billing resume must not lift. Both stay on the stored doc; MarshalJSON leaves them out of API answers.
 	StatusBeforeDeletion string `json:"statusBeforeDeletion,omitempty"`
