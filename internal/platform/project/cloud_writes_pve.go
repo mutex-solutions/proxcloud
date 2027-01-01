@@ -2382,6 +2382,9 @@ func sshFingerprint(pubKey string) string {
 // consoleTermUser is the console token's metadata key for the user a serial session opens with.
 const consoleTermUser = "termUser"
 
+// consoleSub is the console token's metadata key for the person it was given to (consoleAllowed).
+const consoleSub = "sub"
+
 // emitPVEConsole mints the console token for a PVE vncwebsocket/termproxy backend.
 // The proxy dials it with the provider's API-token header + pinned TLS; a VNC response carries the VNC ticket as
 // `password` — noVNC must present it as the RFB credential. A serial response carries neither: the proxy opens it.
@@ -2390,7 +2393,7 @@ func (h *Handler) emitPVEConsole(w http.ResponseWriter, r *http.Request, u *user
 		h.fail(w, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "console not configured"))
 		return
 	}
-	meta := map[string]string{"consoleUrl": backendURL}
+	meta := map[string]string{"consoleUrl": backendURL, consoleSub: u.Sub}
 	if kind == "serial" {
 		// termproxy opens with "<user>:<ticket>". The user is the platform's PVE token, so the proxy sends that line
 		// and the tenant never sees it (cloudConsoleProxy).

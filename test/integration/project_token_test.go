@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"regexp"
@@ -112,7 +113,9 @@ func TestProjectTokenLifecycle(t *testing.T) {
 	r.Use(a.Enforce)
 	affiliate.NewHandler(affiliate.NewRepo(f.db), f.projSvc, f.orgSvc, f.billing, user.NewRepo(f.db)).Routes(f.router)
 	stream := sse.NewHandler(sse.NewPool())
-	stream.SetMembership(func(sub, id string) (bool, error) { return f.projSvc.IsProjectMember(ctx, id, sub) })
+	stream.SetMembership(func(ctx context.Context, sub, id string) (bool, error) {
+		return f.projSvc.IsProjectMember(ctx, id, sub)
+	})
 	stream.Routes(f.router)
 	r.Mount("/api/v1", f.router)
 	call := func(tok issued, method, path, body string, want int) string {

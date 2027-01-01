@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/go-jose/go-jose/v4"
+
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // A credential that is issued from a sign-in must not outlive it, so the request context has the verified expiry.
@@ -42,5 +45,13 @@ func TestSignInExpiry(t *testing.T) {
 	r.Header.Set("Authorization", "Bearer "+raw)
 	if rc, ok := a.authenticate(r); !ok || !rc.SignInExpiry.Equal(end) {
 		t.Fatalf("signed in %v, %+v", ok, rc)
+	}
+	// An open stream asks with the same request: the token is good until the guard refuses the session.
+	if !a.Accepts(r) {
+		t.Fatal("a good token is not accepted")
+	}
+	a.SetGuard(func(context.Context, *httpx.RequestContext) string { return "refused" })
+	if a.Accepts(r) {
+		t.Fatal("a refused session is accepted")
 	}
 }

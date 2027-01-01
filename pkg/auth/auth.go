@@ -171,6 +171,13 @@ func (a *Authenticator) Enforce(next http.Handler) http.Handler {
 	})
 }
 
+// Accepts reports whether the credential of r is good now: not expired, not deleted, not refused by the guard. A long
+// answer that Enforce let in asks it while it is open. A project token is never accepted here, as it opens no such answer.
+func (a *Authenticator) Accepts(r *http.Request) bool {
+	rc, ok := a.authenticate(r)
+	return ok && a.refusal(r, rc) == ""
+}
+
 // routed reports whether the chi router that runs this middleware has a route for the request's path under any
 // method, so a client that probes a path no route serves is told 404, as it is with a credential, and not asked to
 // sign in. Without a chi router around the middleware every path counts as routed (401 as before).

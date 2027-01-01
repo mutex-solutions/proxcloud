@@ -18,6 +18,7 @@ type RequestContext struct {
 	FamilyName    string
 	Issuer        string
 	SignInExpiry  time.Time     `json:"-"` // verified OIDC expiry; zero for other credentials
+	KeyExpiry     time.Time     `json:"-"` // verified end of a client API token (PAT); zero for one without an end and for other credentials
 	Azp           string        // authorized party (token azp claim) — gates the admin realm/client
 	Audience      []string      // token aud claim; only /mcp reads it (internal/platform/mcp)
 	SigV4KeyID    string        // set when the request authenticated via AWS SigV4 (hmac_keys) — Admin API

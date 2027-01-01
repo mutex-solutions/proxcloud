@@ -830,7 +830,7 @@ Each domain registers its own `Routes()` under `/api/v1` (see `AppRouter` in
 | `catalog` | Cloud catalog (flavor categories, image groups) |
 | `order` / `project-invites` | Orders and project invitations |
 | `admin/**` | Operator console surface (permission-gated) |
-| `streaming` | SSE real-time event stream (`/events/{projectId}`); at most 20 open streams per user on one API pod, then `429` |
+| `streaming` | SSE real-time event stream (`/events/{projectId}`); at most 20 open streams per user on one API pod, then `429`. The server asks for the membership again while a stream is open (before an event when the last answer is more than 5 seconds old, and at each heartbeat, every 15 seconds) and ends the stream of somebody who may no longer open it. A stream also ends at the moment the access token or the API token that opened it expires, and when that API token is deleted: open a new one with a fresh token, and stop on `401` or `403`. While the membership cannot be read, nothing is sent |
 | `callbacks` | Payment confirmations of the console (customer bearer) and the Web SSO callback (public) |
 
 `GET /api/v1/organizations/{id}/audit` and `/audit/export` under the same organization require membership and

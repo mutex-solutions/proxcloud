@@ -639,8 +639,8 @@ func run() error {
 	// Gate stream subscription on real project membership: a user may only subscribe to a project's
 	// stream if they are a member of that project (memberships.sub == user) who still belongs to
 	// the project's organization (org members are propagated as project memberships on create).
-	sseH.SetMembership(func(userID, projectID string) (bool, error) {
-		return projectSvc.IsProjectMember(context.Background(), projectID, userID)
+	sseH.SetMembership(func(ctx context.Context, userID, projectID string) (bool, error) {
+		return projectSvc.IsProjectMember(ctx, projectID, userID)
 	})
 
 	// bearer tokens fail closed (401) and unauthenticated protected paths 401.
@@ -649,6 +649,7 @@ func run() error {
 	// boots, and a realm that failed discovery once would otherwise reject its
 	// tokens until a restart.
 	authn := auth.New(log)
+	sseH.SetAccepted(authn.Accepts)
 	go oidc.DiscoverUntilFound(ctx, cfg, log, func(realms []oidc.Realm) {
 		ar := make([]auth.Realm, 0, len(realms))
 		for _, r := range realms {

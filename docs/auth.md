@@ -386,7 +386,7 @@ list of projects (`project.Service.ListForSub`) selects by the same rule of who 
 its query, nobody gives a role with more than their own (`rbac.Covers`), and `org.Service` lets
 only an `OWNER` delete an organization, whatever a custom role holds. So `organization:delete` is
 not among the permissions a custom role can be given (`rbac.OwnerOnly`); a role that got it before
-v0.20.0 keeps it without effect, as `*` and `organization:*` do. Nothing is cached: a right that is taken away is gone at the next request. Two things
+v0.20.0 keeps it without effect, as `*` and `organization:*` do. Nothing is cached: a right that is taken away is gone at the next request, and an open event stream or server console ends within seconds. Two things
 follow:
 
 - **A refusal says what is missing.** The `403` carries the permission, the place and the caller's
@@ -803,7 +803,7 @@ vary by auth), but no credential is required.
 | `/api/v1/auth/` | Login / auth callbacks (owned by the IdP flow, not bearer-protected) |
 | `/api/v1/download/` | Signed download links (the token in the URL is the auth) |
 | `/api/v1/nocloud/` | Server seeds for cloud-init (the per-VM seed token in the URL is the auth) |
-| `/api/v1/console/` | VNC console WebSocket proxy (the console token is the auth) |
+| `/api/v1/console/` | VNC and serial console WebSocket proxy (the console token is the auth). The token is for the person who asked for it: without the permission to open a console it answers `404`, and an open console is closed within about 20 seconds after they lose it, and when the permission cannot be checked |
 | `/api/v1/callbacks/auth/` | Web SSO callback (not configured, answers `501`). The payment confirmations under `/api/v1/callbacks/payment/` need the customer's bearer |
 | `/api/v1/admin/onboarding/` | Onboarding **status** read (the setup mutations are not exposed) |
 | `/api/v1/internal/sandboxes/` | sandbox-proxy's wake call (a sandbox provider's `proxyWakeToken` is the auth) |
