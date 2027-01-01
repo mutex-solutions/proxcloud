@@ -27,8 +27,9 @@
         program_url: "https://get.helm.sh/helm-{{ pc_ver.helm }}-linux-amd64.tar.gz"
         program_sha256: "{{ pc_ver.helm_sha256 }}"
         program_unpack: tar -xzf download --strip-components=1 linux-amd64/helm
+    # The chart is pushed last: where it is, the images are too. A run that ended before it pushes everything again.
     - name: Is this tag pushed already
-      ansible.builtin.uri: {url: "http://{{ pc_local_registry }}/v2/proxcloud-admin/manifests/{{ pc_build_tag }}", status_code: [200, 404], headers: {Accept: "application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json"}}
+      ansible.builtin.uri: {url: "http://{{ pc_local_registry }}/v2/charts/proxcloud/manifests/{{ pc_chart_version }}", status_code: [200, 404], headers: {Accept: "application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json"}}
       register: pc_pushed
       retries: 10
       delay: 5
@@ -93,7 +94,8 @@
       loop: "{{ names }}"
     - name: Copy the chart
       ansible.builtin.copy: {src: "{{ work }}/proxcloud-{{ pc_chart_version }}.tgz", dest: "{{ tmp }}/chart.tgz", mode: "0600"}
-    # The registry takes a push on the loopback of its pod only (templates/registry.yml.j2).
+    # The registry takes a push on the loopback of its pod only (templates/registry.yml.j2). The chart stays last: the first
+    # play takes it as the proof that the images are there.
     - name: Push the images and the chart
       ansible.builtin.shell: |
         set -eu

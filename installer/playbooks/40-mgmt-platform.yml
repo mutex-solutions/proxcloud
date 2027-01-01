@@ -345,9 +345,7 @@
       until: pc_api_up is succeeded
     - name: Wait for the consoles and Keycloak
       ansible.builtin.shell: |
-        {% if pc_stage40_mode in ['database', 'on', 'true'] %}
         set -eu
-        {% endif %}
         k3s kubectl -n {{ ns }} rollout status deploy/proxcloud-ui --timeout=30s
         k3s kubectl -n {{ ns }} rollout status deploy/proxcloud-admin --timeout=30s
         k3s kubectl -n {{ ns }} rollout status statefulset/proxcloud-keycloak --timeout=30s

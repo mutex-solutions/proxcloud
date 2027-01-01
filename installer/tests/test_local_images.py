@@ -42,6 +42,14 @@ class LocalRegistryTests(unittest.TestCase):
         docs = (PLAYBOOKS / "templates/registry.yml.j2").read_text()
         self.assertRegex(docs, r"image: docker\.io/library/registry:[\d.]+@sha256:[0-9a-f]{64}\s")
 
+    def test_a_push_that_ended_before_the_chart_is_made_again(self):
+        registry, _, push = yaml.safe_load((PLAYBOOKS / "35-local-images.yml").read_text())
+        look = next(t for t in registry["tasks"] if t["name"] == "Is this tag pushed already")["ansible.builtin.uri"]["url"]
+        self.assertEqual(look, "http://{{ pc_local_registry }}/v2/charts/proxcloud/manifests/{{ pc_chart_version }}")
+        run = next(t for t in push["tasks"] if t["name"] == "Push the images and the chart")["ansible.builtin.shell"]
+        self.assertTrue(run.startswith("set -eu\n"))
+        self.assertLess(run.index("\ndone\n"), run.index("helm push "))  # last, so it proves that the images are there
+
 
 class BrokerDecisionTests(unittest.TestCase):
     """Stage 40 wants the decision about RabbitMQ from a site that has or had one, and from no other."""

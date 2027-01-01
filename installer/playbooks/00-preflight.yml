@@ -31,6 +31,17 @@
         fail_msg: proxcloud.mgmt.ntp_servers is a list of host names or IP addresses.
         quiet: true
 
+    # The registry of stage 35 listens on the loopback of the one server its pod runs on.
+    - name: Refuse local builds on several management servers
+      ansible.builtin.assert:
+        that: >-
+          not pc.images.build or
+          [groups['mgmt'] | default([]) | length, pc.mgmt.vm.servers if pc.mgmt.placement == 'pve-vm' else 0] | max <= 1
+        fail_msg: >-
+          proxcloud.images.build works with one management server only: the others cannot pull the images it builds.
+          Set proxcloud.images.build: false to use the published release (docs/install.md, Options).
+        quiet: true
+
     - name: Validate the management HA mode
       vars:
         problem: "{{ pc.mgmt | pc_mgmt_ha_check(groups['mgmt'] | default([]), hostvars) }}"

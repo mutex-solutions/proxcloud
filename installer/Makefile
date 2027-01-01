@@ -39,8 +39,9 @@ add-node: deps        ; $(PLAYBOOK) playbooks/mgmt-hosts.yml playbooks/mgmt-prob
 remove-node: deps     ; $(PLAYBOOK) playbooks/71-remove-node.yml -e pc_node=$(NODE) $(ARGS)
 # Add the new servers to the inventory group `mgmt` (ssh) or raise mgmt.servers (pve-vm), then:
 mgmt-scale: deps      ; $(PLAYBOOK) playbooks/00-preflight.yml playbooks/25-mgmt-vms.yml playbooks/30-mgmt-cluster.yml $(ARGS) -e pc_mgmt_join=true
-rustfs-upgrade: deps  ; $(PLAYBOOK) playbooks/46-rustfs-upgrade.yml $(if $(VERSION),-e pc_rustfs_version=$(VERSION)) $(ARGS)
-rustfs-rollback: deps ; $(PLAYBOOK) playbooks/46-rustfs-upgrade.yml -e pc_rustfs_rollback=true $(ARGS)
+# One at a time: a second run of the same site waits for the first one (the play locks the VM against other installer hosts).
+rustfs-upgrade: deps  ; flock $(abspath $(INVENTORY))/. env $(PLAYBOOK) playbooks/46-rustfs-upgrade.yml $(if $(VERSION),-e pc_rustfs_version=$(VERSION)) $(ARGS)
+rustfs-rollback: deps ; flock $(abspath $(INVENTORY))/. env $(PLAYBOOK) playbooks/46-rustfs-upgrade.yml -e pc_rustfs_rollback=true $(ARGS)
 # mode=split: a new secret for cnpg-backups-svc, once no database holds its key any more (docs/install.md).
 backup-key: deps      ; $(PLAYBOOK) playbooks/mgmt-hosts.yml playbooks/mgmt-probe.yml playbooks/47-backup-key.yml $(ARGS)
 # mode=split with mgmt.ha: make gateway-move TO=vip|first [CHECK=<cluster id>] (ha-inventory.md).

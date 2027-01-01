@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline management preflight, inventory election, bootstrap, and k3s unit migration."""
+"""Offline management preflight, inventory election, bootstrap, k3s unit migration, and the upgrade of the RustFS VM."""
 import hashlib
 import json
 import os
@@ -11,10 +11,13 @@ import sys
 import tempfile
 import threading
 import unittest
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import yaml
+from ansible.parsing.dataloader import DataLoader
+from ansible.template import Templar
 
 from test_programs import INSTALLER, PLAYBOOKS, script
 
@@ -268,6 +271,20 @@ class Preflight(unittest.TestCase):
                 result = ansible(d, {'a': {'ansible_connection': 'local'}}, [probe])
                 self.assertIn('SYNCED=' + str(answer == 'yes'), result.stdout, result.stderr)
 
+    def test_local_builds_need_a_single_server(self):
+        stage = DataLoader().load_from_file(str(PLAYBOOKS / '00-preflight.yml'))[0]
+        check = next(t for t in stage['tasks'] if t['name'] == 'Refuse local builds on several management servers')['ansible.builtin.assert']
+        self.assertIn('images.build: false', check['fail_msg'])
+        for placement, hosts, servers, build, allowed in [
+                ('ssh', 3, 1, True, False), ('pve-vm', 0, 3, True, False), ('pve-vm', 1, 3, True, False),  # the last one grows
+                ('ssh', 1, 1, True, True), ('ssh', 1, 3, True, True), ('pve-vm', 0, 1, True, True),
+                ('ssh', 3, 1, False, True), ('pve-vm', 0, 3, False, True)]:
+            with self.subTest(placement=placement, hosts=hosts, servers=servers, build=build):
+                t = Templar(loader=DataLoader(), variables={
+                    'groups': {'mgmt': ['m%d' % i for i in range(hosts)]} if hosts else {},
+                    'pc': {'images': {'build': build}, 'mgmt': {'placement': placement, 'vm': {'servers': servers}}}})
+                self.assertIs(t.template(check['that'] if '{{' in check['that'] else '{{ ' + check['that'] + ' }}'), allowed)
+
     def test_off_warns_and_on_refuses(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
@@ -490,6 +507,139 @@ class ServicesKubeconfig(unittest.TestCase):
             text = (PLAYBOOKS / stage).read_text()
             self.assertLess(0, text.find('include_tasks: tasks/services-kubeconfig.yml'))
             self.assertLess(text.find('include_tasks: tasks/services-kubeconfig.yml'), text.index(use), stage)
+
+
+class RustFSUpgrade(unittest.TestCase):
+    """The real plays of stage 46 against a Proxmox of this test, with the programs of the VM in a directory."""
+
+    def setUp(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        d = Path(tmp)
+        log = d / 'log'
+
+        class PVE(BaseHTTPRequestHandler):
+            def answer(self, data):
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(json.dumps({'data': data}).encode())
+
+            def do_GET(self):
+                self.answer([{'name': 'pc-rustfs-upgrade'}] if self.path.endswith('/snapshot') else {'status': 'stopped', 'exitstatus': 'OK'})
+
+            def do_POST(self):
+                with log.open('a') as f:
+                    f.write(self.command + ' ' + self.path.removeprefix('/nodes/pve1/qemu/9020/') + '\n')
+                self.answer('UPID:pve1:1')
+
+            do_DELETE = do_POST
+
+            def log_message(self, *args):
+                pass
+
+        text = json.dumps(yaml.safe_load((PLAYBOOKS / '46-rustfs-upgrade.yml').read_text())[1:])
+        for old, new in (('/usr/local/bin/', tmp + '/bin/'), ('/run/pc-', tmp + '/pc-'), ('tasks/pve-wait', str(PLAYBOOKS) + '/tasks/pve-wait')):
+            text = text.replace(old, new)
+        plays = json.loads(text)
+
+        def walk(tasks):
+            for task in tasks:
+                walk(task.get('block', []))
+                if unit := task.pop('ansible.builtin.systemd_service', None):
+                    task['ansible.builtin.shell'] = 'echo %s >> %s' % (unit['state'], log)
+                if task.pop('ansible.builtin.wait_for', None):
+                    task['ansible.builtin.command'] = 'test ! -e %s/broken' % tmp
+        for play in plays:
+            walk(play['tasks'])
+            play['tasks'] = [t for t in play['tasks'] if 'ansible.builtin.script' not in t]
+        vm = {'hosts': 'localhost', 'gather_facts': False, 'tasks': [{'ansible.builtin.add_host': {
+            'name': 'pc-rustfs', 'groups': 'rustfs', 'ansible_connection': 'local', 'ansible_become': False}}]}
+        (d / 'bin').mkdir()
+        script(d / 'bin/rustfs', 'echo rustfs 1.0.3\n')
+        with zipfile.ZipFile(d / 'release.zip', 'w') as z:
+            z.writestr('rustfs', '#!/bin/sh\necho rustfs 1.0.4\n')
+        digest = hashlib.sha256((d / 'release.zip').read_bytes()).hexdigest()
+        script(d / 'curl', 'while [ "$1" != -fsSLo ]; do shift; done\ncd "$(dirname "$0")"\n[ ! -e offline ] || exit 22\n'
+               # With "overlap", two runs that both read the old version: the second gets its archive after the first has ended.
+               'n=0\nif [ -e overlap ] && mkdir first 2>/dev/null; then while [ ! -e second ] && [ $((n += 1)) -lt 100 ]; do sleep .1; done\n'
+               'elif [ -e overlap ]; then touch second; until grep -q started log || [ $((n += 1)) -ge 300 ]; do sleep .1; done; fi\n'
+               'cp release.zip "$OLDPWD/$2"\n')
+        script(d / 'unzip', 'exec python3 -m zipfile -e "$2" .\n')
+        (d / 'bin/rustfs.new').mkdir()  # not of this play
+        (d / 'bin/rustfs.new/mine').touch()
+        server = ThreadingHTTPServer(('127.0.0.1', 0), PVE)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        def run(works, **more):
+            log.write_text('')
+            result = ansible(d, {}, [vm, *plays], pc_pve_uri={}, pc_api='http://127.0.0.1:%d' % server.server_port, pc_nodes=['pve1'],
+                             pc_site_dir=tmp, pc={'object_store': {'vm': {'node': '', 'vmid': 9020}}},
+                             pc_ver={'rustfs': '1.0.4', 'rustfs_sha256': {'1.0.4': digest, '1.0.5': '0' * 64, '1.0.4-rc.2': digest}}, **more)
+            self.assertEqual(result.returncode == 0, works, result.stdout + result.stderr)
+            return log.read_text().splitlines(), subprocess.check_output([d / 'bin/rustfs'], text=True).split()[1]
+        self.d, self.log, self.vm, self.plays, self.ansible = d, log, vm, plays, run
+
+    def test_nothing_stops_before_the_download_and_a_retry_keeps_the_snapshot(self):
+        d, run = self.d, self.ansible
+        (d / 'offline').touch()
+        self.assertEqual(run(False), ([], '1.0.3'))
+        (d / 'offline').unlink()
+        self.assertEqual(run(False, pc_rustfs_version='1.0.5'), ([], '1.0.3'))  # not the pinned archive
+        self.assertEqual(run(False, pc_rustfs_version='1.0.6'), ([], '1.0.3'))  # no digest in versions.yml
+        lock = d / 'pc-rustfs-upgrade'
+        self.assertFalse(lock.is_symlink())
+        lock.symlink_to('other:/site')  # a run from another installer host
+        for rollback in (False, True):
+            self.assertEqual(run(False, pc_rustfs_rollback=rollback), ([], '1.0.3'))
+            self.assertEqual(os.readlink(lock), 'other:/site')
+        lock.unlink()
+        lock.symlink_to('%s:%s' % (os.uname().nodename, d))  # left by a run from here that was cut off
+        self.assertEqual(run(False, pc_rustfs_version='1.0.4-rc.2'), ([], '1.0.3'))  # the archive holds another version
+        self.assertEqual(sorted(p.name for p in (d / 'bin').iterdir()), ['rustfs', 'rustfs.new'])
+        script(d / 'bin/rustfs', 'echo rustfs 1.0.4-rc.1\n')  # not the wanted version, which its name contains
+        (d / 'broken').touch()
+        self.assertEqual(run(False), (['stopped', 'DELETE snapshot/pc-rustfs-upgrade', 'POST snapshot', 'started'], '1.0.4'))
+        self.assertEqual(run(False), (['started'], '1.0.4'))
+        (d / 'broken').unlink()
+        self.assertEqual(run(True), (['started'], '1.0.4'))
+        self.assertEqual(sorted(p.name for p in (d / 'bin').iterdir()), ['rustfs', 'rustfs.new'])
+        self.assertTrue((d / 'bin/rustfs.new/mine').exists())
+        self.assertFalse(lock.is_symlink())
+
+    def test_two_upgrades_at_the_same_time_take_one_snapshot(self):
+        d, log, tmp = self.d, self.log, str(self.d)
+        script(d / 'bin/rustfs', 'echo rustfs 1.0.4\n')
+        self.ansible(True)  # writes the files that the two runs of `make` use
+        script(d / 'bin/rustfs', 'echo rustfs 1.0.3\n')
+        log.write_text('')
+        (d / 'overlap').touch()
+        playbook = Path(sys.executable).with_name('ansible-playbook')
+        script(d / 'playbook', 'exec "%s" -i "%s/hosts.yml" -e "@%s/vars.yml" "%s/test.yml"\n' % (playbook, tmp, tmp, tmp))
+        runs = [subprocess.Popen(['make', '-s', '-C', str(INSTALLER), '-o', str(playbook), 'VENV=' + str(playbook.parents[1]), 'INVENTORY=' + tmp,
+                                  'PLAYBOOK=ANSIBLE_CONFIG=%s/ansible.cfg %s/playbook' % (INSTALLER, tmp), 'rustfs-upgrade'], stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True, env=dict(os.environ, PATH=tmp + ':' + os.environ['PATH'])) for _ in range(2)]
+        for one in runs:
+            out = one.communicate(timeout=100)[0]
+            self.assertEqual(one.returncode, 0, out)
+        self.assertEqual(log.read_text().splitlines(), ['stopped', 'DELETE snapshot/pc-rustfs-upgrade', 'POST snapshot', 'started', 'started'])
+
+    def test_a_vm_that_does_not_answer_is_rolled_back_and_not_upgraded(self):
+        run, vm, plays = self.ansible, self.vm, self.plays
+        self.assertEqual(run(True, pc_rustfs_rollback=True)[0], ['POST snapshot/pc-rustfs-upgrade/rollback', 'started'])
+        vm['tasks'][0]['ansible.builtin.add_host'].update(ansible_connection='ssh', ansible_host='127.0.0.1', ansible_port=1)
+        del plays[2:]
+        self.assertEqual(run(True, pc_rustfs_rollback=True)[0], ['POST snapshot/pc-rustfs-upgrade/rollback'])
+        self.assertEqual(run(False)[0], [])
+
+    def test_the_install_compares_the_whole_version(self):
+        plays = DataLoader().load_from_file(str(PLAYBOOKS / '45-object-store.yml'))
+        when = next(t for p in plays for t in p['tasks'] if t['name'] == 'Install the pinned binary')['when']
+        for have, installs in (('', True), ('rustfs 1.0.4-rc.1\nbuild time   : x', True), ('rustfs 1.0.4\nbuild time   : x', False)):
+            t = Templar(loader=DataLoader(), variables={'version': '1.0.4', 'pc_rustfs_have': {'stdout': have}})
+            self.assertIs(t.template('{{ ' + when + ' }}'), installs, have)
 
 
 class Config(unittest.TestCase):
