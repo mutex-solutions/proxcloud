@@ -20,6 +20,10 @@
 {{- if and (hasKey $monitor "enabled") (not (kindIs "bool" $monitor.enabled)) -}}
 {{- fail "api.metrics.serviceMonitor.enabled must be a boolean" -}}
 {{- end -}}
+{{- $rule := $metrics.prometheusRule | default dict -}}
+{{- if and (hasKey $rule "enabled") (not (kindIs "bool" $rule.enabled)) -}}
+{{- fail "api.metrics.prometheusRule.enabled must be a boolean" -}}
+{{- end -}}
 {{- $name := printf "%s-metrics" (include "proxcloud.fullname" . | trunc 55 | trimSuffix "-") -}}
 apiVersion: v1
 kind: Service
@@ -81,5 +85,20 @@ spec:
       {{- else }}
       scheme: http
       {{- end }}
+      # The names that the alerts and the dashboard use, as in deploy/monitoring/scrape.yaml.
+      relabelings:
+        - {targetLabel: job, replacement: proxcloud-api}
+        - {targetLabel: site, replacement: {{ .Release.Namespace | quote }}}
+{{- end }}
+{{- if $rule.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- merge (include "proxcloud.labels" . | fromYaml) ($rule.labels | default dict) | toYaml | nindent 4 }}
+spec:
+  {{- .Files.Get "files/monitoring/alerts.yaml" | nindent 2 }}
 {{- end }}
 {{- end }}

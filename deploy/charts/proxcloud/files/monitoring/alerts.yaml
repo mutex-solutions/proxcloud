@@ -1,0 +1,98 @@
+# Alerts of the portal for the operator's Prometheus (docs/monitoring.md, "Alerts"). Plain Prometheus rules: name the file
+# under `rule_files`, or set api.metrics.prometheusRule.enabled in the chart, which renders it unchanged.
+# The label `site` keeps portals apart that one Prometheus watches; without it everything is one site.
+# Every replica reports the same facts of the database, so these rules take `max`; counters of a replica are summed.
+groups:
+  - name: proxcloud
+    rules:
+      # Targets without the series (down, refused, over the sample limit), or no target at all.
+      - alert: ProxCloudAbsent
+        expr: |-
+          group by (site) (up{job="proxcloud-api"}) unless group by (site) (proxcloud_build_info{job="proxcloud-api"})
+          or absent(up{job="proxcloud-api"})
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "No API replica of the portal reports metrics. All other ProxCloud alerts are blind."
+          runbook: "Open the console first: if it does not answer, look at the API containers and their logs. If it does, read the error of the job proxcloud-api on the Targets page of Prometheus: 401 is the token, a timeout the network, a TLS error the certificate."
+
+      - alert: ProxCloudHighErrorRate
+        expr: |-
+          sum by (site) (rate(proxcloud_http_requests_total{via="http",status="5xx"}[5m]))
+            / sum by (site) (rate(proxcloud_http_requests_total{via="http"}[5m])) > 0.05
+          and sum by (site) (rate(proxcloud_http_requests_total{via="http"}[5m])) > 1
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the API requests fail with a server error."
+          runbook: "Find the route with the most 5xx on the dashboard, then the requests of that path with a status of 500 or more in the API log."
+
+      # The probe has its own connection: a full pool is not reported here. An absent series is not a failed probe.
+      - alert: ProxCloudDatabaseDown
+        expr: max by (site) (proxcloud_db_up) == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "No API replica can open a connection to the primary database."
+          runbook: "Look at the primary PostgreSQL first: is it running, has it a free connection and disk space. Then check the network between the API and the database."
+
+      - alert: ProxCloudDatabasePoolFull
+        expr: proxcloud_db_pool_connections{state="used"} / ignoring (state) proxcloud_db_pool_connections{state="max"} > 0.9
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "The API replica {{ $labels.instance }} uses {{ $value | humanizePercentage }} of its database connections."
+          runbook: "Look for long queries and waits for locks of this replica in pg_stat_activity. Raise the size of the pool only when there are none."
+
+      # A charge skips what was not sampled for 30 minutes, and that time is never billed. Warn and call before that.
+      - alert: ProxCloudMeteringStale
+        expr: |-
+          time() - max by (site, provider_id) (proxcloud_provider_metering_clock_timestamp_seconds) > 900
+          or time() - max by (site, provider_id) (proxcloud_provider_unproved_oldest_timestamp_seconds) > 900
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "The servers of provider {{ $labels.provider_id }}, or of one of its projects, were not metered for {{ $value | humanizeDuration }}. After 30 minutes they are no longer billed."
+          runbook: "Open the provider in the operator console: it names the projects that wait and the cause. Then check that the API reaches Proxmox, and that the job pveStateSync runs."
+      - alert: ProxCloudMeteringStale
+        expr: |-
+          time() - max by (site, provider_id) (proxcloud_provider_metering_clock_timestamp_seconds) > 1500
+          or time() - max by (site, provider_id) (proxcloud_provider_unproved_oldest_timestamp_seconds) > 1500
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "The servers of provider {{ $labels.provider_id }}, or of one of its projects, were not metered for {{ $value | humanizeDuration }}. After 30 minutes they are no longer billed."
+          runbook: "Open the provider in the operator console: it names the projects that wait and the cause. Then check that the API reaches Proxmox, and that the job pveStateSync runs."
+
+      # The last run is the newest of all replicas, and stays known for 10 minutes after the replica that did it is gone.
+      # A site that starts has as long for its first run. Without the scheduler there is no such series and no alert.
+      - alert: ProxCloudChargeNotRunning
+        expr: |-
+          (
+            time() - max by (site) (max_over_time(proxcloud_scheduled_task_last_run_timestamp_seconds{task="minutelyCharge"}[10m])) > 600
+            and on (site)
+            time() - min by (site) (process_start_time_seconds
+              and on (site, job, instance) proxcloud_scheduled_task_last_run_timestamp_seconds{task="minutelyCharge"}) > 600
+          )
+          or sum by (site) (increase(proxcloud_charge_dispatch_failures_total{unit="minute"}[10m])) >= 5
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "The portal does not charge: the charge of each minute does not run, or cannot hand over its work."
+          runbook: "Look for \"charge job\" and \"scheduled job\" in the log of every API replica. Then check the database, which holds the lock of the job and its queue, or the external rating service."
+
+      - alert: ProxCloudBillingJobsDead
+        expr: max by (site) (proxcloud_billing_jobs_dead) > 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $value }} charge jobs gave up. They hold back the invoices of their customers."
+          runbook: "Read the error of each dead job with the status command of the durable jobs, repair the cause, then replay the job. Never delete one."
+
+      - alert: ProxCloudJobsWaiting
+        expr: max by (site, kind) (proxcloud_durable_job_oldest_due_seconds) > 900
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "A job of the kind {{ $labels.kind }} has waited {{ $value | humanizeDuration }} for a worker."
+          runbook: "Compare the waiting with the running jobs of this kind on the dashboard. If none runs, look at the API log for errors of the job; if all workers are busy, find out what they wait for."

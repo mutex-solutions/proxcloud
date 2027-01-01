@@ -372,8 +372,9 @@ class ClassifyTests(unittest.TestCase):
         # test_assemble_changelog.py and test_brand_assets.py run in rebrand-gate, which always runs.
         # test_compose_production.py runs in go-test and reads one page.
         self.assertIn("go_test", run("docs/update-check.md")["jobs"])
+        self.assertIn("installer", run("docs/monitoring.md")["jobs"])
         self.assertEqual(readers, {"test_release_notes.py", "test_assemble_changelog.py", "test_brand_assets.py",
-                                   "test_compose_production.py", "test_ci_outside.py"},
+                                   "test_compose_production.py", "test_ci_outside.py", "test_monitoring.py"},
                          "a script test reads docs/ or Markdown at the root: add its files to RULES")
 
 

@@ -602,6 +602,15 @@ jobs:
       # The disk measurement operators run beside their runner VMs, against a fake /sys and recorded samples.
       - name: Runner disk measurement
         run: python3 -m unittest discover -s test/runner-io -p 'test_*.py' -v
+      # The monitoring drill against a lab that the test plays. A person runs the drill itself on a real one.
+      - name: Self-test the monitoring drill
+        run: python3 -m unittest discover -s test/observability-drill -p 'test_*.py' -v
+      # promtool of the Prometheus that the drill starts: the scrape job, every alert against made-up series, the dashboard.
+      - name: Monitoring files
+        run: |
+          image="$(sed -n 's/^PROMETHEUS = "\(.*\)"$/\1/p' test/observability-drill/drill.py)"
+          docker image inspect "$image" > /dev/null 2>&1 || bash .github/scripts/retry.sh docker pull -q "$image"
+          python3 deploy/tests/test_monitoring.py -v
 
   # Reads every tracked file of the repository, documentation included: always runs (about 10 seconds).
   # It searches with git grep, which the runner has: no package is installed, so no package mirror can fail it.

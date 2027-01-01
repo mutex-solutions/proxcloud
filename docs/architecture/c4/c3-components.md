@@ -309,8 +309,12 @@ flowchart LR
   classDef planned fill:#f2f2f2,stroke:#8a8a8a,stroke-dasharray:5 5,color:#555555
 
   router["internal/server<br/>app and mgmt routers"]:::impl
-  obs["internal/observability<br/>private operator registry"]:::impl
-  router -->|"request counts and durations"| obs
+  obs["internal/observability<br/>private operator registry and tracer"]:::impl
+  prom["Operator's Prometheus<br/>shipped alerts and dashboard"]:::impl
+  otlp["Operator's OTLP backend"]:::impl
+  router -->|"request counts, durations and spans"| obs
+  prom -->|"scrape"| obs
+  obs -.->|"span batches"| otlp
   obs -->|"pool stats, probe, job and metering readings"| pg
   admin["admin<br/>/api/v1/admin/**"]:::impl
   pcfg["platformconfig"]:::impl
@@ -343,6 +347,8 @@ flowchart LR
 |---|---|---|---|
 | Routers | `internal/server/server.go` | App router (`:8080`) and management router (`:8081`); `openapi.go` + `openapi.json` serve the customer API's OpenAPI document at `/openapi.json` (`TestOpenAPIParity` holds it to the router) and the liveness target `/livez`. After authentication the app router sets `X-Proxcloud-Api-Level` (`exposeAPILevel`) on the answer to an authenticated caller. | Implemented |
 | Operator metrics | `internal/observability/`, `internal/durablejobs/metrics.go`, `internal/cloud/syncjob/metrics.go`, `cmd/api/main.go` | A private registry per API replica records template-level HTTP traffic, Proxmox and Kubernetes attempts, scheduled job runs, failed charge dispatches and runtime statistics. `pgmetrics` reads the primary pool's local statistics at scrape time. Every 30 seconds it probes PostgreSQL separately and reads waiting, running and dead durable jobs and the stored metering clocks of the Proxmox providers, each with a deadline of its own. No queries run on a scrape. | Implemented; off by default |
+| Operator traces | `internal/observability/tracing.go`, `internal/server/server.go`, `internal/platform/project/cloud_server_job_pve.go` | A tracer of its own, never the global one: a span for each API request, each attempt of a durable create and each call to Proxmox or Kubernetes below them, with names and attributes from a fixed list. A bounded queue sends them over OTLP/HTTP, so a collector that is down costs spans and no request. | Implemented; off by default |
+| Alerts, dashboard and scrape job | `deploy/charts/proxcloud/files/monitoring/alerts.yaml`, `deploy/monitoring/` | Nine rules on the operator metrics, above all for the time before a charge is lost, a Grafana dashboard and the job for Prometheus. `deploy/tests/test_monitoring.py` plays the rules with `promtool`, `TestMonitoringFiles` holds every name to the registry, and `test/observability-drill` proves all of it on a lab. | Implemented; loaded by the operator |
 | Project metrics | `internal/platform/project/project_metrics.go`, `internal/cloud/server_use.go` | The scrape of one project for the customer's own Prometheus: the project's resource rows, and the last CPU, memory and uptime of its servers from `server_use`, joined on provider, VM number and the VM's uuid so that a reused number never shows another VM's load. Reads only the primary; figures that cannot be read within a second leave out their series. | Implemented; off by default |
 | Admin | `internal/platform/admin/` | All operator routes: users, organizations, projects, providers, price plans, billing config, transactions, integrations, admin roles, HMAC keys, audit. | Implemented |
 | GitHub App registration | `internal/platform/admin/github_app.go`, `internal/githubapp` | Checks the App key and exact permissions at GitHub.com before storing an encrypted integration per purpose. A generation check prevents concurrent replacements from overwriting each other. Registration alone grants no project access. | Implemented |

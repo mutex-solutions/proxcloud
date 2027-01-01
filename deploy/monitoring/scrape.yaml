@@ -1,0 +1,36 @@
+# Scrape job for the private metrics listener of the API (docs/monitoring.md, "Scrape each replica"). Name this file under
+# `scrape_config_files` of your Prometheus, or copy the job into `scrape_configs`. With Helm and the Prometheus Operator
+# use api.metrics.serviceMonitor instead.
+scrape_configs:
+  - job_name: proxcloud-api # the alerts and the dashboard look for this name
+    scheme: https
+    metrics_path: /metrics
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    sample_limit: 20000
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/proxcloud/token
+    tls_config:
+      ca_file: /etc/prometheus/proxcloud/ca.pem
+      # A name that the certificate of every replica has. Without this line each one needs its own target's name.
+      server_name: metrics.example.com
+    static_configs:
+      # One target for each API replica, never an address that balances between them.
+      - targets: ["api-1.example.com:9464", "api-2.example.com:9464"]
+        labels:
+          site: main # another name for each portal that this Prometheus watches
+
+# In Kubernetes without the operator: put these lines in the place of `static_configs`. Prometheus then finds each API pod
+# behind the metrics Service of the chart. Its service account needs to get, list and watch endpointslices, services and pods
+# in the namespace, and server_name above is <release>-metrics.<namespace>.svc.
+#    kubernetes_sd_configs:
+#      - role: endpointslice
+#        namespaces:
+#          names: [proxcloud]
+#    relabel_configs:
+#      - source_labels: [__meta_kubernetes_service_label_app_kubernetes_io_component, __meta_kubernetes_endpointslice_port_name]
+#        regex: metrics;metrics
+#        action: keep
+#      - source_labels: [__meta_kubernetes_namespace]
+#        target_label: site
