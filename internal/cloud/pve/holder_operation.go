@@ -361,6 +361,19 @@ func holderRefused(err error) bool {
 		ae.Status == 500 && (strings.Contains(ae.Error(), "VM is locked (") || syncRefusal.MatchString(ae.Message)))
 }
 
+// digestTexts: the configuration is not the one whose digest was sent.
+const digestTexts = `(?:VM \d+: )?detected modified configuration - file changed by other user\? Try again\.|checksum mismatch \(file change by other user\?\)`
+
+var digestRefusal = regexp.MustCompile(`^(?:` + digestTexts + `)$`)
+
+// digestRefused: Proxmox wrote nothing because the configuration had changed. It looks before the task and again in it.
+func digestRefused(err error) bool {
+	var answer *APIError
+	var task *TaskFailedError
+	return errors.As(err, &answer) && digestRefusal.MatchString(answer.Message) ||
+		errors.As(err, &task) && digestRefusal.MatchString(strings.TrimSpace(task.ExitStatus))
+}
+
 // syncRefusal: the plain "die" of Proxmox's own checks, which run before it forks the worker (qemu-server
 // API2/Qemu.pm: move_vm_disk, update_vm, destroy_vm, migrate_vm) or before it takes the lock of the file it would
 // write. It answers them as a 500 with the text in the status line and no errors map. The same text from a worker is a
@@ -389,8 +402,7 @@ var syncRefusal = regexp.MustCompile(`^(?:` + strings.Join([]string{
 	`can't migrate running VM without --online`,
 	`node '[^']+' runs Proxmox VE .*, keeping the guest identity requires .*`,
 	// any of them
-	`(?:VM \d+: )?detected modified configuration - file changed by other user\? Try again\.`,
-	`checksum mismatch \(file change by other user\?\)`,
+	digestTexts,
 	`Configuration file '[^']+' does not exist`,
 	`storage '[^']+' (?:does not exist|is disabled|is not available on node '[^']+')`,
 	`cluster not ready - no quorum\?`,

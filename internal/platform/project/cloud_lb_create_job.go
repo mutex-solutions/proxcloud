@@ -330,12 +330,13 @@ func (h *Handler) buildTenantLBSlot(ctx context.Context, jobs *durablejobs.Store
 			if lb.HA {
 				return h.lbPlugPairPublic(ctx, ps, es, proj, pn, lb, &lbAppliance{}, node, vmid)
 			}
-			if err := lbCheckPublicBridge(ctx, ps, pn, node); err != nil {
+			nic, err := lbPublicNIC(ctx, ps, proj.ID, pn, node, vmid)
+			if err != nil {
 				return err
 			}
 			view := *lb
 			view.PrivateIP, view.PrivatePrefix = a.Private.IP, a.Private.Prefix
-			return lbConfigurePublic(ctx, ps, pn, &view, node, vmid, a.Public)
+			return lbConfigurePublic(ctx, ps, pn, &view, node, vmid, a.Public, nic)
 		}
 		if cr, err = h.pveRunPlan(ctx, ps, es, proj, plan, ap); err != nil {
 			return err

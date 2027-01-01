@@ -464,7 +464,8 @@ func (h *Handler) lbDropHold(ctx context.Context, es *externalservice.ExternalSe
 // config of its own (keepalived adds the VIPs), the VIPs in its ip filter set, and net0 keeps the tenant network's
 // gateway for the appliance's own traffic.
 func (h *Handler) lbPlugPairPublic(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, pn *externalservice.PVEPublicNetwork, lb *loadBalancer, app *lbAppliance, node string, vmid int) error {
-	if err := lbCheckPublicBridge(ctx, ps, pn, node); err != nil {
+	nic, err := lbPublicNIC(ctx, ps, proj.ID, pn, node, vmid)
+	if err != nil {
 		return err
 	}
 	held, err := h.publicIPs.ForServer(ctx, es.ID, strconv.Itoa(vmid))
@@ -482,7 +483,7 @@ func (h *Handler) lbPlugPairPublic(ctx context.Context, ps *pve.Service, es *ext
 	if err := ps.SetIPFilterEntries(ctx, node, vmid, publicNIC, lb.VIPs); err != nil {
 		return err
 	}
-	up, err := ps.C.SetVMConfig(ctx, node, vmid, map[string]string{publicNIC: "virtio,bridge=" + pn.ID + ",firewall=1"})
+	up, err := ps.C.SetVMConfig(ctx, node, vmid, map[string]string{publicNIC: nic})
 	if err == nil {
 		err = ps.C.WaitTask(ctx, up)
 	}

@@ -537,7 +537,7 @@ new screens. Changes:
     project `DELETE_IN_PROGRESS` and the next sweep retries. A durable invite whose outbox row is already
     `accepted`, `UNKNOWN` or `DISPATCHING` is deleted with its row left unchanged
     (the contract: cancellation never clears those).
-  - `server_egress_policies`: `DeleteMany({"projectId": p.ID})` in the same step as
+  - `server_egress_policies` and `server_network_speeds`: `DeleteMany({"projectId": p.ID})` in the same step as
     sandbox API keys and load-balancer certificates (after the pass is marked
     `DELETED`).
   - `sandbox_safety`: `DeleteMany({"_id": {"$regex": "^abuse:" + QuoteMeta(serviceId) + ":" +
@@ -637,7 +637,7 @@ answers `409` on project delete as it does on the console delete-now.
     re-read under the lock — it never leaves a new invite row behind); a durable
     invite whose outbox row is `accepted` is deleted with the row unchanged; a
     failing `CancelPendingTx` leaves both rows; teardown removes
-    `server_egress_policies`, the project's `sandbox_safety` abuse rows,
+    `server_egress_policies`, `server_network_speeds`, the project's `sandbox_safety` abuse rows,
     `dns_ownership` and `cloudIdempotency` rows and leaves `function_hosts`, the
     image pin tables and another project's rows; a retrying pass leaves step 9 rows
     for the next sweep, and an invite cleanup failure leaves the project

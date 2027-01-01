@@ -59,7 +59,7 @@ type migrationFake struct {
 	noFirewall, otherVnet, dhcp, interruptStart     bool
 	stagingDown, delayStart                         bool
 	projectPoolErr                                  *pve.APIError
-	filter                                          string
+	filter, rate                                    string
 
 	uploads                              map[string]bool
 	fault, command                       string
@@ -307,13 +307,13 @@ func (f *migrationFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				mac = strings.ToUpper(n.MAC)
 			}
 		}
-		if f.running || f.moves > 0 || !pve.HasTag(r.Form.Get("tags"), m.VM.Tag) || r.Form.Get("digest") != "d" || r.Form.Get("net0") != nic+",bridge=private,firewall=1" {
+		if f.running || f.moves > 0 || !pve.HasTag(r.Form.Get("tags"), m.VM.Tag) || r.Form.Get("digest") != "d" || r.Form.Get("net0") != nic+",bridge=private,firewall=1"+f.rate {
 			f.t.Error("bad configure", r.Form)
 		}
 		for k := range r.Form {
 			f.cfg[k] = r.Form.Get(k)
 		}
-		f.cfg["net0"] = "virtio=" + mac + ",bridge=private,firewall=1"
+		f.cfg["net0"] = "virtio=" + mac + ",bridge=private,firewall=1" + f.rate
 		f.configs++
 		reply("UPID:n:b:2:3:qmconfig:101:u:")
 	case p == "/nodes/n/qemu/101/status/start" && r.Method == "POST" && f.cfg.Str("boot") != "order=ide2":
@@ -1289,6 +1289,24 @@ func TestMigrationJob(t *testing.T) {
 			t.Fatal(m)
 		}
 		bills(t, 0)
+	})
+	t.Run("go live with a network limit", func(t *testing.T) {
+		q := ready(t)
+		f.rate = ",rate=11.920929"
+		ps, _ := h.pveFor(nil)
+		ps.NetworkSpeeds = func(context.Context) (pve.SpeedLookup, error) {
+			return func(projectID string, _ int, uuid, tags string) *int {
+				if projectID != "p" || pve.FlavorOfTags(tags) != q.FlavorID {
+					t.Fatalf("unexpected lookup: %s %s", projectID, tags)
+				}
+				return new(100)
+			}, nil
+		}
+		goLive(t, q)
+		live(t, 1)
+		if !strings.HasSuffix(m.VM.Hardware["net0"], f.rate) {
+			t.Errorf("staged card: %s", m.VM.Hardware["net0"])
+		}
 	})
 	t.Run("go live stopped", func(t *testing.T) {
 		q := ready(t)

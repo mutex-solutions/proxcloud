@@ -400,7 +400,8 @@ func (h *Handler) pveCreateLoadBalancer(w http.ResponseWriter, r *http.Request, 
 // server's public NIC does. Same rules as pvePublicNetworkAction: pinned before it is plugged, and the
 // public side takes the default route.
 func (h *Handler) lbPlugPublic(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, pn *externalservice.PVEPublicNetwork, lb *loadBalancer, node string, vmid int) error {
-	if err := lbCheckPublicBridge(ctx, ps, pn, node); err != nil {
+	nic, err := lbPublicNIC(ctx, ps, proj.ID, pn, node, vmid)
+	if err != nil {
 		return err
 	}
 	id := strconv.Itoa(vmid)
@@ -422,26 +423,26 @@ func (h *Handler) lbPlugPublic(ctx context.Context, ps *pve.Service, es *externa
 	if lb.PrivateIP == "" {
 		return fmt.Errorf("load balancer: vm %d has no address on its network", vmid)
 	}
-	return lbConfigurePublic(ctx, ps, pn, lb, node, vmid, ip)
+	return lbConfigurePublic(ctx, ps, pn, lb, node, vmid, ip, nic)
 }
 
-func lbCheckPublicBridge(ctx context.Context, ps *pve.Service, pn *externalservice.PVEPublicNetwork, node string) error {
+func lbPublicNIC(ctx context.Context, ps *pve.Service, projectID string, pn *externalservice.PVEPublicNetwork, node string, vmid int) (string, error) {
 	mgmt, err := ps.C.ManagementBridges(ctx, node)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if _, bad := mgmt[pn.ID]; bad {
-		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Public network "+pn.ID+" is the Proxmox management bridge")
+		return "", httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Public network "+pn.ID+" is the Proxmox management bridge")
 	}
-	return nil
+	return ps.NewNIC(ctx, projectID, node, vmid, "virtio,bridge="+pn.ID+",firewall=1")
 }
 
-func lbConfigurePublic(ctx context.Context, ps *pve.Service, pn *externalservice.PVEPublicNetwork, lb *loadBalancer, node string, vmid int, ip *PublicIP) error {
+func lbConfigurePublic(ctx context.Context, ps *pve.Service, pn *externalservice.PVEPublicNetwork, lb *loadBalancer, node string, vmid int, ip *PublicIP, nic string) error {
 	if err := ps.SetIPFilter(ctx, node, vmid, "net1", []string{ip.IP + "/32"}); err != nil {
 		return err
 	}
 	up, err := ps.C.SetVMConfig(ctx, node, vmid, map[string]string{
-		"net1":      "virtio,bridge=" + pn.ID + ",firewall=1",
+		"net1":      nic,
 		"ipconfig1": "ip=" + ip.IP + "/" + strconv.Itoa(ip.Prefix) + ",gw=" + pn.Gateway,
 		"ipconfig0": "ip=" + lb.PrivateIP + "/" + strconv.Itoa(lb.PrivatePrefix),
 	})

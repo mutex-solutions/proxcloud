@@ -949,6 +949,9 @@ func (s *Service) RestoreServerBackup(ctx context.Context, projectID, externalID
 	if roleErr != nil { // the record of the restore stays and holds every start until the sync has put the role back
 		return archivedAt, roleErr
 	}
+	s.speedBeforeStart(after, projectID, vm)
+	ctx, cancelStart := context.WithTimeout(groupsWork, opTimeout) // ctx may have ended meanwhile
+	defer cancelStart()
 	if err := s.beforeMediaStart(ctx, projectID, vm, true); err != nil {
 		return archivedAt, err
 	}

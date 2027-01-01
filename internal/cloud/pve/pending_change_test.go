@@ -22,6 +22,11 @@ type bootingVM struct {
 	writes        []string
 	n             int
 	exits         map[string]string
+	takes         bool // the VM takes a change at once
+	// before sees each change before Proxmox looks at its digest: refused is a 500 with that text ("lost": no answer at
+	// all), exit ends the task so, with nothing changed. after follows a change.
+	before func() (refused, exit string)
+	after  func()
 }
 
 func (v *bootingVM) digest() string { return fmt.Sprint(v.conf, v.pending, v.deleted) }
@@ -79,6 +84,21 @@ func (v *bootingVM) serve(vmid int) fakeRoutes {
 			v.n++
 			up := fmt.Sprintf("UPID:pve1:%X:0:0:qmconfig:%d:u:", v.n, vmid)
 			v.exits[up] = v.exit
+			if v.before != nil && !r.PostForm.Has("revert") {
+				refused, exit := v.before()
+				if refused == "lost" {
+					panic(http.ErrAbortHandler)
+				}
+				if refused != "" {
+					dies(refused)(w, r)
+					return
+				}
+				if exit != "" {
+					v.exits[up] = exit
+					send(w, up)
+					return
+				}
+			}
 			if d := r.PostForm.Get("digest"); d != "" && d != v.digest() { // before any other field changes it
 				dies("checksum mismatch (file change by other user?)")(w, r)
 				return
@@ -114,7 +134,14 @@ func (v *bootingVM) serve(vmid int) fakeRoutes {
 							delete(v.conf, slot)
 						}
 					}
+					if v.takes {
+						v.conf[k] = val
+						delete(v.pending, k)
+					}
 				}
+			}
+			if v.after != nil && !r.PostForm.Has("revert") {
+				v.after()
 			}
 			send(w, up)
 		},

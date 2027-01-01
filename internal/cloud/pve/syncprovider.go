@@ -149,6 +149,7 @@ type ServerSyncProvider struct {
 	unsynced  map[int]bool      // the VMs whose replication job had no completed sync when List read it
 	cards     GPUCards          // the provider's cards, read for the first VM that has one (stampGPU)
 	cardsRead bool
+	keepSpeed bool
 }
 
 // stampGPU writes which of a server's cards share a socket (GPURow) into its data. The cards are read once per list; one
@@ -169,6 +170,35 @@ func (p *ServerSyncProvider) stampGPU(ctx context.Context, r ClusterResource, cf
 
 // Skipped is what the last List left out of the project's servers, and why.
 func (p *ServerSyncProvider) Skipped() []SkippedVM { return p.skipped }
+
+// ListedServer is a server of the last List, with the rates its cards had in force (observedSpeed).
+type ListedServer struct {
+	VMID              int
+	UUID, Tags, Speed string
+	Running           bool
+}
+
+// Servers are the project's servers, workers and balancer machines of the last List.
+func (p *ServerSyncProvider) Servers() []ListedServer {
+	out := make([]ListedServer, 0, len(p.listed))
+	for _, r := range p.listed {
+		cfg := p.inventory.configs[r.VMID]
+		out = append(out, ListedServer{VMID: r.VMID, UUID: vmConfigUUID(cfg), Tags: cfg.Str("tags"), Speed: observedSpeed(cfg), Running: r.Status == "running"})
+	}
+	return out
+}
+
+// ProvesVMGone checks the full sync's verified census before using VMGone for an override's VM.
+func (p *ServerSyncProvider) ProvesVMGone(ctx context.Context, vmid int, uuid string) bool {
+	v := p.inventory
+	if p.isSampled || v == nil || !v.verified || uuid == "" || vmConfigUUID(v.configs[vmid]) == uuid {
+		return false
+	}
+	if r := v.row(vmid); r != nil && r.Type == "qemu" && (!v.online[r.Node] || IsBuildName(r.Name)) {
+		return false
+	}
+	return p.svc.VMGone(ctx, v.page, vmid, uuid) == nil
+}
 
 func (s *Service) ServerSyncProvider(region, projectID string, gpuAlias GPUAliasFunc) *ServerSyncProvider {
 	return &ServerSyncProvider{svc: s, region: region, projectID: projectID, gpuAlias: gpuAlias}
@@ -199,6 +229,9 @@ func (p *ServerSyncProvider) Superseded(cached, fresh *cloud.CloudResource) bool
 func (p *ServerSyncProvider) MergeCached(cached, fresh map[string]any) {
 	CarryServerFault(cached, fresh)
 	carryGateway(cached, fresh)
+	if p.keepSpeed {
+		carryNetworkSpeed(cached, fresh)
+	}
 	if p.isSampled {
 		cloud.CopyServerAddons(cached, fresh)
 	}
@@ -223,6 +256,12 @@ func (p *ServerSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, e
 		}
 	} else if known, err = p.svc.knownServers(ctx, p.projectID); err != nil {
 		return nil, err
+	}
+	lookup, err := p.svc.speeds(ctx)
+	p.keepSpeed = err != nil
+	if err != nil {
+		slog.Warn("pve sync: cannot read network speeds; keeping the last observation", "project", p.projectID)
+		lookup = nil
 	}
 	now := nowUTC()
 	bridgeMTUs := sync.OnceValue(func() map[string]int { return p.svc.installBridgeMTUs(ctx) })
@@ -283,6 +322,7 @@ func (p *ServerSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, e
 		}
 		p.svc.StampMedia(ctx, r, data)
 		data[vmUUIDKey] = vmConfigUUID(cfg)
+		stampNetworkSpeed(lookup, p.projectID, r.VMID, cfg, data)
 		if _, tagged := data[dataIdentity]; !tagged && cfg != nil {
 			if id := metaIdentity(cfg); id != "" {
 				data[dataIdentity] = id

@@ -2689,8 +2689,10 @@
         "memory_gib": {"type": "integer", "description": "Memory of each instance."},
         "sync_status": {"type": "string", "description": "Synced when the database has the requested configuration; otherwise OutOfSync, Unknown or empty."}
        }},
+       "pveNetworkSpeed": {"type": "string", "readOnly": true, "pattern": "^(none|mixed|[0-9]+)$", "description": "Managed Proxmox servers only: none for no cards, mixed for inconsistent or unrecognized rates, or the common speed in Mbps (0 for unlimited)."},
        "server": {"type": "object", "additionalProperties": true, "properties": {
         "gateway": {"const": true, "description": "Present when this server is the gateway of its network. Set at the create only. Absent while the server is in BUILD."},
+        "networkMbps": {"type": "integer", "minimum": 1, "readOnly": true, "description": "Observed upper bound per card in each direction, only when all managed cards have the same positive whole Mbps rate in force. Not a create or resize input."},
         "guestInstallNetwork": {"type": "array", "items": {"$ref": "#/components/schemas/GuestInstallNIC"}, "description": "Optional installer settings for a server created from ISO."},
         "addressMode": {"type": "string", "description": "Reserved on ISO servers when no guest-reported address is shown, even when the agent is enabled."},
         "capabilities": {"type": "object", "additionalProperties": true, "properties": {
@@ -3666,6 +3668,30 @@
       "type": "string",
       "description": "The portal's version when the operator shows it."
      }
+    }
+   },
+   "ServerNetworkSpeed": {
+    "type": "object", "required": ["mode", "applied"],
+    "properties": {
+     "mode": {"type": "string", "enum": ["flavor", "own", "unlimited"]},
+     "mbps": {"type": "integer", "minimum": 0, "maximum": 100000, "description": "Wanted Mbps; absent if unmanaged."},
+     "flavorMbps": {"type": "integer", "minimum": 0, "maximum": 100000, "description": "Flavor Mbps; absent if unmanaged."},
+     "appliedMbps": {"type": "integer", "minimum": 0, "maximum": 100000, "description": "Observed Mbps on every card, if known and managed."},
+     "applied": {"type": "boolean", "description": "Whether the wanted speed is in force or no change is needed."},
+     "by": {"type": "string", "description": "Subject that set the override, if present."},
+     "at": {"type": "string", "format": "date-time", "description": "When the override was set, if present."}
+    }
+   },
+   "PVEFlavor": {
+    "type": "object", "required": ["vcpus", "ramMb"],
+    "properties": {
+     "id": {"type": "string", "readOnly": true}, "slug": {"type": "string"}, "name": {"type": "string"},
+     "vcpus": {"type": "integer", "minimum": 1}, "ramMb": {"type": "integer", "minimum": 1},
+     "diskGb": {"type": "integer", "minimum": 0}, "storageProfile": {"type": "string"},
+     "gpuModel": {"type": "string"}, "gpuCount": {"type": "integer", "minimum": 0},
+     "networkMbps": {"type": ["integer", "null"], "minimum": 0, "maximum": 100000, "description": "Per-card limit in each direction. Zero removes the limit. Omit or send null to preserve the setting. Never-set flavors leave manual rates alone. Recreating a deleted managed slug defaults to zero."},
+     "networkServers": {"type": "object", "readOnly": true, "required": ["total", "pending", "own"], "description": "Only in the list, on flavors with a network speed. Pending counts servers not last seen at their wanted speed on every card. Own counts servers with an override, including no limit. Left out when the count fails.", "properties": {"total": {"type": "integer", "minimum": 0}, "pending": {"type": "integer", "minimum": 0}, "own": {"type": "integer", "minimum": 0}}},
+     "active": {"type": "boolean"}, "orderNumber": {"type": "integer"}, "createdAt": {"type": "string", "format": "date-time"}
     }
    },
    "FlavorCategoryFlavor": {
@@ -12287,7 +12313,7 @@
   },
    "/api/v1/project/{id}/cloud/action": {
     "post": {
-     "description": "Read-only catalog action scoped to the project and selected attached provider. Proxmox handles LIST_FLAVORS, PUBLIC_IMAGES, PUBLIC_IMAGES_AS_CLOUD_RESOURCE, LIST_VOLUME_TYPES and LIST_LOAD_BALANCER_WARNINGS; TrueNAS handles LIST_SHARE_WARNINGS. An unhandled action returns an empty result array. Proxmox flavor and public image actions return 503 if the selected provider record or the catalog cannot be read, not an empty or partial result.",
+     "description": "Read-only catalog action scoped to the project and selected attached provider. Proxmox handles LIST_FLAVORS, PUBLIC_IMAGES, PUBLIC_IMAGES_AS_CLOUD_RESOURCE, LIST_VOLUME_TYPES and LIST_LOAD_BALANCER_WARNINGS; TrueNAS handles LIST_SHARE_WARNINGS. Each LIST_FLAVORS row includes data.networkMbps only for a positive per-card limit (1 to 100000 whole Mbps in each direction). An unhandled action returns an empty result array. Proxmox flavor and public image actions return 503 if the selected provider record or the catalog cannot be read, not an empty or partial result.",
      "operationId": "postProjectByIdCloudAction",
      "requestBody": {"required":true, "content":{"application/json":{"schema":{
       "type":"object", "properties":{"action":{"type":"string"}, "type":{"type":"string"}, "data":{"type":"object", "properties":{"resizeServerId":{"type":"string", "description":"Optional project server row ID for the Proxmox LIST_FLAVORS resize catalog."}}}}
@@ -21021,6 +21047,72 @@
     "responses": {
      "200": {"description": "Updated configuration."},
      "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/admin/cloud-resource/{id}/network-speed": {
+   "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+   "get": {
+    "summary": "Read a Proxmox server's network speed (admin:cloud_resource:read)",
+    "description": "Reads the policy and cached observation without contacting Proxmox.",
+    "responses": {
+     "200": {"description": "Network speed policy and observation.", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/ServerNetworkSpeed"}}}}}},
+     "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}
+    }
+   },
+   "put": {
+    "summary": "Set one Proxmox server's network speed (admin:cloud_resource:manage)",
+    "description": "Sets a limit on every card in each direction. Zero removes the limit; null follows the flavor. Only an override can be saved with application deferred to sync. Workers and balancer machines must use their flavor.",
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "required": ["mbps"], "properties": {"mbps": {"type": ["integer", "null"], "minimum": 0, "maximum": 100000}}
+    }}}},
+    "responses": {
+     "200": {"description": "Network speed policy and observation.", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/ServerNetworkSpeed"}}}}}},
+     "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/admin/flavors": {
+   "get": {
+    "summary": "List Proxmox flavors including inactive sizes (admin:service:read)",
+    "responses": {
+     "200": {"description": "Catalog, including explicit zero speeds.", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/PVEFlavor"}}}}}}},
+     "403": {"$ref": "#/components/responses/Error"}
+    }
+   },
+   "post": {
+    "summary": "Save a Proxmox flavor by slug (admin:service:manage)",
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PVEFlavor", "required": ["slug"]}}}},
+    "responses": {
+     "200": {"description": "Saved flavor in data."},
+     "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/admin/flavors/{slug}": {
+   "parameters": [{"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}}],
+   "put": {
+    "summary": "Save a Proxmox flavor (admin:service:manage)",
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PVEFlavor"}}}},
+    "responses": {
+     "200": {"description": "Saved flavor in data."},
+     "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}
+    }
+   },
+   "delete": {
+    "summary": "Remove a Proxmox flavor from the catalog (admin:service:manage)",
+    "responses": {
+     "202": {"description": "Removed. Existing VMs tagged with the slug retain its last managed speed."},
+     "403": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/admin/flavor-categories/flavors": {
+   "get": {
+    "summary": "List flavors for categories (admin:flavor_category:manage)",
+    "responses": {
+     "200": {"description": "Flavor rows include networkMbps only for positive limits."},
+     "403": {"$ref": "#/components/responses/Error"}
     }
    }
   },

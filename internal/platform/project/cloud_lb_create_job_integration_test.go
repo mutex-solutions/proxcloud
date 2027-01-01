@@ -80,6 +80,10 @@ func TestTenantLBCreateResumes(t *testing.T) {
 		t.Run(tc.step, func(t *testing.T) {
 			ctx := t.Context()
 			s := newLBBuildSite(t, 2, "net-1")
+			if _, err := s.db.C("flavor").SetByID(ctx, "lb-small", pgdoc.M{"networkMbps": 100}, nil); err != nil {
+				t.Fatal(err)
+			}
+			s.ps.NetworkSpeeds = NetworkSpeeds(s.db, s.h.pveFlavors, "svc")
 			s.h.SetIdempotency(s.db.C("cloudCreateKey"), "test")
 			worker := tenantLBRunner(t, s)
 			jobs := worker.Jobs
@@ -205,6 +209,11 @@ func TestTenantLBCreateResumes(t *testing.T) {
 				t.Fatalf("completed lb=%+v, VMs=%+v, clones=%d, err=%v", result, vms, s.f.clones, err)
 			}
 			for id, vm := range vms {
+				for _, key := range []string{"net0", "net1"} {
+					if !strings.Contains(vm.cfg[key], ",rate=11.920929") {
+						t.Errorf("appliance %s %s: %s", id, key, vm.cfg[key])
+					}
+				}
 				held, err := s.h.publicIPs.ForServer(ctx, es.ID, id)
 				want := 2
 				if tc.ha {

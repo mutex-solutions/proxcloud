@@ -13,6 +13,7 @@ func TestFileServerInputs(t *testing.T) {
 	d := serverDisk{Format: "qcow2", URL: link, Checksum: strings.Repeat("b", 64)}
 	request := map[string]any{"disks": []serverDisk{d, {Format: "vmdk", UploadBytes: 5}}}
 	data := map[string]any{"name": "moved", "flavorId": "small", "networkInterfaces": []any{map[string]any{"uuid": "lan"}}, "import": request}
+	data["networkMbps"] = 9000 // a customer cannot set this or put it in a job
 	m := Migration{ID: "one", ProjectID: "p", ServiceID: "here"}
 	payload, err := m.planFiles(keys, data)
 	if err != nil || m.State != "uploading" || m.Target.Start != nil || m.Firmware != "bios" || m.Target.NetworkID != "lan" || m.Customer.Files[0].algorithm() != "sha256" {
@@ -21,6 +22,9 @@ func TestFileServerInputs(t *testing.T) {
 	stored, err := json.Marshal(m)
 	if err != nil || bytes.Contains(stored, []byte("private")) || bytes.Contains(payload, []byte("private")) {
 		t.Fatal("unsealed link")
+	}
+	if bytes.Contains(stored, []byte("networkMbps")) || bytes.Contains(payload, []byte("networkMbps")) {
+		t.Fatal("stored a customer-supplied speed")
 	}
 	if got, err := m.linkedDisk(keys, payload, 0); err != nil || got != link {
 		t.Fatal("link did not round trip", err)

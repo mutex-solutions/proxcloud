@@ -534,6 +534,7 @@ func run() error {
 		return fmt.Errorf("network peering store: %w", err)
 	}
 	projectH.SetPeerings(peerings)
+	pveFlavorRepo := pveflavor.New(pg)
 	pveWithHolderLock := func(es *externalservice.ExternalService) (*pve.Service, error) {
 		s, err := pve.NewService(es.PVEConfig(), es.ID, es.PVEPoolPrefix())
 		if err != nil {
@@ -560,6 +561,7 @@ func run() error {
 		// Security group writes: one writer per provider, and the addresses a group's members are known by.
 		s.FirewallLock = lock.New(pg).HoldWork
 		s.MemberAddrs = project.MemberAddrs(publicIPRepo, es.ID)
+		s.NetworkSpeeds = project.NetworkSpeeds(pg, pveFlavorRepo, es.ID)
 		// A pool VM without the portal's tag gets a row only if it has one already (pve/building.go).
 		s.KnownServers = func(ctx context.Context, projectID string) (map[string]bool, error) {
 			rows, err := cloudRepo.FindByServiceProjectAndType(ctx, es.ID, projectID, cloud.TypeServer)
@@ -601,7 +603,6 @@ func run() error {
 	stampSandboxRecords(projectH.StampSandboxRecords, log)
 	// Proxmox flavor catalog (pgdoc `flavor`) — the admin-curated flavors PVE servers
 	// are created from (Proxmox itself has no flavor concept).
-	pveFlavorRepo := pveflavor.New(pg)
 	projectH.SetPVEFlavors(pveFlavorRepo)
 	// SDN applies are cluster-global on PVE and must be serialized platform-wide.
 	projectH.SetSDNLock(lock.New(pg))

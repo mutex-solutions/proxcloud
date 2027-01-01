@@ -74,6 +74,8 @@ type Service struct {
 	// KnownServers answers the vmids (as strings) the portal holds a SERVER row for in a project. With it, a pool VM
 	// without TagManaged gets a row only if it already has one (skipVM); nil = every VM without a build mark gets one.
 	KnownServers func(ctx context.Context, projectID string) (map[string]bool, error)
+	// NetworkSpeeds reads the policy once per action or pass. A nil lookup means no managed cards.
+	NetworkSpeeds func(ctx context.Context) (SpeedLookup, error)
 	// LegBridges answers the platform bridges on which a node may need a leg, each with its SDN zone, as the cluster of
 	// c has them (platformlife.Store.LegBridges): BeforeApply looks for a leg added by hand there. Nil = not looked for:
 	// tools and tests.

@@ -111,7 +111,7 @@ func TestTeardownRemovesTheProjectsRows(t *testing.T) {
 	e := newTeardownEnv(t)
 	for _, id := range []string{"p1", "p2"} {
 		mustInsert(t, e.db, "project", pgdoc.M{"_id": id, "name": id, "status": project.StatusEnabled})
-		for _, table := range []string{"sandbox_api_keys", "server_egress_policies", "dns_ownership", "cloudIdempotency", "function_hosts", "sandbox_runtime_start"} {
+		for _, table := range []string{"sandbox_api_keys", "server_egress_policies", "server_network_speeds", "dns_ownership", "cloudIdempotency", "function_hosts", "sandbox_runtime_start"} {
 			mustInsert(t, e.db, table, pgdoc.M{"_id": table + "-" + id, "projectId": id})
 		}
 		mustInsert(t, e.db, "sandbox_safety", pgdoc.M{"_id": "abuse:svc:" + id + ":sb1"})
@@ -128,7 +128,7 @@ func TestTeardownRemovesTheProjectsRows(t *testing.T) {
 	if _, err := e.db.C("project").SetByID(ctx, "p1", pgdoc.M{"status": project.StatusDeleteInProgress}, nil); err != nil {
 		t.Fatal(err)
 	}
-	perProject := []string{"sandbox_api_keys", "server_egress_policies", "dns_ownership", "cloudIdempotency"}
+	perProject := []string{"sandbox_api_keys", "server_egress_policies", "server_network_speeds", "dns_ownership", "cloudIdempotency"}
 
 	// The mail of one invitation cannot be cancelled: no invitation goes, and the project stays for the next sweep.
 	if _, err := e.db.Pool.Exec(ctx, `CREATE FUNCTION no_cancel() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'down'; END $$;

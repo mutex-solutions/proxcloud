@@ -84,6 +84,31 @@ func with(m map[string]any, kv ...any) map[string]any {
 	return out
 }
 
+func TestNetworkSpeedToolsPassTheAnswerOn(t *testing.T) {
+	for name, answer := range map[string]string{
+		"list_flavors":      `{"data":{"result":[{"data":{"networkMbps":100}}]}}`,
+		"list_servers":      `{"data":[{"data":{"server":{"networkMbps":100}}}]}`,
+		"list_live_flavors": `{"data":[{"networkMbps":100}]}`,
+	} {
+		defs, args := clientTools, map[string]any{"id": "p1"}
+		if name == "list_live_flavors" {
+			defs, args = adminAllTools(), nil
+		}
+		i := slices.IndexFunc(defs, func(d toolDef) bool { return d.name == name })
+		if i < 0 || name != "list_servers" && !strings.Contains(defs[i].desc, "networkMbps") {
+			t.Fatalf("missing tool or speed description: %s", name)
+		}
+		root := chi.NewRouter()
+		root.HandleFunc("/*", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(answer)) })
+		h := testHandler()
+		h.SetRoot(root)
+		ctx := context.WithValue(t.Context(), credKey{}, cred{jwt: "x.y.z"})
+		if status, body, err := h.dispatch(ctx, defs[i], args); err != nil || status != http.StatusOK || string(body) != answer {
+			t.Fatalf("%s = %d %s (%v)", name, status, body, err)
+		}
+	}
+}
+
 func TestClientComputeTools(t *testing.T) {
 	spec := map[string]any{"name": "web", "flavorId": "f1", "imageId": "ubuntu-24", "networkIds": []any{"n1"}}
 	runToolCases(t, clientTools, []toolCase{

@@ -83,6 +83,7 @@
 /api/v1/admin/cloud-resource/public-networks/{id} GET
 /api/v1/admin/cloud-resource/user/{userId} GET
 /api/v1/admin/cloud-resource/{id} DELETE GET
+/api/v1/admin/cloud-resource/{id}/network-speed GET PUT
 /api/v1/admin/cloud-resource/{id}/sync POST
 /api/v1/admin/collect-transactions GET=list_collect_transactions
 /api/v1/admin/collect-transactions/download/{transactionId} GET

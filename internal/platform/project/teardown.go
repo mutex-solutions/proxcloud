@@ -945,6 +945,7 @@ func (h *Handler) dropProjectRows(ctx context.Context, projectID string) {
 		{"load balancer certificates", h.lbCerts, of},
 		{"certificate alarms", h.certAlarms(), of},
 		{"server egress records", egressStore(h.cloud.DB()), of},
+		{"server network speed records", speedStore(h.cloud.DB()), of},
 		// _id = abuse:<serviceId>:<projectId>:<sandboxId>; a rotation:<serviceId> row is the provider's.
 		{"sandbox abuse records", h.sbSafety, pgdoc.M{"_id": pgdoc.M{"$regex": "^abuse:[^:]+:" + regexp.QuoteMeta(projectID) + ":"}}},
 		{"DNS ownership proofs", h.dnsOwnership, of},

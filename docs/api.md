@@ -1041,6 +1041,68 @@ and user data of its own request, besides what is on the disk.
 returns `200` with `data.result: []`, as does a missing or non-Proxmox provider. A read error for the selected
 provider record, flavor catalog, or live image inventory returns `503` with a retry message and no result.
 
+`LIST_FLAVORS` includes `data.networkMbps` on each limited flavor in `data.result`. This is the maximum in
+whole Mbps **per network card, in each direction**. Server lists and details show `data.server.networkMbps`
+only when all managed cards report the same positive whole Mbps limit in force. The last observation may
+remain during a read failure. Pending Proxmox changes are not shown. Sending `networkMbps` in a customer
+create or resize does not set a limit.
+
+#### Setting a flavor's network speed
+
+`GET /api/v1/admin/flavors` (`admin:service:read`) includes the stored `networkMbps`, including an explicit 0.
+`GET /api/v1/admin/flavor-categories/flavors` (`admin:flavor_category:manage`) shows only positive limits.
+With `admin:service:manage`, send the flavor to `POST /api/v1/admin/flavors` or `PUT /api/v1/admin/flavors/{slug}`.
+For example, a complete `PUT` body for a 1 Gbps flavor:
+
+```json
+{"vcpus":2,"ramMb":4096,"diskGb":40,"active":true,"networkMbps":1000}
+```
+
+`networkMbps` accepts integers from 0 through 100000; other numbers return `400`. Omission or `null` keeps
+the previous setting. A never-set flavor leaves manual Proxmox rates alone. Use 0 to remove a managed limit.
+`DELETE /api/v1/admin/flavors/{slug}` requires the same manage permission and returns `202`. Existing VMs keep
+the last setting for that tag. Recreating a managed slug without a speed starts it at 0.
+
+Servers that already have the flavor follow a new speed with the provider sync
+([when, and what delays it](cloud-integration.md#existing-servers-follow-their-flavor)). In the list, each flavor
+with a `networkMbps` has `networkServers`:
+
+```json
+{"slug":"small","networkMbps":100,"networkServers":{"total":40,"pending":3,"own":2}}
+```
+
+`total` counts the servers of the flavor, without those still being created. `own` counts those with an override,
+including explicit no limit. `pending` counts those whose cards have not all been read at their wanted speed, using
+an override when present. The observations in server rows are about a minute old. If the count fails, the list comes
+without `networkServers`.
+
+#### Setting one server's network speed
+
+- `GET /api/v1/admin/cloud-resource/{id}/network-speed` requires `admin:cloud_resource:read`. It reads the
+  resource row and policy without contacting Proxmox.
+- `PUT /api/v1/admin/cloud-resource/{id}/network-speed` requires `admin:cloud_resource:manage`. Send `{"mbps":200}`
+  for a limit, `{"mbps":0}` for no limit, or `{"mbps":null}` to follow the flavor again. The key is required and
+  numbers must be whole Mbps from 0 through 100000. Invalid bodies return `400`.
+
+Both return the policy and last verified observation in `data`, for example:
+
+```json
+{"data":{"mode":"own","mbps":200,"flavorMbps":100,"appliedMbps":200,"applied":true,"by":"operator-subject","at":"2027-01-02T10:00:00Z"}}
+```
+
+`mode` is `flavor`, `own`, or `unlimited`. `mbps` is absent when following a never-set flavor; `flavorMbps` is absent
+when the flavor has no managed speed. `appliedMbps` is absent when there are no cards, their rates differ or have not
+been read, or no speed is managed. `applied` indicates whether the wanted speed is in force or no change is needed.
+`by` and `at` are present only for an override.
+
+Setting an override can return `200` with `applied: false` when Proxmox cannot apply it immediately; the provider sync
+retries. Returning to the flavor removes the override only after Proxmox confirms the change. Following a never-set
+flavor without an override leaves manual rates alone. A missing or non-Proxmox server returns `404`; a build, rebuild,
+other operation, unreadable or replaced VM, worker, or load balancer machine returns `409` on `PUT`. Use the flavor for
+workers and load balancer machines. A successful change is audited as `UPDATE_NETWORK_SPEED` on the cloud resource,
+with the before and after mode and speed. An unchanged repeat does not emit an event. Customer responses never expose
+the policy or its operator metadata.
+
 ### Project apps (Proxmox)
 
 Paths below start at `/api/v1/project/{id}`. Apps are off by default. `GET /apps` requires

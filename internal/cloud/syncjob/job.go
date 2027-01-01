@@ -929,6 +929,15 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 	if _, err := ps.RemoveBlankVMs(ctx, p.ID); err != nil {
 		j.log.Warn("syncjob: remove blank VMs, retrying on the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
 	}
+	// A scoped sync gets here for a suspended project, or one without this provider, too: their servers are left alone.
+	if p.IsEnabled() && p.HasService(es.ID) {
+		if err := project.ReconcileServerSpeedRecords(ctx, j.cloud.DB(), serverProvider, es.ID, p.ID); err != nil {
+			j.log.Warn("syncjob: stale server network speeds, retrying on the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
+		}
+		if err := project.ReconcileNetworkSpeeds(ctx, j.cloud.DB(), ps, serverProvider, es.ID, p.ID); err != nil {
+			j.log.Warn("syncjob: network speed of servers, retrying on the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
+		}
+	}
 	return count
 }
 

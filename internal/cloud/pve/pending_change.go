@@ -51,20 +51,32 @@ var ErrTakenBack error = &ConflictError{Msg: "The server did not take the change
 // SetLiveConfig writes a change of a VM's network cards and waits for it. A change that the running VM did not take is
 // taken back and answered as a conflict (ErrTakenBack): left pending, it would hold the project's inventory until the VM's next stop.
 func (s *Service) SetLiveConfig(ctx context.Context, node string, vmid int, params map[string]string, del ...string) error {
+	return s.setLiveConfig(ctx, node, vmid, "", func(row VMConfig) bool {
+		_, set := params[row.Str("key")]
+		return set || slices.Contains(del, row.Str("key"))
+	}, params, del...)
+}
+
+// setLiveConfig is SetLiveConfig for a caller that says which VM it means and which waiting changes are its own (takeBackPending).
+func (s *Service) setLiveConfig(ctx context.Context, node string, vmid int, uuid string, ours func(row VMConfig) bool, params map[string]string, del ...string) error {
 	up, err := s.C.SetVMConfig(ctx, node, vmid, params, del...)
 	if err != nil {
 		return err
 	}
 	taskErr := s.C.WaitTask(ctx, up)
 	if taskErr != nil {
-		if st, err := s.C.TaskStatus(ctx, up); err != nil || st.Status != "stopped" {
+		st, err := s.C.TaskStatus(ctx, up)
+		if err != nil || st.Status != "stopped" {
 			return taskErr // it may still run
 		}
+		if uuid != "" {
+			taskErr = taskEnd(up, st.ExitStatus) // the wait may have failed without the task's own result
+		}
 	}
-	waits, err := s.takeBackPending(ctx, node, vmid, "", func(row VMConfig) bool {
-		_, set := params[row.Str("key")]
-		return set || slices.Contains(del, row.Str("key"))
-	})
+	if uuid != "" && configUnwritten(taskErr, vmid) {
+		return taskErr // a change that waits now is somebody else's, also one with the same value
+	}
+	waits, err := s.takeBackPending(ctx, node, vmid, uuid, ours)
 	if !waits {
 		if taskErr == nil {
 			return err // a task that ended well says nothing about a change that still waits
@@ -76,6 +88,14 @@ func (s *Service) SetLiveConfig(ctx context.Context, node string, vmid int, para
 		return conflictf("The server did not take the change, and it now waits for the server's next stop. Stop the server, then try again")
 	}
 	return ErrTakenBack
+}
+
+// configUnwritten: the task of a config change ended before it wrote anything. The configuration had changed, its lock was
+// not free in time (vmidTaken knows that text), or another task has the VM.
+func configUnwritten(err error, vmid int) bool {
+	var task *TaskFailedError
+	return digestRefused(err) || vmidTaken(err, vmid) ||
+		errors.As(err, &task) && strings.HasPrefix(strings.TrimSpace(task.ExitStatus), "VM is locked (")
 }
 
 // allocationStore is the storage of a disk value that asks for a new disk ("<storage>:<GiB>").

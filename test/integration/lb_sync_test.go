@@ -34,6 +34,7 @@ type syncVM struct {
 	role            string   // an appliance's keepalived state while it runs
 	starts          int
 	rules           []map[string]any // its firewall rules: the load balancer pass reads back what it wrote
+	lock            string           // the task that holds it, as a backup does
 }
 
 // syncWire is one Proxmox cluster with two project pools, as far as a services sync and the load balancer pass reach:
@@ -175,7 +176,7 @@ func (f *syncWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				status = vm.power
 			}
 			rows = append(rows, map[string]any{"id": fmt.Sprintf("qemu/%d", id), "type": "qemu", "vmid": id, "node": "n1", "pool": vm.pool,
-				"name": fmt.Sprintf("vm-%d", id), "status": status, "template": 0, "tags": vm.tags, "maxcpu": 2, "maxmem": int64(2 << 30), "maxdisk": int64(8 << 30)})
+				"name": fmt.Sprintf("vm-%d", id), "status": status, "template": 0, "tags": vm.tags, "lock": vm.lock, "maxcpu": 2, "maxmem": int64(2 << 30), "maxdisk": int64(8 << 30)})
 		}
 		write(rows)
 	case path == "/nodes":
@@ -196,6 +197,8 @@ func (f *syncWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/access/permissions":
 		p := r.URL.Query().Get("path")
 		write(map[string]any{p: map[string]int{"VM.Audit": 1, "Pool.Audit": 1, "Sys.Audit": 1, "SDN.Audit": 1}})
+	case strings.HasPrefix(path, "/nodes/n1/tasks/") && strings.Contains(path, ":stale@pve:"): // a change sent with an old digest
+		write(map[string]any{"status": "stopped", "exitstatus": "checksum mismatch (file change by other user?)"})
 	case strings.HasPrefix(path, "/nodes/n1/tasks/"):
 		write(map[string]any{"status": "stopped", "exitstatus": "OK"})
 	case r.Method == http.MethodPost && path == "/cluster/firewall/rules":

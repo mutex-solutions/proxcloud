@@ -658,6 +658,41 @@ printf '%s  %s\n' "$iso_sha" "$download/pc-migrate.iso" | sha256sum --check --st
   Project teardown removes VM references, then all rules, then the groups,
   then the sets. The provider sync runs `ReconcileMemberSets` per project and
   writes nothing from an incomplete read.
+- **Network speed per card** (`netspeed.go`). An operator can [set `networkMbps` on a flavor](api.md#setting-a-flavors-network-speed).
+  The portal sets the same limit on private and public cards, including load balancer cards, at creation,
+  import and public attachment. A resize changes `rate` on all cards in the same stopped-VM write as the
+  flavor tag. Moving from a managed flavor to a never-set one removes the previous limit. If a card that
+  needs changing lacks a MAC or bridge, the resize leaves all cards alone rather than unplug one or change its MAC.
+  Saving a flavor writes to no server; the sync does it (below).
+
+  To change just one server, [set a server override](api.md#setting-one-servers-network-speed). The override takes
+  precedence over the flavor, including an explicit no-limit setting. A change applies to running or stopped servers
+  without starting or restarting them, even in a suspended project. If a backup or another Proxmox task locks the VM,
+  the policy is saved and the next eligible sync retries. Returning to a never-set flavor removes a rate established
+  by the override; without an override, it leaves manual rates alone. Overrides follow the same VM through resize,
+  restore and migration. Use the flavor to change speeds for workers and load balancer machines.
+
+  Proxmox applies `rate` in MiB/s: multiply Mbps by 125000 and divide by 1048576. For example, 100 Mbps
+  gives `rate=11.920929`. Each direction has its own limit and a 1 MiB burst. Proxmox queues traffic to
+  the guest and drops excess traffic from it, so a TCP stream can run below the limit. Traffic metering
+  still counts bytes sent by the guest before those drops. This setting adds no charge.
+
+  <a id="existing-servers-follow-their-flavor"></a>
+  **Existing servers follow their flavor.** The full provider sync, every 15 minutes, compares the cards of each server
+  with its override or flavor and writes `rate` where it differs (`project.ReconcileNetworkSpeeds`, `pve.Service.ApplyNetworkSpeed`).
+  This also puts right a rate that somebody changed by hand in Proxmox. No server is restarted and no card is unplugged.
+  During the change there are some milliseconds without a limit. To have it at once, sync the project from the admin
+  console. `GET /admin/flavors` says how many servers still differ.
+
+  The timing is best effort. These wait for a later sync:
+  - every server of a project while one of its VMs is locked (a backup, for example), a host of its VMs is down, or a
+    VM has a configuration change that waits for its next stop;
+  - a server on which another action or a rebuild runs, and a Kubernetes worker that is not running;
+  - the servers of a suspended project, until it is enabled again;
+  - a server with a card without a bridge or a MAC address, until that is corrected in Proxmox. The log names it.
+
+  A restore or a rollback brings back the rate of its time. The portal sets the current one before it starts the server.
+  If that fails or takes longer than 30 seconds, the server starts anyway and the sync sets the rate.
 - **Outbound filter** (`egress.go`; the record and the action in
   `project/cloud_egress_pve.go`) — `SecureVM` no longer sends `policy_out`, so
   a NIC change keeps what the server has; only `CreateServer` (always, from the

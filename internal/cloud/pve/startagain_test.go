@@ -27,6 +27,8 @@ type offOn struct {
 	serverError bool
 	cut         string // the write after which the API ends
 	failRead    int    // the read of the configuration, counted from 1, that Proxmox does not answer
+	onRefusal   func() // simulate a concurrent edit before the step back
+	hangs       bool   // the task of a change of the configuration never ends
 }
 
 func newOffOn(t *testing.T) (*offOn, context.Context) {
@@ -37,6 +39,9 @@ func newOffOn(t *testing.T) (*offOn, context.Context) {
 			v.calls = append(v.calls, what)
 			if v.refuse == "first start" && what == "start" {
 				v.refuse = ""
+				if v.onRefusal != nil {
+					v.onRefusal()
+				}
 				fmt.Fprint(w, `{"data":"UPID:pve1:1:0:0:x:101:u:"}`)
 				return
 			}
@@ -48,11 +53,18 @@ func newOffOn(t *testing.T) (*offOn, context.Context) {
 				http.Error(w, "no", status)
 				return
 			}
+			if what == "config" && v.hangs {
+				fmt.Fprint(w, `{"data":"UPID:pve1:2:0:0:x:101:u:"}`)
+				return
+			}
 			if what == "config" {
 				var cfg VMConfig
 				_ = json.Unmarshal([]byte(v.cfg), &cfg)
-				for _, key := range []string{"cores", "memory", "tags"} {
-					cfg[key] = r.FormValue(key)
+				_ = r.ParseForm()
+				for key := range r.PostForm {
+					if key != "digest" && key != "delete" {
+						cfg[key] = r.FormValue(key)
+					}
 				}
 				for _, key := range strings.Split(r.FormValue("delete"), ",") {
 					delete(cfg, key)
@@ -90,6 +102,8 @@ func newOffOn(t *testing.T) (*offOn, context.Context) {
 			}
 			get(`{"data":%}`, &v.cfg)(w, r)
 		},
+		"GET " + vm + "/pending": say(`{"data":[]}`),
+		"GET /api2/json/nodes/pve1/tasks/UPID:pve1:2:0:0:x:101:u:/status": say(`{"data":{"status":"running"}}`),
 		"GET " + vm + "/snapshot":                                         say(`{"data":[{"name":"s1","snaptime":1},{"name":"current","parent":"s1"}]}`),
 		"GET " + vm + "/snapshot/s1/config":                               get(`{"data":%}`, &v.cfg),
 		"GET " + vm + "/firewall/rules":                                   get(`{"data":%}`, &v.rules),
