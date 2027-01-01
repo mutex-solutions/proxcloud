@@ -240,7 +240,7 @@ All functions of all projects share one parent domain. Do not set cookies with t
 | HTTP | When |
 |---|---|
 | 400 | An invalid field, a field the route does not take (`<field>: unknown field`), a field sent twice, a value of the wrong type (`<field>: invalid value`), a number sent as `0`, an empty body, a renamed function, a rollback target that is not `SUPERSEDED`, an unknown action, a name that is both an environment variable and a secret, registry credentials for another registry than the image, a tag that cannot be followed |
-| 400 | A repository source is selected in a project without builds, or the selected repository is not connected |
+| 400 | A Dockerfile source is selected in a project without builds, the selected repository is not connected, or a Buildpacks request includes `dockerfile` or overrides the image launcher |
 | 403 | No permission on the project; functions are not offered here (create, update, rollback and the actions); the project or its billing profile cannot be billed |
 | 403 | A custom domain is added to a function that cannot be public now |
 | 404 | An unknown function or deployment, or another project's; the function has no custom domain |

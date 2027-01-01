@@ -61,7 +61,7 @@ Suspending the function or project, making the function private, or losing the l
 
 ## Building from GitHub
 
-Connect your GitHub installation on the Functions page and select the repositories this project may use. The connection and the ability to build are enabled separately. If **New function** offers **Build from a GitHub repository**, choose a repository, branch, build context directory and Dockerfile instead of an image. The branch list comes from GitHub and starts on the repository's default branch. If it cannot be loaded, load it again or type the name. To attach a source to an existing function, open **Details and deployments → Builds**.
+Connect your GitHub installation on the Functions page and select the repositories this project may use. The connection and the ability to build are enabled separately. If **New function** offers **Build from a GitHub repository**, choose a repository, branch and build context directory instead of an image. Use the default Dockerfile path, change it, or select [Buildpacks](#without-a-dockerfile) if available. The branch list comes from GitHub and starts on the repository's default branch. If it cannot be loaded, load it again or type the name. To attach a source to an existing function, open **Details and deployments → Builds**.
 
 Saving the source requests the current branch head. Leave automatic builds off for a one-time build, or turn them on to deploy later branch changes. Whoever can push to that branch can then change the code that runs with the function’s secrets. Use **Build latest commit** to request the head again; it supersedes older pending builds.
 
@@ -95,13 +95,13 @@ What to know:
 
 - **The image starts your app.** A function built this way cannot have a `command` or `args` of its own. The console says so when the function has them; clear them through the [API](/docs/api/functions#without-a-dockerfile) in the same update.
 - **The build does not see your settings.** Environment variables and secrets of the function reach the running app only. Dependencies must be public, and build settings in the repository, such as `project.toml`, are ignored. Every build downloads its dependencies again.
-- **Logs.** **Show build logs** has the output of the language's own tools, so a missing package or a compile error is there. It appears shortly after the attempt has ended, not while it runs: choose **Refresh logs** then. Every member who can view the project can read them. Known credentials are removed, but do not print a secret in a build.
+- **Logs.** **Show build logs** has the output of the language's own tools, so a missing package or a compile error is there. It appears shortly after the attempt has ended, not while it runs: choose **Refresh logs** then. Project members with cloud resource read permission can read them. Known credentials are removed, but do not print a secret in a build.
 - **A failed build changes nothing that runs.** The function keeps serving its current image.
 - **If your operator stops offering Buildpacks**, the function keeps running, and its source, builds and deployments stay visible. You can roll back, choose **Dockerfile**, or disconnect the source, but not start a new Buildpacks build.
 
 ### What a build costs
 
-Both build methods cost the same: the minutes in which the build ran, at the location's sandbox rate for 1 vCPU and 2 GiB of memory, rounded up to whole minutes and at most 30 for one attempt. Waiting for a machine is free. A build that failed or was replaced by a newer one is charged for the time it ran, and one that is tried again is charged for each attempt. The image counts for your registry quota, and the running function is billed as any other.
+Both build methods cost the same: the minutes in which the build ran, at the location's sandbox rate for 1 vCPU and 2 GiB of memory, rounded up to whole minutes and at most 30 for one attempt. The clock starts when the first container starts and stops at the last verified activity. Waiting for a machine or the first image is free. Pulling images between two verified stages counts. Failed or superseded builds are charged for the time they ran, and retries are charged separately. The image counts for your registry quota, and the running function is billed as any other.
 
 ## Tags and digests
 

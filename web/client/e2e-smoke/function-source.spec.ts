@@ -52,8 +52,8 @@ async function serve(page: Page, branches: () => string[] | undefined, others: R
   return { sent, asked }
 }
 
-async function open(page: Page, branches: () => string[] | undefined) {
-  const { sent, asked } = await serve(page, branches)
+async function open(page: Page, branches: () => string[] | undefined, others?: Record<string, unknown>) {
+  const { sent, asked } = await serve(page, branches, others)
   await page.getByRole("button", { name: "New function", exact: true }).first().click()
   const form = page.getByRole("dialog", { name: "New function", exact: true })
   await form.getByLabel("Name", { exact: true }).fill("api")
@@ -75,6 +75,29 @@ test("offers the repository's branches, starts on the default and sends the chos
   await create.click()
   await expect.poll(() => sent).toEqual([{ linkId: "12", repositoryId: 45, branch: "release/2", rootDir: "", dockerfile: "Dockerfile", autoDeploy: false }])
   expect(asked).toEqual(["/project/p1/github/branches?linkId=12&repositoryId=45"])
+})
+
+test("a withdrawn Buildpacks offer refreshes the location without changing the draft", async ({ page }) => {
+  const functions = { domain: "sbx.example.com", buildpacks: true }
+  const { form, sent, create } = await open(page, () => ["main"], {
+    "GET /project/p1/service": [{ id: "sbx", provider: "sandbox", functions }],
+  })
+  const method = form.getByLabel("Build method", { exact: true })
+  await expect(method).toHaveValue("dockerfile")
+  await method.selectOption("buildpacks")
+  await expect(form.getByLabel("Dockerfile path")).toHaveCount(0)
+  await page.route(`${API}/project/p1/functions`, route => {
+    if (route.request().method() !== "POST") return route.fallback()
+    sent.push(route.request().postDataJSON().source)
+    functions.buildpacks = false
+    return route.fulfill({ status: 409, headers: CORS, json: { errors: { code: 409, message: "Buildpacks are not available at this location." } } })
+  })
+  await create.click()
+  await expect.poll(() => sent).toEqual([{ linkId: "12", repositoryId: 45, branch: "main", rootDir: "", buildMethod: "buildpacks", autoDeploy: false }])
+  await expect(create).toBeDisabled()
+  await expect(method).toHaveValue("buildpacks")
+  await method.selectOption("dockerfile")
+  await expect(create).toBeEnabled()
 })
 
 test("a failed list says why, keeps the default, and can be loaded again", async ({ page }) => {

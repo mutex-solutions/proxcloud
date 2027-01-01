@@ -1,7 +1,7 @@
-## 2026-12-31: Two build methods in the function build pod
+## 2026-12-31: Buildpacks for functions without a Dockerfile
 
-**What changed:** The component list names the two ways a function source is built, Kaniko and the Buildpacks creator, and the trust boundaries have a row for the function build pod: what it reaches and which container holds which credential.
+**What changed:** The Functions API advertises Buildpacks per project and sandbox after checking read permission, site consent, the paired registry and the installed BOM's image pins against the isolation probe. Dispatch checks live isolation and capacity. In the existing gVisor build pod, a non-root creator builds a local OCI image from the staged source and a mirrored run image. Only the fetch container sees the archive link and only the push container sees the registry login.
 
-**Why:** A site can now offer builds without a Dockerfile, and a reader must see that they share the pod, the network rules and the credentials of Dockerfile builds.
+**Why:** Both build methods use the same queue, network policy, usage meter and digest-based rollout. The installed release selects the Buildpacks images, not the repository or the latest portal version.
 
-**Diagrams updated:** None. No container or connection between services is new.
+**Diagrams updated:** None. The C2 trust boundaries and C3 component descriptions cover the new build method.

@@ -251,8 +251,8 @@ Dockerfile builds, off on every site until you switch it on, and it uses the sam
 and isolation probe. The [customer guide](../web/client/src/docs/content/guides/functions.md#without-a-dockerfile) has
 the languages and the files each needs.
 
-1. Finish [Activate builds](#activate-builds), with a Dockerfile build that reached `DEPLOYED` and the executor set to
-   `true`. With the executor off no location offers Buildpacks.
+1. Upgrade all portal replicas before enabling Buildpacks. Finish [Activate builds](#activate-builds) with a Dockerfile
+   build that reached `DEPLOYED` and the executor set to `true`. With the executor off no location offers Buildpacks.
 2. Check that the installed platform release pins `images.buildpacksBuilder` and `images.buildpacksRun`. If it does not,
    the option is greyed out: [upgrade the platform](managed-services.md#how-to-upgrade) first. Use only a pair that
    [passed on a site](function-build-qualification.md#qualifying-a-release-for-buildpacks).
@@ -264,13 +264,14 @@ the languages and the files each needs.
 5. In a project of both lists, `GET /api/v1/project/{id}/service` now has `functions.buildpacks: true` on the sandbox
    service, and the customer's form has the choice **Build method**. Build one small app and open its URL.
 
-A worker that has neither image yet pulls both. The builder is about 1.9 GB compressed and 5 GB on disk, the run image
-0.7 GB on disk. The time counts toward the 30 minutes of the attempt and is charged with it, so on a slow line pull the
-builder by digest on the sandbox machines beforehand.
+The worker pulls the run image (about 0.7 GB on disk) for each build. The node can cache the builder (about 1.9 GB
+compressed and 5 GB on disk). On a slow connection, pull the builder by digest on the sandbox machines beforehand.
+Pulls count toward the 30-minute deadline; [billing](#what-a-build-costs) covers only the verified interval.
 
-**To stop offering it**, clear the box (or set `buildpacks` to `false`), save, Check and Apply. New Buildpacks sources
-and builds are refused with `409`, and open Buildpacks builds are stopped. Running functions, the history, rollback,
-disconnecting and deleting stay as they are. Dockerfile builds start again once the Apply has passed the probe.
+**To stop offering it**, clear the box (or set `buildpacks` to `false`), save, Check and Apply. New Buildpacks source
+requests and **Build latest** return `409`. Open attempts stop. Branch polling, queued starts and pending rollout
+claims pause until the site offers Buildpacks again. Running functions, history, rollback, disconnect and deletion
+remain available. Dockerfile builds start again once Apply passes the probe.
 
 ### Before you go back to a portal version without Buildpacks
 
@@ -455,15 +456,16 @@ that dry-run pod creation without gVisor is denied by the named admission rule.
 
 An approved platform run makes that probe
 ([how a site qualifies](function-build-qualification.md)); do not write its
-result by hand. The steps are under [Activate builds](#activate-builds). On a qualified shared site gVisor is the one wall between a customer's
-Dockerfile and a node of the platform cluster.
+result by hand. The steps are under [Activate builds](#activate-builds). On a qualified shared site gVisor is the one
+wall between the customer's build code and a node of the platform cluster.
 
 The fetch helper keeps symbolic links that stay inside the repository. It rejects
 a link that leaves it (absolute targets included), hard links, special archive entries,
 multiple top-level directories, over 100,000 entries and more than 1 GiB of
 compressed or expanded archive data. GitHub's archive has no submodule content. Only fetch receives the archive URL;
-only the trusted push stage gets the attempt login. Kaniko is pinned separately
-at the repository's known v1.29.4 digest. Its explicit confinement switches are
+only the trusted push stage gets the attempt login. Buildpacks uses the builder
+and run image pinned in the installed release, not the Dockerfile registry mirrors.
+For Dockerfile builds, Kaniko is pinned separately at the repository's known v1.29.4 digest. Its explicit confinement switches are
 the upstream [v1.29.4 feature flags](https://github.com/osscontainertools/kaniko/blob/v1.29.4/pkg/config/featureflags.go).
 The default public-base mirror is `mirror.gcr.io`, which can see the requested
 image names; an explicit empty list disables mirroring.

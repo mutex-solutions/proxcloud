@@ -8,6 +8,19 @@ import (
 	"unicode"
 )
 
+// HasStage restricts both usage evidence and logs to this method's containers.
+func (j FunctionBuildJob) HasStage(name string) bool {
+	switch name {
+	case "fetch", "prepare-output", "push":
+		return true
+	case "kaniko":
+		return j.BuildMethod == ""
+	case "run-image", "creator":
+		return j.BuildMethod == FunctionBuildpacksMethod
+	}
+	return false
+}
+
 func (s *Service) functionPod(ctx context.Context, j FunctionBuildJob) (map[string]any, error) {
 	if j.ServiceID != s.serviceID || !validFunctionJob(j) {
 		return nil, errFunctionBuildIdentity
@@ -37,9 +50,7 @@ func (s *Service) ObserveFunctionBuild(ctx context.Context, j FunctionBuildJob) 
 	var running bool
 	for _, key := range []string{"initContainerStatuses", "containerStatuses"} {
 		for _, stage := range containerStatuses(p, key) {
-			switch str(stage["name"]) {
-			case "fetch", "kaniko", "run-image", "creator", "prepare-output", "push":
-			default:
+			if !j.HasStage(str(stage["name"])) {
 				continue
 			}
 			for _, state := range []string{"running", "terminated"} {
@@ -157,9 +168,7 @@ func (s *Service) FunctionBuildLogs(ctx context.Context, j FunctionBuildJob) ([]
 	for _, key := range []string{"initContainerStatuses", "containerStatuses"} {
 		for _, cs := range containerStatuses(p, key) {
 			name := str(cs["name"])
-			switch name {
-			case "fetch", "kaniko", "run-image", "creator", "prepare-output", "push":
-			default:
+			if !j.HasStage(name) {
 				continue
 			}
 			if dig(cs, "state", "terminated") == nil && dig(cs, "state", "running") == nil {
