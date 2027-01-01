@@ -9,7 +9,7 @@ and [billing provider settings](billing.md#which-engine-charges-native-vs-extern
 
 | Resource | What the native meter counts |
 |---|---|
-| VM, disk, public IP | These can reserve capacity even when idle. A stopped VM is billable; a retained disk or public IP can also be priced independently. Check the resource's price rule, not whether the guest used its CPU. |
+| VM, disk, public IP | A new VM is billed from its recorded creation time, not the `202 Accepted` response. A queued build or one rolled back without a VM costs nothing. A stopped VM is billable; a retained disk or public IP can also be priced independently. |
 | Function | No compute charge at zero instances. A configured minimum can keep instances running and billable even without requests. A start that never becomes ready is not billed; an interval that does serve can accrue from the start, including startup time. The native engine bills running intervals in minutes, taking the observed instance count into account. |
 | Sandbox | Running compute is priced by the minute from the recorded ready time, rounded up to whole minutes with a minimum of one. A pending row without a billable start does not accrue. Older rows can use an estimated start if the sandbox vanishes between observations. A retained snapshot is a separate storage item where the release supports it. |
 

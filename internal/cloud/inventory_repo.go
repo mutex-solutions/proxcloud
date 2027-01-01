@@ -42,7 +42,7 @@ func (r *Repo) UpdateIfUnchanged(ctx context.Context, expected, fresh *CloudReso
 		if err := r.settleAddons(tc, &cur, fresh.Data); err != nil {
 			return err
 		}
-		record := toDbRecord(fresh)
+		record := cur.recordFor(fresh)
 		if cur.UID == "" && fresh.VerifiedVolume && eligibleVolume(&cur) {
 			n, err := r.resources.Count(tc, matchByServiceExternal(&cur))
 			if err != nil {
@@ -55,7 +55,7 @@ func (r *Repo) UpdateIfUnchanged(ctx context.Context, expected, fresh *CloudReso
 				return err
 			}
 		}
-		if cur.Type == TypeBucket && cur.CreatedAt == nil && fresh.CreatedAt != nil {
+		if cur.Type == TypeBucket && cur.CreationTime() == nil && fresh.CreatedAt != nil {
 			record["createdAt"] = fresh.CreatedAt
 		}
 		changed, err = r.resources.SetByID(tc, cur.ID, record, nil)
@@ -90,10 +90,32 @@ func (r *Repo) DeleteAndArchiveIfUnchanged(ctx context.Context, expected *CloudR
 	return deleted, err
 }
 
+// A clone can appear under its final name before the worker publishes the
+// pending row. A second row, even briefly, opens a second bill item. Match
+// the recorded UUID as well as the reusable VM number, never the name.
+func (r *Repo) awaitingPublication(ctx context.Context, res *CloudResource) (bool, error) {
+	uuid, _ := res.Data["pveUUID"].(string)
+	if uuid == "" {
+		return false, nil
+	}
+	switch res.Type {
+	case TypeServer:
+		return r.db.C("pveServerBuild").Exists(ctx, pgdoc.M{
+			"serviceId": res.ServiceID, "projectId": res.ProjectID, "vmid": res.ExternalID, "uuid": uuid})
+	case TypeImage:
+		return r.db.C("pveImageBuild").Exists(ctx, pgdoc.M{
+			"ServiceID": res.ServiceID, "ProjectID": res.ProjectID, "State.VMID": res.ExternalID, "State.UUID": uuid})
+	}
+	return false, nil
+}
+
 // InsertIfAbsent cannot overwrite a row another writer added after validation.
 // It takes the same external-id lock as Upsert, but has no update fallback.
 func (r *Repo) InsertIfAbsent(ctx context.Context, res *CloudResource) (bool, error) {
 	if err := r.ensure(ctx); err != nil {
+		return false, err
+	}
+	if pending, err := r.awaitingPublication(ctx, res); err != nil || pending {
 		return false, err
 	}
 	inserted := false

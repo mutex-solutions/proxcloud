@@ -360,13 +360,14 @@ func reconcileListed(ctx context.Context, p Provider, repo *cloud.Repo, serviceI
 		if cached.UpdatedAt != nil && !cached.UpdatedAt.Before(now) {
 			continue
 		}
-		// Heal docs whose createdAt was nulled by pre-$setOnInsert writers (best-effort — the UI
-		// Created-At column + createdAt billing accrual read it). updatedAt is the closest
-		// surviving evidence of age; absent that, now.
+		// Repair a missing row time from the same clock billing used before the
+		// repair. Without that evidence fall back to updatedAt, then now.
 		healBucket := cached.CreatedAt == nil && verified != nil && r.Type == cloud.TypeBucket
 		if cached.CreatedAt == nil && (verified == nil || healBucket) {
 			heal := now
-			if cached.UpdatedAt != nil {
+			if created := cached.CreationTime(); created != nil {
+				heal = *created
+			} else if cached.UpdatedAt != nil {
 				heal = *cached.UpdatedAt
 			}
 			if healBucket {
@@ -375,9 +376,8 @@ func reconcileListed(ctx context.Context, p Provider, repo *cloud.Repo, serviceI
 				_ = repo.StampCreatedAtIfNull(ctx, serviceID, r.ExternalID, heal)
 			}
 		}
-		// One-time heal: a doc cached before its provider supplied the real cloud created_at (Info)
-		// gets it stamped so billing accrues from true age, not first-sync time. Bypass the
-		// unchanged-data skip until Info.CreatedAt lands (self-limiting — once set, this is false).
+		// Let the provider populate missing Info once, even if the data is unchanged.
+		// The repository keeps its creation time aligned with the row.
 		infoHeal := r.Info != nil && r.Info.CreatedAt != nil && (cached.Info == nil || cached.Info.CreatedAt == nil)
 		if m, ok := p.(CacheMerger); ok {
 			m.MergeCached(cached.Data, r.Data)

@@ -85,15 +85,21 @@ func (r *Repo) EnsureIndexes(ctx context.Context) error {
 // Ensure is ensure for a caller that reads the rows in a transaction of its own: there a missing table is an error, not an empty one.
 func (r *Repo) Ensure(ctx context.Context) error { return r.ensure(ctx) }
 
-// toDbRecord is the set-patch used by both Insert and Update — EXACTLY the persisted
-// fields (NOT pricePlan, NOT availabilityZone, NOT _id, NOT createdAt).
-//
-// createdAt is IMMUTABLE: stamped only when Insert actually creates the row. Including it
-// here would let any writer with a nil/stale CreatedAt null or drift the creation date on
-// every re-cache (sync updates, notification ingest, action re-inserts) — which blanks the
-// UI Created-At column AND breaks createdAt-based billing accrual.
+// toDbRecord is the set-patch used by both Insert and Update. Never write
+// pricePlan, availabilityZone, _id or a refresh's createdAt onto an existing row.
 func toDbRecord(r *CloudResource) pgdoc.M {
-	return pgdoc.M{
+	return r.recordFor(r)
+}
+
+// Keep the locked row's clock, including the copy the console reads in Info.
+// Rescue a legacy info-only timestamp before a refresh can clear it.
+func (cur *CloudResource) recordFor(r *CloudResource) pgdoc.M {
+	created := cur.CreationTime()
+	info := r.Info
+	if created != nil && info != nil && info.CreatedAt != nil {
+		info = &Info{CreatedAt: created, UpdatedAt: info.UpdatedAt}
+	}
+	doc := pgdoc.M{
 		"serviceId":  r.ServiceID,
 		"externalId": r.ExternalID,
 		"type":       r.Type,
@@ -101,17 +107,21 @@ func toDbRecord(r *CloudResource) pgdoc.M {
 		"projectId":  r.ProjectID,
 		"userId":     r.UserID,
 		"updatedAt":  r.UpdatedAt,
-		"info":       r.Info,
+		"info":       info,
 		"data":       r.Data,
 	}
+	if cur.CreatedAt == nil && created != nil {
+		doc["createdAt"] = created
+	}
+	return doc
 }
 
-// StampCreatedAtIfNull backfills a missing createdAt (docs nulled by pre-fix writers). No-op when
-// the field is already set — creation dates stay immutable.
+// StampCreatedAtIfNull dates a newly published server or image, or repairs a
+// legacy row. Replace the request time in info, if present, in the same write.
 func (r *Repo) StampCreatedAtIfNull(ctx context.Context, serviceID, externalID string, t time.Time) error {
 	_, err := r.resources.SetFieldsOne(ctx,
 		pgdoc.M{"serviceId": serviceID, "externalId": externalID, "createdAt": nil},
-		pgdoc.M{"createdAt": t}, nil)
+		pgdoc.M{"createdAt": t, "info.createdAt": t}, nil)
 	return err
 }
 
@@ -193,8 +203,9 @@ func (r *Repo) upsert(ctx context.Context, res *CloudResource, merge func(cached
 		if merge != nil && (res.Type == TypeServer || res.Type == TypeBucket) && res.ID != "" && (!found || id != res.ID) {
 			return ErrRowGone
 		}
-		record := res
+		record, original := res, res
 		if found {
+			original = &cur
 			if own && res.Type == TypeKeypair && (cur.Type != TypeKeypair || cur.ProjectID != "" || res.UserID == "" || cur.UserID != res.UserID) {
 				return &ExternalIDHeldError{ExternalID: res.ExternalID, ProjectID: cur.ProjectID, RowID: id}
 			}
@@ -215,10 +226,7 @@ func (r *Repo) upsert(ctx context.Context, res *CloudResource, merge func(cached
 				record = &cur
 			}
 		}
-		doc := toDbRecord(record)
-		if replaces != nil {
-			doc["pendingMigration"] = res.PendingMigration
-		}
+		doc := original.recordFor(record)
 		// A disk import already answered with a BUILD row. Promote only that
 		// project's pending row, under the same generation and external-ID locks.
 		if replaces != nil && res.ID != "" && !found {
@@ -232,8 +240,16 @@ func (r *Repo) upsert(ctx context.Context, res *CloudResource, merge func(cached
 					return ErrRowGone
 				}
 				id, found = res.ID, true
-				doc["createdAt"], doc["externalIdSince"] = res.CreatedAt, time.Now().UTC()
+				if pending.CreatedAt == nil {
+					doc["createdAt"] = res.CreatedAt
+				} else {
+					doc = pending.recordFor(res)
+				}
+				doc["externalIdSince"] = time.Now().UTC()
 			}
+		}
+		if replaces != nil {
+			doc["pendingMigration"] = res.PendingMigration
 		}
 		if found {
 			if _, err := r.resources.SetByID(tc, id, doc, nil); err != nil {
@@ -309,7 +325,7 @@ func (r *Repo) update(ctx context.Context, res *CloudResource, own bool) (*Cloud
 		if err := r.settleAddons(tc, &cur, res.Data); err != nil {
 			return err
 		}
-		if _, err := r.resources.SetByID(tc, id, toDbRecord(res), nil); err != nil {
+		if _, err := r.resources.SetByID(tc, id, cur.recordFor(res), nil); err != nil {
 			return err
 		}
 		var post CloudResource
@@ -814,22 +830,6 @@ func (r *Repo) DeleteAndArchive(ctx context.Context, res *CloudResource, now tim
 		return err
 	}
 	return r.db.WithTx(ctx, func(tc context.Context) error {
-		res, err := r.withStoredAddons(tc, res)
-		if err != nil {
-			return err
-		}
-		if res.Type == TypeVolume && res.ID != "" {
-			var cur CloudResource
-			found, err := r.resources.GetForUpdate(tc, res.ID, &cur)
-			if err != nil || !found {
-				return err // a superseded projection is not a second deletion
-			}
-			if cur.Type != res.Type || cur.ProjectID != res.ProjectID || cur.ServiceID != res.ServiceID || cur.ExternalID != res.ExternalID ||
-				cur.UID != "" && (cur.MovingSince != nil || res.UID != "" && cur.UID != res.UID) {
-				return ErrVolumeIdentity
-			}
-			res = &cur
-		}
 		if res.Type == TypeDatabaseCluster || res.Type == TypeKubernetesCluster {
 			// Read the server-only cleanup binding under the lock, before DELETE.
 			if err := r.archive(tc, res, now); err != nil {
@@ -838,12 +838,27 @@ func (r *Repo) DeleteAndArchive(ctx context.Context, res *CloudResource, now tim
 			_, err := r.resources.DeleteByID(tc, res.ID)
 			return err
 		}
+		snapshot := res
 		if res.ID != "" {
+			var cur CloudResource
+			found, err := r.resources.GetForUpdate(tc, res.ID, &cur)
+			if err != nil || !found && res.Type == TypeVolume {
+				return err // a superseded projection is not a second deletion
+			}
+			if res.Type == TypeVolume {
+				if cur.Type != res.Type || cur.ProjectID != res.ProjectID || cur.ServiceID != res.ServiceID || cur.ExternalID != res.ExternalID ||
+					cur.UID != "" && (cur.MovingSince != nil || res.UID != "" && cur.UID != res.UID) {
+					return ErrVolumeIdentity
+				}
+				snapshot = &cur
+			} else if found {
+				snapshot = withStoredArchiveFields(res, &cur)
+			}
 			if _, err := r.resources.DeleteByID(tc, res.ID); err != nil {
 				return err
 			}
 		}
-		return r.archive(tc, res, now)
+		return r.archive(tc, snapshot, now)
 	})
 }
 
@@ -938,6 +953,9 @@ func (r *Repo) archive(ctx context.Context, res *CloudResource, now time.Time, s
 		if err != nil {
 			return err
 		}
+		if found {
+			res = withStoredArchiveFields(res, &row.CloudResource)
+		}
 		if found && row.Cluster != nil {
 			return ErrClusterLifecycle
 		}
@@ -980,7 +998,7 @@ func historyOf(res *CloudResource, deletedAt time.Time) History {
 		ServiceID:       res.ServiceID,
 		Type:            res.Type,
 		Data:            res.Data,
-		CreatedAt:       res.CreatedAt,
+		CreatedAt:       res.CreationTime(),
 		HandedOverAt:    res.HandedOverAt,
 		ExternalID:      res.ExternalID,
 		ProjectID:       res.ProjectID,

@@ -162,6 +162,15 @@ func (r *CloudResource) PendingCreate() bool {
 	return (r.Type == TypeServer || r.Type == TypeImage) && strings.HasPrefix(r.ExternalID, BuildNamePrefix)
 }
 
+// CreationTime uses the immutable row time. Some legacy rows have only
+// info.createdAt. On a pending build that is the request time, not creation.
+func (r *CloudResource) CreationTime() *time.Time {
+	if r.CreatedAt == nil && r.Info != nil && !r.PendingCreate() {
+		return r.Info.CreatedAt
+	}
+	return r.CreatedAt
+}
+
 // MoveKeepFor bounds legacy move handling and the wait for a heavy copy, not a UID proof's lifetime.
 const MoveKeepFor = 3 * time.Hour
 

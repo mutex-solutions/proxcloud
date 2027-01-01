@@ -220,6 +220,10 @@ func TestImageCreateJobResumes(t *testing.T) {
 	if did, _ := runner.RunOnce(first); !did || first.Err() == nil {
 		t.Fatal("first worker did not reach conversion")
 	}
+	if inserted, err := h.cloud.InsertIfAbsent(ctx, &cloud.CloudResource{Type: cloud.TypeImage, ProjectID: "p1", ServiceID: "svc", ExternalID: "500",
+		Data: map[string]any{"pveUUID": "image-uuid"}}); err != nil || inserted {
+		t.Fatalf("sampler published a second image row: %v, %v", inserted, err)
+	}
 	if _, err := db.Pool.Exec(ctx, `UPDATE durable_job SET attempts=max_attempts, lease_until=clock_timestamp() WHERE kind=$1`, durablejobs.ImageCreate); err != nil {
 		t.Fatal(err)
 	}
@@ -236,6 +240,9 @@ func TestImageCreateJobResumes(t *testing.T) {
 	active := post("image-key", http.StatusAccepted)
 	if active.ID != pending.ID || active.ExternalID != "500" || active.CreatedAt == nil || active.Data["image"].(map[string]any)["status"] != "active" {
 		t.Fatalf("wrong published row: %+v", active)
+	}
+	if active.Info == nil || active.Info.CreatedAt == nil || !active.Info.CreatedAt.Equal(*active.CreatedAt) {
+		t.Errorf("image still shows the request time: %+v, want %v", active.Info, active.CreatedAt)
 	}
 	if rows, err := h.cloud.FindByProjectAndType(ctx, "p1", cloud.TypeImage); err != nil || len(rows) != 1 {
 		t.Fatalf("images: %v %v", rows, err)
