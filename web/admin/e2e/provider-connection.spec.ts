@@ -92,6 +92,38 @@ test("the box for customers' own gateways sends true or no key, and needs the sh
   expect(await saved(true)).toEqual({ ...network, isolation: "evpn-per-project" })
 })
 
+// A provider as the installer registers it: no apiUrls, caCert or insecureTls. The API closes ISO installs when a connection
+// key changes, and an absent key that is sent as an empty one is a change.
+test("a save sends only the connection keys that were edited", async ({ page }) => {
+  const path = "/admin/service/svc-iso"
+  const svc = {
+    id: "svc-iso", name: "Site one", type: "CLOUD", status: "PUBLIC",
+    config: {
+      provider: "proxmox", apiUrl: "https://pve1.example:8006/", tokenId: "a@pve!b", fingerprint: "ab".repeat(32), region: "az1", regions: { az1: { name: "az1" } },
+      network: { defaultZone: "overlay", zones: { overlay: { kind: "evpn" } }, isolation: "shared" }, media: { storage: "media", offered: true },
+    },
+  }
+  await page.goto("/system/cloud-providers")
+  await expect(page.getByRole("button", { name: "Add provider" })).toBeVisible()
+  await recordCalls(page, { [`GET ${path}`]: svc, [`PUT ${path}`]: svc })
+  await navigate(page, "/system/cloud-providers/svc-iso")
+  const save = async (nth: number) => {
+    await page.getByRole("button", { name: "Save", exact: true }).click()
+    await expect.poll(() => calls(page, "PUT", path)).toHaveLength(nth)
+    return (await calls(page, "PUT", path))[nth - 1].body
+  }
+  await page.getByRole("checkbox", { name: "Customers may run their own gateway" }).click()
+  const first = await save(1)
+  expect(first.config).toEqual({ network: { ...svc.config.network, customerGateway: true } })
+  expect(first).not.toHaveProperty("secret")
+  const ca = page.getByLabel(/Cluster CA/)
+  await ca.fill("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----")
+  expect((await save(2)).config).toMatchObject({ caCert: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----" })
+  await ca.fill("") // back to what the page was opened with, which is an edit of what it saved
+  expect((await save(3)).config).toMatchObject({ caCert: "" })
+  expect((await save(4)).config).not.toHaveProperty("caCert")
+})
+
 test("the network JSON beside the box never changes the setting for own gateways", async ({ page }) => {
   const path = "/admin/service/svc-gw"
   const network = { defaultZone: "overlay", zones: { overlay: { kind: "evpn" } }, isolation: "shared" }

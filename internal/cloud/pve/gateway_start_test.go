@@ -3,6 +3,7 @@ package pve
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -46,11 +47,136 @@ func TestGatewayStartIdentityAndRecovery(t *testing.T) {
 	}
 }
 
+// A card without firewall=1 has no filter at all: it is repaired before the start, or the start is refused.
+func TestGatewayStartFiltersEachCard(t *testing.T) {
+	const on0, on1 = "virtio=BC:24:11:00:00:01,bridge=" + testGatewayVNet + ",firewall=1", "virtio=BC:24:11:00:00:02,bridge=vtenant,firewall=1"
+	for _, tc := range []struct {
+		name, net0, net1, digest string
+		status                   string
+		stuck, refused           bool
+	}{
+		{"private card, missing", strings.TrimSuffix(on0, ",firewall=1"), on1, "d", "stopped", false, false},
+		{"private card, off", strings.Replace(on0, "firewall=1", "firewall=0", 1), on1, "d", "stopped", false, false},
+		{"public card, missing", on0, strings.TrimSuffix(on1, ",firewall=1"), "d", "stopped", false, false},
+		{"public card, off", on0, strings.Replace(on1, "firewall=1", "firewall=0", 1), "d", "stopped", false, false},
+		{"public card of a paused server", on0, strings.TrimSuffix(on1, ",firewall=1"), "d", "paused", false, false},
+		{"the write has no effect", on0, strings.TrimSuffix(on1, ",firewall=1"), "d", "stopped", true, true},
+		{"no digest", on0, strings.TrimSuffix(on1, ",firewall=1"), "", "stopped", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, s := newSandboxFake(t)
+			vm := egressVM(f, 101, testGatewayVNet)
+			vm.tags, vm.cfg["tags"] = TagGateway, TagGateway
+			vm.cfg["net0"], vm.cfg["net1"], vm.cfg["digest"] = tc.net0, tc.net1, tc.digest
+			next, writes := s.C.http.Transport, 0
+			s.C.http.Transport = observationRoundTrip(func(r *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/status/current"):
+					reply(w, map[string]string{"status": tc.status, "tags": TagGateway})
+				case strings.HasSuffix(r.URL.Path, "/qemu/101/config") && r.Method != http.MethodGet:
+					writes++
+					if r.FormValue("digest") != tc.digest {
+						t.Errorf("config write without the digest: %v", r.Form)
+					}
+					if tc.stuck {
+						reply(w, "UPID:pve1:1:1:1:qmconfig:101:x:")
+						return w.Result(), nil
+					}
+					f.serve(w, r)
+				default:
+					return next.RoundTrip(r)
+				}
+				return w.Result(), nil
+			})
+			_, err := s.PowerAction(t.Context(), "p1", "101", "START")
+			started := slices.ContainsFunc(f.writes, func(w string) bool {
+				return strings.HasSuffix(w, "/status/start") || strings.HasSuffix(w, "/status/resume")
+			})
+			if tc.refused {
+				wantConflict(t, err, "The gateway's firewall rules could not be checked. Try again")
+				if started {
+					t.Fatalf("started with an unfiltered card: %v", f.writes)
+				}
+				return
+			}
+			if err != nil || !started || writes != 1 || vm.cfg.Str("net0") != on0 || vm.cfg.Str("net1") != on1 {
+				t.Fatalf("err %v, started %v, %d config writes, cards %q %q", err, started, writes, vm.cfg["net0"], vm.cfg["net1"])
+			}
+		})
+	}
+}
+
+// A resume and a reset go on with the cards the VM has now, a reboot takes the pending ones.
+func TestGatewayStartReadsTheCardsInUse(t *testing.T) {
+	const on, off = "virtio=BC:24:11:00:00:02,bridge=vtenant,firewall=1", "virtio=BC:24:11:00:00:02,bridge=vtenant,firewall=0"
+	for _, tc := range []struct {
+		name, verb, status string
+		live, pending      string // net1, "" = no card
+		refused            bool
+		written            string
+	}{
+		{"hard reboot, filter only pending", "HARDREBOOT", "running", off, on, true, ""},
+		{"hard reboot by its other name", "REBOOT_HARD", "running", off, on, true, ""},
+		{"hard reboot, repaired", "HARDREBOOT", "running", off, off, false, on},
+		{"hard reboot, filtered", "HARDREBOOT", "running", on, off, false, ""},
+		{"reboot, filter only pending", "REBOOT", "running", off, on, false, ""},
+		{"resume, repaired", "START", "paused", off, off, false, on},
+		{"resume, another change pending", "START", "paused", off, off + ",rate=20", true, ""},
+		{"resume, deletion pending", "START", "paused", off, "", true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, s := newSandboxFake(t)
+			vm := egressVM(f, 101, testGatewayVNet)
+			vm.tags, vm.cfg["tags"], vm.cfg["digest"] = TagGateway, TagGateway, "d"
+			live, pending, written := tc.live, tc.pending, ""
+			next := s.C.http.Transport
+			s.C.http.Transport = observationRoundTrip(func(r *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/status/current"):
+					reply(w, map[string]string{"status": tc.status, "tags": TagGateway})
+				case strings.HasSuffix(r.URL.Path, "/qemu/101/config") && r.Method == http.MethodGet:
+					cfg := maps.Clone(vm.cfg)
+					card := pending
+					if r.URL.Query().Get("current") == "1" {
+						card = live
+					}
+					if card != "" {
+						cfg["net1"] = card
+					}
+					reply(w, cfg)
+				case strings.HasSuffix(r.URL.Path, "/qemu/101/config"):
+					written = r.FormValue("net1")
+					live, pending = written, written
+					reply(w, "UPID:pve1:1:1:1:qmconfig:101:x:")
+				default:
+					return next.RoundTrip(r)
+				}
+				return w.Result(), nil
+			})
+			_, err := s.PowerAction(t.Context(), "p1", "101", tc.verb)
+			started := slices.ContainsFunc(f.writes, func(w string) bool { return strings.Contains(w, "/status/") })
+			if tc.refused {
+				wantConflict(t, err, "The gateway's firewall rules could not be checked. Try again")
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if started == tc.refused || written != tc.written {
+				t.Fatalf("started %v, wrote %q, want refused %v, %q", started, written, tc.refused, tc.written)
+			}
+		})
+	}
+}
+
 // Use the backup fake for the archive and the sandbox fake for the firewall.
 // Check the firewall at submission, not after the power task has completed.
 func TestGatewayBeforeStart(t *testing.T) {
 	for _, action := range []string{"START", "REBOOT", "HARDREBOOT", "resume", "resize", "restore", "rollback", "StartStopped", "resumed create", "HA stop timeout"} {
-		for _, mode := range []string{"repair", "outage", "ordinary ISO"} {
+		for _, mode := range []string{"repair", "outage", "tag outage", "ordinary ISO"} {
+			if mode == "tag outage" && action != "restore" && action != "rollback" {
+				continue // only these two lose the tag
+			}
 			t.Run(action+"/"+mode, func(t *testing.T) {
 				ctx := t.Context()
 				b := newBackupCluster(t)
@@ -85,7 +211,7 @@ func TestGatewayBeforeStart(t *testing.T) {
 					if mode == "outage" {
 						want = 0
 					}
-					if failed != (mode == "outage") || started != want {
+					if failed != strings.HasSuffix(mode, "outage") || started != want {
 						t.Errorf("firewall write failed=%v, %d starts, want %d", failed, started, want)
 					}
 				})
@@ -142,6 +268,9 @@ func TestGatewayBeforeStart(t *testing.T) {
 					case strings.Contains(path, "/status/"):
 						check()
 						reply(w, task)
+					case mode == "tag outage" && !failed && r.Method == http.MethodPost && HasTag(r.FormValue("tags"), TagGateway):
+						failed = true
+						w.WriteHeader(500)
 					case strings.Contains(path, "/firewall/"), strings.Contains(path, "/sdn/"), strings.HasSuffix(path, "/config"):
 						if strings.Contains(path, "/firewall/") && r.Method != http.MethodGet {
 							firewallWrites++
@@ -162,6 +291,11 @@ func TestGatewayBeforeStart(t *testing.T) {
 					}
 					return w.Result(), nil
 				})
+				guard := false // the restore's record, which holds every start
+				s.FinishRestoreVolumes = func(_ context.Context, _ cloud.RestoreEnd, _ VMConfig, repair bool) error {
+					guard = repair
+					return nil
+				}
 				var err error
 				switch action {
 				case "resumed create":
@@ -208,12 +342,46 @@ func TestGatewayBeforeStart(t *testing.T) {
 					}
 					_, err = s.PowerAction(ctx, "p1", "101", verb)
 				}
+				if mode == "tag outage" {
+					wantConflict(t, err, "The gateway's firewall rules could not be checked. Try again")
+					if started != 0 || guard != (action == "restore") || HasTag(vm.cfg.Str("tags"), TagGateway) {
+						t.Fatalf("after the failed tag write: %d starts, guard=%v, tags %v", started, guard, vm.cfg["tags"])
+					}
+					// The refresh after the action, and a sync, read a server without the tag.
+					row := &cloud.CloudResource{ExternalID: "101", Data: map[string]any{vmUUIDKey: vmConfigUUID(vm.cfg), "server": map[string]any{"gateway": true}}}
+					for _, merge := range []func(stored, fresh map[string]any){KeepRowIdentity, new(ServerSyncProvider).MergeCached} {
+						fresh := ServerData(ClusterResource{VMID: 101, Tags: vm.cfg.Str("tags")}, nil, nil)
+						fresh[vmUUIDKey] = vmConfigUUID(vm.cfg)
+						merge(row.Data, fresh)
+						row.Data = fresh
+					}
+					rec := cloud.StartAgain{}
+					if action == "restore" {
+						rec.Groups = groupsKey([]FirewallRule{group})
+					}
+					if _, done, err := s.StartStopped(WithGatewayRow(ctx, row), "p1", "101", rec); err != nil || !done {
+						t.Fatalf("recovery: done=%v, %v", done, err)
+					}
+					return
+				}
 				if mode == "outage" {
 					wantConflict(t, err, "The gateway's firewall rules could not be checked. Try again")
 				} else if err != nil {
 					t.Fatal(err)
 				}
 			})
+		}
+	}
+}
+
+// The role stays with the VM, not with its number.
+func TestCarryGatewayOnlyForTheSameVM(t *testing.T) {
+	stored := map[string]any{vmUUIDKey: "a", "server": map[string]any{"gateway": true}}
+	for uuid, want := range map[string]any{"a": true, "": true, "b": nil} {
+		fresh := map[string]any{vmUUIDKey: uuid, "server": map[string]any{}}
+		carryGateway(stored, fresh)
+		if got := fresh["server"].(map[string]any)["gateway"]; got != want {
+			t.Errorf("uuid %q: gateway %v, want %v", uuid, got, want)
 		}
 	}
 }

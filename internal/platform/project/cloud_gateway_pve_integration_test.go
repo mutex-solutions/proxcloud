@@ -330,6 +330,27 @@ func TestCustomerGatewayServerCreate(t *testing.T) {
 		}
 	})
 
+	// The number of the gateway went to another server: the row of the old one changes no group of it.
+	uuid := ""
+	fake.set(func(f *buildFake) {
+		uuid, _ = f.vms[id].config["smbios1"].(string)
+		f.vms[id].config["smbios1"] = "uuid=00000000-0000-4000-8000-00000000dead"
+		clear(writeSteps)
+	})
+	for _, action := range []string{"ADD_SECURITY_GROUP", "REMOVE_SECURITY_GROUP"} {
+		out := httptest.NewRecorder()
+		h.pveAction(out, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), actor, proj, es, winner, action, map[string]any{"securityGroup": "gexample"})
+		if out.Code != http.StatusConflict || !strings.Contains(out.Body.String(), "identity changed") {
+			t.Errorf("%s on a reused number: %d %s", action, out.Code, out.Body)
+		}
+	}
+	fake.set(func(f *buildFake) {
+		if len(writeSteps[id]) != 0 {
+			t.Errorf("group writes on a reused number: %v", writeSteps[id])
+		}
+		f.vms[id].config["smbios1"] = uuid
+	})
+
 	// A queued create must still honor suspension before it can create a VM.
 	const pausedNet = "xfw24680"
 	if _, err := h.cloud.Insert(ctx, &cloud.CloudResource{ServiceID: es.ID, Type: cloud.TypeNetwork, ProjectID: proj.ID, ExternalID: pausedNet,

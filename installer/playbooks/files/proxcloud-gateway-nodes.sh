@@ -16,12 +16,14 @@ RULES=/etc/proxcloud/gateway-nodes.nft
 SELF=/usr/local/sbin/proxcloud-gateway-nodes.sh
 NAME=proxcloud-gateway-nodes.service
 UNIT=/etc/systemd/system/$NAME
+# This line in a file says that install wrote it.
+HEADER='# Written by proxcloud-gateway-nodes.sh install. Do not edit: a new install replaces it.'
 
 # The zone rule is for IP packets only: a zone on other frames loses kernel memory. It runs before Proxmox's own zone
 # chain (-310), and the first zone counts.
 rules() {
+  echo "$HEADER"
   cat <<'EOF'
-# Written by proxcloud-gateway-nodes.sh install. Do not edit: a new install replaces it.
 table bridge proxcloud_xfw
 delete table bridge proxcloud_xfw
 table bridge proxcloud_xfw {
@@ -45,6 +47,7 @@ EOF
 # first start of an nftables.service that was off, or `nft flush ruleset` by hand: then `check` fails until an install.
 unit() {
   cat <<EOF
+$HEADER
 [Unit]
 Description=ProxCloud rules for networks with the customer's own gateway
 After=nftables.service
@@ -65,9 +68,9 @@ EOF
 
 # The script may come on standard input, so the copy is written from what the shell has read.
 self() {
-  printf '#!/bin/bash\n# ProxCloud node rules, written by its own install. Usage: %s install|check\nset -euo pipefail\n' "${SELF##*/}"
-  declare -p RULES SELF NAME UNIT
-  declare -f rules unit self die chain check install_rules main
+  printf '#!/bin/bash\n%s\n# ProxCloud node rules. Usage: %s install|check\nset -euo pipefail\n' "$HEADER" "${SELF##*/}"
+  declare -p RULES SELF NAME UNIT HEADER
+  declare -f rules unit self die chain check squeeze repairable only_ours install_rules main
   echo 'main "$@"'
 }
 
@@ -107,8 +110,44 @@ check() {
   return 1
 }
 
+squeeze() {
+  awk 'NF { $1 = $1; print }'
+}
+
+# repairable TABLE: the loaded table is ours, if perhaps changed: a line of ours is in it, and no chain, set or map of
+# another name.
+repairable() {
+  local have
+  have=$(squeeze <<<"$1")
+  grep -qxFf <(rules | squeeze | grep -E '^(type|meta) ') <<<"$have" &&
+    sed '1d;$d' <<<"$have" | awk '
+      on { if ($0 == "}") on = 0; next }
+      $1 == "chain" && ($2 == "zone" || $2 == "input" || $2 == "output") { on = 1; next }
+      $1 != "flags" { foreign = 1 }
+      END { exit foreign }'
+}
+
+# only_ours ends the script when a file or the table that install replaces is somebody else's.
+only_ours() {
+  local f tables have
+  for f in "$RULES" "$SELF" "$UNIT"; do
+    if [ -e "$f" ] || [ -L "$f" ]; then
+      grep -qxF "$HEADER" "$f" 2>/dev/null || die "$f exists, and this script did not write it. Move it away first. Nothing was changed."
+    fi
+  done
+  tables=$(nft list tables bridge) || die "nft cannot list the tables. Nothing was changed."
+  # Our rules file says who wrote the file, not who made the table that is loaded now.
+  if grep -qx 'table bridge proxcloud_xfw' <<<"$tables"; then
+    have=$(nft -y -s list table bridge proxcloud_xfw) || die "nft cannot list the table proxcloud_xfw. Nothing was changed."
+    [ "$(squeeze <<<"$have")" = "$(rules | sed '1,/^delete table/d' | squeeze)" ] ||
+      { [ -e "$RULES" ] && repairable "$have"; } ||
+      die "the nftables table bridge proxcloud_xfw exists, and this script did not make it or all of it. Move what is not ours to a table of another name, then remove this one. Nothing was changed."
+  fi
+}
+
 install_rules() {
   [ -d /etc/pve ] || die "no /etc/pve: this is not a Proxmox node. Nothing was changed."
+  only_ours
   local tmp
   tmp=$(mktemp -d)
   # shellcheck disable=SC2064

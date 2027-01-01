@@ -37,6 +37,7 @@ NFT = """#!/bin/sh
 echo "nft $*" >> "$ROOT/calls"
 case "$*" in
   "-c -f "*) [ ! -e "$ROOT/refuse" ] || { echo "Error: syntax error" >&2; exit 1; } ;;
+  "list tables bridge") echo "table bridge other"; [ ! -e "$ROOT/loaded" ] || echo "table bridge proxcloud_xfw" ;;
   "-y -s list table bridge proxcloud_xfw")
     [ -e "$ROOT/loaded" ] || { echo "Error: No such file or directory" >&2; exit 1; }
     cat "$ROOT/loaded" ;;
@@ -153,6 +154,54 @@ class NodeTests(unittest.TestCase):
         self.assertIn("Nothing was changed", done.stderr)
         self.assertEqual(self.written(), {})
         self.assertEqual([c for c in self.calls() if c.startswith("systemctl")], [])
+
+    def test_install_keeps_what_it_did_not_write(self):
+        foreign = "# the operator's own\n"
+        other = LOADED.replace("\tchain zone", "\tchain mine {\n\t\tip saddr 192.0.2.1 accept\n\t}\n\n\tchain zone", 1)
+        for path in (self.rules, self.unit, self.copy, None):
+            with self.subTest(path=path and path.name):
+                if path:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(foreign)
+                else:
+                    (self.root / "loaded").write_text(other)
+                before = self.written()
+                done = self.run_it("install")
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn(str(path) if path else "table bridge proxcloud_xfw exists", done.stderr)
+                self.assertIn("Nothing was changed", done.stderr)
+                self.assertEqual(self.written(), before)
+                self.assertEqual([c for c in self.calls() if c.startswith("systemctl")], [])
+                if path:
+                    path.unlink()
+        self.assertEqual((self.root / "loaded").read_text(), other)
+        self.unit.symlink_to("/dev/null")  # masked by the operator
+        self.assertIn(str(self.unit), self.run_it("install").stderr)
+        self.unit.unlink()
+        # Our table without our files, then our files beside our table that was changed: both are ours to repair.
+        accept = LOADED.replace("\t\tmeta obrname", "\t\taccept\n\t\tmeta obrname")
+        for loaded in (LOADED, LOADED, accept, LOADED.replace("-320", "-300"), LOADED[:LOADED.index("\tchain output")] + "}\n",
+                       LOADED.replace("{\n", "{\n\tflags dormant\n\n", 1), None):
+            (self.root / "loaded").unlink(missing_ok=True)
+            if loaded:
+                (self.root / "loaded").write_text(loaded)
+            done = self.run_it("install")
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertEqual((self.root / "loaded").read_text(), LOADED)
+        # Our files do not make another table ours.
+        before = self.written()
+        head, hook = "table bridge proxcloud_xfw {\n", "\t\ttype filter hook input priority 0; policy accept;\n"
+        for loaded in (other, f"{head}\tchain local_policy {{\n{hook}\t}}\n}}\n", f"{head}\tchain input {{\n{hook}\t\tip saddr 192.0.2.1 drop\n\t}}\n}}\n",
+                       LOADED.replace("\tchain zone", "\tset mine {\n\t\ttype ipv4_addr\n\t}\n\n\tchain zone", 1), f"{head}}}\n"):
+            for copy in (False, True):
+                with self.subTest(loaded=loaded, copy=copy):
+                    (self.root / "loaded").write_text(loaded)
+                    (self.root / "calls").unlink()
+                    done = self.run_it("install", copy=copy)
+                    self.assertEqual(done.returncode, 1, done.stdout)
+                    self.assertIn("Nothing was changed", done.stderr)
+                    self.assertEqual(((self.root / "loaded").read_text(), self.written()), (loaded, before))
+                    self.assertEqual([c for c in self.calls() if c.startswith("systemctl")], [])
 
     def test_install_refuses_elsewhere(self):
         for env, said in (({"FAKE_UID": "1000"}, "root"), ({}, "not a Proxmox node")):

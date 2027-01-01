@@ -666,6 +666,15 @@ func (s *Service) attachGroup(ctx context.Context, projectID, serverExtID, group
 		return err
 	}
 	defer release()
+	// The status can lack the gateway's tag, and the group of a gateway is for its public card only.
+	current, err := s.C.GetVMConfigCurrent(ctx, vm.Node, vm.VMID)
+	if err != nil {
+		return err
+	}
+	if err := sameVM(ctx, vm, current); err != nil {
+		return err
+	}
+	rememberGateway(vm, current)
 	set, named, err := s.memberSetOf(ctx, projectID, groupID)
 	if err != nil {
 		return err

@@ -316,6 +316,7 @@ func KeepRowIdentity(stored, fresh map[string]any) {
 		}
 	}
 	CarryServerFault(stored, fresh)
+	carryGateway(stored, fresh)
 	// Only a rollback or a restore changes the cards of a server; the next full sync reads them.
 	old, _ := stored["server"].(map[string]any)
 	if srv, _ := fresh["server"].(map[string]any); srv != nil && old["gpu"] != nil {
