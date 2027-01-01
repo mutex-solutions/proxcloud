@@ -774,6 +774,11 @@ func (x *acq) rollApply(ctx context.Context, seed *kamajik8s.Client, a appOf, st
 				nodes = x.in.Spec.platformCluster().ControlPlane.hosts()
 			}
 			for _, node := range nodes {
+				boot := x.in.Spec.Storage.Boot
+				if free := rollBootFree(ctx, x.capi, node, boot); free >= 0 && free < int64(u.DiskGiB)<<30 {
+					return permanent(CodeCapacityShort, "Step %d, %s: store %s on node %s has %d GiB free, but the replacement disk needs %d GiB. Nothing of this step was applied. Free space on the store, then Retry.",
+						st.Step, u.Name, boot, node, free>>30, u.DiskGiB)
+				}
 				m := mem[node]
 				if m.free() >= u.MemoryMiB {
 					continue

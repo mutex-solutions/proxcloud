@@ -1244,6 +1244,30 @@ func (s *Service) ResizeServer(ctx context.Context, projectID, externalID string
 	if model, count := cloud.GPUFromFlavor(gpus); count != spec.GPUCount || model != cloud.NormalizeGPUAlias(spec.GPUModel) {
 		return conflictf("A resize cannot change the GPUs of a server. Choose a flavor with the same GPU model and count, or create a new server")
 	}
+	// A resize stays on this host. Count only the increase: CommittedMem already includes this VM.
+	if current := configRAMMb(live); spec.RAMMb > current {
+		rows, err := s.C.ClusterResources(ctx, "vm")
+		if err != nil {
+			return err
+		}
+		nodes, err := s.C.Nodes(ctx)
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(rows, func(r ClusterResource) bool {
+			return r.Type == "qemu" && r.VMID == vm.VMID && r.Pool == vm.Pool && r.Node == vm.Node
+		})
+		if i < 0 {
+			return conflictf("The server moved while checking its host. Try again")
+		}
+		rows[i].MaxMem, rows[i].Status = int64(current)<<20, vm.Status
+		used := CommittedMem(nodes, rows)[vm.Node]
+		if !slices.ContainsFunc(nodes, func(n Node) bool {
+			return n.Node == vm.Node && n.Status == "online" && (n.MaxMem-used)>>20 >= int64(spec.RAMMb-current)
+		}) {
+			return conflictf("The server's host does not have enough free RAM for this size. Choose a smaller size or ask your operator")
+		}
+	}
 	// Grow first: an unverified/full storage must not stop the VM or change its
 	// flavor. ExtendVolume joins this holder session and preserves R1 intent and
 	// effect checks; failures (including uncertain backend effects) propagate.
@@ -1295,6 +1319,7 @@ func (s *Service) ResizeServer(ctx context.Context, projectID, externalID string
 		}
 	}
 	// Swap the flavor tag in place; other tags survive.
+	var resizedTags string
 	cfg, err = s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
 	if err == nil {
 		var tags []string
@@ -1303,12 +1328,13 @@ func (s *Service) ResizeServer(ctx context.Context, projectID, externalID string
 				tags = append(tags, t)
 			}
 		}
-		tags = append(tags, FlavorTag(spec.Slug))
+		resizedTags = JoinTags(append(tags, FlavorTag(spec.Slug))...)
 		var up UPID
 		up, err = s.C.SetVMConfig(ctx, vm.Node, vm.VMID, map[string]string{
 			"cores":  strconv.Itoa(spec.VCPUs),
 			"memory": strconv.Itoa(spec.RAMMb),
-			"tags":   JoinTags(tags...),
+			"tags":   resizedTags,
+			"digest": cfg.Str("digest"),
 		})
 		if err == nil {
 			err = s.C.WaitTask(ctx, up)
@@ -1330,9 +1356,40 @@ func (s *Service) ResizeServer(ctx context.Context, projectID, externalID string
 		if err := s.beforeMediaStart(ctx, projectID, vm, false); err != nil {
 			return err
 		}
-		if err := s.startAgain(ctx, vm); err != nil {
+		if answered, err := s.startAndWait(ctx, vm); !answered {
 			return fmt.Errorf("pve resize: start: %w", err)
+		} else if err != nil {
+			// Keep the restart record until the second start is answered. Never undo a later edit.
+			failed := conflictf("The host could not start this size. Check the server settings and power state before trying again")
+			stopped, err := s.ResolveVM(ctx, projectID, externalID)
+			if err != nil || stopped == nil || stopped.Node != vm.Node || stopped.StatusErr != nil || stopped.Status != "stopped" {
+				return failed
+			}
+			now, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
+			if err != nil || vmConfigUUID(now) != vmConfigUUID(cfg) || now.Int("cores") != spec.VCPUs || configRAMMb(now) != spec.RAMMb || !SameTags(now.Str("tags"), resizedTags) {
+				return failed
+			}
+			old := map[string]string{"cores": live.Str("cores"), "memory": live.Str("memory"), "tags": cfg.Str("tags")}
+			var unset []string
+			for k, value := range old {
+				if value == "" {
+					unset = append(unset, k)
+				}
+			}
+			old["digest"] = now.Str("digest")
+			up, err := s.C.SetVMConfig(ctx, vm.Node, vm.VMID, old, unset...)
+			if err != nil || s.C.WaitTask(ctx, up) != nil {
+				return failed
+			}
+			if err := s.beforeMediaStart(ctx, projectID, vm, false); err != nil {
+				return err
+			}
+			if err := s.startAgain(ctx, vm); err != nil || !s.waitUnderHA(ctx, vm, "START") {
+				return failed
+			}
+			return conflictf("The host could not start this size. The server restarted with its previous CPUs and RAM. Any disk growth remains")
 		}
+		s.dropStartAgain(ctx)
 		if !s.waitUnderHA(ctx, vm, "START") {
 			return conflictf("Server %s was resized but has not come back yet. Start it if it stays off", vm.Name)
 		}

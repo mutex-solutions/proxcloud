@@ -356,6 +356,40 @@ func TestRunnerRuntimeReconcilesLateEventsAfterShutdown(t *testing.T) {
 	}
 }
 
+func TestRunnerRuntimeLateLease(t *testing.T) {
+	f := runtimeFixture(t)
+	f.clock = f.v.ReservedAt.Add(BootWait + time.Minute)
+	for _, step := range []string{LeaseIntent, NetworkIntent, BootIntent} {
+		if err := f.pass(t.Context()); err != nil || f.v.State != Starting || f.v.Runtime != step {
+			t.Fatal(step, err, f.v)
+		}
+	}
+	if f.v.Attachment != f.a || f.boots != 1 || !f.v.BootAt.Equal(f.clock) {
+		t.Fatal("late clone did not get its lease and full boot window", f.v)
+	}
+}
+
+func TestRunnerRuntimeLeaseTimeout(t *testing.T) {
+	f := runtimeFixture(t)
+	f.v.Runtime, f.plan = LeaseIntent, ErrBlocked
+	f.clock = f.v.ReservedAt.Add(BootWait - time.Nanosecond)
+	if err := f.pass(t.Context()); !errors.Is(err, ErrBlocked) || f.v.State != Starting || f.clean != 0 {
+		t.Fatal(err, f.v)
+	}
+	f.clock = f.v.ReservedAt.Add(BootWait)
+	if err := f.pass(t.Context()); err != nil || f.v.State != Removing || f.v.RetireReason != BootFailed || f.clean != 0 {
+		t.Fatal(err, f.v)
+	}
+	f.unproved = true
+	if err := f.pass(t.Context()); err != ErrVMPending || f.v.State != Removing || f.releases != 0 {
+		t.Fatal(err, f.v)
+	}
+	f.unproved = false
+	if err := f.pass(t.Context()); err != nil || f.v.State != Gone || f.releases != 1 || f.boots != 0 {
+		t.Fatal(err, f.v)
+	}
+}
+
 func TestRunnerRuntimeBootTimeoutReleasesOnlyAfterProof(t *testing.T) {
 	for _, handedOff := range []bool{false, true} {
 		f := runtimeFixture(t)

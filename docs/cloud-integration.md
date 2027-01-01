@@ -1106,7 +1106,12 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   written to the VM meanwhile. Starting the server, changing its groups, or enabling or disabling protection returns 409 while recovery is
   pending. A successful stop cancels the automatic restart, not the repair. If Proxmox returns a server error to an automatic
   start, the next sync checks the power state and running tasks before retrying. The server stays off if its disks are gone or
-  its settings cannot be restored safely. A resize that Proxmox refuses starts the server again at once.
+  its settings cannot be restored safely.
+
+  Before increasing RAM, a resize checks the current host for the extra memory. If it cannot fit, the request returns
+  `409` before growing the boot disk or stopping the server. If Proxmox refuses the change, the portal tries to start
+  the server again. If it accepts the change but refuses the start, the portal restores the previous CPU, RAM and tags
+  on the unchanged, stopped VM and tries again. The disk stays at its larger size. An uncertain start is not rolled back.
   With several Proxmox providers a restore after lost disks needs a backup that names its provider (made by v0.17.1 or later):
   the cut-down config has no UUID that could prove an older one, so the older ones are left out of the list, stay on the
   store when the server is deleted, and are named in the log. What a killed task had already written is freed right after, and by that retry or the server's delete if
@@ -1264,7 +1269,9 @@ point (`proxmox.go` header):
   still says), and a create with `enableDhcp: true` or `snat: true`, or an `ADD_SUBNET` or
   `SET_SNAT` with `snat: true`, is refused with a `400`. The `gateway` it shows (the
   subnet's first address) is the address the site's router must hold on that VLAN: servers get
-  it as their default route, and outbound access is that router's decision.
+  it as their default route, and outbound access is that router's decision. If every tag in the
+  configured range is in use, a new network returns `409` before any SDN write. Free a tag or
+  extend the range, then retry with the same `Idempotency-Key`.
 
 Getting tenancy wrong over-bills a customer for resources that are not theirs,
 or worse, exposes them.

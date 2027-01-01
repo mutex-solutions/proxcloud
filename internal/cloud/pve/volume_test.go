@@ -85,6 +85,7 @@ func volCluster(t *testing.T, cfg101 string, writes map[string][]url.Values, ove
 	}
 	const g = 1 << 30
 	routes := fakeRoutes{
+		"GET /api2/json/nodes": say(`{"data":[{"node":"pve1","status":"online","maxmem":8589934592}]}`),
 		"GET /api2/json/cluster/resources": func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("type") == "storage" {
 				fmt.Fprintf(w, `{"data":[

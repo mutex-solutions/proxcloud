@@ -30,6 +30,7 @@ const capacityNotes: Record<string, string> = {
   max: "All VM slots of this pool are in use. A new job waits until a VM is removed.",
   node: "No more VMs can start now: no host has enough free CPU or memory for this size.",
   storage: "No more VMs can start now: the runner storage is full.",
+  address: "The subnet has too few free addresses for this pool. Free an address or ask your operator for more space.",
   site: "No more VMs can start now: this location has reached its runner limit or takes no new runner work. Contact your operator if it persists.",
 }
 

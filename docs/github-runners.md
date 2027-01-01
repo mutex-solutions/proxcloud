@@ -108,6 +108,7 @@ the pool is `ACTIVE`, `capacityReason` says why it gets no more VMs:
 | `max` | All slots of the pool are in use. |
 | `node` | No approved host has the free CPU or memory for this size. |
 | `storage` | The runner storage has no free space for one more disk. |
+| `address` | The subnet has too few free static addresses for the pool. Free an address or ask the operator for more space. The pool checks again automatically. |
 | `site` | The site's runner limit is reached, or the site takes no new runner work. |
 
 It is absent when the last pass found room. Failed boots are counted in `bootFailures`.
@@ -328,6 +329,9 @@ an empty poll, so queued terminal events are processed before it pauses. A
 stopped guest is not by itself proof of site loss. Matching delayed events can
 settle its job without reviving the VM or reversing a confirmed site loss.
 
+The controller limits new slots to the static addresses available. Even a slow clone gets to
+request a lease. If the request fails five minutes or more after slot reservation, the controller
+retires the clone and counts a boot failure.
 A VM that has not come online five minutes after boot intent begins retirement;
 its slot is held until both registration and VM cleanup are verified. An already
 busy runner is not a failed boot. After three consecutive boot timeouts, the

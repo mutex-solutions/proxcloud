@@ -65,6 +65,10 @@ func runnerAddress(settings RunnerNetworkSettings, used map[string]bool) (string
 // runnerAddressOwner owns a project address: the slot, never a VMID, which another VM may get within minutes.
 func runnerAddressOwner(slot string) string { return "runner:" + slot }
 
+func runnerAddressPool(n pve.RunnerNetwork) externalservice.PVEPublicNetwork {
+	return externalservice.PVEPublicNetwork{ID: n.VNet, CIDR: n.CIDR, Gateway: n.Gateway, Ranges: []string{n.First + "-" + n.Last}}
+}
+
 // projectAddress is the slot's address on a project network without DHCP. It comes from the table that servers and
 // clusters use, so no two of them get the same. A slot asks alone, under its VM lock, and gets one address.
 func (l *runnerLeases) projectAddress(ctx context.Context, p runners.Pool, v runners.VM, n pve.RunnerNetwork, allocate bool) (string, error) {
@@ -75,8 +79,7 @@ func (l *runnerLeases) projectAddress(ctx context.Context, p runners.Pool, v run
 		return "", err
 	}
 	if len(rows) == 0 && allocate {
-		pool := externalservice.PVEPublicNetwork{ID: n.VNet, CIDR: n.CIDR, Gateway: n.Gateway, Ranges: []string{n.First + "-" + n.Last}}
-		a, err := ips.Allocate(ctx, p.ServiceID, p.ProjectID, owner, RunnerNIC, pool)
+		a, err := ips.Allocate(ctx, p.ServiceID, p.ProjectID, owner, RunnerNIC, runnerAddressPool(n))
 		if err != nil {
 			return "", err
 		}

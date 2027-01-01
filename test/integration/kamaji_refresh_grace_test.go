@@ -36,12 +36,31 @@ import (
 type createKube struct {
 	*offerKube
 	onApply func() // runs once, right after the next Application is applied: what happens inside a create
+	key     string
+	secrets int
+}
+
+func (k *createKube) GetNamespace(_ context.Context, name string) (map[string]any, error) {
+	return map[string]any{"kind": "Namespace", "apiVersion": "v1", "metadata": map[string]any{"name": name, "uid": "namespace-uid"}}, nil
+}
+func (k *createKube) ClusterObjectsLeft(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+func (k *createKube) CreateManagedObject(ctx context.Context, obj map[string]any) (map[string]any, error) {
+	meta := obj["metadata"].(map[string]any)
+	meta["uid"], meta["resourceVersion"] = pgdoc.NewID(), "1"
+	if obj["kind"] == "Secret" {
+		k.secrets++
+		return obj, nil
+	}
+	return obj, k.ApplyApplication(ctx, obj)
 }
 
 func (k *createKube) EnsureNamespace(context.Context, string, map[string]string, map[string]string) error {
 	return nil
 }
 func (k *createKube) ApplySecret(context.Context, string, string, map[string]string, map[string]string, map[string]string) error {
+	k.secrets++
 	return nil
 }
 func (k *createKube) DeleteSecret(context.Context, string, string) error { return nil }
@@ -107,8 +126,11 @@ func clusterRig(t *testing.T) (call func(method, path, body string) (int, string
 	h.SetProxmox(func(*externalservice.ExternalService) (*pve.Service, error) {
 		return pve.NewService(pve.Config{APIURL: proxmox.URL, TokenID: pve.DefaultPlatformTokenID, Secret: "s"}, "pve", "pc-")
 	})
+	h.SetIdempotency(db.C("cloudIdempotency"), "a-fixture-key")
 	h.SetKamaji(func(es *externalservice.ExternalService) (*kamaji.Service, error) {
-		return kamaji.NewWithAPI(kube, es.KamajiConfig(), es.ID), nil
+		ks := kamaji.NewWithAPI(kube, es.KamajiConfig(), es.ID)
+		ks.LifecycleStore = rows
+		return ks, nil
 	})
 	flavors := pveflavor.New(db)
 	if err := flavors.Save(context.Background(), &pveflavor.Flavor{Slug: "s2-medium", VCPUs: 2, RAMMb: 4096, DiskGb: 30, Active: true}); err != nil {
@@ -151,12 +173,61 @@ func clusterRig(t *testing.T) (call func(method, path, body string) (int, string
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Header.Set("x-service-id", "k8s")
 		req.Header.Set("x-region-id", "r1")
+		if kube.key != "" {
+			req.Header.Set(project.IdempotencyKeyHeader, kube.key)
+		}
 		req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: owner}))
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 		return w.Code, strings.TrimSpace(w.Body.String())
 	}
 	return call, kube, rows
+}
+
+func TestClusterKeyAfterAddressShortage(t *testing.T) {
+	for _, mode := range []string{"legacy", "registered"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			call, kube, rows := clusterRig(t)
+			db := rows.DB()
+			if mode == "registered" {
+				if _, err := db.C("externalService").SetByID(ctx, "k8s", pgdoc.M{"config.cluster.lifecycle": pgdoc.M{
+					"target": "mgmt", "epoch": "epoch", "argoNamespaceUid": "namespace-uid"}}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ips := project.NewPublicIPRepo(db)
+			pool := externalservice.PVEPublicNetwork{ID: "v1", CIDR: "10.100.0.0/24", Ranges: []string{"10.100.0.10-10.100.0.254"}}
+			if _, err := ips.Reserve(ctx, "pve", "p1", "other", pool, 221); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ips.Reserve(ctx, "pve", "p1", "last", pool, 1); err != nil {
+				t.Fatal(err)
+			}
+			kube.key = "key-subnet"
+			create := func(method, path, body string) (int, string) {
+				code, answer := call(method, path, body)
+				if code != 409 || !strings.Contains(answer, "23 free addresses, a cluster needs 24") || kube.secrets != 0 || len(kube.apps) != 0 {
+					t.Fatalf("%d %s, secrets %d", code, answer, kube.secrets)
+				}
+				if got, err := rows.FindByServiceProjectAndType(ctx, "k8s", "p1", cloud.TypeKubernetesCluster); err != nil || len(got) != 0 {
+					t.Fatal("cluster rows", len(got), err)
+				}
+				if got, err := ips.ForProject(ctx, "pve", "p1"); err != nil || len(got) != 222 {
+					t.Fatal("leases", len(got), err)
+				}
+				if err := ips.ReleaseServer(ctx, "pve", "last"); err != nil {
+					t.Fatal(err)
+				}
+				return call(method, path, body)
+			}
+			made := clusterCreate(t, create, "subnet")
+			reg, err := rows.LookupClusterLifecycle(ctx, "k8s", "p1", made.ExternalID)
+			if err != nil || (reg != nil && reg.Confirmed()) != (mode == "registered") {
+				t.Fatal("registration", err)
+			}
+		})
+	}
 }
 
 // clusterCreate creates a cluster of p1 through the create route and answers it as the create did.

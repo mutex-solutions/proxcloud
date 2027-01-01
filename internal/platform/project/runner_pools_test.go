@@ -80,6 +80,10 @@ func TestRunnerQuotaAndStorage(t *testing.T) {
 
 func TestRunnerSummaryNamesTheShortage(t *testing.T) {
 	p, _, _ := runnerFixture(t)
+	p.State, p.Shortage = runners.Active, runners.ShortAddress
+	if v := runnerSummary(p, runners.VMCounts{Starting: p.Max}); v.Shortage != runners.ShortAddress {
+		t.Fatal("slots still waiting for an address", v.Shortage)
+	}
 	p.Shortage = runners.ShortStorage
 	for _, tc := range []struct {
 		state string

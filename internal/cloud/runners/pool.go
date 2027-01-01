@@ -72,6 +72,7 @@ type Shortage string
 const (
 	ShortNode    Shortage = "node"    // no node has the CPU or memory
 	ShortStorage Shortage = "storage" // the runner store has no free space
+	ShortAddress Shortage = "address" // the subnet has too few free static addresses
 	ShortSite    Shortage = "site"    // the site's runner limit is reached, or it takes no new work
 )
 

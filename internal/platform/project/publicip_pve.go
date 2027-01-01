@@ -426,10 +426,8 @@ func (r *PublicIPRepo) allocate(ctx context.Context, serviceID, projectID, serve
 	return allocatePublicIP(pn, used, insert)
 }
 
-// Reserve holds n free addresses of pn's pool for owner in one go, taken from the top of the range so
-// servers, which take the lowest free one, reach them last. A range address, unlike pickPublicIP's
-// result, is not tied to a NIC. Release is ReleaseServer(serviceID, owner).
-func (r *PublicIPRepo) Reserve(ctx context.Context, serviceID, projectID, owner string, pn externalservice.PVEPublicNetwork, n int) ([]string, error) {
+// takenAddresses includes both live guests and leases that are not on a VM yet.
+func (r *PublicIPRepo) takenAddresses(ctx context.Context, serviceID, owner string, pn externalservice.PVEPublicNetwork) ([]string, error) {
 	taken, err := r.inUse(ctx, serviceID, pn.ID, owner)
 	if err != nil {
 		return nil, err
@@ -441,9 +439,24 @@ func (r *PublicIPRepo) Reserve(ctx context.Context, serviceID, projectID, owner 
 	for _, row := range rows {
 		taken = append(taken, row.IP)
 	}
-	free, prefix, herr := freeAddresses(pn, taken, n)
-	if herr != nil {
-		return nil, herr
+	return taken, nil
+}
+
+func (r *PublicIPRepo) reservationAddresses(ctx context.Context, serviceID, owner string, pn externalservice.PVEPublicNetwork, n int) ([]string, int, error) {
+	taken, err := r.takenAddresses(ctx, serviceID, owner, pn)
+	if err != nil {
+		return nil, 0, err
+	}
+	return freeAddresses(pn, taken, n)
+}
+
+// Reserve holds n free addresses of pn's pool for owner in one go, taken from the top of the range so
+// servers, which take the lowest free one, reach them last. A range address, unlike pickPublicIP's
+// result, is not tied to a NIC. Release is ReleaseServer(serviceID, owner).
+func (r *PublicIPRepo) Reserve(ctx context.Context, serviceID, projectID, owner string, pn externalservice.PVEPublicNetwork, n int) ([]string, error) {
+	free, prefix, err := r.reservationAddresses(ctx, serviceID, owner, pn, n)
+	if err != nil {
+		return nil, err
 	}
 	now := time.Now().UTC()
 	for _, ip := range free {
@@ -521,7 +534,7 @@ func ClusterAddress(serviceID, networkID, projectID, clusterID, ip string, prefi
 const ReservedNIC = "reserved"
 
 // freeAddresses returns the n highest free addresses of pn's pool, highest first.
-func freeAddresses(pn externalservice.PVEPublicNetwork, used []string, n int) ([]string, int, *httpx.HTTPError) {
+func freeAddresses(pn externalservice.PVEPublicNetwork, used []string, n int) ([]string, int, error) {
 	// ponytail: repeated lowest-free picks then keep the top n, O(range*n) on a /24 at most.
 	var all []string
 	prefix := 0

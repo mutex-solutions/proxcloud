@@ -6797,8 +6797,10 @@ gets one more machine first where its node has room for one machine of that grou
 a time, so one spare is needed at a time, never the sum the Check row `capacity` warns about. Where
 the node has no room the unit is replaced **delete-first**: the old machine is deleted before the
 new one exists. The plan says which, per unit; the run does what the plan it was confirmed with
-said (`status.clusters[0].roll.deleteFirst`), and counts the node again before each step that needs
-room: short now is `capacity_short` with nothing of the step applied.
+said (`status.clusters[0].roll.deleteFirst`). Before each step that needs an extra machine, the run
+rechecks memory and, where the Cluster API token can read the boot store, space for one more disk
+on each target node. If either has run short, the step stops with `capacity_short` before applying
+the change. Free space or memory and choose **Retry**. The replacement order stays the same.
 
 **What stops, per unit** (the plan's `roll/<unit>` rows carry these sentences; the table in
 [Upgrade to Kubernetes 1.36.6](#upgrade-to-kubernetes-1366) has what one lab measured):

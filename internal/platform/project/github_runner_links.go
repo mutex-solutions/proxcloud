@@ -281,8 +281,8 @@ func (h *Handler) placeRunner(ctx context.Context, project, pool string, config 
 	} else {
 		a, err = h.runnerGate.ResolveRunner(ctx, project, pool, config, b)
 	}
-	if err == nil && config.NetworkID != "" {
-		h.limitRunnerNetwork(ctx, project, pool, config, &a)
+	if err == nil {
+		h.limitRunnerNetwork(ctx, project, pool, config, &a, placed != nil)
 	}
 	a.Binding = b // the site adapter has no authority to choose an installation or group
 	return a, err

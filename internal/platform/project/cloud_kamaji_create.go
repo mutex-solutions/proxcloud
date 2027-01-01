@@ -1076,6 +1076,11 @@ func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, com
 	if registers && (d.Shared != nil || nas != nil) {
 		return sec, httpx.BadRequest("Registered cluster release requires dedicated workers and no external RWX dataset")
 	}
+	// Refuse a full subnet before leaving a marker or an unconfirmed registration. Reserve checks again after dispatch.
+	owner := kamajiReservation(spec.ID)
+	if _, _, err = h.publicIPs.reservationAddresses(ctx, compute.ID, owner, pool, kamajiWorkerAddrs+kamajiLBAddrs); err != nil {
+		return sec, err
+	}
 	markCreateDispatch(ctx, ks.ServiceID(), cloud.TypeKubernetesCluster, spec.ID) // what was refused above made nothing
 	if registers {
 		region := proj.ServiceRegion(ks.ServiceID())
@@ -1096,7 +1101,7 @@ func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, com
 			}
 		}
 	}()
-	addrs, err := h.publicIPs.Reserve(ctx, compute.ID, proj.ID, kamajiReservation(spec.ID), pool, kamajiWorkerAddrs+kamajiLBAddrs)
+	addrs, err := h.publicIPs.Reserve(ctx, compute.ID, proj.ID, owner, pool, kamajiWorkerAddrs+kamajiLBAddrs)
 	if err != nil {
 		return sec, err
 	}
