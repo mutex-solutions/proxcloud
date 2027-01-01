@@ -2,6 +2,7 @@ package pve
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -29,8 +30,13 @@ func newOffOn(t *testing.T) (*offOn, context.Context) {
 	ctx, end := context.WithCancel(t.Context())
 	v := &offOn{status: "running", cfg: `{"name":"a","scsi0":"zfs:vm-101-disk-0,size=10G"}`, tasks: "[]", rules: "[]"}
 	do := func(what, status string) func(http.ResponseWriter, *http.Request) {
-		return func(w http.ResponseWriter, _ *http.Request) {
+		return func(w http.ResponseWriter, r *http.Request) {
 			v.calls = append(v.calls, what)
+			if v.refuse == "first start" && what == "start" {
+				v.refuse = ""
+				fmt.Fprint(w, `{"data":"UPID:pve1:1:0:0:x:101:u:"}`)
+				return
+			}
 			if v.refuse == what {
 				status := http.StatusBadRequest
 				if v.serverError {
@@ -38,6 +44,18 @@ func newOffOn(t *testing.T) (*offOn, context.Context) {
 				}
 				http.Error(w, "no", status)
 				return
+			}
+			if what == "config" {
+				var cfg VMConfig
+				_ = json.Unmarshal([]byte(v.cfg), &cfg)
+				for _, key := range []string{"cores", "memory", "tags"} {
+					cfg[key] = r.FormValue(key)
+				}
+				for _, key := range strings.Split(r.FormValue("delete"), ",") {
+					delete(cfg, key)
+				}
+				raw, _ := json.Marshal(cfg)
+				v.cfg = string(raw)
 			}
 			if status != "" {
 				v.status = status
@@ -59,6 +77,7 @@ func newOffOn(t *testing.T) (*offOn, context.Context) {
 		}
 	}
 	_, c := fakePVE(t, fakeRoutes{
+		"GET /api2/json/nodes":                                            say(`{"data":[{"node":"pve1","status":"online","maxmem":1073741824},{"node":"pve2","status":"online","maxmem":8589934592}]}`),
 		"GET /api2/json/cluster/resources":                                get(`{"data":[{"type":"qemu","vmid":101,"node":"pve1","pool":"tp-p1","status":"%","name":"a"}]}`, &v.status),
 		"GET " + vm + "/status/current":                                   get(`{"data":{"status":"%","qmpstatus":"%","name":"a"}}`, &v.status, &v.status),
 		"GET " + vm + "/config":                                           get(`{"data":%}`, &v.cfg),
@@ -67,6 +86,7 @@ func newOffOn(t *testing.T) (*offOn, context.Context) {
 		"GET " + vm + "/firewall/rules":                                   get(`{"data":%}`, &v.rules),
 		"GET /api2/json/nodes/pve1/tasks":                                 get(`{"data":%}`, &v.tasks),
 		"GET /api2/json/nodes/pve1/tasks/UPID:pve1:0:0:0:x:101:u:/status": say(`{"data":{"status":"stopped","exitstatus":"OK"}}`),
+		"GET /api2/json/nodes/pve1/tasks/UPID:pve1:1:0:0:x:101:u:/status": say(`{"data":{"status":"stopped","exitstatus":"start failed"}}`),
 		"POST " + vm + "/status/shutdown":                                 do("shutdown", "stopped"),
 		"POST " + vm + "/status/start":                                    do("start", "running"),
 		"POST " + vm + "/config":                                          do("config", ""),
@@ -102,7 +122,7 @@ func TestStoppedServerIsStartedAgain(t *testing.T) {
 		{name: "resize", do: resize, was: "keep shutdown config start served"},
 		{name: "resize of a server that is off", do: resize, off: true, was: "config"},
 		{name: "resize refused", do: resize, refuse: "config", fails: true, was: "keep shutdown config start served"},
-		{name: "resize, and the start refused", do: resize, refuse: "start", fails: true, was: "keep shutdown config start served"},
+		{name: "resize, both starts refused", do: resize, refuse: "start", fails: true, was: "keep shutdown config start config start served"},
 		{name: "resize cut after the shutdown", do: resize, cut: "shutdown", fails: true, was: "keep shutdown"},
 		{name: "rollback", do: rollback, was: "keep rollback start served"},
 		{name: "rollback cut", do: rollback, cut: "rollback", fails: true, was: "keep rollback"},
@@ -164,10 +184,27 @@ func TestStartStopped(t *testing.T) {
 	}
 }
 
+func TestResizeHostRoomAndRefusedStart(t *testing.T) {
+	v, ctx := newOffOn(t)
+	v.cfg = `{"cores":"1","memory":"512","tags":"fl-small;other"}`
+	original := v.cfg
+	spec := ServerSpec{Slug: "large", VCPUs: 2, RAMMb: 1025, DiskGb: 20}
+	var conflict *ConflictError
+	if err := v.s.ResizeServer(ctx, "p1", "101", spec, 10, nil); !errors.As(err, &conflict) || !strings.Contains(conflict.Msg, "RAM") || len(v.calls) != 0 {
+		t.Fatal(err, v.calls)
+	}
+	// The host fits exactly, but the first start still fails.
+	spec.RAMMb, spec.DiskGb, v.refuse = 1024, 0, "first start"
+	if err := v.s.ResizeServer(ctx, "p1", "101", spec, 10, nil); !errors.As(err, &conflict) || v.status != "running" || v.cfg != original ||
+		strings.Join(v.calls, " ") != "keep shutdown config start config start served" {
+		t.Fatal(err, v.calls, v.status, v.cfg)
+	}
+}
+
 func TestStartAgainRetainsRecordAfterHTTP500(t *testing.T) {
 	v, ctx := newOffOn(t)
 	v.refuse, v.serverError = "start", true
-	if err := v.s.ResizeServer(ctx, "p1", "101", ServerSpec{Slug: "s", VCPUs: 1, RAMMb: 512}, 10, nil); err == nil || slices.Contains(v.calls, "served") {
+	if err := v.s.ResizeServer(ctx, "p1", "101", ServerSpec{Slug: "s", VCPUs: 1, RAMMb: 512}, 10, nil); err == nil || strings.Join(v.calls, " ") != "keep shutdown config start" {
 		t.Fatalf("after the failed start: %v, calls %v", err, v.calls)
 	}
 	if _, done, err := v.s.StartStopped(ctx, "p1", "101", cloud.StartAgain{}); done || err == nil {

@@ -235,6 +235,21 @@ type NetworkResult struct {
 	Tag     int
 }
 
+func (z ZoneConfig) freeVLAN(vnets []SDNVnet) (int, error) {
+	used := map[int]bool{}
+	for _, v := range vnets {
+		if v.Zone == z.Key {
+			used[v.Tag] = true
+		}
+	}
+	for tag := z.VlanMin; tag <= z.VlanMax; tag++ {
+		if tag > 0 && !used[tag] {
+			return tag, nil
+		}
+	}
+	return 0, conflictf("No free VLAN is left for a new network. Ask your operator")
+}
+
 // CreateNetwork stages vnet + subnet. The caller ensures the zone first, holds
 // the sdn-apply lock, and applies after.
 func (s *Service) CreateNetwork(ctx context.Context, req CreateNetworkReq) (*NetworkResult, error) {
@@ -272,20 +287,9 @@ func (s *Service) CreateNetwork(ctx context.Context, req CreateNetworkReq) (*Net
 	tag := 0
 	switch req.Zone.Kind {
 	case "vlan":
-		used := map[int]bool{}
-		for _, v := range vnets {
-			if v.Zone == req.Zone.Key {
-				used[v.Tag] = true
-			}
-		}
-		for t := req.Zone.VlanMin; t <= req.Zone.VlanMax; t++ {
-			if !used[t] {
-				tag = t
-				break
-			}
-		}
-		if tag == 0 {
-			return nil, fmt.Errorf("pve network: vlan range exhausted in zone %s", req.Zone.Key)
+		tag, err = req.Zone.freeVLAN(vnets)
+		if err != nil {
+			return nil, err
 		}
 	case "simple":
 		// no tag
@@ -453,9 +457,19 @@ func (s *Service) SubnetCIDRs(ctx context.Context) ([]string, error) {
 // SubnetCIDRsForCreate also enforces the subnet limit for the project adding a subnet. The caller holds
 // the SDN apply lock so concurrent creates cannot use the same budget or range.
 func (s *Service) SubnetCIDRsForCreate(ctx context.Context, projectID string) ([]string, error) {
+	return s.NetworkCIDRsForCreate(ctx, projectID, ZoneConfig{})
+}
+
+// NetworkCIDRsForCreate also checks that a new VLAN network fits before the caller stages the zone.
+func (s *Service) NetworkCIDRsForCreate(ctx context.Context, projectID string, zone ZoneConfig) ([]string, error) {
 	vnets, err := s.C.ListSDNVnets(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if zone.Kind == "vlan" {
+		if _, err := zone.freeVLAN(vnets); err != nil {
+			return nil, err
+		}
 	}
 	var out []string
 	count := 0

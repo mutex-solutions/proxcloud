@@ -225,7 +225,7 @@ func TestRunnerProjectNetwork(t *testing.T) {
 		return p
 	}
 	fixed, auto := pool("pool-fixed", "fixed", runners.NetworkStatic), pool("pool-auto", "auto", runners.NetworkDHCP)
-	pool("pool-default", "", "")
+	isolated := pool("pool-default", "", "")
 	es, err := h.esSvc.Get(ctx, "svc")
 	if err != nil {
 		t.Fatal(err)
@@ -364,7 +364,7 @@ func TestRunnerProjectNetwork(t *testing.T) {
 	// Work ends, and only that, while the network is not what the pool chose or its mode is not qualified.
 	limited := func(p runners.Pool) runners.Admission {
 		a := runners.Admission{Effective: 4, SiteLimit: 4, VMQualified: true, OpenUntil: now.Add(2 * time.Hour)}
-		h.limitRunnerNetwork(ctx, "p", p.ID, p.Config, &a)
+		h.limitRunnerNetwork(ctx, "p", p.ID, p.Config, &a, false)
 		return a
 	}
 	if a := limited(fixed); a.Effective != 4 || !a.OpenUntil.Equal(now.Add(time.Hour)) {
@@ -386,6 +386,59 @@ func TestRunnerProjectNetwork(t *testing.T) {
 		t.Fatal("one mode closed the other", a)
 	}
 
+	// Two isolated leases and the address shown by the guest leave two of the five usable hosts.
+	site.Cluster, site.Network.CIDR = "cluster", "10.50.1.0/29"
+	h.publicIPs.shown = h.shownAddresses
+	if a := limited(isolated); a.Shortage != runners.ShortAddress || a.Effective != 2 {
+		t.Fatal("isolated address limit", a)
+	}
+
+	// Four server addresses leave one slot, even before its clone has a lease.
+	for i := range 4 {
+		if _, err := h.publicIPs.Allocate(ctx, "svc", "p", strconv.Itoa(700+i), privateNIC, shared); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fixed.State, fixed.ScaleSetID, fixed.Assigned = runners.Active, 1, 1 // one assigned plus one idle
+	room := limited(fixed)
+	if room.Shortage != runners.ShortAddress || fixed.Want(room.Effective) != 1 {
+		t.Fatal(room)
+	}
+	var cloning runners.Admission
+	h.limitRunnerNetwork(ctx, "p", fixed.ID, fixed.Config, &cloning, false)
+	if cloning.Shortage != runners.ShortAddress || cloning.Effective != 0 {
+		t.Fatal("address pressure while at the clone limit", cloning)
+	}
+	v := slot(fixed, "last", 800)
+	if _, err := fixed.Reserve(v.ID, 0, room.Effective, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixed.Reserve("waiting", 1, room.Effective, time.Now()); !errors.Is(err, runners.ErrBlocked) {
+		t.Fatal("reserved a second slot without an address", err)
+	}
+	v.Attachment, err = leases.Resolve(ctx, fixed, v)
+	if err != nil || v.Attachment.IP == "" {
+		t.Fatal(err)
+	}
+	if err := db.C("runner_vm").Upsert(ctx, v.ID, v); err != nil {
+		t.Fatal(err)
+	}
+	if a := limited(fixed); a.Shortage != runners.ShortAddress || a.Effective != 1 {
+		t.Fatal("the last address belongs to this pool", a)
+	}
+	if err := h.publicIPs.ReleaseServer(ctx, "svc", "700"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixed.Reserve("waiting", 1, limited(fixed).Effective, time.Now()); err != nil {
+		t.Fatal("second slot after release", err)
+	}
+	v.State = runners.Removing
+	if err := leases.Release(ctx, fixed, v); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.C("runner_vm").DeleteByID(ctx, v.ID); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.Delete(ctx, "p", "pool-fixed"); err != nil {
 		t.Fatal(err)
 	}

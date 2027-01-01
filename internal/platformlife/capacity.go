@@ -373,6 +373,18 @@ func readMemory(ctx context.Context, capi *pve.Client, id string, more ...pve.Cl
 	return mem, "", nil
 }
 
+// rollBootFree returns free bytes, or -1 when the Cluster API token cannot read the boot store.
+func rollBootFree(ctx context.Context, capi *pve.Client, node, boot string) int64 {
+	if stores, err := capi.NodeStorages(ctx, node); err == nil {
+		for _, s := range stores {
+			if s.Storage == boot {
+				return s.Avail
+			}
+		}
+	}
+	return -1
+}
+
 // rollRoom decides, for a roll of the cluster's machines, where the one more machine a replacement makes first has
 // room. Units are replaced one at a time, so each needs one spare of its own size and no more: the sum the capacity
 // row warns about is never needed at once. short is the refusal for the control plane, which always makes one more
@@ -394,14 +406,7 @@ func rollRoom(ctx context.Context, capi *pve.Client, in *Installation) (short st
 			continue
 		}
 		if _, ok := disk[u.Node]; !ok {
-			disk[u.Node] = -1
-			if stores, err := capi.NodeStorages(ctx, u.Node); err == nil {
-				for _, s := range stores {
-					if s.Storage == in.Spec.Storage.Boot {
-						disk[u.Node] = s.Avail
-					}
-				}
-			}
+			disk[u.Node] = rollBootFree(ctx, capi, u.Node, in.Spec.Storage.Boot)
 		}
 		var why string
 		switch m := mem[u.Node]; {

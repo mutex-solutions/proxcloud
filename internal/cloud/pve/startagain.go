@@ -38,14 +38,21 @@ func (s *Service) dropStartAgain(ctx context.Context) {
 
 // startAgain starts the server that the caller stopped, and ends the record once Proxmox started it or refused to.
 func (s *Service) startAgain(ctx context.Context, vm *ClusterResource) error {
-	up, err := s.C.StartVM(ctx, vm.Node, vm.VMID)
-	if err == nil {
-		err = s.C.WaitTask(ctx, up)
-	}
-	if startAnswered(ctx, err) {
+	answered, err := s.startAndWait(ctx, vm)
+	if answered {
 		s.dropStartAgain(ctx)
 	}
 	return err
+}
+
+func (s *Service) startAndWait(ctx context.Context, vm *ClusterResource) (answered bool, err error) {
+	up, err := s.C.StartVM(ctx, vm.Node, vm.VMID)
+	if err != nil {
+		return startAnswered(ctx, err), err
+	}
+	// After submission a refused status read is not a refused start.
+	err = s.C.WaitTask(ctx, up)
+	return err == nil || errors.As(err, new(*TaskFailedError)), err
 }
 
 // startAnswered: err is the last word on a start. After any other error the server can be on or off.

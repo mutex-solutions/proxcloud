@@ -470,7 +470,8 @@ and the listener has read through queued job events. Read the pool to wait for
 `PAUSED`. Pool reads include `drainReason` after an automatic drain (`github_scale_set_removed`: somebody
 deleted the scale set at GitHub, and a resume makes a new one) and
 `bootFailures` when one or more consecutive boots timed out. They also include `vms`, the live
-VMs by state, and `capacityReason` (`max`, `node`, `storage` or `site`) when an active pool gets no more VMs.
+VMs by state, and `capacityReason` (`max`, `node`, `storage`, `address` or `site`) when an active pool cannot
+reach its limit. `address` means the subnet has too few free static addresses. New slots can start as addresses become free.
 Job reads include `repository`, `result`, `waitSeconds` and `io` when they are known. No field
 changes the routes or their permissions. See [GitHub runner pools](github-runners.md).
 
@@ -624,7 +625,7 @@ know whether the server exists. With the header:
 | used by a request that still runs | `409`, `Retry-After: 10`; nothing is created |
 | used by a create that succeeded, same body and provider | the status of the first answer and the resource it created **as it is now**, with the response header `Idempotency-Replayed: true`; nothing is created |
 | used with a different body or provider | `422` |
-| refused before any effect was possible | the same key can be used again |
+| refused before any effect was possible | the same key can be used again, including after a `409` at admission for a full VLAN range or fewer than 24 free addresses for a Kubernetes cluster |
 | dispatched but the result is uncertain, including a success without a row ID | `409` without `Retry-After`; look up the key and reconcile instead of sending another create |
 | used by a create whose resource was deleted since | `409` |
 

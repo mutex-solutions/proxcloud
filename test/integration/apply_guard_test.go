@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -93,7 +94,8 @@ func (s *sdnSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if r.Method == http.MethodPost {
-				s.vnets = append(s.vnets, map[string]any{"vnet": r.Form.Get("vnet"), "zone": r.Form.Get("zone"), "alias": alias})
+				tag, _ := strconv.Atoi(r.Form.Get("tag"))
+				s.vnets = append(s.vnets, map[string]any{"vnet": r.Form.Get("vnet"), "zone": r.Form.Get("zone"), "alias": alias, "tag": tag})
 				break
 			}
 			for _, v := range s.vnets {

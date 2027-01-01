@@ -9,6 +9,8 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -97,22 +99,73 @@ func (h *Handler) chooseRunnerNetwork(ctx context.Context, projectID string, c r
 
 // limitRunnerNetwork ends new work, not the pool, while its network cannot take a VM: no slot and no more jobs, but
 // running jobs are still completed and their VMs removed.
-func (h *Handler) limitRunnerNetwork(ctx context.Context, projectID, poolID string, c runners.Config, a *runners.Admission) {
+func (h *Handler) limitRunnerNetwork(ctx context.Context, projectID, poolID string, c runners.Config, a *runners.Admission, placed bool) {
 	if poolID == "" {
 		return // a pool that is created or edited: chooseRunnerNetwork, with the reason
 	}
-	var until time.Time
-	p, err := runners.NewStore(h.cloud.DB()).Get(ctx, projectID, poolID)
-	if site, ok := h.runnerSite(c); ok && err == nil {
+	site, ok := h.runnerSite(c)
+	if c.NetworkID == "" && (!ok || placed) {
+		return // the site gate already checked this slot's isolated network
+	}
+	store := runners.NewStore(h.cloud.DB())
+	pool := externalservice.PVEPublicNetwork{ID: pve.RunnerVNet, CIDR: site.Network.CIDR, Gateway: site.Network.Gateway}
+	if c.NetworkID != "" {
+		p, err := store.Get(ctx, projectID, poolID)
+		if !ok || err != nil {
+			a.Effective, a.OpenUntil, a.Shortage = 0, time.Time{}, runners.ShortSite
+			return
+		}
+		until := site.networkUntil(p.NetworkMode, time.Now().UTC())
 		// ponytail: the network must be on every host of the site; pass its hosts to the placement when sites need less
-		if n, err := h.runnerNetwork(ctx, projectID, c.ServiceID, c.NetworkID, "", site.nodeNames()...); err == nil && runnerNetworkMode(n) == p.NetworkMode {
-			until = site.networkUntil(p.NetworkMode, time.Now().UTC())
+		n, readErr := h.runnerNetwork(ctx, projectID, c.ServiceID, c.NetworkID, "", site.nodeNames()...)
+		if until.IsZero() || readErr != nil || runnerNetworkMode(n) != p.NetworkMode {
+			a.Effective, a.OpenUntil, a.Shortage = 0, time.Time{}, runners.ShortSite
+			return
+		}
+		if until.Before(a.OpenUntil) {
+			a.OpenUntil = until
+		}
+		if n.DHCP || placed {
+			return // a placed VM must be able to recover its own lease even when the subnet is full
+		}
+		pool = runnerAddressPool(n)
+	}
+	if a.Effective == 0 && a.Shortage != "" {
+		return
+	}
+	// Reserve only as many new slots as can get an address. An unleased clone already counts against that limit.
+	vms, err := store.VMs(ctx, projectID, poolID, false)
+	if err != nil || h.publicIPs == nil {
+		a.Effective, a.Shortage = 0, runners.ShortSite
+		return
+	}
+	pool.Exclude, err = h.publicIPs.takenAddresses(ctx, c.ServiceID, "", pool)
+	if err == nil && c.NetworkID == "" {
+		var leases []runnerLeaseRow
+		err = h.cloud.DB().C("runner_address").Find(ctx, pgdoc.M{"Attachment.Cluster": site.Cluster}, &leases)
+		for _, row := range leases {
+			if row.Attachment.VNet == "" {
+				pool.Exclude = append(pool.Exclude, row.Attachment.IP)
+			}
 		}
 	}
-	if until.IsZero() {
-		a.Effective, a.OpenUntil, a.Shortage = 0, until, runners.ShortSite
-	} else if until.Before(a.OpenUntil) {
-		a.OpenUntil = until
+	spans, _, valid := pool.Pool()
+	if err != nil || !valid {
+		a.Effective, a.Shortage = 0, runners.ShortSite
+		return
+	}
+	room := 0
+	for _, span := range spans {
+		room += int(span.Hi-span.Lo) + 1
+	}
+	for _, v := range vms {
+		if v.Attachment.IP != "" {
+			room++
+		}
+	}
+	// A starting VM can also fill the simultaneous clone limit (Effective zero, no shortage reason).
+	if room < a.Effective || a.Effective == 0 && room < c.Max {
+		a.Effective, a.Shortage = min(room, a.Effective), runners.ShortAddress
 	}
 }
 

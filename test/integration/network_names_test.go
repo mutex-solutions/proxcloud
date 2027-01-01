@@ -82,6 +82,40 @@ func (n *networkRig) call(ctx context.Context, method, path string, body any) *h
 	return w
 }
 
+func TestNetworkKeyAfterVLANExhaustion(t *testing.T) {
+	ctx := t.Context()
+	rig := newNetworkRig(t)
+	rig.h.SetIdempotency(rig.db.C("cloudIdempotency"), "a-fixture-key")
+	if _, err := rig.db.C("externalService").SetByID(ctx, "pve", pgdoc.M{"config.network.defaultZone": "lan",
+		"config.network.zones.lan": pgdoc.M{"kind": "vlan", "bridge": "vmbr0", "vlanMin": 140, "vlanMax": 140}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	create := func(key string, want int) string {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, "/project/p1/cloud", strings.NewReader(`{"type":"NETWORK","serviceId":"pve","data":{"name":"`+key+`"}}`))
+		r.Header.Set(project.IdempotencyKeyHeader, key)
+		w := httptest.NewRecorder()
+		rig.router.ServeHTTP(w, r.WithContext(httpx.WithRC(ctx, &httpx.RequestContext{Sub: "owner-sub"})))
+		if w.Code != want {
+			t.Fatalf("%s: %d %s", key, w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	create("key-first", 200)
+	rows, err := rig.rows.FindByServiceProjectAndType(ctx, "pve", "p1", cloud.TypeNetwork)
+	if err != nil || len(rows) != 1 {
+		t.Fatal(rows, err)
+	}
+	rig.site.taken()
+	if body := create("key-next", 409); !strings.Contains(body, "No free VLAN is left for a new network. Ask your operator") || len(rig.site.taken()) != 0 {
+		t.Fatal(body)
+	}
+	if w := rig.call(ctx, http.MethodDelete, "/"+rows[0].ID, nil); w.Code >= 300 {
+		t.Fatal(w.Code, w.Body)
+	}
+	create("key-next", 200)
+}
+
 // A network keeps the name its customer typed, whatever Proxmox keeps of an alias, and stays the project's. One that lost
 // its marker before gets it back from the sync, or from the teardown of its project, and nothing else gets one.
 func TestNetworkNamesInEveryLanguage(t *testing.T) {

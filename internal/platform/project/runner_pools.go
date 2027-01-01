@@ -168,7 +168,7 @@ func runnerSummary(p runners.Pool, vms runners.VMCounts) runnerView {
 	short := p.Shortage
 	if p.State != runners.Active {
 		short = "" // it asks for no VMs
-	} else if vms.Live() >= p.Max {
+	} else if vms.Live() >= p.Max && !(short == runners.ShortAddress && vms.Starting > 0) {
 		short = "max"
 	}
 	return runnerView{p.Config, p.ID, p.State, p.Size, "runs-on: " + p.Name, p.Waiting(), p.Control, p.DrainReason, p.BootFailures, p.NetworkMode, vms, short}

@@ -201,6 +201,11 @@ func ReconcileRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh R
 	case LeaseIntent:
 		a, e := pv.Plan(ctx, p, v)
 		if e != nil {
+			// A slow clone can outlast BootWait before its first lease request.
+			if v.Job == nil && v.Attachment.Lease == "" && !v.ReservedAt.IsZero() && !now().Before(v.ReservedAt.Add(BootWait)) {
+				x.State, x.RetireReason = Removing, BootFailed
+				return commit(x)
+			}
 			return Refused("address lease", e)
 		}
 		if !a.Valid(v.ID, v.Cluster, v.UUID) {

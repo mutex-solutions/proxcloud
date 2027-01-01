@@ -646,6 +646,16 @@ func TestRollPreChecksInTheRun(t *testing.T) {
 		slices.ContainsFunc(p.appliedRevisions(), func(a string) bool { return strings.HasPrefix(a, ClusterName+"@") }) {
 		t.Fatalf("a step without room: %s %+v, applied %v", end, st, p.appliedRevisions())
 	}
+	full, _ := rolling(t)
+	_, planned, _ := full.state.snapshot()
+	if short, first, err := rollRoom(t.Context(), full.r2(t), planned); err != nil || short != "" || len(first) != 0 {
+		t.Fatalf("before the store filled: %q %v %v", short, first, err)
+	}
+	full.pve.avail = 0
+	if end, st := full.once(), full.stage(stageCluster); end != "fail:"+CodeCapacityShort || !strings.Contains(st.Message, "store local-lvm") ||
+		slices.ContainsFunc(full.appliedRevisions(), func(a string) bool { return strings.HasPrefix(a, ClusterName+"@") }) {
+		t.Fatalf("a step without disk space: %s %+v, applied %v", end, st, full.appliedRevisions())
+	}
 	// rollRoom: one spare at a time, per unit: 5 GiB hold one more machine of 4 on each node, never the sum.
 	in = rollInstallation(t, nil)
 	for i := range in.Spec.Clusters[0].NodeGroups {

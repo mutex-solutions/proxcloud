@@ -3520,9 +3520,10 @@
        "max",
        "node",
        "storage",
+       "address",
        "site"
       ],
-      "description": "Why an active pool gets no more VMs: all its slots are in use (`max`), no node has the CPU or memory (`node`), the runner store has no free space (`storage`), or the site's runner limit is reached or it takes no new work (`site`). Absent when the last pass found room."
+      "description": "Why an active pool cannot reach its VM limit: all its slots are in use (`max`), no node has the CPU or memory (`node`), the runner store has no free space (`storage`), the subnet has too few free static addresses (`address`), or the site's runner limit is reached or it takes no new work (`site`). Absent when the last pass found room."
      },
      "bootFailures": {
       "type": "integer",
@@ -10662,7 +10663,7 @@
      }}}
     },
      "parameters": [
-      {"in":"header", "name":"Idempotency-Key", "description":"One printable ASCII key per create and caller. Query the create key before retrying any ambiguous result.", "schema":{"type":"string", "pattern":"^[!-~]{1,255}$"}},
+      {"in":"header", "name":"Idempotency-Key", "description":"One printable ASCII key per create and caller. A 409 at admission for a full VLAN range or fewer than 24 free addresses for a Kubernetes cluster leaves the key free. Query the create key before retrying any ambiguous result.", "schema":{"type":"string", "pattern":"^[!-~]{1,255}$"}},
       {"in":"header", "name":"x-service-id", "description":"Select an attached provider. A volume or image made from an existing server row uses that server's provider.", "schema":{"type":"string"}},
       {"in":"query", "name":"serviceId", "description":"Attached provider when x-service-id is not sent.", "schema":{"type":"string", "minLength":1}},
      {

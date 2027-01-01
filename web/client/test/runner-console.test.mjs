@@ -165,6 +165,7 @@ test('a pool shows its VMs by state, why it gets no more, and where its spend is
   assert.match(card({ capacityReason: 'max' }), /All VM slots of this pool are in use/)
   assert.match(card({ capacityReason: 'node' }), /CPU or memory/)
   assert.match(card({ capacityReason: 'storage' }), /storage is full/)
+  assert.match(card({ capacityReason: 'address' }), /Free an address/)
   assert.match(card({ capacityReason: 'site' }), /runner limit/)
   assert.match(card({ capacityReason: 'future' }), /No more VMs can start now/)
   assert.match(card({}), /href="\/p\/p%2Fa\/billing\/history"/)

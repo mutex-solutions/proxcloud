@@ -205,7 +205,7 @@ func (h *Handler) pveCreateNetwork(client context.Context, w http.ResponseWriter
 		}
 		// CIDR pick under the lock: the live subnet list then includes every staged
 		// network, so two concurrent creates cannot land on the same range.
-		used, err := ps.SubnetCIDRsForCreate(ctx, proj.ID)
+		used, err := ps.NetworkCIDRsForCreate(ctx, proj.ID, live)
 		if err != nil {
 			return err
 		}
