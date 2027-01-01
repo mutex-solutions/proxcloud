@@ -395,6 +395,15 @@ spec:
                   name: {{ .Values.api.mail.smtp.existingSecret | quote }}
                   key: {{ .Values.api.mail.smtp.passwordKey | quote }}
             {{- end }}
+            {{- else }}
+            {{- /* The host may come from extraEnv. Do not repeat a sender of extraEnv here, and do not drop a repeated one
+               above: Helm merges env by name, and an upgrade that adds or removes a second entry breaks or loses both. */ -}}
+            {{- $from := .Values.api.mail.from }}
+            {{- range .Values.api.extraEnv }}{{ if eq .name "PROXCLOUD_MAIL_FROM" }}{{ $from = "" }}{{ end }}{{ end }}
+            {{- with $from }}
+            - name: PROXCLOUD_MAIL_FROM
+              value: {{ . | quote }}
+            {{- end }}
             {{- end }}
             {{- with .Values.api.mail.businessName }}
             - name: PROXCLOUD_MAIL_BUSINESS_NAME

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -52,7 +53,7 @@ func consoleSessionFixture(t *testing.T) (*Handler, context.Context, chi.Router)
 	users, projects, orgs := user.NewRepo(db), NewRepo(db), org.NewRepo(db)
 	h := &Handler{sbTemplates: db.C("sandbox_templates"), users: users, svc: NewService(projects, orgs, nil, users, nil), policy: NewPolicy(org.NewPolicy(orgs)), cloud: cloud.NewRepo(db), esSvc: externalservice.NewService(externalservice.NewRepo(db), textcrypt.New(""))}
 	api := &portImportAPI{pods: map[string]map[string]any{}}
-	cfg := sandbox.Config{Envd: true, Domain: "sandbox.example.org", TemplateRegistry: "registry.example.org/t", Templates: map[string]sandbox.Template{"base": {Image: "alpine:3"}}}
+	cfg := sandbox.Config{Envd: true, Domain: "sandbox.example.org", TemplateRegistry: "registry.example.org/t", Templates: map[string]sandbox.Template{"base": {Image: "alpine:3", CPU: 1, MemoryGiB: 1}}}
 	h.sandboxFor = func(*externalservice.ExternalService) (*sandbox.Service, error) {
 		return sandbox.NewWithAPI(api, cfg, "svc"), nil
 	}
@@ -137,6 +138,16 @@ func TestPausedDiscardRetriesSnapshotBillingCleanup(t *testing.T) {
 	if first.Code != http.StatusServiceUnavailable || strings.Contains(first.Body.String(), "test worker deletion failed") {
 		t.Fatal(first.Code, first.Body)
 	}
+	var refused httpx.Response[any]
+	if json.Unmarshal(first.Body.Bytes(), &refused) != nil || refused.Errors == nil || refused.Errors.Code != 503 || refused.Errors.Message == "" {
+		t.Errorf("the refusal is not in the error envelope: %s", first.Body)
+	}
+	// Without a body the timeout is the default, so the answer is the one of this location, which is off, and not a 400.
+	for body, want := range map[string]int{"": http.StatusServiceUnavailable, "{}": http.StatusServiceUnavailable, "{": http.StatusBadRequest} {
+		if w := consoleSessionRequest(router, ctx, "owner-p", "POST", path+"/resume", body); w.Code != want {
+			t.Errorf("resume with body %q: %d %s, want %d", body, w.Code, w.Body, want)
+		}
+	}
 	if _, err := h.claimResume(ctx, "p", p); !errors.Is(err, errSandboxBusy) {
 		t.Fatalf("pending discard did not fence resume: %v", err)
 	}
@@ -162,10 +173,10 @@ func TestConsolePortSessionManageIsolationAndAliases(t *testing.T) {
 	image := "registry.example.org/t/p/0123456789abcdef0123@sha256:" + strings.Repeat("a", 64)
 	for _, doc := range []*sandboxTemplateDoc{
 		{ID: "ready", ProjectID: "p", Name: "ready", Aliases: []string{"existing-alias"}, CPU: 2, MemoryGiB: 2, Tags: map[string]string{"default": "done"}, Builds: []templateBuild{{BuildID: "done", Status: sandbox.BuildReady, Image: image, Diagnostics: &buildDiagnostics{ArchivedAt: &now, CleanedAt: &now}, Logs: []string{"one", "two"}}}},
-		{ID: "active", ProjectID: "p", Name: "active", Builds: []templateBuild{{BuildID: "running", Status: sandbox.BuildBuilding}}},
+		{ID: "active", ProjectID: "p", Name: "active", CPU: 1, MemoryGiB: 1, Builds: []templateBuild{{BuildID: "running", Status: sandbox.BuildBuilding}}},
 		{ID: "internal", ProjectID: "p", Name: "private-pause", Internal: true, Kind: "snapshot"},
 		{ID: "foreign-template", ProjectID: "foreign", Name: "foreign-template"},
-		{ID: "waiting", ProjectID: "p", Name: "waiting", Builds: []templateBuild{{BuildID: "reserved", Status: sandbox.BuildWaiting}}},
+		{ID: "waiting", ProjectID: "p", Name: "waiting", CPU: 1, MemoryGiB: 1, Builds: []templateBuild{{BuildID: "reserved", Status: sandbox.BuildWaiting}}},
 	} {
 		if err := h.sbTemplates.Upsert(ctx, doc.ID, doc); err != nil {
 			t.Fatal(err)
@@ -205,10 +216,35 @@ func TestConsolePortSessionManageIsolationAndAliases(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"logs":["two"]`) {
 		t.Fatal(w.Code, w.Body)
 	}
+	native, err := os.ReadFile("../../server/openapi.json")
+	if err != nil {
+		t.Fatal(err)
+	}
 	w = consoleSessionRequest(router, ctx, "owner-p", "DELETE", base+"/new-alias", "")
-	if w.Code != 200 {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "existing-alias") {
 		t.Fatal(w.Code, w.Body)
 	}
+	wantDocumented(t, native, "delete", "/api/v1/project/{id}/sandbox-templates/{templateId}", "200", w.Body.String())
+	ss, _ := h.sandboxFor(nil)
+	caller := &e2bCaller{proj: &Project{ID: "p"}, es: &externalservice.ExternalService{ID: "svc"}, ss: ss}
+	e2b := func(handler http.HandlerFunc, name string) *httptest.ResponseRecorder {
+		params := chi.NewRouteContext()
+		params.URLParams.Add("templateID", name)
+		r := httptest.NewRequest("GET", "/", nil)
+		w := httptest.NewRecorder()
+		handler(w, r.WithContext(context.WithValue(context.WithValue(ctx, e2bCtxKey{}, caller), chi.RouteCtxKey, params)))
+		return w
+	}
+	w = e2b(h.e2bTemplates, "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"templateID":"ready"`) {
+		t.Fatal(w.Code, w.Body)
+	}
+	wantDocumented(t, e2bOpenAPI, "get", "/templates", "200", w.Body.String())
+	wantDocumented(t, e2bOpenAPI, "get", "/templates/{templateID}", "200", e2b(h.e2bTemplateGet, "ready").Body.String())
+	if w = consoleSessionRequest(router, ctx, "owner-p", "POST", base+"/ready/aliases", `{"aliases":["e2b-alias"]}`); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	wantDocumented(t, e2bOpenAPI, "delete", "/templates/{templateID}", "200", e2b(h.e2bTemplateDeleteLocked, "e2b-alias").Body.String())
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	w = consoleSessionRequest(router, cancelled, "owner-p", "POST", base+"/ready/aliases", `{"aliases":["rolled-back"]}`)

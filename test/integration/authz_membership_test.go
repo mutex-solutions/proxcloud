@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -788,6 +789,19 @@ func TestOrganizationUpdateNeedsItsPermission(t *testing.T) {
 		if code, body := f.do(sub, http.MethodPut, "/organizations/"+o, `{"name":"by `+sub+`"}`); code != http.StatusOK || !strings.Contains(body, `"name":"by `+sub+`"`) {
 			t.Errorf("as %s: %d %s", sub, code, body)
 		}
+	}
+	// The answer has the time of this change, not the one from before it.
+	stamp := func(method, body string) string {
+		t.Helper()
+		_, answer := f.do("olga", method, "/organizations/"+o, body)
+		var got struct{ Data struct{ UpdatedAt time.Time } }
+		if err := json.Unmarshal([]byte(answer), &got); err != nil || got.Data.UpdatedAt.IsZero() {
+			t.Fatalf("no updatedAt in %s: %v", answer, err)
+		}
+		return got.Data.UpdatedAt.Truncate(time.Millisecond).String()
+	}
+	if put, stored := stamp(http.MethodPut, `{"description":"new"}`), stamp(http.MethodGet, ""); put != stored {
+		t.Errorf("the update answers updatedAt %s, stored is %s", put, stored)
 	}
 	for _, sub := range []string{"mia", "del"} {
 		f.want(sub, http.MethodPut, "/organizations/"+o, `{"name":"not mine"}`, http.StatusForbidden)

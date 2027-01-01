@@ -2360,7 +2360,7 @@ cache IDs (the old row may have been archived). List results contain no saved CR
 
 - `GET /api/v1/project/{id}/sandbox-paused` → `{data:[{sandboxId,serviceId,state,pausedAt}]}`. States: `pausing`,
   `stopping`, `paused`, `resuming`. Only currently attached services in this project are listed.
-- `POST /api/v1/project/{id}/sandbox-paused/{sandboxId}/resume` with `{"timeoutSeconds":300}` →
+- `POST /api/v1/project/{id}/sandbox-paused/{sandboxId}/resume` with `{"timeoutSeconds":300}`, or without a body for the same 300 seconds →
   `{data:{sandboxId,resourceId}}`. Reuses the existing pause/resume locks, project/profile suspension, release gates,
   concurrency/project quota, rotation fence and new billing-row lifecycle. The returned resourceId is the **new** cache ID.
 - `DELETE /api/v1/project/{id}/sandbox-paused/{sandboxId}` → 204, discards the saved files and any still-running source

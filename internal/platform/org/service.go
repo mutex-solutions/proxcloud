@@ -2,6 +2,7 @@ package org
 
 import (
 	"context"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
@@ -210,6 +211,8 @@ func (s *Service) UpdateOrganization(ctx context.Context, id, userSub, name, des
 	if err := s.repo.Update(ctx, id, set); err != nil {
 		return nil, err
 	}
+	updated := set["updatedAt"].(time.Time)
+	o.UpdatedAt = &updated
 	return o, nil
 }
 

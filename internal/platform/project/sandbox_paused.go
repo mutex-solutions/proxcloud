@@ -6,7 +6,6 @@ package project
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -79,8 +78,7 @@ func (h *Handler) nativePausedResume(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		TimeoutSeconds int `json:"timeoutSeconds"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
-		h.fail(w, httpx.BadRequest("invalid request body"))
+	if !httpx.DecodeOptional(w, r, &b) {
 		return
 	}
 	if b.TimeoutSeconds == 0 {
@@ -110,5 +108,10 @@ func (h *Handler) nativePausedDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Reuse the existing paused/pausing/resuming kill races and billing cleanup.
-	h.e2bKill(w, r.WithContext(context.WithValue(r.Context(), e2bCtxKey{}, c)))
+	response := captureConsoleE2B(r.WithContext(context.WithValue(r.Context(), e2bCtxKey{}, c)), h.e2bKill)
+	if response.statusCode() < http.StatusBadRequest {
+		response.publish(w) // 204, which writeConsoleE2B would make a 200
+		return
+	}
+	writeConsoleE2B(w, response)
 }

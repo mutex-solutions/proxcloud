@@ -1,14 +1,21 @@
 package project
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/jsonschema-go/jsonschema"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 )
 
 // Routes that are not part of the E2B API: the document itself, and the context upload whose URL the files answer
@@ -91,4 +98,178 @@ func TestE2BOpenAPIParity(t *testing.T) {
 // (upstream's convention, e.g. #/components/parameters/sandboxID).
 func refDeclares(raw, name string) bool {
 	return strings.Contains(raw, `#/components/parameters/`+name+`"`)
+}
+
+// wantDocumented fails unless body is the answer that an OpenAPI document gives for the operation.
+func wantDocumented(t *testing.T, raw []byte, method, path, status, body string) {
+	t.Helper()
+	type operation struct {
+		Responses map[string]struct {
+			Content map[string]struct {
+				Schema any `json:"schema"`
+			} `json:"content"`
+		} `json:"responses"`
+	}
+	var doc struct {
+		Paths      map[string]map[string]json.RawMessage `json:"paths"`
+		Components struct {
+			Schemas map[string]any `json:"schemas"`
+		} `json:"components"`
+	}
+	var op operation
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(doc.Paths[path][method], &op); err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	leaf := op.Responses[status].Content["application/json"].Schema
+	if leaf == nil {
+		t.Errorf("%s %s: no schema for %s", method, path, status)
+		return
+	}
+	b, err := json.Marshal(map[string]any{"$defs": doc.Components.Schemas, "allOf": []any{leaf}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema jsonschema.Schema
+	if err := json.Unmarshal([]byte(strings.ReplaceAll(string(b), "#/components/schemas/", "#/$defs/")), &schema); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := schema.Resolve(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v any
+	if err := json.Unmarshal([]byte(body), &v); err != nil {
+		t.Fatal(err)
+	}
+	if err := resolved.Validate(v); err != nil {
+		t.Errorf("%s %s %s answers what the document does not allow: %v\n%s", method, path, status, err, body)
+	}
+	// The validator does not check formats: no time is empty.
+	if strings.Contains(body, `At":""`) {
+		t.Errorf("%s %s: an empty time in %s", method, path, body)
+	}
+}
+
+// The templates and logs that the API answers are the ones the served document describes.
+func TestE2BAnswersMatchTheDocument(t *testing.T) {
+	now := time.Now()
+	base := sandbox.Template{Image: "alpine:3"} // no size: a sandbox of it gets the defaults
+	h := &Handler{}
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	params := chi.NewRouteContext()
+	params.URLParams.Add("templateID", "base")
+	params.URLParams.Add("sandboxID", "sbx-0123456789abcdef")
+	ctx := context.WithValue(r.Context(), e2bCtxKey{}, &e2bCaller{proj: &Project{ID: "p1"},
+		ss: sandbox.NewWithAPI(&logsCluster{}, sandbox.Config{Templates: map[string]sandbox.Template{"base": base}}, "svc")})
+	r = r.WithContext(context.WithValue(ctx, chi.RouteCtxKey, params))
+
+	view := e2bTemplate("base", base)
+	if spec := (sandbox.Spec{Template: "base"}); spec.Validate(e2bFrom(r).ss.Config()) != nil || view["cpuCount"] != spec.CPU || view["memoryMB"] != spec.MemoryGiB*1024 {
+		t.Errorf("the template says %v vCPU and %v MB, its sandbox gets %d and %d GiB", view["cpuCount"], view["memoryMB"], spec.CPU, spec.MemoryGiB)
+	}
+	list, err := json.Marshal([]any{
+		view,
+		(&sandboxTemplateDoc{ID: "old", Name: "old", CPU: 1, MemoryGiB: 1}).e2bView(), // a record without times or builds
+		(&sandboxTemplateDoc{ID: "app", Name: "app", CPU: 1, MemoryGiB: 1, CreatedAt: &now, UpdatedAt: &now,
+			Builds: []templateBuild{{BuildID: "b", Status: sandbox.BuildReady}}}).e2bView(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDocumented(t, e2bOpenAPI, "get", "/templates", "200", string(list))
+
+	for path, handler := range map[string]http.HandlerFunc{
+		"/templates/{templateID}":        h.e2bTemplateGet,
+		"/sandboxes/{sandboxID}/logs":    h.e2bLogs,
+		"/v2/sandboxes/{sandboxID}/logs": h.e2bLogs,
+	} {
+		w := httptest.NewRecorder()
+		handler(w, r)
+		if w.Code != http.StatusOK {
+			t.Errorf("%s: %d %s", path, w.Code, w.Body)
+			continue
+		}
+		wantDocumented(t, e2bOpenAPI, "get", path, "200", w.Body.String())
+	}
+}
+
+// Every operation checks the key and its project, so each names those refusals, with E2B's body.
+func TestE2BDocumentNamesTheRefusals(t *testing.T) {
+	var doc struct {
+		Paths map[string]map[string]json.RawMessage `json:"paths"`
+	}
+	if err := json.Unmarshal(e2bOpenAPI, &doc); err != nil {
+		t.Fatal(err)
+	}
+	more := map[string][]string{
+		"post /sandboxes":                                  {"409"},
+		"post /v2/sandboxes":                               {"409"},
+		"delete /templates/{templateID}":                   {"200", "204", "404", "409"},
+		"post /v2/templates/{templateID}/builds/{buildID}": {"404", "409"},
+		"post /templates/import":                           {"202", "409", "429"},
+	}
+	for path, item := range doc.Paths {
+		for method, raw := range item {
+			if method == "parameters" || path == "/health" {
+				continue
+			}
+			var op struct {
+				Responses map[string]struct {
+					Ref     string         `json:"$ref"`
+					Content map[string]any `json:"content"`
+				} `json:"responses"`
+			}
+			if err := json.Unmarshal(raw, &op); err != nil {
+				t.Fatal(err)
+			}
+			for _, status := range append([]string{"401", "403", "500", "503"}, more[method+" "+path]...) {
+				answer, ok := op.Responses[status]
+				if !ok || status >= "400" && answer.Ref != "#/components/responses/"+status && answer.Content["application/json"] == nil {
+					t.Errorf("%s %s: %s is missing or has no body: %+v", method, path, status, answer)
+				}
+			}
+			delete(more, method+" "+path)
+		}
+	}
+	if len(more) != 0 {
+		t.Errorf("not in the document: %v", more)
+	}
+}
+
+// The document promises neither a replay of a create nor a resume: the API has neither.
+func TestE2BDocumentPromisesOnlyWhatIsServed(t *testing.T) {
+	for _, absent := range []string{"dempotency-Key\"", "Should-Retry\"", "error_code", "cold boot", "cold-boots", "nvdUnresponsiveAtPause"} {
+		if strings.Contains(string(e2bOpenAPI), absent) {
+			t.Errorf("the document still names %q", absent)
+		}
+	}
+	var doc struct {
+		Paths map[string]map[string]struct {
+			Description string `json:"description"`
+			Responses   map[string]struct {
+				Description string `json:"description"`
+			} `json:"responses"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(e2bOpenAPI, &doc); err != nil {
+		t.Fatal(err)
+	}
+	older, create := doc.Paths["/sandboxes"]["post"], doc.Paths["/v2/sandboxes"]["post"]
+	if !strings.Contains(older.Description, "second sandbox") || !reflect.DeepEqual(older.Responses, create.Responses) ||
+		!strings.Contains(create.Responses["409"].Description, "room") {
+		t.Errorf("the creates: %+v, %+v", older, create)
+	}
+	if sandbox.SavedLifecycleAvailable(sandbox.Config{}) {
+		t.Fatal("pause, resume and fork are available: describe them again in e2b_openapi_gen.py")
+	}
+	for _, path := range []string{"/sandboxes/{sandboxID}/pause", "/sandboxes/{sandboxID}/resume", "/sandboxes/{sandboxID}/fork",
+		"/sandboxes/{sandboxID}/connect", "/v2/sandboxes/{sandboxID}/connect"} {
+		op := doc.Paths[path]["post"]
+		if !strings.Contains(op.Description, "the answer is 403 and nothing changes") || !strings.Contains(op.Responses["403"].Description, "not available now") {
+			t.Errorf("%s does not say that it is refused: %+v", path, op)
+		}
+	}
 }

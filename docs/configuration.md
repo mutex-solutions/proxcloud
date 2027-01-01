@@ -303,6 +303,16 @@ Each switch is `true` or `false`; another value refuses startup. With Docker Com
 on with the site file in `METAL_SITE_DIR`, and the other switches have the same names in `.env` without `PROXCLOUD_`
 ([setup](metal-a.md#site-file-wire-and-engine)). The gateway of your own has no Compose key.
 
+### Managed services and template updates
+
+Helm: `api.extraEnv`. Compose: the same names without `PROXCLOUD_`, except `PROXCLOUD_TEMPLATE_UPDATES_SANDBOX_ENABLED`.
+
+| Concern | env | Default | Meaning |
+|---------|-----|---------|---------|
+| Managed services | `PROXCLOUD_PLATFORM_ENABLED`, `PROXCLOUD_PLATFORM_SKIP_ROLLOUT_GATE` | `false` | The first lets the portal build and run the platform cluster; it also needs `PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED`. The second turns off the machine rollout check of a platform upgrade: a chart that changes a machine template then replaces every machine of the platform cluster at once. See [managed-services.md](managed-services.md). |
+| Template updates | `PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED`, `PROXCLOUD_TEMPLATE_UPDATES_SANDBOX_ENABLED` | `false` | VM image imports, and sandbox image updates, from the operator console. See [template-updates.md](template-updates.md). |
+| VM template catalog | `PROXCLOUD_TEMPLATE_UPDATES_CATALOG`, `PROXCLOUD_TEMPLATE_UPDATES_CATALOG_DIGEST`, `PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY` | `follow`, —, `ghcr.io` | `follow`, `pinned` or `off`; the digest that `pinned` reads; the mirror registry. See [template-updates.md](template-updates.md). |
+
 ### Function builds from GitHub
 
 All four are off when unset. Give every API replica the same values.
@@ -436,6 +446,15 @@ best-effort. Existing durable decisions never fall back to direct SMTP when the
 flag is switched OFF, and keyless cancellation remains active. No production
 recipient rollout or backfill is implicit. See [safety and rollback limits](mail-outbox-safety-limits.md).
 
+Three more kinds of mail have a switch of the same sort: environment only, **false** when absent, the same key
+requirement, and they queue the mail without delivering it.
+
+| Mail | env | Document |
+|------|-----|----------|
+| Project invitation | `PROXCLOUD_MAIL_PROJECT_INVITE_OUTBOX_ENABLED` | [mail-outbox-safety-limits.md](mail-outbox-safety-limits.md) |
+| Savings contract expired | `PROXCLOUD_MAIL_SAVINGS_EXPIRED_OUTBOX_ENABLED` | [savings-expired-outbox.md](savings-expired-outbox.md) |
+| Billing profile validation approved | `PROXCLOUD_MAIL_VALIDATION_APPROVED_OUTBOX_ENABLED` | [validation-approved-outbox.md](validation-approved-outbox.md) |
+
 ### Billing provider
 
 ProxCloud ships a **complete billing system** — profiles, a rating engine, bills,
@@ -480,8 +499,12 @@ run — the external provider still needs this pod to keep the resource cache fr
 The mail gateway is resolved on every send. An SMTP integration set in the admin
 console (Admin → Integrations, stored in the database) wins; otherwise the
 `PROXCLOUD_MAIL_*` **environment variables** below (`internal/platform/mail/mail.go`)
-are the fallback. With neither (no integration and `PROXCLOUD_MAIL_SMTP_HOST`
-unset) the service uses a no-op mailer and email side-effects silently do nothing.
+are the fallback. `PROXCLOUD_MAIL_SMTP_HOST` and `PROXCLOUD_MAIL_FROM` are both
+required. With no integration and either of them unset the service uses a no-op
+mailer and email side-effects silently do nothing. The chart refuses a host without
+a sender address, also when `api.extraEnv` sets or empties one of the two.
+On an installed release, add a missing sender with `api.mail.from`: an `api.extraEnv`
+entry that repeats a variable the chart already set can get lost in a Helm upgrade.
 In the Keycloak ProxCloud installs, the customer realm gets the same mail server
 (password reset mails); with the chart this needs `keycloakx.enabled` and
 `auth.sso.enabled`. A mail that the server has not taken after 30 seconds has failed.
@@ -492,7 +515,7 @@ In the Keycloak ProxCloud installs, the customer realm gets the same mail server
 | SMTP port | `PROXCLOUD_MAIL_SMTP_PORT` | `587` | Relay port. |
 | SMTP username | `PROXCLOUD_MAIL_SMTP_USERNAME` | — | Relay auth user. |
 | SMTP password | `PROXCLOUD_MAIL_SMTP_PASSWORD` | — | Relay auth password. |
-| From address | `PROXCLOUD_MAIL_FROM` | — | Envelope-from / sender. |
+| From address | `PROXCLOUD_MAIL_FROM` | — (unset ⇒ no-op mailer) | Envelope-from / sender. Required with the host. |
 | Business name | `PROXCLOUD_MAIL_BUSINESS_NAME` | `ProxCloud` | Sender display / branding in templates. |
 
 Set these in Helm via the first-class `api.mail.smtp.*` block (plus `api.mail.from` and `api.mail.businessName`),

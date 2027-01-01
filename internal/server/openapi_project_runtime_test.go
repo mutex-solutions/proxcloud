@@ -369,7 +369,7 @@ func TestOpenAPIProjectRuntimeOperations(t *testing.T) {
 		{"DELETE", "/api/v1/project/{id}/sandbox-templates/{templateId}/aliases", "200", "data", "#/components/schemas/SandboxTemplateAliases", "", "#/components/schemas/SandboxTemplateAliasesRequest", nil, nil, []string{"serviceId"}, []string{"x-service-id"}},
 		{"POST", "/api/v1/project/{id}/sandbox-templates/{templateId}/builds", "202", "data", "#/components/schemas/SandboxTemplateBuildAccepted", "", "#/components/schemas/SandboxTemplateBuildRequest", nil, nil, []string{"serviceId"}, []string{"x-service-id"}},
 		{"GET", "/api/v1/project/{id}/sandbox-templates/{templateId}/builds/{buildId}/logs", "200", "data", "#/components/schemas/SandboxTemplateBuildLogs", "", "", nil, nil, []string{"logsOffset", "serviceId"}, []string{"x-service-id"}},
-		{"DELETE", "/api/v1/project/{id}/sandbox-templates/{templateId}", "200", "empty", "", "", "", nil, nil, []string{"serviceId"}, []string{"x-service-id"}},
+		{"DELETE", "/api/v1/project/{id}/sandbox-templates/{templateId}", "200", "oneOf", "#/components/schemas/EmptySuccess", "", "", nil, nil, []string{"serviceId"}, []string{"x-service-id"}},
 		// github App links and callback
 		{"GET", "/api/v1/project/{id}/github", "200", "oneOf", "#/components/schemas/GitHubBuildsGrant", "", "", nil, nil, []string{"purpose"}, nil},
 		{"GET", "/api/v1/project/{id}/github/branches", "200", "data", "#/components/schemas/GitHubBranches", "", "", nil, nil, []string{"purpose", "linkId", "repositoryId"}, nil},

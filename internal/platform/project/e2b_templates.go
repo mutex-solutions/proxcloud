@@ -1446,17 +1446,11 @@ func (t *sandboxTemplateDoc) e2bView() map[string]any {
 	if n := len(t.Builds); n > 0 {
 		status, buildID = buildPinSDKStatus(&t.Builds[n-1]), t.Builds[n-1].BuildID
 	}
-	ts := func(p *time.Time) string {
-		if p == nil {
-			return ""
-		}
-		return p.Format(time.RFC3339)
-	}
 	return map[string]any{
 		"templateID": t.ID, "buildID": buildID, "cpuCount": t.CPU, "memoryMB": t.MemoryGiB * 1024, "diskSizeMB": 0,
 		"public": false, "aliases": t.names(), "names": t.names(), "tags": tags,
 		"envdVersion": sandbox.EnvdVersion, "buildStatus": status, "buildCount": len(t.Builds), "spawnCount": 0,
-		"createdAt": ts(t.CreatedAt), "updatedAt": ts(t.UpdatedAt), "createdBy": nil,
+		"createdAt": e2bTime(t.CreatedAt), "updatedAt": e2bTime(t.UpdatedAt, t.CreatedAt), "createdBy": nil, "lastSpawnedAt": nil,
 	}
 }
 
@@ -1610,9 +1604,9 @@ func (h *Handler) e2bTemplateTags(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []any{}
 	for tg, id := range t.Tags {
-		var created string
-		if b := t.build(id); b != nil && b.FinishedAt != nil {
-			created = b.FinishedAt.Format(time.RFC3339)
+		created := e2bTime()
+		if b := t.build(id); b != nil {
+			created = e2bTime(b.FinishedAt, b.CreatedAt)
 		}
 		out = append(out, map[string]any{"tag": tg, "buildID": id, "createdAt": created})
 	}

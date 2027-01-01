@@ -111,6 +111,9 @@ type Template struct {
 	StartAsRoot bool   `json:"startAsRoot,omitempty"`
 }
 
+// Size is what a sandbox of t gets when its create names no size: 1 vCPU and 1 GiB where t has none.
+func (t Template) Size() (cpu, memoryGiB int) { return max(t.CPU, 1), max(t.MemoryGiB, 1) }
+
 // Start is the command sandbox-init runs at boot: StartCmd, else the legacy Command.
 func (t Template) Start() string {
 	if t.StartCmd == "" && len(t.Command) > 0 {

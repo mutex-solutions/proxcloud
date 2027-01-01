@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -898,5 +899,44 @@ func TestWorkers(t *testing.T) {
 	api.crsErr = errors.New("boom")
 	if _, err := NewWithAPI(api, testCfg(), "svc-1").Workers(t.Context()); err == nil {
 		t.Error("a list that failed reads as no worker")
+	}
+}
+
+// The fields of a cluster that the API document names, which the Terraform provider reads, are in the cached data.
+func TestClusterDataHasTheDocumentedFields(t *testing.T) {
+	cfg, spec := testCfg(), testSpec()
+	app := BuildApplication(cfg, spec, "svc", "", map[string]any{"proxmox": map[string]any{"network": map[string]any{"bridge": "vnet1"}}})
+	tcp := map[string]any{"status": map[string]any{"kubernetesResources": map[string]any{"version": map[string]any{"status": "Ready"}}}}
+	c := clusterData(app, tcp, nil)["cluster"].(map[string]any)
+	b, err := os.ReadFile("../../server/openapi.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Components struct {
+			Schemas struct {
+				CloudResource struct {
+					Properties struct {
+						Data struct {
+							Properties map[string]struct {
+								Properties map[string]any `json:"properties"`
+							} `json:"properties"`
+						} `json:"data"`
+					} `json:"properties"`
+				}
+			} `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	fields := doc.Components.Schemas.CloudResource.Properties.Data.Properties["cluster"].Properties
+	if len(fields) == 0 {
+		t.Fatal("the document names no field")
+	}
+	for field := range fields {
+		if _, ok := c[field]; !ok {
+			t.Errorf("cluster.%s is documented and not in the data: %v", field, c)
+		}
 	}
 }

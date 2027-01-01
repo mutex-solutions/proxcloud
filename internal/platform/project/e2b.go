@@ -1072,17 +1072,16 @@ func (h *Handler) e2bLogs(w http.ResponseWriter, r *http.Request) {
 		e2bFail(w, err)
 		return
 	}
+	// One form for both routes: /v2 documents logs with the fields of a logEntry, the older route with line.
 	logs := []any{}
-	entries := []any{}
 	for _, line := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
 		if line == "" {
 			continue
 		}
 		ts, msg, _ := strings.Cut(line, " ")
-		logs = append(logs, map[string]any{"timestamp": ts, "line": msg})
-		entries = append(entries, map[string]any{"timestamp": ts, "message": msg, "level": "info", "fields": map[string]any{}})
+		logs = append(logs, map[string]any{"timestamp": ts, "line": msg, "message": msg, "level": "info", "fields": map[string]any{}})
 	}
-	e2bJSON(w, http.StatusOK, map[string]any{"logs": logs, "logEntries": entries})
+	e2bJSON(w, http.StatusOK, map[string]any{"logs": logs, "logEntries": logs})
 }
 
 // Metrics are not collected per sandbox: empty, which the SDKs treat as "no samples".
@@ -1099,11 +1098,12 @@ func (h *Handler) e2bMetricsMany(w http.ResponseWriter, _ *http.Request) {
 // ---- templates: the project's own (e2b_templates.go) and the built-in ones ------------------------
 
 func e2bTemplate(name string, t sandbox.Template) map[string]any {
+	cpu, memory := t.Size()
 	return map[string]any{
 		"templateID":  name,
 		"buildID":     name,
-		"cpuCount":    t.CPU,
-		"memoryMB":    t.MemoryGiB * 1024,
+		"cpuCount":    cpu,
+		"memoryMB":    memory * 1024,
 		"diskSizeMB":  0,
 		"public":      true,
 		"aliases":     []string{name},
@@ -1112,10 +1112,17 @@ func e2bTemplate(name string, t sandbox.Template) map[string]any {
 		"buildStatus": "ready",
 		"buildCount":  1,
 		"spawnCount":  0,
-		"createdAt":   time.Time{}.Format(time.RFC3339),
-		"updatedAt":   time.Time{}.Format(time.RFC3339),
+		"createdAt":   e2bTime(),
+		"updatedAt":   e2bTime(),
 		"createdBy":   nil,
+		// The document requires the field; the time of the last use is not recorded.
+		"lastSpawnedAt": nil,
 	}
+}
+
+// e2bTime is the first time that is known, in the form the E2B document requires; the zero time when none is.
+func e2bTime(known ...*time.Time) string {
+	return cmp.Or(cmp.Or(known...), &time.Time{}).Format(time.RFC3339)
 }
 
 func (h *Handler) e2bTemplates(w http.ResponseWriter, r *http.Request) {
@@ -1160,8 +1167,12 @@ func (h *Handler) e2bTemplateGet(w http.ResponseWriter, r *http.Request) {
 		v := pt.e2bView()
 		builds := []any{}
 		for _, b := range pt.Builds {
-			builds = append(builds, map[string]any{"buildID": b.BuildID, "status": buildPinSDKStatus(&b), "cpuCount": pt.CPU, "memoryMB": pt.MemoryGiB * 1024,
-				"createdAt": b.CreatedAt, "finishedAt": b.FinishedAt})
+			build := map[string]any{"buildID": b.BuildID, "status": buildPinSDKStatus(&b), "cpuCount": pt.CPU, "memoryMB": pt.MemoryGiB * 1024,
+				"createdAt": e2bTime(b.CreatedAt), "updatedAt": e2bTime(b.FinishedAt, b.CreatedAt)}
+			if b.FinishedAt != nil {
+				build["finishedAt"] = e2bTime(b.FinishedAt)
+			}
+			builds = append(builds, build)
 		}
 		v["builds"] = builds
 		e2bJSON(w, http.StatusOK, v)
@@ -1172,8 +1183,8 @@ func (h *Handler) e2bTemplateGet(w http.ResponseWriter, r *http.Request) {
 		e2bErr(w, http.StatusNotFound, fmt.Sprintf("template %q not found", name))
 		return
 	}
-	e2bJSON(w, http.StatusOK, map[string]any{
-		"templateID": name, "public": true, "aliases": []string{name}, "names": []string{name},
-		"builds": []any{map[string]any{"buildID": name, "status": "ready", "cpuCount": t.CPU, "memoryMB": t.MemoryGiB * 1024}},
-	})
+	v := e2bTemplate(name, t)
+	v["builds"] = []any{map[string]any{"buildID": name, "status": "ready", "cpuCount": v["cpuCount"], "memoryMB": v["memoryMB"],
+		"createdAt": e2bTime(), "updatedAt": e2bTime()}}
+	e2bJSON(w, http.StatusOK, v)
 }
