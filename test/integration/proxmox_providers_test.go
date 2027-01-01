@@ -17,6 +17,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/reversedns"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -229,6 +230,54 @@ func TestSetupAdditionalClusterSurvivesRemovalOfFirst(t *testing.T) {
 	if row["additionalCluster"] != true || cfg["attachToNewProjects"] != false {
 		t.Fatal("the remaining provider must still require project selection")
 	}
+}
+
+// Another provider with the same pool would hand out an address that still waits for its old reverse name.
+func TestProviderWithHeldAddressesStays(t *testing.T) {
+	rig := newAttachRig(t)
+	pool := pgdoc.M{"network": pgdoc.M{"publicNetworks": []any{pgdoc.M{"id": "vmbr1", "cidr": "203.0.113.0/24"}}}}
+	a := rig.mustAddPVE(t, pveBody("A", "first", deadPVE, pool, nil))
+	remove := func() (int, string) {
+		code, out := rig.do(t, http.MethodDelete, "/admin/service/"+a, "")
+		return code, fmt.Sprint(out["errors"])
+	}
+	id := a + "/vmbr1/203.0.113.7"
+	mustInsert(t, rig.db, "pvePublicIp", pgdoc.M{"_id": id, "serviceId": a, "networkId": "vmbr1", "ip": "203.0.113.7", "projectId": "p1", "serverId": "101", "nic": "net1"})
+	type answer struct {
+		code    int
+		refusal string
+	}
+	got := make(chan answer, 1)
+	// The release that makes the hold is under way when the operator deletes the provider.
+	if err := rig.db.WithTx(t.Context(), func(ctx context.Context) error {
+		if _, err := rig.db.C("pvePublicIp").SetByID(ctx, id, pgdoc.M{"projectId": "", "serverId": "dns", "nic": project.HoldNIC}, nil); err != nil {
+			return err
+		}
+		go func() {
+			code, refusal := remove()
+			got <- answer{code, refusal}
+		}()
+		select {
+		case g := <-got:
+			got <- g
+			t.Errorf("did not wait for the release: %+v", g)
+		case <-time.After(300 * time.Millisecond):
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if g := <-got; g.code != http.StatusBadRequest || !strings.Contains(g.refusal, "reverse names") {
+		t.Errorf("deleted with a held address: %+v", g)
+	}
+	rig.stored(t, a)
+	if err := project.NewPublicIPRepo(rig.db).Lift(t.Context(), reversedns.Address{ServiceID: a, NetworkID: "vmbr1", IP: "203.0.113.7"}); err != nil {
+		t.Fatal(err)
+	}
+	if code, refusal := remove(); code != http.StatusOK {
+		t.Errorf("deleted after the hold has ended: %d %s", code, refusal)
+	}
+	rig.mustAddPVE(t, pveBody("B", "second", deadPVE, pool, nil))
 }
 
 // A cluster is one provider. The nodes say so, by name and address; a machine that stands alone is a cluster of one.

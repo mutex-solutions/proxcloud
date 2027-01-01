@@ -142,7 +142,7 @@ func (j *Job) claim(ctx context.Context, es *externalservice.ExternalService, a 
 		j.log.Info("syncjob: claimed an address that was in use and not in the table", "serviceId", es.ID, "about", about)
 	}
 	key := es.ID + "/" + a.NetworkID + "/" + a.IP + "/" + a.ServerID
-	if holder == nil {
+	if holder == nil || holder.IsHold() { // a hold is nobody's: the address is claimed once its old reverse name is gone
 		j.conflicts.Delete(key)
 		return
 	}

@@ -1412,6 +1412,21 @@ func TestBlockVolumesOfferFollowsTheImageNode(t *testing.T) {
 	if code, msg, _ := b.call(t, http.MethodPost, "/project/p1/cloud/row-pc-c-shared/action", `{"action":"ENABLE_BLOCK_VOLUMES"}`); code != 409 {
 		t.Errorf("enable with shared workers: %d %s", code, msg)
 	}
+	// The shared network has no project, so its addresses may be public: one that waits for its old reverse name is left out.
+	mustInsert(t, b.db, "pvePublicIp", pgdoc.M{"_id": "pve/before/192.0.2.50", "serviceId": "pve", "networkId": "before", "ip": "192.0.2.50",
+		"projectId": "", "serverId": "dns", "nic": project.HoldNIC})
+	b.kube.onSecret = func() error { // the next one is released while the cluster is noted on the management cluster
+		mustInsert(t, b.db, "pvePublicIp", pgdoc.M{"_id": "pve/before/192.0.2.49", "serviceId": "pve", "networkId": "before", "ip": "192.0.2.49",
+			"projectId": "", "serverId": "dns", "nic": project.HoldNIC})
+		return nil
+	}
+	if code, msg, _ := b.create(t, "held"); code != 200 || b.kube.onSecret != nil {
+		t.Errorf("a create with shared workers: %d %s", code, msg)
+	}
+	if rows, err := project.NewPublicIPRepo(b.db).InNetwork(ctx, "pve", "vmbr1"); err != nil || len(rows) == 0 ||
+		slices.ContainsFunc(rows, func(a project.PublicIP) bool { return a.IP == "192.0.2.50" || a.IP == "192.0.2.49" }) {
+		t.Errorf("the addresses of the cluster: %+v, %v", rows, err)
+	}
 }
 
 // A platform update onto a chart without the gateway's controller is a conflict that names the chart it needs, for the

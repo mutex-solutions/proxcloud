@@ -269,7 +269,8 @@ existing routes.
    the backups of a VM in the pool). The Proxmox part starts only when every VM on record is in the
    project's pool or proved gone, also one that a failed create of an app's server may have left
    (`data.createBuild`, `appLeftVMs`). After a good Proxmox part the stored settings of the project's
-   apps (`app_instance`) go; a failure there keeps the project `DELETE_IN_PROGRESS`;
+   apps (`app_instance`) go; a failure there keeps the project `DELETE_IN_PROGRESS`. The reverse names of
+   the released addresses are left to the job `reverseNames`, which takes them out of the DNS;
 8. project invitations (`projectinvite.DeleteForProject`, under the invite
    decision lock, cancelling persisted outbox rows in the same transaction): a
    failure joins the retry decision, so the project stays `DELETE_IN_PROGRESS`.

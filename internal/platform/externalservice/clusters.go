@@ -152,6 +152,24 @@ func (pn PVEPublicNetwork) Pool() (spans []Span, prefix int, ok bool) {
 	return spans, cidr.Bits(), true
 }
 
+// InternetPool returns the allocatable ranges only if all their addresses are public.
+// A larger CIDR can straddle a private range, even with both endpoints outside it.
+func (pn PVEPublicNetwork) InternetPool() []Span {
+	pool, _, ok := pn.Pool()
+	if !ok || len(pool) == 0 {
+		return nil
+	}
+	for _, p := range []netip.Prefix{
+		netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"), netip.MustParsePrefix("192.168.0.0/16"), sharedAddressSpace,
+		netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("224.0.0.0/4"),
+	} {
+		if len(common(pool, []Span{prefixSpan(p)})) != 0 {
+			return nil
+		}
+	}
+	return pool
+}
+
 // Offers reports whether ProxCloud may hand out the address now.
 func (pn PVEPublicNetwork) Offers(ip string) bool {
 	a, err := netip.ParseAddr(ip)
@@ -225,6 +243,9 @@ func addressKind(a netip.Addr) string {
 	}
 	return claimPublic
 }
+
+// PublicAddress says whether an address is one of the internet, which only one server in the world has.
+func PublicAddress(a netip.Addr) bool { return addressKind(a) == claimPublic }
 
 // PVEPeer is another Proxmox provider as a network config is compared with it: its config, and the public addresses its
 // servers have. One that is no longer in the config is taken until it is released.

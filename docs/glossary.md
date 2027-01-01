@@ -111,6 +111,9 @@ the organization's billing profile.
 - **Registry pass** — the 5-minute signed answer of the portal's token service that lets one
   client pull or push in the repositories it names ([auth.md](auth.md#container-registry-logins)).
 
+- **PTR record** — a DNS record that maps an IP address back to a host name.
+- **Reverse zone** — a DNS zone that serves PTR records for an address block, under `in-addr.arpa` for IPv4. For example, `2.0.192.in-addr.arpa` covers `192.0.2.0/24`; smaller blocks can use an RFC 2317 delegation. See [Reverse zones](cloud-integration.md#reverse-zones).
+
 ## Pricing and billing
 
 - **Price plan** (`pricePlan`) — a named, enable-able collection of pricing rules,

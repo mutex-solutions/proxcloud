@@ -2,6 +2,8 @@
 
 A load balancer gives your servers one public address and spreads traffic across them. Servers that stop answering are left out until they answer again.
 
+If your operator offers it, you can set a [reverse name](/docs/guides/servers#reverse-name) for its public address.
+
 ## What you pay for
 
 A load balancer runs on its own small VMs in your project: two with high availability (the default), one without. Each costs what a server of that size costs, plus its disk, and the load balancer adds its public address and the traffic on that address. It counts in your quota the same way: two servers and one public address with high availability. The VMs do not appear under **Servers**; the load balancer's page lists them. You will see them, their disks and the address on your bill.

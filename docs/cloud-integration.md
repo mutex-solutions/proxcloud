@@ -2886,6 +2886,67 @@ managed-service remnants. Tenants see a generic message when the server fails; t
 The PVE SDN DNS plugin, which would register VM names from SDN IPAM, is not wired and stays Planned: it needs DNS
 options on the shared EVPN zone, and ProxCloud does not create IPAM records for it to use.
 
+## Reverse zones
+
+### Ask the address provider to change a PTR
+
+Reverse names are off by default. Under **System > Reverse DNS > Networks**, switch them on for a public network. You do not need a DNS server of your own. Choose a PowerDNS provider to use its `ownershipResolvers` for checks, or leave it blank to use public resolvers. Private and shared address pools cannot be enabled. If two pools on the same Proxmox provider overlap, narrow their ranges or exclude the shared addresses before enabling both.
+
+Under **Requests**, use **Copy text** and send the text to the provider of the address block. Contact details and name servers are shown separately. If there is no delegation, ask the block holder listed at the address registry. When an address changes hands, send the removal even if the new name still lacks an A record. If both changes appear, send both lines. **Mark as sent** records the time; it does not send mail or change DNS. If a request changed in the meantime, copy the new text. The portal drops each request once DNS confirms the change.
+
+Switching a network off stops new names. Existing names stay, and customers can still remove them. To release a resolver provider reference, select **None** when switching on or set `dnsServiceId` to an empty string through the API. A provider that serves a prepared reverse zone must keep its reference until the zone is removed.
+
+If the network is no longer listed, use the `serviceId/networkId` from the provider conflict message. Send `PUT /api/v1/admin/reverse-dns/networks/{serviceId}/{networkId}` with `{"on":false,"dnsServiceId":""}` to release the reference. Deleting a Proxmox provider removes its network switches automatically, not its PTRs or reverse zones.
+
+### Serve a reverse zone
+
+For a rented address or a small pool you cannot delegate, keep using **Requests**. A managed zone is useful when the address holder can delegate a whole block and you want subsequent PTR changes to go through the portal automatically. If you own the block, arrange delegation with your registry; if you rent it, ask the upstream provider whether they can delegate it and what zone spelling they use.
+
+1. In **System > Reverse DNS**, switch reverse names on for the public network, then choose **Set up a reverse zone**. Enter a public IPv4 block from `/24` to `/31` inside that network and select a PowerDNS provider. Submit larger blocks one `/24` at a time. A single address stays a provider request. A classless zone can use slash notation such as `128/27.2.0.192.in-addr.arpa`.
+2. Use **Look** to check existing names. It reads every address, including gateways, excluded addresses and free addresses. Every answering resolver must agree, and every authoritative server must confirm each full PTR set. Fix incomplete answers before continuing; there is no override. **Create** transfers the full sets to the new zone and keeps existing names for addresses customers hold. The account is `proxcloud:site`. To assign an existing zone deliberately, run `pdnsutil set-account <zone> proxcloud:site` after inspecting and backing it up. ProxCloud refuses conflicting sets and does not overwrite them on adoption. Edit node and gateway names outside the portal with `pdnsutil`.
+3. Install the zone on every name server before publishing the delegation. The API must resolve their names and reach TCP port 53. A PowerDNS `Native` zone sends no NOTIFY and does not arrange AXFR; replicate the backend or arrange transfers, secondary refresh and notifications separately. Send the generated lines to the block holder: NS delegation for a `/24`, plus one RFC 2317 CNAME per address for a smaller block. Remove any parent DS before moving to this unsigned zone.
+4. Use **Check now** to verify the handoff. A zone becomes live only after another full inventory and direct SOA and PTR agreement from every delegated name server. Conflicts, a stale secondary or unverified delegation leave it waiting.
+
+Keep the old zone serving its records through handoff so the final check can see late changes. While waiting, ProxCloud checks delegation every ten minutes and copies confirmed provider changes hourly without overwriting customer changes. It mirrors a removal only while another copied name still exists at the old authority. If the provider empties or retires its zone, ProxCloud keeps the last copied values without restoring names the portal took out. To drop the last remaining name, remove it with `pdnsutil` after the zone is live.
+
+To move away from this zone, copy the PTRs to the replacement first, including those for nodes and gateways. Move the parent delegation and any RFC 2317 aliases, then use **Check now** and **Delete**. Deletion is refused while the zone is live, any verified path still leads here, a DS remains, or public DNS cannot confirm the handoff. Customer requests remain available to handle manually. The operator is responsible for node names after removal.
+
+A referenced PowerDNS provider cannot be deleted. To change its API address, first copy the zone to the new API server, including its account, SOA and records. Enter the new credentials in the same save. ProxCloud compares both copies when the old API is available. If the old API is down, the restored zone must have the same name and account, a valid SOA, and the published PTR set at every address with a customer name; a refusal names the first address that differs. PTRs at other addresses are not compared, so check node and gateway names yourself. If only networks reference the provider and there is no managed zone to compare, select a different provider on those networks instead.
+
+If PowerDNS is unavailable, name writes retry and released addresses with managed names remain held. An interrupted write is checked against the zone before being retried. After restoring the portal database, start with `PROXCLOUD_JOBS_MAINTENANCE_ENABLED=false`, compare the restored wishes and holds with the actual PTR sets and delegation, then restart with maintenance enabled. Restoring the database does not restore PowerDNS or change the parent delegation. Do not remove holds or uncertain writes by editing the database.
+
+### Reverse names of released addresses
+
+A public address can have a reverse name that the portal wrote into a reverse zone of its own. When such an address is
+released, DNS servers may go on answering with the old name for a while, and the next customer would send mail under it. So the
+address is held back (`PublicIPRepo.release`, `reversedns.Service.Release`):
+
+- **The release does not wait.** The server, balancer or project lets the address go at once, also while the DNS server is
+  away. In the same transaction the allocation becomes a hold, which no project has. It is not billed and is in no quota.
+- **Nobody gets the address while it is held**: no server, balancer, cluster or physical server, and no other Proxmox provider.
+  That holds too when the address pool moves to another public network of the same provider meanwhile. For this, an address of
+  the internet that is allocated or held on one network of a provider is taken on all of them. Private addresses count on
+  their own network only.
+- **A provider with held addresses cannot be deleted**, because the next provider with the same pool would not know of them.
+  The deletion works once the holds have ended.
+- **The hold ends by itself.** The job `reverseNames` takes the name out of the zone, waits for the TTL that the record had,
+  and looks whether the public DNS still shows the name. Only a clear answer without it gives the address back. A DNS server
+  that is away or an unclear answer keeps the hold, and the job tries again.
+- **Removing the reverse zone does not end a hold early.** If the name was taken out of the zone before, the rest of its TTL is
+  still waited. If not, the TTL counts from the first clear public answer without the name.
+- **A DNS server that is gone for good keeps its holds**, and its zone cannot be deleted without an answer from it. Restore the
+  zone on another server and enter that API address at the provider, as described above. The job then goes on there.
+- **A zone that still waits for its delegation holds addresses too.** The public DNS then still has the names of the provider
+  before, so such a hold ends when that provider takes the name out or when the delegation has moved.
+- **Several names at one address need the operator.** If the address had more names than one when the zone was set up, ProxCloud
+  does not take any of them out, and the address stays held. Remove the PTR set with `pdnsutil`.
+- **Without a zone of the portal nothing is held.** The provider of the address has to take the name out then, and that can
+  take days. The next holder sees the old name with a warning until it is gone.
+
+The holds of a site are the rows with `nic` `dns-hold` in `pvePublicIp`. What each one waits for is in the `dns_ptr` row
+of the address (`state`, `message`, `remove`). If the full sync finds a held address on a server, which can happen after a
+restore of an older database, it waits for the end of the hold and then gives the address to that server.
+
 ## TrueNAS file shares
 
 `config.provider == "truenas"` serves NFS and SMB shares (`SHARE` resources, service slug `shares`). Code:

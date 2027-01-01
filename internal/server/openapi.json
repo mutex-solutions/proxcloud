@@ -133,6 +133,14 @@
      }
     }}
    },
+   "ReverseZoneInput": {
+    "type": "object", "required": ["block", "dnsServiceId", "serviceId", "networkId"],
+    "properties": {
+     "block": {"type": "string", "description": "Public IPv4 prefix, /24 through /31."},
+     "zone": {"type": "string", "description": "Optional reverse zone name. A classless label may contain a slash."},
+     "dnsServiceId": {"type": "string"}, "serviceId": {"type": "string"}, "networkId": {"type": "string"}
+    }
+   },
    "ProviderConnection": {
     "type": "object", "properties": {
      "name": {"type": "string"},
@@ -1511,6 +1519,144 @@
      "replaced": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectDNSRestoredSet"}}
     },
     "additionalProperties": false
+   },
+   "ProjectPublicAddress": {
+    "type": "object",
+    "required": [
+     "serviceId",
+     "networkId",
+     "ip",
+     "resource",
+     "reverse"
+    ],
+    "properties": {
+     "serviceId": {
+      "type": "string",
+      "description": "The provider of the address."
+     },
+     "networkId": {
+      "type": "string",
+      "description": "The public network of the address."
+     },
+     "ip": {
+      "type": "string",
+      "format": "ipv4"
+     },
+     "resource": {
+      "$ref": "#/components/schemas/ProjectPublicAddressResource"
+     },
+     "reverse": {
+      "$ref": "#/components/schemas/ProjectReverseName"
+     }
+    },
+    "additionalProperties": false
+   },
+   "ProjectPublicAddressResource": {
+    "type": "object",
+    "required": [
+     "id",
+     "kind"
+    ],
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "Id of the server or load balancer in the lists of the project."
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "server",
+       "loadBalancer",
+       "service",
+       "kept",
+       "releasing"
+      ],
+      "description": "`service`, `kept` and `releasing` are addresses of a Kubernetes cluster's load balancer."
+     },
+     "name": {
+      "type": "string"
+     }
+    },
+    "additionalProperties": false
+   },
+   "ProjectReverseName": {
+    "type": "object",
+    "required": [
+     "offered",
+     "name",
+     "state",
+     "kept",
+     "todo"
+    ],
+    "properties": {
+     "offered": {
+      "type": "boolean",
+      "description": "The operator takes reverse names for this address."
+     },
+     "name": {
+      "type": "string",
+      "description": "The wanted name; empty when there is none."
+     },
+     "state": {
+      "type": "string",
+      "enum": [
+       "",
+       "CHECKING",
+       "WAITING_FORWARD",
+       "ASKED",
+       "WRITTEN",
+       "ACTIVE",
+       "REMOVING",
+       "FAILED"
+      ],
+      "description": "Empty: no desired name or pending change. `CHECKING`: checking DNS or waiting for prior removal. `WAITING_FORWARD`: A record does not match yet. `ASKED`: operator must contact the address provider. `WRITTEN`: written but not publicly confirmed. `ACTIVE`: public DNS confirms the name. `REMOVING`: waiting for confirmation that the old name is gone. `FAILED`: check the message for DNS failure or conflict."
+     },
+     "message": {
+      "type": "string",
+      "description": "Why the state does not change."
+     },
+     "kept": {
+      "type": "boolean",
+      "description": "The name stood there before the portal served the reverse zone and was taken over."
+     },
+     "forwardOk": {
+      "type": "boolean",
+      "description": "The name points at the address, as of the last check. It is missing until the name was seen to do so once."
+     },
+     "current": {
+      "type": "string",
+      "description": "Another name that the public DNS shows for the address."
+     },
+     "warning": {
+      "type": "string",
+      "description": "The address still answers with a name from before."
+     },
+     "todo": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/ProjectDNSTodoItem"
+      },
+      "description": "The DNS record the customer has to make."
+     },
+     "checkedAt": {
+      "type": "string",
+      "format": "date-time"
+     }
+    },
+    "additionalProperties": false
+   },
+   "ProjectReverseNameInput": {
+    "type": "object",
+    "required": [
+     "name"
+    ],
+    "properties": {
+     "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Full host name. International names are stored in their ASCII form."
+     }
+    }
    },
    "ProjectDNSLookupInput": {
     "type": "object",
@@ -13918,6 +14064,255 @@
     "tags": ["project"]
    }
   },
+  "/api/v1/project/{id}/public-addresses": {
+   "get": {
+    "operationId": "getProjectByIdPublicAddresses",
+    "description": "API level 11. Lists only this project's public addresses. Does not query DNS; `checkedAt` is the last check time. Requires `project:cloud_resource:read`. Project tokens of all levels can list their own addresses.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Public addresses, possibly empty.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/ProjectPublicAddress"
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error",
+      "description": "Missing the required project permission."
+     },
+     "404": {
+      "$ref": "#/components/responses/Error",
+      "description": "Project was not found or is not visible."
+     },
+     "503": {
+      "$ref": "#/components/responses/Error",
+      "description": "Project access could not be checked or reverse names are not available on this installation."
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   }
+  },
+  "/api/v1/project/{id}/public-addresses/{serviceId}/{ip}/reverse": {
+   "put": {
+    "operationId": "putProjectByIdPublicAddressesByServiceIdByIpReverse",
+    "description": "Set the reverse name of a public address. The name must point at the address first; until it does, `state` is `WAITING_FORWARD` and `todo` has the record to make. The same name again checks it at once. Requires `project:cloud_resource:manage`. API level 11; project tokens need `manage` or `full`.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "serviceId",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "ip",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ProjectReverseNameInput"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The address after the change was stored and checked.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/ProjectPublicAddress"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error",
+      "description": "Missing the required project permission."
+     },
+     "400": {
+      "$ref": "#/components/responses/Error",
+      "description": "The body or the host name is invalid."
+     },
+     "404": {
+      "$ref": "#/components/responses/Error",
+      "description": "Project or address was not found, is not visible, or the address belongs to another project."
+     },
+     "409": {
+      "$ref": "#/components/responses/Error",
+      "description": "The project is inactive, or the operator takes no reverse names for this address."
+     },
+     "413": {
+      "$ref": "#/components/responses/Error",
+      "description": "Request exceeds the API-wide body size limit."
+     },
+     "429": {
+      "$ref": "#/components/responses/Error",
+      "description": "The project reached 20 changes of reverse names per minute, or the configured per-caller write rate limit was exceeded."
+     },
+     "503": {
+      "$ref": "#/components/responses/Error",
+      "description": "Project access could not be checked or reverse names are not available on this installation."
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   },
+   "delete": {
+    "operationId": "deleteProjectByIdPublicAddressesByServiceIdByIpReverse",
+    "description": "API level 11. Starts removing the reverse name from an address held by this project. Works while the network switch is off or the project is suspended. Requires `project:cloud_resource:manage`. Project tokens need `manage` or `full`.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "serviceId",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "ip",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The address after the change was stored and checked.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/ProjectPublicAddress"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error",
+      "description": "Missing the required project permission."
+     },
+     "404": {
+      "$ref": "#/components/responses/Error",
+      "description": "Project or address was not found, is not visible, or the address belongs to another project."
+     },
+     "429": {
+      "$ref": "#/components/responses/Error",
+      "description": "The configured per-caller write rate limit was exceeded."
+     },
+     "503": {
+      "$ref": "#/components/responses/Error",
+      "description": "Project access could not be checked or reverse names are not available on this installation."
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   }
+  },
   "/api/v1/project/{id}/dns-ownership": {
    "post": {
     "operationId": "postProjectByIdDnsOwnership",
@@ -21343,6 +21738,93 @@
     "responses": {"200": {"description": "The organization, with assignableMemberRoles when access grants are on.", "content": {"application/json": {"schema": {
      "type": "object", "properties": {"data": {"type": "object", "properties": {"assignableMemberRoles": {"type": "array", "items": {"type": "string", "enum": ["OWNER", "MEMBER", "Basic"]}}}}}
     }}}}}
+   }
+  },
+  "/api/v1/admin/reverse-dns/networks": {
+   "get": {
+    "summary": "List public networks and resolver providers (admin:service:read)",
+    "responses": {
+     "200": {"description": "data.networks lists serviceId, serviceName, networkId, name, cidr, on, dnsServiceId, names and eligible. data.dnsServers lists PowerDNS provider IDs and names."},
+     "403": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/admin/reverse-dns/networks/{serviceId}/{networkId}": {
+   "put": {
+    "summary": "Switch reverse names on or off for a public network (admin:service:manage)",
+    "description": "A stored switch for a removed network still accepts on:false. Include an empty dnsServiceId to release the resolver provider.",
+    "parameters": [
+     {"name": "serviceId", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "networkId", "in": "path", "required": true, "schema": {"type": "string"}}
+    ],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "required": ["on"], "properties": {
+      "on": {"type": "boolean"}, "dnsServiceId": {"type": "string", "description": "PowerDNS resolver provider. Empty uses public resolvers; omitted keeps the current selection."}
+     }
+    }}}},
+    "responses": {
+     "200": {"description": "Updated network in data. Existing names remain when switched off."},
+     "400": {"description": "Invalid switch, pool, provider or resolvers."}, "403": {"$ref": "#/components/responses/Error"},
+     "404": {"description": "Unknown Proxmox service or public network."}, "409": {"description": "A reverse zone uses the current provider."}, "503": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/admin/reverse-dns/requests": {
+   "get": {
+    "summary": "List manual PTR requests by zone (admin:service:read)",
+    "description": "Uses stored DNS answers only. Each request includes id, revision, ip, action (SET or REMOVE), name, current, reverseName, since and optional projectId, projectName and askedAt.",
+    "responses": {
+     "200": {"description": "An array of groups in data with zone, contact, nameServers, text and requests."},
+     "403": {"$ref": "#/components/responses/Error"}, "502": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/admin/reverse-dns/requests/asked": {
+   "post": {
+    "summary": "Mark unchanged PTR requests as sent (admin:service:manage)",
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "required": ["ids"], "properties": {"ids": {"type": "array", "minItems": 1, "maxItems": 500, "items": {
+      "type": "object", "required": ["id", "revision"], "properties": {"id": {"type": "string", "minLength": 1}, "revision": {"type": "integer", "format": "int64", "minimum": 1}}
+     }}}
+    }}}},
+    "responses": {
+     "200": {"description": "An array of updated entries in data with id, revision and askedAt. Skips changed, completed or unknown requests."},
+     "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/admin/reverse-dns/zones": {
+   "get": {
+    "summary": "List prepared reverse zones and PTR sets (admin:service:read)",
+    "responses": {"200": {"description": "An array of zone views in data, including block, scope, state, delegation instructions and existing names."}, "403": {"$ref": "#/components/responses/Error"}}
+   },
+   "post": {
+    "summary": "Prepare a reverse zone (admin:service:manage)",
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ReverseZoneInput"}}}},
+    "responses": {"200": {"description": "The created or already prepared zone view in data."}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "409": {"description": "Conflicting scope, existing zone, or incomplete inventory. Inventory conflicts include errors.details.incomplete with ip and message entries."}, "502": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/admin/reverse-dns/zones/check": {
+   "post": {
+    "summary": "Preview authoritative PTR inventory for a block (admin:service:manage)",
+    "description": "Shows incomplete or conflicting answers without writing DNS. Creation is blocked until every authoritative server confirms the inventory.",
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ReverseZoneInput"}}}},
+    "responses": {"200": {"description": "Preview in data: holder, names, incomplete, text and lines. Nothing is written."}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/admin/reverse-dns/zones/{id}": {
+   "delete": {
+    "summary": "Remove a reverse zone after delegation moves (admin:service:manage)",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "responses": {"200": {"description": "Zone removed; customer requests are retained."}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"description": "The zone is live, is still delegated here or cannot be safely removed."}}
+   }
+  },
+  "/api/v1/admin/reverse-dns/zones/{id}/check": {
+   "post": {
+    "summary": "Recheck reverse zone delegation (admin:service:manage)",
+    "description": "Check the parent NS and RFC 2317 aliases, then confirm SOA and PTRs directly on each delegated name server. A parent DS blocks an unsigned zone from going live.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "responses": {"200": {"description": "Updated zone view in data. Unconfirmed delegation leaves the zone waiting."}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/admin/billing/configuration/current": {

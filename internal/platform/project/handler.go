@@ -27,6 +27,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/peering"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/reversedns"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
@@ -265,6 +266,8 @@ type Handler struct {
 	dnsNames   *dnsnames.Engine
 	dnsLookups *pgdoc.Store // how many lookups a project made in this minute
 	dnsServers *pgdoc.Store // the names of the PowerDNS servers (dnsServerNames)
+	// reverseDNS keeps the reverse names of public addresses (SetReverseDNS; nil: 503).
+	reverseDNS *reversedns.Service
 	// certWriters brings certificates to the places of each kind that are no load balancers (SetCertificateWriter), and
 	// certOrders is the engine that orders certificates (SetCertificateOrders; nil = none).
 	certWriters map[string]CertificateWriter
@@ -670,6 +673,10 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/project/{id}/dns-lookup", h.dnsLookup)
 	r.Get("/project/{id}/dns-names", h.dnsNamesList)
 	r.Post("/project/{id}/dns-names/{nameId}/put-back", h.dnsNamePutBack)
+	// Public addresses and their reverse names (cloud_reverse_dns.go).
+	r.Get("/project/{id}/public-addresses", h.publicAddresses)
+	r.Put("/project/{id}/public-addresses/{serviceId}/{ip}/reverse", h.reverseNameSet)
+	r.Delete("/project/{id}/public-addresses/{serviceId}/{ip}/reverse", h.reverseNameRemove)
 	// DNS tokens of the project (cloud_dns_credentials.go).
 	dnsnames.Routes(r, "/project/{id}", h.dnsCredentialGate)
 	r.Delete("/project/{id}/cloud/{resourceId}", h.cloudDelete)

@@ -68,7 +68,8 @@ func TestFloatingIPProvider(t *testing.T) {
 		}}
 	}
 	vnet := project.PublicIP{NetworkID: "v1", IP: "10.0.0.5", ServerID: "105", NIC: "net0", CreatedAt: &first}
-	a, err := list(alloc(first), vnet).List(context.Background())
+	hold := project.PublicIP{NetworkID: "vmbr1", IP: "203.0.113.8", ServerID: "dns", NIC: project.HoldNIC, CreatedAt: &first}
+	a, err := list(alloc(first), vnet, hold).List(context.Background())
 	if err != nil || len(a) != 1 {
 		t.Fatalf("%v %+v", err, a)
 	}
@@ -114,6 +115,8 @@ func TestOrphanIPs(t *testing.T) {
 		alloc("metal:lease", "metal", time.Hour), alloc("metal:lease", "net0", time.Hour), alloc("101", "metal", time.Hour),
 		// A runner VM is not in the project's pool: its address is its slot's, whatever the project's inventory shows.
 		alloc("runner:slot", project.RunnerNIC, time.Hour),
+		// A released address that waits for its old reverse name is nobody's: only the end of that name frees it.
+		alloc("dns", project.HoldNIC, time.Hour),
 	}
 	listed := map[string]bool{"100": true, "103": true, "104": true, "105": true}
 	rows := map[string]*cloud.CloudResource{

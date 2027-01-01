@@ -247,6 +247,8 @@ are left out with a warning in the log.
 If the table gives the address to somebody else, the sync changes nothing, on either server or in the table. It
 writes one `ERROR` line with `alert=pve_address_conflict` and one audit event `ADDRESS_CONFLICT` on the provider,
 with both servers and projects. They come once for each API replica while the conflict lasts, and again after a restart.
+An address that is held for its [old reverse name](cloud-integration.md#reverse-names-of-released-addresses) is no conflict: the
+sync claims it once the hold has ended.
 
 1. Look at both VMs in Proxmox. If only the one named in `server` has the address, the allocation is a leftover: the
    holder gave the address back after the backup. If the holder is a server, detach its public network in the portal,

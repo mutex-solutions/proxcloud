@@ -745,6 +745,14 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 		}
 	}
 
+	// Its addresses were released above. A reverse name that could not be ended here is ended by the next pass of the names, which finds
+	// that nobody has the address any more.
+	if h.reverseDNS != nil {
+		if err := h.reverseDNS.EndProject(ctx, p.ID); err != nil {
+			slog.Error("teardown: reverse names", "project", p.ID, "err", err)
+		}
+	}
+
 	// Only retry rows with a deletion path. A missing provider or explicit ownership refusal
 	// must not be treated as proof that the resource is gone, or polled forever.
 	retryRemaining := slices.ContainsFunc(remaining, func(row cloud.CloudResource) bool { return retryRows[row.ID] })

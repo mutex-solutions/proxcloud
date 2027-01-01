@@ -137,9 +137,24 @@ For a server created from disk files, use a load balancer instead.
 
 ### Reverse name
 
-If your operator offers it, the **Public IP** panel of a server and the page of a load balancer have a **Reverse name** for
-each public address: the name that DNS answers for the address, which many mail servers check before they accept mail from it.
-Add an A record with the address for the name first, then set the same name here: the page shows what is still missing and who acts next.
+A reverse name is the host name that DNS returns for a public IPv4 address (its PTR record). Receiving mail servers may check it against the name your mail server uses to greet them; a match does not guarantee delivery.
+
+1. In your [DNS zone](/docs/guides/dns#records), add an **A** record for `mail.example.org` pointing to your public address, for example `192.0.2.7`.
+2. If your operator offers reverse names for this address, set `mail.example.org` under **Reverse name** in the server's **Public IP** panel or on the load balancer page.
+3. Configure your mail server to greet other servers with `mail.example.org`.
+
+| What the page shows | Who acts next |
+| --- | --- |
+| No reverse name | Set a name if you need one. |
+| Checking the DNS | The portal checks the DNS. |
+| Add this record first | Add or correct the A record shown. The portal continues automatically when it points to this address. |
+| Asked your operator | Your operator must ask the address provider to make the change. The portal checks for it automatically; provider timing varies. |
+| Set | The portal wrote the record and is waiting to see it in public DNS. |
+| Active | Public DNS confirmed the name. If the page warns that the forward record no longer matches, fix the A record. |
+| Being removed | The portal checks for removal. If the address provider serves the record, your operator must ask them to remove it. |
+| Failed | The portal retries DNS failures. Contact your operator if the message persists or reports a conflict. |
+
+A name set by the provider before may be shown as kept. If the address still answers with a **previous holder's** name, wait for your operator's provider to remove it before relying on reverse DNS for mail. Your reverse name belongs to the address, not the server or load balancer: detaching or releasing the address starts removal.
 
 ## Servers with an NVIDIA driver inside
 

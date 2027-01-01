@@ -18,6 +18,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/peertunnel"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/reversedns"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/githubapp"
@@ -169,6 +170,8 @@ type Handler struct {
 	updateCheck atomic.Pointer[updatecheck.Checker]
 	// dnsCreds keeps the site's own DNS tokens (SetDNSCredentials; nil → 503).
 	dnsCreds *dnsnames.Credentials
+	// reverseDNS keeps the reverse names of public addresses (SetReverseDNS; nil → 503).
+	reverseDNS *reversedns.Service
 	// maintenanceOff: the maintenance jobs are switched off (SetMaintenanceOff); every operator is told.
 	maintenanceOff bool
 	// sandboxClusterFor reads a sandbox provider's prepull DaemonSets (templateupdates_sandbox.go).
@@ -354,6 +357,8 @@ func (h *Handler) Routes(r chi.Router) {
 		r.Delete("/runners/slots/{id}", h.releaseRunnerSlot)
 		// GHCR template updates (templateupdates.go): discovery + VM import jobs.
 		h.routeTemplateUpdates(r)
+		h.routeReverseNetworks(r)
+		h.routeReverseZones(r)
 		r.Post("/durable-jobs/{id}/replay", h.durableReplay)
 		r.Get("/flavor-categories", h.flavorCategories)
 		r.Get("/flavor-categories/{id}", h.rawByID("admin:flavor_category:manage", "flavorCategory", "id",
@@ -876,6 +881,9 @@ type AdminProfileDto struct {
 	// MaintenanceOff: the maintenance jobs do not run (PROXCLOUD_JOBS_MAINTENANCE_ENABLED=false); the console warns.
 	MaintenanceOff bool `json:"maintenanceOff,omitempty"`
 }
+
+// SetReverseDNS wires the reverse names of public addresses. nil → their routes answer 503.
+func (h *Handler) SetReverseDNS(s *reversedns.Service) { h.reverseDNS = s }
 
 // SetMaintenanceOff records that the maintenance jobs are switched off (cmd/api).
 func (h *Handler) SetMaintenanceOff(off bool) { h.maintenanceOff = off }
