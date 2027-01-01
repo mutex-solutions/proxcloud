@@ -49,7 +49,7 @@ import {
   type ServerMediaView,
 } from "@/lib/server-media"
 import { isValidServerName, SERVER_NAME_RULE } from "@/lib/server-name"
-import { fmtBytes, fmtDateTime, fmtGiB, fmtMiB, fmtMoney, fmtRate, timeAgo } from "@/lib/format"
+import { fmtBytes, fmtDateTime, fmtGiB, fmtMbps, fmtMiB, fmtMoney, fmtRate, timeAgo } from "@/lib/format"
 import { gpuFromFlavor, sameGpus } from "@/lib/quota"
 import { sameService, useCloudFeatures, useCloudList, useCloudResource, useCloudRight, useCloudScope, useLocationForm, useFirewallNotEnforcing, useLocations, useProjectId, usePublicNetworks, useServiceScope } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
@@ -82,7 +82,7 @@ function sameDeleteTarget(a: DeleteTarget | null, b: DeleteTarget) {
 
 type Flavor = {
   externalId?: string
-  data?: { id?: string; name?: string; vcpus?: number; ram?: number; disk?: number; extra_specs?: Record<string, unknown> }
+  data?: { id?: string; name?: string; vcpus?: number; ram?: number; disk?: number; extra_specs?: Record<string, unknown>; networkMbps?: number }
 }
 type TemplateImage = Record<string, any>
 
@@ -586,6 +586,9 @@ export function ServerDetailPage() {
                     </span>
                   </DetailItem>
                 ) : null}
+                {s.networkMbps ? (
+                  <DetailItem label="Network speed">Up to {fmtMbps(s.networkMbps as number)} in each direction</DetailItem>
+                ) : null}
                 {imageName ? <DetailItem label="Image">{imageName}</DetailItem> : null}
                 <DetailItem label={privateAddrs.length > 1 ? "Private IPs" : "Private IP"} mono={privateAddrs.length > 0}>
                   <AddressLines addrs={privateAddrs} />
@@ -754,6 +757,7 @@ export function ServerDetailPage() {
                     <SelectItem key={f.externalId} value={f.externalId!}>
                       {f.data?.name ?? f.externalId} · {f.data?.vcpus ?? "?"} vCPU ·{" "}
                       {f.data?.ram ? fmtMiB(f.data.ram) : "?"}
+                      {f.data?.networkMbps ? ` · ${fmtMbps(f.data.networkMbps)}` : ""}
                     </SelectItem>
                   ))}
               </SelectContent>

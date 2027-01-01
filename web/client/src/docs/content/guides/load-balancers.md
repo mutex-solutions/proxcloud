@@ -10,7 +10,7 @@ A load balancer runs on its own small VMs in your project: two with high availab
 
 ## Create one
 
-Under **Network → Load balancers**, press **Create load balancer** and pick a name, the network your servers are on, a public network and a size. The network must be one whose addresses the platform assigns, which is the usual kind. **High availability** is on unless you turn it off.
+Under **Network → Load balancers**, press **Create load balancer** and pick a name, the network your servers are on, a public network and a size. Where your operator limits the network speed, it stands behind the size and is the most that each network card of the load balancer carries in each direction. The network must be one whose addresses the platform assigns, which is the usual kind. **High availability** is on unless you turn it off.
 
 A load balancer needs three things from the site that only your operator can provide: a public network allowed for your project, a free public address in your quota, and the image the load balancer runs on. The dashboard's **Quota & usage** card shows how many public addresses are in use and lists them with what holds each one (a server, a load balancer, a Service of a Kubernetes cluster). When one is missing, the page says which and **Create load balancer** is disabled, so you do not find out by a failed create. File shares have a similar notice when your project's networks cannot reach the file server.
 

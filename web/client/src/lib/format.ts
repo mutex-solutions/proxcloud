@@ -52,6 +52,11 @@ export function fmtMiB(mib: number | undefined | null): string {
   return mib >= 1024 ? fmtGiB(mib / 1024) : `${mib} MiB`
 }
 
+// A network speed the API gives in Mbps, decimal: 100 → "100 Mbps", 2500 → "2.5 Gbps".
+export function fmtMbps(mbps: number): string {
+  return mbps >= 1000 ? `${mbps / 1000} Gbps` : `${mbps} Mbps`
+}
+
 // A role as people read it. The API stores role names in capitals (OWNER, SUPER_ADMIN): fine as a
 // value, not as copy. A custom role that was not typed in capitals is shown as it was typed.
 const ROLE_LABELS: Record<string, string> = {

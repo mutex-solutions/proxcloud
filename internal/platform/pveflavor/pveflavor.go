@@ -7,6 +7,7 @@ package pveflavor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"time"
@@ -103,8 +104,16 @@ func New(db *pgdoc.DB) *Repo { return &Repo{col: db.C("flavor")} }
 // needs it first: a statement on a missing table fails the transaction.
 func (r *Repo) Ensure(ctx context.Context) error { return r.col.Ensure(ctx) }
 
-// Save upserts a flavor keyed by slug.
-func (r *Repo) Save(ctx context.Context, f *Flavor) error {
+// ErrDeleted refuses an edit of a deleted flavor, whose servers still follow its last speed.
+var ErrDeleted = errors.New("this flavor was deleted; add it again to use it")
+
+// Save upserts a flavor keyed by slug, also over a deleted one.
+func (r *Repo) Save(ctx context.Context, f *Flavor) error { return r.save(ctx, f, true) }
+
+// Edit is Save for a form that may be older than a delete: it does not bring a deleted flavor back.
+func (r *Repo) Edit(ctx context.Context, f *Flavor) error { return r.save(ctx, f, false) }
+
+func (r *Repo) save(ctx context.Context, f *Flavor, revive bool) error {
 	if err := f.Validate(); err != nil {
 		return err
 	}
@@ -114,6 +123,9 @@ func (r *Repo) Save(ctx context.Context, f *Flavor) error {
 		f.CreatedAt = &now
 	}
 	return r.change(ctx, f.Slug, func(ctx context.Context, old Flavor) error {
+		if old.DeletedAt != nil && !revive {
+			return ErrDeleted
+		}
 		f.DeletedAt = nil
 		if f.NetworkMbps == nil {
 			f.NetworkMbps = old.NetworkMbps

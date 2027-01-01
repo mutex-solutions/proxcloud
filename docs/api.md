@@ -1084,7 +1084,8 @@ For example, a complete `PUT` body for a 1 Gbps flavor:
 `networkMbps` accepts integers from 0 through 100000; other numbers return `400`. Omission or `null` keeps
 the previous setting. A never-set flavor leaves manual Proxmox rates alone. Use 0 to remove a managed limit.
 `DELETE /api/v1/admin/flavors/{slug}` requires the same manage permission and returns `202`. Existing VMs keep
-the last setting for that tag. Recreating a managed slug without a speed starts it at 0.
+the last setting for that tag. A later `PUT` of a deleted flavor that had a speed returns `404` and changes nothing.
+`POST` adds it again; without a speed it starts at 0.
 
 Servers that already have the flavor follow a new speed with the provider sync
 ([when, and what delays it](cloud-integration.md#existing-servers-follow-their-flavor)). In the list, each flavor
@@ -1121,10 +1122,11 @@ been read, or no speed is managed. `applied` indicates whether the wanted speed 
 Setting an override can return `200` with `applied: false` when Proxmox cannot apply it immediately; the provider sync
 retries. Returning to the flavor removes the override only after Proxmox confirms the change. Following a never-set
 flavor without an override leaves manual rates alone. A missing or non-Proxmox server returns `404`; a build, rebuild,
-other operation, unreadable or replaced VM, worker, or load balancer machine returns `409` on `PUT`. Use the flavor for
-workers and load balancer machines. A successful change is audited as `UPDATE_NETWORK_SPEED` on the cloud resource,
-with the before and after mode and speed. An unchanged repeat does not emit an event. Customer responses never expose
-the policy or its operator metadata.
+other operation, unreadable or replaced VM, worker, or load balancer machine returns `409` on `PUT`. Saving a new or
+changed override also returns `409` while the project is being deleted. Use the flavor for workers and load balancer
+machines. A successful change is audited as `UPDATE_NETWORK_SPEED` on the cloud resource, with the before and after
+mode and speed. An unchanged repeat does not emit an event. Customer responses never expose the policy or its operator
+metadata.
 
 ### Project apps (Proxmox)
 

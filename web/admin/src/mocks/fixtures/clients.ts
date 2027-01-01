@@ -398,6 +398,7 @@ export const cloudResources: Doc[] = [
     id: "cr-0001",
     type: "SERVER",
     externalId: "0a1b2c3d-1111-4a5b-8c9d-000000000001",
+    serviceId: "svc-proxmox-01",
     region: "eu-central-1",
     projectId: "prj-0001",
     project: { id: "prj-0001", name: "acme-production" },

@@ -175,6 +175,20 @@ func TestOwnNetworkSpeedOperator(t *testing.T) {
 		strings.Contains(body, `"mode":"own"`) || strings.Contains(body, `"by":"operator"`) {
 		t.Fatal(code, body)
 	}
+	if code, body := s.do("GET", "p2", "/cloud/"+row.ID, ""); code != http.StatusNotFound {
+		t.Fatal("other project", code, body)
+	}
+	mustInsert(t, s.db, "users", pgdoc.M{"sub": "foreign-owner", "email": "foreign@example.invalid"})
+	mustInsert(t, s.db, "organization", pgdoc.M{"_id": "o2", "name": "Other"})
+	mustInsert(t, s.db, "organization_members", pgdoc.M{"organizationId": "o2", "sub": "foreign-owner", "roles": []string{"OWNER"}})
+	customer := chi.NewRouter()
+	s.h.Routes(customer)
+	req := httptest.NewRequest(http.MethodGet, "/project/p1/cloud/"+row.ID, nil)
+	denied := httptest.NewRecorder()
+	customer.ServeHTTP(denied, req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "foreign-owner"})))
+	if (denied.Code != http.StatusForbidden && denied.Code != http.StatusNotFound) || strings.Contains(denied.Body.String(), `"networkMbps"`) {
+		t.Fatal("other organization", denied.Code, denied.Body)
+	}
 	if _, err := s.db.C("project").SetByID(t.Context(), "p1", pgdoc.M{"status": project.StatusDisabled}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -296,6 +310,15 @@ func TestOwnNetworkSpeedRejectsUnverifiedServers(t *testing.T) {
 	putSpeed(t, h, row.ID, `{"mbps":200}`, 409)
 	if _, err := s.db.C("pveServerRebuild").DeleteByID(t.Context(), "rebuild"); err != nil {
 		t.Fatal(err)
+	}
+	// Teardown can still leave a readable VM; an override must not outlive the project.
+	for _, status := range []string{project.StatusDeleteInProgress, project.StatusDeleted, project.StatusEnabled} {
+		if _, err := s.db.C("project").SetByID(t.Context(), "p1", pgdoc.M{"status": status}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if status != project.StatusEnabled {
+			putSpeed(t, h, row.ID, `{"mbps":200}`, 409)
+		}
 	}
 	for _, tc := range []struct {
 		tags, uuid string

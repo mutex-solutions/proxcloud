@@ -148,6 +148,7 @@ export type Flavor = {
     swap?: number
     extra_specs?: Record<string, unknown>
     gpuFor?: string[]
+    networkMbps?: number // for each network card, in and out; only when limited
   }
 }
 

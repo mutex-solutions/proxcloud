@@ -265,6 +265,30 @@ on("POST /admin/service/:id/bulk-attach/:runId/retry", ({ params }) => {
   return { data: runView(runBulk(params.id, { mode: "retry", sourceRunId: run.id }, run.concurrency, db.projects.filter((p) => failed.includes(p.id)))) }
 })
 
+// ─── Flavors (Proxmox) ────────────────────────────────────────────────────────
+
+on("GET /admin/flavors", () => ({ data: structuredClone(db.pveFlavors) }))
+
+on("POST /admin/flavors", ({ opts }) => {
+  const flavor = { ...(opts.body as Doc) }
+  if (flavor.networkMbps != null) flavor.networkServers = { total: 0, pending: 0, own: 0 }
+  db.pveFlavors.push(flavor)
+  return { data: flavor }
+})
+
+// A PUT without networkMbps keeps the stored one.
+on("PUT /admin/flavors/:slug", ({ params, opts }) => {
+  const flavor = db.pveFlavors.find((f) => f.slug === params.slug) ?? notFound("Flavor")
+  const { networkMbps, ...rest } = opts.body as Doc
+  Object.assign(flavor, rest, { networkServers: flavor.networkServers }, networkMbps == null ? {} : { networkMbps })
+  return { data: flavor }
+})
+
+on("DELETE /admin/flavors/:slug", ({ params }) => {
+  db.pveFlavors = db.pveFlavors.filter((f) => f.slug !== params.slug)
+  return { data: { ok: true } }
+})
+
 // ─── Catalog: flavor categories ───────────────────────────────────────────────
 
 on("GET /admin/flavor-categories", () => ({ data: db.flavorCategories }))

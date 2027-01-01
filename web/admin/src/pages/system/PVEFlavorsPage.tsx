@@ -6,6 +6,7 @@ import { useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { PageHeader } from "@/components/layout/PageHeader"
+import { NetworkSpeedInput } from "@/components/network-speed-input"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
@@ -17,7 +18,9 @@ import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { apiFetch } from "@/lib/api"
+import { fmtMbps } from "@/lib/format"
 import { useAdminList } from "@/lib/hooks"
+import { draftMbps, speedDraft } from "@/lib/network-speed"
 
 type PVEFlavor = {
   id?: string
@@ -31,6 +34,8 @@ type PVEFlavor = {
   gpuCount?: number
   active: boolean
   orderNumber?: number
+  networkMbps?: number // absent: never set; 0: no limit
+  networkServers?: { total: number; pending: number; own: number } // read only, with networkMbps
 }
 
 const LIST_PATH = "/admin/flavors"
@@ -45,7 +50,21 @@ export default function PVEFlavorsPage() {
   const [open, setOpen] = useState(false)
   const [editing, setEditing] = useState(false)
   const [form, setForm] = useState<PVEFlavor>(empty)
+  const [speed, setSpeed] = useState(speedDraft())
   const [toDelete, setToDelete] = useState<PVEFlavor | null>(null)
+  const edit = (f?: PVEFlavor) => {
+    setForm({ ...empty, ...f })
+    setSpeed(speedDraft(f?.networkMbps))
+    setEditing(!!f)
+    setOpen(true)
+  }
+
+  // A speed never set and left empty stays out of the request. One that was set and is cleared is sent as 0, no limit.
+  const entered = draftMbps(speed)
+  const networkMbps = entered ?? (form.networkMbps === undefined ? undefined : 0)
+  const speedChanged = networkMbps !== form.networkMbps
+  const servers = form.networkServers
+  const following = servers && servers.total - servers.own
 
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["admin-list", LIST_PATH] })
 
@@ -55,6 +74,8 @@ export default function PVEFlavorsPage() {
         method: editing ? "PUT" : "POST",
         body: {
           ...form,
+          networkMbps: speedChanged ? networkMbps : undefined, // left out, the stored one stays, also one set since the dialog opened
+          networkServers: undefined,
           gpuCount: form.gpuModel ? form.gpuCount || 1 : 0,
           gpuModel: form.gpuModel || undefined,
           storageProfile: form.storageProfile || undefined,
@@ -86,7 +107,7 @@ export default function PVEFlavorsPage() {
         title="Flavors (Proxmox)"
         description="The curated server sizes offered on Proxmox providers — Proxmox itself has no flavor concept."
         actions={
-          <Button onClick={() => { setForm(empty); setEditing(false); setOpen(true) }}>Add flavor</Button>
+          <Button onClick={() => edit()}>Add flavor</Button>
         }
       />
       <Card>
@@ -99,6 +120,7 @@ export default function PVEFlavorsPage() {
                 <TableHead>vCPU</TableHead>
                 <TableHead>RAM</TableHead>
                 <TableHead>Disk</TableHead>
+                <TableHead>Network</TableHead>
                 <TableHead>Storage profile</TableHead>
                 <TableHead>GPU</TableHead>
                 <TableHead>Status</TableHead>
@@ -107,9 +129,9 @@ export default function PVEFlavorsPage() {
             </TableHeader>
             <TableBody>
               {isLoading ? (
-                <TableRow><TableCell colSpan={9} className="text-center text-muted-foreground">Loading…</TableCell></TableRow>
+                <TableRow><TableCell colSpan={10} className="text-center text-muted-foreground">Loading…</TableCell></TableRow>
               ) : items.length === 0 ? (
-                <TableRow><TableCell colSpan={9} className="text-center text-muted-foreground">No flavors yet — the client wizard's Hardware step stays empty until one is active.</TableCell></TableRow>
+                <TableRow><TableCell colSpan={10} className="text-center text-muted-foreground">No flavors yet — the client wizard's Hardware step stays empty until one is active.</TableCell></TableRow>
               ) : (
                 items.map((f) => (
                   <TableRow key={f.slug}>
@@ -118,13 +140,21 @@ export default function PVEFlavorsPage() {
                     <TableCell>{f.vcpus}</TableCell>
                     <TableCell>{Math.round(f.ramMb / 1024 * 10) / 10} GB</TableCell>
                     <TableCell>{f.diskGb} GB</TableCell>
+                    <TableCell>
+                      {f.networkMbps ? fmtMbps(f.networkMbps) : "No limit"}
+                      {f.networkServers?.pending ? (
+                        <div className="text-xs text-muted-foreground">
+                          {f.networkServers.pending} of {f.networkServers.total} servers still to follow
+                        </div>
+                      ) : null}
+                    </TableCell>
                     <TableCell className="font-mono">{f.storageProfile || "—"}</TableCell>
                     <TableCell className="font-mono">{f.gpuModel ? `${f.gpuModel} ×${f.gpuCount ?? 1}` : "—"}</TableCell>
                     <TableCell>
                       <Badge variant={f.active ? "default" : "secondary"}>{f.active ? "Active" : "Hidden"}</Badge>
                     </TableCell>
                     <TableCell className="text-right">
-                      <Button variant="ghost" size="sm" onClick={() => { setForm({ ...empty, ...f }); setEditing(true); setOpen(true) }}>Edit</Button>
+                      <Button variant="ghost" size="sm" onClick={() => edit(f)}>Edit</Button>
                       <Button variant="ghost" size="sm" className="text-destructive" onClick={() => setToDelete(f)}>Delete</Button>
                     </TableCell>
                   </TableRow>
@@ -136,7 +166,7 @@ export default function PVEFlavorsPage() {
       </Card>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent>
+        <DialogContent className="max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{editing ? `Edit flavor ${form.slug}` : "Add flavor"}</DialogTitle>
             <DialogDescription>
@@ -182,17 +212,28 @@ export default function PVEFlavorsPage() {
                 <Input id="fl-gpun" type="number" min={0} value={form.gpuCount ?? 0} onChange={(e) => setForm({ ...form, gpuCount: num(e.target.value) })} disabled={!form.gpuModel} />
               </div>
             </div>
+            <div className="grid gap-2">
+              <Label htmlFor="fl-speed">Network speed</Label>
+              <NetworkSpeedInput id="fl-speed" value={speed} onChange={setSpeed} hint="For each network card, in and out. Empty = no limit." />
+              {/* Without a count (never set before, or it could not be read) the flavor may have servers. */}
+              {editing && entered !== undefined && speedChanged && following !== 0 ? (
+                <p role="status" className="text-xs text-muted-foreground">
+                  {following === undefined ? "Servers of this flavor follow" : following === 1 ? "1 server follows" : `${following} servers follow`}
+                  , normally within about 15 minutes and without a restart. Servers with their own speed keep it.
+                </p>
+              ) : null}
+            </div>
             <div className="flex items-center justify-between border p-3">
               <div>
                 <Label className="text-sm font-medium">Active</Label>
                 <div className="text-xs text-muted-foreground">Only active flavors show in the client wizard.</div>
               </div>
-              <Switch checked={form.active} onCheckedChange={(on) => setForm({ ...form, active: on })} />
+              <Switch aria-label="Active" checked={form.active} onCheckedChange={(on) => setForm({ ...form, active: on })} />
             </div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
-            <Button onClick={() => save.mutate()} disabled={!form.slug.trim() || form.vcpus < 1 || form.ramMb < 128 || save.isPending}>
+            <Button onClick={() => save.mutate()} disabled={!form.slug.trim() || form.vcpus < 1 || form.ramMb < 128 || entered === undefined || save.isPending}>
               {save.isPending ? "Saving…" : "Save"}
             </Button>
           </DialogFooter>
@@ -204,7 +245,7 @@ export default function PVEFlavorsPage() {
           <DialogHeader>
             <DialogTitle>Delete flavor</DialogTitle>
             <DialogDescription>
-              Delete flavor "{toDelete?.slug}"? Existing servers keep billing by their stamped flavor; the wizard stops offering it.
+              Delete flavor "{toDelete?.slug}"? Existing servers keep billing by their stamped flavor; the wizard stops offering it.{toDelete?.networkMbps ? " Its servers keep their network speed." : ""}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

@@ -21869,7 +21869,7 @@
    },
    "put": {
     "summary": "Set one Proxmox server's network speed (admin:cloud_resource:manage)",
-    "description": "Sets a limit on every card in each direction. Zero removes the limit; null follows the flavor. Only an override can be saved with application deferred to sync. Workers and balancer machines must use their flavor.",
+    "description": "Sets a limit on every card in each direction. Zero removes the limit; null follows the flavor. Only an override can be saved with application deferred to sync. Workers and balancer machines must use their flavor. A project being deleted cannot accept a new or changed override.",
     "requestBody": {"required": true, "content": {"application/json": {"schema": {
      "type": "object", "required": ["mbps"], "properties": {"mbps": {"type": ["integer", "null"], "minimum": 0, "maximum": 100000}}
     }}}},
@@ -21903,7 +21903,7 @@
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PVEFlavor"}}}},
     "responses": {
      "200": {"description": "Saved flavor in data."},
-     "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}
+     "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}
     }
    },
    "delete": {

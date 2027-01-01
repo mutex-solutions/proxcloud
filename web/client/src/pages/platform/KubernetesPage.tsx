@@ -37,7 +37,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { WhileMayManage } from "@/components/while-allowed"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import { createOnce, firstTry, submissionFor, uncertainCreate, type Submission } from "@/lib/create-key"
-import { fmtMiB, fmtMoney, timeAgo } from "@/lib/format"
+import { fmtMbps, fmtMiB, fmtMoney, timeAgo } from "@/lib/format"
 import {
   LocationContext, locationName, sameService, useCloudList, useCloudRight, useCloudScope, useDialogChange, useListLocation, useLocations, useProject,
   useProjectGpuCapacity, useProjectId, useProjectQuota, useProjectServices,
@@ -82,6 +82,7 @@ type Flavor = {
     swap?: number
     extra_specs?: Record<string, unknown>
     gpuFor?: string[]
+    networkMbps?: number // for each network card, in and out; only when limited
   }
 }
 // What the node-group flavor Select renders — precomputed at page level so the create wizard
@@ -577,6 +578,7 @@ function useNodeFlavors(pid: string, kamajiServiceId: string | undefined, comput
           f.data?.vcpus != null ? `${f.data.vcpus} vCPU` : "",
           f.data?.ram ? `${fmtMiB(f.data.ram)} RAM` : "",
           gpu ? `${gpu.count} × ${gpu.model}` : "",
+          f.data?.networkMbps ? fmtMbps(f.data.networkMbps) : "",
         ]
           .filter(Boolean)
           .join(" · ")
