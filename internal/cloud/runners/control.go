@@ -2,6 +2,7 @@ package runners
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -90,6 +91,40 @@ func (p *Pool) FinishResume(live int, a Admission, now time.Time) error {
 	p.DrainReason = ""
 	p.InstallationLosses = 0
 	return nil
+}
+
+type installationRetry struct {
+	Until time.Time `json:"until"`
+}
+
+// InstallationRetryUntil reads the shared GitHub hold for an installation.
+func (s *Store) InstallationRetryUntil(ctx context.Context, installation int64) (time.Time, error) {
+	var retry installationRetry
+	_, err := s.db.C("runner_installation_retry").Get(ctx, strconv.FormatInt(installation, 10), &retry)
+	return retry.Until, err
+}
+
+// HoldInstallation extends a GitHub hold. A shorter delay cannot replace a longer one. GitHub's limits end within an hour:
+// a wrong header must not stop the installation for days.
+func (s *Store) HoldInstallation(ctx context.Context, installation int64, until time.Time) error {
+	if latest := time.Now().Add(6 * time.Hour); until.After(latest) {
+		until = latest
+	}
+	store := s.db.C("runner_installation_retry")
+	if err := store.Ensure(ctx); err != nil {
+		return err
+	}
+	id := strconv.FormatInt(installation, 10)
+	return s.db.WithTx(ctx, func(tc context.Context) error {
+		if err := s.db.LockXact(tc, "runner-installation-retry:"+id); err != nil {
+			return err
+		}
+		current, err := s.InstallationRetryUntil(tc, installation)
+		if err != nil || !until.After(current) {
+			return err
+		}
+		return store.Upsert(tc, id, installationRetry{Until: until.UTC()})
+	})
 }
 
 // RunnerWork returns a bounded keyset page of watched states. Paused pools

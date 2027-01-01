@@ -42,8 +42,45 @@ func runnerControllerError(err error) error {
 	return err
 }
 
+// Keep the provider's hold under the listener lease so a replica taking over
+// the same pool sees it before any GitHub request. Already running passes for
+// other pools are not interrupted.
+func (h *Handler) withRunnerGitHubListener(ctx context.Context, s *runners.Store, project, id string, fn func(context.Context, runners.Pool) error) error {
+	return s.WithListener(ctx, project, id, func(work context.Context, p runners.Pool) error {
+		installation := p.Binding.InstallationID
+		until, err := s.InstallationRetryUntil(work, installation)
+		if err != nil || time.Now().Before(until) {
+			hostErr := h.reconcileListenerVMs(work, s, p, false, true)
+			if err != nil {
+				return errors.Join(err, hostErr)
+			}
+			return errors.Join(&runners.RetryAfterError{Until: until}, hostErr)
+		}
+		err = runnerControllerError(fn(work, p))
+		var limit *runners.RetryAfterError
+		if !errors.As(err, &limit) {
+			return err
+		}
+		until = limit.Deadline(time.Now())
+		save, cancel := context.WithTimeout(context.WithoutCancel(work), 5*time.Second)
+		defer cancel()
+		if err := s.HoldInstallation(save, installation, until); err != nil {
+			slog.Warn("runner controller could not save the GitHub retry deadline", "pool", p.ID)
+		}
+		return &runners.RetryAfterError{Until: until}
+	})
+}
+
 func (h *Handler) reconcileRunnerControl(ctx context.Context, work runners.PoolWork) error {
 	s := runners.NewStore(h.cloud.DB())
+	if work.HostOnly {
+		return s.WithListener(ctx, work.ProjectID, work.PoolID, func(ctx context.Context, p runners.Pool) error {
+			if p.Binding.InstallationID != work.InstallationID {
+				return runners.ErrConflict
+			}
+			return h.reconcileListenerVMs(ctx, s, p, false, true)
+		})
+	}
 	p, err := s.Get(ctx, work.ProjectID, work.PoolID)
 	if err != nil {
 		return err
@@ -83,7 +120,7 @@ func (h *Handler) reconcileRunnerControl(ctx context.Context, work runners.PoolW
 }
 
 func (h *Handler) finishRunnerResume(ctx context.Context, s *runners.Store, project, id string) error {
-	return s.WithListener(ctx, project, id, func(work context.Context, p runners.Pool) error {
+	return h.withRunnerGitHubListener(ctx, s, project, id, func(work context.Context, p runners.Pool) error {
 		if p.Control != runners.ResumePool || p.ScaleSetID <= 0 {
 			return runners.ErrConflict
 		}

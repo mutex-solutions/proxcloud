@@ -86,6 +86,49 @@ func (f *functionBuildRegistryFake) RoundTrip(q *http.Request) (*http.Response, 
 	return w.Result(), nil
 }
 
+func TestRegistryCleanupRequiresCompleteTagList(t *testing.T) {
+	e := newFnEnv(t)
+	const host, repo = "registry.example.invalid", "p/image"
+	digest := fmt.Sprintf("sha256:%064x", 1)
+	f := &functionBuildRegistryFake{tags: map[string]map[string]string{}, manifests: map[string]bool{}}
+	f.add(repo, "retagged", digest)
+	for _, listing := range []struct {
+		name, link string
+		status     int
+	}{
+		{repo, `</v2/p/image/tags/list?last=old>; rel="next"`, http.StatusOK},
+		{"p/another-image", "", http.StatusOK},
+		{"", "", http.StatusNotFound},
+	} {
+		c := registryCleanup{ID: pgdoc.NewID(), ProjectID: "p", Repository: repo, Digests: []string{digest}}
+		if err := e.h.registryCleanups().Upsert(e.ctx, c.ID, &c); err != nil {
+			t.Fatal(err)
+		}
+		reg := &ociRegistry{base: "https://" + host, http: &http.Client{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path != "/v2/"+repo+"/tags/list" {
+				return f.RoundTrip(req)
+			}
+			w := httptest.NewRecorder()
+			if listing.link != "" {
+				w.Header().Set("Link", listing.link)
+			}
+			w.WriteHeader(listing.status)
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": listing.name, "tags": []string{}})
+			return w.Result(), nil
+		})}}
+		if deleted, err := e.h.cleanRegistryImage(e.ctx, reg, host, &c); deleted || err == nil || !f.manifests[repo+"@"+digest] {
+			t.Fatalf("inconclusive listing was used for deletion: %+v, deleted %t, error %v", listing, deleted, err)
+		}
+		if found, err := e.h.registryCleanups().Exists(e.ctx, pgdoc.M{"_id": c.ID}); err != nil || !found {
+			t.Fatalf("retry was lost: %t, %v", found, err)
+		}
+		reg.http.Transport = f
+		if deleted, err := e.h.cleanRegistryImage(e.ctx, reg, host, &c); err != nil || deleted || !f.manifests[repo+"@"+digest] {
+			t.Fatalf("complete listing did not preserve the retagged manifest: %t, %v", deleted, err)
+		}
+	}
+}
+
 func TestFunctionBuildRegistryCleanup(t *testing.T) {
 	e := newFnEnv(t)
 	must := func(t *testing.T, err error) {

@@ -74,8 +74,9 @@ The operator console's **Create user** makes the login in the customer realm thr
 Admin API, with the `proxcloud-idp-admin` service account that per-organization SSO also uses, then
 a platform user row keyed by the new account's id. The first login lands on that row. The response
 carries a temporary password once; it is not stored, and Keycloak asks for a new one at first login.
-The email counts as verified, because the operator vouches for it. An account that already holds
-the email is linked, with no password. **Delete user** removes the Keycloak account too, so the user
+The email counts as verified because the operator vouches for it. The console records that
+confirmation from the first sign-in. An account that already holds the email is linked without a
+password; linking it does not verify the address. **Delete user** removes the Keycloak account too, so the user
 cannot log back in, removes the user from every organization and project
 ([Organization roles](#organization-roles-and-what-follows-them)) and ends
 [everything that acts as them](#when-a-person-is-deleted-removed-or-disabled).

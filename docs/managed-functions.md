@@ -530,7 +530,8 @@ offers functions and of a project that cannot be billed, and raises a function b
   namespace to writing its record, so it never takes the namespace of a create in progress; a create that comes
   while the namespace is still being deleted waits until it is gone (30 seconds at most) and makes it again;
 - settles whether a running interval serves (next section), and takes instances the cluster cannot place beside
-  a ready one off the count;
+  a ready one off the count. Both decisions check the deployment again before lowering the count. A fresh ready
+  instance is kept, and an inconclusive status read defers the decision to a later sync;
 - forgets `sandbox-proxy` replicas not heard from for 90 seconds;
 - stamps the provider's meter heartbeat after each good list of its Deployments, and not otherwise.
 

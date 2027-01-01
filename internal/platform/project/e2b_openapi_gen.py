@@ -29,7 +29,7 @@ OPS = {
     ("get", "/snapshots"): "ProxCloud: everything in one page.",
     ("get", "/sandboxes/metrics"): "ProxCloud: always empty.",
     ("get", "/sandboxes/{sandboxID}"): "ProxCloud: `diskSizeMB` is always 0. A sandbox that ended before its time (it wrote more than its 10 GiB of disk) answers 404 with the reason for 10 minutes.",
-    ("delete", "/sandboxes/{sandboxID}"): None,
+    ("delete", "/sandboxes/{sandboxID}"): "ProxCloud: for a retained pause, 204 follows snapshot cleanup and billing archival. If cleanup fails, 503 leaves the discard pending; repeat the same DELETE.",
     ("post", "/sandboxes/{sandboxID}/timeout"): "ProxCloud: passes the usage checks of the create (409, 403, 503).",
     ("post", "/sandboxes/{sandboxID}/refreshes"): "ProxCloud: an extension passes the usage checks of the create.",
     ("post", "/sandboxes/{sandboxID}/connect"): "ProxCloud: a paused sandbox is resumed (201) as a cold boot whatever `memory` says, after the usage checks of the create; an extension of a running one passes them too.",
@@ -100,6 +100,8 @@ def main():
         op["security"] = [] if p == "/health" else [{"ApiKeyAuth": []}, {"ApiKeyBearer": []}]
         if p == "/health":
             op["responses"] = {"200": {"description": "The service is healthy"}}
+        if (m, p) == ("delete", "/sandboxes/{sandboxID}"):
+            op["responses"]["503"] = {"$ref": "#/components/responses/503"}
         paths[p][m] = op
     comps = up.get("components", {})
     keep, todo = set(), set()

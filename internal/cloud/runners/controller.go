@@ -16,6 +16,8 @@ type PoolWork struct {
 	InstallationID    int64
 	// Pending: a VM of the pool is on its way in or out, so its next pass must not wait for the long polls of others.
 	Pending bool
+	// HostOnly checks owned VM deadlines without making GitHub calls.
+	HostOnly bool
 	// Turn is the longest receive of this pass, set by the controller. Zero lets GitHub hold an empty poll for as long as
 	// it wants.
 	Turn time.Duration
@@ -39,21 +41,35 @@ const (
 	longPoll                = 50 * time.Second // how long GitHub holds an empty poll
 	controllerPassTimeout   = 2 * time.Minute
 	controllerHistoryWindow = 30 * time.Minute
+	hostCheckInterval       = time.Minute
 )
 
 // RetryAfterError contains a sanitized provider retry delay, not response
 // data. Its installation-wide hold applies to every pool of that App grant.
-type RetryAfterError struct{ After time.Duration }
+type RetryAfterError struct {
+	After time.Duration
+	Until time.Time // absolute when already recorded, so a read does not extend the hold
+}
 
 func (e *RetryAfterError) Error() string { return "runner installation rate limited" }
+
+func (e *RetryAfterError) Deadline(now time.Time) time.Time {
+	if !e.Until.IsZero() {
+		return e.Until
+	}
+	if e.After <= 0 {
+		return now.Add(time.Minute)
+	}
+	return now.Add(e.After)
+}
 
 // ErrLeaseBusy means this pool's reconciliation is already under a lease.
 // Its short delay does not spend the pool's failure backoff.
 var ErrLeaseBusy = errors.New("runner pool is already being reconciled")
 
 type retryWindow struct {
-	until time.Time
-	tries int
+	until, hostUntil time.Time
+	tries            int
 }
 
 // Controller schedules bounded long-poll/cleanup passes. The single dispatch
@@ -169,10 +185,11 @@ func (s *controllerState) addPage(page []PoolWork, now time.Time, interval time.
 		last = work.PoolID
 	}
 	for _, work := range page {
-		if !work.Pending {
+		hostOnly, eligible := s.eligible(work, now)
+		if !work.Pending && !hostOnly {
 			s.seen++
 		}
-		if _, running := s.inFlight[work.PoolID]; running || now.Before(s.pool[work.PoolID].until) || now.Before(s.installations[work.InstallationID]) ||
+		if _, running := s.inFlight[work.PoolID]; running || !eligible ||
 			slices.ContainsFunc(s.queue, func(q PoolWork) bool { return q.PoolID == work.PoolID }) {
 			continue
 		}
@@ -191,7 +208,7 @@ func (s *controllerState) addPage(page []PoolWork, now time.Time, interval time.
 		s.after = last
 	}
 	for id, state := range s.pool {
-		if now.Sub(state.until) > controllerHistoryWindow {
+		if now.Sub(state.until) > controllerHistoryWindow && now.Sub(state.hostUntil) > controllerHistoryWindow {
 			delete(s.pool, id)
 		}
 	}
@@ -203,31 +220,43 @@ func (s *controllerState) addPage(page []PoolWork, now time.Time, interval time.
 	return nil
 }
 
+func (s *controllerState) eligible(work PoolWork, now time.Time) (hostOnly, ready bool) {
+	retry := s.pool[work.PoolID]
+	if now.Before(s.installations[work.InstallationID]) {
+		return true, !now.Before(retry.hostUntil)
+	}
+	return false, !now.Before(retry.until)
+}
+
 func (s *controllerState) take(now time.Time, workers int) []PoolWork {
 	var out []PoolWork
 	polling, slots := 0, max(1, workers-1)
 	used := make(map[int64]bool, len(s.inFlight))
 	for _, work := range s.inFlight {
 		used[work.InstallationID] = true
-		if !work.Pending {
+		if !work.Pending && !work.HostOnly {
 			polling++
 		}
 	}
 	for _, second := range []bool{false, true} {
 		s.queue = slices.DeleteFunc(s.queue, func(q PoolWork) bool {
-			if now.Before(s.installations[q.InstallationID]) || now.Before(s.pool[q.PoolID].until) {
+			hostOnly, eligible := s.eligible(q, now)
+			if !eligible {
 				return true // rediscover after the backoff; never block other pages
 			}
-			if len(s.inFlight) >= workers || !q.Pending && polling >= slots || used[q.InstallationID] && !second {
+			poll := !q.Pending && !hostOnly
+			if len(s.inFlight) >= workers || poll && polling >= slots || used[q.InstallationID] && !second {
 				return false
 			}
+			q.HostOnly = hostOnly
 			switch {
+			case hostOnly: // no receive
 			case q.Pending:
 				q.Turn = ShortReceive
 			case s.quiet > slots: // a full round takes about one long poll: no more requests than polling all at once
 				q.Turn = max(ShortReceive, longPoll*time.Duration(slots)/time.Duration(s.quiet))
 			}
-			if !q.Pending {
+			if poll {
 				polling++
 			}
 			s.inFlight[q.PoolID] = q
@@ -243,16 +272,17 @@ func (s *controllerState) finish(now time.Time, interval time.Duration, result p
 	work := result.work
 	delete(s.inFlight, work.PoolID)
 	retry := s.pool[work.PoolID]
+	retry.hostUntil = now.Add(hostCheckInterval)
+	if work.HostOnly {
+		s.pool[work.PoolID] = retry
+		return
+	}
 	var limit *RetryAfterError
 	switch {
 	case result.err == nil:
-		retry = retryWindow{until: now.Add(interval)}
+		retry.tries, retry.until = 0, now.Add(interval)
 	case errors.As(result.err, &limit):
-		delay := limit.After
-		if delay <= 0 {
-			delay = time.Minute
-		}
-		retry.until = now.Add(delay)
+		retry.until = limit.Deadline(now)
 		if retry.until.After(s.installations[work.InstallationID]) {
 			s.installations[work.InstallationID] = retry.until
 		}

@@ -4981,7 +4981,7 @@
      },
      "state": {
       "type": "string",
-      "description": "paused, pausing, stopping or resuming; empty state is reported as paused."
+      "description": "paused, pausing, stopping, resuming or discarding. A discarding sandbox needs a repeated DELETE to finish cleanup if the last attempt failed."
      },
      "pausedAt": {
       "type": [
@@ -15397,7 +15397,7 @@
   "/api/v1/project/{id}/sandbox-paused/{sandboxID}": {
    "delete": {
     "operationId": "deleteProjectByIdSandboxPausedBySandboxID",
-    "description": "Delete a paused sandbox; succeeds with 204 and no body. Project tokens need manage level.",
+    "description": "Discard a paused sandbox. Returns 204 after snapshot cleanup and billing archival. Retry the same DELETE if snapshot cleanup returns 503. Project tokens need manage level.",
     "parameters": [
      {
       "in": "path",
@@ -15427,6 +15427,9 @@
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
+     },
+     "503": {
+      "description": "Snapshot cleanup did not finish. Repeat the DELETE."
      },
      "default": {
       "$ref": "#/components/responses/Error"

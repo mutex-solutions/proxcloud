@@ -435,7 +435,7 @@ func TestRunnerPoolLeavesAfterItsInstallation(t *testing.T) {
 	})
 	s.must(err)
 
-	for _, status := range []int{200, 401, 403, 429, 503} {
+	for _, status := range []int{200, 401, 403, 503} {
 		s.installed = status
 		if pass("deleted") == nil || pass("draining") == nil {
 			t.Fatalf("GitHub answered %d and a pool let go of its scale set", status)
@@ -474,6 +474,49 @@ func TestRunnerPoolLeavesAfterItsInstallation(t *testing.T) {
 		if id, _ := ev.ResourceMetadata["scaleSetId"].(float64); id != 42 || ev.ProjectID != "p" || ev.Actor.Type != audit.ActorSystem {
 			t.Fatalf("record %+v", ev)
 		}
+	}
+}
+
+func TestRunnerGitHubHoldSurvivesListenerHandoff(t *testing.T) {
+	s := newRunnerSite(t)
+	s.register("g1")
+	rev := s.connect()
+	s.used("first", 14, rev)
+	p := s.active("second", 14, rev)
+	s.used("other", 15, rev)
+	host, _ := s.controlled()
+	deadline := time.Now().Add(-time.Second).UTC()
+	v := s.slot(p, runners.Busy, deadline.Add(time.Hour))
+	v.Job = &runners.Job{Deadline: deadline}
+	s.must(s.db.C("runner_vm").Upsert(t.Context(), v.ID, v))
+	hold := &runners.RetryAfterError{After: 8 * time.Minute}
+	var first *runners.RetryAfterError
+	if err := s.h.withRunnerGitHubListener(t.Context(), runners.NewStore(s.db), "p", "first", func(context.Context, runners.Pool) error {
+		return hold
+	}); !errors.As(err, &first) || first.Until.IsZero() {
+		t.Fatalf("first controller did not record the hold: %v", err)
+	}
+
+	replica, err := pgdoc.Connect(t.Context(), s.db.Pool.Config().ConnString())
+	s.must(err)
+	t.Cleanup(func() { _ = replica.Close(context.Background()) })
+	store := runners.NewStore(replica)
+	s.must(store.HoldInstallation(t.Context(), 14, first.Until.Add(-time.Minute)))
+	calls := 0
+	github := func(context.Context, runners.Pool) error { calls++; return nil }
+	for _, db := range []*pgdoc.DB{replica, s.db} { // another replica, then a fresh controller after a restart
+		h := &Handler{}
+		var wait *runners.RetryAfterError
+		err := h.withRunnerGitHubListener(t.Context(), runners.NewStore(db), "p", "first", github)
+		if !errors.As(err, &wait) || !wait.Until.Equal(first.Until) || calls != 0 {
+			t.Fatalf("hold lost or moved on handoff: %v, %d provider calls", err, calls)
+		}
+	}
+	s.must(s.h.withRunnerGitHubListener(t.Context(), store, "p", "other", github))
+	work := runners.PoolWork{PoolID: p.ID, ProjectID: "p", InstallationID: 14, HostOnly: true}
+	s.must(s.h.reconcileRunnerControl(t.Context(), work))
+	if calls != 1 || host.stops != 1 || s.vm().State != runners.Removing {
+		t.Fatalf("next installation or local cutoff was held: provider calls %d, stops %d, VM %s", calls, host.stops, s.vm().State)
 	}
 }
 

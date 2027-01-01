@@ -821,6 +821,13 @@ then answers `503 sandbox startup scheduling: no sandbox machine has room yet; o
 45 minutes to open. Try again later`. Send the create again after 25 to 45 minutes, not at once. At the maximum number
 of machines, and for a GPU, the answer is the `409`.
 
+### Discarding a paused sandbox
+
+`GET /api/v1/project/{id}/sandbox-paused` lists retained pauses, including `state: "discarding"` when cleanup is
+pending. `DELETE /api/v1/project/{id}/sandbox-paused/{sandboxID}` returns `204` after snapshot cleanup and billing
+archival. If cleanup returns `503`, retry the same DELETE, including after a portal restart. Both routes require manage
+access. The E2B sandbox DELETE follows the same cleanup rule.
+
 ### Pagination
 
 Two paging shapes coexist under the `paging` field:

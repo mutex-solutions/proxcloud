@@ -55,7 +55,19 @@ func (v VM) BootExpired(now time.Time) bool {
 // or guest write with an uncertain outcome. The listener may observe BUSY before
 // online polling; neither event nor offline observation authorizes a second JIT.
 func ReconcileRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh RunnerRegistrar, write func(VM, VM) error, admit func(context.Context) error, now func() time.Time, surplus bool) error {
-	if pv == nil || gh == nil || write == nil || admit == nil || now == nil || !v.Prepared || p.ID == "" || p.ID != v.PoolID || v.ID == "" || v.RunnerName != "pc-runner-"+v.ID || v.VMID < 100 || v.UUID == "" || v.Cluster == "" || p.ServiceID != v.Placement.ServiceID || p.Binding.InstallationID <= 0 || p.Binding.GroupID <= 0 || p.ScaleSetID <= 0 {
+	if gh == nil || admit == nil {
+		return ErrBlocked
+	}
+	return reconcileRuntime(ctx, p, v, pv, gh, write, admit, now, surplus)
+}
+
+// ReconcileRuntimeHost enforces local deadlines without booting or contacting GitHub.
+func ReconcileRuntimeHost(ctx context.Context, p Pool, v VM, pv RuntimeEffects, write func(VM, VM) error, now func() time.Time) error {
+	return reconcileRuntime(ctx, p, v, pv, nil, write, nil, now, false)
+}
+
+func reconcileRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh RunnerRegistrar, write func(VM, VM) error, admit func(context.Context) error, now func() time.Time, surplus bool) error {
+	if pv == nil || write == nil || now == nil || !v.Prepared || p.ID == "" || p.ID != v.PoolID || v.ID == "" || v.RunnerName != "pc-runner-"+v.ID || v.VMID < 100 || v.UUID == "" || v.Cluster == "" || p.ServiceID != v.Placement.ServiceID || p.Binding.InstallationID <= 0 || p.Binding.GroupID <= 0 || p.ScaleSetID <= 0 {
 		return ErrBlocked
 	}
 	commit := func(next VM) error {
@@ -98,6 +110,18 @@ func ReconcileRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh R
 			}
 		}
 		return retireRuntime(ctx, p, v, pv, gh, write, now())
+	}
+	if gh == nil {
+		// A handed-off runner may already have a job that has not been read yet.
+		// Without GitHub, only its hard cutoff above can force retirement.
+		if !v.BootExpired(now()) || v.Runtime == HandoffIntent {
+			return nil
+		}
+		x.State, x.RetireReason = Removing, BootFailed
+		if err := commit(x); err != nil {
+			return err
+		}
+		return retireRuntime(ctx, p, v, pv, nil, write, now())
 	}
 	if v.State == Idle || v.State == Busy {
 		ob, e := pv.ObserveHost(ctx, p, v)
@@ -328,7 +352,7 @@ func retireRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh Runn
 	// For other registrations, detach first unless the host deadline requires
 	// immediate cleanup. Hold the slot until both sides are confirmed gone.
 	clean := v.Runtime == NetworkIntent || v.Runtime == BootIntent || v.Runtime == MintReview || v.RetireReason == UnconfirmedRemoval
-	if !clean {
+	if !clean && gh != nil {
 		r, e := gh.Observed(ctx, p, v)
 		if e == nil && r == (Registration{Absent: true}) && (v.RunnerID > 0 || mint) {
 			clean = true

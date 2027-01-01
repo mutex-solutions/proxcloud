@@ -16,10 +16,10 @@ import (
 // caller may still reconcile removals after admission, billing, or attachment
 // has been revoked; an unidentifiable provider, node or guest stays held.
 func (h *Handler) ReconcileRunnerVM(ctx context.Context, projectID, poolID, vmID string) error {
-	return h.reconcileRunnerVM(ctx, projectID, poolID, vmID, false)
+	return h.reconcileRunnerVM(ctx, projectID, poolID, vmID, false, false)
 }
 
-func (h *Handler) reconcileRunnerVM(ctx context.Context, projectID, poolID, vmID string, surplus bool) error {
+func (h *Handler) reconcileRunnerVM(ctx context.Context, projectID, poolID, vmID string, surplus, hostOnly bool) error {
 	if h.cloud == nil || h.esSvc == nil || h.pveFor == nil {
 		return runners.ErrBlocked
 	}
@@ -28,7 +28,8 @@ func (h *Handler) reconcileRunnerVM(ctx context.Context, projectID, poolID, vmID
 	db := h.cloud.DB()
 	s := runners.NewStore(db)
 	return s.WithVMWork(ctx, projectID, poolID, vmID, func(work context.Context, p runners.Pool, v runners.VM, write func(runners.VM, runners.VM) error) error {
-		if v.State == runners.Gone {
+		now := func() time.Time { return time.Now().UTC() }
+		if v.State == runners.Gone || hostOnly && !runnerListenerVMWork(p, v, false, now()) {
 			return nil
 		}
 		var raw externalservice.ExternalService
@@ -64,6 +65,9 @@ func (h *Handler) reconcileRunnerVM(ctx context.Context, projectID, poolID, vmID
 		// The registrar reads the group again right before it mints.
 		var group runners.Binding
 		admit := func(ctx context.Context) error {
+			if hostOnly {
+				return runners.ErrBlocked
+			}
 			if changed {
 				return runners.Refused("provider changed since the VM was reserved", nil)
 			}
@@ -109,11 +113,14 @@ func (h *Handler) reconcileRunnerVM(ctx context.Context, projectID, poolID, vmID
 			if v.ProviderRevision == "" {
 				return runners.Refused("the VM has no provider revision", nil)
 			} // do not retroactively attest an older clone
-			if !h.RunnerRuntimeConfigured() {
+			if h.runnerRuntime.leases == nil {
 				return runners.Refused("runner runtime is not configured", nil)
 			} // never hand a runtime-owned slot to detached cleanup
 			rt := runnerBootEffects{provider, h.runnerRuntime.leases}
-			return runners.ReconcileRuntime(work, p, v, rt, h.runnerRuntime.registrar, write, admit, func() time.Time { return time.Now().UTC() }, surplus)
+			if hostOnly {
+				return runners.ReconcileRuntimeHost(work, p, v, rt, write, now)
+			}
+			return runners.ReconcileRuntime(work, p, v, rt, h.runnerRuntime.registrar, write, admit, now, surplus)
 		}
 		if v.State == runners.Idle && v.Job == nil && p.State == runners.Draining && p.InstallationLosses == 2 {
 			next := v

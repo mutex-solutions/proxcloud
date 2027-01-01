@@ -227,11 +227,7 @@ func (h *Handler) cleanFunctionBuildImage(ctx context.Context, reg *ociRegistry,
 		}
 		// Do not mistake a truncated listing or a failed read of a listed
 		// tag for proof that no tag names this digest.
-		var listed struct {
-			Name string   `json:"name"`
-			Tags []string `json:"tags"`
-		}
-		hdr, err := reg.getJSON(ctx, "/v2/"+c.Repository+"/tags/list", "", &listed)
+		names, err := reg.completeTagNames(ctx, c.Repository)
 		if isOCIStatus(err, http.StatusNotFound) {
 			refs, err := reg.manifestDigests(ctx, c.Repository, []string{digest})
 			if err != nil {
@@ -244,10 +240,7 @@ func (h *Handler) cleanFunctionBuildImage(ctx context.Context, reg *ociRegistry,
 			if err != nil {
 				return err
 			}
-			if listed.Name != c.Repository || hdr.Get("Link") != "" || slices.ContainsFunc(listed.Tags, func(tag string) bool { return !registry.ValidTag(tag) }) {
-				return errors.New("incomplete function build tag listing")
-			}
-			refs, err := reg.manifestDigests(ctx, c.Repository, listed.Tags)
+			refs, err := reg.manifestDigests(ctx, c.Repository, names)
 			if err != nil {
 				return err
 			}

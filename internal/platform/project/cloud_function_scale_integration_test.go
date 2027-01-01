@@ -426,9 +426,9 @@ func TestFunctionScaleUnplaced(t *testing.T) {
 	e := newFnEnv(t)
 	id := e.create(`{"name":"api","image":"nginx:1","maxInstances":5,"concurrency":10}`)
 	e.settle(id, false)
-	e.cluster.room = map[string]int{id: 2}
+	e.cluster.room = map[string]int{id: 1}
 	e.report(e.router, "r1", map[string]int{id: 30})
-	e.at(id, 3, "30 in flight: three asked for, two have a node")
+	e.at(id, 3, "30 in flight: three asked for, one has a node")
 	e.sync()
 	e.at(id, 3, "first seen: it may be on its way to a node")
 	if e.fn(id).UnplacedAt == nil {
@@ -443,8 +443,12 @@ func TestFunctionScaleUnplaced(t *testing.T) {
 		}
 	}
 	seen(time.Minute)
+	e.cluster.afterDeploymentList = func() {
+		e.cluster.room[id] = 2
+		e.cluster.settle(e.cluster.deps["fn-p/"+id])
+	}
 	e.sync()
-	e.at(id, 2, "a minute later: down to the instances that are ready")
+	e.at(id, 2, "a minute later: down to the instances that are ready on the fresh read")
 	e.report(e.router, "r1", map[string]int{id: 50})
 	e.at(id, 2, "and the load does not ask for them again at once")
 	e.sync()

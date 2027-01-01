@@ -884,6 +884,18 @@ func (h *Handler) settleReadiness(ctx context.Context, fs *function.Service, fn 
 	if fn.Instances == 0 || fn.RunningSince == nil {
 		return false
 	}
+	if ready <= 0 && fn.UnreadyAt != nil && now.Sub(*fn.UnreadyAt) >= functionUnreadyAfter {
+		st, err := fs.Status(ctx, fn.ProjectID, fn.ID)
+		if err != nil && !errors.Is(err, function.ErrNotFound) {
+			return false // an inconclusive read does not confirm the earlier list
+		}
+		if err == nil {
+			ready = st.Ready
+			if ready == 0 && st.Reason == function.ReasonStarting && now.Sub(st.StartingSince) < functionRolloutBound {
+				return false
+			}
+		}
+	}
 	if ready > 0 {
 		if fn.ReadyAt != nil && fn.UnreadyAt == nil {
 			return false
@@ -905,12 +917,9 @@ func (h *Handler) settleReadiness(ctx context.Context, fs *function.Service, fn 
 		}
 		return false
 	}
-	if st, err := fs.Status(ctx, fn.ProjectID, fn.ID); err == nil && st.Reason == function.ReasonStarting && now.Sub(st.StartingSince) < functionRolloutBound {
-		return false
-	}
 	var cur functionDoc // decided on a fresh read, like every scale change here
 	if found, err := h.fns.Get(ctx, fn.ID, &cur); err != nil || !found || cur.DeployingID != "" || cur.Instances == 0 ||
-		cur.RunningSince == nil || !cur.RunningSince.Equal(*fn.RunningSince) || cur.UnreadyAt == nil {
+		cur.RunningSince == nil || !cur.RunningSince.Equal(*fn.RunningSince) || cur.UnreadyAt == nil || !cur.UnreadyAt.Equal(*fn.UnreadyAt) {
 		return false
 	}
 	slog.Warn("function sync: ending an interval that has no ready instance", "function", fn.ID, "project", fn.ProjectID, "everReady", cur.ReadyAt != nil)
@@ -1032,13 +1041,14 @@ func (h *Handler) trimUnplaced(ctx context.Context, fs *function.Service, fn *fu
 	if fn.DeployingID != "" || fn.Instances < 2 || d.Desired != fn.Instances || d.Ready >= fn.Instances {
 		return false
 	}
-	if st, err := fs.Status(ctx, fn.ProjectID, fn.ID); err != nil || (st.Reason != function.ReasonUnplaced && st.Reason != function.ReasonNotCreated) {
+	st, err := fs.Status(ctx, fn.ProjectID, fn.ID)
+	if err != nil || st.Desired != fn.Instances || st.Ready >= fn.Instances || (st.Reason != function.ReasonUnplaced && st.Reason != function.ReasonNotCreated) {
 		return false
 	}
 	trimmed := false
 	if seen := fn.UnplacedAt; seen != nil && now.Sub(*seen) >= functionUnreadyAfter && now.Sub(*seen) < 6*functionUnreadyAfter {
-		n := max(d.Ready, 1)
-		slog.Warn("function sync: taking instances the cluster could not place off the count", "function", fn.ID, "project", fn.ProjectID, "recorded", fn.Instances, "ready", d.Ready)
+		n := max(st.Ready, 1)
+		slog.Warn("function sync: taking instances the cluster could not place off the count", "function", fn.ID, "project", fn.ProjectID, "recorded", fn.Instances, "ready", st.Ready)
 		if err := h.rescaleFunction(ctx, fs, fn, n, now); err != nil {
 			slog.Warn("function sync: take unplaced instances off the count", "function", fn.ID, "err", err)
 		}

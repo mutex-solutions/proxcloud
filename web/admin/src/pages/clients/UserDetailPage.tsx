@@ -220,7 +220,7 @@ export default function UserDetailPage() {
               <Field label="Email" value={user?.email} />
               <Field
                 label="Email confirmed"
-                value={user?.emailConfirmedAt ? fmtDateTime(user.emailConfirmedAt) : "No, so this person cannot accept invitations"}
+                value={user?.emailConfirmedAt ? fmtDateTime(user.emailConfirmedAt) : "Not yet confirmed here. Verification is checked at the next sign-in. A verified address is required to accept invitations."}
               />
               <Field label="First name" value={user?.firstName} />
               <Field label="Last name" value={user?.lastName} />

@@ -2902,7 +2902,9 @@ when a Remove left that provider disabled: delete it under Cloud providers first
 **Last pulled** when the registry reports activity. It shows when pull history began and labels older tags **First seen**
 when their push date is unknown. Without a recent report, **Created** is the image's date from its config, not the push date.
 The registry can refuse to delete a tag that changed after the portal checked it, even if the same image was pushed again.
-Customers can still delete tags manually. Zot still reclaims space as described above.
+Customers can still delete tags manually. Before deleting an image by digest, the portal checks a complete tag list
+for that repository. A partial or unverified listing defers image cleanup without deleting the image. Zot still reclaims
+space as described above.
 
 **Life cycle rules.** Customers set per-project rules under **Life cycle** in the console or over the API
 ([api.md](api.md)): remove tags by days since push or since last pull, keep the newest tags, and protect tags by

@@ -1964,7 +1964,9 @@ CPU, memory and GPU change with that build too, so a capture that fails leaves t
 - **Create from a snapshot** still being assembled waits for it up to 60 s from the request's arrival, then answers
   503 (retry) while the assembly goes on. A retry takes no new snapshot, so it converges: it answers 201 once the
   image is ready.
-- **Kill** of a paused sandbox deletes its record and its snapshot; of one still pausing, also the running sandbox.
+- **Kill** of a paused sandbox records the discard before deleting the snapshot. The paused record is removed only
+  after the snapshot's billing row is archived. If snapshot cleanup returns `503`, repeat the same delete. Killing a
+  sandbox that is still pausing also deletes the running source.
 
 **Why snapshot operations retain their short waits (not a universal create deadline).** The stock E2B SDK (2.63) sends REST calls through pyqwest with
 `request_timeout` 60 s, which pyqwest applies as one deadline of read plus write timeouts: 120 s for the whole call.
@@ -2323,7 +2325,9 @@ cache IDs (the old row may have been archived). List results contain no saved CR
   `{data:{sandboxId,resourceId}}`. Reuses the existing pause/resume locks, project/profile suspension, release gates,
   concurrency/project quota, rotation fence and new billing-row lifecycle. The returned resourceId is the **new** cache ID.
 - `DELETE /api/v1/project/{id}/sandbox-paused/{sandboxId}` → 204, discards the saved files and any still-running source
-  through the existing paused-kill flow. Allowed while suspended, like normal resource deletion.
+  through the existing paused-kill flow. Allowed while suspended, like normal resource deletion. A retained pause
+  stays visible as `discarding` if snapshot cleanup returns `503`. Retry the same DELETE to finish cleanup and end
+  snapshot billing, even after a portal restart.
 
 A replaced pod/container under the same sandbox ID is **not** adopted as recovered files: resume returns 409 and retains
 the snapshot. An operator must inspect/remove the replacement without discarding the paused record, then retry resume.

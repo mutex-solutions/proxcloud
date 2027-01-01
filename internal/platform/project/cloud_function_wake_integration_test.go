@@ -984,10 +984,13 @@ func TestFunctionStartStillPullingIsNotEndedEarly(t *testing.T) {
 			t.Fatalf("ended %v after the pod was made, while its image still pulls: %+v", d, e.fn(id))
 		}
 	}
-	e.cluster.pulling = nil
-	_ = e.cluster.SetScale(e.ctx, "", "", "", "fn-p", id, 1) // the controller sees it
-	if !run(made, bound+5*time.Second) {
-		t.Fatalf("a start whose pull finished was ended: %+v", e.fn(id))
+	scales := e.cluster.calls["SetScale"]
+	e.cluster.afterDeploymentList = func() {
+		e.cluster.pulling = nil
+		e.cluster.settle(e.cluster.deps["fn-p/"+id]) // Ready changes after LIST, before GET.
+	}
+	if !run(made, bound+5*time.Second) || e.cluster.calls["SetScale"] != scales {
+		t.Fatalf("a start whose pull finished was scaled: %+v", e.fn(id))
 	}
 	if fn := e.fn(id); fn.ReadyAt == nil || fn.UnreadyAt != nil {
 		t.Fatalf("a start whose pull finished is not stamped ready: %+v", fn)
@@ -1010,8 +1013,12 @@ func TestFunctionStartStillPullingIsNotEndedEarly(t *testing.T) {
 	run(made, 10*time.Second)
 	e.cluster.pulling, e.cluster.crashing = nil, map[string]bool{id: true}
 	_ = e.cluster.SetScale(e.ctx, "", "", "", "fn-p", id, 1)
-	if run(made, 70*time.Second) {
-		t.Fatalf("a start that crashes within the bound is still on: %+v", e.fn(id))
+	e.cluster.failOnce = map[string]error{"GetCR": errors.New("status unavailable")}
+	if !run(made, 70*time.Second) {
+		t.Fatalf("an inconclusive status ended the interval: %+v", e.fn(id))
+	}
+	if run(made, 130*time.Second) {
+		t.Fatalf("a start that crashes is still on after status confirms it: %+v", e.fn(id))
 	}
 	void("a failure within the bound")
 }

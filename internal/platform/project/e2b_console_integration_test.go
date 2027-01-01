@@ -5,6 +5,7 @@ package project
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
@@ -82,6 +84,77 @@ func consoleSessionRequest(router http.Handler, ctx context.Context, sub, method
 	router.ServeHTTP(w, r)
 	return w
 }
+
+type pausedDiscardAPI struct {
+	sandbox.K8sAPI
+	deleteBuild func() error
+}
+
+func (a *pausedDiscardAPI) DeleteCore(_ context.Context, kind, _, _ string) error {
+	if kind == "pods" && a.deleteBuild != nil {
+		return a.deleteBuild()
+	}
+	return nil
+}
+
+func (*pausedDiscardAPI) GetCR(context.Context, string, string, string, string, string) (map[string]any, error) {
+	return nil, nil // retained pause has no live source
+}
+
+func TestPausedDiscardRetriesSnapshotBillingCleanup(t *testing.T) {
+	h, ctx, router := consoleSessionFixture(t)
+	db := h.cloud.DB()
+	h.sbPaused = db.C("sandbox_paused")
+	h.audit = audit.NewService(audit.NewRepo(db), nil)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(h.sbPaused.Ensure(ctx))
+	api := &pausedDiscardAPI{}
+	ss := sandbox.NewWithAPI(api, sandbox.Config{}, "svc")
+	h.sandboxFor = func(*externalservice.ExternalService) (*sandbox.Service, error) { return ss, nil }
+	id := "sbx-01234567"
+	tpl := &sandboxTemplateDoc{ID: newTemplateID(), ProjectID: "p", ServiceID: "svc", Kind: "snapshot", Internal: true,
+		SourceSandbox: id, Builds: []templateBuild{{BuildID: "pause-build", Status: sandbox.BuildReady}}}
+	must(h.sbTemplates.Upsert(ctx, tpl.ID, tpl))
+	p := &pausedSandbox{ID: id, ProjectID: "p", ServiceID: "svc", TemplateID: tpl.ID}
+	must(h.sbPaused.Upsert(ctx, id, p))
+	row, err := h.cloud.Insert(ctx, &cloud.CloudResource{ProjectID: "p", ServiceID: "svc", ExternalID: tpl.ID, Type: cloud.TypeSandboxSnapshot})
+	must(err)
+	api.deleteBuild = func() error {
+		// A separate read must see the intent before any external cleanup begins.
+		if got := h.loadPaused(ctx, "p", id); got == nil || got.State != pausedDiscarding {
+			t.Fatalf("discard intent not committed before worker deletion: %+v", got)
+		}
+		return errors.New("test worker deletion failed")
+	}
+	path := "/project/p/sandbox-paused/" + id
+	first := consoleSessionRequest(router, ctx, "owner-p", "DELETE", path, "")
+	if first.Code != http.StatusServiceUnavailable || strings.Contains(first.Body.String(), "test worker deletion failed") {
+		t.Fatal(first.Code, first.Body)
+	}
+	if _, err := h.claimResume(ctx, "p", p); !errors.Is(err, errSandboxBusy) {
+		t.Fatalf("pending discard did not fence resume: %v", err)
+	}
+	api.deleteBuild = nil
+	second := consoleSessionRequest(router, ctx, "owner-p", "DELETE", path, "")
+	if second.Code != http.StatusNoContent || h.loadPaused(ctx, "p", id) != nil {
+		t.Fatal(second.Code, second.Body)
+	}
+	// A finisher that recorded the build earlier may only now try to publish billing.
+	h.snapshotStorageRow(ctx, &e2bCaller{proj: &Project{ID: "p"}, es: &externalservice.ExternalService{ID: "svc"}}, tpl)
+	active, err := h.cloud.FindByServiceIDAndExternalID(ctx, "svc", tpl.ID)
+	must(err)
+	archived, err := db.C("cloudResourceHistory").Exists(ctx, pgdoc.M{"cloudResourceId": row.ID, "type": cloud.TypeSandboxSnapshot})
+	must(err)
+	if active != nil || !archived {
+		t.Fatalf("snapshot charge: active %t, archived %t", active != nil, archived)
+	}
+}
+
 func TestConsolePortSessionManageIsolationAndAliases(t *testing.T) {
 	h, ctx, router := consoleSessionFixture(t)
 	now := time.Now().UTC()
