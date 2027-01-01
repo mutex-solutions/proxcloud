@@ -16,7 +16,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { apiFetch } from "@/lib/api"
 import { useAdminGet } from "@/lib/hooks"
 
+type AccessSwitches = { grants: boolean; workloadIdentity: boolean }
+
 type PlatformConfig = {
+  access?: Partial<AccessSwitches>
   id: string | Record<string, unknown>
   name?: string
   language?: string
@@ -59,6 +62,7 @@ type PlatformForm = {
   brandingLogo: string
   brandingFaviconUrl: string
   showVersion: boolean
+  access: AccessSwitches
   dateFormat: string
   quotaEnabled: boolean
   quotaLimit: string
@@ -75,6 +79,10 @@ function platformConfigToForm(cfg: PlatformConfig): PlatformForm {
     brandingLogo: cfg.branding?.logo ?? "",
     brandingFaviconUrl: cfg.branding?.faviconUrl ?? "",
     showVersion: cfg.branding?.showVersion !== false, // unset is on
+    access: {
+      grants: cfg.access?.grants === true,
+      workloadIdentity: cfg.access?.workloadIdentity === true,
+    },
     dateFormat: cfg.dateConfiguration?.dateFormat ?? "",
     quotaEnabled: cfg.projectProvisioningQuota?.enabled === true,
     quotaLimit: String(cfg.projectProvisioningQuota?.limit ?? 0),
@@ -206,6 +214,7 @@ export default function ConfigurationPage() {
         projectProvisioningQuota: { enabled: form.quotaEnabled, limit: Number(form.quotaLimit) || 0 },
         organizationProvisioningQuota: { enabled: form.orgQuotaEnabled, limit: Number(form.orgQuotaLimit) || 0 },
         hiddenServices: form.hiddenServices,
+        access: form.access,
       }
       return apiFetch<PlatformConfig>(`/admin/platform-configuration/${id}`, { method: "PUT", body })
     },
@@ -393,6 +402,26 @@ export default function ConfigurationPage() {
                 </div>
 
                 <div className="space-y-3">
+                  <div className="text-eyebrow mb-2">Access management</div>
+                  <div className="space-y-3 border p-4">
+                    <div className="flex items-center gap-2">
+                      <Switch id="pc-access-grants" checked={form.access.grants} onCheckedChange={(grants) => setForm({ ...form, access: { ...form.access, grants } })} />
+                      <Label htmlFor="pc-access-grants" className="text-sm font-normal">Access grants and groups</Label>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      Turn on only after every API replica runs 0.20; turning it off stops new grants and keeps existing ones.
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      To go back to 0.19, stop every API replica, run <code>deploy/scripts/before-0.19-remove-basic.sql</code>, then start the old version.
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <Switch id="pc-workload-identity" checked={form.access.workloadIdentity} onCheckedChange={(workloadIdentity) => setForm({ ...form, access: { ...form.access, workloadIdentity } })} />
+                      <Label htmlFor="pc-workload-identity" className="text-sm font-normal">Workload identity</Label>
+                    </div>
+                    <p className="text-xs text-muted-foreground">Turning it off stops new workload token exchanges immediately.</p>
+                  </div>
+                </div>
+                <div>
                   <div className="text-eyebrow mb-2">Managed services shown to tenants</div>
                   <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border p-4">
                     {MANAGED_SERVICES.map((svc) => (

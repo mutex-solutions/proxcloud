@@ -80,8 +80,57 @@ func (h *Handler) kamajiPlacedOn(ctx context.Context, p *Project, ks *kamaji.Ser
 	return all[0].ID, nil
 }
 
-// openVaultWorkload finds the cluster among the project's own, as registryClusterAccess does, and reads the identity with
-// the kubeconfig that the portal holds for it. No address, issuer or kubeconfig comes from a caller.
+// projectCluster finds a managed cluster among the project's own, as registryClusterAccess does. ErrNotFound: the project
+// has no such cluster.
+func (h *Handler) projectCluster(ctx context.Context, p *Project, clusterID string) (*cloud.CloudResource, *kamaji.Service, error) {
+	if h.kamajiFor == nil {
+		return nil, nil, vault.ErrUnavailable
+	}
+	cr, err := h.ownedResource(ctx, clusterID, p)
+	if err != nil {
+		return nil, nil, vault.ErrUnavailable
+	}
+	if cr == nil || cr.Type != cloud.TypeKubernetesCluster {
+		return nil, nil, vault.ErrNotFound
+	}
+	es, err := h.esSvc.Get(ctx, cr.ServiceID)
+	if errors.Is(err, externalservice.ErrNotFound) {
+		return nil, nil, vault.ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, vault.ErrUnavailable
+	}
+	ks, err := h.kamajiFor(es)
+	if err != nil {
+		return nil, nil, vault.ErrUnavailable
+	}
+	return cr, ks, nil
+}
+
+// pinnedTenant is the client for the cluster with the kubeconfig that the portal holds for it.
+func pinnedTenant(ctx context.Context, p *Project, ks *kamaji.Service, cr *cloud.CloudResource) (*kamajik8s.Client, error) {
+	kc, err := ks.TenantKubeconfig(ctx, p.ID, cr.ExternalID)
+	if err != nil {
+		return nil, vault.ErrUnavailable
+	}
+	tenant, err := kamajik8s.New(string(kc))
+	if err != nil || !tenant.PinsCA() { // the UIDs and the review prove nothing when another server can answer
+		return nil, vault.ErrUnavailable
+	}
+	return tenant, nil
+}
+
+// openTenantCluster is the client for one of the project's own clusters, wherever it runs. No address, issuer or
+// kubeconfig comes from a caller.
+func (h *Handler) openTenantCluster(ctx context.Context, p *Project, clusterID string) (*kamajik8s.Client, error) {
+	cr, ks, err := h.projectCluster(ctx, p, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	return pinnedTenant(ctx, p, ks, cr)
+}
+
+// openVaultWorkload reads the identity in one of the project's own clusters at the location.
 func (h *Handler) openVaultWorkload(ctx context.Context, p *Project, location, clusterID, namespace, account string) (vaultWorkload, *kamajik8s.Client, error) {
 	refuse := func(err error) (vaultWorkload, *kamajik8s.Client, error) { return vaultWorkload{}, nil, err }
 	if h.kamajiFor == nil {
@@ -90,23 +139,9 @@ func (h *Handler) openVaultWorkload(ctx context.Context, p *Project, location, c
 	if clusterID == "" || location == "" || !namespaceRe.MatchString(namespace) || !namespaceRe.MatchString(account) {
 		return refuse(vault.ErrInvalid)
 	}
-	cr, err := h.ownedResource(ctx, clusterID, p)
+	cr, ks, err := h.projectCluster(ctx, p, clusterID)
 	if err != nil {
-		return refuse(vault.ErrUnavailable)
-	}
-	if cr == nil || cr.Type != cloud.TypeKubernetesCluster {
-		return refuse(vault.ErrNotFound)
-	}
-	es, err := h.esSvc.Get(ctx, cr.ServiceID)
-	if errors.Is(err, externalservice.ErrNotFound) {
-		return refuse(vault.ErrNotFound)
-	}
-	if err != nil {
-		return refuse(vault.ErrUnavailable)
-	}
-	ks, err := h.kamajiFor(es)
-	if err != nil {
-		return refuse(vault.ErrUnavailable)
+		return refuse(err)
 	}
 	at, err := h.kamajiPlacedOn(ctx, p, ks, cr.ExternalID)
 	if errors.Is(err, kamaji.ErrNoCluster) || errors.Is(err, errKamajiNoCompute) || (err == nil && at != location) {
@@ -115,13 +150,9 @@ func (h *Handler) openVaultWorkload(ctx context.Context, p *Project, location, c
 	if err != nil {
 		return refuse(vault.ErrUnavailable)
 	}
-	kc, err := ks.TenantKubeconfig(ctx, p.ID, cr.ExternalID)
+	tenant, err := pinnedTenant(ctx, p, ks, cr)
 	if err != nil {
-		return refuse(vault.ErrUnavailable)
-	}
-	tenant, err := kamajik8s.New(string(kc))
-	if err != nil || !tenant.PinsCA() { // the UIDs and the review prove nothing when another server can answer
-		return refuse(vault.ErrUnavailable)
+		return refuse(err)
 	}
 	read := func(obj map[string]any, failed error) string { // the first failure stays in err
 		md, _ := obj["metadata"].(map[string]any)

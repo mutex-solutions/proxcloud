@@ -10,7 +10,7 @@ const CORS = {
   "access-control-allow-methods": "GET, PUT, OPTIONS",
 }
 
-test("the operator sees the version and can hide it from customers", async ({ page }) => {
+test("operators can save site switches and distinguish Basic from BASIC", async ({ page }) => {
   await page.addInitScript((issuer) => {
     const user = { access_token: "at", token_type: "Bearer", scope: "openid", expires_at: Math.floor(Date.now() / 1000) + 3600,
       profile: { iss: issuer, sub: "op-1", email: "pat@example.com" } }
@@ -23,10 +23,18 @@ test("the operator sees the version and can hide it from customers", async ({ pa
     if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: CORS })
     const path = new URL(req.url()).pathname.replace("/api/v1", "")
     if (req.method() === "PUT" && path === "/admin/platform-configuration/cfg") config = { ...req.postDataJSON(), id: "cfg" }
+    if (path === "/admin/organizations/org/members") {
+      return route.fulfill({ headers: CORS, json: { data: [
+        { sub: "basic", email: "basic@example.com", role: "Basic" },
+        { sub: "custom", email: "custom@example.com", role: "BASIC" },
+        { sub: "member", email: "member@example.com", role: "MEMBER" },
+      ] } })
+    }
     const answers: Record<string, unknown> = {
       "/admin/me": { sub: "op-1", role: "SUPER_ADMIN", permissions: ["admin:*"], version: "1.2.3" },
       "/admin/platform-configuration/current": config,
       "/admin/platform-configuration/cfg": config,
+      "/admin/organizations/org": { id: "org", name: "Acme", assignableMemberRoles: ["OWNER", "MEMBER", "Basic"] },
     }
     if (path in answers) return route.fulfill({ headers: CORS, json: { data: answers[path] } })
     return route.fulfill({ status: 404, headers: CORS, json: { errors: { code: 404, message: "not found" } } })
@@ -44,5 +52,23 @@ test("the operator sees the version and can hide it from customers", async ({ pa
   await expect(page.getByText("Platform configuration saved")).toBeVisible()
   expect(config.branding).toMatchObject({ name: "Acme", emailLogo: "/mail.png", showVersion: false })
   await expect(shown).not.toBeChecked()
+
+  const grants = page.getByRole("switch", { name: "Access grants and groups" })
+  const workload = page.getByRole("switch", { name: "Workload identity" })
+  await expect(grants).not.toBeChecked()
+  await expect(workload).not.toBeChecked()
+  await grants.click()
+  await workload.click()
+  await page.getByRole("button", { name: /^Save/ }).first().click()
+  await expect.poll(() => config.access).toEqual({ grants: true, workloadIdentity: true })
+  await page.reload()
+  await expect(grants).toBeChecked()
+  await expect(workload).toBeChecked()
   await expect(page.getByText("ProxCloud version v1.2.3")).toBeVisible()
+
+  await page.goto("/clients/organizations/org?tab=members")
+  await expect(page.getByRole("combobox", { name: "Role for basic@example.com" })).toHaveText("Basic")
+  await expect(page.getByRole("combobox", { name: "Role for custom@example.com" })).toHaveText("BASIC")
+  await page.getByRole("combobox", { name: "Role for member@example.com" }).click()
+  await expect(page.getByRole("option", { name: "Basic", exact: true })).toBeEnabled()
 })

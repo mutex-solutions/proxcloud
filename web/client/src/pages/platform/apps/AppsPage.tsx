@@ -11,8 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { timeAgo } from "@/lib/format"
 import { useLocations, useProjectId } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
-import { useProjectRight } from "@/pages/org/useOrg"
-import { MANAGE, appOf, useAppOffers, useAppRows } from "./apps"
+import { MANAGE, appOf, useAppOffers, useAppRight, useAppRows } from "./apps"
 import { AppIcon, WhyNot } from "./AppParts"
 
 export default function AppsPage() {
@@ -21,7 +20,7 @@ export default function AppsPage() {
   const offers = useAppOffers(pid)
   const rows = useAppRows(pid, true)
   const places = useLocations(pid).data
-  const canManage = useProjectRight(pid, MANAGE)
+  const canManage = useAppRight(pid, "manage")
   const columns = useMemo<ColumnDef<CloudResource, any>[]>(() => [
     {
       id: "name", accessorFn: (r) => appOf(r).name, header: sortableHeader("Name"),

@@ -24,19 +24,19 @@ import {
 } from "@/components/ui/select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { ApiError, apiFetch } from "@/lib/api"
+import { apiFetch, refused, retryUnlessRefused } from "@/lib/api"
 import { useAuth } from "@/lib/auth"
 import { fmtDateTime, roleLabel } from "@/lib/format"
 import { useProjectId, useProjects } from "@/lib/hooks"
 import type { Organization, Project } from "@/lib/types"
+import { AccessGrants } from "./AccessGrants"
 import { AccessTokens, type ProjectToken, type ServiceAccount } from "./AccessTokens"
+import { BASIC, memberName, offeredRoles, withSelected } from "./access"
+import { Groups } from "./Groups"
+import { ManagedOrganizations } from "./ManagedOrganizations"
 import { MemberTokens, ServiceAccounts } from "./ServiceAccounts"
+import { orgMembersQuery, projectMembersQuery, useAccessLists, type Member, type ProjectMember } from "./useAccessLists"
 import { holds, useOrg } from "./useOrg"
-
-type Member = { sub: string; firstName?: string; lastName?: string; email?: string; role?: string; guest?: { homeTenantId: string } }
-
-// GET /project/{id}/members → project.ProjectUser.
-type ProjectMember = { userId?: string; sub: string; firstName?: string; lastName?: string; email?: string; role?: string }
 
 type OrgRole = { id: string; name: string; expandedPermissions: string[]; builtIn: boolean }
 
@@ -72,31 +72,29 @@ function CopyLink({ url }: { url: string }) {
   )
 }
 
-function memberName(m: { firstName?: string; lastName?: string }, fallback = "—") {
-  return [m.firstName, m.lastName].filter(Boolean).join(" ") || fallback
-}
+const BASIC_HINT = "Sees nothing until you give access."
 
 export default function MembersPage() {
   const pid = useProjectId()
   const sub = useAuth().user?.profile.sub
-  const [tab, setTab] = useState("members")
   const [search, setSearch] = useSearchParams()
   const accountId = search.get("serviceAccount")
+  // ?tab= opens a tab. The choice then lives here, so that it stays when the project is switched.
+  const [chosen, setTab] = useState(search.get("tab") ?? "members")
+  const tab = accountId ? "accounts" : chosen
   const chooseTab = (value: string) => {
     setTab(value)
-    if (accountId) {
+    if (accountId || search.has("tab")) {
       const next = new URLSearchParams(search)
       next.delete("serviceAccount")
+      next.delete("accountTab")
+      next.delete("tab")
       setSearch(next, { replace: true })
     }
   }
   const { org, isLoading: orgLoading, error: orgError } = useOrg(pid)
 
-  const { data: members, isLoading, error } = useQuery({
-    queryKey: ["org-members", org?.id],
-    queryFn: () => apiFetch<Member[]>(`/organizations/${org?.id}/members`),
-    enabled: !!org?.id,
-  })
+  const { data: members, isLoading, error } = useQuery(orgMembersQuery(org?.id))
 
   const { data: allProjects, error: projectsError } = useProjects()
   const orgProjects = useMemo(() => (allProjects ?? []).filter((p) => p.organizationId === org?.id), [allProjects, org?.id])
@@ -113,6 +111,7 @@ export default function MembersPage() {
     queryKey: ["org-roles", org?.id],
     queryFn: () => apiFetch<OrgRole[]>(`/organizations/${org?.id}/roles`),
     enabled: !!org?.id,
+    retry: retryUnlessRefused,
   })
   // Whether the signed-in person may give, change and take away the project role OWNER here: a project OWNER holds what
   // the organization role ADMIN does. The API decides (project.Policy.OwnerCheck).
@@ -129,7 +128,7 @@ export default function MembersPage() {
     retry: false,
     gcTime: 0,
   })
-  const unavailable = accounts.error instanceof ApiError && [401, 403, 404].includes(accounts.error.status)
+  const unavailable = refused(accounts.error)
   const visibleAccounts = canManage && !unavailable && accounts.data
 
   // Only a signed-in customer can list their tokens. Older APIs have no such route.
@@ -140,16 +139,22 @@ export default function MembersPage() {
     retry: false,
     gcTime: 0,
   })
-  const denied = tokens.error instanceof ApiError && [401, 403, 404].includes(tokens.error.status)
+  const denied = refused(tokens.error)
   const available = !denied && tokens.data
+
+  const access = useAccessLists(pid, orgError ? undefined : org)
+  const givesAccess = !!access.project || !!access.organization
+
+  const tabs = [
+    ["members", "Members", true], ["tokens", "Access tokens", !!available], ["accounts", "Service accounts", !!visibleAccounts],
+    ["access", "Access", givesAccess], ["groups", "Groups", !!access.groups],
+  ] as const
+  const shown = tabs.filter(([, , on]) => on)
   return (
-    <Tabs value={visibleAccounts && (accountId || tab === "accounts") ? "accounts" : available && tab === "tokens" ? "tokens" : "members"}
-      onValueChange={chooseTab} className="gap-4">
-      {(available || visibleAccounts) && (
+    <Tabs value={shown.some(([value]) => value === tab) ? tab : "members"} onValueChange={chooseTab} className="gap-4">
+      {shown.length > 1 && (
         <TabsList variant="line" aria-label="Project access" className="max-w-full flex-wrap justify-start gap-y-3">
-          <TabsTrigger value="members">Members</TabsTrigger>
-          {available && <TabsTrigger value="tokens">Access tokens</TabsTrigger>}
-          {visibleAccounts && <TabsTrigger value="accounts">Service accounts</TabsTrigger>}
+          {shown.map(([value, label]) => <TabsTrigger key={value} value={value}>{label}</TabsTrigger>)}
         </TabsList>
       )}
       {tokens.error && !denied && (
@@ -163,7 +168,7 @@ export default function MembersPage() {
         </p>
       )}
       <TabsContent value="members">
-        <Members key={`${pid}:${sub}`} org={org} roles={roles} members={members} isLoading={orgLoading || isLoading} err={orgError ?? error}
+        <Members key={`${pid}:${sub}`} org={org} roles={roles} grants={access.grants} members={members} isLoading={orgLoading || isLoading} err={orgError ?? error}
           mayOwn={mayOwn} orgProjects={orgProjects} managed={unavailable ? managed.filter((p) => p.id !== pid) : managed} />
       </TabsContent>
       {visibleAccounts && (
@@ -177,31 +182,42 @@ export default function MembersPage() {
           <AccessTokens key={`${pid}:${sub}`} pid={pid} tokens={available} refresh={() => void tokens.refetch()} />
         </TabsContent>
       )}
+      {givesAccess && (
+        <TabsContent value="access">
+          <AccessGrants key={`${pid}:${sub}`} pid={pid} orgId={org?.id ?? ""} lists={access} />
+        </TabsContent>
+      )}
+      {org && access.groups && (
+        <TabsContent value="groups">
+          <Groups key={`${org.id}:${sub}`} pid={pid} org={org} lists={access} groups={access.groups} />
+        </TabsContent>
+      )}
+      <ManagedOrganizations />
     </Tabs>
   )
 }
 
-function Members({ org, roles, members, isLoading, err, mayOwn, orgProjects, managed }: {
-  org?: Organization; roles?: OrgRole[]; members?: Member[]; isLoading: boolean; err: Error | null; mayOwn: boolean; orgProjects: Project[]; managed: Project[]
+// grants: whether the operator lets access be given, and with it the role Basic.
+function Members({ org, roles, grants, members, isLoading, err, mayOwn, orgProjects, managed }: {
+  org?: Organization; roles?: OrgRole[]; grants?: boolean; members?: Member[]; isLoading: boolean; err: Error | null; mayOwn: boolean; orgProjects: Project[]; managed: Project[]
 }) {
   const pid = useProjectId()
   const qc = useQueryClient()
   const viewer = useAuth().user?.profile.sub
-  const roleNames = useMemo(() => roles?.map((r) => r.name) ?? ["OWNER", "ADMIN", "MEMBER"], [roles])
+  const roleNames = useMemo(() => roles ? offeredRoles(roles, grants).map((r) => r.name) : ["OWNER", "ADMIN", "MEMBER"], [roles, grants])
 
   // Project members for THIS project.
-  const projectMembers = useQuery({
-    queryKey: ["project-members", pid],
-    queryFn: () => apiFetch<ProjectMember[]>(`/project/${pid}/members`),
-    enabled: !!pid,
-  })
+  const projectMembers = useQuery(projectMembersQuery(pid))
 
   // Pending invitations of THIS project. A caller who may not see the project's invitations gets none.
   const pending = useQuery({
     queryKey: ["project-invites", pid],
     queryFn: () => apiFetch<PendingInvites>(`/project-invites/project/${pid}`),
     enabled: !!pid,
+    retry: retryUnlessRefused,
   })
+  // Somebody who only has given access to the project does not see who is in it, and invites nobody.
+  const outside = refused(projectMembers.error)
 
   // Pending invitations of the organization. Anyone without organization:manage_members gets 403: no section.
   // Nor after a later read that fails: the query keeps the rows of its last good read, hence isError at the section.
@@ -221,7 +237,9 @@ function Members({ org, roles, members, isLoading, err, mayOwn, orgProjects, man
   const [revoking, setRevoking] = useState<PendingInvite | null>(null)
   const [addOpen, setAddOpen] = useState(false)
   const [addEmail, setAddEmail] = useState("")
-  const [addRole, setAddRole] = useState("MEMBER")
+  const [pickedRole, setAddRole] = useState("MEMBER")
+  // A role that is no longer offered, as Basic once the operator has switched access off, has to be chosen anew.
+  const addRole = roleNames.includes(pickedRole) ? pickedRole : ""
   const [addProjects, setAddProjects] = useState<string[]>([])
   const [orgRevoking, setOrgRevoking] = useState<OrgInvite | null>(null)
   // A failed read hides the section, and the confirmation of one of its rows goes with it: dropped, not only hidden,
@@ -285,7 +303,7 @@ function Members({ org, roles, members, isLoading, err, mayOwn, orgProjects, man
     mutationFn: () =>
       apiFetch<PendingInvite | undefined>(`/organizations/${org?.id}/member`, {
         method: "POST",
-        body: { email: addEmail.trim(), role: addRole, projectIds: addProjects },
+        body: { email: addEmail.trim(), role: addRole, projectIds: addRole === BASIC ? [] : addProjects },
       }),
     onSuccess: (inv) => {
       void qc.invalidateQueries({ queryKey: ["org-invites", org?.id] })
@@ -339,6 +357,9 @@ function Members({ org, roles, members, isLoading, err, mayOwn, orgProjects, man
       toast.success("Member removed")
       setRemoving(null)
       invalidateOrg()
+      // What was given to them goes with them.
+      void qc.invalidateQueries({ queryKey: ["access-grants"] })
+      void qc.invalidateQueries({ queryKey: ["access-groups"] })
     },
     onError: (e: Error) => toast.error(e.message),
   })
@@ -417,7 +438,7 @@ function Members({ org, roles, members, isLoading, err, mayOwn, orgProjects, man
         header: sortableHeader("Role"),
         cell: ({ row }) => {
           const m = row.original
-          return (
+          return (<>
             <Select
               value={m.role ?? ""}
               onValueChange={(role) => changeRoleMutate({ sub: m.sub, role })}
@@ -427,14 +448,15 @@ function Members({ org, roles, members, isLoading, err, mayOwn, orgProjects, man
                 <SelectValue placeholder="Set role" />
               </SelectTrigger>
               <SelectContent>
-                {roleNames.map((r) => (
+                {withSelected(roleNames, m.role).map((r) => (
                   <SelectItem key={r} value={r}>
                     {roleLabel(r)}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
-          )
+            {m.role === BASIC && <p className="mt-1 text-xs text-muted-foreground">{BASIC_HINT}</p>}
+          </>)
         },
       },
       {
@@ -561,24 +583,26 @@ function Members({ org, roles, members, isLoading, err, mayOwn, orgProjects, man
         description={org?.name ? `People in the ${org.name} organization.` : "People in this organization."}
         actions={
           <>
-            <Button size="sm" variant="outline" onClick={() => setInviteOpen(true)} disabled={!org}>
+            {!outside && <Button size="sm" variant="outline" onClick={() => setInviteOpen(true)} disabled={!org}>
               <Mail className="size-4" /> Invite by email
-            </Button>
-            <Button
+            </Button>}
+            {holds(org?.currentUserPermissions, "organization:manage_members") && <Button
               size="sm"
               onClick={() => {
                 setAddProjects(pid ? [pid] : [])
                 setAddOpen(true)
               }}
-              disabled={!org}
             >
               <UserPlus className="size-4" /> Invite to organization
-            </Button>
+            </Button>}
           </>
         }
       />
 
-      {!isLoading && !err && !members?.length ? (
+      {refused(err) ? (
+        <EmptyState icon={Users} title="You do not see the members of this organization"
+          hint="Your role in it does not include them. Ask somebody who manages the members if you need to." />
+      ) : !isLoading && !err && !members?.length ? (
         <EmptyState icon={Users} title="No members" hint="Invite teammates to collaborate on this project." />
       ) : (
         <DataTable
@@ -644,7 +668,7 @@ function Members({ org, roles, members, isLoading, err, mayOwn, orgProjects, man
       ) : null}
 
       {/* Project members — membership of THIS project only. */}
-      <div className="mt-8">
+      {!outside && <div className="mt-8">
         <div className="mb-3 flex items-end justify-between gap-4">
           <div>
             <h2 className="font-display text-lg font-semibold">Project members</h2>
@@ -675,10 +699,10 @@ function Members({ org, roles, members, isLoading, err, mayOwn, orgProjects, man
             getRowId={(m) => m.sub}
           />
         )}
-      </div>
+      </div>}
 
       {/* Pending invitations of this project: what "Invite by email" made and nobody has accepted yet. */}
-      <div className="mt-8" data-testid="pending-invites">
+      {!outside && <div className="mt-8" data-testid="pending-invites">
         <div className="mb-3">
           <h2 className="font-display text-lg font-semibold">Pending invitations</h2>
           <p className="text-sm text-muted-foreground">
@@ -723,7 +747,7 @@ function Members({ org, roles, members, isLoading, err, mayOwn, orgProjects, man
             </Table>
           </div>
         )}
-      </div>
+      </div>}
 
       {/* Invite by email (project invite — works for people without an account yet). */}
       <Dialog open={inviteOpen} onOpenChange={closeInvite}>
@@ -803,7 +827,7 @@ function Members({ org, roles, members, isLoading, err, mayOwn, orgProjects, man
           <DialogHeader>
             <DialogTitle>Invite to organization</DialogTitle>
             <DialogDescription>
-              Invite someone to this organization with a role and the projects you tick. They join when they accept,
+              Invite someone to this organization with a role{addRole === BASIC ? "" : " and the projects you tick"}. They join when they accept,
               signed in with this email address, which their account must have verified. The invite expires in 7 days.
             </DialogDescription>
           </DialogHeader>
@@ -834,7 +858,7 @@ function Members({ org, roles, members, isLoading, err, mayOwn, orgProjects, man
                 <Label className="mb-1.5 block" htmlFor="add-member-role">Role</Label>
                 <Select value={addRole} onValueChange={setAddRole}>
                   <SelectTrigger id="add-member-role" className="w-full">
-                    <SelectValue />
+                    <SelectValue placeholder="Pick a role" />
                   </SelectTrigger>
                   <SelectContent>
                     {roleNames.map((r) => (
@@ -844,8 +868,18 @@ function Members({ org, roles, members, isLoading, err, mayOwn, orgProjects, man
                     ))}
                   </SelectContent>
                 </Select>
+                {!addRole && (
+                  <p role="status" className="mt-1.5 text-sm text-warning-text">
+                    The role {roleLabel(pickedRole)} can no longer be given. Pick another one.
+                  </p>
+                )}
+                {addRole === BASIC && (
+                  <p role="status" className="mt-1.5 text-sm text-muted-foreground">
+                    {BASIC_HINT} After they have accepted, give it on this page under Access.
+                  </p>
+                )}
               </div>
-              <fieldset>
+              {addRole !== BASIC && <fieldset>
                 <legend className="mb-1.5 text-sm font-medium">Projects</legend>
                 {orgProjects.map((p) => (
                   <label key={p.id} className="flex items-center gap-2 py-1 text-sm">
@@ -861,7 +895,7 @@ function Members({ org, roles, members, isLoading, err, mayOwn, orgProjects, man
                 <p className="mt-1 text-xs text-muted-foreground">
                   {addProjects.length ? "They join the projects ticked." : "No project ticked: they join the organization only."}
                 </p>
-              </fieldset>
+              </fieldset>}
             </div>
           )}
           <DialogFooter>
@@ -875,7 +909,7 @@ function Members({ org, roles, members, isLoading, err, mayOwn, orgProjects, man
                 <Button variant="outline" onClick={() => closeAdd(false)}>
                   Cancel
                 </Button>
-                <Button onClick={() => addMember.mutate()} disabled={!addEmail.trim() || addMember.isPending}>
+                <Button onClick={() => addMember.mutate()} disabled={!addEmail.trim() || !addRole || addMember.isPending}>
                   {addMember.isPending ? "Inviting…" : "Send invite"}
                 </Button>
               </>

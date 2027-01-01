@@ -585,6 +585,19 @@ and that is where `Strict-Transport-Security` belongs: for example
 `nginx.ingress.kubernetes.io/hsts` on ingress-nginx, or a `headers` middleware with `stsSeconds`
 on Traefik, through `ui.ingress.annotations` / `admin.ingress.annotations`.
 
+### Access management
+
+In the operator console, open **System → Configuration → Access management**. Both switches are off on new and upgraded sites.
+
+- **Access grants and groups** enables new access grants, groups and `Basic` organization memberships. Turning it off stops new grants without revoking existing ones. Existing `Basic` memberships and unchanged SSO role mappings still work. Enable this switch only after **every API replica** runs 0.20.
+- **Workload identity** lets [pods and GitHub Actions workflows act as a service account](api.md#workload-identity) without a stored key. Enable it only after **every API replica** runs 0.20: an older one refuses the tokens. The API's public HTTPS address must be reachable from the customer clusters or GitHub runners using it. Set `api.selfUrls.api` to that address: when it is empty, the console uses the API host used by the browser. For GitHub rules, allow outbound HTTPS from the API replicas to `token.actions.githubusercontent.com` for signing keys. Turning the switch off stops exchanges immediately; it does not revoke tokens already issued.
+
+#### Going back to 0.19
+
+If access grants were ever enabled, stop **every API replica**, run [`deploy/scripts/before-0.19-remove-basic.sql`](../deploy/scripts/before-0.19-remove-basic.sql) against the portal database with `psql -v ON_ERROR_STOP=1 -f deploy/scripts/before-0.19-remove-basic.sql`, then start the old version. Do not skip this step: 0.19 would otherwise show `Basic` members the billing profile and include them in new projects that do not name members.
+
+The script removes `Basic` memberships, their grants and group memberships, and `Basic` invitations in one transaction. It prints counts and is safe to rerun. It does not remove the custom role `BASIC` or its members. If you need SSO auto-provisioning on 0.19, replace any `Basic` mappings with suitable roles before downgrading; 0.19 does not recognize `Basic`. Invite removed members again when appropriate.
+
 ### Feature set
 
 The available feature set is a fixed list in code (`internal/platform/feature`:

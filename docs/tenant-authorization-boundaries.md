@@ -1,8 +1,8 @@
-# Tenant authorization: order reads, role assignment and private sandbox traffic
+# Tenant authorization: order reads, roles, access grants and private sandbox traffic
 
-These corrections enforce existing tenant boundaries. They do not enable mail,
-snapshot lifecycle, registry deletion, worker rotation or any other held feature.
-They introduce no schema, dependency, credential or external service.
+These checks enforce tenant boundaries. The permission decision reads stored
+access grants. Only [grant management](api.md#access-grants) and adding a person
+to an [organization group](auth.md#groups) can give access.
 
 ## C1 — Actors and protected data
 
@@ -108,6 +108,54 @@ ordinary invitation success, authorized custom-role success, denied POWER/wildca
 role assignment, no row after denial, and invalid role/body refusal. This deliberately
 uses the same role-management authority as changing an existing member's role;
 it does not claim atomicity with a separate concurrent role-definition editor.
+
+### Access grants
+
+A direct or group grant adds cloud permissions, not project membership. For
+example, a `MEMBER` outside a project with a `read` grant can read its resources
+but cannot manage them. The wildcard in the organization role still applies
+only in projects the person could already see. A `manage` grant adds changes;
+`full` also adds API credential access. A grant for one server applies only to
+that server: `read` allows viewing and `operate` also allows start, stop and restart.
+
+Only the [shared server routes](api.md#shared-servers) count a server grant. Project
+lists, search, counts, events, members and cloud routes treat the person as if
+that grant did not exist. The shared view contains status, addresses, size, names
+and the access level and end time, never the resource document, credentials,
+metrics, volumes or a console pass. A read-only refusal names no project.
+
+Grants bind to the server row, not a VM number or name. Grant creation locks
+that row after the project and checks ownership again. Retirement removes the
+grants in the same transaction, including inventory and bulk retirement. A new
+server with the same name or number does not inherit them.
+
+Only the current membership in the project's organization counts. A grant
+stops at its end time. A provider group entry stops counting seven days after
+sign-in. Project tokens and service accounts never use these grants.
+
+A grant at a project or its organization puts the project in the person's list
+and opens its details, services, locations, public networks, price preview and
+event stream, besides the cloud routes of its level. A grant for one server
+opens none of these. An open event stream ends at the next membership check
+after the grant ends.
+
+A grant alone cannot reveal a project on a membership check or an invitation,
+settings, member, billing, affiliate, Vault, project token or service account
+route. Those checks still return 404 for a hidden project. Personal sandbox API
+keys and registry tokens are made and used only on rights held without a grant,
+so none starts to work under a later grant. On a cloud request that needs more
+than the grant provides, the 403 details can show `roleIn: "grant"` and the
+level. An access read that fails returns 503.
+
+`test/integration/testdata/grant_routes.txt` lists what each level gets on every
+route that names a project. A new route fails the test until it has its line.
+
+Giving access requires member management and every permission being given,
+all held without grants. Giving server power requires read and manage. Giving
+access across an organization also requires visibility of all its projects.
+Adding a person to a group asks the same for every grant of the group that has
+not ended. The check and the change hold the organization lock, which every
+writer of a grant takes, so a new grant cannot pass an addition.
 
 ### Private traffic
 

@@ -48,6 +48,7 @@ type authzFixture struct {
 	projH      *project.Handler
 	invites    *projectinvite.Handler
 	router     chi.Router
+	session    httpx.RequestContext // how do signs its callers in
 }
 
 func newAuthzFixture(t *testing.T) *authzFixture {
@@ -115,8 +116,18 @@ func (f *authzFixture) org(name string, members map[string]string) string {
 
 func (f *authzFixture) do(sub, method, path, body string) (int, string) {
 	f.t.Helper()
-	return f.doRC(&httpx.RequestContext{Sub: sub}, method, path, body)
+	rc := f.session
+	rc.Sub = sub
+	return f.doRC(&rc, method, path, body)
 }
+
+// closeOnFlush ends an event stream as soon as it is open.
+type closeOnFlush struct {
+	*httptest.ResponseRecorder
+	end context.CancelFunc
+}
+
+func (w closeOnFlush) Flush() { w.ResponseRecorder.Flush(); w.end() }
 
 // doRC is do with the whole request context: how the caller signed in.
 func (f *authzFixture) doRC(rc *httpx.RequestContext, method, path, body string) (int, string) {
@@ -124,7 +135,13 @@ func (f *authzFixture) doRC(rc *httpx.RequestContext, method, path, body string)
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req = req.WithContext(httpx.WithRC(req.Context(), rc))
 	w := httptest.NewRecorder()
-	f.router.ServeHTTP(w, req)
+	if strings.HasPrefix(path, "/events/") {
+		ctx, end := context.WithCancel(req.Context())
+		defer end()
+		f.router.ServeHTTP(closeOnFlush{w, end}, req.WithContext(ctx))
+	} else {
+		f.router.ServeHTTP(w, req)
+	}
 	return w.Code, w.Body.String()
 }
 

@@ -123,6 +123,19 @@
             "id.token.claim": "false",
             "userinfo.token.claim": "false"
           }
+        },
+        {
+          "name": "idp_groups_alias",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "idp_groups_alias",
+            "claim.name": "idp_groups_alias",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
         }
       ]
     }
@@ -460,6 +473,7 @@
     }
   ],
   "userProfile": {
+    "unmanagedAttributePolicy": "ADMIN_VIEW",
     "attributes": [
       {
         "name": "username",
@@ -627,6 +641,15 @@
           "edit": [
             "admin"
           ]
+        },
+        "multivalued": false
+      },
+      {
+        "name": "idp_groups_alias",
+        "displayName": "IdP groups source",
+        "permissions": {
+          "view": ["admin"],
+          "edit": ["admin"]
         },
         "multivalued": false
       }

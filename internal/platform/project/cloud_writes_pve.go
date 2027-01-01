@@ -1908,36 +1908,29 @@ func (h *Handler) pveArchiveServerVolumes(ctx context.Context, es *externalservi
 
 // --- actions ---
 
-// pveAction handles POST /cloud/{id}/action for proxmox resources. Returns true
-// when the action was handled (the caller falls through to 400 otherwise).
-func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, action string, data map[string]any) bool {
-	client := r.Context()
-	r = r.WithContext(context.WithoutCancel(client)) // see pveCreate
-	ctx := r.Context()
+// pveAdmit returns the context holding the rebuild admission locks. Always defer release,
+// even on refusal: the restore check runs while those locks are held.
+func (h *Handler) pveAdmit(ctx context.Context, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, action string, data map[string]any) (context.Context, func(), error) {
+	release := func() {}
 	if cr.PendingCreate() {
-		h.fail(w, pendingServerErr(cr, false))
-		return true
+		return ctx, release, pendingServerErr(cr, false)
 	}
 	if cr.Type == cloud.TypeLoadBalancer {
-		return h.pveLoadBalancerAction(w, r, u, proj, es, cr, action, data)
+		return ctx, release, nil
 	}
 	if !lbStopWhileDisabled(proj, cr, action, data) {
 		if herr := h.pveApplianceGuard(ctx, es, proj, cr); herr != nil {
-			h.fail(w, herr)
-			return true
+			return ctx, release, herr
 		}
 	}
-	action = cloudActionName(action, data)
 	if herr := h.appGuard(ctx, es, proj, cr, action); herr != nil {
-		h.fail(w, herr)
-		return true
+		return ctx, release, herr
 	}
 	if (cr.Type == cloud.TypeServer || cr.Type == cloud.TypeVolume) && !isRebuildRead(action) {
 		vms := h.rebuildVMs(ctx, cr, strAny(data["serverId"]))
 		if cr.Type == cloud.TypeServer && isQuickAction(action) {
 			if err := h.refuseRebuildVM(ctx, proj.ID, es.ID, vms...); err != nil {
-				h.fail(w, err)
-				return true
+				return ctx, release, err
 			}
 		} else {
 			admit := h.admitRebuild
@@ -1947,13 +1940,11 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 					return h.admitRebuildWait(ctx, 0, projectID, serviceID, vms...)
 				}
 			}
-			work, release, err := admit(ctx, proj.ID, es.ID, vms...)
+			work, unlock, err := admit(ctx, proj.ID, es.ID, vms...)
 			if err != nil {
-				h.fail(w, err)
-				return true
+				return ctx, release, err
 			}
-			defer release()
-			ctx, r = work, r.WithContext(work)
+			ctx, release = work, unlock
 		}
 	}
 	switch action {
@@ -1961,7 +1952,6 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 		"ADD_SECURITY_GROUP", "REMOVE_SECURITY_GROUP":
 		if cr.Type == cloud.TypeServer {
 			ctx = pve.WithGatewayRow(ctx, cr)
-			r = r.WithContext(ctx)
 		}
 	}
 	// A group edit or a start (including through HA) must not race restore recovery.
@@ -1969,16 +1959,72 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 	case "ADD_SECURITY_GROUP", "REMOVE_SECURITY_GROUP", "START", "REBOOT", "SOFTREBOOT", "REBOOT_SOFT", "HARDREBOOT", "REBOOT_HARD", "BOOT_FROM_MEDIA", "ENABLE_PROTECTION", "DISABLE_PROTECTION":
 		if cr.Type == cloud.TypeServer {
 			if pending, err := h.cloud.PendingVolumeRestore(ctx, cr); err != nil {
-				h.fail(w, err)
-				return true
+				return ctx, release, err
 			} else if pending != nil && pending.End == cloud.RestoreLostDisks {
-				h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "The last restore of this server failed and its disks are gone. Restore a backup again, or delete the server"))
-				return true
+				return ctx, release, httpx.NewError(http.StatusConflict, http.StatusConflict, "The last restore of this server failed and its disks are gone. Restore a backup again, or delete the server")
 			} else if pending != nil {
-				h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "This server's backup restore is not settled. Try again in a few minutes"))
-				return true
+				return ctx, release, httpx.NewError(http.StatusConflict, http.StatusConflict, "This server's backup restore is not settled. Try again in a few minutes")
 			}
 		}
+	}
+	return ctx, release, nil
+}
+
+func (h *Handler) pvePower(ctx context.Context, ps *pve.Service, u *user.User, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, action string) error {
+	up, err := ps.PowerAction(ctx, proj.ID, cr.ExternalID, action)
+	if err != nil {
+		return pveVolumeErr(err)
+	}
+	// A new action that Proxmox takes replaces what the last power task left: the row takes this task's digest
+	// (pve.UPID.Digest: a UPID names the node and the PVE user, never shown to the tenant) as its last accepted
+	// task and the old fault goes before the row is refreshed (KeepRowIdentity would otherwise carry the old
+	// fault over). A job of an earlier task writes its fault only while the row still carries that task's
+	// digest (cloud.Repo.SetServerFault), so its late failure cannot land on the row after this action.
+	task := up.Digest()
+	recordErr := h.cloud.SetPowerTask(ctx, cr.ID, task)
+	if recordErr != nil {
+		slog.Warn("pve power: record the accepted task", "server", cr.ExternalID, "err", recordErr)
+		if action == "STOP" || action == "SHUTOFF" || action == "SHUTDOWN" {
+			return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "The stop could not be recorded. Try again")
+		}
+	} else {
+		cr.PowerTask = task
+	}
+	pve.ClearServerFault(cr.Data)
+	h.pveRefreshServerRow(ctx, ps, proj, cr)
+	h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
+	// The task was accepted: follow it in the background. Without the job store (tools, tests), or when the row
+	// could not take the task (a job would then have its fault dropped as stale), this request waits for the
+	// task, and a timeout keeps its 409.
+	if up != "" && (recordErr != nil || !h.serverPowerQueue(ctx, es, proj, cr.ID, cr.ExternalID, string(up), action)) {
+		fault, ferr := ps.FollowPowerTask(ctx, proj.ID, cr.ExternalID, up, action)
+		if ferr != nil {
+			slog.Warn("pve power: task not followed", "server", cr.ExternalID, "err", ferr)
+		}
+		if fault != "" {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, fault)
+		}
+		h.pveRefreshServerRow(ctx, ps, proj, cr)
+	}
+	return nil
+}
+
+// pveAction handles POST /cloud/{id}/action for proxmox resources. Returns true
+// when the action was handled (the caller falls through to 400 otherwise).
+func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, action string, data map[string]any) bool {
+	client := r.Context()
+	if cr.Type != cloud.TypeLoadBalancer {
+		action = cloudActionName(action, data)
+	}
+	ctx, release, err := h.pveAdmit(context.WithoutCancel(client), proj, es, cr, action, data) // see pveCreate
+	defer release()
+	if err != nil {
+		h.fail(w, err)
+		return true
+	}
+	r = r.WithContext(ctx)
+	if cr.Type == cloud.TypeLoadBalancer {
+		return h.pveLoadBalancerAction(w, r, u, proj, es, cr, action, data)
 	}
 	if cr.Type == cloud.TypeServer && h.pveProtectionAction(w, r, u, proj, es, cr, action) {
 		return true
@@ -2054,43 +2100,9 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 	}
 	switch action {
 	case "START", "STOP", "SHUTOFF", "SHUTDOWN", "REBOOT", "SOFTREBOOT", "REBOOT_SOFT", "HARDREBOOT", "REBOOT_HARD":
-		up, err := ps.PowerAction(ctx, proj.ID, cr.ExternalID, action)
-		if err != nil {
-			h.fail(w, pveVolumeErr(err))
+		if err := h.pvePower(ctx, ps, u, proj, es, cr, action); err != nil {
+			h.fail(w, err)
 			return true
-		}
-		// A new action that Proxmox takes replaces what the last power task left: the row takes this task's digest
-		// (pve.UPID.Digest: a UPID names the node and the PVE user, never shown to the tenant) as its last accepted
-		// task and the old fault goes before the row is refreshed (KeepRowIdentity would otherwise carry the old
-		// fault over). A job of an earlier task writes its fault only while the row still carries that task's
-		// digest (cloud.Repo.SetServerFault), so its late failure cannot land on the row after this action.
-		task := up.Digest()
-		recordErr := h.cloud.SetPowerTask(ctx, cr.ID, task)
-		if recordErr != nil {
-			slog.Warn("pve power: record the accepted task", "server", cr.ExternalID, "err", recordErr)
-			if action == "STOP" || action == "SHUTOFF" || action == "SHUTDOWN" {
-				h.fail(w, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "The stop could not be recorded. Try again"))
-				return true
-			}
-		} else {
-			cr.PowerTask = task
-		}
-		pve.ClearServerFault(cr.Data)
-		h.pveRefreshServerRow(ctx, ps, proj, cr)
-		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
-		// The task was accepted: follow it in the background. Without the job store (tools, tests), or when the row
-		// could not take the task (a job would then have its fault dropped as stale), this request waits for the
-		// task, and a timeout keeps its 409.
-		if up != "" && (recordErr != nil || !h.serverPowerQueue(ctx, es, proj, cr.ID, cr.ExternalID, string(up), action)) {
-			fault, ferr := ps.FollowPowerTask(ctx, proj.ID, cr.ExternalID, up, action)
-			if ferr != nil {
-				slog.Warn("pve power: task not followed", "server", cr.ExternalID, "err", ferr)
-			}
-			if fault != "" {
-				h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, fault))
-				return true
-			}
-			h.pveRefreshServerRow(ctx, ps, proj, cr)
 		}
 		httpx.OK(w, map[string]any{"result": *cr})
 		return true

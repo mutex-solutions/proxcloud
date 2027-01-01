@@ -36,8 +36,28 @@ export type Organization = {
   name?: string
   billingProfileId?: string
   members?: Array<{ sub?: string; roles?: string[]; email?: string }>
+  currentUserRole?: string
+  // What the operator has switched on, for those who cannot read a project's menu (/init). Absent in an older API.
+  access?: { grants: boolean; workloadIdentity: boolean }
+  // An identity provider is set up. Told only to who manages the members.
+  ssoConfigured?: boolean
   // The caller's role patterns in this organization (rbac static roles), e.g. "project:*".
   currentUserPermissions?: string[]
+}
+
+// GET /shared-servers: one server somebody was given access to, without its project. operate = read, start, stop, restart.
+export type SharedServer = {
+  id: string
+  name: string
+  status: string
+  addresses: string[]
+  vcpus: number
+  memoryMB: number
+  diskGB: number
+  projectName: string
+  organizationName: string
+  level: "read" | "operate"
+  expiresAt?: string
 }
 
 export type BillingSummary = {
@@ -689,4 +709,44 @@ export type FunctionDeployment = {
   message?: string
   createdAt?: string
   finishedAt?: string
+}
+
+// What a person or a group may do at one place, until when (GET /project/{id}/grants, GET /organizations/{id}/grants).
+export type AccessGrant = {
+  id: string
+  principal: { type: "user" | "group"; id: string; name: string; email?: string }
+  level: "read" | "manage" | "full" | "operate"
+  /** Absent: the whole organization. */
+  projectId?: string
+  /** One server of the project. */
+  resourceId?: string
+  resourceName?: string
+  expiresAt?: string
+  expired: boolean
+  madeBy: string
+  createdAt: string
+  /** In the list of a project: an organization-wide grant that reaches it. */
+  inherited?: boolean
+}
+// GET /organizations/{id}/groups.
+export type AccessGroup = {
+  id: string
+  name: string
+  /** The identity provider's group that fills this one. */
+  idpGroup?: string
+  memberCount: number
+  grantCount: number
+  madeBy: string
+  createdAt: string
+}
+// GET /organizations/{id}/groups/{groupId}/members.
+export type AccessGroupMember = {
+  sub: string
+  name: string
+  email: string
+  /** Only in a group that the provider fills. */
+  signedInAt?: string
+  lapsed: boolean
+  addedBy: string
+  createdAt: string
 }

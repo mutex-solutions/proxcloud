@@ -192,6 +192,10 @@ func TestProjectTokenLifecycle(t *testing.T) {
 			}
 		}
 	}
+	// The console's start data, with the release in it, is closed to a token in its own project too.
+	for _, tok := range []issued{read, manage, full} {
+		call(tok, "GET", "/init/"+projectID, "", 404)
+	}
 	// A forgotten handler that only asks for visibility must not open, even behind another entry point.
 	rc := &httpx.RequestContext{Sub: "owner", ProjectToken: &httpx.ProjectToken{ProjectID: projectID, Level: "full"}}
 	m, err := f.orgs.FindMember(ctx, orgID, "owner")

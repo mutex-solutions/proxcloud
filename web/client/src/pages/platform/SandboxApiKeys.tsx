@@ -7,7 +7,8 @@ import { toast } from "sonner"
 import { Copy, KeyRound, Plus, Trash2 } from "lucide-react"
 import { DataTable } from "@/components/data-table"
 import { sortableHeader } from "@/components/data-table-headers"
-import { EmptyState } from "@/components/empty-state"
+import { EmptyState, NoKeysOfYourOwn } from "@/components/empty-state"
+import { WhileAllowed } from "@/components/while-allowed"
 import { Button } from "@/components/ui/button"
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
@@ -15,7 +16,7 @@ import {
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { LocationContext } from "@/lib/hooks"
-import { apiFetch, type CloudScope } from "@/lib/api"
+import { apiFetch, refused, retryUnlessRefused, type CloudScope } from "@/lib/api"
 import { config } from "@/lib/config"
 import { copy } from "@/lib/copy"
 import { timeAgo } from "@/lib/format"
@@ -47,6 +48,7 @@ export function ApiKeysTab({ pid, scope, e2b }: { pid: string; scope?: CloudScop
     queryKey: ["sandbox-api-keys", pid, ...(search ? [search] : [])],
     queryFn: () => apiFetch<SandboxApiKey[]>(`/project/${pid}/sandbox-api-keys${search}`),
     enabled: !!pid,
+    retry: retryUnlessRefused,
   })
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["sandbox-api-keys", pid] })
 
@@ -92,9 +94,10 @@ export function ApiKeysTab({ pid, scope, e2b }: { pid: string; scope?: CloudScop
 
   return (
     <div className="grid gap-4">
+      {refused(keys.error) ? <NoKeysOfYourOwn what="API keys" error={keys.error} /> : <>
       <div className="flex items-center justify-between gap-4">
         <p className="text-sm text-muted-foreground">Keys for the E2B-compatible API. They belong to this project and act as you.</p>
-        <Button disabled={!scope} onClick={() => setCreateOpen(true)}><Plus aria-hidden="true" /> New API key</Button>
+        <Button disabled={!scope || !keys.isSuccess} onClick={() => setCreateOpen(true)}><Plus aria-hidden="true" /> New API key</Button>
       </div>
       {keys.data && keys.data.length === 0 ? (
         <EmptyState icon={KeyRound} title="No API keys" hint="Create a key to use the stock E2B SDK with this project." />
@@ -116,7 +119,10 @@ export function ApiKeysTab({ pid, scope, e2b }: { pid: string; scope?: CloudScop
           <p className="text-xs text-muted-foreground">Templates: base, and code-interpreter-v1 for the e2b-code-interpreter SDK, where offered.</p>
         </div>
       </details>
+      </>}
 
+      {/* Outside of the above: a key that was made a moment ago is shown once, whatever the list answers next. */}
+      <WhileAllowed answer={keys} done={!!created}>
       <Dialog open={createOpen} onOpenChange={(o) => !o && closeCreate()}>
         <DialogContent>
           <DialogHeader>
@@ -154,7 +160,9 @@ export function ApiKeysTab({ pid, scope, e2b }: { pid: string; scope?: CloudScop
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      </WhileAllowed>
 
+      <WhileAllowed answer={keys}>
       <Dialog open={!!toRevoke} onOpenChange={(o) => !o && setToRevoke(null)}>
         <DialogContent>
           <DialogHeader>
@@ -171,6 +179,7 @@ export function ApiKeysTab({ pid, scope, e2b }: { pid: string; scope?: CloudScop
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      </WhileAllowed>
     </div>
   )
 }

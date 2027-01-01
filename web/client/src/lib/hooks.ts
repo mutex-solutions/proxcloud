@@ -1,11 +1,13 @@
 import { useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef } from "react"
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, type ReactNode } from "react"
 import { unstable_usePrompt as usePrompt, useLocation, useNavigate, useParams } from "react-router-dom"
 import { toast } from "sonner"
-import { ApiError, apiFetch, apiFetchEnvelope, apiFetchRaw, type CloudScope } from "./api"
+import { holds, useOrg } from "@/pages/org/useOrg"
+import { ApiError, apiFetch, apiFetchEnvelope, apiFetchRaw, refused, retryUnlessRefused, type CloudScope } from "./api"
+import { useAuth } from "./auth"
 import type {
   Bill, BillingSummary, CloudResource, CostInfo, GpuCapacityUsage, Location, Project, ProjectCostResponse, ProjectQuotaUsage,
-  ProjectService,
+  ProjectService, SharedServer,
 } from "./types"
 import { isObjectProvider } from "./types"
 
@@ -44,12 +46,17 @@ export function locationName(place: Place) {
 
 // A page stays visible for existing rows even after the provider stopped offering new ones.
 export function useCanCreate(type: string) {
+  const pid = useProjectId()
+  const manage = useCloudRight(pid, "manage")
   // Check the provider that receives the request, even without a location switch.
-  return !!useCloudProvider(useProjectId())?.resourceTypes?.includes(type)
+  return !!useCloudProvider(pid)?.resourceTypes?.includes(type) && manage
 }
 
 // Radix controls outside a native form report changes through their own callbacks, not a bubbling change event.
 export const DialogEdit = createContext<(() => void) | undefined>(undefined)
+
+// Set by WhileAllowed: the controls of the dialogs inside are off while `shut`, and `why` is shown under them.
+export const DialogGate = createContext<{ shut: boolean; why: ReactNode } | undefined>(undefined)
 
 export function useDialogChange<T>(onChange?: (value: T) => void) {
   const edit = useContext(DialogEdit)
@@ -327,11 +334,20 @@ export function useBillingSummary(pid: string) {
     queryKey: ["billing-summary", pid],
     queryFn: () => apiFetch<BillingSummary>(`/project/${pid}/billing`),
     enabled: !!pid,
+    retry: retryUnlessRefused,
   })
 }
 
 /** Another organization pays for the project, and the caller may not read its billing profile. */
 export const paidElsewhere = (summary?: BillingSummary) => !!summary && summary.hasBillingDetails === undefined
+
+// Balances and payment actions are for somebody whose last answer was the whole summary.
+export const seesBilling = (q: { isSuccess: boolean; data?: BillingSummary }) => q.isSuccess && !paidElsewhere(q.data)
+
+// A project that is not there for this person is a 404, and so is a payer that is not there for the project. Only the
+// text tells them apart; a text that is not known counts as the first.
+export const noPayer = (e: unknown) => e instanceof ApiError && e.status === 404 && e.message === "Billing profile not found"
+export const billingHidden = (e: unknown) => refused(e) && !noPayer(e)
 
 // Curated flavor categories (admin-configured "hardware" groups). The create-server flavor picker
 // shows only flavors that belong to a category, grouped by it — uncategorized flavors are hidden.
@@ -434,8 +450,40 @@ export function useUIMenu(pid: string) {
     queryFn: () =>
       // version: absent when the operator hides it (System -> Platform in the admin console).
       // projectMetrics: only when the operator lets customers scrape project metrics.
-      apiFetch<{ id: string; menu?: UIMenu; features?: Record<string, CloudFeature[]>; version?: string; projectMetrics?: boolean }>(`/init/${pid}`),
+      // access: what the operator has switched on. Absent in an older API: off.
+      apiFetch<{
+        id: string; menu?: UIMenu; features?: Record<string, CloudFeature[]>; version?: string; projectMetrics?: boolean
+        access?: { grants: boolean; workloadIdentity: boolean }; currentUserPermissions?: string[]
+      }>(`/init/${pid}`),
     enabled: !!pid,
+    staleTime: 60_000,
+  })
+}
+
+// Whether the person may read, change, or see the credentials of the project's cloud resources. The API decides; this only
+// hides what it would refuse. No while /init is on its way or its last answer failed, also when an earlier one is kept. An API before 0.20 does not say it there: then it is
+// read off the roles, which know nothing of access that was given to a person or a group.
+export function useCloudRight(pid: string, right: "read" | "manage" | "api_access"): boolean {
+  const sub = useAuth().user?.profile.sub
+  const { data: init, isSuccess } = useUIMenu(pid)
+  const { project } = useProject(pid)
+  const { org } = useOrg(pid)
+  if (!isSuccess) return false
+  const key = `project:cloud_resource:${right}`
+  if (init.currentUserPermissions) return init.currentUserPermissions.includes(key)
+  return !!project?.memberships?.some((m) => m.sub === sub && m.role === "OWNER") || holds(org?.currentUserPermissions, key)
+}
+
+// The servers somebody was given access to one by one, outside of any project. An API without them answers 404: none.
+export function useSharedServers(enabled: boolean) {
+  return useQuery({
+    queryKey: ["shared-servers"],
+    queryFn: () => apiFetch<SharedServer[]>("/shared-servers").catch((e: unknown) => {
+      if (e instanceof ApiError && e.status === 404) return []
+      throw e
+    }),
+    enabled,
+    retry: false,
     staleTime: 60_000,
   })
 }

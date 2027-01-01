@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/access"
+	"github.com/mutex-solutions/proxcloud/internal/platform/platformconfig"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -17,6 +19,7 @@ type Repo struct {
 	projects *pgdoc.Store
 	roles    *pgdoc.Store
 	invites  *pgdoc.Store
+	access   *access.Store
 	// The sso package's stores (it imports this one), for DeleteOrganization.
 	ssoProviders *pgdoc.Store
 	ssoDomains   *pgdoc.Store
@@ -25,6 +28,8 @@ type Repo struct {
 	accessTokens   *pgdoc.Store
 	sandboxKeys    *pgdoc.Store
 	registryTokens *pgdoc.Store
+
+	accessSwitches func(context.Context) (platformconfig.Access, error)
 
 	tablesMu sync.Mutex
 	tablesOK bool
@@ -37,6 +42,7 @@ func NewRepo(db *pgdoc.DB) *Repo {
 		projects: db.C("project"),
 		roles:    db.C("roleDefinition"),
 		invites:  db.C("organizationInvite"),
+		access:   access.NewStore(db),
 
 		ssoProviders: db.C("org_identity_provider"),
 		ssoDomains:   db.C("org_sso_domain"),
@@ -48,14 +54,23 @@ func NewRepo(db *pgdoc.DB) *Repo {
 	}
 }
 
+func (r *Repo) Access() *access.Store { return r.access }
+
 // tables are the tables a transaction of this package may touch: they must exist before it starts (ensureTables).
 func (r *Repo) tables() []*pgdoc.Store {
+	return append(r.orgTables(), r.access.Tables()...)
+}
+
+func (r *Repo) orgTables() []*pgdoc.Store {
 	return []*pgdoc.Store{r.orgs, r.members, r.projects, r.roles, r.invites, r.ssoProviders, r.ssoDomains, r.ssoRetired,
 		r.accessTokens, r.sandboxKeys, r.registryTokens}
 }
 
 func (r *Repo) EnsureIndexes(ctx context.Context) error {
-	for _, s := range r.tables() {
+	if err := r.access.EnsureIndexes(ctx); err != nil {
+		return err
+	}
+	for _, s := range r.orgTables() {
 		if err := s.Ensure(ctx); err != nil {
 			return err
 		}
@@ -154,7 +169,7 @@ func (r *Repo) DeleteOrganization(ctx context.Context, id string) (projects int6
 		if projects > 0 {
 			return ErrHasProjects
 		}
-		configured, err := r.ssoProviders.Exists(ctx, pgdoc.M{"organizationId": id, "protocol": pgdoc.M{"$gt": ""}})
+		configured, err := r.ssoConfigured(ctx, id)
 		if err != nil {
 			return err
 		}
@@ -179,10 +194,18 @@ func (r *Repo) DeleteOrganization(ctx context.Context, id string) (projects int6
 				return err
 			}
 		}
+		if err := r.access.DropOrganization(ctx, id); err != nil {
+			return err
+		}
 		_, err = r.orgs.DeleteByID(ctx, id)
 		return err
 	})
 	return projects, err
+}
+
+// ssoConfigured reports whether the organization has an identity provider that is more than a draft (sso.Provider.Configured).
+func (r *Repo) ssoConfigured(ctx context.Context, id string) (bool, error) {
+	return r.ssoProviders.Exists(ctx, pgdoc.M{"organizationId": id, "protocol": pgdoc.M{"$gt": ""}})
 }
 
 // ProjectPaidBy names one live project this billing profile pays for, "" when there is none: its own profile, or with none of its

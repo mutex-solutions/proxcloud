@@ -18,9 +18,11 @@ package sso
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // Provider is a document in org_identity_provider, one per organization. A document without a
@@ -141,6 +143,24 @@ func (r *Repo) findProvider(ctx context.Context, filter pgdoc.M) (*Provider, err
 		return nil, err
 	}
 	return &p, nil
+}
+
+// ProviderAliasForMapping returns the configured, non-retired alias under the caller's organization lock.
+func (r *Repo) ProviderAliasForMapping(ctx context.Context, orgID string) (string, error) {
+	p, err := r.ProviderForOrg(ctx, orgID)
+	if err != nil {
+		return "", httpx.AccessUnchecked(err)
+	}
+	if p != nil && p.Configured() {
+		retired, err := r.aliasRetired(ctx, p.Alias)
+		if err != nil {
+			return "", httpx.AccessUnchecked(err)
+		}
+		if !retired {
+			return p.Alias, nil
+		}
+	}
+	return "", httpx.NewError(http.StatusConflict, http.StatusConflict, "Configure an identity provider before mapping a group")
 }
 
 // AllProviders lists every provider, drafts included.

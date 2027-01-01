@@ -22,7 +22,8 @@ import { Switch } from "@/components/ui/switch"
 import { ApiError, apiFetch } from "@/lib/api"
 import { roleLabel } from "@/lib/format"
 import { useProjectId, useProjects } from "@/lib/hooks"
-import { useOrg } from "./useOrg"
+import { BASIC, offeredRoles, withSelected } from "./access"
+import { useAccess, useOrg } from "./useOrg"
 import type { OrgRole } from "./RolesPage"
 
 type DomainClaim = {
@@ -66,7 +67,7 @@ type Member = { sub: string; role: string; email?: string; guest?: { homeTenantI
 
 // Only roles the server would accept: anything able to manage members or roles is refused.
 function grantable(r: OrgRole) {
-  if (r.builtIn) return r.name === "MEMBER"
+  if (r.builtIn) return r.name === "MEMBER" || r.name === BASIC
   return !r.expandedPermissions.some((p) => p === "organization:manage_members" || p === "organization:manage_roles")
 }
 
@@ -162,7 +163,8 @@ function DomainsCard({ orgId, domains }: { orgId: string; domains: DomainClaim[]
   )
 }
 
-function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
+// grants: whether the operator lets access be given, and with it the role Basic.
+function ProviderForm({ orgId, cfg, grants }: { orgId: string; cfg: SsoConfig; grants?: boolean }) {
   const qc = useQueryClient()
   const [protocol, setProtocol] = useState<"oidc" | "saml">(cfg.protocol ?? "oidc")
   const [discoveryUrl, setDiscoveryUrl] = useState(cfg.discoveryUrl ?? "")
@@ -193,12 +195,15 @@ function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
   })
   const { data: allProjects } = useProjects()
   const orgProjects = useMemo(() => (allProjects ?? []).filter((p) => p.organizationId === orgId), [allProjects, orgId])
-  const roleNames = useMemo(() => (roles ?? []).filter(grantable).map((r) => r.name), [roles])
+  const roleNames = useMemo(() => offeredRoles(roles ?? [], grants).filter(grantable).map((r) => r.name), [roles, grants])
   const owners = useMemo(() => (members ?? []).filter((m) => m.role === "OWNER" && !m.guest), [members])
   const guestCount = (members ?? []).filter((m) => m.guest).length
   const needsMembers = cfg.guestsPossible && !members
 
-  const refresh = () => qc.invalidateQueries({ queryKey: ["org-sso", orgId] })
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: ["organizations"] }) // they say whether a provider is set up
+    return qc.invalidateQueries({ queryKey: ["org-sso", orgId] })
+  }
   const save = useMutation({
     mutationFn: () =>
       apiFetch(`/organizations/${orgId}/sso`, {
@@ -368,7 +373,7 @@ function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
             <Select value={defaultRole} onValueChange={setDefaultRole}>
               <SelectTrigger id="sso-role"><SelectValue /></SelectTrigger>
               <SelectContent>
-                {roleNames.map((r) => <SelectItem key={r} value={r}>{roleLabel(r)}</SelectItem>)}
+                {withSelected(roleNames, defaultRole).map((r) => <SelectItem key={r} value={r}>{roleLabel(r)}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>
@@ -390,7 +395,7 @@ function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
               <Select value={role} onValueChange={(v) => setGroupRows(groupRows.map((row, j) => (j === i ? [row[0], v] : row)))}>
                 <SelectTrigger className="w-48" aria-label="Role for this group"><SelectValue placeholder="Role" /></SelectTrigger>
                 <SelectContent>
-                  {roleNames.map((r) => <SelectItem key={r} value={r}>{roleLabel(r)}</SelectItem>)}
+                  {withSelected(roleNames, role).map((r) => <SelectItem key={r} value={r}>{roleLabel(r)}</SelectItem>)}
                 </SelectContent>
               </Select>
               <Button
@@ -496,6 +501,7 @@ function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
 export default function SsoPage() {
   const pid = useProjectId()
   const { org, isLoading: orgLoading, error: orgError } = useOrg(pid)
+  const access = useAccess(pid, org)
   const { data: cfg, isLoading, error: cfgError } = useQuery({
     queryKey: ["org-sso", org?.id],
     queryFn: () => apiFetch<SsoConfig>(`/organizations/${org?.id}/sso`),
@@ -527,7 +533,7 @@ export default function SsoPage() {
             </Alert>
           )}
           <DomainsCard orgId={org.id} domains={cfg.domains} />
-          <ProviderForm key={cfg.alias} orgId={org.id} cfg={cfg} />
+          <ProviderForm key={cfg.alias} orgId={org.id} cfg={cfg} grants={access?.grants} />
         </>
       )}
     </div>

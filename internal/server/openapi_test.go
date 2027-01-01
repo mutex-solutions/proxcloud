@@ -990,6 +990,13 @@ func TestOpenAPIOrgAndProjectInviteOperations(t *testing.T) {
 	cases := []opCase{
 		{method: "GET", path: "/api/v1/organizations/{id}/audit", status: "200", kind: "list", dataRef: "#/components/schemas/AuditEvent", pagingRef: "#/components/schemas/Paging", query: []string{"limit", "after", "before", "resourceType", "action", "outcome", "search", "from", "to"}},
 		{method: "GET", path: "/api/v1/organizations/{id}/audit/export", status: "200", kind: "audit-export", query: []string{"resourceType", "action", "outcome", "search", "from", "to", "format"}},
+		{method: "GET", path: "/api/v1/organizations/{id}/groups", status: "200", kind: "list", dataRef: "#/components/schemas/AccessGroup", pagingRef: "#/components/schemas/OffsetPaging", query: []string{"limit", "offset"}},
+		{method: "POST", path: "/api/v1/organizations/{id}/groups", status: "200", kind: "data", dataRef: "#/components/schemas/AccessGroup", bodyProps: []string{"name", "idpGroup"}, bodyRequired: []string{"name"}},
+		{method: "PATCH", path: "/api/v1/organizations/{id}/groups/{groupId}", status: "200", kind: "data", dataRef: "#/components/schemas/AccessGroup", bodyProps: []string{"name", "idpGroup"}},
+		{method: "DELETE", path: "/api/v1/organizations/{id}/groups/{groupId}", status: "200", kind: "empty-envelope"},
+		{method: "GET", path: "/api/v1/organizations/{id}/groups/{groupId}/members", status: "200", kind: "list", dataRef: "#/components/schemas/AccessGroupMember", pagingRef: "#/components/schemas/OffsetPaging", query: []string{"limit", "offset"}},
+		{method: "POST", path: "/api/v1/organizations/{id}/groups/{groupId}/members", status: "200", kind: "data", dataRef: "#/components/schemas/AccessGroupMember", bodyProps: []string{"sub"}, bodyRequired: []string{"sub"}},
+		{method: "DELETE", path: "/api/v1/organizations/{id}/groups/{groupId}/members/{sub}", status: "200", kind: "empty-envelope"},
 		{method: "GET", path: "/api/v1/organizations/{id}/roles", status: "200", kind: "list", dataRef: "#/components/schemas/OrganizationRole", pagingRef: "#/components/schemas/OffsetPaging", query: []string{"limit", "offset"}},
 		{method: "POST", path: "/api/v1/organizations/{id}/roles", status: "200", kind: "data", dataRef: "#/components/schemas/OrganizationRole", bodyProps: []string{"name", "description", "permissions"}, bodyRequired: []string{"name", "permissions"}},
 		{method: "GET", path: "/api/v1/organizations/{id}/roles/permissions", status: "200", kind: "list", dataRef: "#/components/schemas/OrganizationPermission", pagingRef: "#/components/schemas/OffsetPaging", query: []string{"limit", "offset"}},
@@ -1011,8 +1018,8 @@ func TestOpenAPIOrgAndProjectInviteOperations(t *testing.T) {
 		{method: "DELETE", path: "/api/v1/project-invites/project/{projectId}/{inviteId}", status: "200", kind: "empty-envelope"},
 		{method: "GET", path: "/api/v1/project-invites/{token}", status: "200", kind: "invite-lookup"},
 	}
-	if len(cases) != 22 {
-		t.Fatalf("operation table = %d, want 22", len(cases))
+	if len(cases) != 29 {
+		t.Fatalf("operation table = %d, want 29", len(cases))
 	}
 	for _, tc := range cases {
 		pathItem, ok := paths[tc.path].(map[string]any)
@@ -1169,6 +1176,7 @@ func TestOpenAPIOrgAndProjectInviteOperations(t *testing.T) {
 	// No generic success reference remains under the covered organization and project-invite sub-families.
 	for p, raw := range paths {
 		if !(strings.HasPrefix(p, "/api/v1/organizations/{id}/audit") || strings.HasPrefix(p, "/api/v1/organizations/{id}/roles") ||
+			strings.HasPrefix(p, "/api/v1/organizations/{id}/groups") ||
 			strings.HasPrefix(p, "/api/v1/organizations/{id}/sso") || strings.HasPrefix(p, "/api/v1/project-invites/")) {
 			continue
 		}

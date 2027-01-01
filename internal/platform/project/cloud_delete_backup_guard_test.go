@@ -1270,6 +1270,8 @@ func p8FakeDB(t *testing.T, log *p8DeleteLog, dataVolume, keepVolume bool, audit
 					}
 					log.add("SQL DELETE " + row)
 					tag = "DELETE 1"
+				case strings.HasPrefix(sql, `DELETE FROM "access_grants"`) && strings.Contains(sql, "'{server-row}'"):
+					tag = "DELETE 0"
 				case strings.HasPrefix(sql, `DELETE FROM "server_egress_policies"`):
 					log.add("SQL DELETE server egress policy")
 					tag = "DELETE 0"

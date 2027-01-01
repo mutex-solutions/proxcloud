@@ -56,9 +56,26 @@ func TestSignInExpiry(t *testing.T) {
 	a, request := signInRealm(t)
 	end := time.Now().Add(12 * time.Minute).Truncate(time.Second)
 	issued := time.Now().Truncate(time.Second)
-	r := request(fmt.Sprintf(`"sub":"user","iat":%d,"exp":%d`, issued.Unix(), end.Unix()))
-	if rc, ok := a.authenticate(r); !ok || !rc.SignInExpiry.Equal(end) || !rc.SignInIssuedAt.Equal(issued) {
-		t.Fatalf("signed in %v, %+v", ok, rc)
+	var r *http.Request
+	for _, tc := range []struct {
+		name, claim string
+		want        time.Time
+		groupsAlias string
+	}{
+		{"present", fmt.Sprintf(`,"auth_time":%d,"idp_groups_alias":"org-1"`, issued.Add(-time.Hour).Unix()), issued.Add(-time.Hour), "org-1"},
+		{"absent", "", time.Time{}, ""},
+		{"malformed", `,"auth_time":"123","idp_groups_alias":["org-1"]`, time.Time{}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r = request(fmt.Sprintf(`"sub":"user","iat":%d,"exp":%d%s`, issued.Unix(), end.Unix(), tc.claim))
+			rc, ok := a.authenticate(r)
+			if !ok || !rc.SignInExpiry.Equal(end) || !rc.SignInIssuedAt.Equal(issued) || !rc.AuthTime.Equal(tc.want) {
+				t.Fatalf("unexpected token times: accepted=%v, context=%+v", ok, rc)
+			}
+			if rc.IdPGroupsAlias != tc.groupsAlias {
+				t.Fatalf("groups alias = %q, want %q", rc.IdPGroupsAlias, tc.groupsAlias)
+			}
+		})
 	}
 	// An open stream asks with the same request: the token is good until the guard refuses the session.
 	if !a.Accepts(r) {

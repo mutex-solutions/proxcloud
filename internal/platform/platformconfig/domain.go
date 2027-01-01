@@ -23,6 +23,12 @@ type Branding struct {
 	ShowVersion *bool `json:"showVersion,omitempty"`
 }
 
+// Access holds the site-wide access management switches. Both default to off.
+type Access struct {
+	Grants           bool `json:"grants"`
+	WorkloadIdentity bool `json:"workloadIdentity"`
+}
+
 // DateFormat is the platform date-format config.
 type DateFormat struct {
 	DateFormat string `json:"dateFormat,omitempty"`
@@ -67,6 +73,7 @@ type PlatformConfiguration struct {
 	// hides from every tenant: /init drops them from the menu, so the client nav and create
 	// pages disappear. The providers keep syncing; this is a display switch only.
 	HiddenServices []string   `json:"hiddenServices,omitempty"`
+	Access         *Access    `json:"access,omitempty"`
 	CreatedAt      *time.Time `json:"createdAt,omitempty"`
 	UpdatedAt      *time.Time `json:"updatedAt,omitempty"`
 }

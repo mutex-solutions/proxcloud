@@ -228,7 +228,8 @@
      "currentUserRole": {"type": "string", "description": "A built-in role name or a custom role name of the organization."},
      "projectCount": {"type": "integer", "minimum": 0},
      "memberCount": {"type": "integer", "minimum": 0},
-     "currentUserPermissions": {"type": "array", "items": {"type": "string"}}
+     "currentUserPermissions": {"type": "array", "items": {"type": "string"}},
+     "ssoConfigured": {"type": "boolean", "description": "True when the organization has set up an identity provider and the caller holds organization:manage_members, otherwise absent."}
     }
    },
    "OrganizationMember": {
@@ -316,6 +317,32 @@
      "createdAt": {"type": "string", "format": "date-time"},
      "updatedAt": {"type": "string", "format": "date-time"},
      "builtIn": {"type": "boolean"}
+    }
+   },
+   "AccessGroup": {
+    "type": "object",
+    "required": ["id", "name", "memberCount", "grantCount", "createdAt"],
+    "properties": {
+     "id": {"type": "string"},
+     "name": {"type": "string"},
+     "idpGroup": {"type": "string", "description": "The identity provider's group that fills this one. Only for a caller with organization:manage_members."},
+     "memberCount": {"type": "integer"},
+     "grantCount": {"type": "integer", "description": "Grants given to the group, ended ones included."},
+     "madeBy": {"type": "string", "description": "Subject of the person who made the group. Only for a caller with organization:manage_members."},
+     "createdAt": {"type": "string", "format": "date-time"}
+    }
+   },
+   "AccessGroupMember": {
+    "type": "object",
+    "required": ["sub", "name", "email", "addedBy", "createdAt", "lapsed"],
+    "properties": {
+     "sub": {"type": "string"},
+     "name": {"type": "string", "description": "The address when the person has no name."},
+     "email": {"type": "string"},
+     "signedInAt": {"type": "string", "format": "date-time", "description": "Last authentication through the provider. Absent for manual members."},
+     "lapsed": {"type": "boolean", "description": "True when the member last authenticated through the provider at least seven days ago."},
+     "addedBy": {"type": "string"},
+     "createdAt": {"type": "string", "format": "date-time"}
     }
    },
    "OrganizationPermission": {
@@ -2944,6 +2971,94 @@
      }
     }
    },
+   "AccessGrantPrincipal": {
+    "type": "object", "required": ["type", "id"], "additionalProperties": false,
+    "properties": {
+     "type": {"type": "string", "enum": ["user", "group"]},
+     "id": {"type": "string", "minLength": 1, "description": "Organization member's subject (sub) or organization group ID."}
+    }
+   },
+   "ServerGrantRequest": {
+    "type": "object", "required": ["principal", "level", "resourceId"], "additionalProperties": false,
+    "properties": {
+     "principal": {"$ref": "#/components/schemas/AccessGrantPrincipal"},
+     "level": {"type": "string", "enum": ["read", "operate"]},
+     "resourceId": {"type": "string", "minLength": 1, "description": "Resource ID of a Proxmox server in this project, not the VM number."},
+     "expiresAt": {"type": "string", "format": "date-time", "description": "A future RFC 3339 time. Omit for no expiry, including on replacement."}
+    }
+   },
+   "AccessGrantRequest": {
+    "type": "object", "required": ["principal", "level"], "additionalProperties": false,
+    "properties": {
+     "principal": {"$ref": "#/components/schemas/AccessGrantPrincipal"},
+     "level": {"type": "string", "enum": ["read", "manage", "full"]},
+     "expiresAt": {"type": "string", "format": "date-time", "description": "A future RFC 3339 time. Omit for no expiry, including on replacement."}
+    }
+   },
+   "AccessGrant": {
+    "type": "object", "required": ["id", "principal", "level", "expired", "madeBy", "createdAt"],
+    "properties": {
+     "id": {"type": "string"},
+     "principal": {
+      "type": "object", "required": ["type", "id", "name"],
+      "properties": {
+       "type": {"type": "string", "enum": ["user", "group"]}, "id": {"type": "string"},
+       "name": {"type": "string"}, "email": {"type": "string"}
+      }
+     },
+     "level": {"type": "string", "enum": ["read", "manage", "full", "operate"]},
+     "projectId": {"type": "string", "description": "Absent for an organization-wide grant."},
+     "resourceId": {"type": "string", "description": "Present only for a server grant."},
+     "resourceName": {"type": "string", "description": "Current name of the shared server."},
+     "expiresAt": {"type": "string", "format": "date-time"}, "expired": {"type": "boolean"},
+     "inherited": {"type": "boolean", "description": "True for organization-wide grants shown in a project's list."},
+     "madeBy": {"type": "string"}, "createdAt": {"type": "string", "format": "date-time"}
+    }
+   },
+   "SharedServer": {
+    "type": "object", "additionalProperties": false,
+    "required": ["id", "name", "status", "addresses", "vcpus", "memoryMB", "diskGB", "projectName", "organizationName", "level"],
+    "properties": {
+     "id": {"type": "string"}, "name": {"type": "string"}, "status": {"type": "string"},
+     "addresses": {"type": "array", "items": {"type": "string"}},
+     "vcpus": {"type": "integer"}, "memoryMB": {"type": "integer"}, "diskGB": {"type": "integer"},
+     "projectName": {"type": "string"}, "organizationName": {"type": "string"},
+     "level": {"type": "string", "enum": ["read", "operate"]}, "expiresAt": {"type": "string", "format": "date-time"}
+    }
+   },
+   "AccessGrantList": {
+    "type": "object", "required": ["data", "paging"],
+    "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/AccessGrant"}}, "paging": {"$ref": "#/components/schemas/OffsetPaging"}}
+   },
+   "WorkloadRule": {
+    "type": "object",
+    "required": ["id", "kind", "audience", "tokenUrl", "madeBy", "createdAt"],
+    "properties": {
+     "id": {"type": "string", "pattern": "^wi_[0-9a-f]{24}$"},
+     "kind": {"type": "string", "enum": ["kubernetes", "github"]},
+     "clusterId": {"type": "string"},
+     "clusterName": {"type": "string"},
+     "namespace": {"type": "string"},
+     "account": {"type": "string"},
+     "repository": {"type": "string", "description": "GitHub repository in owner/name form."},
+     "branch": {"type": "string", "description": "Exact branch of the GitHub repository."},
+     "audience": {"type": "string", "description": "The only audience of the workload's own token, and the audience field of the exchange."},
+     "tokenUrl": {"type": "string", "description": "The absolute URL where the workload exchanges its token (POST /api/v1/iam/token). The workload must be able to reach it."},
+     "madeBy": {"type": "string"},
+     "createdAt": {"type": "string", "format": "date-time"},
+     "lastUsedAt": {"type": "string", "format": "date-time"},
+     "lastRefusedAt": {"type": "string", "format": "date-time"},
+     "lastRefusal": {"type": "string", "description": "Why the last refused exchange was refused. Recorded at most once a minute."}
+    }
+   },
+   "OAuthError": {
+    "type": "object",
+    "required": ["error", "error_description"],
+    "properties": {
+     "error": {"enum": ["invalid_request", "temporarily_unavailable"], "type": "string"},
+     "error_description": {"type": "string"}
+    }
+   },
    "ServiceAccount": {
     "type": "object",
     "required": ["id", "projectId", "name", "level", "madeBy", "createdAt", "disabled"],
@@ -3489,15 +3604,37 @@
      }
     }
    },
+   "AccessSwitches": {
+    "type": "object",
+    "properties": {
+     "grants": {"type": "boolean", "description": "Allow new access grants and Basic assignments."},
+     "workloadIdentity": {"type": "boolean", "description": "Allow workload identity token exchanges."}
+    }
+   },
    "InitResponse": {
     "type": "object",
     "required": [
      "id",
      "menu",
      "features",
-     "kycRequests"
+     "kycRequests",
+     "access",
+     "currentUserPermissions"
     ],
     "properties": {
+     "currentUserPermissions": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "enum": ["project:cloud_resource:read", "project:cloud_resource:manage", "project:cloud_resource:api_access"]
+      },
+      "description": "The cloud resource permissions the caller holds in this project, through a role or an access grant."
+     },
+     "access": {
+      "$ref": "#/components/schemas/AccessSwitches",
+      "required": ["grants", "workloadIdentity"],
+      "description": "Both values are false when the configuration is absent or unreadable."
+     },
      "id": {
       "type": "string"
      },
@@ -7953,7 +8090,7 @@
     ],
     "responses": {
      "200": {
-      "description": "Billing summary of one profile; the caller must be a member of the profile's own organization.",
+      "description": "Billing summary of one profile; the caller must be a member of the profile's own organization with a role other than Basic. Non-members and Basic members both get 404.",
       "headers": {
        "X-Proxcloud-Api-Level": {
         "$ref": "#/components/headers/ApiLevel"
@@ -8520,7 +8657,7 @@
   "/api/v1/events/{projectId}": {
    "get": {
     "operationId": "getEventsByProjectId",
-    "description": "Authenticated bearer. Opens the project's event stream; requires membership of the project. The stream ends when the caller may no longer open it or when its token expires: open a new one with a fresh token.",
+    "description": "Authenticated bearer. Opens the project's event stream; requires membership of the project or an access grant at it. The stream ends when the caller may no longer open it or when its token expires: open a new one with a fresh token.",
     "parameters": [
      {
       "in": "path",
@@ -8822,10 +8959,71 @@
     ]
    }
   },
+  "/api/v1/iam/token": {
+   "post": {
+    "operationId": "postIamToken",
+    "tags": ["iam"],
+    "summary": "Exchange a workload's identity token for a project token",
+    "description": "OAuth 2.0 Token Exchange (RFC 8693). Public: subject_token is the credential. The project token acts as the service account of the workload rule and ends after one hour. At most 60 requests a minute from one address and 30 for one rule, on each API replica.",
+    "security": [],
+    "requestBody": {
+     "required": true,
+     "description": "At most 32 KiB. Send each field once.",
+     "content": {
+      "application/x-www-form-urlencoded": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "grant_type": {"const": "urn:ietf:params:oauth:grant-type:token-exchange"},
+         "subject_token": {"type": "string", "description": "The Kubernetes service account or GitHub Actions identity token. It must name the audience of the rule and no other."},
+         "subject_token_type": {"const": "urn:ietf:params:oauth:token-type:jwt"},
+         "audience": {"type": "string", "description": "The audience of the workload rule.", "pattern": "^proxcloud-wi_[0-9a-f]{24}$"}
+        },
+        "required": ["grant_type", "subject_token", "subject_token_type", "audience"]
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The project token, without the data envelope.",
+      "headers": {"Cache-Control": {"schema": {"const": "no-store", "type": "string"}}},
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "access_token": {"type": "string", "pattern": "^pct_[0-9a-f]{40}$", "readOnly": true},
+          "issued_token_type": {"const": "urn:ietf:params:oauth:token-type:access_token"},
+          "token_type": {"const": "Bearer"},
+          "expires_in": {"const": 3600}
+         },
+         "required": ["access_token", "issued_token_type", "token_type", "expires_in"]
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "invalid_request. A refused token and an unknown rule have the same answer; only a malformed form gets another text.",
+      "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OAuthError"}}}
+     },
+     "429": {
+      "description": "temporarily_unavailable: too many requests.",
+      "headers": {"Retry-After": {"$ref": "#/components/headers/RetryAfter"}},
+      "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OAuthError"}}}
+     },
+     "503": {
+      "description": "temporarily_unavailable: the token could not be checked, for example because the cluster did not answer or a required GitHub signing key could not be fetched.",
+      "headers": {"Retry-After": {"$ref": "#/components/headers/RetryAfter"}},
+      "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OAuthError"}}}
+     }
+    }
+   }
+  },
   "/api/v1/init/{projectId}": {
    "get": {
     "operationId": "getInitByProjectId",
-    "description": "Authenticated bearer. Requires project cloud resource read permission; returns the project's UI menu and features.",
+    "description": "Authenticated bearer. Requires project cloud resource read permission; returns the project's UI menu, its features and the caller's cloud resource permissions. Project tokens cannot call this route.",
     "parameters": [
      {
       "in": "path",
@@ -9442,6 +9640,203 @@
     "tags": ["organizations"]
    }
   },
+  "/api/v1/organizations/{id}/grants": {
+   "get": {
+    "operationId": "getOrganizationsByIdGrants", "tags": ["organizations"],
+    "summary": "List organization-wide access grants",
+    "description": "Requires organization:manage_members. Includes expired grants even when new grants are disabled.",
+    "parameters": [
+     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "all", "in": "query", "schema": {"type": "boolean", "default": false}, "description": "Also include project grants if the caller can see every project by organization role."},
+     {"$ref": "#/components/parameters/OffsetListLimit"}, {"$ref": "#/components/parameters/OffsetListOffset"}
+    ],
+    "responses": {
+     "200": {"description": "Access grants, newest first.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AccessGrantList"}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   },
+   "post": {
+    "operationId": "postOrganizationsByIdGrants", "tags": ["organizations"],
+    "summary": "Give or replace access to every project in the organization",
+    "description": "Requires access.grants, organization:manage_members, visibility of every project and the requested permissions without grants. No grants to yourself or your own groups. An organization can have 200 grants across all scopes (409).",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AccessGrantRequest"}}}},
+    "responses": {
+     "200": {"description": "The saved grant.", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/AccessGrant"}}}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/organizations/{id}/grants/{grantId}": {
+   "delete": {
+    "operationId": "deleteOrganizationsByIdGrantsByGrantId", "tags": ["organizations"],
+    "summary": "Remove an organization-wide access grant",
+    "description": "Requires organization:manage_members. Also works after expiry or when new grants are disabled. A project grant returns 404.",
+    "parameters": [
+     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "grantId", "in": "path", "required": true, "schema": {"type": "string"}}
+    ],
+    "responses": {
+     "200": {"description": "Grant removed.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EmptySuccess"}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/organizations/{id}/groups": {
+   "get": {
+    "operationId": "getOrganizationsByIdGroups",
+    "description": "Requires organization:read. A caller without organization:manage_members gets no madeBy and no idpGroup.",
+    "parameters": [
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"$ref": "#/components/parameters/OffsetListLimit"},
+     {"$ref": "#/components/parameters/OffsetListOffset"}
+    ],
+    "responses": {
+     "200": {
+      "description": "The groups of the organization, by name.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data", "paging"], "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/AccessGroup"}}, "paging": {"$ref": "#/components/schemas/OffsetPaging"}}}}}
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    },
+    "tags": ["organizations"]
+   },
+   "post": {
+    "operationId": "postOrganizationsByIdGroups",
+    "description": "Requires organization:manage_members and access grants to be switched on (403). Setting idpGroup also requires the right to give every live grant of the group. 409 when the name is in use, the organization has 50 groups, or a mapping has no configured, non-retired provider.",
+    "parameters": [
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}
+    ],
+    "responses": {
+     "200": {
+      "description": "The new group.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/AccessGroup"}}}}}
+     },
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "409": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
+    },
+    "tags": ["organizations"],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 255, "description": "One line, unique in the organization without regard to case."}, "idpGroup": {"type": "string", "maxLength": 256, "description": "Exact provider group name or ID on one line. The empty string leaves the group manually managed."}}}}}}
+   }
+  },
+  "/api/v1/organizations/{id}/groups/{groupId}": {
+   "patch": {
+    "operationId": "patchOrganizationsByIdGroupsByGroupId",
+    "description": "Rename or change the provider mapping of a group. Requires organization:manage_members and access grants to be switched on (403). Setting idpGroup, even to its current value, requires the right to give every live grant of the group. Changing the mapping clears the group members. 409 when the name is in use or a mapping has no configured, non-retired provider.",
+    "parameters": [
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "groupId", "required": true, "schema": {"type": "string"}}
+    ],
+    "responses": {
+     "200": {
+      "description": "The group.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/AccessGroup"}}}}}
+     },
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "409": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
+    },
+    "tags": ["organizations"],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 255, "description": "One line, unique in the organization without regard to case."}, "idpGroup": {"type": "string", "maxLength": 256, "description": "Exact provider group name or ID on one line. Omit to keep the mapping or send an empty string to clear it."}}}}}}
+   },
+   "delete": {
+    "operationId": "deleteOrganizationsByIdGroupsByGroupId",
+    "description": "Requires organization:manage_members. Deletes the list of its people and every grant given to it. The people stay in the organization.",
+    "parameters": [
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "groupId", "required": true, "schema": {"type": "string"}}
+    ],
+    "responses": {
+     "200": {
+      "description": "Deleted.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EmptySuccess"}}}
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
+    },
+    "tags": ["organizations"]
+   }
+  },
+  "/api/v1/organizations/{id}/groups/{groupId}/members": {
+   "get": {
+    "operationId": "getOrganizationsByIdGroupsByGroupIdMembers",
+    "description": "Requires organization:manage_members.",
+    "parameters": [
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "groupId", "required": true, "schema": {"type": "string"}},
+     {"$ref": "#/components/parameters/OffsetListLimit"},
+     {"$ref": "#/components/parameters/OffsetListOffset"}
+    ],
+    "responses": {
+     "200": {
+      "description": "The people in the group, by address.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data", "paging"], "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/AccessGroupMember"}}, "paging": {"$ref": "#/components/schemas/OffsetPaging"}}}}}
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
+    },
+    "tags": ["organizations"]
+   },
+   "post": {
+    "operationId": "postOrganizationsByIdGroupsByGroupIdMembers",
+    "description": "Requires organization:manage_members, access grants to be switched on, and the right to give every grant of the group that has not ended (403). Nobody adds themselves. 404 for somebody who is not a member of the organization, 409 for a provider-mapped group or when the group has 200 manual members. Adding somebody who is in the group changes nothing.",
+    "parameters": [
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "groupId", "required": true, "schema": {"type": "string"}}
+    ],
+    "responses": {
+     "200": {
+      "description": "The person in the group.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/AccessGroupMember"}}}}}
+     },
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "409": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
+    },
+    "tags": ["organizations"],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["sub"], "properties": {"sub": {"type": "string", "description": "Subject of a member of the organization."}}}}}}
+   }
+  },
+  "/api/v1/organizations/{id}/groups/{groupId}/members/{sub}": {
+   "delete": {
+    "operationId": "deleteOrganizationsByIdGroupsByGroupIdMembersBySub",
+    "description": "Requires organization:manage_members. 409 for a provider-mapped group.",
+    "parameters": [
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "groupId", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "sub", "required": true, "schema": {"type": "string"}}
+    ],
+    "responses": {
+     "200": {
+      "description": "Removed from the group.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EmptySuccess"}}}
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "409": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
+    },
+    "tags": ["organizations"]
+   }
+  },
   "/api/v1/organizations/{id}/invites": {
    "get": {
     "operationId": "getOrganizationsByIdInvites",
@@ -9495,6 +9890,7 @@
   "/api/v1/organizations/{id}/member": {
    "post": {
     "operationId": "postOrganizationsByIdMember",
+    "description": "Inviting as Basic requires access grants to be enabled. A Basic invitation never adds the recipient to projects.",
     "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}],
     "responses": {
      "202": {
@@ -9533,6 +9929,7 @@
   "/api/v1/organizations/{id}/member/{sub}": {
    "delete": {
     "operationId": "deleteOrganizationsByIdMemberBySub",
+    "description": "A Basic member may remove their own membership without organization:manage_members.",
     "parameters": [
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
      {"in": "path", "name": "sub", "required": true, "schema": {"type": "string"}}
@@ -9552,6 +9949,7 @@
   "/api/v1/organizations/{id}/member/{sub}/role": {
    "put": {
     "operationId": "putOrganizationsByIdMemberBySubRole",
+    "description": "Assigning Basic requires access grants to be enabled. Member managers can change between MEMBER and Basic; changes involving privileged roles still require role management.",
     "parameters": [
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
      {"in": "path", "name": "sub", "required": true, "schema": {"type": "string"}}
@@ -9618,7 +10016,7 @@
     ],
     "responses": {
      "200": {
-      "description": "Built-in OWNER/ADMIN/MEMBER roles plus this organization's custom roles.",
+      "description": "Built-in OWNER, ADMIN and MEMBER roles, Basic when access grants are on or a member holds it, and the organization's custom roles.",
       "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
       "content": {
        "application/json": {
@@ -9662,7 +10060,7 @@
         "type": "object",
         "required": ["name", "permissions"],
         "properties": {
-         "name": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$", "description": "Role name, uppercased and stored; OWNER, ADMIN and MEMBER are reserved."},
+         "name": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$", "description": "Role name, uppercased and stored; OWNER, ADMIN, MEMBER and the exact spelling Basic are reserved; BASIC is a valid custom name."},
          "description": {"type": "string"},
          "permissions": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "Valid permission patterns such as organization:read or project:*."}
         }
@@ -9778,7 +10176,7 @@
     "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}],
     "responses": {
      "200": {
-      "description": "Removed the organization's identity provider configuration.",
+      "description": "Removed the organization's identity provider configuration, access group mappings, and their member rows.",
       "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
       "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "string", "const": "Successful operation"}}}}}
      },
@@ -9805,7 +10203,7 @@
    },
    "put": {
     "operationId": "putOrganizationsByIdSso",
-    "description": "Requires organization:manage_roles. When setting or changing the default role, group mappings or the claim they use, the caller must hold every permission of all mapped custom roles, including the default. The same applies when turning on autoProvision, or enabled while autoProvision is on. MEMBER is always allowed. Otherwise, the mapping may be kept unchanged.",
+    "description": "Requires organization:manage_roles. When setting or changing the default role, group mappings or the claim they use, the caller must hold every permission of all mapped custom roles, including the default. The same applies when turning on autoProvision, or enabled while autoProvision is on. MEMBER is always allowed. Setting or changing a mapping to Basic requires access grants to be enabled. Unchanged mappings remain valid and continue provisioning Basic. Changing groupsClaim or enabling the provider also requires the right to give every live grant of every mapped access group, even with autoProvision off.",
     "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}],
     "responses": {
      "200": {
@@ -9883,7 +10281,7 @@
   "/api/v1/organizations/{id}/sso/domains/{domain}/verify": {
    "post": {
     "operationId": "postOrganizationsByIdSsoDomainsByDomainVerify",
-    "description": "Requires organization:manage_roles. To verify a new domain, the caller must hold all permissions of the provider's default and group roles other than MEMBER.",
+    "description": "Requires organization:manage_roles. To verify a new domain, the caller must hold all permissions of the provider's default and group roles other than MEMBER and be able to give every live grant of every mapped access group.",
     "parameters": [
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
      {"in": "path", "name": "domain", "required": true, "schema": {"type": "string"}}
@@ -10304,7 +10702,7 @@
     "operationId": "getProject",
     "responses": {
      "200": {
-      "description": "Projects visible to the caller.",
+      "description": "Projects visible to the caller, also through an access grant.",
       "headers": {
        "X-Proxcloud-Api-Level": {
         "$ref": "#/components/headers/ApiLevel"
@@ -10381,7 +10779,7 @@
          "memberSubs": {
           "type": "array",
           "items": {"type": "string"},
-          "description": "Subject IDs of organization members to add to the project. Omit or leave empty to add every member of the organization; the creator is always included. Organization OWNER/ADMIN become project OWNER, everyone else MEMBER."
+          "description": "Subject IDs of organization members to add to the project. Omit or leave empty to add every member of the organization except Basic members; the creator is always included. Organization OWNER/ADMIN become project OWNER, everyone else MEMBER."
          }
         }
        }
@@ -11502,7 +11900,7 @@
   },
   "/api/v1/project/{id}/billing": {
    "get": {
-    "description": "Read the paying billing profile, falling back to the organization’s profile. Where another organization owns the profile, a caller without billing_profile:read there gets its id, status and currency only (BillingPayerSummary).",
+    "description": "Read the paying billing profile, falling back to the organization’s profile. A Basic member gets only id, status and currency (BillingPayerSummary) for their own organization’s profile. When another organization owns the profile, the same limited answer applies to callers without billing_profile:read there.",
     "operationId": "getProjectByIdBilling",
     "parameters": [
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}
@@ -14503,6 +14901,47 @@
     "tags": ["project"]
    }
   },
+  "/api/v1/project/{id}/grants": {
+   "get": {
+    "operationId": "getProjectByIdGrants", "tags": ["project"],
+    "summary": "List access grants on a project",
+    "description": "Requires project:manage_members. Includes expired grants. Callers with organization:manage_members also see organization-wide grants marked inherited.",
+    "parameters": [
+     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"$ref": "#/components/parameters/OffsetListLimit"}, {"$ref": "#/components/parameters/OffsetListOffset"}
+    ],
+    "responses": {
+     "200": {"description": "Access grants, newest first.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AccessGrantList"}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   },
+   "post": {
+    "operationId": "postProjectByIdGrants", "tags": ["project"],
+    "summary": "Give or replace access to a project or one server",
+    "description": "Requires access.grants, project:manage_members and the requested permissions without grants. No grants to yourself or your own groups. A resourceId limits access to one server: read or operate (read and manage required). Ineligible servers return 404. Returns 409 for a suspended or deleting project or a new grant over the organization limit of 200.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"oneOf": [{"$ref": "#/components/schemas/AccessGrantRequest"}, {"$ref": "#/components/schemas/ServerGrantRequest"}]}}}},
+    "responses": {
+     "200": {"description": "The saved grant.", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/AccessGrant"}}}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/project/{id}/grants/{grantId}": {
+   "delete": {
+    "operationId": "deleteProjectByIdGrantsByGrantId", "tags": ["project"],
+    "summary": "Remove a project's access grant",
+    "description": "Requires project:manage_members. Also works after expiry, on a suspended project or when new grants are disabled. An inherited grant returns 404.",
+    "parameters": [
+     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "grantId", "in": "path", "required": true, "schema": {"type": "string"}}
+    ],
+    "responses": {
+     "200": {"description": "Grant removed.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EmptySuccess"}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
   "/api/v1/project/{id}/init": {
    "post": {
     "description": "Open the project and bootstrap its services idempotently. A billing or operator hold prevents activation.",
@@ -16000,7 +16439,7 @@
     "operationId": "getProjectByIdRegistryTokens",
     "tags": ["project"],
     "summary": "List registry tokens without secrets",
-    "description": "Requires project:cloud_resource:api_access. Lists the project's member and cluster registry logins without their tokens; works without a container registry and leaves out builds and service-account logins. With several registries, serviceId or x-service-id restricts the list; location restricts by location.",
+    "description": "Requires project:cloud_resource:api_access, held without an access grant. Lists the project's member and cluster registry logins without their tokens; works without a container registry and leaves out builds and service-account logins. With several registries, serviceId or x-service-id restricts the list; location restricts by location.",
     "parameters": [
      {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
      {
@@ -17227,7 +17666,7 @@
   "/api/v1/project/{id}/sandbox-api-keys": {
    "get": {
     "operationId": "getProjectByIdSandboxApiKeys",
-    "description": "List the project's member sandbox API keys without secrets. Use ?location= to keep one Proxmox location. Project tokens cannot call this route.",
+    "description": "List the project's member sandbox API keys without secrets. Requires project:cloud_resource:manage, held without an access grant. Use ?location= to keep one Proxmox location. Project tokens cannot call this route.",
     "parameters": [
      {
       "in": "path",
@@ -19056,6 +19495,116 @@
     ]
    }
   },
+  "/api/v1/project/{id}/service-accounts/{accountId}/workloads": {
+   "get": {
+    "operationId": "getProjectByIdServiceAccountsByAccountIdWorkloads",
+    "tags": ["project"],
+    "summary": "List workload rules",
+    "description": "Requires a signed-in customer session and iam:manage in this project. The workloads that may act as this service account without a stored key, newest first.",
+    "parameters": [
+     {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "accountId", "in": "path", "schema": {"type": "string"}, "required": true}
+    ],
+    "responses": {
+     "200": {
+      "description": "List workload rules.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/WorkloadRule"}}},
+         "required": ["data"]
+        }
+       }
+      }
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   },
+   "post": {
+    "operationId": "postProjectByIdServiceAccountsByAccountIdWorkloads",
+    "tags": ["project"],
+    "summary": "Let a workload act as a service account",
+    "description": "Requires a signed-in customer session, iam:manage in this project and the permissions of the account's level. The operator must have switched on workload identity. An account has at most 20 rules.",
+    "parameters": [
+     {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "accountId", "in": "path", "schema": {"type": "string"}, "required": true}
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "oneOf": [
+         {
+          "type": "object",
+          "properties": {
+           "kind": {"const": "kubernetes"},
+           "clusterId": {"type": "string", "minLength": 1, "description": "The resource ID of a managed Kubernetes cluster of this project."},
+           "namespace": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
+           "account": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$", "description": "The Kubernetes service account."}
+          },
+          "required": ["kind", "clusterId", "namespace", "account"],
+          "additionalProperties": false
+         },
+         {
+          "type": "object",
+          "properties": {
+           "kind": {"const": "github"},
+           "repository": {"type": "string", "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$"},
+           "branch": {"type": "string", "minLength": 1, "maxLength": 255, "default": "main", "description": "Exact branch name, without whitespace, control characters, or asterisks."}
+          },
+          "required": ["kind", "repository"],
+          "additionalProperties": false
+         }
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Let a workload act as a service account.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {"data": {"$ref": "#/components/schemas/WorkloadRule"}},
+         "required": ["data"]
+        }
+       }
+      }
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "409": {"$ref": "#/components/responses/Error", "description": "The account is switched off or has the level full, the rule exists already, or the account has 20 rules."},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/project/{id}/service-accounts/{accountId}/workloads/{ruleId}": {
+   "delete": {
+    "operationId": "deleteProjectByIdServiceAccountsByAccountIdWorkloadsByRuleId",
+    "tags": ["project"],
+    "summary": "Remove a workload rule and revoke its tokens",
+    "description": "Requires a signed-in customer session and iam:manage in this project.",
+    "parameters": [
+     {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "accountId", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "ruleId", "in": "path", "schema": {"type": "string"}, "required": true}
+    ],
+    "responses": {
+     "200": {
+      "description": "Remove a workload rule and revoke its tokens.",
+      "content": {
+       "application/json": {"schema": {"type": "object", "properties": {"data": {"type": "object"}}, "required": ["data"]}}
+      }
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
   "/api/v1/project/{id}/vault": {
    "get": {
     "operationId": "getProjectVault",
@@ -19796,6 +20345,53 @@
     ]
    }
   },
+  "/api/v1/shared-servers": {
+   "get": {
+    "operationId": "getSharedServers", "tags": ["project"],
+    "summary": "List servers shared directly or through a group",
+    "description": "Customer session or personal API token only. Returns up to 200 distinct servers with a live server grant, without contacting providers.",
+    "parameters": [{"$ref": "#/components/parameters/OffsetListLimit"}, {"$ref": "#/components/parameters/OffsetListOffset"}],
+    "responses": {
+     "200": {"description": "Shared servers.", "content": {"application/json": {"schema": {
+      "type": "object", "required": ["data", "paging"], "properties": {
+       "data": {"type": "array", "maxItems": 200, "items": {"$ref": "#/components/schemas/SharedServer"}},
+       "paging": {"$ref": "#/components/schemas/OffsetPaging"}
+      }
+     }}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/shared-servers/{resourceId}": {
+   "get": {
+    "operationId": "getSharedServersByResourceId", "tags": ["project"],
+    "summary": "Read a shared server's status and size",
+    "description": "Requires a customer session or personal API token and a live read or operate grant on this server. Returns 404 when not shared.",
+    "parameters": [{"name": "resourceId", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "responses": {
+     "200": {"description": "Shared server.", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/SharedServer"}}}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"}, "404": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/shared-servers/{resourceId}/action": {
+   "post": {
+    "operationId": "postSharedServersByResourceIdAction", "tags": ["project"],
+    "summary": "Start, stop or restart a shared server",
+    "description": "Requires a customer session or personal API token and a live operate grant on this server. A read grant returns 403, no grant returns 404. Only STOP is allowed during suspension.",
+    "parameters": [{"name": "resourceId", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "required": ["action"], "additionalProperties": false,
+     "properties": {"action": {"type": "string", "enum": ["START", "STOP", "REBOOT"]}}
+    }}}},
+    "responses": {
+     "200": {"description": "Power action accepted. Read the server again for its status.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EmptySuccess"}}}},
+     "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"},
+     "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
   "/api/v1/user": {
    "post": {
     "operationId": "postUser",
@@ -20270,6 +20866,9 @@
    "name": "groups"
   },
   {
+   "name": "iam"
+  },
+  {
    "name": "init"
   },
   {
@@ -20367,6 +20966,32 @@
      "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Unauthorized"},
      "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}
     }
+   }
+  },
+  "/api/v1/admin/platform-configuration/current": {
+   "get": {
+    "summary": "Read the platform configuration (admin:platform_config:read)",
+    "responses": {"200": {"description": "The editable configuration, including access switches when configured.", "content": {"application/json": {"schema": {
+     "type": "object", "properties": {"data": {"type": "object", "properties": {"access": {"$ref": "#/components/schemas/AccessSwitches"}}}}
+    }}}}}
+   }
+  },
+  "/api/v1/admin/platform-configuration/{id}": {
+   "put": {
+    "summary": "Replace the platform configuration (admin:platform_config:update)",
+    "description": "Each omitted access switch keeps its stored value.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"access": {"$ref": "#/components/schemas/AccessSwitches"}}}}}},
+    "responses": {"200": {"description": "Saved platform configuration."}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/admin/organizations/{id}": {
+   "get": {
+    "summary": "Read an organization (admin:organization:read)",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "responses": {"200": {"description": "The organization, with assignableMemberRoles when access grants are on.", "content": {"application/json": {"schema": {
+     "type": "object", "properties": {"data": {"type": "object", "properties": {"assignableMemberRoles": {"type": "array", "items": {"type": "string", "enum": ["OWNER", "MEMBER", "Basic"]}}}}}
+    }}}}}
    }
   },
   "/api/v1/admin/billing/configuration/current": {

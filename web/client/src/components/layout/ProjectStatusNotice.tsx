@@ -2,7 +2,7 @@ import { NavLink } from "react-router-dom"
 import { TriangleAlert } from "lucide-react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
-import type { ProjectInitResult } from "@/lib/hooks"
+import { noPayer, seesBilling, useBillingSummary, type ProjectInitResult } from "@/lib/hooks"
 
 type Refusal = Extract<ProjectInitResult, { ok: false }>
 
@@ -30,7 +30,20 @@ function copy(r: Refusal, pid: string): { title: string; action?: { to: string; 
 // Shown above every page of a project that POST /project/{id}/init could not bring up, with the
 // server's explanation, so the user is not left with pages that quietly fail.
 export function ProjectStatusNotice({ pid, init }: { pid: string; init?: ProjectInitResult }) {
-  if (!init || init.ok) return null
+  const unpaid = !!init && !init.ok && init.reason.startsWith("billing_")
+  // Asked for these reasons only. The balance text and the way to pay are for somebody who is known to see the billing:
+  // not for given access (404), for another organization's payer, or while the API cannot say.
+  const billing = useBillingSummary(unpaid ? pid : "")
+  if (!init || init.ok || (unpaid && !billing.isFetched)) return null
+  if (unpaid && !seesBilling(billing) && !noPayer(billing.error)) {
+    return (
+      <Alert className="mb-6" data-testid="project-status-notice" data-reason="not_active">
+        <TriangleAlert aria-hidden="true" />
+        <AlertTitle>{init.reason === "billing_profile_suspended" ? "This project is suspended" : "This project is not active"}</AlertTitle>
+        <AlertDescription>Changes are refused until it is active again. Ask somebody who manages the project.</AlertDescription>
+      </Alert>
+    )
+  }
   const { title, action } = copy(init, pid)
   return (
     <Alert variant="destructive" className="mb-6" data-testid="project-status-notice" data-reason={init.reason}>

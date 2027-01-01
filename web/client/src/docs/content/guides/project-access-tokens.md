@@ -35,6 +35,103 @@ Moving a project to another organization switches off its service accounts. Revi
 
 Use the project API, not the **Tokens** dialog, to manage registry logins and sandbox API keys owned by the account. They stop working when the account is switched off or deleted, or when its project is moved or deleted. A registry pass already issued may last up to five minutes.
 
+### Without a stored key
+
+If your operator enables workload identity, open **Organization → Members → Service accounts**, select **Tokens** for a Read or Manage account, then open **Workloads → Add workload**.
+Copy the pod or GitHub workflow example from **Show setup**; it contains no secrets. Select **Refresh** to check the last use or refusal. Removing a workload ends its ProxCloud tokens immediately.
+
+#### Kubernetes
+
+**Whoever may create pods in that namespace can become the account.** Use a namespace of its own for the job and an account with the lowest level it needs.
+
+Kubernetes gives the pod a token of its own, made for this one workload. The pod exchanges it for a project token that lasts one hour. This pod uses the Kubernetes service account `web` in the namespace `shop`. Replace both addresses and the project ID, and copy the audience from **Show setup** into both places. The pod must be able to reach the API address over HTTPS:
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: count-resources
+  namespace: shop
+spec:
+  serviceAccountName: web
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  containers:
+    - name: job
+      image: python:3.14-bookworm
+      command: ["/bin/sh", "-ec"]
+      args:
+        - |
+          answer=$(curl --fail --silent --show-error https://api.example.com/api/v1/iam/token \
+            --data-urlencode grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
+            --data-urlencode subject_token_type=urn:ietf:params:oauth:token-type:jwt \
+            --data-urlencode subject_token@/var/run/proxcloud/token \
+            --data-urlencode audience=proxcloud-wi_0123456789abcdef01234567)
+          token=$(printf %s "$answer" | python3 -c 'import json, sys; print(json.load(sys.stdin)["access_token"])')
+          curl --fail --silent --show-error -H "Authorization: Bearer $token" \
+            https://api.example.com/api/v1/project/PROJECT_ID/resources/counts
+      volumeMounts:
+        - name: proxcloud
+          mountPath: /var/run/proxcloud
+          readOnly: true
+  volumes:
+    - name: proxcloud
+      projected:
+        sources:
+          - serviceAccountToken:
+              audience: proxcloud-wi_0123456789abcdef01234567
+              expirationSeconds: 600
+              path: token
+```
+
+Use the project token until it is nearly over, then exchange again: Kubernetes renews the file by itself.
+
+#### GitHub Actions
+
+Choose **GitHub Actions** when adding a workload. Enter the repository as `owner/name` and the exact branch (default `main`).
+**Anyone who can push to that branch can become the account.** Protect the branch and use a service account with the lowest level the workflow needs. ProxCloud accepts `push`, `workflow_dispatch`, and `schedule` on that branch, not tags or pull requests. The first successful exchange binds the rule to the repository's ID, so a replacement repository with the same name will not inherit access.
+
+Save this example as `.github/workflows/count-resources.yml` on that branch. Replace the branch if needed, use the token URL and audience from **Show setup**, and replace `PROJECT_ID`. The runner must be able to reach the API over HTTPS. No GitHub repository secrets are needed.
+
+```yaml
+name: Count ProxCloud resources
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  count:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    env:
+      AUDIENCE: proxcloud-wi_0123456789abcdef01234567
+      TOKEN_URL: https://api.example.com/api/v1/iam/token
+      COUNTS_URL: https://api.example.com/api/v1/project/PROJECT_ID/resources/counts
+    steps:
+      - name: Exchange identity and count resources
+        shell: bash
+        run: |
+          set +x
+          proof=$(printf 'Authorization: Bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" |
+            curl --fail --silent --show-error --header @- \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCE" | jq -er '.value')
+          response=$(printf '%s' "$proof" |
+            curl --fail --silent --show-error "$TOKEN_URL" \
+              --data-urlencode grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
+              --data-urlencode subject_token_type=urn:ietf:params:oauth:token-type:jwt \
+              --data-urlencode subject_token@- \
+              --data-urlencode "audience=$AUDIENCE")
+          token=$(printf '%s' "$response" | jq -er '.access_token')
+          printf '::add-mask::%s\n' "$token"
+          printf 'Authorization: Bearer %s\n' "$token" |
+            curl --fail --silent --show-error --header @- "$COUNTS_URL"
+```
+
+The project token lasts one hour. The GitHub identity token is also a credential and can be exchanged again until it expires. Do not put either token in logs or artifacts.
+
+If an exchange answers `400`, look at **Last refusal** beside the workload. `503` means verification is temporarily unavailable, for example because the cluster did not answer or ProxCloud could not fetch a needed GitHub signing key. Try again. Moving the project to another organization removes its workload rules.
+
 ## When a member leaves
 
 The member's own project access tokens, sandbox API keys and registry tokens end when you remove them from the project or the organization. They do not work again when the member comes back. Credentials the member issued for a service account belong to the project and go on.

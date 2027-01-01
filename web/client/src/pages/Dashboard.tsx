@@ -17,7 +17,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
-  LocationContext, useCanCreate, useBillingSummary, useCostInfo, useFeatures, useLocations, useProject, useProjectGpuCapacity,
+  LocationContext, billingHidden, seesBilling, useCanCreate, useBillingSummary, useCostInfo, useFeatures, useLocations, useProject, useProjectGpuCapacity,
   useProjectId, useProjectQuota, useUIMenu,
 } from "@/lib/hooks"
 import { fmtMoney, forecastExplanation, forecastLabel, timeAgo } from "@/lib/format"
@@ -41,6 +41,8 @@ function QuickActions({ pid }: { pid: string }) {
   const { data: init } = useUIMenu(pid)
   const { data: features } = useFeatures()
   const canLaunch = useCanCreate("SERVER")
+  const billing = useBillingSummary(pid)
+  const outside = billingHidden(billing.error)
   const locationSearch = useContext(LocationContext)?.search ?? ""
   const items = init?.menu?.items
   const featureSet = features ? new Set(features) : undefined
@@ -49,10 +51,10 @@ function QuickActions({ pid }: { pid: string }) {
     ...(!canLaunch || (items && items["compute"]?.enabled !== true)
       ? []
       : [{ to: `/p/${pid}/servers/new${locationSearch}`, label: "Launch a server", hint: "Create a VM", icon: Server }]),
-    ...(featureSet && !featureSet.has("billing")
+    ...(!seesBilling(billing) || (featureSet && !featureSet.has("billing"))
       ? []
       : [{ to: `/p/${pid}/billing/funds`, label: "Add funds", hint: "Top up your balance", icon: Wallet }]),
-    { to: `/p/${pid}/org/members`, label: "Invite a teammate", hint: "Organization members", icon: UserPlus },
+    ...(outside ? [] : [{ to: `/p/${pid}/org/members`, label: "Invite a teammate", hint: "Organization members", icon: UserPlus }]),
     { to: "/docs", label: "Read the docs", hint: "Guides and how-tos", icon: BookOpen, external: true },
   ]
 
@@ -138,7 +140,9 @@ export function DashboardPage() {
   const quota = useProjectQuota(pid, quotaScope)
   const gpuCapacity = useProjectGpuCapacity(pid, quotaScope, project?.gpuCapacityVisible === true)
   const { data: cost, isLoading: costLoading } = useCostInfo(pid)
-  const { data: summary } = useBillingSummary(pid)
+  const { data: summary, error: summaryError } = useBillingSummary(pid)
+  // The API refuses the billing of a project to somebody who only has given access to it: then no amounts at all.
+  const showCosts = !billingHidden(summaryError)
 
   // The API gives every amount but the payable one in the base currency, whatever the profile is invoiced in.
   const currency = cost?.currency ?? summary?.currency ?? "USD"
@@ -247,7 +251,7 @@ export function DashboardPage() {
       <PageHeader
         title={project?.name ?? "Dashboard"}
         eyebrow="Overview"
-        description="Live usage, balance and this month's spend for this project."
+        description={showCosts ? "Live usage, balance and this month's spend for this project." : "Live usage of this project."}
       />
 
       {/* First thing on the page: what the user came to DO. Stats read; actions act. */}
@@ -255,7 +259,7 @@ export function DashboardPage() {
       <QuickActions pid={pid} />
       <S3Endpoints pid={pid} locations={locations ?? []} />
 
-      {costLoading ? (
+      {!showCosts ? null : costLoading ? (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           {[0, 1, 2, 3].map((i) => (
             <Skeleton key={i} className="h-28" />
@@ -336,7 +340,7 @@ export function DashboardPage() {
         />
       </div>
 
-      <div className="mt-6 grid gap-4 xl:grid-cols-2">
+      {showCosts && <div className="mt-6 grid gap-4 xl:grid-cols-2">
         <Card className="min-w-0">
           <CardHeader className="border-b">
             <CardTitle className="text-base">Cost by service</CardTitle>
@@ -424,7 +428,7 @@ export function DashboardPage() {
             />
           </CardContent>
         </Card>
-      </div>
+      </div>}
     </>
   )
 }

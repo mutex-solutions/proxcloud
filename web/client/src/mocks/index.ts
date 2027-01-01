@@ -14,6 +14,7 @@ import "./handlers/baremetal"
 import "./handlers/certificates"
 import "./handlers/billing"
 import "./handlers/people"
+import "./handlers/access"
 
 export function enableMocks() {
   setMockHandler(dispatch)

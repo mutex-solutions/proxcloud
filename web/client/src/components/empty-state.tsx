@@ -1,5 +1,6 @@
 import type { LucideIcon } from "lucide-react"
 import { useContext, type ReactNode } from "react"
+import { ApiError } from "@/lib/api"
 import { LocationContext, locationName } from "@/lib/hooks"
 import { Button } from "@/components/ui/button"
 
@@ -27,6 +28,14 @@ export function Elsewhere({ type }: { type: string }) {
       ))}
     </div>
   )
+}
+
+// In place of a person's own keys. The API has them only for members of the project (else 404) whose role includes them
+// (else 403): access that was given to somebody does not count.
+export function NoKeysOfYourOwn({ what, error }: { what: string; error: Error | null }) {
+  if (error instanceof ApiError && error.status === 403) return <EmptyState title={`${what} are not part of your role`} hint={error.message} />
+  return <EmptyState title={`${what} are for project members`}
+    hint="Only members of this project can have their own. You are here through access that was given to you: ask somebody who manages the members for a service account." />
 }
 
 export function EmptyState({

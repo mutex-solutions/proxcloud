@@ -25,6 +25,9 @@ type Refusal = {
   grantedBy?: string[]
 }
 
+// The levels of access that can be given to a person or a group, as the console shows them.
+export const accessLevels = { read: "Viewer", manage: "Editor", full: "Full access", operate: "Operator" }
+
 // What a refusal adds to the API's sentence: the permission, where, the caller's role and who can change it. Every page
 // shows the message of an error, so it is said here once.
 function refusalText(details: unknown): string {
@@ -32,6 +35,11 @@ function refusalText(details: unknown): string {
   if (d?.code !== "permission_missing" || !d.role) return ""
   const at = (kind: string, p?: Place) => `the ${kind}${p?.name ? ` ${p.name}` : ""}`
   const where = d.project ? at("project", d.project) : at("organization", d.organization)
+  // Here through access that was given, not through a role: then no role explains it.
+  if (d.roleIn === "grant") {
+    const needs = d.project || d.organization ? ` It needs ${d.permission} on ${where}.` : ""
+    return `.${needs} Your access here is ${accessLevels[d.role as keyof typeof accessLevels] ?? d.role}, which does not include it. Ask somebody who manages the members.`
+  }
   const role = d.roleIn === "project" ? at("project", d.project) : at("organization", d.organization)
   const givers = d.grantedBy?.map((r) => r.toLowerCase()).join(" or ")
   return `. It needs ${d.permission} on ${where}. Your role in ${role} is ${d.role}, which does not hold it.` +
@@ -53,6 +61,11 @@ export class ApiError extends Error {
     this.headers = headers
   }
 }
+
+// Not for this person: the place is not there for them (404), a right is missing (403), or the session does not count for
+// it, also after its renewal (401). Asking again does not help.
+export const refused = (e: unknown) => e instanceof ApiError && [401, 403, 404].includes(e.status)
+export const retryUnlessRefused = (count: number, e: Error) => count < 1 && !refused(e)
 
 let tokenProvider: () => string | undefined = () => undefined
 export function setTokenProvider(fn: () => string | undefined) {

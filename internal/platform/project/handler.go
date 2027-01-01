@@ -228,6 +228,13 @@ type Handler struct {
 	accessTokens *pgdoc.Store
 	tokenMaxDays int
 	metrics      *projectMetrics
+	// exchangesByAddress and exchangesByRule limit POST /iam/token; workloadReviews holds a chan struct{} per cluster, its
+	// places for the questions asked at once (workload_exchange.go).
+	exchangesByAddress, exchangesByRule *httpx.Limiter
+	workloadReviews                     sync.Map
+	githubKeys                          githubKeyCache
+	githubIssuer, githubJWKSURL         string           // overrides for tests only
+	githubNow                           func() time.Time // nil outside tests
 	// sbKeys holds the sandbox API keys, SHA-256 only (SetSandboxKeys; nil = the E2B API refuses every key).
 	sbKeys *pgdoc.Store
 	// regTokens holds the container registry's tokens, SHA-256 only (SetRegistryTokens; nil = the token service refuses
@@ -333,7 +340,8 @@ func (h *Handler) SetDownloads(d *cloud.DownloadRepo, apiBaseURL string) {
 }
 
 func NewHandler(svc *Service, policy *Policy, orgSvc *org.Service, users *user.Repo, a *audit.Service, billingRepo *billing.Repo, cloudRepo *cloud.Repo, esSvc *externalservice.Service, pricingRepo *pricing.Repo, metadata *InstanceMetadataReader, defaultRegion string) *Handler {
-	h := &Handler{svc: svc, policy: policy, orgSvc: orgSvc, users: users, audit: a, billing: billingRepo, cloud: cloudRepo, esSvc: esSvc, pricing: pricingRepo, engine: pricing.NewEngine(nil), metadata: metadata, defaultRegion: defaultRegion}
+	h := &Handler{svc: svc, policy: policy, orgSvc: orgSvc, users: users, audit: a, billing: billingRepo, cloud: cloudRepo, esSvc: esSvc, pricing: pricingRepo, engine: pricing.NewEngine(nil), metadata: metadata, defaultRegion: defaultRegion,
+		exchangesByAddress: httpx.NewLimiter(60), exchangesByRule: httpx.NewLimiter(30)}
 	if cloudRepo != nil {
 		h.dnsNames = dnsnames.NewEngine(cloudRepo.DB().C("dns_name"), h.dnsPlaces, h.dnsResolvers)
 		h.dnsNames.Holder = h.dnsNameHolder
@@ -498,6 +506,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/internal/registry/mirror", h.registryMirrorJob)
 	r.Get("/project", h.list)
 	r.Post("/project", h.create)
+	h.accessGroupRoutes(r)
 	r.Get("/project/{id}/access-tokens", h.accessTokenList)
 	r.Post("/project/{id}/access-tokens", h.accessTokenCreate)
 	r.Delete("/project/{id}/access-tokens/{tokenId}", h.accessTokenDelete)
@@ -514,12 +523,15 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/project/{id}/service-accounts/{accountId}/sandbox-api-keys", h.sandboxKeyList)
 	r.Post("/project/{id}/service-accounts/{accountId}/sandbox-api-keys", h.sandboxKeyCreate)
 	r.Delete("/project/{id}/service-accounts/{accountId}/sandbox-api-keys/{keyId}", h.sandboxKeyDelete)
+	h.workloadRoutes(r)
 	r.Get("/project/{id}", h.get)
 	r.Delete("/project/{id}", h.scheduleDeletion)
 	r.Delete("/project/{id}/now", h.deleteNow)
 	r.Delete("/project/{id}/cancel", h.cancelDeletion)
 	r.Post("/project/{id}/rename", h.rename)
 	r.Put("/project/{id}/organization", h.updateOrganization)
+	h.accessGrantRoutes(r)
+	h.sharedServerRoutes(r)
 	r.Get("/project/{id}/members", h.getMembers)
 	r.Post("/project/{id}/members", h.addUserToProject)
 	r.Put("/project/{id}/members/{sub}/role", h.updateProjectMemberRole)
@@ -693,7 +705,7 @@ func (h *Handler) billingSummary(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	p, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id"))
+	p, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id")) // closed to access grants: the payer's data
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -1128,7 +1140,7 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id"))
+	p, err := h.svc.GetProjectToView(r.Context(), u.Sub, chi.URLParam(r, "id"))
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -1151,6 +1163,20 @@ func (h *Handler) projectByID(w http.ResponseWriter, r *http.Request, u *user.Us
 		return nil, false
 	}
 	if err := h.policy.RequireProjectPermission(r.Context(), u.Sub, p, permKey); err != nil {
+		h.fail(w, err)
+		return nil, false
+	}
+	return p, true
+}
+
+// ownProject is project for personal sandbox keys and registry logins: only rights held without an access grant count, when
+// one is made and whenever it is used, so that none comes to life under a later grant.
+func (h *Handler) ownProject(w http.ResponseWriter, r *http.Request, u *user.User, permKey string) (*Project, bool) {
+	p, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id"))
+	if err == nil {
+		err = h.policy.RequireOwnPermission(r.Context(), u.Sub, p, permKey)
+	}
+	if err != nil {
 		h.fail(w, err)
 		return nil, false
 	}
@@ -1331,7 +1357,7 @@ func (h *Handler) getMembers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Names and email addresses of the members: for those who work in the project (cloud read) or
-	// manage its members, not for every role that happens to be on it.
+	// manage its members, not for every role that happens to be on it. Closed to access grants.
 	proj, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id"))
 	if err != nil {
 		h.fail(w, err)
@@ -1343,7 +1369,7 @@ func (h *Handler) getMembers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !manages {
-		if err := h.policy.RequireProjectPermission(r.Context(), u.Sub, proj, rbac.ProjectCloudResourceRead); err != nil {
+		if err := h.policy.RequireOwnPermission(r.Context(), u.Sub, proj, rbac.ProjectCloudResourceRead); err != nil {
 			h.fail(w, err)
 			return
 		}

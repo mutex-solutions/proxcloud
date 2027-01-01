@@ -12,10 +12,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/access"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
+	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
@@ -128,8 +131,95 @@ func TestSSORetiredAliasSurvivesLastProviderDeletionAndRestart(t *testing.T) {
 	}
 }
 
+func TestSSOAccessGroupCleanupSerializesWithAnotherReplicasSignIn(t *testing.T) {
+	for _, syncFirst := range []bool{false, true} {
+		name := "retirement first"
+		if syncFirst {
+			name = "synchronization first"
+		}
+		t.Run(name, func(t *testing.T) {
+			f, e, id, groups := providerGroupEnv(t)
+			ctx := t.Context()
+			e.verified(t, id, "example.invalid")
+			p := e.configure(t, id, func(r *sso.PutRequest) { r.AutoProvision = false })
+			mapped := answer[struct{ ID, IDPGroup string }](f, "owner", "POST", groups, `{"name":"Ops","idpGroup":"ops"}`)
+			if mapped.IDPGroup != "ops" {
+				t.Fatal("group was not mapped")
+			}
+			now := time.Now().UTC().Truncate(time.Second)
+			rc := e.groupSignIn("bea", p.Alias, now, now, "ops")
+			replica := restartedSSOService(t, e, e.kc.URL)
+			if got := replica.Guard(ctx, rc); got != "" {
+				t.Fatalf("guard rejected before deletion: %s", got)
+			}
+			who := &user.User{Sub: rc.Sub, Email: rc.Email}
+			synced, deleted := make(chan error, 1), make(chan error, 1)
+			store := f.orgs.Access()
+			if err := f.orgs.InOrganization(ctx, id, func(tx context.Context) error {
+				if syncFirst {
+					if err := replica.Provision(tx, rc, who); err != nil {
+						return err
+					}
+					if n, err := store.Members.Count(tx, nil); err != nil || n != 1 {
+						t.Fatalf("sign-in did not write before deletion: count=%d, err=%v", n, err)
+					}
+				} else {
+					go func() { synced <- replica.Provision(ctx, rc, who) }()
+					waitBlocked(t, f.db, "advisory")
+				}
+				go func() { deleted <- e.svc.Delete(ctx, &user.User{Sub: "owner"}, id) }()
+				// The removal must retire the alias without waiting for the organization lock.
+				deadline := time.Now().Add(5 * time.Second)
+				for time.Now().Before(deadline) {
+					found, err := f.db.C("org_sso_retired_alias").Exists(ctx, pgdoc.M{"_id": p.Alias})
+					if err != nil || found {
+						return err
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+				t.Fatal("retirement waited for the organization lock")
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-deleted; err != nil {
+				t.Fatal(err)
+			}
+			if !syncFirst {
+				if err := <-synced; err != nil {
+					t.Fatal(err)
+				}
+			}
+			var g access.Group
+			if ok, err := store.Groups.Get(ctx, mapped.ID, &g); err != nil || !ok || g.IDPGroup != "" || g.IDPAlias != "" {
+				t.Fatalf("provider mapping survived cleanup: %+v, %v", g, err)
+			}
+			for _, table := range []*pgdoc.Store{store.Members, f.db.C("access_signins")} {
+				if n, err := table.Count(ctx, nil); err != nil || n != 0 {
+					t.Fatalf("%s after deletion: count=%d, err=%v", table.Name(), n, err)
+				}
+			}
+			replacement := e.configure(t, id, func(r *sso.PutRequest) { r.AutoProvision = false })
+			rc = e.groupSignIn(rc.Sub, replacement.Alias, now, now, "ops")
+			if err := e.svc.Provision(ctx, rc, who); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := store.Members.Count(ctx, nil); err != nil || n != 0 {
+				t.Fatalf("replacement filled an unmapped group: count=%d, err=%v", n, err)
+			}
+			f.want("owner", "PATCH", groups+"/"+mapped.ID, `{"idpGroup":"ops"}`, 200)
+			if err := e.svc.Provision(ctx, rc, who); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := store.Members.Count(ctx, nil); err != nil || n != 1 {
+				t.Fatalf("replacement did not fill remapped group: count=%d, err=%v", n, err)
+			}
+		})
+	}
+}
+
 func TestSSORetirementPersistsBeforeExternalDeleteAndSurvivesCleanupFailures(t *testing.T) {
-	for _, phase := range []string{"keycloak", "user binding", "provider document"} {
+	for _, phase := range []string{"keycloak", "user binding", "provider document", "group cleanup"} {
 		t.Run(phase, func(t *testing.T) {
 			e := newSSOEnv(t)
 			ctx := context.Background()
@@ -140,6 +230,23 @@ func TestSSORetirementPersistsBeforeExternalDeleteAndSurvivesCleanupFailures(t *
 				t.Fatal(err)
 			}
 			rc := brokered("bound", p.Alias, "bound@acme.test")
+			if phase == "group cleanup" {
+				(&authzFixture{t: t, db: e.db}).grantsSwitch(true)
+				if err := e.db.C("auditEvent").Ensure(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := e.orgs.AddMember(ctx, id, rc.Sub, rbac.RoleMember); err != nil {
+					t.Fatal(err)
+				}
+				mustInsert(t, e.db, "access_groups", access.Group{OrganizationID: id, Name: "Ops", IDPGroup: "ops", IDPAlias: p.Alias})
+				rc.AuthTime = time.Now().UTC()
+				rc.SignInIssuedAt, rc.IdPGroups = rc.AuthTime, []string{"ops"}
+				rc.IdPGroupsAlias = p.Alias
+				e.kc.setProviderGroups(rc)
+				if err := e.svc.Provision(ctx, rc, &user.User{Sub: rc.Sub, Email: rc.Email}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			var failKC, fenceObserved atomic.Bool
 			var adminCalls atomic.Int64
 			failKC.Store(phase == "keycloak")
@@ -174,13 +281,15 @@ func TestSSORetirementPersistsBeforeExternalDeleteAndSurvivesCleanupFailures(t *
 				triggerTable = "users"
 			case "provider document":
 				triggerTable = "org_identity_provider"
+			case "group cleanup":
+				triggerTable = "access_signins"
 			}
 			if triggerTable != "" {
 				if _, err := e.db.Pool.Exec(ctx, `CREATE FUNCTION fail_sso_cleanup() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected SSO cleanup failure'; END; $$`); err != nil {
 					t.Fatal(err)
 				}
 				op := "UPDATE"
-				if phase == "provider document" {
+				if phase == "provider document" || phase == "group cleanup" {
 					op = "DELETE"
 				}
 				if _, err := e.db.Pool.Exec(ctx, `CREATE TRIGGER fail_sso_cleanup BEFORE `+op+` ON `+triggerTable+` FOR EACH ROW EXECUTE FUNCTION fail_sso_cleanup()`); err != nil {
@@ -222,6 +331,11 @@ func TestSSORetirementPersistsBeforeExternalDeleteAndSurvivesCleanupFailures(t *
 				t.Error("reconcile touched a retired broker")
 			}
 
+			if phase == "group cleanup" {
+				if n, err := e.orgs.Access().Members.Count(ctx, nil); err != nil || n != 1 {
+					t.Fatalf("failed cleanup partially removed group members: count=%d, err=%v", n, err)
+				}
+			}
 			failKC.Store(false)
 			if triggerTable != "" {
 				if _, err := e.db.Pool.Exec(ctx, `DROP TRIGGER fail_sso_cleanup ON `+triggerTable); err != nil {
@@ -232,6 +346,11 @@ func TestSSORetirementPersistsBeforeExternalDeleteAndSurvivesCleanupFailures(t *
 				t.Fatal("retry cleanup:", err)
 			}
 			requireSSORetiredRow(t, e, p.Alias) // retry did not duplicate the alias or remove its fence
+			if phase == "group cleanup" {
+				if n, err := e.orgs.Access().Members.Count(ctx, nil); err != nil || n != 0 {
+					t.Fatalf("retry left provider group members: count=%d, err=%v", n, err)
+				}
+			}
 			if stored, err := e.repo.ProviderForOrg(ctx, id); err != nil || stored != nil {
 				t.Fatalf("retry left provider: %+v, %v", stored, err)
 			}

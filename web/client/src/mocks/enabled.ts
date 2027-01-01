@@ -15,7 +15,7 @@ export const mockProfile = {
 // `?logged-out` in the URL previews the unauthenticated experience (login
 // page) while in mock mode.
 const loggedOut =
-  typeof window !== "undefined" && new URLSearchParams(window.location.search).has("logged-out")
+  typeof window !== "undefined" && new URLSearchParams(window.location?.search).has("logged-out")
 
 // Mimics the react-oidc-context state surface the app consumes
 // (isLoading/isAuthenticated/user.profile/signin*/signout*).

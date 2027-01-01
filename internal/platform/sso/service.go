@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/time/rate"
+
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/mail"
@@ -87,6 +89,14 @@ type Service struct {
 	realm    *ttlCache[int]  // what the realm holds under an alias that is no organization's (realmProvider)
 	public   *ttlCache[[]PublicProvider]
 	reserved []string
+
+	mappedGroupCheck func(context.Context, string, string) error
+	missingAuthTime  rate.Sometimes
+}
+
+// SetMappedGroupCheck wires the delegation check without importing project. Nil means no mapped groups.
+func (s *Service) SetMappedGroupCheck(check func(context.Context, string, string) error) {
+	s.mappedGroupCheck = check
 }
 
 // NewService builds a Service. kc must be non-nil: without a service account the feature stays off
@@ -106,11 +116,12 @@ func NewService(repo *Repo, kc *KCAdmin, crypt *textcrypt.Encryptor, orgs *org.R
 	return &Service{
 		repo: repo, kc: kc, crypt: crypt, orgs: orgs, policy: policy, users: users, audit: auditSvc, pat: pat,
 		projects: projects, log: log, opt: opt, fetch: newFetcher(opt.AllowInternal),
-		lookup:   lookup,
-		seen:     newTTLCache[bool](time.Hour),
-		realm:    newTTLCache[int](snapshotTTL),
-		public:   newTTLCache[[]PublicProvider](snapshotTTL),
-		reserved: reserved,
+		lookup:          lookup,
+		seen:            newTTLCache[bool](time.Hour),
+		realm:           newTTLCache[int](snapshotTTL),
+		public:          newTTLCache[[]PublicProvider](snapshotTTL),
+		reserved:        reserved,
+		missingAuthTime: rate.Sometimes{Interval: time.Hour},
 	}
 }
 
@@ -181,7 +192,7 @@ func (s *Service) isReserved(domain string) bool {
 // again when it is used, because a custom role can gain permissions in between.
 func (s *Service) roleGrantable(ctx context.Context, orgID, role string) error {
 	if rbac.IsStaticRole(role) {
-		if role != rbac.RoleMember {
+		if role != rbac.RoleMember && role != rbac.RoleBasic {
 			return httpx.BadRequest("Role '" + role + "' cannot be granted through SSO")
 		}
 		return nil
@@ -216,6 +227,18 @@ func (s *Service) checkRoleMapping(ctx context.Context, sub string, p *Provider,
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+// checkNewBasicMapping gates changes to role assignment, not sign-ins or edits to other provider settings.
+func (s *Service) checkNewBasicMapping(ctx context.Context, was, next *Provider) error {
+	if was != nil && was.DefaultRole == next.DefaultRole && maps.Equal(was.GroupRoleMap, next.GroupRoleMap) &&
+		(len(next.GroupRoleMap) == 0 || was.GroupsClaim == next.GroupsClaim) {
+		return nil
+	}
+	if next.DefaultRole == rbac.RoleBasic || slices.Contains(slices.Collect(maps.Values(next.GroupRoleMap)), rbac.RoleBasic) {
+		return s.orgs.RequireRoleEnabled(ctx, rbac.RoleBasic)
 	}
 	return nil
 }
@@ -323,7 +346,11 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 	grant := p.DefaultRole != req.DefaultRole || !maps.Equal(p.GroupRoleMap, req.GroupRoleMap) ||
 		len(req.GroupRoleMap) > 0 && p.GroupsClaim != req.GroupsClaim ||
 		req.AutoProvision && (!p.AutoProvision || req.Enabled && !p.Enabled) // a saved mapping takes effect
+	was := *p
 	p.DefaultRole, p.GroupsClaim, p.GroupRoleMap = req.DefaultRole, req.GroupsClaim, req.GroupRoleMap
+	if err := s.checkNewBasicMapping(ctx, &was, p); err != nil {
+		return nil, err
+	}
 	if err := s.checkRoleMapping(ctx, actor.Sub, p, grant); err != nil {
 		return nil, err
 	}
@@ -401,11 +428,26 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 		return nil, err
 	}
 	if err := s.repo.exclusive(ctx, orgID, p.Alias, true, func(stored *Provider) error {
+		if err := s.checkNewBasicMapping(ctx, stored, p); err != nil {
+			return err
+		}
+		checkMapped := s.mappedGroupCheck != nil && stored != nil &&
+			(cmp.Or(stored.GroupsClaim, defaultGroupsClaim) != p.GroupsClaim || p.Active() && !stored.Active())
+		if checkMapped {
+			if err := s.mappedGroupCheck(ctx, actor.Sub, orgID); err != nil {
+				return err
+			}
+		}
 		created, err := s.push(ctx, p, stored, imported, secret)
 		if err != nil {
 			return err
 		}
 		if err := s.orgs.InOrganization(ctx, orgID, func(ctx context.Context) error {
+			if checkMapped {
+				if err := s.mappedGroupCheck(ctx, actor.Sub, orgID); err != nil {
+					return err
+				}
+			}
 			if p.EnforceSSO { // again: the last one may have been removed since
 				if err := s.needVerifiedDomain(ctx, orgID); err != nil {
 					return err
@@ -419,6 +461,11 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 			if created {
 				if delErr := s.kc.DeleteIdP(ctx, p.Alias); delErr != nil {
 					s.log.Error("sso: could not undo a keycloak instance", "alias", p.Alias, "err", delErr)
+				}
+			} else if oldClaim := cmp.Or(stored.GroupsClaim, defaultGroupsClaim); oldClaim != p.GroupsClaim {
+				// A sign-in during this window keeps its groups until its next sign-in or for at most seven days.
+				if undoErr := s.kc.EnsureGroupsMapper(context.WithoutCancel(ctx), stored.Alias, stored.Protocol, oldClaim); undoErr != nil {
+					s.log.Error("sso: could not restore the groups mapper", "alias", stored.Alias)
 				}
 			}
 			return err
@@ -654,11 +701,14 @@ func (s *Service) Delete(ctx context.Context, actor *user.User, orgID string) er
 		if err := s.removeGuests(ctx, actor, stored); err != nil {
 			return err
 		}
-		return s.repo.providers.DB().WithTx(ctx, func(ctx context.Context) error {
+		return s.orgs.InOrganization(ctx, orgID, func(ctx context.Context) error {
 			if err := s.users.ClearSSOAlias(ctx, stored.Alias); err != nil {
 				return err
 			}
-			return s.repo.DeleteProvider(ctx, stored.ID)
+			if err := s.repo.DeleteProvider(ctx, stored.ID); err != nil {
+				return err
+			}
+			return s.orgs.Access().DropProvider(ctx, orgID)
 		})
 	}); err != nil {
 		return err
@@ -844,6 +894,11 @@ func (s *Service) VerifyDomain(ctx context.Context, actor *user.User, orgID, raw
 			if err := s.checkRoleMapping(ctx, actor.Sub, p, true); err != nil {
 				return err
 			}
+			if s.mappedGroupCheck != nil {
+				if err := s.mappedGroupCheck(ctx, actor.Sub, orgID); err != nil {
+					return err
+				}
+			}
 		}
 		return s.repo.MarkVerified(ctx, d)
 	}); err != nil {
@@ -967,7 +1022,7 @@ func (s *Service) OutsideRequiredSSO(ctx context.Context, orgID, email string) (
 }
 
 // Provision is the JIT step, run from POST /user after the guard already accepted the token.
-// An existing membership is never touched. A role that stopped being grantable provisions nothing.
+// An existing member's role never changes. Provider groups are synchronized for both new and existing members.
 func (s *Service) Provision(ctx context.Context, rc *httpx.RequestContext, u *user.User) error {
 	if rc == nil || rc.IdP == "" {
 		return nil
@@ -977,9 +1032,22 @@ func (s *Service) Provision(ctx context.Context, rc *httpx.RequestContext, u *us
 		return err
 	}
 	p := snap.byAlias[rc.IdP]
-	if p == nil || !p.AutoProvision {
+	if p == nil {
 		return nil
 	}
+	if p.AutoProvision {
+		if err := s.provisionMember(ctx, p, rc, u); err != nil {
+			return err
+		}
+	}
+	if err := s.syncProviderGroups(ctx, p.OrganizationID, rc, u); err != nil {
+		// Do not log claim contents or database errors that can contain row data.
+		s.log.Warn("sso: could not synchronize provider groups", "org", p.OrganizationID)
+	}
+	return nil
+}
+
+func (s *Service) provisionMember(ctx context.Context, p *Provider, rc *httpx.RequestContext, u *user.User) error {
 	// A guard may have accepted an older snapshot just before deletion on another replica. Do not
 	// grant membership from that snapshot once the primary has a durable retirement fence.
 	if gone, err := s.repo.aliasRetired(ctx, p.Alias); err != nil {
@@ -1303,7 +1371,10 @@ func (s *Service) Reconcile(ctx context.Context) error {
 				if stored == nil { // removed since the list was read
 					return nil
 				}
-				return s.syncInstance(ctx, stored, firstLogin)
+				if err := s.syncInstance(ctx, stored, firstLogin); err != nil {
+					return err
+				}
+				return s.kc.EnsureGroupsMapper(ctx, stored.Alias, stored.Protocol, cmp.Or(stored.GroupsClaim, defaultGroupsClaim))
 			})
 			if errors.Is(err, errSaving) { // somebody changes it now: the next pass looks again
 				err = nil

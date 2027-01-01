@@ -17,6 +17,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/mcp"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/auth"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -259,6 +260,10 @@ func (h *Handler) vaultRoute(action string) http.HandlerFunc {
 			err = vault.ErrDenied
 		default:
 			if err = q.parse(r); err != nil {
+				// Who cannot see the project is told so, not what is wrong with the request.
+				if _, _, e := h.vaultProject(ctx, rc, q, &a); e != nil {
+					err = e
+				}
 				break
 			}
 			id := q.project + ":" + q.service
@@ -286,10 +291,10 @@ func (h *Handler) vaultRoute(action string) http.HandlerFunc {
 	}
 }
 
-func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultRequest, id string, a *vaultAudit) (vaultAnswer, error) {
-	ctx := r.Context()
+// vaultProject finds the caller and the project, if they see it without an access grant: none opens Vault.
+func (h *Handler) vaultProject(ctx context.Context, rc *httpx.RequestContext, q vaultRequest, a *vaultAudit) (*user.User, *Project, error) {
 	if err := h.vaultGuard(ctx, rc); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	findUser := h.users.Require
 	if q.action == vaultMetadata {
@@ -297,16 +302,25 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 	}
 	u, err := findUser(ctx, rc.Sub)
 	if err != nil || u == nil || u.Sub != rc.Sub {
-		return nil, vault.ErrUnavailable
+		return nil, nil, vault.ErrUnavailable
 	}
 	a.event.Actor.DisplayName = u.FullName()
-	p, err := h.svc.getProject(ctx, u.Sub, q.project, vaultPermission(q.action))
+	p, err := h.svc.GetProject(ctx, u.Sub, q.project)
 	if err != nil {
 		var e *httpx.HTTPError
 		if errors.As(err, &e) && e.Status == 404 {
-			return nil, vault.ErrNotFound
+			return nil, nil, vault.ErrNotFound
 		}
-		return nil, vault.ErrUnavailable
+		return nil, nil, vault.ErrUnavailable
+	}
+	return u, p, nil
+}
+
+func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultRequest, id string, a *vaultAudit) (vaultAnswer, error) {
+	ctx := r.Context()
+	u, p, err := h.vaultProject(ctx, rc, q, a)
+	if err != nil {
+		return nil, err
 	}
 	f, err := h.policy.facts(ctx, u.Sub, p)
 	if err != nil {

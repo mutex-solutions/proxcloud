@@ -1,11 +1,14 @@
 // Projects, organizations, invites, menu/features, search, user bootstrap.
 import { ApiError } from "@/lib/api"
 import { on } from "../router"
-import { db } from "../db"
+import { accessSwitches, db } from "../db"
 import { features, ORG_ID, PID, organizations, uiMenu } from "../fixtures/platform"
 import { mockProfile } from "../enabled"
 import { myInvites } from "../fixtures/people"
+import { holds } from "@/pages/org/useOrg"
+import { menuAccess } from "./access"
 import { FUNCTION_LIMITS, functionOffers } from "./functions"
+import { ssoConfigured } from "./people"
 
 // Page-URL preview flags (mock runs in-browser): "/?no-projects" previews the
 // "/" onboarding states without touching fixtures — combine with "no-org"
@@ -28,8 +31,13 @@ on("POST /project", ({ opts }) => {
   db.projects.push(project)
   return { data: project }
 })
-// "?project-inactive" previews the 409 an open answers for a project it cannot bring up (#216).
+// "?project-inactive" previews the 409 an open answers for a project it cannot bring up (#216), "?no-payer" the one for a
+// project that no billing profile pays for.
 on("POST /project/:pid/init", () => {
+  if (pageFlag("no-payer")) {
+    throw new ApiError(409, 409, "This project is not active: no billing profile pays for it. Contact your organization owner or your platform operator.",
+      { status: "DISABLED", reason: "billing_profile_missing" })
+  }
   if (pageFlag("project-inactive")) {
     throw new ApiError(409, 409,
       "This project is not active yet: its billing profile is not active (NEW). Add your billing details or a payment method under Billing to activate it.",
@@ -108,7 +116,9 @@ on("GET /project/:pid/service", ({ params }) => ({
   ],
 }))
 
-on("GET /organizations", () => ({ data: pageFlag("no-org") ? [] : organizations }))
+on("GET /organizations", () => ({ data: pageFlag("no-org") ? [] : organizations.map((o) => ({
+  ...o, ...(accessSwitches() && { access: accessSwitches() }), ...(ssoConfigured() && holds(o.currentUserPermissions, "organization:manage_members") && { ssoConfigured: true }),
+})) }))
 // The portal's sign-in buttons; GitHub is there to show that an invitation sign-in offers Google only.
 on("GET /auth/providers", () => ({
   data: pageFlag("no-providers")
@@ -218,6 +228,8 @@ on("GET /init/:pid", ({ params }) => ({
   data: {
     ...uiMenu,
     ...(params.pid === "prj-staging" ? {} : { projectMetrics: true }),
+    ...(accessSwitches() && { access: accessSwitches() }),
+    ...menuAccess,
     features: {
       "svc-proxmox-1": params.pid === "prj-staging"
         ? ["serverSnapshots", "volumeRetype", "serverPassword"]

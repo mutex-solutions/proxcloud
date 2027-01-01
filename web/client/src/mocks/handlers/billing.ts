@@ -1,4 +1,5 @@
 // Billing: summary, cost info, bills, transactions, cards, funds, savings, credits.
+import { ApiError } from "@/lib/api"
 import type { Bill, BillingSummary, CostInfo, Gateway, ProjectCostResponse } from "@/lib/types"
 import { on } from "../router"
 import { db } from "../db"
@@ -21,7 +22,10 @@ const hooks = globalThis as {
   __mockOmitOpenBills?: boolean
 }
 
-on("GET /project/:pid/billing", () => ({ data: { ...billingSummary, ...hooks.__mockBillingSummary } }))
+on("GET /project/:pid/billing", () => {
+  if (new URLSearchParams(window.location.search).has("no-payer")) throw new ApiError(404, 404, "Billing profile not found")
+  return { data: { ...billingSummary, ...hooks.__mockBillingSummary } }
+})
 on("GET /project/:pid/cost-info", ({ params }) => {
   const data: ProjectCostResponse = { ...projectCostResponse, projects: { [params.pid]: costInfo } }
   if (hooks.__mockOmitDueAmount) delete data.dueAmount

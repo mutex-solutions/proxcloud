@@ -210,6 +210,9 @@ func (h *Handler) organizationByID(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
+	if access, _ := h.platformcfg.AccessSwitches(r.Context()); access.Grants {
+		dto["assignableMemberRoles"] = []string{rbac.RoleOwner, rbac.RoleMember, rbac.RoleBasic}
+	}
 	httpx.OK(w, dto)
 }
 
@@ -558,6 +561,9 @@ func (h *Handler) organizationAddMember(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if httpx.WriteError(w, h.repo.orgs.RequireKnownRole(r.Context(), id, req.Role)) {
+		return
+	}
+	if httpx.WriteError(w, h.repo.orgs.RequireRoleEnabled(r.Context(), req.Role)) {
 		return
 	}
 	if _, err := h.repo.orgs.AddMember(r.Context(), id, sub, req.Role); httpx.WriteError(w, err) {

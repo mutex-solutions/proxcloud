@@ -34,11 +34,12 @@ import {
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { WhileMayManage } from "@/components/while-allowed"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import { createOnce, firstTry, submissionFor, uncertainCreate, type Submission } from "@/lib/create-key"
 import { fmtMiB, fmtMoney, timeAgo } from "@/lib/format"
 import {
-  LocationContext, locationName, sameService, useCloudList, useCloudScope, useDialogChange, useListLocation, useLocations, useProject,
+  LocationContext, locationName, sameService, useCloudList, useCloudRight, useCloudScope, useDialogChange, useListLocation, useLocations, useProject,
   useProjectGpuCapacity, useProjectId, useProjectQuota, useProjectServices,
 } from "@/lib/hooks"
 import { flavorIsFor, gpuFromFlavor, kubernetesGpus, serverQuotaViolations } from "@/lib/quota"
@@ -588,6 +589,7 @@ function useNodeFlavors(pid: string, kamajiServiceId: string | undefined, comput
 
 export default function KubernetesPage() {
   const pid = useProjectId()
+  const canManage = useCloudRight(pid, "manage")
   const navigate = useNavigate()
   const {
     kLocs, kScope, clusters, services, versionsFor, variantsFor, platformVersionFor, blockVolumesFor, haFor, rowServiceId, rowScope, invalidate,
@@ -740,7 +742,7 @@ export default function KubernetesPage() {
   )
 
   return (
-    <>
+    <WhileMayManage pid={pid}>
       <PageHeader
         title="Kubernetes"
         eyebrow="Platform"
@@ -750,9 +752,9 @@ export default function KubernetesPage() {
             <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching} aria-label="Refresh">
               <RefreshCw className={isFetching ? "size-4 animate-spin" : "size-4"} />
             </Button>
-            <Button size="sm" onClick={openCreate} disabled={!kScope}>
+            {canManage && <Button size="sm" onClick={openCreate} disabled={!kScope}>
               <Plus className="size-4" /> Create cluster
-            </Button>
+            </Button>}
           </>
         }
       />
@@ -763,7 +765,7 @@ export default function KubernetesPage() {
           icon={Boxes}
           title="No Kubernetes clusters yet"
           hint="Create a managed cluster — pick a version and node groups; the control plane is provisioned for you."
-          action={
+          action={canManage &&
             <Button onClick={openCreate} disabled={!kScope}>
               <Plus className="size-4" /> Create cluster
             </Button>
@@ -776,6 +778,7 @@ export default function KubernetesPage() {
           isLoading={isLoading}
           error={isError ? (error as Error) : null}
           searchPlaceholder="Search clusters…"
+          readOnly={!canManage}
           onRowClick={(r) => navigate(r.id)}
         />
       )}
@@ -848,7 +851,7 @@ export default function KubernetesPage() {
         </DialogContent>
       </Dialog>
 
-    </>
+    </WhileMayManage>
   )
 }
 
@@ -956,6 +959,7 @@ export function KubernetesClusterDetailPage() {
         />
       )}
 
+      <WhileMayManage pid={pid}>
       <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <DialogContent>
           <DialogHeader>
@@ -973,6 +977,7 @@ export function KubernetesClusterDetailPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      </WhileMayManage>
     </>
   )
 }
@@ -1638,6 +1643,7 @@ function ClusterDetail({
   // full-replace action would be built from stale data.
   onPatch: (patch: Record<string, any>) => void
 }) {
+  const canManage = useCloudRight(pid, "manage")
   const navigate = useNavigate()
   const c = cluster(resource)
   const name = (c.name as string) || resource.externalId || resource.id
@@ -1901,7 +1907,7 @@ function ClusterDetail({
             </div>
           )}
 
-          <div className="flex flex-wrap gap-2">
+          {canManage && <div className="flex flex-wrap gap-2">
             <Button size="sm" onClick={() => kubeconfig.mutate()} disabled={kubeconfig.isPending}>
               <Download className="size-4" /> {kubeconfig.isPending ? "Fetching…" : "Download kubeconfig"}
             </Button>
@@ -1934,7 +1940,7 @@ function ClusterDetail({
             <Button size="sm" variant="destructive" onClick={onDeleted}>
               <Trash2 className="size-4" /> Delete
             </Button>
-          </div>
+          </div>}
 
           {singleReplica && haOffer ? (
             <p className="text-sm text-muted-foreground" data-testid="k8s-single-replica">
@@ -2207,6 +2213,7 @@ function ClusterDetail({
           </div>
         </div>
 
+        <WhileMayManage pid={pid}>
         {/* Modern curated menu; the server preserves legacy ingress and omitted newer picks. */}
         <Dialog open={addonsOpen} onOpenChange={setAddonsOpen}>
           <DialogContent>
@@ -2512,6 +2519,7 @@ function ClusterDetail({
             }}
           />
         )}
+        </WhileMayManage>
     </>
   )
 }

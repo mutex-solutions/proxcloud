@@ -195,10 +195,7 @@ func (h *Handler) userDelete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	err = h.db.WithTx(r.Context(), func(ctx context.Context) error {
-		if err := h.orgs.LeaveAll(ctx, u.Sub); err != nil {
-			return err
-		}
-		if _, err := project.EndPersonCredentials(ctx, h.db, u.Sub); err != nil {
+		if err := h.orgs.LeaveAll(ctx, u.Sub, project.EndPersonCredentials); err != nil {
 			return err
 		}
 		return h.users.Delete(ctx, id, u.Sub)

@@ -20,14 +20,13 @@ import type { CloudResource } from "@/lib/types"
 import { TodoItems } from "@/pages/network/TodoItems"
 import type { TodoItem } from "@/pages/network/certificates"
 import { isPrivateNetwork, networkName } from "@/pages/network/networkFields"
-import { useProjectRight } from "@/pages/org/useOrg"
 import {
   type BillingResource, type Flavor, flavorBillingResource, monthlyPrice, priceError, pricesPending, useBulkAction, usePricePreview,
   volumeBillingResource,
 } from "@/pages/servers/serverFields"
 import { AppFields, Field, ProblemSummary } from "./AppFields"
 import { AppCrumbs, WhyNot } from "./AppParts"
-import { API_ACCESS, FIELD, MANAGE, appsKey, formValues, problemsOf, shownFields, useAppOffers, type AppOffer, type AppProblem, type AppSize } from "./apps"
+import { API_ACCESS, FIELD, MANAGE, appsKey, formValues, problemsOf, shownFields, useAppOffers, useAppRight, type AppOffer, type AppProblem, type AppSize } from "./apps"
 
 export default function AppInstallPage() {
   const pid = useProjectId()
@@ -35,7 +34,7 @@ export default function AppInstallPage() {
   const offers = useAppOffers(pid)
   const offer = offers.data?.apps.find((o) => o.name === app)
   // The API asks for both before it looks at the form of an app with a certificate.
-  const rights: Record<string, boolean | undefined> = { [MANAGE]: useProjectRight(pid, MANAGE), [API_ACCESS]: useProjectRight(pid, API_ACCESS) }
+  const rights: Record<string, boolean | undefined> = { [MANAGE]: useAppRight(pid, "manage"), [API_ACCESS]: useAppRight(pid, "api_access") }
   const needed = offer?.roles.some((r) => r.certificate) ? [MANAGE, API_ACCESS] : [MANAGE]
   const missing = needed.find((key) => rights[key] === false)
   const title = offer ? `Install ${offer.title}` : "Install an app"

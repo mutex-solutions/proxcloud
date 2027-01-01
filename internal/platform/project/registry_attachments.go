@@ -72,17 +72,18 @@ type registryAttachmentView struct {
 	LastUsedAt  *time.Time `json:"lastUsedAt,omitempty"`
 }
 
-func registryAttachmentViewOf(cr *cloud.CloudResource, a registryAttachment) registryAttachmentView {
+// clusterDisplayName is the name a person gave the cluster, else its id at the provider.
+func clusterDisplayName(cr *cloud.CloudResource) string {
 	cluster, _ := cr.Data["cluster"].(map[string]any)
-	name := strAny(cluster["name"])
-	if name == "" {
-		name = cr.ExternalID
-	}
+	return cmp.Or(strAny(cluster["name"]), cr.ExternalID)
+}
+
+func registryAttachmentViewOf(cr *cloud.CloudResource, a registryAttachment) registryAttachmentView {
 	names := a.Namespaces
 	if names == nil {
 		names = []string{}
 	}
-	return registryAttachmentView{ClusterID: cr.ID, ClusterName: name, LastUsedAt: a.LastUsedAt,
+	return registryAttachmentView{ClusterID: cr.ID, ClusterName: clusterDisplayName(cr), LastUsedAt: a.LastUsedAt,
 		registryAttachmentScope: registryAttachmentScope{Scope: a.Scope, Namespaces: names}, State: "unreachable"}
 }
 

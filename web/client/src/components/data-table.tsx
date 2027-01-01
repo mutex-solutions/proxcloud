@@ -167,6 +167,8 @@ export interface DataTableProps<TData> {
   pagination?: boolean
   pageSize?: number
   skeletonRows?: number
+  /** Leaves out the `actions` column: for somebody who may read the rows and not change them. */
+  readOnly?: boolean
   className?: string
 }
 
@@ -185,6 +187,7 @@ export function DataTable<TData>({
   pagination = true,
   pageSize = DEFAULT_PAGE_SIZE,
   skeletonRows = 5,
+  readOnly = false,
   className,
 }: DataTableProps<TData>) {
   const [sorting, setSorting] = useState<SortingState>(initialSorting)
@@ -198,7 +201,7 @@ export function DataTable<TData>({
   const table = useReactTable({
     data: rows,
     columns,
-    state: { sorting, globalFilter },
+    state: { sorting, globalFilter, columnVisibility: { actions: !readOnly } },
     onSortingChange: setSorting,
     onGlobalFilterChange: setGlobalFilter,
     getCoreRowModel: getCoreRowModel(),

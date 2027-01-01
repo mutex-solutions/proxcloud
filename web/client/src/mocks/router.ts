@@ -26,6 +26,10 @@ export function on(pattern: string, handler: RouteHandler) {
   routes.push({ method: method.toUpperCase(), segments: path.split("/").filter(Boolean), handler })
 }
 
+// Looks at every request before its handler: an answer or an error of it is the answer (handlers/access.ts).
+let first: (req: MockRequest) => Envelope<unknown> | undefined = () => undefined
+export const before = (fn: typeof first) => { first = fn }
+
 // Simulated network latency so loading states render like the real app.
 const LATENCY_MS = 120
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -36,12 +40,14 @@ export async function dispatch(path: string, opts: ReqOpts): Promise<Envelope<un
   const segs = pathname.split("/").filter(Boolean)
   // For a spec that must show a page sent no request while another was still unanswered
   // (e2e/acceptance-defects.spec.ts): every call since the page loaded, and a latency the spec sets per call.
-  // __mockFail: the status a spec has a call fail with (e2e/menu-placeholders.spec.ts), __mockFailMessage: its text.
+  // __mockFail: the status a spec has a call fail with (e2e/menu-placeholders.spec.ts), __mockFailMessage: its text,
+  // __mockFailDetails: its errors.details (e2e/access-grants.spec.ts).
   const hooks = globalThis as {
     __mockCalls?: string[]
     __mockLatency?: (call: string) => number | undefined
     __mockFail?: (call: string) => number | undefined
     __mockFailMessage?: string
+    __mockFailDetails?: unknown
   }
   const call = `${method} ${path}`
   ;(hooks.__mockCalls ??= []).push(call)
@@ -49,8 +55,11 @@ export async function dispatch(path: string, opts: ReqOpts): Promise<Envelope<un
   const fail = hooks.__mockFail?.(call)
   if (fail) {
     await sleep(latency)
-    throw new ApiError(fail, fail, hooks.__mockFailMessage ?? "Mock failure")
+    throw new ApiError(fail, fail, hooks.__mockFailMessage ?? "Mock failure", hooks.__mockFailDetails)
   }
+
+  const early = first({ params: {}, query: new URLSearchParams(search), opts, method, path: pathname })
+  if (early) return early
 
   for (const r of routes) {
     if (r.method !== method || r.segments.length !== segs.length) continue

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { ApiError, apiFetch } from "@/lib/api"
 import { retry } from "@/lib/baremetal"
+import { useCloudRight, useUIMenu } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
 import { orWhenOlder, type TodoItem } from "@/pages/network/certificates"
 
@@ -49,6 +50,12 @@ export const FIELD = "app-field-"
 
 export const MANAGE = "project:cloud_resource:manage"
 export const API_ACCESS = "project:cloud_resource:api_access"
+
+// useCloudRight, but undefined until /init has answered: a page says that a right is missing only when it knows.
+export function useAppRight(pid: string, right: "manage" | "api_access"): boolean | undefined {
+  const may = useCloudRight(pid, right)
+  return useUIMenu(pid).isSuccess ? may : undefined
+}
 
 export const appOf = (r: CloudResource) => (r.data?.app ?? {}) as App
 export const appsKey = (pid: string) => ["apps", pid]

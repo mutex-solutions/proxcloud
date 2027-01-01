@@ -37,9 +37,7 @@ func TestGroupsMapperFindsTheClaim(t *testing.T) {
 		{protoOIDC, "resource.groups", "claim", "nested"},
 		{protoSAML, "http://schemas.example.com/groups", "attribute.name", ""}, // no path: sent as it is
 	} {
-		var rep struct {
-			Config map[string]string `json:"config"`
-		}
+		mappers := map[string]idpMapper{}
 		mux := http.NewServeMux()
 		mux.HandleFunc("POST /realms/r/protocol/openid-connect/token", func(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprint(w, `{"access_token":"tok","expires_in":300}`)
@@ -48,7 +46,13 @@ func TestGroupsMapperFindsTheClaim(t *testing.T) {
 			fmt.Fprint(w, `[]`)
 		})
 		mux.HandleFunc("POST /admin/realms/r/identity-provider/instances/org-1/mappers", func(w http.ResponseWriter, r *http.Request) {
-			_ = json.NewDecoder(r.Body).Decode(&rep)
+			var mapper idpMapper
+			if err := json.NewDecoder(r.Body).Decode(&mapper); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mappers[mapper.Name] = mapper
 			w.WriteHeader(http.StatusCreated)
 		})
 		srv := httptest.NewServer(mux)
@@ -60,7 +64,18 @@ func TestGroupsMapperFindsTheClaim(t *testing.T) {
 		if err := k.EnsureGroupsMapper(t.Context(), "org-1", c.protocol, c.claim); err != nil {
 			t.Fatal(err)
 		}
-		sent := rep.Config[c.key]
+		origin := mappers[groupsAliasMapperName]
+		if origin.Kind != "hardcoded-attribute-idp-mapper" || origin.Config["syncMode"] != "FORCE" ||
+			origin.Config["attribute"] != groupsAliasMapperName || origin.Config["attribute.value"] != "org-1" {
+			t.Fatalf("%s groups source mapper: %+v", c.protocol, origin)
+		}
+		groups := mappers[groupsMapperName]
+		scoped := mappers[groupsAttribute("org-1")]
+		if scoped.Kind != groups.Kind || scoped.Config["syncMode"] != "FORCE" ||
+			scoped.Config["user.attribute"] != "idp_groups.org-1" || scoped.Config[c.key] != groups.Config[c.key] {
+			t.Fatalf("%s scoped groups mapper: %+v", c.protocol, scoped)
+		}
+		sent := groups.Config[c.key]
 		if c.protocol == protoSAML {
 			if sent != c.claim {
 				t.Errorf("SAML attribute %q sent as %q", c.claim, sent)
@@ -116,7 +131,12 @@ func TestEntraMappersAreMadeOnceAndUpdated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for pass, want := range [][3]int{{1, 5, 0}, {2, 5, 5}} {
+	for pass, want := range [][3]int{{1, 5, 0}, {2, 5, 0}, {3, 5, 5}} {
+		if pass == 2 { // unchanged mappers stay as they are, changed ones are written again
+			for i := range stored[1:] {
+				stored[i+1].Config = map[string]string{"syncMode": "IMPORT"}
+			}
+		}
 		if err := k.EnsureEntraMappers(t.Context(), "org-1"); err != nil {
 			t.Fatal(err)
 		}

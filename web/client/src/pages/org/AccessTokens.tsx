@@ -14,13 +14,14 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { ApiError, apiFetch } from "@/lib/api"
+import { ApiError, apiFetch, refused } from "@/lib/api"
 import { config } from "@/lib/config"
 import { copy } from "@/lib/copy"
 import { fmtDateTime } from "@/lib/format"
 import { useUIMenu } from "@/lib/hooks"
 import { Snippet } from "@/pages/platform/SandboxApiKeys"
+import { DAY, endTime, type End } from "./access"
+import { EndPicker } from "./EndPicker"
 
 export type ProjectToken = {
   id: string
@@ -42,9 +43,10 @@ export type ServiceAccount = {
   disabledReason?: string
 }
 
-const DAY = 86_400_000
 const DISABLED = "The operator has disabled new project tokens."
-const LEVELS = [
+// The value the API takes is the label in small letters, if none is given.
+export type Level = [label: string, description: string, value?: string]
+const LEVELS: Level[] = [
   ["Metrics", "can only read this project’s metrics, for a monitoring system such as Prometheus."],
   ["Read", "can view cloud resources but cannot get credentials or run actions, even to list data."],
   ["Manage", "can also change or delete resources and get cluster logins, but not S3 keys."],
@@ -52,20 +54,21 @@ const LEVELS = [
 ]
 
 // metrics offers the level Metrics. Only a token can have it, never a service account.
-export function LevelPicker({ level, onChange, disabled, maxLevel, metrics }: {
-  level: string; onChange: (level: string) => void; disabled: boolean; maxLevel?: string; metrics?: boolean
+// levels: the levels of something other than a token, whose form says itself what goes on working.
+export function LevelPicker({ level, onChange, disabled, maxLevel, metrics, levels }: {
+  level: string; onChange: (level: string) => void; disabled: boolean; maxLevel?: string; metrics?: boolean; levels?: Level[]
 }) {
-  const choices = LEVELS.slice(metrics ? 0 : 1, maxLevel ? LEVELS.findIndex(([label]) => label.toLowerCase() === maxLevel) + 1 : undefined)
+  const choices = levels ?? LEVELS.slice(metrics ? 0 : 1, maxLevel ? LEVELS.findIndex(([label]) => label.toLowerCase() === maxLevel) + 1 : undefined)
   return (
     <fieldset className="grid gap-2 text-sm" disabled={disabled}>
       <legend className="mb-2 font-medium">Level</legend>
-      {choices.map(([label, description]) => (
+      {choices.map(([label, description, value = label.toLowerCase()]) => (
         <label key={label} className="flex cursor-pointer items-start gap-2">
-          <input type="radio" className="mt-1 accent-primary" name="level" value={label.toLowerCase()} checked={level === label.toLowerCase()} onChange={(e) => onChange(e.target.value)} />
+          <input type="radio" className="mt-1 accent-primary" name="level" value={value} checked={level === value} onChange={(e) => onChange(e.target.value)} />
           <span><strong>{label}</strong> {description}</span>
         </label>
       ))}
-      {level !== "metrics" && <p className="text-warning-text">S3 keys and cluster logins can still work after the token expires or is revoked.</p>}
+      {!levels && level !== "metrics" && <p className="text-warning-text">S3 keys and cluster logins can still work after the token expires or is revoked.</p>}
     </fieldset>
   )
 }
@@ -95,9 +98,7 @@ function CreateDialog({ pid, account, refresh, close, onDisabled }: {
   const id = useId()
   const [name, setName] = useState("")
   const [level, setLevel] = useState("read")
-  const [days, setDays] = useState("30")
-  const [today] = useState(() => new Date().toISOString().slice(0, 10))
-  const [date, setDate] = useState("")
+  const [end, setEnd] = useState<End>({ choice: "30", date: "" })
   const [pending, setPending] = useState(false)
   const [error, setError] = useState("")
   const [secret, setSecret] = useState("")
@@ -111,9 +112,8 @@ function CreateDialog({ pid, account, refresh, close, onDisabled }: {
     setPending(true)
     setError("")
     try {
-      const expiresAt = days === "date" ? `${date}T23:59:59Z` : new Date(Date.now() + Number(days) * DAY).toISOString()
       const result = await apiFetch<{ token: string }>(tokenPath(pid, account), {
-        method: "POST", body: { name: name.trim(), level, expiresAt },
+        method: "POST", body: { name: name.trim(), level, expiresAt: endTime(end) },
       })
       setSecret(result.token)
       refresh()
@@ -174,23 +174,8 @@ function CreateDialog({ pid, account, refresh, close, onDisabled }: {
             {level === "metrics" && !account && (
               <p role="status" className="text-sm text-warning-text">This token stops working when you leave the project. To keep monitoring going, use a token of a service account instead.</p>
             )}
-            <div className="grid gap-2">
-              <Label htmlFor={`${id}-days`}>Expires after</Label>
-              <Select value={days} onValueChange={setDays} disabled={pending}>
-                <SelectTrigger id={`${id}-days`} className="w-full"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="30">30 days</SelectItem>
-                  <SelectItem value="90">90 days</SelectItem>
-                  <SelectItem value="date">Choose a date</SelectItem>
-                </SelectContent>
-              </Select>
-              {days === "date" && (
-                <>
-                  <Label htmlFor={`${id}-date`}>Expiry date (end of day UTC)</Label>
-                  <Input id={`${id}-date`} type="date" required disabled={pending} min={today} value={date} onChange={(e) => setDate(e.target.value)} />
-                </>
-              )}
-            </div>
+            <EndPicker label="Expires after" dateLabel="Expiry date (end of day UTC)" choices={[["30", "30 days"], ["90", "90 days"]]}
+              end={end} onChange={setEnd} disabled={pending} />
             {error && <p role="alert" className="text-sm text-destructive-text wrap-anywhere">{error}</p>}
             <DialogFooter>
               <Button type="button" variant="outline" disabled={pending} onClick={close}>Cancel</Button>
@@ -209,7 +194,7 @@ export function AccountTokens({ pid, account, creators }: { pid: string; account
     queryFn: () => apiFetch<ProjectToken[]>(tokenPath(pid, account)),
     retry: false, gcTime: 0,
   })
-  const denied = tokens.error instanceof ApiError && [401, 403, 404].includes(tokens.error.status)
+  const denied = refused(tokens.error)
   return (
     <>
       {tokens.isPending && <p role="status">Loading access tokens…</p>}

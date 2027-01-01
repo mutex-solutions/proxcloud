@@ -6,6 +6,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -23,6 +24,8 @@ type OrganizationDto struct {
 	ProjectCount           int64          `json:"projectCount"`
 	MemberCount            int64          `json:"memberCount"`
 	CurrentUserPermissions []string       `json:"currentUserPermissions"`
+	// SSOConfigured is told only to who manages the members: GET /organizations/{id}/sso is for role managers and makes a draft.
+	SSOConfigured bool `json:"ssoConfigured,omitempty"`
 }
 
 // MemberDto describes an organization member.
@@ -56,6 +59,11 @@ func (h *Handler) toDto(ctx context.Context, o *Organization, userSub string) (O
 	sort.Strings(perms)
 	members, merr := h.repo.Members(ctx, o.ID)
 	projectCount, perr := h.repo.CountProjects(ctx, o.ID)
+	var sso bool
+	var serr error
+	if rbac.Matches(perms, rbac.OrganizationManageMembers) {
+		sso, serr = h.repo.ssoConfigured(ctx, o.ID)
+	}
 	return OrganizationDto{
 		ID:                     o.ID,
 		Name:                   o.Name,
@@ -68,5 +76,6 @@ func (h *Handler) toDto(ctx context.Context, o *Organization, userSub string) (O
 		ProjectCount:           projectCount,
 		MemberCount:            int64(len(members)),
 		CurrentUserPermissions: perms,
-	}, httpx.AccessUnchecked(cmp.Or(err, merr, perr))
+		SSOConfigured:          sso,
+	}, httpx.AccessUnchecked(cmp.Or(err, merr, perr, serr))
 }

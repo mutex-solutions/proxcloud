@@ -192,6 +192,10 @@ func (h *Handler) organizationRoleCreate(w http.ResponseWriter, r *http.Request)
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
+	if req.Name == rbac.RoleBasic {
+		httpx.WriteError(w, validateRoleName(req.Name))
+		return
+	}
 	name := strings.ToUpper(req.Name)
 	if verr := validateRoleName(name); verr != nil {
 		httpx.WriteError(w, verr)

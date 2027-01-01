@@ -81,10 +81,11 @@ func TestOpenAPIGenericShapes(t *testing.T) {
 		"enabled": true, "newMenuItem": true, "displayName": "Docs", "externalRoute": true,
 		"url": "/docs", "icon": "book", "renderMode": "IFRAME", "order": 1,
 	}
-	initZero := map[string]any{"id": "", "menu": map[string]any{"items": map[string]any{}}, "features": map[string]any{}, "kycRequests": []any{}}
+	initZero := map[string]any{"id": "", "menu": initMenuZero, "features": map[string]any{}, "kycRequests": []any{}, "access": platformconfig.Access{}, "currentUserPermissions": []string{}}
 	initFilled := map[string]any{
 		"id": "p1", "menu": initMenuFilled, "features": map[string]any{"svc1": []string{"userData"}},
-		"kycRequests": []any{}, "version": "v1.2.3", "projectMetrics": true,
+		"kycRequests": []any{}, "version": "v1.2.3", "projectMetrics": true, "access": platformconfig.Access{Grants: true, WorkloadIdentity: true},
+		"currentUserPermissions": []string{"project:cloud_resource:read"},
 	}
 
 	flavorZero := map[string]any{

@@ -5,7 +5,7 @@ import { XIcon } from "lucide-react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 
 import { cn } from "@/lib/utils"
-import { DialogEdit, LocationContext, useLocationForm } from "@/lib/hooks"
+import { DialogEdit, DialogGate, LocationContext, useLocationForm } from "@/lib/hooks"
 import { Button } from "@/components/ui/button"
 
 function Dialog({
@@ -67,6 +67,7 @@ function DialogContent({
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
 }) {
+  const gate = React.useContext(DialogGate)
   return (
     <DialogPortal data-slot="dialog-portal">
       <DialogOverlay />
@@ -79,7 +80,7 @@ function DialogContent({
         )}
         {...props}
       >
-        {children}
+        {gate ? <><fieldset disabled={gate.shut} className="contents">{children}</fieldset>{gate.why}</> : children}
         {showCloseButton && (
           <DialogPrimitive.Close
             data-slot="dialog-close"

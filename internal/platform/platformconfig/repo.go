@@ -21,6 +21,33 @@ func (r *Repo) FindDefault(ctx context.Context) (*PlatformConfiguration, error) 
 	return &c, nil
 }
 
+// AccessSwitches reads the same configuration the operator edits, without creating a document.
+func (r *Repo) AccessSwitches(ctx context.Context) (Access, error) {
+	if r == nil {
+		return Access{}, nil
+	}
+	if tx, err := r.col.DB().Tx(ctx); err == nil {
+		// pgdoc cannot recover from a missing collection inside a transaction.
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT to_regclass('"platformConfiguration"') IS NOT NULL`).Scan(&exists); err != nil || !exists {
+			return Access{}, err
+		}
+	}
+	var c PlatformConfiguration
+	if _, err := r.findCurrent(ctx, &c); err != nil || c.Access == nil {
+		return Access{}, err
+	}
+	return *c.Access, nil
+}
+
+func (r *Repo) findCurrent(ctx context.Context, out any) (bool, error) {
+	found, err := r.col.FindOne(ctx, pgdoc.M{"defaultConfiguration": true}, out)
+	if err != nil || found {
+		return found, err
+	}
+	return r.col.FindOne(ctx, pgdoc.M{}, out)
+}
+
 // AdminDto is the RAW PlatformConfiguration domain as the admin endpoints serialize it: null
 // fields omitted, but `regions` and `loginConfiguration` are emitted as non-null empties
 // (initialized) — handled in toAdminDto.
@@ -42,6 +69,7 @@ type AdminDto struct {
 	ProjectProvisioningQuota      *ProjectProvisioningQuota `json:"projectProvisioningQuota,omitempty"`
 	OrganizationProvisioningQuota *ProvisioningQuota        `json:"organizationProvisioningQuota,omitempty"`
 	HiddenServices                []string                  `json:"hiddenServices,omitempty"`
+	Access                        *Access                   `json:"access,omitempty"`
 }
 
 // adminConfigDoc reads the raw doc.
@@ -60,6 +88,7 @@ type adminConfigDoc struct {
 	ProjectProvisioningQuota      *ProjectProvisioningQuota `json:"projectProvisioningQuota"`
 	OrganizationProvisioningQuota *ProvisioningQuota        `json:"organizationProvisioningQuota"`
 	HiddenServices                []string                  `json:"hiddenServices"`
+	Access                        *Access                   `json:"access"`
 }
 
 func (d adminConfigDoc) toAdminDto() AdminDto {
@@ -80,6 +109,7 @@ func (d adminConfigDoc) toAdminDto() AdminDto {
 		ProjectProvisioningQuota:      d.ProjectProvisioningQuota,
 		OrganizationProvisioningQuota: d.OrganizationProvisioningQuota,
 		HiddenServices:                d.HiddenServices,
+		Access:                        d.Access,
 	}
 }
 
@@ -114,15 +144,9 @@ func (r *Repo) ByIDAdminConfiguration(ctx context.Context, id string) (*AdminDto
 // admin config page always has a real id to save against.
 func (r *Repo) CurrentAdminConfiguration(ctx context.Context) (*AdminDto, error) {
 	var doc adminConfigDoc
-	found, err := r.col.FindOne(ctx, pgdoc.M{"defaultConfiguration": true}, &doc)
+	found, err := r.findCurrent(ctx, &doc)
 	if err != nil {
 		return nil, err
-	}
-	if !found {
-		found, err = r.col.FindOne(ctx, pgdoc.M{}, &doc)
-		if err != nil {
-			return nil, err
-		}
 	}
 	if !found {
 		id, err := r.col.InsertOne(ctx, pgdoc.M{"defaultConfiguration": true})

@@ -330,6 +330,9 @@ func (h *Handler) SetInviteToProject(f func(ctx context.Context, u *user.User, e
 }
 
 func NewHandler(repo *Repo, catalogRepo *catalog.Repo, users *user.Repo, refund txnRefunder, pricingRepo *pricing.Repo, billingRepo *billing.Repo, cloudRepo *cloud.Repo, platformcfgRepo *platformconfig.Repo, auditSvc *audit.Service, esSvc *externalservice.Service, defaultRegion string, adminIssuer, adminClientID string) *Handler {
+	if repo != nil && repo.orgs != nil {
+		repo.orgs.SetAccessSwitches(platformcfgRepo.AccessSwitches)
+	}
 	return &Handler{repo: repo, catalog: catalogRepo, users: users, refund: refund, pricing: pricingRepo, billing: billingRepo, cloud: cloudRepo, platformcfg: platformcfgRepo, audit: auditSvc, esSvc: esSvc, defaultRegion: defaultRegion, adminIssuer: adminIssuer, adminClientID: adminClientID}
 }
 

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/access"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
@@ -62,16 +63,11 @@ func (s *Service) CreateProject(ctx context.Context, creatorSub, name, orgID str
 	if o == nil {
 		return nil, httpx.NotFound("Organization not found")
 	}
-	members, err := s.orgRepo.Members(ctx, orgID)
-	if err != nil {
-		return nil, err
-	}
 	p := &Project{
 		Name:           name,
 		Owner:          creatorSub,
 		CustomInfo:     map[string]any{},
 		Status:         StatusDisabled,
-		Memberships:    toMemberships(members, creatorSub, memberSubs),
 		Services:       []any{},
 		OrganizationID: orgID,
 	}
@@ -109,7 +105,12 @@ func (s *Service) CreateProject(ctx context.Context, creatorSub, name, orgID str
 				return httpx.BadRequest("Your projects limit has been reached")
 			}
 		}
-		_, err := s.repo.Insert(ctx, p)
+		members, err := s.orgRepo.Members(ctx, orgID)
+		if err != nil {
+			return err
+		}
+		p.Memberships = toMemberships(members, creatorSub, memberSubs)
+		_, err = s.repo.Insert(ctx, p)
 		return err
 	})
 	if err != nil {
@@ -174,6 +175,11 @@ func (s *Service) ShowVersion(ctx context.Context) bool {
 	return cfg == nil || cfg.Branding == nil || cfg.Branding.ShowVersion == nil || *cfg.Branding.ShowVersion
 }
 
+// AccessSwitches returns the site-wide switches, or a read error if they could not be checked.
+func (s *Service) AccessSwitches(ctx context.Context) (platformconfig.Access, error) {
+	return s.platformcfg.AccessSwitches(ctx)
+}
+
 // Save persists a project's fields other than its status (services from cloud bootstrap).
 func (s *Service) Save(ctx context.Context, p *Project) error { return s.repo.Save(ctx, p) }
 
@@ -185,6 +191,21 @@ func errNoProject(id string) error {
 // GetProject loads a project the user can access (CanAccess). Else 404.
 func (s *Service) GetProject(ctx context.Context, sub, id string) (*Project, error) {
 	return s.getProject(ctx, sub, id, "")
+}
+
+// GetProjectToView is GetProject for what everybody in the project may look at, whatever their role holds. Somebody with an
+// access grant may look too: every level reads. A project token gets the same answer as from GetProject.
+func (s *Service) GetProjectToView(ctx context.Context, sub, id string) (*Project, error) {
+	return s.getProject(ctx, sub, id, viewKey(ctx))
+}
+
+// viewKey asks about somebody's visibility with the key that lets a grant count. Without a token a project that is
+// visible through a role is so for every key (rbac.Decide); with one the key itself would open it.
+func viewKey(ctx context.Context) string {
+	if httpx.Token(ctx) != nil {
+		return ""
+	}
+	return rbac.ProjectCloudResourceRead
 }
 
 // getProject checks visibility for a keyed operation. The caller must still check the permission.
@@ -219,37 +240,47 @@ func (s *Service) CanAccess(ctx context.Context, sub string, p *Project) (bool, 
 }
 
 func (s *Service) canAccess(ctx context.Context, sub string, p *Project, key string) (bool, error) {
+	d, err := s.visibility(ctx, sub, p, key)
+	return d.Visible, err
+}
+
+// visibility does not read what a role grants: only Visible and Via of its decision count.
+func (s *Service) visibility(ctx context.Context, sub string, p *Project, key string) (rbac.Decision, error) {
 	if p == nil || sub == "" {
-		return false, nil
+		return rbac.Decision{}, nil
 	}
 	token := httpx.Token(ctx)
 	f := rbac.Facts{Token: token, Project: projectFacts(p, sub, token)}
 	if p.OrganizationID != "" && !token.IsServiceAccount() {
 		m, err := s.orgRepo.FindMember(ctx, p.OrganizationID, sub)
 		if err != nil {
-			return false, httpx.AccessUnchecked(err)
+			return rbac.Decision{}, httpx.AccessUnchecked(err)
 		}
 		if m != nil {
 			f.OrgMember, f.Role, f.MembershipID = true, m.Role(), m.ID
 		}
 	}
-	return rbac.Decide(f, key).Visible, nil
+	d := rbac.Decide(f, key)
+	if !d.Visible && f.MayUseGrants(key) {
+		return decideWithGrants(ctx, s.orgRepo.Access(), f, p.OrganizationID, key)
+	}
+	return d, nil
 }
 
-// IsProjectMember reports whether sub is an explicit member of the project and still belongs to
-// its organization (the gate of the project's event stream). A person whose delete has begun is none, as in user.Require.
+// IsProjectMember reports whether sub is an explicit member of the project, or holds an access grant that reads it, and
+// still belongs to its organization (the gate of the project's event stream). An OWNER or ADMIN of the organization who is
+// not in the project is none, nor is a person whose delete has begun, as in user.Require.
 func (s *Service) IsProjectMember(ctx context.Context, projectID, sub string) (bool, error) {
 	p, err := s.repo.FindByID(ctx, projectID)
 	if err != nil {
 		return false, httpx.AccessUnchecked(err)
 	}
-	if p == nil || !p.IsMember(sub) {
-		return false, nil
+	d, err := s.visibility(ctx, sub, p, viewKey(ctx))
+	if err != nil || !d.Visible || !p.IsMember(sub) && d.Via != rbac.ViaGrant {
+		return false, err
 	}
-	if u, err := s.users.Live(ctx, sub); err != nil || u == nil {
-		return false, httpx.AccessUnchecked(err)
-	}
-	return s.CanAccess(ctx, sub, p)
+	u, err := s.users.Live(ctx, sub)
+	return u != nil && err == nil, httpx.AccessUnchecked(err)
 }
 
 // GetProjectByID loads a project by id regardless of membership, else 404.
@@ -274,22 +305,28 @@ func (s *Service) liveProject(ctx context.Context, id string) (*Project, error) 
 }
 
 // ListForSub returns the projects the user is a member of, plus projects of orgs
-// where the user is OWNER/ADMIN. Like CanAccess, it leaves out a project whose organization the
-// user no longer belongs to.
+// where the user is OWNER/ADMIN, plus those an access grant opens (not one for a single server). Like CanAccess, it
+// leaves out a project whose organization the user no longer belongs to.
 func (s *Service) ListForSub(ctx context.Context, sub string) ([]ProjectView, error) {
 	ms, err := s.orgRepo.MembersForSub(ctx, sub)
 	if err != nil {
 		return nil, httpx.AccessUnchecked(err)
 	}
 	memberOf := map[string]bool{}
-	visOrgIDs := make([]string, 0, len(ms)) // org ids where sub has OWNER/ADMIN (project visibility)
+	held := make([]access.Membership, 0, len(ms))
+	visOrgIDs := make([]string, 0, len(ms)) // org ids where sub sees every project (OWNER/ADMIN, or a grant)
 	for _, m := range ms {
 		memberOf[m.OrganizationID] = true
+		held = append(held, access.Membership{OrganizationID: m.OrganizationID, ID: m.ID})
 		if r := m.Role(); r == "OWNER" || r == "ADMIN" {
 			visOrgIDs = append(visOrgIDs, m.OrganizationID)
 		}
 	}
-	projects, err := s.repo.ListForMember(ctx, sub, visOrgIDs)
+	places, err := s.orgRepo.Access().Places(ctx, held, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	projects, err := s.repo.ListForMember(ctx, sub, append(visOrgIDs, places.OrganizationIDs...), places.Projects...)
 	if err != nil {
 		return nil, httpx.AccessUnchecked(err)
 	}
@@ -601,6 +638,10 @@ func (s *Service) changeMembers(ctx context.Context, projID string, change func(
 // AddMember adds a user to the project (with the org-membership and
 // project-state validations).
 func (s *Service) AddMember(ctx context.Context, projID, userSub, role string, mayOwn OwnerCheck) (*Project, error) {
+	return s.addMember(ctx, projID, userSub, role, mayOwn, false)
+}
+
+func (s *Service) addMember(ctx context.Context, projID, userSub, role string, mayOwn OwnerCheck, automatic bool) (*Project, error) {
 	role, err := ParseRole(role)
 	if err != nil {
 		return nil, err
@@ -622,6 +663,9 @@ func (s *Service) AddMember(ctx context.Context, projID, userSub, role string, m
 		}
 		if om == nil {
 			return httpx.BadRequest("User must be a member of the organization before being added to a project")
+		}
+		if automatic && om.Role() == rbac.RoleBasic {
+			return nil
 		}
 		if p.IsDisabled() {
 			return httpx.BadRequest("Project is suspended. Cannot add user to project")
@@ -645,6 +689,10 @@ func (s *Service) AddMember(ctx context.Context, projID, userSub, role string, m
 // project the user isn't already in gets a MEMBER membership. Best-effort per project (a single
 // project failure is logged, not fatal).
 func (s *Service) AddMemberToOrgProjects(ctx context.Context, orgID, userSub string, projectIDs []string) error {
+	member, err := s.orgRepo.FindMember(ctx, orgID, userSub)
+	if err != nil || member == nil || member.Role() == rbac.RoleBasic {
+		return err
+	}
 	projects, err := s.repo.ListByOrganizationID(ctx, orgID)
 	if err != nil {
 		return err
@@ -679,7 +727,7 @@ func (s *Service) AddMemberToOrgProjects(ctx context.Context, orgID, userSub str
 		if projects[i].IsMember(userSub) || projects[i].Deleting() {
 			continue
 		}
-		if _, err := s.AddMember(ctx, projects[i].ID, userSub, RoleMember, nil); err != nil {
+		if _, err := s.addMember(ctx, projects[i].ID, userSub, RoleMember, nil, true); err != nil {
 			slog.Error("add org member to project failed", "project", projects[i].ID, "sub", userSub, "err", err)
 		}
 	}
@@ -783,7 +831,8 @@ func (s *Service) Members(ctx context.Context, p *Project) ([]ProjectUser, error
 }
 
 // toMemberships maps org members to project memberships. When memberSubs is set,
-// only the requester + those subs are included. Org OWNER/ADMIN map to project
+// only the requester and those subs are included. Otherwise Basic members are not added
+// automatically. Org OWNER/ADMIN map to project
 // OWNER, everyone else to MEMBER.
 func toMemberships(members []org.Member, requesterSub string, memberSubs []string) []Membership {
 	var sel map[string]bool
@@ -795,7 +844,7 @@ func toMemberships(members []org.Member, requesterSub string, memberSubs []strin
 	}
 	out := make([]Membership, 0, len(members))
 	for _, m := range members {
-		if sel != nil && !sel[m.Sub] {
+		if sel != nil && !sel[m.Sub] || sel == nil && m.Sub != requesterSub && m.Role() == rbac.RoleBasic {
 			continue
 		}
 		out = append(out, Membership{Sub: m.Sub, Role: mapRole(m.Role())})

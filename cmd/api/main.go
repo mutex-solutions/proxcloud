@@ -348,6 +348,7 @@ func run() error {
 		}
 	}()
 	projectSvc := project.NewService(projectRepo, orgRepo, billingRepo, users, platformconfig.NewRepo(pg))
+	orgRepo.SetAccessSwitches(projectSvc.AccessSwitches)
 	// A delete-now only flags the project; the deletion job tears it down, and it runs only on the scheduler's timer or
 	// from its debug trigger. With both off a delete-now is refused (409) instead of leaving the project stuck.
 	projectSvc.SetNoDeletionJob(!cfg.Jobs.SchedulerEnabled && !cfg.Jobs.DebugTriggers)
@@ -875,6 +876,7 @@ func run() error {
 		}
 		ssoSvc = sso.NewService(ssoRepo, kc, textcrypt.New(cfg.Encryption.DefaultKey), orgRepo, orgPolicy, users, auditSvc,
 			pg.C("client_api_keys"), projectSvc, log, ssoOpt)
+		ssoSvc.SetMappedGroupCheck(projectH.MayGiveMapped)
 		adminH.SetIntegrationsChanged(func() {
 			go func() {
 				if err := ssoSvc.SyncMail(ctx); err != nil {
@@ -1117,70 +1119,11 @@ func run() error {
 	activationSvc.SetClouds(cloudSuspender)
 	activationSvc.SetNotifier(mailSvc)
 	activationSvc.SetLoginURL(cfg.Self.UIBaseURL) // {{loginUrl}} in billing_profile_validated
-	// Named rather than inline because the billing service also drives this over the callback
-	// endpoint once the engine moves out — both paths must run exactly the same activation.
-	activateProjectsFn := func(ctx context.Context, bpID string) error {
-		orgs, err := orgRepo.FindAllByBillingProfileID(ctx, bpID)
-		if err != nil {
-			return err
-		}
-		orgIDs := make([]string, 0, len(orgs))
-		for i := range orgs {
-			orgIDs = append(orgIDs, orgs[i].ID)
-		}
-		// A second profile of an org is referenced by no org, only by the projects attached to it, which keep their members.
-		var memberships []project.Membership
-		if len(orgs) > 0 {
-			members, err := orgRepo.Members(ctx, orgs[0].ID)
-			if err != nil {
-				return err
-			}
-			for i := range members {
-				role := project.RoleMember
-				if members[i].Role() == "OWNER" {
-					role = project.RoleOwner
-				}
-				memberships = append(memberships, project.Membership{Sub: members[i].Sub, Role: role})
-			}
-		}
-		projects, err := projectRepo.AllByBillingProfile(ctx, bpID, orgIDs)
-		if err != nil {
-			return err
-		}
-		for pi := range projects {
-			// A fresh read: an earlier project's bootstrap can take minutes.
-			p, err := projectRepo.FindByID(ctx, projects[pi].ID)
-			if err != nil || p == nil {
-				log.Error("activate: read project", "project", projects[pi].ID, "err", err)
-				continue
-			}
-			// Only a project waiting on billing: one an operator disabled stays so, and one on its way out must not come back.
-			if !p.IsDisabled() || p.DisabledByOperator {
-				continue
-			}
-			if payer, err := project.PayingProfileID(ctx, orgRepo, p); err != nil || payer != bpID { // moved since the list
-				if err != nil {
-					log.Error("activate: read payer", "project", p.ID, "err", err)
-				}
-				continue
-			}
-			if len(orgs) > 0 {
-				p.Memberships = memberships
-				if err := projectRepo.Save(ctx, p); err != nil {
-					log.Error("activate: save memberships", "project", p.ID, "err", err)
-					continue
-				}
-			}
-			if err := projectH.EnableAndBootstrap(ctx, p); err != nil {
-				log.Error("activate: bootstrap", "project", p.ID, "err", err)
-			}
-		}
-		return nil
-	}
-	activationSvc.SetActivateProjects(activateProjectsFn)
+	// Direct activation and the billing callback run the same project activation.
+	activationSvc.SetActivateProjects(projectH.ActivateBillingProjects)
 	// Callbacks the billing service invokes once the engine runs out-of-process. Served on the mgmt
 	// port behind a shared token; nil (no token configured) mounts nothing.
-	billingCB := billingcallback.New(cloudSuspender, activateProjectsFn, mailSvc, cfg.Billing.CallbackToken, log)
+	billingCB := billingcallback.New(cloudSuspender, projectH.ActivateBillingProjects, mailSvc, cfg.Billing.CallbackToken, log)
 	if billingCB != nil {
 		log.Info("billing service callbacks enabled on the mgmt port")
 	}

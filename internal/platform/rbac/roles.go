@@ -1,17 +1,17 @@
 package rbac
 
-// Built-in role names. BILLING exists as a role name but is
-// NOT a static permission role (RolePermissions only knows OWNER/ADMIN/MEMBER);
-// a BILLING member resolves to no static permissions.
+// Built-in role names. BILLING is not a static permission role.
 const (
 	RoleOwner   = "OWNER"
 	RoleAdmin   = "ADMIN"
 	RoleMember  = "MEMBER"
+	RoleBasic   = "Basic"
 	RoleBilling = "BILLING"
 )
 
 // static role → granted permission patterns. ADMIN holds all of the organization's but its deletion.
 var staticRolePermissions = map[string][]string{
+	RoleBasic: {},
 	RoleOwner: {"organization:*", "project:*", "billing_profile:*", "iam:*", "vault:*"},
 	RoleAdmin: {
 		"organization:read", "organization:update", "organization:manage_members",
@@ -24,7 +24,7 @@ var staticRolePermissions = map[string][]string{
 	},
 }
 
-// IsStaticRole reports whether the role is one of OWNER/ADMIN/MEMBER.
+// IsStaticRole reports whether the organization role is built in.
 func IsStaticRole(role string) bool {
 	_, ok := staticRolePermissions[role]
 	return ok

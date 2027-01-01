@@ -16,7 +16,8 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { ApiError, apiFetch } from "@/lib/api"
 import type { Project } from "@/lib/types"
-import { AccountTokens, LevelPicker, type ServiceAccount } from "./AccessTokens"
+import { LevelPicker, type ServiceAccount } from "./AccessTokens"
+import { AccountDetails } from "./Workloads"
 
 const accountLink = (pid: string, id: string) => `/p/${pid}/org/members?serviceAccount=${encodeURIComponent(id)}`
 
@@ -135,7 +136,7 @@ export function ServiceAccounts({ pid, accounts, creators, refresh, accountId, b
     return (
       <>
         <Button size="sm" variant="outline" className="mb-4" onClick={back}><ArrowLeft aria-hidden="true" /> All service accounts</Button>
-        {account ? <AccountTokens key={account.id} pid={pid} account={account} creators={creators} /> :
+        {account ? <AccountDetails key={account.id} pid={pid} account={account} creators={creators} /> :
           <p role="alert" className="text-sm text-destructive-text">Service account not found.</p>}
       </>
     )

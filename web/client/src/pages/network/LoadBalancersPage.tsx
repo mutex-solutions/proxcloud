@@ -10,6 +10,7 @@ import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { StatusBadge } from "@/components/status-badge"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { WhileMayManage } from "@/components/while-allowed"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import {
@@ -288,6 +289,7 @@ export default function LoadBalancersPage() {
       ) : (
         <DataTable columns={columns} data={rows} isLoading={list.isLoading} error={list.error as Error | null} pagination={false} onRowClick={(r) => navigate(`/p/${pid}/load-balancers/${r.id}`)} />
       )}
+      <WhileMayManage pid={pid}>
       <CreateDialog
         open={open}
         onOpenChange={setOpen}
@@ -298,6 +300,7 @@ export default function LoadBalancersPage() {
           navigate(`/p/${pid}/load-balancers/${r.id}`)
         }}
       />
+      </WhileMayManage>
     </>
   )
 }

@@ -18,6 +18,9 @@ To report a vulnerability, follow the [security policy](../SECURITY.md).
   S3 keys and kubeconfigs, stays. Disabling an account or resetting its password in the identity provider does not end
   keys: use **End all keys** on the user's page. See
   [When a person is deleted, removed or disabled](auth.md#when-a-person-is-deleted-removed-or-disabled).
+- **Workloads without a key.** When the operator switches on workload identity, the identity token of a pod or GitHub Actions workflow is the credential at `POST /api/v1/iam/token`. It must be meant for that rule alone. A refusal says nothing about the rule or the reason. A valid identity token can be exchanged again until it expires.
+  - For pods, only the cluster named by the rule is asked to verify the token. Whoever may create pods in the rule's namespace can act as its service account, and cluster administrators can make such a token.
+  - For GitHub Actions, the API verifies the token locally. API replicas need outbound HTTPS to `token.actions.githubusercontent.com` to fetch public signing keys from `/.well-known/jwks`; they do not send the identity token to GitHub. There is no request at startup. During a GitHub outage, known keys can still be used for up to 24 hours from the last successful fetch; a needed key that cannot be fetched returns `503`. This does not affect pod exchanges or tokens already issued. Protect the branch because anyone who can push to it can act as the service account. See [Workload identity](api.md#workload-identity).
 - **Proxmox resources.** A project's VMs and templates are grouped in its Proxmox pool. The portal
   uses an operator-configured provider token rather than handing each customer a Proxmox login.
   For resources that Proxmox does not scope to pools, such as virtual networks and firewall groups,

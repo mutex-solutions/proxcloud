@@ -29,6 +29,8 @@ export const sections: DocSection[] = [
       { slug: "guides/vault", title: "Managed Vault" },
       { slug: "guides/dns", title: "DNS zones" },
       { slug: "guides/team-members", title: "Teammates & invitations" },
+      { slug: "guides/access-and-groups", title: "Access & groups" },
+      { slug: "guides/shared-access", title: "Shared access" },
       { slug: "guides/project-access-tokens", title: "Project access tokens" },
       { slug: "guides/project-metrics", title: "Project metrics for Prometheus", needs: "projectMetrics" },
       { slug: "guides/savings-plans", title: "Savings plans" },

@@ -21,6 +21,12 @@ import (
 
 const serviceAccountKind = "service_account"
 
+// Where a project token came from: a signed-in person made it, or a workload exchanged its identity for it.
+const (
+	sessionSource  = "session"
+	workloadSource = "workload"
+)
+
 type tokenPrincipal struct {
 	Type string `json:"type"`
 	ID   string `json:"id"`
@@ -47,6 +53,22 @@ type storedAccessToken struct {
 	MembershipID string `json:"membershipId"`
 }
 
+// sourceAllowed: a person or the console made the token, or a workload got it for its service account (workload_exchange.go).
+func (t accessToken) sourceAllowed() bool {
+	return t.Source == sessionSource || t.Source == workloadSource && t.Principal.Type == serviceAccountKind
+}
+
+// newAccessToken fills in what every project token has, and returns its secret, which is not stored.
+func newAccessToken(t accessToken) (accessToken, string, error) {
+	random, err := randomHex(20)
+	if err != nil {
+		return accessToken{}, "", err
+	}
+	secret := "pct_" + random
+	t.ID, t.Hint = hashSandboxKey(secret), secret[:8]+"…"+secret[len(secret)-4:]
+	return t, secret, nil
+}
+
 // SetProjectTokens wires access_tokens. A zero limit disables creation, not use or revocation.
 func (h *Handler) SetProjectTokens(store *pgdoc.Store, maxDays int) {
 	h.accessTokens, h.tokenMaxDays = store, maxDays
@@ -59,7 +81,7 @@ func (h *Handler) LookupProjectToken(ctx context.Context, digest string) (string
 	}
 	var t storedAccessToken
 	found, err := h.accessTokens.Get(ctx, digest, &t)
-	if err != nil || !found || t.Principal.ID == "" || t.MadeBy == "" || t.Source != "session" || !time.Now().Before(t.ExpiresAt) {
+	if err != nil || !found || t.Principal.ID == "" || t.MadeBy == "" || !t.sourceAllowed() || !time.Now().Before(t.ExpiresAt) {
 		return "", httpx.ProjectToken{}, nil, err
 	}
 	token := httpx.ProjectToken{ProjectID: t.ProjectID, Level: t.Level, MembershipID: t.MembershipID, Credential: digest}
@@ -98,6 +120,7 @@ func (h *Handler) accessOwner(w http.ResponseWriter, r *http.Request, manageAcco
 	if !ok {
 		return nil, nil, false
 	}
+	// Closed to access grants, for project tokens and service accounts alike: a grant gives no right to give rights.
 	p, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id"))
 	if err == nil && manageAccounts {
 		err = h.policy.RequireProjectPermission(r.Context(), u.Sub, p, rbac.IAMManage)
@@ -133,7 +156,9 @@ func (h *Handler) accessTokenList(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	tokens := []accessToken{}
-	if err := h.accessTokens.Find(r.Context(), tokenOwner(accountID, u.Sub).tokens(p.ID), &tokens, pgdoc.Sort(pgdoc.DescK("createdAt", pgdoc.KTime))); err != nil {
+	filter := tokenOwner(accountID, u.Sub).tokens(p.ID)
+	filter["source"] = sessionSource // a workload's come and go by themselves
+	if err := h.accessTokens.Find(r.Context(), filter, &tokens, pgdoc.Sort(pgdoc.DescK("createdAt", pgdoc.KTime))); err != nil {
 		h.fail(w, httpx.AccessUnchecked(err))
 		return
 	}
@@ -193,15 +218,12 @@ func (h *Handler) accessTokenCreate(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, httpx.BadRequest(fmt.Sprintf("expiresAt must be in the future and within %d days.", h.tokenMaxDays)))
 		return
 	}
-	random, err := randomHex(20)
+	t, secret, err := newAccessToken(accessToken{Principal: tokenOwner(accountID, u.Sub), ProjectID: p.ID, Level: req.Level, Name: req.Name,
+		CreatedAt: now, ExpiresAt: end, MadeBy: u.Sub, Source: sessionSource})
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	secret := "pct_" + random
-	t := accessToken{ID: hashSandboxKey(secret), ProjectID: p.ID, Level: req.Level, Name: req.Name, Hint: secret[:8] + "…" + secret[len(secret)-4:],
-		CreatedAt: now, ExpiresAt: end, MadeBy: u.Sub, Source: "session"}
-	t.Principal = tokenOwner(accountID, u.Sub)
 	err = h.writeAccess(r, u, p, audit.ActionCreate, "ACCESS_TOKEN", t.ID, map[string]any{"name": t.Name, "level": t.Level, "expiresAt": t.ExpiresAt}, func(ctx context.Context, f rbac.Facts) error {
 		membership := f.MembershipID
 		if accountID != "" {
@@ -219,7 +241,7 @@ func (h *Handler) accessTokenCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		// The project row is locked here: two creates cannot both take the last place.
 		live := t.Principal.tokens(p.ID)
-		live["expiresAt"] = pgdoc.M{"$gt": now}
+		live["source"], live["expiresAt"] = sessionSource, pgdoc.M{"$gt": now}
 		if n, err := h.accessTokens.Count(ctx, live); err != nil {
 			return err
 		} else if n >= maxLiveTokens {
@@ -283,7 +305,7 @@ func (h *Handler) writeAccess(r *http.Request, u *user.User, p *Project, action,
 	manageAccounts := resource == "SERVICE_ACCOUNT" || accountID != ""
 	stores := []*pgdoc.Store{h.accessTokens, db.C("auditEvent")}
 	if manageAccounts {
-		stores = append(stores, db.C("service_accounts"))
+		stores = append(stores, db.C("service_accounts"), db.C(workloadRules))
 	}
 	for _, store := range stores {
 		if err := store.Ensure(ctx); err != nil {

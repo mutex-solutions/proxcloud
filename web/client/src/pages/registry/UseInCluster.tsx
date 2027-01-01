@@ -3,6 +3,7 @@ import { useContext, useId, useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { TriangleAlert } from "lucide-react"
 
+import { WhileMayManage } from "@/components/while-allowed"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import {
@@ -60,6 +61,7 @@ export function PullSecretDialog({ pid, target, onClose }: { pid: string; target
   const made = give.data
   const cluster = clusters.data?.find((c) => c.id === clusterId)
   return (
+    <WhileMayManage pid={pid} done={!!made}>
     <Dialog open onOpenChange={(o) => !o && !give.isPending && onClose()}>
       <DialogContent>
         <DialogHeader>
@@ -114,5 +116,6 @@ export function PullSecretDialog({ pid, target, onClose }: { pid: string; target
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    </WhileMayManage>
   )
 }

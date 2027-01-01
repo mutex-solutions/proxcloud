@@ -23,6 +23,9 @@ func NewRoleService(repo *Repo) *RoleService { return &RoleService{repo: repo} }
 // Create validates + persists a new custom role (name uppercased; reserved/pattern
 // checks; permissions validated + non-empty; unique per org).
 func (s *RoleService) Create(ctx context.Context, orgID, name, description string, permissions []string) (*Role, error) {
+	if name == rbac.RoleBasic {
+		return nil, validateRoleName(name)
+	}
 	normalized := strings.ToUpper(name)
 	if err := validateRoleName(normalized); err != nil {
 		return nil, err

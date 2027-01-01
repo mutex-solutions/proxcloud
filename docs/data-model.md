@@ -144,7 +144,7 @@ The distributed job lock is likewise raw SQL (see `shedLock`, below).
 | Kind | Tables |
 |---|---|
 | **Seeded / operator-configured** (define how the platform behaves) | `platformConfiguration`, `billingConfiguration`, `pricePlan`, `pricePlanRule`, `priceAdjustmentRule`, `taxRate`, `savingsPlan`, `flavor`, `flavorCategory`, `imageGroup`, `imageCategory`, `instanceMetadataOption`, `messageTemplate` (system templates seeded at startup), `thirdPartyIntegration`, `customMenuItem`, `promotionCode`, `adminRole`, `roleDefinition`, `adminPermission`, `externalService` |
-| **Runtime** (produced by customer + system activity) | `users`, `organization`, `organization_members`, `project`, `billingProfile`, `bill`, `accountCredit`, `accountCreditTransaction`, `collectTransaction`, `creditCard`, `creditCardTransaction`, `bankTransfer`, `promotionalCredit`, `promotionCodeRedemption`, `savingsContract`, `suspension`, `identityValidation`, `projectInvite`, `order`, `affiliateEntry`, `reminderNotification`, `builtInInvoice`, `cloudResource`, `cloudResourceHistory`, `cloudDownload`, `usageMetrics`, `pvePublicIp`, `networkPeering`, `auditEvent`, `externalResourceProvider`, `hmac_keys`, `shedLock` |
+| **Runtime** (produced by customer + system activity) | `users`, `organization`, `organization_members`, `access_grants`, `access_groups`, `access_group_members`, `access_signins`, `project`, `billingProfile`, `bill`, `accountCredit`, `accountCreditTransaction`, `collectTransaction`, `creditCard`, `creditCardTransaction`, `bankTransfer`, `promotionalCredit`, `promotionCodeRedemption`, `savingsContract`, `suspension`, `identityValidation`, `projectInvite`, `order`, `affiliateEntry`, `reminderNotification`, `builtInInvoice`, `cloudResource`, `cloudResourceHistory`, `cloudDownload`, `usageMetrics`, `pvePublicIp`, `networkPeering`, `auditEvent`, `externalResourceProvider`, `hmac_keys`, `shedLock` |
 
 ---
 
@@ -396,6 +396,30 @@ membership-by-user lookups).
 | `sub` | string FK → `users.sub` | member |
 | `roles` | array&lt;string&gt; | role names; **effective role = `roles[0]`** — built-in `OWNER`/`ADMIN`/`MEMBER` or a custom `roleDefinition` name |
 | `joined` | object | set when the membership came from an accepted invitation (from v0.15.0): `invitation` (`organization` or `project`), `method` (how the member signed in to accept: a provider's alias, `local`, `token`), `invitedBy` (`users.sub` of the sender; absent for an invitation of the operator console), `at` |
+
+### `access_grants`, `access_groups`, `access_group_members` and `access_signins`
+
+All four documents carry `organizationId`. Except for `access_signins`, they also carry `createdAt`.
+
+| Table | Fields and keys |
+|---|---|
+| `access_grants` | `principal` is `{type: user, id: sub}` or `{type: group, id: groupId}`. A user grant also has `membershipId`. `projectId` is absent for the whole organization; `resourceId` is present only for one server. `level`, optional `expiresAt` and `madeBy` describe the grant. The id is `gr_` plus the first 24 hex digits of SHA-256 over organization, project, resource, principal type and principal id, separated by NUL bytes. An absent id contributes an empty string. |
+| `access_groups` | `id` (`grp_` and a random id), `name` (unique in the organization without regard to case, checked under the organization lock), `madeBy` and, for a provider mapping, `idpGroup` and `idpAlias`. |
+| `access_group_members` | `id` is `groupId/membershipId`. The row has `groupId`, `sub`, `membershipId`, `addedBy` (`sso` for synchronized rows) and, for a provider membership, `signedInAt`. |
+| `access_signins` | `id` is `organizationId/membershipId`. The row has `sub`, `claimsAt` (the newest applied token `iat`) and `signedInAt` (the latest accepted `auth_time`). It stores no token or group claims. |
+
+Each organization can have 200 grants across all scopes, including expired grants.
+A second `POST` for the same principal and scope replaces the row under the same id,
+including `madeBy`, `createdAt` and the optional end time. The write and its
+`ACCESS_GRANT` audit event commit together. `expired`, `inherited` and principal
+names and addresses are computed for the response, not stored in the grant.
+
+A new `organization_members` id on rejoining prevents reuse of an old user grant
+or group membership. Removing a member deletes both and their `access_signins` row. Moving or deleting a project
+deletes its project and server grants. Organization deletion removes all four kinds of row. Provider deletion clears
+mapped members, mappings and sign-in rows in the same transaction as the provider document, after its alias is
+retired. Synchronization also holds the organization lock and commits the sign-in row, membership changes and their
+audit event together.
 
 ### `project`
 A workspace inside an organization; the unit cloud resources attach to.
@@ -941,6 +965,7 @@ inferred from read/write usage.
 | `acmeAccount` | yes | The account of a project, or of the site, at an ACME authority: `{id: <projectId>/<authority>, projectId → project, authority, directory, url, keyId, sealed, createdAt}` (`internal/acme`). `sealed` is the account key encrypted with the portal's encryption key and bound to `projectId` and `authority`; no API returns it. One per project, because an authority may skip the proof for a name the same account proved lately. Deleted with the project, or, while a `revocation` of one of its orders is open, which it signs, when that has ended. |
 | `certificateWatch` | (no project) | One row, `{id: watch, seenAt, heldSince}`: `seenAt` is the last run of the maintenance job `certificates`. When it is more than an hour old, the portal was away or the database is a restored one, and `heldSince` is set: a certificate the portal got whose `checkedAt` is older goes to no place. |
 | `certificateAlarm` | yes | What is wrong with a certificate now: `{id: <certificateId>/<generation>/<what>, certificateId → lb_certificates, projectId → project, generation, since, raisedAt, message, mails [{to, state, at}]}`. `<what>` is `ends/<days>`, `renewal` or `place/<kind>/<reference>`. Without `raisedAt` it is only watched. `mails` has every owner of now before the first mail goes, and of others only who got one. `state` is absent (not tried yet), `sending`, `sent`, `failed` or `skipped` (no mail server, or the template is off); all but `sent` are tried again after an hour. The row goes when it is no longer true, and with the project. |
+| `workload_rules` | yes | A workload that may act as a service account without a stored key (`internal/platform/project/workload_rules.go`): `{id: wi_<24 hex>, organizationId → organization, projectId → project, serviceAccountId → service_accounts, kind (kubernetes), clusterId → cloudResource, namespace, account, madeBy → users, createdAt, lastUsedAt, lastRefusedAt, lastRefusal}`. Counts only while the project is in `organizationId`. Deleted with the account and the project, and when the project moves. Its tokens are rows of `access_tokens` with `source: workload` and `madeBy: workload:<id>`. |
 | `sandbox_api_keys` | yes | A project's E2B sandbox API key: `{id: sha256(key), projectId → project, serviceId → externalService, sub (its creator) → users, name, hint, lastUsedAt}` (the key itself is shown once). `serviceId` is the sandbox provider it works on; absent while the project has none, and on a row from before v0.18 until the API writes it ([managed-sandbox.md](managed-sandbox.md#51-keys)). |
 | `registry_tokens` | yes | A login of the container registry: `{id: sha256(token), projectId → project, registryId → externalService, kind (user, cluster, build), name, hint, push, sub (the member who made a user token) → users, repository, tag (a build's only), serviceId (a cluster's only) → externalService, refId (a build's attempt, or a cluster's external id), namespace (a cluster's only), createdAt, expiresAt, lastUsedAt}` (the token itself is shown once; a cluster's is only in that cluster, in the Secret `proxcloud-registry`). Older tokens and build logins have no `registryId`. Revoking a token deletes its hash and keeps one `revoked` row per project and registry, with no login or member details. All rows go with the project, a cluster's login also when a member deletes the cluster. The row of a cluster that a sync found gone stays until somebody revokes it; the token service refuses its token. |
 | `registry_cleanups` | yes | An image of the container registry that is to be deleted because its last tag was: `{id: <serviceId>/<repository>@<digest>, projectId → project, serviceId → externalService, repository, digests (the image, then what is inside it), createdAt, lastChecked? (Unix milliseconds)}`. Written before the tag goes. The `registryUsage` job tries the least recently checked candidates first. Deleted with the project. |
@@ -963,8 +988,9 @@ inferred from read/write usage.
 
 ## Coverage notes
 
-- **Documented with field-level detail (34):** `users`, `organization`,
-  `organization_members`, `project`, `projectInvite`, `billingProfile`, `bill`,
+- **Documented with field-level detail (38):** `users`, `organization`,
+  `organization_members`, `access_grants`, `access_groups`, `access_group_members`, `access_signins`,
+  `project`, `projectInvite`, `billingProfile`, `bill`,
   `accountCredit`, `accountCreditTransaction`, `promotionalCredit`, `suspension`,
   `savingsPlan`, `savingsContract`, `identityValidation`, `creditCard`,
   `creditCardTransaction`, `collectTransaction`, `bankTransfer`, `pricePlan`,

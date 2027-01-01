@@ -45,6 +45,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
+import { WhileMayManage } from "@/components/while-allowed"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import { firstTry, submissionFor, uncertainCreate, type Submission } from "@/lib/create-key"
 import { fmtDateTime, timeAgo } from "@/lib/format"
@@ -54,7 +55,7 @@ import { DatabaseUnmanagedUsers } from "./DatabaseUnmanagedUsers"
 import { IDENT_RE, runtimeChoices } from "./runtimePolicy"
 import { backupCeiling, backupLocation, closesConnections } from "./backupPolicy"
 import { backUpFirst } from "./backupRuns"
-import { LocationContext, locationName, useListLocation, useLocations, useProjectId, useProjectServices } from "@/lib/hooks"
+import { LocationContext, locationName, useCloudRight, useListLocation, useLocations, useProjectId, useProjectServices } from "@/lib/hooks"
 import type { CloudResource, DatabaseEngineOffer, DatabaseLimits, Location, ProjectService } from "@/lib/types"
 
 type Db = Record<string, any>
@@ -335,6 +336,7 @@ export default function DatabasesPage() {
 }
 
 function ProjectDatabases({ pid }: { pid: string }) {
+  const canManage = useCloudRight(pid, "manage")
   const navigate = useNavigate()
   const { dLocs, dScope, clusters, locations, services, serviceFor, enginesFor, rowScope, invalidate } = useDatabasesData(pid)
   const { data, isLoading, isError, error, refetch, isFetching } = clusters
@@ -514,7 +516,7 @@ function ProjectDatabases({ pid }: { pid: string }) {
   )
 
   return (
-    <>
+    <WhileMayManage pid={pid}>
       <PageHeader
         title="Databases"
         eyebrow="Platform"
@@ -528,9 +530,9 @@ function ProjectDatabases({ pid }: { pid: string }) {
             }} disabled={isFetching} aria-label="Refresh">
               <RefreshCw className={isFetching ? "size-4 animate-spin" : "size-4"} />
             </Button>
-            <Button size="sm" onClick={openCreate} disabled={!dScope}>
+            {canManage && <Button size="sm" onClick={openCreate} disabled={!dScope}>
               <Plus className="size-4" /> Create database
-            </Button>
+            </Button>}
           </>
         }
       />
@@ -541,7 +543,7 @@ function ProjectDatabases({ pid }: { pid: string }) {
           icon={DatabaseZap}
           title="No databases yet"
           hint="Create a managed database — pick an engine and a size; the platform runs it for you."
-          action={
+          action={canManage &&
             <Button onClick={openCreate} disabled={!dScope}>
               <Plus className="size-4" /> Create database
             </Button>
@@ -554,6 +556,7 @@ function ProjectDatabases({ pid }: { pid: string }) {
           isLoading={isLoading}
           error={isError ? (error as Error) : null}
           searchPlaceholder="Search databases…"
+          readOnly={!canManage}
           onRowClick={(r) => navigate(r.id)}
         />
       )}
@@ -622,7 +625,7 @@ function ProjectDatabases({ pid }: { pid: string }) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </>
+    </WhileMayManage>
   )
 }
 

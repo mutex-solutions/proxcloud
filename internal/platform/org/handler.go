@@ -282,9 +282,9 @@ func (h *Handler) memberAudit(u *user.User, o *Organization, orgID, action strin
 }
 
 // roleRequiresManagement covers custom as well as built-in privileged roles. A custom role may
-// carry arbitrary permissions now, or acquire them later; only MEMBER is the ordinary invite role.
+// carry arbitrary permissions now, or acquire them later; MEMBER and Basic are ordinary invite roles.
 func roleRequiresManagement(role string) bool {
-	return role != rbac.RoleMember
+	return role != rbac.RoleMember && role != rbac.RoleBasic
 }
 
 // MemberSnapshotIn keeps another organization's guest identity out of this organization's audit log.
@@ -330,15 +330,25 @@ func (h *Handler) removeMember(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	if err := h.policy.RequirePermission(r.Context(), u.Sub, id, rbac.OrganizationManageMembers); err != nil {
-		h.fail(w, err)
-		return
-	}
 	sub := chi.URLParam(r, "sub")
+	if sub != u.Sub {
+		if err := h.policy.RequirePermission(r.Context(), u.Sub, id, rbac.OrganizationManageMembers); err != nil {
+			h.fail(w, err)
+			return
+		}
+	}
 	// The membership and the member's project memberships in this organization go in one
 	// transaction; the check runs on the membership as it stands under the member lock. An OWNER is
 	// removed by an OWNER only, the last owner by nobody. Check the role being revoked under that lock.
 	removed, err := h.repo.RemoveMemberChecked(r.Context(), id, sub, func(ctx context.Context, target *Member) error {
+		if sub == u.Sub {
+			if target.Role() == rbac.RoleBasic { // Basic can leave, but cannot remove anyone else.
+				return nil
+			}
+			if err := h.policy.RequirePermission(ctx, u.Sub, id, rbac.OrganizationManageMembers); err != nil {
+				return err
+			}
+		}
 		return h.policy.requireRoleChange(ctx, u.Sub, id, target.Role(), true)
 	})
 	if err != nil {
@@ -371,8 +381,9 @@ func (h *Handler) updateMemberRole(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	if err := h.policy.RequirePermission(r.Context(), u.Sub, id, rbac.OrganizationManageRoles); err != nil {
-		h.fail(w, err)
+	rolesErr := h.policy.RequirePermission(r.Context(), u.Sub, id, rbac.OrganizationManageRoles)
+	if httpx.IsAccessUnchecked(rolesErr) {
+		h.fail(w, rolesErr)
 		return
 	}
 	var req struct {
@@ -381,6 +392,20 @@ func (h *Handler) updateMemberRole(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.fail(w, httpx.BadRequest("invalid request body"))
 		return
+	}
+	if rolesErr != nil {
+		// Member managers may change between MEMBER and Basic, but may not demote a privileged role.
+		if roleRequiresManagement(req.Role) {
+			h.fail(w, rolesErr)
+			return
+		}
+		if err := h.policy.RequirePermission(r.Context(), u.Sub, id, rbac.OrganizationManageMembers); err != nil {
+			if httpx.IsAccessUnchecked(err) {
+				rolesErr = err
+			}
+			h.fail(w, rolesErr)
+			return
+		}
 	}
 	if err := h.repo.RequireKnownRole(r.Context(), id, req.Role); err != nil {
 		h.fail(w, httpx.AccessUnchecked(err))
@@ -392,6 +417,16 @@ func (h *Handler) updateMemberRole(w http.ResponseWriter, r *http.Request) {
 	// change that takes permissions away also resets the member's project OWNER memberships
 	// (Repo.ChangeMemberRole).
 	was, err := h.repo.ChangeMemberRole(r.Context(), id, sub, req.Role, func(ctx context.Context, target *Member) error {
+		if rolesErr != nil {
+			old := target.Role()
+			if roleRequiresManagement(old) || old != rbac.RoleBasic && req.Role != rbac.RoleBasic {
+				return rolesErr
+			}
+			return h.policy.RequirePermission(ctx, u.Sub, id, rbac.OrganizationManageMembers)
+		}
+		if err := h.policy.RequirePermission(ctx, u.Sub, id, rbac.OrganizationManageRoles); err != nil {
+			return err
+		}
 		if err := h.policy.RequireRoleWithinOwn(ctx, u.Sub, id, req.Role); err != nil {
 			return err
 		}
