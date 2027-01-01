@@ -439,6 +439,7 @@ func (h *Handler) s3Credentials(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	proj, ok := h.project(w, r, u, rbac.ProjectCloudResourceAPIAcc) // credentials → api_access, not manage (F2)
 	if !ok {
 		return
@@ -478,6 +479,7 @@ func (h *Handler) s3KeyList(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	proj, ok := h.project(w, r, u, rbac.ProjectCloudResourceAPIAcc) // credentials → api_access, not manage (F2)
 	if !ok {
 		return
@@ -535,6 +537,7 @@ func (h *Handler) s3KeyCreate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	proj, ok := h.project(w, r, u, rbac.ProjectCloudResourceAPIAcc) // credentials → api_access, not manage (F2)
 	if !ok {
 		return
@@ -614,6 +617,7 @@ func (h *Handler) s3CredentialsRotate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	proj, ok := h.project(w, r, u, rbac.ProjectCloudResourceAPIAcc) // credentials → api_access, not manage (F2)
 	if !ok {
 		return
@@ -677,6 +681,7 @@ func (h *Handler) s3KeyRotate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	proj, ok := h.project(w, r, u, rbac.ProjectCloudResourceAPIAcc) // credentials → api_access, not manage (F2)
 	if !ok {
 		return

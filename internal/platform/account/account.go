@@ -241,14 +241,24 @@ func (h *Handler) customInfoAudit(u *user.User, key string) {
 	h.audit.LogAsync(ev)
 }
 
+// The bytes of one custom-info entry. user.MaxCustomInfo is how many there may be.
+const (
+	maxCustomInfoKey   = 100
+	maxCustomInfoValue = 1000
+)
+
 // POST /api/v1/user/custom-info/{key}?value=... -> CustomHttpResponse<Map>.
 func (h *Handler) setCustomInfo(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.requireUser(w, r)
 	if !ok {
 		return
 	}
-	key := chi.URLParam(r, "key")
-	ci, err := h.users.SetCustomInfo(r.Context(), u.Sub, key, r.URL.Query().Get("value"))
+	key, value := chi.URLParam(r, "key"), r.URL.Query().Get("value")
+	if key == "" || len(key) > maxCustomInfoKey || len(value) > maxCustomInfoValue {
+		httpx.Err(w, http.StatusBadRequest, 400, "validation.size")
+		return
+	}
+	ci, err := h.users.SetCustomInfo(r.Context(), u.Sub, key, value)
 	if httpx.WriteError(w, err) {
 		return
 	}

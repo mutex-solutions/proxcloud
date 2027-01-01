@@ -87,9 +87,30 @@ export function proxmoxNetworkConfig(f: ProxmoxFormState) {
   return network
 }
 
+const origin = (u: string) => {
+  try {
+    return new URL(u).origin
+  } catch {
+    return u
+  }
+}
+
+const addressList = (text: string) => text.split(/[\s,]+/).map((u) => u.replace(/\/+$/, "")).filter(Boolean)
+
+// The API sends a stored token only to the addresses it was entered for, so a new one needs the secret again.
+export function hasNewAddress(f: ProxmoxFormState) {
+  const { apiUrl, apiUrls } = f.storedConfig
+  const stored = [apiUrl, ...(Array.isArray(apiUrls) ? apiUrls : [])].map((u) => origin(String(u ?? "")))
+  return addressList(`${f.apiUrl} ${f.apiUrls}`).some((u) => !stored.includes(origin(u)))
+}
+
+// The portal made the block volumes token for the stored addresses and nobody can enter it again: a save with a new address
+// takes it away, and the portal makes another one after it.
+export const replacesGatewayToken = (f: ProxmoxFormState) => !!f.storedConfig.csiGatewayTokenId && hasNewAddress(f)
+
 export const proxmoxFormValid = (f: ProxmoxFormState, requireSecret = true) => {
   const required = [f.name, f.region, f.apiUrl, f.tokenId]
-  if (requireSecret) required.push(f.tokenSecret)
+  if (requireSecret || hasNewAddress(f)) required.push(f.tokenSecret)
   return required.every((v) => v.trim() !== "")
 }
 
@@ -119,7 +140,7 @@ export function proxmoxFormToBody(f: ProxmoxFormState) {
       apiUrl: f.apiUrl.trim().replace(/\/+$/, ""),
       tokenId: f.tokenId.trim(),
       fingerprint: f.fingerprint.trim(),
-      apiUrls: f.apiUrls.split(/[\s,]+/).map((u) => u.trim().replace(/\/+$/, "")).filter(Boolean),
+      apiUrls: addressList(f.apiUrls),
       caCert: f.caCert.trim(),
       insecureTls: f.insecureTls,
       poolPrefix: f.poolPrefix.trim() || "pc-",

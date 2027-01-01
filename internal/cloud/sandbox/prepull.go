@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -203,7 +204,9 @@ func (s *Service) PrepareImage(ctx context.Context, projectID string, t Template
 	}
 	sort.Slice(kept, func(i, j int) bool { return kept[i].ExpiresAt.Before(kept[j].ExpiresAt) })
 	for len(kept) >= capEntries {
-		kept = kept[1:]
+		// The project's own oldest goes first: preparing one image after another costs no other project its place.
+		own := slices.IndexFunc(kept, func(e warmEntry) bool { return e.ProjectID == projectID })
+		kept = slices.Delete(kept, max(own, 0), max(own, 0)+1)
 	}
 	e := warmEntry{ProjectID: projectID, Image: t.Image, GPU: gpu, ExpiresAt: now.Add(time.Duration(c.TTLSeconds) * time.Second), SizeBytes: sizeBytes, ReservedGiB: c.MaxImageGiB}
 	kept = append(kept, e)

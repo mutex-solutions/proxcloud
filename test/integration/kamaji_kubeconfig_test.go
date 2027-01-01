@@ -135,7 +135,7 @@ func TestKubeconfigWhileCreating(t *testing.T) {
 	var env struct {
 		Data struct{ Result struct{ Kubeconfig string } }
 	}
-	if json.Unmarshal(w.Body.Bytes(), &env) != nil || w.Code != 200 || env.Data.Result.Kubeconfig != "example-config" {
+	if json.Unmarshal(w.Body.Bytes(), &env) != nil || w.Code != 200 || env.Data.Result.Kubeconfig != "example-config" || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("ready: %d %s, want 200 with kubeconfig", w.Code, w.Body)
 	}
 	// Kamaji can accept the annotation before the control plane is Ready and again while rotation is pending.

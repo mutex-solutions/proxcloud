@@ -20,9 +20,10 @@ import (
 type Tokens struct {
 	Reg      *Store
 	Endpoint Endpoint
-	// Provider reads a compute provider, decrypted; Save writes the token pair, and nothing else, on its row.
+	// Provider reads a compute provider, decrypted; Save writes the token pair of cfg, and nothing else, on its row, unless
+	// that has an address cfg lacks (externalservice.ErrAddressChanged).
 	Provider func(ctx context.Context, serviceID string) (*externalservice.ExternalService, error)
-	Save     func(ctx context.Context, serviceID, tokenID, secret string) error
+	Save     func(ctx context.Context, serviceID string, cfg pve.Config) error
 	// Started is when this API started (State, silent controllers).
 	Started time.Time
 }
@@ -172,8 +173,8 @@ func (t *Tokens) Ensure(ctx context.Context, serviceID string, rotate bool) (lef
 		if minted == "" {
 			return nil
 		}
-		err = t.Save(ctx, serviceID, cfg.TokenID, cfg.Secret)
-		if err == nil || errors.Is(err, externalservice.ErrNotFound) {
+		err = t.Save(ctx, serviceID, cfg)
+		if err == nil || errors.Is(err, externalservice.ErrNotFound) || errors.Is(err, externalservice.ErrAddressChanged) {
 			return err
 		}
 		// The write may be in and only its answer lost, and the pass's time may be spent.

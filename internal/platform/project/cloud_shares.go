@@ -454,6 +454,7 @@ func (h *Handler) shareCreate(w http.ResponseWriter, r *http.Request, u *user.Us
 		}
 		data["share"].(map[string]any)["password"] = sh.Password
 		out.Data = data
+		w.Header().Set("Cache-Control", "no-store")
 	}
 	httpx.OK(w, out)
 }
@@ -544,6 +545,7 @@ func (h *Handler) shareAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			return true
 		}
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	httpx.OK(w, map[string]any{"result": map[string]any{"resource": cr, "password": password}})
 	return true
 }

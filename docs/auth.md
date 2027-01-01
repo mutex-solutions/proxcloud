@@ -839,7 +839,7 @@ vary by auth), but no credential is required.
 | `/api/v1/auth/` | Login / auth callbacks (owned by the IdP flow, not bearer-protected) |
 | `/api/v1/download/` | Signed download links (the token in the URL is the auth) |
 | `/api/v1/nocloud/` | Server seeds for cloud-init (the per-VM seed token in the URL is the auth) |
-| `/api/v1/console/` | VNC and serial console WebSocket proxy (the console token is the auth). The token is for the person who asked for it: without the permission to open a console it answers `404`, and an open console is closed within about 20 seconds after they lose it, and when the permission cannot be checked |
+| `/api/v1/console/` | VNC and serial console WebSocket proxy (the console token is the auth). The token is for the person who asked for it: without the permission to open a console, or when the Proxmox provider no longer has the address the console was opened at, it answers `404`, and an open console is closed within about 20 seconds after they lose it, and when the permission cannot be checked |
 | `/api/v1/callbacks/auth/` | Web SSO callback (not configured, answers `501`). The payment confirmations under `/api/v1/callbacks/payment/` need the customer's bearer |
 | `/api/v1/admin/onboarding/` | Onboarding **status** read (the setup mutations are not exposed) |
 | `/api/v1/internal/sandboxes/` | sandbox-proxy's wake call (a sandbox provider's `proxyWakeToken` is the auth) |

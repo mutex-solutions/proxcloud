@@ -606,6 +606,9 @@ test workflows meanwhile: with S4 on trial nobody has shown yet that a job canno
 reach your network. Afterwards replace each `trial` with the measured `pass` and
 approve the new record.
 
+**A record from a v0.20.0 release candidate.** If you drafted a record for more than one node on a release candidate of
+v0.20.0, draft and approve it again on v0.20.0: the digest of such a record is calculated differently.
+
 **Project networks.** The cases above cover the isolated runner network only. To offer
 [pools on a project network](#pools-on-a-project-network), measure S4 again from a runner VM on such
 a network and add the result to `cases` when you [draft the record](#draft-the-site-record), with the ID `S4(project-static)` or

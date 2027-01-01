@@ -116,6 +116,15 @@ func (h *Handler) proxmoxAuth(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("apiUrl, tokenId and tokenSecret are required"))
 		return
 	}
+	if es != nil && req.TokenSecret == "" {
+		sent := func(c pve.Config) []sentCredential {
+			return []sentCredential{{origins(c.Endpoints()...), "tokenSecret", []string{c.Secret}}}
+		}
+		if herr := movedCredentialErr(sent(es.PVEConfig()), sent(cfg)); herr != nil {
+			httpx.WriteError(w, herr)
+			return
+		}
+	}
 	all := r.URL.Query().Get("checks") == "all"
 	out, herr := pveConnectionTest(ctx, cfg, es, all, manage)
 	if herr == nil && out.Version != "" {
@@ -1058,8 +1067,8 @@ func checkPublicNetworks(ctx context.Context, cc *pve.Client, pns []externalserv
 
 // pveAuthConfig builds the pve.Config to test: the body's, or the stored provider's when the body has no secret. With
 // overlay the fields the body does carry replace the stored ones, so an edited form is tested with the stored secret
-// before it is saved. overlay is for callers who may change the provider: sending the stored secret to an address of
-// the caller's choosing hands it over, so a caller who can only read gets the stored config as it is.
+// before it is saved (at its stored addresses only: proxmoxAuth). overlay is for callers who may change the provider: a
+// caller who can only read gets the stored config as it is.
 func pveAuthConfig(req pveAuthReq, es *externalservice.ExternalService, overlay bool) (pve.Config, bool) {
 	var cfg pve.Config
 	stored := es != nil && req.TokenSecret == ""
@@ -1084,8 +1093,8 @@ func pveAuthConfig(req pveAuthReq, es *externalservice.ExternalService, overlay 
 // ActionConnectionTest is the audit action of a Proxmox connection test that sent the stored token secret elsewhere.
 const ActionConnectionTest = "CONNECTION_TEST"
 
-// pveAuthAuditEvent is the audit event of a connection test that sends the stored token secret to an address, or
-// under a certificate trust, the stored provider does not hold: an edited form tested before Save. The route is not
+// pveAuthAuditEvent is the audit event of a connection test that sends the stored token secret with a list of addresses,
+// or under a certificate trust, the stored provider does not hold: an edited form tested before Save. The route is not
 // audited otherwise (auditSkip: it is a read) and the provider does not change, so nothing else records where the
 // secret went. ok is false for a test with its own secret or with the stored connection. Written whatever the outcome:
 // a failed test has sent the secret too.

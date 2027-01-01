@@ -176,3 +176,27 @@ func TestMovedCredential(t *testing.T) {
 		}
 	}
 }
+
+// The accounts of the template registry go to the host that config.sandbox.templateRegistry names.
+func TestMovedTemplateRegistry(t *testing.T) {
+	row := func(registry, gc, mirror string) pgdoc.M {
+		return pgdoc.M{"config": pgdoc.M{"provider": "sandbox", "sandbox": pgdoc.M{"templateRegistry": registry}},
+			"secret": pgdoc.M{"registryGcPassword": gc, "registryMirror": mirror}}
+	}
+	was := row("registry.example:5443/t", "a", "b")
+	for name, tc := range map[string]struct {
+		now     pgdoc.M
+		refused bool
+	}{
+		"another path":             {row("registry.example:5443/other", "a", "b"), false},
+		"no registry":              {row("", "a", "b"), false},
+		"another host":             {row("other.example/t", "a", "b"), true},
+		"only one entered again":   {row("other.example/t", "a2", "b"), true},
+		"both entered again":       {row("other.example/t", "a2", "b2"), false},
+		"another port of the host": {row("registry.example/t", "a", "b"), true},
+	} {
+		if err := movedCredentialErr(sentCredentials(was), sentCredentials(tc.now)); (err != nil) != tc.refused {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

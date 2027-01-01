@@ -603,6 +603,7 @@ class StageRenderTests(unittest.TestCase):
     def test_single_provider_can_change_primary_and_keep_failovers(self):
         with tempfile.TemporaryDirectory() as directory:
             _, provider = self.render(directory)
+            (Path(directory) / "token-platform").write_text("PLATFORM-TOKEN\n")
             row = {"id": "east", **provider}
             guard = TASKS["Refuse a second location"]
             update = TASKS["Keep the configuration of an existing provider in line"]
@@ -747,8 +748,25 @@ class StageRenderTests(unittest.TestCase):
             templar, _ = self.render(directory, site, row=row, pin=None)
             task = TASKS["Keep the configuration of an existing provider in line"]
             self.assertTrue(templar.template("{{ " + task["when"] + " }}"))
+            # The portal sends the token to a new address only when it comes along. It is tried there first.
+            (Path(directory) / "token-platform").write_text("PLATFORM-TOKEN\n")
+            probe = TASKS["Test the platform token at each new address of the provider"]
+            # One test per new address, with that address alone: the stored one answers and must not stand in for it.
+            self.assertEqual(templar.template(probe["loop"]), URLS)
+            for address in URLS:
+                templar.available_variables = {**templar.available_variables, "item": address}
+                self.assertEqual(templar.template(probe["proxcloud_api"]["body"]),
+                                 {**templar.template("{{ pc_provider_connection }}"), "apiUrl": address, "apiUrls": [],
+                                  "tokenId": "proxcloud@pve!platform", "tokenSecret": "PLATFORM-TOKEN"})
+            names = [t["name"] for t in PLAY["tasks"]]
+            refuse = TASKS["Refuse a new address the platform token does not open"]
+            self.assertEqual([names.index(t["name"]) - names.index(task["name"]) for t in (probe, refuse)], [-2, -1])
+            for statuses, refused in (([200, 200], False), ([200, 400], True), ([400, 200], True), ([], False)):
+                templar.available_variables = {**templar.available_variables, "pc_moved_provider": {"results": [{"status": n} for n in statuses]}}
+                self.assertIs(templar.template("{{ " + refuse["when"] + " }}"), refused, statuses)
             body = templar.template(task["proxcloud_api"]["body"])
-            # applyServiceConnectionBody overlays top-level config keys, leaving the encrypted secret untouched.
+            self.assertEqual(body["secret"], {"tokenSecret": "PLATFORM-TOKEN"})
+            # applyServiceConnectionBody overlays top-level config keys.
             row["config"].update(body["config"])
             self.assertEqual(row["config"]["custom"], {"retained": True})
             self.assertEqual(row["config"]["apiUrls"], URLS)
@@ -756,6 +774,40 @@ class StageRenderTests(unittest.TestCase):
             self.assertIs(row["config"]["insecureTls"], False)
             templar, _ = self.render(directory, site, row=row, pin=None)
             self.assertFalse(templar.template("{{ " + task["when"] + " }}"))
+            self.assertEqual(templar.template(probe["loop"]), [])
+
+    def test_a_new_address_replaces_the_gateway_token(self):
+        put, give, again = (TASKS[n] for n in ("Keep the configuration of an existing provider in line", "Give the provider the CSI gateway token",
+                            "Make the portal's own block volumes token again (if this fails, press Turn on block volumes in the console)"))
+        own, minted = "csi@pve!gateway", "csi@pve!gateway-0a1b2c3d"
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "token-platform").write_text("PLATFORM-TOKEN\n")
+            _, initial = self.render(directory)
+            for mode, token, moves, cleared, given, made in (
+                    ("split", "", False, False, True, False), ("split", "", True, False, True, False),
+                    ("split", own, False, False, False, False), ("split", own, True, True, True, False),
+                    ("split", minted, False, False, False, False), ("split", minted, True, True, False, True),
+                    ("plain", "", True, False, False, False), ("plain", minted, True, True, False, True)):
+                row = {"id": "east", **copy.deepcopy(initial)}
+                row["config"]["csiGatewayTokenId"] = token
+                templar, _ = self.render(directory, {"portal_api_urls": URLS} if moves else None, row=row, pin=None)
+                pc = {**templar.available_variables["pc"], "mode": mode}
+                # What else the save holds depends on the mode and is not what this is about.
+                templar.available_variables = {**templar.available_variables, "pc": pc, "provider_update": {}}
+                case = (mode, token, moves)
+                self.assertEqual(templar.template(put["proxcloud_api"]["body"])["config"], {"csiGatewayTokenId": ""} if cleared else {}, case)
+                self.assertIs(templar.template("{{ " + give["when"] + " }}"), given, case)
+                self.assertIs(templar.template("{{ " + again["when"] + " }}"), made, case)
+
+    def test_new_address_is_one_the_provider_lacks(self):
+        stored = {"apiUrl": URL + "/", "apiUrls": URLS}
+        for connection, new in (({"apiUrl": URLS[0], "apiUrls": [URL + "/api2/json"]}, []), ({"apiUrl": URL.upper()}, []),
+                                ({"apiUrl": URL, "apiUrls": None}, []),
+                                ({"apiUrl": URL, "apiUrls": ["https://pve4.example.test:8006", "https://pve4.example.test:8006/api2/json"]}, ["https://pve4.example.test:8006"]),
+                                ({"apiUrl": "https://pve1.example.test"}, ["https://pve1.example.test"]),
+                                ({"apiUrl": URL.replace("https", "http")}, [URL.replace("https", "http")])):
+            self.assertEqual(f.new_pve_addresses(stored, connection), new, connection)
+        self.assertEqual(f.new_pve_addresses({"apiUrl": "https://pve.example.test"}, {"apiUrl": "https://pve.example.test:443"}), [])
 
     def test_same_name_collision_duplicate_and_malformed_rows_stop_before_connection_render(self):
         good = {"id": "fixture-id", "name": "Fixture", "type": "CLOUD", "config": {"provider": "proxmox"}}
@@ -779,7 +831,7 @@ class StageRenderTests(unittest.TestCase):
     def test_secret_bearing_tasks_and_optional_defaults(self):
         for name in ("Note the existing provider before rendering its configuration", "Note the provider",
                      "Resolve the provider endpoints and certificate trust locally", "Register the Proxmox provider",
-                     "Keep the configuration of an existing provider in line"):
+                     "Test the platform token at each new address of the provider", "Keep the configuration of an existing provider in line"):
             self.assertIs(TASKS[name]["no_log"], True, name)
         self.assertIsNone(DEFAULTS["pve"]["portal_api_urls"])
         self.assertIsNone(DEFAULTS["pve"]["cluster_ca"])

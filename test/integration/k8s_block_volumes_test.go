@@ -1086,6 +1086,49 @@ func TestBlockVolumesRotationRaces(t *testing.T) {
 	}
 }
 
+// A gateway token is made for the addresses the provider has. Neither a token that was made while a save moved the provider,
+// nor one that was being made when the save came, goes to the new address.
+func TestBlockVolumesTokenAndANewAddress(t *testing.T) {
+	b := newBVRig(t, csigw.Endpoint{URL: bvURL, CA: "CA"})
+	const route = "/admin/service/pve/block-volumes"
+	address := func() string { return b.provider(t, "pve").PVEConfig().APIURL }
+	old := address()
+	moved := httptest.NewServer(b.pve)
+	t.Cleanup(moved.Close)
+	move := `{"config":{"apiUrl":"` + moved.URL + `"%s},"secret":{"tokenSecret":"` + bvPortal + `"}}`
+
+	// The save read a provider without a token; one is made before it writes.
+	es := b.provider(t, "pve")
+	on := 0
+	b.admin.SetProxmox(func(*externalservice.ExternalService) (*pve.Service, error) {
+		if on == 0 {
+			on, _, _ = b.call(t, http.MethodPost, route, "")
+		}
+		return pve.NewService(es.PVEConfig(), es.ID, es.PVEPoolPrefix())
+	})
+	code, msg, _ := b.call(t, http.MethodPut, "/admin/service/pve", fmt.Sprintf(move, `,"storageProfiles":{"std":{"storages":{"*":"nvme"}}}`))
+	if on != 200 || code != 409 || !strings.Contains(msg, "The block volumes token changed") || address() != old {
+		t.Fatalf("a token made during the save: on %d, %d %s, address %s", on, code, msg, address())
+	}
+	if code, msg, _ = b.call(t, http.MethodPut, "/admin/service/pve", fmt.Sprintf(move, "")); code != 400 || !strings.Contains(msg, "csiGatewayTokenId") || address() != old {
+		t.Fatalf("a move that keeps the token: %d %s", code, msg)
+	}
+
+	// The save comes while a new token is being made.
+	b.pve.onGrant = func() {
+		if code, msg, _ := b.call(t, http.MethodPut, "/admin/service/pve", fmt.Sprintf(move, `,"csiGatewayTokenId":""`)); code != 200 {
+			t.Errorf("a move that clears the token: %d %s", code, msg)
+		}
+	}
+	code, msg, _ = b.call(t, http.MethodPost, route, `{"rotate":true}`)
+	if code != 409 || !strings.Contains(msg, "addresses of the Proxmox provider changed") || b.tokenID(t, "pve") != "" || address() != moved.URL {
+		t.Fatalf("a token made for the old address: %d %s, provider %s at %s", code, msg, b.tokenID(t, "pve"), address())
+	}
+	if code, msg, v := b.call(t, http.MethodPost, route, ""); code != 200 || v["available"] != true {
+		t.Fatalf("turned on again at the new address: %d %s", code, msg)
+	}
+}
+
 // The database may take the new pair and lose its answer: the provider then names the new token, which must not be
 // deleted. When the outcome is not known neither token goes, and the operator reads which one is new.
 func TestBlockVolumesTokenSaveLost(t *testing.T) {
@@ -1095,8 +1138,8 @@ func TestBlockVolumesTokenSaveLost(t *testing.T) {
 		t.Fatalf("turn on: %d %s", code, msg)
 	}
 	first := b.tokenID(t, "pve")
-	b.tokens.Save = func(ctx context.Context, id, token, secret string) error {
-		return errors.Join(b.es.SetPVECSIGatewayToken(ctx, id, token, secret), errors.New("unexpected EOF"))
+	b.tokens.Save = func(ctx context.Context, id string, cfg pve.Config) error {
+		return errors.Join(b.es.SetPVECSIGatewayToken(ctx, id, cfg), errors.New("unexpected EOF"))
 	}
 	if code, msg, on := b.call(t, http.MethodPost, route, `{"rotate":true}`); code != 200 || on["available"] != true {
 		t.Fatalf("a save whose answer was lost: %d %s", code, msg)
@@ -1106,7 +1149,7 @@ func TestBlockVolumesTokenSaveLost(t *testing.T) {
 		t.Fatalf("tokens %v, the provider names %s", tokens, second)
 	}
 
-	b.tokens.Save = func(context.Context, string, string, string) error { return errors.New("unexpected EOF") }
+	b.tokens.Save = func(context.Context, string, pve.Config) error { return errors.New("unexpected EOF") }
 	code, msg, _ := b.call(t, http.MethodPost, route, `{"rotate":true}`)
 	tokens, _ := b.pve.csi()
 	if code != 502 || len(tokens) != 2 || !slices.Contains(tokens, second) || b.tokenID(t, "pve") != second {
@@ -1117,7 +1160,7 @@ func TestBlockVolumesTokenSaveLost(t *testing.T) {
 	}
 
 	// The provider was deleted meanwhile: nothing can come to use the token, so it goes.
-	b.tokens.Save = func(context.Context, string, string, string) error { return externalservice.ErrNotFound }
+	b.tokens.Save = func(context.Context, string, pve.Config) error { return externalservice.ErrNotFound }
 	if code, msg, _ = b.call(t, http.MethodPost, route, `{"rotate":true}`); code == 200 {
 		t.Fatalf("a provider that is gone: %d %s", code, msg)
 	}

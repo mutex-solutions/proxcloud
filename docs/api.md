@@ -2064,12 +2064,14 @@ Proxmox connection test: `POST /api/v1/admin/service/proxmox/auth`
 `?externalServiceId=<id>` and a blank `tokenSecret` it tests the stored provider
 with its stored secret. For a caller with `admin:service:manage`, the fields the
 body does carry then replace the stored ones for this test (an empty string
-clears one), so an edited form can be tested before it is saved. A caller with
-read access only always gets the stored connection: the stored secret is never
-sent to an address such a caller chose. The route is a read and is not in the
-admin audit log, except for this: a test that sends the stored secret with an
-`apiUrl`, `apiUrls`, `caCert`, `fingerprint` or `insecureTls` other than the
-stored one writes a `CONNECTION_TEST` event on the provider (`EXTERNAL_SERVICE`),
+clears one), so an edited form can be tested before it is saved. From v0.20.0 the
+stored secret goes only to the stored addresses: a test at a new one in `apiUrl`
+or `apiUrls` needs `tokenSecret` in the body and is `400` without it
+([a stored credential stays with its server](#credentials-of-a-provider)). A
+caller with read access only always gets the stored connection. The route is a
+read and is not in the admin audit log, except for this: a test that sends the
+stored secret with another list of addresses, `caCert`, `fingerprint` or
+`insecureTls` than the stored one writes a `CONNECTION_TEST` event on the provider (`EXTERNAL_SERVICE`),
 whatever the outcome, with the actor, the fields that differ and the addresses
 tested. The secret itself is not in the event.
 
@@ -3580,6 +3582,16 @@ the API returns `400`, "Enter the credential again for the new address". Changin
   `prometheus`. For each of `bearerToken` and `basicPassword`, an omitted or empty value keeps the stored credential
   and `"-"` clears it. `POST /api/v1/admin/service` also accepts this write-only block.
 - For `config.apiUrl` on PowerDNS and TrueNAS providers, send `secret.apiKey` with the new address.
+- For `config.apiUrl` and `config.apiUrls` on a Proxmox provider, send `secret.tokenSecret` with an address that neither
+  of them has yet, and `secret.seedInventoryTokenSecret` and `secret.mediaCAPITokenSecret` too if the provider has them:
+  the portal uses each token at every address of the list. Removing an address or changing the order needs no secret. The
+  connection test follows the same rule. The token for [block volumes](configuration.md) (`config.csiGatewayTokenId`) goes to
+  the same addresses: send it with `secret.csiGatewaySecret`, or clear it with an empty `config.csiGatewayTokenId` and call
+  `POST /api/v1/admin/service/{id}/block-volumes` after the save, which makes a new one. The admin console does that. Until
+  then tenant clusters cannot create or attach volumes. The old token stays in Proxmox. A save answers `409` when that
+  token changed at the same moment, and so does `block-volumes` when the addresses did.
+- For another host in `config.sandbox.templateRegistry`, send the `secret.registryGcPassword` and `secret.registryMirror`
+  the provider has.
 
 These routes also answer `400` for a Prometheus URL with a user name or password in it, and
 for a header in `config.metrics.prometheus.headers` whose name contains `cookie`, `auth`, `token`, `key`, `secret` or `password`, in any

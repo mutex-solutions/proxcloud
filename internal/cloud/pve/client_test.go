@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"regexp"
 	"strings"
@@ -249,6 +251,35 @@ func TestGetPoolAbsentIsNil(t *testing.T) {
 	p, err := c.GetPool(context.Background(), "tp-gone")
 	if err != nil || p != nil {
 		t.Fatalf("p=%v err=%v", p, err)
+	}
+}
+
+// A redirect leads to an address the token was not entered for: no call follows it, whatever the method.
+func TestNoRedirectGetsTheToken(t *testing.T) {
+	asked := 0
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked++
+		fmt.Fprint(w, `{"data":{}}`)
+	}))
+	defer other.Close()
+	for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, other.URL+r.URL.Path, status) // the same host on another port
+		}))
+		defer srv.Close()
+		c, err := New(Config{APIURL: srv.URL, TokenID: "proxcloud@pve!t1", Secret: "sec"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete} {
+			var ae *APIError
+			if err := c.do(context.Background(), method, "/version", url.Values{"a": {"b"}}, nil); !errors.As(err, &ae) || ae.Status != status {
+				t.Errorf("%s answered with %d: %v", method, status, err)
+			}
+		}
+	}
+	if asked != 0 {
+		t.Errorf("the other address was asked %d times", asked)
 	}
 }
 

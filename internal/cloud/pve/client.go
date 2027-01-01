@@ -178,6 +178,8 @@ func New(cfg Config) (*Client, error) {
 		tokenID: cfg.TokenID,
 		http: &http.Client{
 			Timeout: timeout,
+			// The API never redirects, and a redirect would take the token to an address nobody entered it for.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 			Transport: &http.Transport{
 				TLSClientConfig: TLSConfigFor(cfg),
 				IdleConnTimeout: 90 * time.Second,

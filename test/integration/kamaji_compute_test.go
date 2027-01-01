@@ -864,7 +864,7 @@ func TestKamajiAddressNobodyLists(t *testing.T) {
 	}
 	noted(true)
 
-	op.call(http.MethodPut, "/admin/service/pve-b", fmt.Sprintf(`{"config":{"apiUrls":[%q]}}`, forwarded), http.StatusOK)
+	op.call(http.MethodPut, "/admin/service/pve-b", fmt.Sprintf(`{"config":{"apiUrls":[%q]},"secret":{"tokenSecret":"s"}}`, forwarded), http.StatusOK)
 	noted(false)
 	r.lands("after the address is added", []string{"pve-b"}, "pve-b", forwarded)
 	r.lands("after the address is added", []string{"pve"}, "pve", forwarded)

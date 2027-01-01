@@ -18151,14 +18151,15 @@
    },
    "post": {
     "operationId": "postUserCustomInfoByKey",
-    "description": "Authenticated bearer. Sets one custom-info key on the caller's own account.",
+    "description": "Authenticated bearer. Sets one custom-info key on the caller's own account, which holds up to 50 entries. A key has at most 100 bytes and a value at most 1000.",
     "parameters": [
      {
       "in": "path",
       "name": "key",
       "required": true,
       "schema": {
-       "type": "string"
+       "type": "string",
+       "maxLength": 100
       }
      },
      {
@@ -18166,7 +18167,8 @@
       "name": "value",
       "required": false,
       "schema": {
-       "type": "string"
+       "type": "string",
+       "maxLength": 1000
       },
       "description": "String value stored under the key; absent stores an empty string."
      }
@@ -18196,8 +18198,14 @@
        }
       }
      },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
+     },
+     "409": {
+      "$ref": "#/components/responses/Error"
      },
      "default": {
       "$ref": "#/components/responses/Error"

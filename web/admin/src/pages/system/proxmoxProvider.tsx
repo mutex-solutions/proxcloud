@@ -3,7 +3,7 @@
 //
 // config.provider === "proxmox": one Proxmox VE cluster, driven with ONE admin API token;
 // tenancy is enforced platform-side (project pool + DB ownership rows). The token secret is
-// write-only — the API strips secrets on read, so edits leave it blank to keep the stored one.
+// write-only — the API strips secrets on read, so edits leave it blank to keep the stored one (unless an address is new).
 
 import { useState } from "react"
 import { Button } from "@/components/ui/button"
@@ -13,7 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { apiFetch } from "@/lib/api"
-import { authBody, type ProxmoxFormState, type PVEIsolation } from "./proxmoxForm"
+import { authBody, hasNewAddress, replacesGatewayToken, type ProxmoxFormState, type PVEIsolation } from "./proxmoxForm"
 
 type PVEAuthResponse = {
   version?: string
@@ -36,6 +36,7 @@ export function ProxmoxProviderForm({
   setup?: boolean
 }) {
   const edit = mode === "edit"
+  const secretAgain = edit && hasNewAddress(form)
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<string | null>(null)
   const [testError, setTestError] = useState<string | null>(null)
@@ -98,8 +99,11 @@ export function ProxmoxProviderForm({
           <Input id="pve-tokenid" className="font-mono" value={form.tokenId} onChange={(e) => setForm({ ...form, tokenId: e.target.value })} placeholder="proxcloud@pve!platform" autoComplete="off" />
         </div>
         <div className="grid gap-2">
-          <Label htmlFor="pve-secret">Token secret{edit ? " (blank keeps the stored one)" : ""}</Label>
+          <Label htmlFor="pve-secret">Token secret{secretAgain ? " (enter it again for the new API URL)" : edit ? " (blank keeps the stored one)" : ""}</Label>
           <Input id="pve-secret" className="font-mono" type="password" value={form.tokenSecret} onChange={(e) => setForm({ ...form, tokenSecret: e.target.value })} autoComplete="new-password" />
+          {edit && replacesGatewayToken(form) ? (
+            <p className="text-xs text-muted-foreground">Save also makes a new token for the block volumes of tenant clusters. <span className="font-mono">{form.storedConfig.csiGatewayTokenId}</span> stays in Proxmox: remove it there.</p>
+          ) : null}
         </div>
       </div>
       <div className="grid gap-2">
@@ -176,7 +180,7 @@ export function ProxmoxProviderForm({
         ) : null}
       </div>
       <div className="flex items-center gap-3">
-        <Button type="button" variant="outline" onClick={() => void test()} disabled={testing || !form.apiUrl.trim() || !form.tokenId.trim() || (!form.tokenSecret.trim() && !serviceId)}>
+        <Button type="button" variant="outline" onClick={() => void test()} disabled={testing || !form.apiUrl.trim() || !form.tokenId.trim() || (!form.tokenSecret.trim() && (!serviceId || secretAgain))}>
           {testing ? "Testing…" : "Test connection"}
         </Button>
         {testResult ? <span className="text-xs text-success-text">{testResult}</span> : null}

@@ -250,16 +250,22 @@ func TestSnapshotDescriptionIsOneShortLine(t *testing.T) {
 	}
 }
 
-// A handler that looks the server up itself: only a server still being built is told to retry. One that is gone (no
-// error), in another project's pool, or that could not be looked up stays the missing server it was.
+// A handler that looks the server up itself: a server still being built is told to retry, one that is gone (no error) or
+// in another project's pool is missing. An error that proves neither keeps its own answer.
 func TestServerLookupErr(t *testing.T) {
 	if he := serverLookupErr(fmt.Errorf("%w (vm 100)", pve.ErrBuilding)); he.Status != http.StatusConflict || he.Msg != "The server is still being created. Try again in a moment" {
 		t.Fatalf("server still being built mapped to %d %q", he.Status, he.Msg)
 	}
-	for _, err := range []error{nil, fmt.Errorf("%w: vm 100 is not in project pool pc-x", pve.ErrNotInProject), errors.New("pve: task failed")} {
+	for _, err := range []error{nil, fmt.Errorf("%w: vm 100 is not in project pool pc-x", pve.ErrNotInProject)} {
 		if he := serverLookupErr(err); he.Status != http.StatusNotFound || he.Msg != "Server not found" {
 			t.Errorf("%v mapped to %d %q", err, he.Status, he.Msg)
 		}
+	}
+	if he := serverLookupErr(&pve.VMUnseenError{VMID: 100}); he.Status != http.StatusConflict || !strings.Contains(he.Msg, "cannot see the VM with number 100") {
+		t.Errorf("a VM the token cannot see mapped to %d %q", he.Status, he.Msg)
+	}
+	if he := serverLookupErr(errors.New("pve: no answer")); he.Status < 500 || he.Msg == "Server not found" {
+		t.Errorf("a Proxmox that does not answer mapped to %d %q", he.Status, he.Msg)
 	}
 }
 

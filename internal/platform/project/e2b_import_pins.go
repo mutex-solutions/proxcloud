@@ -416,6 +416,9 @@ func (h *Handler) freezeTemplateDeletion(ctx context.Context, t *sandboxTemplate
 			return sandbox.ErrNotFound
 		}
 		for _, b := range cur.Builds {
+			if t.Kind == "snapshot" && snapshotCapturing(&b) {
+				return errSnapshotCapturing // its upload would store the layer after the record of it is gone
+			}
 			if b.Import != nil && b.Import.Registry != nil && b.Import.Registry.SourceHold != nil || buildUnsettled(b) || b.Status == sandbox.BuildBuilding && t.Kind != "snapshot" || b.CancelRequested {
 				return errBuildPinState
 			}

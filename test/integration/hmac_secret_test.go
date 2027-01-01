@@ -121,6 +121,9 @@ func TestAdminGeneratedHmacKeyIsSealed(t *testing.T) {
 	rc := &httpx.RequestContext{Sub: "op-1", Issuer: iss, Azp: cid}
 
 	w := doAdmin(h, rc, "POST", "/admin/hmac-keys", `{"description":"x"}`)
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("the answer with the new secret has Cache-Control %q", got)
+	}
 	if w.Code != 200 {
 		t.Fatalf("generate: %d %s", w.Code, w.Body)
 	}

@@ -27,7 +27,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -309,10 +311,14 @@ func (h *Handler) snapshotSandboxWork(ctx context.Context, c *e2bCaller, id, nam
 	buildID := bl.BuildID
 	key := contextKey(t.ProjectID, t.ID, snapshotHash(buildID))
 	undo := func(cause error) (*sandboxTemplateDoc, error) {
-		_, _ = bs.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &bs.bucket, Key: &key})
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second) // ctx may be what ended the capture
+		defer cancel()
+		h.dropLayer(ctx, cfg, t.ProjectID, t.ID, buildID)
 		h.failSnapshot(ctx, t.ProjectID, t.ID, buildID, cause)
-		if created {
-			_, _ = h.sbTemplates.DeleteOne(ctx, pgdoc.M{"_id": t.ID, "projectId": t.ProjectID})
+		if created { // a layer the bucket did not delete keeps the record, for the job to go on
+			if err := h.deleteTemplate(ctx, c.ss, t); err != nil {
+				slog.Warn("e2b: delete a failed snapshot", "template", t.ID, "err", err)
+			}
 		}
 		return nil, cause
 	}
@@ -357,9 +363,11 @@ func (h *Handler) snapshotSandboxWork(ctx context.Context, c *e2bCaller, id, nam
 	}
 
 	// 2. Record the build, then append the layer onto the sandbox's image in the background.
-	if t, err = h.loadTemplate(ctx, c.templates(), t.ID); err != nil || t == nil {
+	cur, err := h.loadTemplate(ctx, c.templates(), t.ID)
+	if err != nil || cur == nil {
 		return undo(fmt.Errorf("snapshot record: %v", err))
 	}
+	t = cur
 	reserved := t.build(buildID)
 	if reserved == nil {
 		return undo(errBuildPinState)
@@ -375,11 +383,7 @@ func (h *Handler) snapshotSandboxWork(ctx context.Context, c *e2bCaller, id, nam
 		})
 	})
 	if err != nil {
-		h.failSnapshot(ctx, t.ProjectID, t.ID, buildID, err)
-		if created {
-			_ = h.deleteTemplate(ctx, c.ss, t)
-		}
-		return nil, err
+		return undo(err)
 	}
 	go func() {
 		bctx, cancel := context.WithTimeout(context.Background(), snapshotWait)
@@ -449,12 +453,24 @@ func (h *Handler) reserveSnapshot(ctx context.Context, c *e2bCaller, id, name st
 				CPU: tm.CPU, MemoryGiB: tm.MemoryGiB, GPU: tm.GPU}
 			created = true
 		}
-		if err := h.workerAdmission(tc, c, "", active); err != nil {
+		// A layer the bucket did not delete yet still takes room there: it counts beside the running builds.
+		var all []sandboxTemplateDoc
+		if err := h.sbTemplates.Find(tc, c.templates(), &all); err != nil {
+			return err
+		}
+		taken := maps.Clone(active)
+		for _, t := range all {
+			for _, id := range t.StagedLayers {
+				taken[id] = true
+			}
+		}
+		if err := h.workerAdmission(tc, c, "", taken); err != nil {
 			return err
 		}
 		build = templateBuild{BuildID: uuid.NewString(), Status: sandbox.BuildBuilding, StartCmd: tm.StartCmd, ReadyCmd: tm.ReadyCmd, StartAsRoot: tm.StartAsRoot, User: tm.User, Workdir: tm.Workdir, From: image, Tags: []string{"default"}, CreatedAt: &now,
 			Size: &snapshotSize{CPU: tm.CPU, MemoryGiB: tm.MemoryGiB, GPU: tm.GPU}}
 		current.Builds = append(current.Builds, build)
+		current.StagedLayers = append(current.StagedLayers, build.BuildID)
 		current.UpdatedAt = &now
 		if err := h.sbTemplates.Upsert(tc, current.ID, current); err != nil {
 			return err
@@ -467,11 +483,48 @@ func (h *Handler) reserveSnapshot(ctx context.Context, c *e2bCaller, id, name st
 
 func snapshotHash(buildID string) string { return "snapshot-" + buildID }
 
+var errSnapshotCapturing = e2bStatusErr{http.StatusConflict, "the snapshot is still being taken; delete it again in a few moments"}
+
+// snapshotCapturing: the build's layer is still being uploaded (its size is recorded after that). The upload ends with
+// snapshotWait, so a build older than that lost its API process.
+func snapshotCapturing(b *templateBuild) bool {
+	return b.Status == sandbox.BuildBuilding && b.SizeBytes == 0 && b.CreatedAt != nil && time.Since(*b.CreatedAt) < snapshotWait+time.Minute
+}
+
+// dropLayer deletes the layer a snapshot staged in the bucket and takes it off the template's StagedLayers, which reserve
+// its bytes: a project stages at most maxConcurrent layers of maxSnapshotBytes at a time. One that cannot be deleted stays
+// on the list, and job sandboxBuildSync tries again.
+func (h *Handler) dropLayer(ctx context.Context, cfg sandbox.Config, projectID, templateID, buildID string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	bs, err := buildStorage(cfg)
+	if err == nil {
+		key := contextKey(projectID, templateID, snapshotHash(buildID))
+		_, err = bs.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &bs.bucket, Key: &key})
+	}
+	if err == nil {
+		err = h.sbTemplates.DB().WithTx(ctx, func(tc context.Context) error {
+			var t sandboxTemplateDoc
+			found, err := h.sbTemplates.GetForUpdate(tc, templateID, &t)
+			if err != nil || !found || t.ProjectID != projectID || !slices.Contains(t.StagedLayers, buildID) {
+				return err
+			}
+			t.StagedLayers = slices.DeleteFunc(t.StagedLayers, func(id string) bool { return id == buildID })
+			_, err = h.sbTemplates.Replace(tc, t.ID, &t)
+			return err
+		})
+	}
+	if err != nil {
+		slog.Warn("e2b: delete a snapshot's staged layer", "template", templateID, "build", buildID, "err", err)
+	}
+}
+
 // checkLayer reads r to its end as a gzip tar (the gzip CRC and length included), reports whether it is whole, and
 // returns how many compressed bytes it read. More than limit unpacked bytes are errSnapshotTooLarge: counted as the
-// archive's own bytes and as the sizes of its files, which a sparse entry makes larger than its bytes.
+// archive's own bytes and as the sizes of its files, which a sparse entry makes larger than its bytes. So are more than
+// limit compressed bytes: a gzip stream can go on without unpacking to anything, and the bucket stores all of it.
 func checkLayer(r io.Reader, limit int64) (int64, error) {
-	cr := &countReader{r: r}
+	cr := &countReader{r: r, max: limit}
 	gz, err := gzip.NewReader(cr)
 	if err != nil {
 		return cr.n, err
@@ -564,15 +617,17 @@ func (h *Handler) finishSnapshot(ctx context.Context, c *e2bCaller, t *sandboxTe
 	switch {
 	case err != nil:
 		return false, nil // the cluster may answer next time
-	case st == nil && !markGone:
+	case st == nil && (!markGone || snapshotCapturing(b)): // no pod before the capture is stored
 		return false, nil
 	case st == nil:
+		h.dropLayer(ctx, c.ss.Config(), t.ProjectID, t.ID, b.BuildID)
 		h.failSnapshot(ctx, t.ProjectID, t.ID, b.BuildID, e2bStatusErr{http.StatusInternalServerError, "the snapshot assembly disappeared"})
 		return true, nil
 	case st.Status != sandbox.BuildReady && st.Status != sandbox.BuildError:
 		return false, nil
 	}
 	capture := terminalBuildCapture(ctx, c, t, b, st)
+	h.dropLayer(ctx, c.ss.Config(), t.ProjectID, t.ID, b.BuildID)
 	reg := strings.TrimRight(c.ss.Config().TemplateRegistry, "/")
 	ft, changed, err := h.finishBuild(ctx, t.ProjectID, t.ID, b.BuildID, func(ft *sandboxTemplateDoc, fb *templateBuild) {
 		capture(fb)
@@ -597,10 +652,6 @@ func (h *Handler) finishSnapshot(ctx context.Context, c *e2bCaller, t *sandboxTe
 			h.snapshotStorageRow(dctx, c, ft)
 		}
 		// The terminal worker survives until its bounded prefix archive is stable.
-		if bs, err := buildStorage(c.ss.Config()); err == nil {
-			key := contextKey(t.ProjectID, t.ID, snapshotHash(b.BuildID))
-			_, _ = bs.client.DeleteObject(dctx, &s3.DeleteObjectInput{Bucket: &bs.bucket, Key: &key})
-		}
 	}
 	return true, nil
 }

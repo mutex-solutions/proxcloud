@@ -1753,7 +1753,7 @@ Sandbox.create("<name>[:tag]") → <registry>/t/<project>/<template>@<digest>, p
   declares none (table `sandbox_context_uploads`), so uploads side by side share the cap; one that has not ended after
   two hours is cut off, and one that sends nothing for two minutes ends with 408. A project uploads at most 16 contexts at
   once (then 429). The uploads of a project are checked one after another; one whose turn does not come within
-  30 seconds answers 503. Over that cap an upload first deletes the project's contexts older than the presigned URL's
+  30 seconds, because of its own project's uploads or because the database's lock sessions are all in use, answers 503. Over that cap an upload first deletes the project's contexts older than the presigned URL's
   lifetime (build deadline plus 10 minutes), oldest first, and is refused with 507 if it still does not fit (an SDK
   whose cached context was deleted uploads it again). The upload URL and the upload pass the same usage gate as a
   build, so a suspended project stores nothing. A failed multipart upload is aborted. A deleted template's contexts
@@ -1761,7 +1761,7 @@ Sandbox.create("<name>[:tag]") → <registry>/t/<project>/<template>@<digest>, p
   stays, marked as being deleted; the same delete again goes on with what is left. A template that is being deleted gives
   no upload URL and takes no upload (409). An upload that had begun before may end: until then, or until its two hours
   are over when its replica is gone, the delete answers 503 too. The deletion of a project does so by
-  itself, and `sandboxBuildSync` does it for the snapshots of paused sandboxes.
+  itself, and `sandboxBuildSync` does it for snapshots.
 - **Build pods** run in `sbx-build` on the sandbox workers (`installer/playbooks/templates/sandbox-builds.yml.j2`,
   applied by stage 55 (registry)), under gVisor like a sandbox, on the same nodes as tenant sandboxes: the system node
   keeps the wake token and the wildcard key away from customer code (section 4). They fetch the contexts with presigned
@@ -1939,8 +1939,14 @@ the 20-template limit). Taking one:
 2. The portal streams it into the provider's build bucket (one PUT up to 16 MiB, else multipart, `UNSIGNED-PAYLOAD`)
    and reads it as a gzip tar while it uploads. A capture that is not a whole archive fails the call while the sandbox
    still runs. So does one that unpacks to more than 20 GiB (`maxSnapshotBytes`, twice a sandbox's disk; a sparse file
-   counts with its full size), with 400: a layer is unpacked on the machine that starts a sandbox from it, outside every
-   pod's disk limit, and its archive can be a thousand times smaller.
+   counts with its full size) or whose archive itself is larger than that, with 400: a layer is unpacked on the machine that starts a sandbox from it, outside every
+   pod's disk limit, and its archive can be a thousand times smaller. A capture takes one of the project's build slots
+   (`config.sandbox.build.maxConcurrent`, 2 by default) before it starts and gives it back when its layer has left the
+   bucket, also when it fails, so a project has at most that many layers of 20 GiB there at a time. A snapshot over the
+   limit is refused (429) before anything is read. A layer that the bucket did not delete keeps counting for the next
+   snapshots, not for template builds, and job `sandboxBuildSync` tries again every minute; the log of the portal names it
+   ("delete a snapshot's staged layer"). The key of the build bucket needs the right to delete objects. A snapshot cannot be
+   deleted while it is captured (409).
 3. A pod in `sbx-build` fetches it with a presigned GET and `crane append`s it as one layer onto the image the sandbox
    ran, pushing `<templateRegistry>/<project>/<template>:<build>` with the project's build account (section 7.2). No
    customer code runs in that pod. It requests 2 GiB of disk and may use 30 GiB: a 30 GiB request schedules on no

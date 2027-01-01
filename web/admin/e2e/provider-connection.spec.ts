@@ -20,13 +20,21 @@ test("provider Connection Save sends the failover URLs and the cluster CA", asyn
 
   await page.getByLabel(/Other API URLs for failover/).fill("https://pve2.example:8006\nhttps://pve3.example:8006/")
   await page.getByLabel(/Cluster CA/).fill("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----")
-  await page.getByRole("button", { name: "Test connection" }).click()
-  await page.getByRole("button", { name: "Save", exact: true }).click()
+  // The stored token goes to no new address: the form asks for it, and both buttons wait.
+  const test = page.getByRole("button", { name: "Test connection" })
+  const save = page.getByRole("button", { name: "Save", exact: true })
+  await expect(test).toBeDisabled()
+  await expect(save).toBeDisabled()
+  await page.getByLabel("Token secret (enter it again for the new API URL)").fill("again")
+  await test.click()
+  await save.click()
 
   await expect.poll(() => calls(page, "PUT", "/admin/service/svc-proxmox-01")).toHaveLength(1)
   const [put] = await calls(page, "PUT", "/admin/service/svc-proxmox-01")
   expect(put.body.config.apiUrls).toEqual(["https://pve2.example:8006", "https://pve3.example:8006"])
   expect(put.body.config.caCert).toBe("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----")
+  expect(put.body.secret).toEqual({ tokenSecret: "again" })
+  await expect(page.getByLabel("Token secret (blank keeps the stored one)")).toBeVisible()
   // The rest of the stored network block rides along.
   expect(put.body.config.network.publicNetworks).toHaveLength(1)
   const [preview] = await calls(page, "POST", "/admin/service/proxmox/auth")

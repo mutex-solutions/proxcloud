@@ -268,6 +268,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			h.fail(w, err)
 			return true
 		}
+		w.Header().Set("Cache-Control", "no-store")
 		httpx.OK(w, map[string]any{"result": info})
 		return true
 	}
@@ -540,6 +541,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 				slog.Warn("dbaas: restart stamp after ferretdb password rotation", "database", cr.ExternalID, "err", serr)
 			}
 		}
+		w.Header().Set("Cache-Control", "no-store")
 		httpx.OK(w, map[string]any{"result": map[string]any{"password": password}})
 		return true
 
@@ -1002,6 +1004,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			h.fail(w, err)
 			return true
 		}
+		w.Header().Set("Cache-Control", "no-store")
 		httpx.OK(w, map[string]any{"result": "UPDATING", "username": username, "password": password})
 		return true
 

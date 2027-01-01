@@ -30,6 +30,9 @@ var serviceIDRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 // ErrNotFound is a service id that names nothing: a project may still carry a binding to a removed provider.
 var ErrNotFound = errors.New("externalservice: service not found")
 
+// ErrAddressChanged: a provider got another address while a token was made for the ones it had.
+var ErrAddressChanged = errors.New("externalservice: the provider's addresses changed")
+
 type Service struct {
 	repo *Repo
 	enc  *textcrypt.Encryptor

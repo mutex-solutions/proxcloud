@@ -132,13 +132,18 @@ func (c *pauseCluster) DeleteCore(_ context.Context, plural, _, name string) err
 	return nil
 }
 
-// s3Bucket is a bucket that keeps what is put and answers HEAD, DELETE and an empty listing.
+// s3Bucket is a bucket that keeps what is put and answers HEAD, DELETE and a listing.
 type s3Bucket struct {
 	mu      sync.Mutex
 	objects map[string][]byte
+	puts    chan struct{} // set: a PUT waits until it is closed
+	keep    bool          // DELETE is refused
 }
 
 func (b *s3Bucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPut && b.puts != nil {
+		<-b.puts
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	body, _ := io.ReadAll(r.Body)
@@ -152,11 +157,19 @@ func (b *s3Bucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(o)))
+	case r.Method == http.MethodDelete && b.keep:
+		w.WriteHeader(http.StatusForbidden)
 	case r.Method == http.MethodDelete:
 		delete(b.objects, r.URL.Path)
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodGet && r.URL.Query().Has("list-type"):
-		_, _ = w.Write([]byte(`<ListBucketResult></ListBucketResult>`))
+		_, _ = io.WriteString(w, "<ListBucketResult>")
+		for path, o := range b.objects {
+			if key := strings.TrimPrefix(path, "/b/"); strings.HasPrefix(key, r.URL.Query().Get("prefix")) {
+				_, _ = fmt.Fprintf(w, "<Contents><Key>%s</Key><Size>%d</Size></Contents>", key, len(o))
+			}
+		}
+		_, _ = io.WriteString(w, "</ListBucketResult>")
 	default:
 		w.WriteHeader(http.StatusBadRequest)
 	}

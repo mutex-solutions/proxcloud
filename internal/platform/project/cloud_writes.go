@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -526,6 +527,7 @@ func refuseNewUsage(p *Project) error {
 	return nil
 }
 
+// cloudActionName is the action a request asks for: INVOKEACTION carries its name in data.action, in any case.
 func cloudActionName(action string, data map[string]any) string {
 	if action == "INVOKEACTION" {
 		return strings.ToUpper(strAny(data["action"]))
@@ -1863,6 +1865,14 @@ func (h *Handler) cloudConsoleProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := es.PVEConfig()
+	// The link keeps the address the provider had when it was made. The token goes only to those it has now.
+	if !slices.ContainsFunc(cfg.Endpoints(), func(e string) bool {
+		u, err := url.Parse(e)
+		return err == nil && u.Scheme == backend.Scheme && strings.EqualFold(u.Host, backend.Host)
+	}) {
+		h.fail(w, httpx.NotFound("Console not found"))
+		return
+	}
 	backendAuth := pve.AuthHeaderFor(cfg)
 	transport := &http.Transport{TLSClientConfig: pve.TLSConfigFor(cfg), IdleConnTimeout: 90 * time.Second}
 	proxy := &httputil.ReverseProxy{

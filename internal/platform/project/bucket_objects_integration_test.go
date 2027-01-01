@@ -250,7 +250,7 @@ func TestBucketObjectRoutes(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer resp.Body.Close()
-		if b, _ := io.ReadAll(resp.Body); resp.StatusCode != http.StatusOK || strings.Contains(string(b), "extra-secret") != withSecret {
+		if b, _ := io.ReadAll(resp.Body); resp.StatusCode != http.StatusOK || strings.Contains(string(b), "extra-secret") != withSecret || resp.Header.Get("Cache-Control") != "no-store" {
 			t.Fatalf("s3-keys%s: %d %s", query, resp.StatusCode, b)
 		}
 	}

@@ -128,7 +128,9 @@ catalog count, conservatively reserved size/total, TTL, active parallelism and s
 nodes (default16, hard128). Every reconciliation revalidates **current** policy,
 limits, image size reservation, node pool, capability and readiness; lowering caps,
 changing selectors or disabling retires only owned intents/pull pods. It never
-removes runtime images or containerd snapshots. Kubelet cache inventories—not old
+removes runtime images or containerd snapshots. The limits are for the whole provider. When
+they are reached, a new image replaces the oldest one of the same project; a project without an
+image in the catalog replaces the oldest of all. Kubelet cache inventories—not old
 successful pods—report observed coverage and trigger bounded retries after eviction.
 There is no sub-five-second cold-start/cache guarantee.
 

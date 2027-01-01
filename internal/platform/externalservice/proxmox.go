@@ -1199,13 +1199,24 @@ func (e *ExternalService) leaf(key string, out any) {
 }
 
 // SetPVECSIGatewayToken stores the CSI gateway's token of a Proxmox provider, the secret sealed: the two leaves alone,
-// so a save of anything else on the row that runs at the same time loses neither.
-func (s *Service) SetPVECSIGatewayToken(ctx context.Context, id, tokenID, secret string) error {
-	ok, err := s.repo.col.SetByID(ctx, id, map[string]any{"config.csiGatewayTokenId": tokenID, "secret.csiGatewaySecret": s.EncryptSecret(secret)}, nil)
-	if err == nil && !ok {
-		return fmt.Errorf("%w: %s", ErrNotFound, id)
-	}
-	return err
+// so a save of anything else on the row that runs at the same time loses neither. made is the configuration the token was
+// made with. It goes to no other address, so a provider that has one by now is ErrAddressChanged.
+func (s *Service) SetPVECSIGatewayToken(ctx context.Context, id string, made pve.Config) error {
+	return s.repo.col.DB().WithTx(ctx, func(tc context.Context) error {
+		var es ExternalService
+		found, err := s.repo.col.GetForUpdate(tc, id, &es)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("%w: %s", ErrNotFound, id)
+		}
+		if known := made.Endpoints(); slices.ContainsFunc(es.PVEConfig().Endpoints(), func(u string) bool { return !slices.Contains(known, u) }) {
+			return ErrAddressChanged
+		}
+		_, err = s.repo.col.SetByID(tc, id, map[string]any{"config.csiGatewayTokenId": made.TokenID, "secret.csiGatewaySecret": s.EncryptSecret(made.Secret)}, nil)
+		return err
+	})
 }
 
 // PVEDefaultStorageProfile is config.defaultStorageProfile (falls back to the

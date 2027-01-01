@@ -215,6 +215,9 @@ func TestProjectTokenLifecycle(t *testing.T) {
 	mustInsert(t, f.db, "cloudResource", pgdoc.M{"_id": "item", "projectId": projectID, "serviceId": "local", "type": "SERVER"})
 	for _, action := range []string{"DOWNLOAD", "REMOTECONTROL", "SERIAL_CONSOLE"} {
 		call(full, "POST", base+"/cloud/item/action", `{"action":"`+action+`"}`, 403)
+		for _, name := range []string{action, strings.ToLower(action)} {
+			call(full, "POST", base+"/cloud/item/action", `{"action":"INVOKEACTION","data":{"action":"`+name+`"}}`, 403)
+		}
 	}
 	var user pgdoc.M
 	if found, err := f.db.C("users").FindOne(ctx, pgdoc.M{"sub": "editor"}, &user); err != nil || !found {
