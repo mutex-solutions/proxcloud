@@ -113,6 +113,9 @@ func vaultPermission(action string) string {
 	return ""
 }
 
+// errVaultRotatedLately is a 409. The console compares this text with a copy of its own.
+var errVaultRotatedLately = errors.New("This key was rotated less than an hour ago. Wait until the hour is over, then rotate it again")
+
 var errVaultESOFields = errors.New("kubernetes.fields requires a grant that reads one exact KV path")
 
 type vaultRequest struct {

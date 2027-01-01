@@ -24,6 +24,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { apiFetch } from "@/lib/api"
+import { createOnce } from "@/lib/create-key"
 import { fmtBytes, timeAgo } from "@/lib/format"
 import { useCanCreate, useCloudCursorList, useCloudFeatures, useCloudScope, useProjectId } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
@@ -93,7 +94,7 @@ export default function ImagesPage() {
   const [imp, setImp] = useState({ name: "", url: "", format: "qcow2", checksum: "" })
   const importImage = useMutation({
     mutationFn: () =>
-      apiFetch(`/project/${pid}/cloud`, {
+      createOnce(`/project/${pid}/cloud`, {
         method: "POST",
         cloud: scope,
         body: {

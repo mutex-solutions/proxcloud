@@ -17,6 +17,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -531,5 +532,61 @@ func TestBareMetalBehindTheFence(t *testing.T) {
 	f.call(200, "viewer", "GET", "p/baremetal/offers", "", "")
 	if x, _ := f.call(202, "owner", "DELETE", "p/baremetal/"+id+"?name=db-1", "", ""); x["state"] != "returning" || f.pve.closed() {
 		t.Fatalf("%v, port closed %t", x, f.pve.closed())
+	}
+}
+
+// Two equal orders at the same moment: the second one waits while the first takes a machine, and answers with it, also
+// when another machine is free.
+func TestBareMetalOrderRepeatedSideBySide(t *testing.T) {
+	for _, free := range []int{1, 2} {
+		t.Run(fmt.Sprint(free, " free"), func(t *testing.T) {
+			f := newOrderFixture(t)
+			if err := f.s.SetProjectLimit(f.ctx, "p", 3); err != nil {
+				t.Fatal(err)
+			}
+			if free == 2 {
+				m := metalEnroll(t, f.ctx, f.s, 3)
+				if _, err := f.db.Pool.Exec(f.ctx, `UPDATE metal_machines SET class='standard',stock_state='available',node_uuid='spare' WHERE id=$1`, m.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, release, ok, err := lock.New(f.db).HoldWork(f.ctx, project.SDNApplyLockName, time.Minute, 0)
+			if err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			type answer struct {
+				code     int
+				replayed string
+				body     string
+			}
+			answers := make(chan answer, 2)
+			for range 2 {
+				go func() {
+					r := httptest.NewRequest("POST", "/project/p/baremetal", strings.NewReader(orderBody))
+					r.Header.Set("Idempotency-Key", "k")
+					w := httptest.NewRecorder()
+					f.router.ServeHTTP(w, r.WithContext(httpx.WithRC(f.ctx, &httpx.RequestContext{Sub: "owner", Email: "owner@example.org"})))
+					answers <- answer{w.Code, w.Header().Get(project.IdempotencyReplayedHeader), w.Body.String()}
+				}()
+			}
+			select {
+			case a := <-answers:
+				t.Fatalf("an order did not wait: %+v", a)
+			case <-time.After(time.Second):
+			}
+			release()
+			a, b := <-answers, <-answers
+			if a.code != 202 || b.code != 202 || a.body != b.body || a.replayed+b.replayed != "true" {
+				t.Fatalf("one order, sent twice: %+v and %+v", a, b)
+			}
+			var left, events int
+			if err := f.db.Pool.QueryRow(f.ctx, `SELECT count(*) FROM metal_machines WHERE stock_state='available'`).Scan(&left); err != nil || left != free-1 {
+				t.Fatalf("%d machines left, want %d: %v", left, free-1, err)
+			}
+			time.Sleep(time.Second) // written in the background
+			if err := f.db.Pool.QueryRow(f.ctx, `SELECT count(*) FROM "auditEvent" WHERE doc->>'action'='CLOUD_RESOURCE_CREATE'`).Scan(&events); err != nil || events != 1 {
+				t.Fatalf("%d audit events of one order: %v", events, err)
+			}
+		})
 	}
 }

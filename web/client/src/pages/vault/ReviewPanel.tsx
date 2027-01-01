@@ -22,7 +22,7 @@ export function ReviewPanel(props: PanelProps & {refresh: () => void; initial?: 
   const same = review && !(review.lostSecrets.length + review.changedSecrets.length + review.unknownSecrets.length + review.lostKeys.length + review.changedKeys.length + review.unknownKeys.length)
   return <section className="max-w-2xl space-y-3 rounded-md border p-4 text-sm" aria-label="Vault review">
     <h2 className="text-base font-semibold">Managed Vault is closed after a restore.</h2>
-    <p>Your operator put this location back to an earlier backup. All application logins and sessions have ended. {offered ? 'Check the lists below, then open Vault for this project again.' : 'A Vault administrator of this project must review it before it opens again.'}</p>
+    <p>Your operator put this location back to an earlier backup. All application logins and sessions have ended. {offered ? 'Check the lists below, then open Vault for this project again.' : 'A Vault administrator of this project must review it before it opens again. If you are one and see no review here, this location is switched off at the moment: ask your platform operator.'}</p>
     {review && !review.usable && <p>The backup does not have a complete Vault for this project, so there is nothing to open. Remove this Vault below. When it is gone, you can enable a new, empty one.</p>}
     {review?.usable && <>
       <h3 className="font-semibold">Secrets and keys</h3>

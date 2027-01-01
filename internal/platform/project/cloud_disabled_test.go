@@ -67,17 +67,53 @@ func TestDatabaseActionsOnADisabledProvider(t *testing.T) {
 		{"RESIZE_STORAGE", map[string]any{"storageGiB": float64(40)}, true},
 		{"SCALE_REPLICAS", map[string]any{"replicas": float64(5)}, true},
 		{"SCALE_REPLICAS", map[string]any{"replicas": float64(2)}, false},
-		{"SET_AUTOSCALE", map[string]any{"enabled": true, "maxCpu": float64(4), "maxMemoryGiB": float64(8)}, true},
+		{"SET_AUTOSCALE", map[string]any{"enabled": true, "maxCpu": float64(9), "maxMemoryGiB": float64(16), "maxStorageGiB": float64(100)}, true},
+		{"SET_AUTOSCALE", map[string]any{"enabled": true, "maxCpu": float64(8), "maxMemoryGiB": float64(17), "maxStorageGiB": float64(100)}, true},
+		{"SET_AUTOSCALE", map[string]any{"enabled": true, "maxCpu": float64(8), "maxMemoryGiB": float64(16), "maxStorageGiB": float64(101)}, true},
+		{"SET_AUTOSCALE", map[string]any{"enabled": true, "maxCpu": float64(4), "maxMemoryGiB": float64(8), "maxStorageGiB": float64(100)}, false},
 		{"SET_AUTOSCALE", map[string]any{"enabled": false}, false},
 		{"SET_READ_ENDPOINT", map[string]any{"enabled": true}, true},
 		{"SET_READ_ENDPOINT", map[string]any{"enabled": false}, false},
 	} {
 		h, a, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 3, false)
 		es.Status = externalservice.StatusDisabled
+		readInvariantValues(a.app)["autoscale"] = map[string]any{"enabled": true, "maxCpu": float64(8), "maxMemoryGi": float64(16), "maxStorageGi": float64(100)}
 		w := callReadInvariantAction(t, h, p, es, cr, c.action, c.data)
 		refused := w.Code == http.StatusServiceUnavailable && strings.Contains(w.Body.String(), errLocationOff.Msg)
-		if refused != c.refused || refused && a.applies != 0 {
+		if refused != c.refused || refused && a.applies != 0 || !refused && w.Code != http.StatusOK {
 			t.Errorf("%s %v: %d %s, %d applies", c.action, c.data, w.Code, w.Body, a.applies)
+		}
+	}
+	// Where it is off, any maximum is more.
+	h, a, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 3, false)
+	es.Status = externalservice.StatusDisabled
+	w := callReadInvariantAction(t, h, p, es, cr, "SET_AUTOSCALE", map[string]any{"enabled": true, "maxCpu": float64(4), "maxMemoryGiB": float64(8)})
+	if w.Code != http.StatusServiceUnavailable || a.applies != 0 {
+		t.Errorf("autoscale turned on: %d %s, %d applies", w.Code, w.Body, a.applies)
+	}
+	// Another request turns it off, or lowers the maximum further, before any of the reads: the answer is judged by what it replaces.
+	for _, now := range []map[string]any{nil, {"enabled": true, "maxCpu": float64(2), "maxMemoryGi": float64(4), "maxStorageGi": float64(20)}} {
+		for read := 2; read <= 3; read++ {
+			h, a, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 3, false)
+			es.Status = externalservice.StatusDisabled
+			readInvariantValues(a.app)["autoscale"] = map[string]any{"enabled": true, "maxCpu": float64(8), "maxMemoryGi": float64(16), "maxStorageGi": float64(100)}
+			changed := false
+			a.beforeRead = func(n int, app map[string]any) {
+				if n != read {
+					return
+				}
+				changed = true
+				if readInvariantValues(app)["autoscale"] = now; now == nil {
+					delete(readInvariantValues(app), "autoscale")
+				}
+			}
+			w := callReadInvariantAction(t, h, p, es, cr, "SET_AUTOSCALE", map[string]any{"enabled": true, "maxCpu": float64(4), "maxMemoryGiB": float64(8), "maxStorageGiB": float64(100)})
+			if changed && (w.Code != http.StatusServiceUnavailable || a.applies != 0) {
+				t.Errorf("changed to %v before read %d: %d %s, %d applies", now, read, w.Code, w.Body, a.applies)
+			}
+			if read == 2 && !changed {
+				t.Error("the values were not read for the change")
+			}
 		}
 	}
 }

@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
-import { noNewData, VaultError, type Overview, type VaultClient } from './client'
+import { VaultError, type Overview, type VaultClient } from './client'
 
 export type PanelProps = {info: Overview; makeClient: (signal: AbortSignal) => VaultClient; lock: (s: string) => void}
 
@@ -19,7 +19,7 @@ export function useOperation({makeClient, lock}: PanelProps) {
     } catch (e) {
       if (!controller.signal.aborted) {
         const status = e instanceof VaultError ? e.status : 0
-        if (e instanceof VaultError && e.full) setNotice(`${noNewData}.`)
+        if (e instanceof VaultError && e.answer) setNotice(`${e.answer}.`)
         else if (status === 409) lock('Conflict: the Vault state changed. Check status and load the current metadata before trying again. No action was retried.')
         else if (status === 422 || status === 400) setNotice('Check the path, name, version and input limits. The request was not accepted.')
         else if (status === 429) setNotice('Too many requests, or too many open tokens. Wait a moment and try again. Nothing was changed.')

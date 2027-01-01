@@ -14,7 +14,7 @@ const offers: Omit<BareMetalOffers, "used"> = {
     { id: "metal-m", name: "Metal M", vcpus: 32, ramMb: 131072, diskGb: 1920, available: true, currency: "USD", monthlyPrice: 249 },
     { id: "metal-l", name: "Metal L", vcpus: 64, ramMb: 262144, diskGb: 3840, available: false, currency: "USD", monthlyPrice: 459 },
   ],
-  images: [{ id: "ubuntu-24-04", name: "Ubuntu 24.04" }, { id: "debian-13", name: "Debian 13" }],
+  images: [{ id: "ubuntu-24-04", name: "Ubuntu 24.04" }, { id: "debian-13", name: "Debian 13", gpu: true }],
   networks: [{ id: "net-priv-1", name: "net-private", cidr: "10.0.0.0/24" }],
   limit: 3,
 }

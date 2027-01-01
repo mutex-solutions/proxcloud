@@ -31,6 +31,7 @@ import { BareMetalISOPanel } from "./BareMetalISOPanel"
 import { fmtDateTime, timeAgo } from "@/lib/format"
 import { useProjectId } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
+import { useManageRegistry } from "@/pages/registry/useRegistry"
 
 export function BareMetalCrumbs({ page }: { page: string }) {
   return (
@@ -55,6 +56,7 @@ export default function BareMetalPage() {
   const navigate = useNavigate()
   const servers = useBareMetalServers(pid, true)
   const offers = useBareMetalOffers(pid)
+  const canManage = useManageRegistry(pid) // the same right as for every other cloud resource
   const classes = offers.data?.classes
   const columns = useMemo<ColumnDef<BareMetalServer, any>[]>(() => [
     {
@@ -103,7 +105,7 @@ export default function BareMetalPage() {
       cell: ({ getValue }) => <span className="text-sm text-muted-foreground">{timeAgo(getValue())}</span>,
     },
   ], [pid, classes])
-  const order = offers.data && (
+  const order = canManage && offers.data && (
     <Button size="sm" asChild>
       <Link to={`/p/${pid}/physical-servers/new`}>
         <Plus className="size-4" /> Order server
@@ -158,6 +160,7 @@ export function BareMetalDetailPage() {
   const qc = useQueryClient()
   const query = useBareMetalServer(pid, serverId)
   const offers = useBareMetalOffers(pid).data
+  const canManage = useManageRegistry(pid)
   const [dialog, setDialog] = useState<"off" | "reboot" | "return">()
   const [typed, setTyped] = useState("")
   const close = () => {
@@ -208,7 +211,7 @@ export function BareMetalDetailPage() {
       <PageHeader
         title={s.name}
         breadcrumb={<BareMetalCrumbs page={s.name} />}
-        actions={rented && (
+        actions={rented && canManage && (
           <>
             <Button variant="outline" size="sm" disabled={!can.on || power.isPending} onClick={() => power.mutate("on")}>
               <Play className="size-4" /> Switch on
@@ -242,7 +245,7 @@ export function BareMetalDetailPage() {
           ))}
         </ol>
       )}
-      {s.state === "installing" && s.image === IMAGE_ISO && <BareMetalISOPanel pid={pid} server={s} />}
+      {s.state === "installing" && s.image === IMAGE_ISO && canManage && <BareMetalISOPanel pid={pid} server={s} />}
       <DetailList>
         <DetailItem label="IP address" mono copy={s.ip}>{s.ip ?? "—"}</DetailItem>
         <DetailItem label="Gateway" mono>{s.gateway ?? "—"}</DetailItem>

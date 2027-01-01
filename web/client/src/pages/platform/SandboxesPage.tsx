@@ -27,6 +27,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { apiFetch, type CloudScope } from "@/lib/api"
+import { createOnce } from "@/lib/create-key"
 import { timeAgo } from "@/lib/format"
 import { LocationContext, disabledSandboxProvider, useListLocation, useLocations, useProjectId, useProjectServices } from "@/lib/hooks"
 import type { CloudResource, SandboxExecResult, SandboxLimits, SandboxNetwork, SandboxTemplate } from "@/lib/types"
@@ -443,7 +444,7 @@ function CreateSandboxDialog({
   }
   const create = useMutation({
     mutationFn: () =>
-      apiFetch(`/project/${pid}/cloud`, {
+      createOnce(`/project/${pid}/cloud`, {
         method: "POST",
         cloud: scope,
         body: {

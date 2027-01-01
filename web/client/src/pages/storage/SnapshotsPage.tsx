@@ -19,6 +19,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select"
 import { apiFetch } from "@/lib/api"
+import { createOnce } from "@/lib/create-key"
 import { fmtGiB, timeAgo } from "@/lib/format"
 import { useCloudCursorList, useCloudList, useCloudScope, useProjectId } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
@@ -47,7 +48,7 @@ export default function SnapshotsPage() {
 
   const create = useMutation({
     mutationFn: () =>
-      apiFetch(`/project/${pid}/cloud`, {
+      createOnce(`/project/${pid}/cloud`, {
         method: "POST",
         cloud: scope,
         body: { type: "VOLUME_SNAPSHOT", data: { name, externalVolumeId: volumeExtId } },

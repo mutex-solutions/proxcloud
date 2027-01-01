@@ -408,7 +408,8 @@ why with `runner VM held`, and `unproven` in `GET /api/v1/admin/runners/fleet` l
 2. Look in Proxmox for a VM with that **name**, not only that number. If there is one, delete it. Leave a guest
    with the number and another name alone.
 3. Remove a disk that a failed clone left under the number, if no guest uses it.
-4. Send `DELETE /api/v1/admin/runners/slots/{id}` with the `id` of the list. It needs
+4. Choose **Release** under **Held slots** on **System > GitHub runners**, or send
+   `DELETE /api/v1/admin/runners/slots/{id}` with the `id` of the list. It needs
    `admin:service:manage` and `admin:cloud_resource:manage`, changes nothing in Proxmox and is audited.
 
 A slot whose VM is known is refused with `409`: the portal releases it after it has seen the VM go.

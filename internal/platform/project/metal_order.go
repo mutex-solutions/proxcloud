@@ -36,6 +36,7 @@ type MetalRentals struct {
 type MetalImage struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	GPU  bool   `json:"gpu,omitempty"` // approved for a class with GPUs, which takes no other image
 }
 
 func (h *Handler) SetMetalRentals(m MetalRentals) { h.metalRentals = &m }
@@ -242,21 +243,28 @@ func (h *Handler) bareMetalOrder(w http.ResponseWriter, r *http.Request, u *user
 	// A repeat gets the first answer whatever changed since: the stock, the limit, the price or the key pair.
 	prior, err := h.metalNetwork.RentalByRequest(ctx, proj.ID, requestID)
 	if errors.Is(err, metal.ErrNotFound) {
-		if prior, err = h.placeBareMetal(ctx, u, proj, order, requestID); err != nil {
-			return err
+		placed, refused := h.placeBareMetal(ctx, u, proj, order, requestID)
+		if refused == nil {
+			h.writeBareMetal(ctx, w, http.StatusAccepted, placed)
+			return nil
 		}
-	} else if err != nil {
-		return err
-	} else {
-		was := prior.Order
-		if was.KeyName != "" {
-			was.SSHKey = ""
+		// A repeat that ran beside its first request must not be refused for what that one just took: the last machine, the
+		// project's limit or its cards.
+		if prior, err = h.metalNetwork.RentalByRequest(ctx, proj.ID, requestID); errors.Is(err, metal.ErrNotFound) {
+			return refused
 		}
-		if was != order {
-			return httpx.NewError(http.StatusUnprocessableEntity, http.StatusUnprocessableEntity, "This Idempotency-Key was used with a different request")
-		}
-		w.Header().Set(IdempotencyReplayedHeader, "true")
 	}
+	if err != nil {
+		return err
+	}
+	was := prior.Order
+	if was.KeyName != "" {
+		was.SSHKey = ""
+	}
+	if was != order {
+		return httpx.NewError(http.StatusUnprocessableEntity, http.StatusUnprocessableEntity, "This Idempotency-Key was used with a different request")
+	}
+	w.Header().Set(IdempotencyReplayedHeader, "true")
 	h.writeBareMetal(ctx, w, http.StatusAccepted, prior)
 	return nil
 }
@@ -286,12 +294,13 @@ func (h *Handler) placeBareMetal(ctx context.Context, u *user.User, proj *Projec
 		return none, metal.ErrLimit
 	}
 	class := slices.IndexFunc(h.metalRentals.Classes, func(c metal.Class) bool { return c.Slug == order.Class })
+	image := slices.IndexFunc(images, func(i MetalImage) bool { return i.ID == order.Image })
 	switch {
 	case !metal.ValidHostName(order.Name):
 		return none, httpx.BadRequest("The name must be a host name: 1 to 63 lowercase letters, digits and hyphens, with no hyphen at either end")
 	case class < 0:
 		return none, httpx.BadRequest("Unknown server class")
-	case !slices.ContainsFunc(images, func(i MetalImage) bool { return i.ID == order.Image }):
+	case image < 0:
 		return none, httpx.BadRequest("Unknown image")
 	case order.Image == metal.ImageISO:
 		if order.KeyName != "" || order.SSHKey != "" {
@@ -300,6 +309,8 @@ func (h *Handler) placeBareMetal(ctx context.Context, u *user.User, proj *Projec
 		if h.metalRentals.Classes[class].GPUCount > 0 { // its cards are checked before the delivery, which needs an approved image
 			return none, httpx.BadRequest("A server with GPUs cannot be installed from your own ISO. Choose another image, or a class without GPUs")
 		}
+	case h.metalRentals.Classes[class].GPUCount > 0 && !images[image].GPU:
+		return none, httpx.BadRequest("This image is not approved for servers with GPUs. Choose another image, or a class without GPUs")
 	case (order.KeyName == "") == (order.SSHKey == ""):
 		return none, httpx.BadRequest("Send either keyName or sshPublicKey: it is the only way to log in")
 	}
@@ -340,10 +351,6 @@ func (h *Handler) placeBareMetal(ctx context.Context, u *user.User, proj *Projec
 	c := h.metalRentals.Classes[class]
 	ctx, quotaDone, herr := h.admitGPUs(ctx, proj, es, c.GPUModel, c.GPUCount)
 	if herr != nil {
-		// A repeat that ran beside its first request must not be refused for the cards that this one just got.
-		if x, err := h.metalNetwork.RentalByRequest(ctx, proj.ID, requestID); err == nil && x.Order == order {
-			return x, nil
-		}
 		return none, herr
 	}
 	defer quotaDone()
@@ -395,8 +402,11 @@ func (h *Handler) commitBareMetal(ctx context.Context, u *user.User, proj *Proje
 			}
 			var created bool
 			var err error
-			if l, created, err = s.ReserveClass(ctx, proj.ID, order, requestID, u.Sub, node); err != nil || !created {
+			if l, created, err = s.ReserveClass(ctx, proj.ID, order, requestID, u.Sub, node); err != nil {
 				return err
+			}
+			if !created { // the same request beside this one placed it: bareMetalOrder answers with that order
+				return metal.ErrConflict
 			}
 			rows, err := h.publicIPs.InNetwork(ctx, h.metalSite.ServiceID, pool.ID)
 			if err != nil {

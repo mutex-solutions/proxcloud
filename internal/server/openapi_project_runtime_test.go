@@ -72,7 +72,7 @@ func TestOpenAPIProjectRuntimeShapes(t *testing.T) {
 		}},
 		{"BareMetalOffers", project.BareMetalOffers{}, project.BareMetalOffers{Limit: 1}},
 		{"BareMetalClass", project.BareMetalClass{}, project.BareMetalClass{GPUModel: "x", GPUCount: 1, Currency: "USD", Monthly: "1"}},
-		{"BareMetalImage", project.MetalImage{}, project.MetalImage{}},
+		{"BareMetalImage", project.MetalImage{}, project.MetalImage{GPU: true}},
 		{"BareMetalNetwork", project.BareMetalNetwork{}, project.BareMetalNetwork{CIDR: "10.0.0.0/24"}},
 		{"BareMetalServer", project.BareMetalServer{}, project.BareMetalServer{Step: "checking", Power: "on", Operation: "off", Fault: "x", KeyName: "k", IP: "10.0.0.10", Gateway: "10.0.0.1",
 			CIDR: "10.0.0.0/24", CreatedAt: now, DeliveredAt: &now, ReturnedAt: &now}},

@@ -103,7 +103,7 @@ func (s *Service) AutoscaleTick(ctx context.Context, projectID string, diskUsage
 					}
 					if ferr != nil {
 						newDiskGi, claims = 0, nil
-						errs = append(errs, fmt.Errorf("database %s: the full volumes cannot be enlarged: %w", dbID, ferr))
+						errs = append(errs, fmt.Errorf("database %s: its volumes were not enlarged: %w", dbID, ferr))
 					}
 				}
 			}

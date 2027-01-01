@@ -456,6 +456,7 @@ The following changes require `vault:admin` and an `application/json` body.
 | `/{key}/delete` | `{"expectedVersion":3,"confirm":"orders"}` | For key `orders`, returns `data: {"name":"orders","deleted":true}` only after verified removal. The confirmation must match the key name exactly. This removes **all versions** and makes their ciphertext unreadable. |
 
 Use the latest version you reviewed as `expectedVersion`. A stale version returns `409`.
+So does `POST .../keys/{key}/rotate` within an hour of the last rotation, with a message that says so.
 Refresh metadata after a conflict or an unconfirmed change; do not retry automatically.
 An unresolved deletion still occupies a slot. Encrypting never creates a missing key.
 
@@ -496,7 +497,7 @@ A [project token](#project-tokens) of level `read` or `manage` works too.
 
 | Route | Request and result |
 |---|---|
-| `GET /baremetal/offers` | `classes` with size, `gpuModel` and `gpuCount` where a server has GPUs, `monthlyPrice` and `available`, `images`, the project's `networks` that a server can join, `limit` and `used`. `403`: the project is not approved. `404`: nothing can be ordered here |
+| `GET /baremetal/offers` | `classes` with size, `gpuModel` and `gpuCount` where a server has GPUs, `monthlyPrice` and `available`, `images` (`gpu`: approved for classes with GPUs), the project's `networks` that a server can join, `limit` and `used`. `403`: the project is not approved. `404`: nothing can be ordered here |
 | `POST /baremetal` | `name` (host name), `class`, `image`, `networkId`, and `keyName` or `sshPublicKey`. Needs the header `Idempotency-Key`. `202` with the server. The image `iso` takes no key and no class with GPUs |
 | `GET /baremetal` | The rented servers, newest first |
 | `GET /baremetal/{server}` | One server, also after its return |
@@ -516,7 +517,7 @@ A [project token](#project-tokens) of level `read` or `manage` works too.
 - **GPUs.** They count in the project's [GPU quota](gpu-quota-claims.md) from the order until the returned server is erased.
 - **Own ISO.** Projects that the operator allows also see the image `iso`: an [unattended installation from their own ISO](metal-iso.md),
   without a console. The order waits at most 24 hours (`step` `waiting_for_iso`) for it.
-  A class with GPUs cannot be ordered with it (`400`).
+  A class with GPUs cannot be ordered with it (`400`), nor with any other image without `gpu`.
 - **Retry.** A repeat with the same key and body answers the first order and `Idempotency-Replayed: true`, also after its return.
   Another body under that key is `422`. The key belongs to the caller and the project and does not expire.
 - **Charge.** From `deliveredAt` to `returnedAt`. Power does not change it. A failed installation is not charged, and neither is
@@ -661,7 +662,10 @@ The customer console sends a key with every create of a server, a database (a re
 cluster: one per submission, reused while the form is unchanged and replaced when the form changes or a create
 succeeds. While the first try still runs it goes to the list and says that the resource is still being created. When
 the result of a database or cluster create is uncertain, the form stays open and says to look for it in the list first.
-Closing that form and opening it again starts a new submission with a new key.
+Closing that form and opening it again starts a new submission with a new key. The other creates (volume, network, bucket,
+file share, snapshot, image, security group, DNS zone, load balancer, sandbox) send a key, too. The same values
+keep their key after a lost answer or any refusal, also in a form that was closed, until a create succeeds, the API says that the
+created resource no longer exists, or the page is loaded again.
 
 ### Create a private image from a server (Proxmox)
 
@@ -3366,7 +3370,7 @@ While the status of a provider is `DISABLED`, a request that makes or enlarges s
 - every `POST /api/v1/project/{id}/cloud` except a `KEYPAIR`, which belongs to the account. Restores and clones into a new server or database, imports of a server, images, networks and security groups are included;
 - an order of a physical server;
 - the actions `CREATE_SNAPSHOT`, `CREATE_BACKUP`, `ATTACH_PUBLIC_NETWORK`, `ADD_SUBNET`, `RETYPE`, `EXTEND` and `RESIZE_STORAGE`, and `SET_HA` on a cluster;
-- `RESIZE`, `SCALE_REPLICAS`, `SET_NODE_GROUPS`, `RESTORE_BACKUP` and `ROLLBACK_SNAPSHOT` when they ask for more than there is now, and `SET_AUTOSCALE` and `SET_READ_ENDPOINT` of a database with `enabled` `true`. Node groups are refused while the Kubernetes provider or the Proxmox provider of the workers is `DISABLED`.
+- `RESIZE`, `SCALE_REPLICAS`, `SET_NODE_GROUPS`, `RESTORE_BACKUP` and `ROLLBACK_SNAPSHOT` when they ask for more than there is now, `SET_AUTOSCALE` of a database that turns it on or raises a maximum, and `SET_READ_ENDPOINT` with `enabled` `true`. Node groups are refused while the Kubernetes provider or the Proxmox provider of the workers is `DISABLED`.
 
 Functions keep their `403`, and registry tokens their `409`. Reads, stop, start, detach, delete and a change to less
 work as before. So do requests accepted before the switch, and the controllers of clusters that run: a cluster still

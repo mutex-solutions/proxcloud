@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -458,8 +459,13 @@ func TestVaultKeyBudgetAndRate(t *testing.T) {
 	if err != nil || l.complete(t.Context(), q, slot) != nil {
 		t.Fatal("failed rotation reservation")
 	}
-	if _, err := l.admit(t.Context(), q, now); err != vault.ErrConflict {
+	if _, err := l.admit(t.Context(), q, now); err != errVaultRotatedLately {
 		t.Fatal("rotation too frequent")
+	}
+	w := httptest.NewRecorder()
+	(&vaultAudit{committed: true}).finish(w, t.Context(), nil, errVaultRotatedLately)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), errVaultRotatedLately.Error()) {
+		t.Fatalf("the answer does not name the wait: %d %s", w.Code, w.Body)
 	}
 	q.version = 100
 	if _, err := l.admit(t.Context(), q, now.Add(time.Hour)); err != vault.ErrConflict {

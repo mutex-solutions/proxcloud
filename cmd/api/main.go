@@ -897,7 +897,7 @@ func run() error {
 				adminAPIH.SetMetalBIOS(maintainer)
 				rentals := project.MetalRentals{Runner: maintainer, Classes: metalClasses(site.Rental.Classes), Orders: cfg.MetalOrderEnabled}
 				for _, i := range site.Rental.Images {
-					rentals.Images = append(rentals.Images, project.MetalImage{ID: i.Slug, Name: i.Name})
+					rentals.Images = append(rentals.Images, project.MetalImage{ID: i.Slug, Name: i.Name, GPU: i.GPU})
 				}
 				projectH.SetMetalRentals(rentals)
 				mmCtx, stopMM := context.WithCancel(ctx)

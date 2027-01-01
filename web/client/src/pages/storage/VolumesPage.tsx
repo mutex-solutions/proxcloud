@@ -23,6 +23,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select"
 import { apiFetch } from "@/lib/api"
+import { createOnce } from "@/lib/create-key"
 import { fmtGiB, timeAgo } from "@/lib/format"
 import {
   LocationContext, sameService, useCanCreate, useCloudCursorList, useCloudFeatures, useCloudList,
@@ -202,7 +203,7 @@ export default function VolumesPage() {
       if (latestViolations.length > 0) {
         throw new Error(latestViolations.map((violation) => violation.message).join(" "))
       }
-      return apiFetch(`/project/${pid}/cloud`, {
+      return createOnce(`/project/${pid}/cloud`, {
         method: "POST",
         cloud: scope,
         body: {

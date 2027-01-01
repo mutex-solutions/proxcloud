@@ -14,12 +14,12 @@ const OFFERS = {
     { id: "metal-m", name: "Metal M", vcpus: 32, ramMb: 131072, diskGb: 1920, gpuModel: "nvidia-h100", gpuCount: 8, available: true, currency: "EUR", monthlyPrice: 249 },
     { id: "metal-l", name: "Metal L", vcpus: 64, ramMb: 262144, diskGb: 3840, available: false, currency: "EUR", monthlyPrice: 459 },
   ],
-  images: [{ id: "ubuntu", name: "Ubuntu 24.04" }, { id: "debian", name: "Debian 13" }],
+  images: [{ id: "ubuntu", name: "Ubuntu 24.04", gpu: true }, { id: "debian", name: "Debian 13" }, { id: "rocky", name: "Rocky 10", gpu: true }],
   networks: [{ id: "net-1", name: "private", cidr: "10.0.0.0/24" }],
   limit: 2,
   used: 0,
 }
-type Site = { servers: Record<string, unknown>[]; offers?: typeof OFFERS; refuse?: string }
+type Site = { servers: Record<string, unknown>[]; offers?: typeof OFFERS; refuse?: string; lose?: () => void; permissions?: string[] }
 type Sent = { method: string; url: string; body: unknown; key?: string }
 
 async function open(page: Page, site: Site, path: string) {
@@ -46,6 +46,11 @@ async function open(page: Page, site: Site, path: string) {
       if (method === "GET") return server ? ok(server) : no(404, "The physical server was not found")
       if (method === "POST" && at === "/project/p1/baremetal") {
         if (site.refuse) return no(409, site.refuse)
+        if (site.lose) {
+          site.lose()
+          site.lose = undefined
+          return no(504, "Gateway Timeout")
+        }
         const image = (request.postDataJSON() as { image: string }).image
         site.servers = [{ ...DELIVERED, image, state: "installing", step: image === "iso" ? "waiting_for_iso" : "writing_image", power: undefined, deliveredAt: undefined }]
         return ok(site.servers[0], 202)
@@ -60,7 +65,7 @@ async function open(page: Page, site: Site, path: string) {
     if (at === "/user") return ok({ id: "u-1", sub: "u-1", email: "pat@example.com" })
     if (at === "/project") return ok([project])
     if (at === "/project/p1") return ok(project)
-    if (at === "/organizations") return ok([{ id: "org", name: "Org", currentUserPermissions: ["*"] }])
+    if (at === "/organizations") return ok([{ id: "org", name: "Org", currentUserPermissions: site.permissions ?? ["*"] }])
     if (at === "/init/p1") return ok({ id: "p1", menu: { items: {} }, features: {} })
     if (at === "/project/p1/service") return ok([{ id: "pve-a", name: "Site A", provider: "proxmox" }])
     if (at === "/project/p1/resource") return ok(url.searchParams.get("type") === "KEYPAIR" ? [{ id: "k1", type: "KEYPAIR", data: { keypair: { name: "laptop" } } }] : [])
@@ -83,6 +88,7 @@ test("order, delivery, power off, and a return that needs the name", async ({ pa
   await page.getByRole("radio", { name: /Metal M.*8 × nvidia-h100/ }).check()
   await expect(page.getByText("€249.00 a month")).toBeVisible()
   await page.getByRole("combobox", { name: "Image" }).click()
+  await expect(page.getByRole("option")).toHaveText(["Ubuntu 24.04", "Rocky 10"]) // what is approved for GPUs
   await page.getByRole("option", { name: "Ubuntu 24.04" }).click()
   await expect(page.getByRole("combobox", { name: "Network" })).toHaveText("private (10.0.0.0/24)")
   await page.getByRole("combobox", { name: "SSH key" }).click()
@@ -134,6 +140,34 @@ test("order, delivery, power off, and a return that needs the name", async ({ pa
 
   await page.getByRole("navigation", { name: "breadcrumb" }).getByRole("link", { name: "Physical servers" }).click()
   await expect(page.getByText("Metal M", { exact: true })).toBeVisible()
+})
+
+test("an order without an answer can be sent again when it took the last machine", async ({ page }) => {
+  const site: Site = { servers: [], offers: OFFERS }
+  site.lose = () => { site.offers = { ...OFFERS, used: OFFERS.limit, classes: OFFERS.classes.map((c) => ({ ...c, available: false })) } }
+  const sent = await open(page, site, "/p/p1/physical-servers/new")
+  await page.getByRole("radio", { name: /Metal M/ }).check()
+  await page.getByRole("combobox", { name: "Image" }).click()
+  await page.getByRole("option", { name: "Ubuntu 24.04" }).click()
+  await page.getByRole("combobox", { name: "SSH key" }).click()
+  await page.getByRole("option", { name: "laptop" }).click()
+  await page.getByRole("textbox", { name: "Host name" }).fill("db-01")
+  await button(page, "Order server").click()
+  await expect(page.getByRole("alert")).toHaveText("Gateway Timeout")
+  await expect(page.getByText("This project rents 2 of the 2 physical servers")).toBeVisible()
+  await button(page, "Order server").click()
+  await expect(page.getByRole("heading", { name: "db-01" })).toBeVisible()
+  expect(sent).toHaveLength(2)
+  expect(sent[1]).toEqual(sent[0])
+})
+
+test("a member who may only read gets no button that the API refuses", async ({ page }) => {
+  await open(page, { servers: [{ ...DELIVERED }], offers: OFFERS, permissions: ["project:cloud_resource:read"] }, "/p/p1/physical-servers")
+  await expect(page.getByText("Metal M", { exact: true })).toBeVisible()
+  await expect(page.getByRole("link", { name: "Order server" })).toHaveCount(0)
+  await page.getByRole("link", { name: "db-01" }).click()
+  await expect(page.getByText("10.0.0.40")).toBeVisible()
+  for (const name of ["Switch on", "Switch off", "Reboot", "Return server"]) await expect(button(page, name)).toHaveCount(0)
 })
 
 test("the list names the class when the offers arrive after the servers", async ({ page }) => {

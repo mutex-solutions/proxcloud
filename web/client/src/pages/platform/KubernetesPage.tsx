@@ -35,7 +35,7 @@ import {
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
-import { firstTry, submissionFor, uncertainCreate, type Submission } from "@/lib/create-key"
+import { createOnce, firstTry, submissionFor, uncertainCreate, type Submission } from "@/lib/create-key"
 import { fmtMiB, fmtMoney, timeAgo } from "@/lib/format"
 import {
   LocationContext, locationName, sameService, useCloudList, useCloudScope, useDialogChange, useListLocation, useLocations, useProject,
@@ -624,7 +624,7 @@ export default function KubernetesPage() {
   const qc = useQueryClient()
   const defaultScope = useCloudScope(pid)
   const createNetwork = async (name: string) => {
-    await apiFetch(`/project/${pid}/cloud`, { method: "POST", cloud: selection ? computeScope : defaultScope, body: { type: "NETWORK", data: { name } } })
+    await createOnce(`/project/${pid}/cloud`, { method: "POST", cloud: selection ? computeScope : defaultScope, body: { type: "NETWORK", data: { name } } })
     await qc.invalidateQueries({ queryKey: ["cloud", pid, "NETWORK"] })
   }
 

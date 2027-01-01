@@ -23,6 +23,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select"
 import { apiFetch } from "@/lib/api"
+import { createOnce } from "@/lib/create-key"
 import { fmtBytes, fmtGiB, timeAgo } from "@/lib/format"
 import { useCloudCursorList, useProjectId } from "@/lib/hooks"
 import { isS3Location, useBucketLocations } from "@/lib/objectstore"
@@ -80,7 +81,7 @@ export default function BucketsPage() {
       if (!selectedLoc?.serviceId || !selectedLoc.region) {
         return Promise.reject(new Error("Select a storage location first"))
       }
-      return apiFetch(`/project/${pid}/cloud`, {
+      return createOnce(`/project/${pid}/cloud`, {
         method: "POST",
         cloud: { serviceId: selectedLoc.serviceId, region: selectedLoc.region },
         body: {

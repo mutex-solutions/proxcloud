@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -168,10 +169,13 @@ func (c *Client) postCreated(ctx context.Context, endpoint string, body []byte, 
 		return nil, ErrStoreClaimUnconfirmed
 	}
 	defer res.Body.Close()
+	if res.StatusCode != http.StatusCreated { // the status tells a missing right from a full quota; the body is not read
+		return nil, fmt.Errorf("%w: HTTP %d", ErrStoreClaimUnconfirmed, res.StatusCode)
+	}
 	media, params, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" || len(res.Header.Values("Content-Type")) != 1 ||
 		(len(params) != 0 && (len(params) != 1 || !strings.EqualFold(params["charset"], "utf-8"))) ||
-		res.StatusCode != http.StatusCreated || res.ContentLength > limit {
+		res.ContentLength > limit {
 		return nil, ErrStoreClaimUnconfirmed
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))

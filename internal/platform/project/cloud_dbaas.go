@@ -581,6 +581,12 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 				delete(values, "autoscale")
 				return nil
 			}
+			// On a DISABLED provider a maximum can only be lowered. Judged here, on the values that are replaced: another
+			// request may have turned it off or lowered it since.
+			if auto, _ := values["autoscale"].(map[string]any); es.IsDisabled() && (auto["enabled"] != true || maxCPU > intAny(auto["maxCpu"]) ||
+				maxMem > intAny(auto["maxMemoryGi"]) || maxStorage > intAny(auto["maxStorageGi"])) {
+				return errLocationOff
+			}
 			// Ceilings must sit at or above the CURRENT declared size (live values — the
 			// tick only scales up, a ceiling below current would wedge it).
 			res, _ := values["resources"].(map[string]any)
@@ -1105,10 +1111,10 @@ func dbaasOrdersMore(ctx context.Context, ds *dbaas.Service, dbID, action string
 	switch action {
 	case "RESIZE_STORAGE", "CREATE_BACKUP": // a volume only grows
 		return true, nil
-	case "SET_AUTOSCALE", "SET_READ_ENDPOINT":
+	case "SET_READ_ENDPOINT":
 		return data["enabled"] == true, nil
 	case "RESIZE", "SCALE_REPLICAS":
-	default:
+	default: // SET_AUTOSCALE judges the values that it replaces
 		return false, nil
 	}
 	err = ds.PatchDatabaseValues(ctx, dbID, func(values map[string]any) error {

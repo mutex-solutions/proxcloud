@@ -128,16 +128,35 @@ test("an approved site shows its trial, its pools and the failed boots", async (
   await expect(next(page)).toHaveCount(0)
 })
 
+const held = { ...approved, unproven: [{ id: "slot-1", poolId: "p1", serviceId: id, node: "pve2", vmid: 9007, name: "pc-runner-slot-1", since: "2026-12-20T10:00:00Z" }] }
+
+test("a held slot is released only after a confirmation that names its VM and node", async ({ page }) => {
+  await open(page, { [FLEET]: held, [APPS]: [app], "DELETE /admin/runners/slots/slot-1": {} })
+  await expect(page.getByRole("row", { name: /pc-runner-slot-1/ })).toContainText("9007")
+  const release = page.getByRole("button", { name: "Release pc-runner-slot-1" }), path = "/admin/runners/slots/slot-1"
+  page.once("dialog", (d) => void d.dismiss())
+  await release.click()
+  expect(await calls(page, "DELETE", path)).toEqual([])
+  const asked: string[] = []
+  page.once("dialog", (d) => { asked.push(d.message()); void d.accept() })
+  const reads = (await calls(page, "GET", FLEET.slice(4))).length
+  await release.click()
+  await expect.poll(async () => (await calls(page, "DELETE", path)).length).toBe(1)
+  expect(asked[0]).toContain("pve2 has no VM with this name")
+  await expect.poll(async () => (await calls(page, "GET", FLEET.slice(4))).length).toBeGreaterThan(reads)
+})
+
 test("without the manage permissions the page only shows", async ({ page }) => {
   await page.route("**/src/mocks/fixtures/dashboard.ts*", async (r) => {
     const response = await r.fetch()
     await r.fulfill({ response, body: `${await response.text()}\nadminMe.permissions = ["admin:service:*", "admin:cloud_resource:read", "admin:integration:read"]\n` })
   })
-  await open(page, { [FLEET]: approved, [APPS]: [] })
+  await open(page, { [FLEET]: held, [APPS]: [] })
   await expect(page.getByRole("row", { name: /linux-build/ })).toBeVisible()
   await expect(page.getByText("To prepare or check a site you need")).toBeVisible()
   await expect(page.getByText("Not registered.")).toBeVisible()
-  for (const name of ["Register the App", "Prepare the network", "Check and draft the record"]) await expect(page.getByRole("button", { name })).toHaveCount(0)
+  await expect(page.getByRole("row", { name: /pc-runner-slot-1/ })).toBeVisible()
+  for (const name of ["Release pc-runner-slot-1", "Register the App", "Prepare the network", "Check and draft the record"]) await expect(page.getByRole("button", { name })).toHaveCount(0)
 })
 
 test("the integrations page registers a second App and asks for both secrets on a change", async ({ page }) => {

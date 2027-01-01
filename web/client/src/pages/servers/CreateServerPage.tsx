@@ -24,6 +24,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { StatusBadge } from "@/components/status-badge"
 import { Textarea } from "@/components/ui/textarea"
 import { ApiError, apiFetch, newIdempotencyKey, type CloudScope } from "@/lib/api"
+import { createOnce } from "@/lib/create-key"
 import { useCustomerMedia, useMediaCapabilities, type MediaHardware } from "@/lib/customer-media"
 import { chosenMediaHardware, mediaDriversRequired, mediaHardwareKey, mediaHardwareOptions, mediaProfileLabels, mediaRootMinimum, mediaServerRequest, mediaStateGiB, readyInstallMedia, readyMediaSelection } from "@/lib/server-media"
 import {
@@ -289,7 +290,7 @@ export default function CreateServerPage() {
   const [netIds, setNetIds] = useState<string[]>([])
   const [networkName, setNetworkName] = useState("")
   const createNetwork = useMutation({
-    mutationFn: () => apiFetch<CloudResource>(`/project/${pid}/cloud`, {
+    mutationFn: () => createOnce<CloudResource>(`/project/${pid}/cloud`, {
       method: "POST", cloud: scope, body: { type: "NETWORK", data: { name: networkName.trim() } },
     }),
     onSuccess: (network) => {

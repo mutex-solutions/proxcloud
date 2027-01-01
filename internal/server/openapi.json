@@ -1735,6 +1735,10 @@
       "type": "string",
       "description": "The `image` of an order. `iso` is the customer's own unattended ISO, offered to projects that the operator allows: after the order, read and send `/iso` of the server."
      },
+     "gpu": {
+      "type": "boolean",
+      "description": "The image is approved for classes with GPUs, which take no other image."
+     },
      "name": {
       "type": "string"
      }
