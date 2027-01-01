@@ -81,6 +81,33 @@
    "OffsetListOffset": {"name": "offset", "in": "query", "description": "Number of rows to skip.", "schema": {"type": "integer", "minimum": 0, "default": 0}}
   },
   "schemas": {
+   "ProviderConnection": {
+    "type": "object", "properties": {
+     "name": {"type": "string"},
+     "prometheusAuth": {
+      "type": "object", "writeOnly": true,
+      "description": "Re-enter or clear each stored Prometheus credential when changing the URL scheme, host or port. Omitted or empty values keep the stored credential; a single hyphen clears it.",
+      "properties": {"basicPassword": {"type": "string", "writeOnly": true}, "bearerToken": {"type": "string", "writeOnly": true}}
+     },
+     "config": {"type": "object", "properties": {
+      "metrics": {"type": "object", "properties": {"prometheus": {"type": "object", "properties": {"url": {"type": "string", "description": "HTTP or HTTPS URL without credentials."}}}}},
+      "platformAccess": {
+       "type": "object", "required": ["cidrs"], "additionalProperties": false,
+       "properties": {
+        "enabled": {"type": "boolean", "default": true},
+        "cidrs": {"type": "array", "maxItems": 8, "items": {"type": "string"}, "description": "IPv4 addresses or canonical /24 to /32 networks dedicated to the portal.", "examples": [["192.0.2.20/32"]]}
+       }
+      },
+      "installerNetwork": {
+       "type": "object", "description": "Installer-managed inputs to peer fence proposals, installation overlap checks, and platform access validation.",
+       "properties": {
+        "ingress": {"type": "string", "description": "Legacy public ingress address, protected alongside ingressAddresses."},
+        "ingressAddresses": {"type": "array", "items": {"type": "string", "format": "ipv4"}, "description": "Active public ingress addresses protected during management HA handoff."}
+       }
+      }
+     }}
+    }
+   },
    "VaultSession": {"type": "object", "required": ["id", "kind", "principal", "expiresAt", "blocked"], "additionalProperties": false, "properties": {
     "id": {"type": "string", "pattern": "^[a-f0-9]{24}$", "description": "Opaque revocation handle, not the token accessor."},
     "kind": {"type": "string", "enum": ["app", "human"]},
@@ -10928,6 +10955,13 @@
       "allOf": [
        {"if": {"properties": {"action": {"const": "REBUILD"}}},
         "then": {"description": "On Proxmox, cloning from another node requires shared storage for the image and the server's boot disk. If either uses local storage and no copy of the image is on the server's node, returns 409 without queuing the rebuild.", "required": ["data"], "properties": {"data": {"required": ["imageId"], "properties": {"imageId": {"type": "string"}}}}}},
+       {"if": {"properties": {"action": {"const": "SET_LIFECYCLE"}}},
+        "then": {"description": "Replace the bucket's lifecycle rules. Copy unchanged rules from GET_SETTINGS to preserve all S3 filters and actions. Omitted rules are removed. A retained rule with an unrecognized filter blocks the save (400). Use an S3 client to inspect or edit rules with additional filters or actions.", "properties": {"data": {"properties": {
+         "rules": {"type": "array", "items": {"type": "object", "required": ["id"], "description": "New and changed rules need at least one positive day count.", "properties": {
+          "id": {"type": "string", "minLength": 1}, "prefix": {"type": "string"}, "enabled": {"type": "boolean"},
+          "expirationDays": {"type": "integer", "minimum": 0}, "noncurrentVersionExpirationDays": {"type": "integer", "minimum": 0}, "abortIncompleteMultipartUploadDays": {"type": "integer", "minimum": 0}
+         }}}
+        }}}}},
        {"if": {"properties": {"action": {"const": "ATTACH_MEDIA"}}},
         "then": {"description": "Stopped, unprotected server; no volume names. Use sata4 for installation or sata5 for drivers.", "required": ["data"], "properties": {"data": {"required": ["mediaId", "slot"], "additionalProperties": false, "properties": {"mediaId": {"type": "string", "pattern": "^[0-9a-f]{24}$"}, "slot": {"enum": ["sata4", "sata5"]}}}}}},
        {"if": {"properties": {"action": {"enum": ["EJECT_MEDIA", "BOOT_FROM_MEDIA"]}}},
@@ -18335,29 +18369,27 @@
     }
    }
   },
+  "/api/v1/admin/service": {
+   "post": {
+    "summary": "Create a provider (admin:service:manage)",
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProviderConnection", "required": ["name"]}}}},
+    "responses": {"200": {"description": "Created provider without credentials."}, "400": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/admin/service/{id}/update": {
+   "put": {
+    "summary": "Save a provider connection without provisioning (admin:service:manage)",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProviderConnection"}}}},
+    "responses": {"200": {"description": "Updated provider without credentials."}, "400": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
   "/api/v1/admin/service/{id}": {
    "put": {
     "summary": "Update a provider (admin:service:manage)",
     "description": "On a Proxmox location, set the complete config.platformAccess block. Empty cidrs stays empty. Existing databases pick up changes, including removals, at the next eligible services sync.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
-    "requestBody": {"required": true, "content": {"application/json": {"schema": {
-     "type": "object", "properties": {"config": {"type": "object", "properties": {
-      "platformAccess": {
-       "type": "object", "required": ["cidrs"], "additionalProperties": false,
-       "properties": {
-        "enabled": {"type": "boolean", "default": true},
-        "cidrs": {"type": "array", "maxItems": 8, "items": {"type": "string"}, "description": "IPv4 addresses or canonical /24 to /32 networks dedicated to the portal.", "examples": [["192.0.2.20/32"]]}
-       }
-      },
-      "installerNetwork": {
-       "type": "object", "description": "Installer-managed inputs to peer fence proposals, installation overlap checks, and platform access validation.",
-       "properties": {
-        "ingress": {"type": "string", "description": "Legacy public ingress address, protected alongside ingressAddresses."},
-        "ingressAddresses": {"type": "array", "items": {"type": "string", "format": "ipv4"}, "description": "Active public ingress addresses protected during management HA handoff."}
-       }
-      }
-     }}}
-    }}}},
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProviderConnection"}}}},
     "responses": {"200": {"$ref": "#/components/responses/Success"}, "400": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },

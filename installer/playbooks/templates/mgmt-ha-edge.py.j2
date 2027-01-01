@@ -116,7 +116,7 @@ def reconcile(plan):
             kubectl('create', '-f', '-', body={'apiVersion': version, 'kind': kind,
                     'metadata': {'name': name, 'namespace': NS}, 'spec': spec})
             print('changed')
-    if plan.get('replace'):  # the resourceVersion of a configuration that is ALONE: a change since then refuses this
+    if plan.get('replace'):  # A change since we recognized the installer's values refuses the patch.
         kubectl('patch', 'helmchartconfigs.helm.cattle.io', 'traefik', '--type=merge', '--patch-file=/dev/stdin',
                 body={'metadata': {'resourceVersion': plan['replace']}, 'spec': {'valuesContent': plan['values']}})
         print('changed')
@@ -163,6 +163,8 @@ def main(mode, data):
         required = ha_values(data['required'])
         require(contains(data['site'], required) and args_match(data['site']['additionalArguments'],
                 required['additionalArguments']), 'Existing chart values are not compatible.')
+        if data['site'] == required:  # The original HA configuration, before upload timeouts.
+            print('replace')
     elif mode == 'reconcile':
         reconcile(data)
     elif mode == 'uploads':

@@ -107,7 +107,7 @@ class Edge(unittest.TestCase):
                 EDGE.uploads()
             self.assertEqual((out.getvalue(), len(self.writes)), (said, 1), text)
 
-    def test_ha_takes_over_only_the_configuration_written_without_it(self):
+    def test_ha_upgrades_only_the_installers_own_values(self):
         def compatible(site):
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 EDGE.main('compatible', {'site': site, 'required': VALUES})
@@ -115,10 +115,12 @@ class Edge(unittest.TestCase):
         self.assertEqual(compatible(copy.deepcopy(EDGE.ALONE)), 'replace\n')
         with self.assertRaises(ValueError):
             compatible({**EDGE.ALONE, 'logs': {}})
-        # A site that merged the HA settings before they had the upload timeouts, or that chose its own, is not stopped.
+        # The original HA values had no upload timeouts. Any site addition stays untouched.
         site = EDGE.ha_values(VALUES)
         self.assertNotIn('readtimeout', str(site))
-        self.assertEqual(compatible(site), '')
+        self.assertEqual(compatible(site), 'replace\n')
+        self.assertEqual(compatible(VALUES), '')
+        self.assertEqual(compatible({**site, 'logs': {}}), '')
         site['additionalArguments'].append('--entrypoints.websecure.transport.respondingtimeouts.readtimeout=2h')
         self.assertEqual(compatible(site), '')
         self.deploys['traefik']['spec']['template']['spec']['containers'][0]['args'] = site['additionalArguments']

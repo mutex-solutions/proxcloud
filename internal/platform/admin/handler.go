@@ -1272,6 +1272,7 @@ func shapeExternalService(d pgdoc.M) {
 		delete(d, "_id")
 	}
 	delete(d, "secret")
+	delete(d, "prometheusAuth") // older creates could copy the request block into the row
 	// Computed at each read, never stored: what a kamaji config does not say by itself (a stored value that is not
 	// valid and reads as its default, repair keys on a chart that does not render them).
 	delete(d, "configNotes")

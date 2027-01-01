@@ -347,7 +347,7 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 	}
 	doc := pgdoc.M{}
 	for k, v := range body {
-		if k == "id" || k == "_id" || k == "_class" {
+		if k == "id" || k == "_id" || k == "_class" || k == "prometheusAuth" {
 			continue
 		}
 		doc[k] = v
@@ -460,6 +460,9 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 	// credentials are never stored at rest — symmetric with the decrypt on the read path.
 	if sec, ok := doc["secret"]; ok && h.esSvc != nil {
 		doc["secret"] = h.esSvc.EncryptSecret(sec)
+	}
+	if herr := h.applyPrometheusAuth(doc, body["prometheusAuth"]); herr != nil {
+		return nil, herr
 	}
 	if herr := h.checkObjectStoreRow(ctx, doc); herr != nil {
 		return nil, herr
@@ -751,7 +754,7 @@ func (h *Handler) applyServiceConnectionBody(req *http.Request, doc pgdoc.M) *ht
 			}
 		}
 	}
-	return nil
+	return h.applyPrometheusAuth(doc, body["prometheusAuth"])
 }
 
 // externalServiceDelete runs the three in-use guards (exact 400 strings, in order: projects →
@@ -1181,6 +1184,35 @@ func (h *Handler) externalServiceUpdateMetricsConfig(w http.ResponseWriter, r *h
 	h.serviceFieldSet(w, r, h.applyMetricsConfig)
 }
 
+type prometheusAuth struct {
+	BasicPassword string `json:"basicPassword"`
+	BearerToken   string `json:"bearerToken"`
+}
+
+// Provider creates and connection saves take a free-form body. Decode only the
+// write-only block and apply it after the other secret values are encrypted.
+func (h *Handler) applyPrometheusAuth(doc pgdoc.M, raw any) *httpx.HTTPError {
+	if raw == nil {
+		return nil
+	}
+	var auth prometheusAuth
+	fields, ok := raw.(map[string]any)
+	if !ok || decodeTyped(fields, &auth) != nil {
+		return httpx.BadRequest("Invalid prometheusAuth")
+	}
+	auth.store(h, doc)
+	return nil
+}
+
+func (auth *prometheusAuth) store(h *Handler, doc pgdoc.M) {
+	if auth == nil {
+		return
+	}
+	secret := ensureMap(doc, "secret")
+	setSecretLeaf(h, secret, "prometheusBasicPassword", auth.BasicPassword)
+	setSecretLeaf(h, secret, "prometheusBearerToken", auth.BearerToken)
+}
+
 // applyMetricsConfig is the metrics-config apply closure, named so the validation matrix is
 // unit-testable without the repo. Semantics: config.metrics is MERGED, not replaced — a
 // source-only toggle (the natural payload for switching to none and back) must not
@@ -1200,10 +1232,7 @@ func (h *Handler) applyMetricsConfig(req *http.Request, doc pgdoc.M) *httpx.HTTP
 			CACert         string            `json:"caCert"`
 			TimeoutSeconds int               `json:"timeoutSeconds"`
 		} `json:"prometheus"`
-		PrometheusAuth *struct {
-			BasicPassword string `json:"basicPassword"`
-			BearerToken   string `json:"bearerToken"`
-		} `json:"prometheusAuth"`
+		PrometheusAuth *prometheusAuth `json:"prometheusAuth"`
 	}
 	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 		return httpx.BadRequest("Invalid request body")
@@ -1244,11 +1273,7 @@ func (h *Handler) applyMetricsConfig(req *http.Request, doc pgdoc.M) *httpx.HTTP
 	if body.Source == externalservice.MetricsSourcePrometheus && storedPromURL(metricsCfg) == "" {
 		return httpx.BadRequest("prometheus.url is required when source is prometheus (none stored)")
 	}
-	if body.PrometheusAuth != nil {
-		secret := ensureMap(doc, "secret")
-		setSecretLeaf(h, secret, "prometheusBasicPassword", body.PrometheusAuth.BasicPassword)
-		setSecretLeaf(h, secret, "prometheusBearerToken", body.PrometheusAuth.BearerToken)
-	}
+	body.PrometheusAuth.store(h, doc)
 	return nil
 }
 
@@ -1418,6 +1443,7 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 	was := readOf(doc)
 	wasFunctions, _ := functionsBlock(doc) // a struct: apply may change the doc's maps in place
 	wasSent := sentCredentials(doc)
+	delete(doc, "prometheusAuth") // older creates kept the request block, in plain text
 	aerr := apply(r, doc)
 	if aerr == nil {
 		aerr = movedCredentialErr(wasSent, sentCredentials(doc))

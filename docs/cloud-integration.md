@@ -1718,10 +1718,11 @@ drives the ingestion. The scope is **network traffic** per server, for the
 
 Operators edit the source with `PUT /api/v1/admin/service/{id}/metrics-config`
 and probe it with `POST /api/v1/admin/service/{id}/metrics-test` (the provider's
-Metrics tab in the admin console). A credential goes in `prometheusAuth`, never in
-the URL or in `headers`, which every operator who can read the provider sees: a save
-with one there answers `400` ([the rules](api.md#credentials-of-a-provider)). There are no per-VM utilization charts in the
-client console.
+Metrics tab in the admin console). When changing the Prometheus scheme, host or port, supply each stored
+credential again in the top-level `prometheusAuth` block, or set its `basicPassword` or `bearerToken` to `"-"` to
+clear it. The provider connection save accepts the same block. Never put credentials in the URL or in `headers`:
+every operator who can read the provider sees them, and the API refuses the save with `400`
+([the rules](api.md#credentials-of-a-provider)). There are no per-VM utilization charts in the client console.
 
 ---
 
