@@ -15,6 +15,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
+	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
 )
 
 // newE2BFixture is newSbxFixture with the E2B API on: the provider runs envd under a domain, the keys store is wired,
@@ -190,6 +191,34 @@ func TestE2BUsageGatesFailClosed(t *testing.T) {
 			t.Errorf("over the per-sandbox limit: %d %s", code, body)
 		}
 	})
+}
+
+func TestE2BKeyChecksTheMembersSignInRule(t *testing.T) {
+	f, keyA, keyB := newE2BFixture(t, gatesHold)
+	e := newSSOEnvOn(t, f.db)
+	f.h.SetTokenGuard(e.svc.GuardToken)
+	if _, err := f.db.C("users").SetFields(t.Context(), pgdoc.M{"sub": sbxA}, pgdoc.M{"email": "a@acme.test"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	mustInsert(t, f.db, "organization_members", pgdoc.M{"organizationId": "oa", "sub": "boss", "roles": []string{"OWNER"}})
+	e.verified(t, "oa", "acme.test")
+	for _, c := range []struct {
+		what       string
+		breakGlass string
+		code       int
+	}{{"covered by required SSO", "boss", 403}, {"break-glass owner", sbxA, 200}} {
+		e.configure(t, "oa", func(r *sso.PutRequest) { r.EnforceSSO, r.BreakGlassSubs = true, []string{c.breakGlass} })
+		if code, body := f.e2b(keyA, http.MethodGet, "/sandboxes", ""); code != c.code || code == 403 && !strings.Contains(body, sso.RefusedRequired) {
+			t.Errorf("%s: %d %s, want %d", c.what, code, body, c.code)
+		}
+		if code, body := f.e2b(keyB, http.MethodGet, "/sandboxes", ""); code != 200 {
+			t.Errorf("another organization: %d %s", code, body)
+		}
+	}
+	f.h.SetTokenGuard(func(context.Context, string) string { return sso.RefusedUnavailable })
+	if code, _ := f.e2b(keyB, http.MethodGet, "/sandboxes", ""); code != 503 {
+		t.Errorf("unavailable rules: %d, want 503", code)
+	}
 }
 
 // A key reaches its own project only, is stored as a hash, stops at once when revoked, and stops when its creator

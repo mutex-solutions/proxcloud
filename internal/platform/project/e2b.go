@@ -32,6 +32,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -211,6 +212,17 @@ func (h *Handler) e2bAuth(next http.Handler) http.Handler {
 			if err != nil {
 				e2bErr(w, http.StatusUnauthorized, "Invalid API key")
 				return
+			}
+			if h.tokenGuard != nil {
+				switch code := h.tokenGuard(ctx, u.Sub); code {
+				case "":
+				case sso.RefusedUnavailable:
+					e2bErr(w, http.StatusServiceUnavailable, code)
+					return
+				default:
+					e2bErr(w, http.StatusForbidden, code+": the API key's owner must sign in through the organization")
+					return
+				}
 			}
 			proj, err = h.svc.GetProject(ctx, u.Sub, k.ProjectID)
 			if err == nil {

@@ -667,7 +667,7 @@ func TestPromotionRedeemNeedsBillingProfileUpdate(t *testing.T) {
 		}
 	}
 	r := chi.NewRouter()
-	promotion.NewHandler(f.billing, org.PromotionRedeemTarget(f.orgSvc, f.orgPolicy)).Routes(r)
+	promotion.NewHandler(f.billing, org.PromotionRedeemTarget(f.orgSvc, f.orgPolicy, user.NewRepo(f.db))).Routes(r)
 	redeem := func(sub string) int {
 		req := httptest.NewRequest(http.MethodPost, "/promotion/bp-1/code?code=WELCOME", nil)
 		req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: sub}))
@@ -687,6 +687,12 @@ func TestPromotionRedeemNeedsBillingProfileUpdate(t *testing.T) {
 	}
 	if code := redeem("stranger"); code != http.StatusNotFound {
 		t.Fatalf("a non-member: %d, want the profile's 404", code)
+	}
+	if _, err := f.db.C("users").SetFields(ctx, pgdoc.M{"sub": "owner"}, pgdoc.M{"deletingAt": time.Now()}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if code := redeem("owner"); code != http.StatusUnauthorized {
+		t.Fatalf("an owner whose deletion started: %d, want 401", code)
 	}
 	if n := credits(); n != 0 {
 		t.Fatalf("%d credits minted by refused redeems", n)

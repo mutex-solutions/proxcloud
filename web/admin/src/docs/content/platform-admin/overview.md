@@ -98,7 +98,9 @@ Everybody with an account in the operator sign-in server can sign in to this con
 | Viewer | Read most areas, change nothing |
 | Your own | The permissions you pick on the tab **Roles** |
 
-**Give a role** takes the e-mail address or the ID of the account in the sign-in server. Nobody changes their own role, or gives, changes or revokes one that holds more than their own. A change applies from the person's next request.
+**Give a role** takes the e-mail address or the ID of the account in the sign-in server, not a username. Nobody changes their own role, or gives, changes or revokes one that holds more than their own. A change applies from the person's next request.
+
+Keep one row per person. If the list has one for the account ID and one for the address, both stay and only one of them applies. Revoke both to end the person's access. A row for an account ID shows the person's address, but it gives nothing to another account with that address. Without a role of its own, that account is refused and appears in the list as revoked: give it a role there.
 
 **Revoke access** leaves the person in the list with no access. When somebody leaves, also disable their account in the sign-in server and delete the API keys they had. If nobody is left who can manage roles, make a new account in the sign-in server, with an address that is not in the list, and sign in with it: it holds every permission. [All rules](https://github.com/mutex-solutions/proxcloud/blob/main/docs/auth.md#operator-roles).
 

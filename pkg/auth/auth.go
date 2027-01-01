@@ -309,18 +309,19 @@ func (a *Authenticator) verifyJWT(r *http.Request, raw string) (*httpx.RequestCo
 		// the access token in the header never auto-initializes. Handlers that
 		// need the User look it up and 400 "User is not initialized" if absent.
 		return &httpx.RequestContext{
-			Sub:           claims.Sub,
-			Email:         claims.Email,
-			EmailVerified: claimTrue(claims.EmailVerified),
-			GivenName:     claims.GivenName,
-			FamilyName:    claims.FamilyName,
-			Issuer:        realm.IssuerURI,
-			SignInExpiry:  tok.Expiry,
-			Azp:           claims.Azp,
-			Audience:      tok.Audience,
-			IdP:           claims.IdP,
-			IdPGroups:     stringList(claims.IdPGroups),
-			SSOScope:      slices.Contains(strings.Fields(claims.Scope), ssoScope),
+			Sub:            claims.Sub,
+			Email:          claims.Email,
+			EmailVerified:  claimTrue(claims.EmailVerified),
+			GivenName:      claims.GivenName,
+			FamilyName:     claims.FamilyName,
+			Issuer:         realm.IssuerURI,
+			SignInIssuedAt: tok.IssuedAt,
+			SignInExpiry:   tok.Expiry,
+			Azp:            claims.Azp,
+			Audience:       tok.Audience,
+			IdP:            claims.IdP,
+			IdPGroups:      stringList(claims.IdPGroups),
+			SSOScope:       slices.Contains(strings.Fields(claims.Scope), ssoScope),
 		}, true
 	}
 	return nil, false

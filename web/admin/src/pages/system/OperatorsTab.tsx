@@ -164,8 +164,9 @@ export function OperatorsTab({ roles }: { roles: { name: string; expandedPermiss
                 <Label htmlFor="operator-person">E-mail address or account ID</Label>
                 <Input id="operator-person" value={person} onChange={(e) => setPerson(e.target.value)} placeholder="name@example.com" />
                 <p className="text-xs text-muted-foreground">
-                  An address must be the one of the account in the sign-in server. Use the account ID (the user's ID there) if
-                  people can change their own address.
+                  {person.trim() && !person.includes("@")
+                    ? "Without @, this must be the account ID from the sign-in server, not a username or display name."
+                    : "Use the address on the account in the sign-in server. If people can change their own address, use the account ID instead."}
                 </p>
               </div>
             )}

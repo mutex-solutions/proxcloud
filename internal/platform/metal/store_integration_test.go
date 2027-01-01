@@ -52,6 +52,10 @@ func metalDB(t *testing.T) (context.Context, *pgdoc.DB) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
+	// pgdoc.Connect put it into the public schema, which is not on this pool's path.
+	if _, err := pool.Exec(ctx, `CREATE FUNCTION pgdoc_ts(text) RETURNS timestamptz LANGUAGE sql IMMUTABLE AS 'SELECT $1::timestamptz'`); err != nil {
+		t.Fatal(err)
+	}
 	return ctx, &pgdoc.DB{Pool: pool}
 }
 

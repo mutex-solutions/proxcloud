@@ -74,7 +74,7 @@ func (h *Handler) fail(w http.ResponseWriter, err error) {
 
 // principal loads the initialized User (400 if not).
 func (h *Handler) principal(w http.ResponseWriter, r *http.Request) (*user.User, bool) {
-	u, err := h.users.Require(r.Context(), httpx.RC(r.Context()).Sub)
+	u, err := h.users.RequireCurrent(r.Context(), httpx.RC(r.Context()).Sub)
 	if err != nil {
 		h.fail(w, err)
 		return nil, false

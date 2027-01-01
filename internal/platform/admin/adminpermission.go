@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -60,7 +61,8 @@ type adminPermissionView struct {
 }
 
 // assignRole gives the person id the role: the one place that writes the list of operators, under one lock, so that what is
-// checked is what is changed. byEmail also finds the row by its e-mail address; create nil refuses somebody without a row.
+// checked is what is changed. byEmail also finds the row by its e-mail address. create nil (a change or a revoke of a row)
+// takes the row with that very id first and refuses somebody without one.
 func (h *Handler) assignRole(r *http.Request, id, role string, byEmail bool, create func(ctx context.Context) (*AdminPermission, error)) (*AdminPermission, error) {
 	var out *AdminPermission
 	before := map[string]any{}
@@ -80,7 +82,11 @@ func (h *Handler) assignRole(r *http.Request, id, role string, byEmail bool, cre
 		if byEmail {
 			email = id
 		}
-		out = findOperator(rows, id, email)
+		if i := slices.IndexFunc(rows, func(ap AdminPermission) bool { return create == nil && ap.Sub == id }); i >= 0 {
+			out = &rows[i]
+		} else {
+			out = findOperator(rows, id, email)
+		}
 		self := httpx.RC(ctx)
 		if self.Sub != "" && (id == self.Sub || strings.EqualFold(id, self.Email) || out != nil && findOperator([]AdminPermission{*out}, self.Sub, "") != nil) {
 			if role == revokedRole {
@@ -90,6 +96,17 @@ func (h *Handler) assignRole(r *http.Request, id, role string, byEmail bool, cre
 		}
 		if out == nil && create == nil {
 			return httpx.NotFound(fmt.Sprintf("Admin permission not found for user: %s", id))
+		}
+		// An account that is refused under its own ID would stay refused: a grant to its address does not reach it.
+		if other := shownOperator(rows, email); out == nil && other != nil && other.Role == revokedRole {
+			return httpx.BadRequest(fmt.Sprintf("The account %s in the list has this e-mail address and no access. Change the role there, or give the role to the ID of another account", other.Sub))
+		}
+		if h.adminIssuer == "" && role != revokedRole { // a delete of the user takes the same lock to remove the grant
+			if ended, err := h.repo.accountEnded(ctx, id); err != nil {
+				return err
+			} else if ended {
+				return httpx.BadRequest("This account was deleted")
+			}
 		}
 		wanted, known, err := h.repo.RolePermissions(ctx, role)
 		if err != nil {

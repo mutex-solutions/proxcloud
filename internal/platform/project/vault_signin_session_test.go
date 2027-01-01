@@ -282,6 +282,15 @@ func TestVaultSignInSessionPostgres(t *testing.T) {
 	}
 	usable("pc-kv-cli-read")
 	state = start(first, "")
+	if err := handlers[first].users.MarkDeleting(ctx, "u"); err != nil {
+		t.Fatal(err)
+	}
+	usable(vault.ErrDenied.Error())
+	refuse("account deletion started", first, state, nonce, local(), vault.ErrDenied)
+	if _, err := one.db.C("users").SetByID(ctx, "u", nil, []string{"deletingAt"}); err != nil {
+		t.Fatal(err)
+	}
+	state = start(first, "")
 	if _, err := members.DeleteByID(ctx, one.member.ID); err != nil {
 		t.Fatal(err)
 	}

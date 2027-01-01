@@ -62,7 +62,7 @@ func TestOperatorIssuerMakesNoCustomerRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	const customer, operator = "https://auth.example.invalid/realms/clients", "https://auth.example.invalid/realms/master"
-	repo.SetCustomerIssuer(customer)
+	repo.SetIssuers(customer, operator)
 	op := httpx.WithRC(ctx, &httpx.RequestContext{Sub: "op", Email: "op@example.invalid", EmailVerified: true, Issuer: operator})
 	if _, err := repo.Require(op, "op"); !errors.Is(err, user.ErrNotCustomer) {
 		t.Fatalf("Require with an operator token: %v", err)

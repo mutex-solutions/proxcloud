@@ -43,7 +43,7 @@ func TestOpenAPIGenericShapes(t *testing.T) {
 	userFilled := user.User{
 		ID: "u1", Sub: "sub1", ModelVersion: 1, Consent: []string{"tos"},
 		CustomInfo: map[string]any{"lang": "ro-ro"}, FirstName: "Ada", LastName: "Lovelace",
-		Email: "ada@example.org", EmailConfirmedAt: &now, SSOAlias: "org-acme",
+		Email: "ada@example.org", EmailConfirmedAt: &now, EmailClaimAt: &now, SSOAlias: "org-acme",
 		Tags: []string{"beta"}, Identities: []user.Identity{{Sub: "sub1", Issuer: "https://idp.example.org", Claims: map[string]any{"email": "ada@example.org"}}},
 		Metadata: map[string]any{"k": "v"}, CreatedAt: &now, UpdatedAt: &now,
 	}

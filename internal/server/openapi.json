@@ -455,6 +455,7 @@
      "lastName": {"type": "string"},
      "email": {"type": "string"},
      "emailConfirmedAt": {"type": "string", "format": "date-time"},
+     "emailClaimAt": {"type": "string", "format": "date-time", "description": "Issue time of the newest sign-in token that told of the address."},
      "ssoAlias": {"type": "string"},
      "tags": {"type": "array", "items": {"type": "string"}},
      "identities": {"type": "array", "items": {"$ref": "#/components/schemas/AccountIdentity"}},
@@ -2805,6 +2806,11 @@
      "emailConfirmedAt": {
       "type": "string",
       "format": "date-time"
+     },
+     "emailClaimAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Issue time of the newest sign-in token that told of the address."
      },
      "ssoAlias": {
       "type": "string"
@@ -9329,6 +9335,7 @@
   "/api/v1/project-invites/invite": {
    "post": {
     "operationId": "postProjectInvitesInvite",
+    "description": "Returns 400 for an address already on a project member's account, even before confirmation. A verified owner takes precedence over an unconfirmed claim.",
     "responses": {
      "202": {
       "description": "Invitation created and returned with its link; mail is best-effort.",
@@ -17376,6 +17383,7 @@
   "/api/v1/promotion/{billingProfileId}/code": {
    "post": {
     "operationId": "postPromotionByBillingProfileIdCode",
+    "description": "Requires a customer account with billing_profile:update in the organization that owns the profile. An account being deleted receives 401.",
     "parameters": [
      {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
      {"in": "query", "name": "code", "required": true, "schema": {"type": "string"}, "description": "Promotion code to redeem."}

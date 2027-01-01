@@ -4,7 +4,10 @@ package integration
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
@@ -226,6 +229,11 @@ func TestUserRepo_EmailVerification(t *testing.T) {
 	if err != nil || own.EmailConfirmedAt == nil {
 		t.Fatalf("verified sign-up must be confirmed: %+v %v", own, err)
 	}
+	// Another tab still has a token from before verification.
+	stale := user.Claims{Sub: "owner", Email: email, IssuedAt: own.EmailConfirmedAt.Add(-time.Minute)}
+	if u, err := repo.FromClaims(ctx, stale); err != nil || !u.EmailVerified() || !u.EmailConfirmedAt.Equal(*own.EmailConfirmedAt) {
+		t.Fatalf("older token lost the confirmation: %+v %v", u, err)
+	}
 	if got, _ := repo.FindVerifiedByEmail(ctx, email); got == nil || got.Sub != "owner" {
 		t.Fatalf("verified match = %+v, want owner", got)
 	}
@@ -243,6 +251,97 @@ func TestUserRepo_EmailVerification(t *testing.T) {
 	// No email claim (e.g. a PAT session) leaves verification alone.
 	if u, _ := repo.FromClaims(ctx, user.Claims{Sub: "attacker"}); u.EmailConfirmedAt == nil {
 		t.Fatal("a claim set without email must not clear emailConfirmedAt")
+	}
+	// The identity provider can still withdraw confirmation in a later token.
+	fresh := user.Claims{Sub: "attacker", Email: email, IssuedAt: time.Now().Add(time.Minute)}
+	if u, err := repo.FromClaims(ctx, fresh); err != nil || u.EmailConfirmedAt != nil {
+		t.Fatalf("newer unverified claim ignored: %+v %v", u, err)
+	}
+}
+
+// The token issued last decides, in whatever order the tokens arrive.
+func TestUserRepo_EmailClaimsApplyInTheOrderOfIssue(t *testing.T) {
+	ctx := context.Background()
+	repo := user.NewRepo(freshPG(t))
+	if err := repo.EnsureIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Now().Add(-time.Hour).Truncate(time.Second) // all of them were issued long before the API sees them
+	for i, step := range []struct {
+		minute    int
+		email     string
+		verified  bool
+		wantEmail string
+		want      bool
+	}{
+		{1, "a@example.com", true, "a@example.com", true},
+		{2, "a@example.com", false, "a@example.com", false}, // issued before the API saw the first one
+		{1, "a@example.com", true, "a@example.com", false},
+		{4, "a@example.com", true, "a@example.com", true},
+		{3, "a@example.com", false, "a@example.com", true},
+		{5, "b@example.com", true, "b@example.com", true},
+		{4, "a@example.com", true, "b@example.com", true}, // nor does an old address come back
+		{5, "b@example.com", false, "b@example.com", false},
+		{5, "b@example.com", true, "b@example.com", false}, // the same second: the one that does not vouch
+	} {
+		c := user.Claims{Sub: "u", Email: step.email, EmailVerified: step.verified, IssuedAt: t0.Add(time.Duration(step.minute) * time.Minute)}
+		if _, err := repo.FromClaims(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		if u, err := repo.FindBySub(ctx, "u"); err != nil || u.Email != step.wantEmail || u.EmailVerified() != step.want {
+			t.Errorf("step %d: %+v %v, want %s, confirmed %t", i, u, err, step.wantEmail, step.want)
+		}
+	}
+	// Both at once, on the first sight of the account and after it.
+	for i := range 40 {
+		sub := fmt.Sprint("race-", i/2)
+		at := t0.Add(time.Duration(i) * time.Minute)
+		var wg sync.WaitGroup
+		for _, c := range []user.Claims{{EmailVerified: true, IssuedAt: at}, {IssuedAt: at.Add(time.Second)}} {
+			c.Sub, c.Email = sub, sub+"@example.com"
+			wg.Go(func() {
+				if _, err := repo.FromClaims(ctx, c); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		if u, err := repo.FindBySub(ctx, sub); err != nil || u == nil || u.EmailVerified() {
+			t.Fatalf("round %d: the older token won: %+v %v", i, u, err)
+		}
+	}
+}
+
+// A row that was confirmed before emailClaimAt was kept: an older token changes nothing, a newer one decides.
+func TestUserRepo_EmailClaimsOnARowFromBefore(t *testing.T) {
+	ctx, db := context.Background(), freshPG(t)
+	repo := user.NewRepo(db)
+	if err := repo.EnsureIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	mustInsert(t, db, "users", user.User{Sub: "u", Email: "a@example.com", EmailConfirmedAt: &at})
+	for i, step := range []struct {
+		minute   int
+		email    string
+		verified bool
+		want     bool
+	}{
+		{-10, "a@example.com", false, true},
+		{-20, "a@example.com", true, true}, // must not become the mark that the next one is newer than
+		{-10, "a@example.com", false, true},
+		{-5, "old@example.com", true, true},
+		{5, "a@example.com", false, false},
+		{-5, "a@example.com", true, false},
+		{6, "a@example.com", true, true},
+	} {
+		c := user.Claims{Sub: "u", Email: step.email, EmailVerified: step.verified, IssuedAt: at.Add(time.Duration(step.minute) * time.Minute)}
+		if _, err := repo.FromClaims(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		if u, err := repo.FindBySub(ctx, "u"); err != nil || u.Email != "a@example.com" || u.EmailVerified() != step.want {
+			t.Errorf("step %d: %+v %v, want confirmed %t", i, u, err, step.want)
+		}
 	}
 }
 

@@ -80,6 +80,18 @@ func TestInvitationBindsToTheProvenAddress(t *testing.T) {
 	}
 	inProject := func(sub string) bool { return f.project(p.ID).IsMember(sub) }
 
+	t.Run("a member does not need to confirm an address to avoid a second invitation", func(t *testing.T) {
+		if _, err := f.db.C("users").SetFields(ctx, map[string]any{"sub": "alice"}, map[string]any{"email": "Alice@Example.invalid"}, []string{"emailConfirmedAt"}); err != nil {
+			t.Fatal(err)
+		}
+		if code, _ := f.do("owner", http.MethodPost, "/project-invites/invite", `{"email":"alice@example.invalid","projectId":"`+p.ID+`"}`); code != http.StatusBadRequest {
+			t.Fatalf("invitation to a member: %d, want 400", code)
+		}
+		// An unproven address cannot keep the real owner from being invited.
+		f.provenAs("alice-owner", "ALICE@example.Invalid")
+		projectInvite("owner", "alice@example.invalid")
+	})
+
 	t.Run("a proven account accepts both kinds, and the member list says how it signed in", func(t *testing.T) {
 		// D2: an address Google vouched for once counts as proven; the inviter sees who accepted and how.
 		f.person("kate", "liam")
@@ -149,6 +161,48 @@ func TestInvitationBindsToTheProvenAddress(t *testing.T) {
 		}
 		if f.role(o, "claimer") != "" || f.role(o, "other") != "" || inProject("claimer") || inProject("other") {
 			t.Fatal("someone joined on another's invitation")
+		}
+	})
+
+	t.Run("the token of the request decides, also when the browser did not tell of it first", func(t *testing.T) {
+		now := time.Now()
+		for _, kind := range []string{"organization", "project"} {
+			sub := "ines-" + kind
+			email := sub + "@example.invalid"
+			f.person(sub)
+			path := "/" + kind + "-invites/"
+			var token string
+			if kind == "project" {
+				token = projectInvite("alice", email)
+			} else {
+				token = orgInvite(email)
+			}
+			rc := func(verified bool, issued time.Time) *httpx.RequestContext {
+				return &httpx.RequestContext{Sub: sub, Email: email, EmailVerified: verified, SignInIssuedAt: issued, GivenName: "Token"}
+			}
+			if code, out := f.doRC(rc(false, now.Add(time.Minute)), http.MethodPost, path+"accept/"+token, ""); code != http.StatusForbidden {
+				t.Fatalf("%s with a newer unverified token: %d %s", kind, code, out)
+			}
+			// The older one that vouched for the address does not bring the proof back.
+			if code, out := f.doRC(rc(true, now.Add(-time.Minute)), http.MethodPost, path+"accept/"+token, ""); code != http.StatusForbidden {
+				t.Fatalf("%s with the older token: %d %s", kind, code, out)
+			}
+			if code, out := f.doRC(rc(true, now.Add(time.Minute)), http.MethodGet, path+"mine", ""); code != http.StatusOK || strings.Contains(out, token) {
+				t.Fatalf("%s: an unproven account lists the invitation: %d %s", kind, code, out)
+			}
+			// A key has no claims of its own.
+			if code, out := f.doRC(&httpx.RequestContext{Sub: sub, Email: email, EmailVerified: true, PAT: true}, http.MethodPost, path+"accept/"+token, ""); code != http.StatusForbidden {
+				t.Fatalf("%s with a key: %d %s", kind, code, out)
+			}
+			if f.role(o, sub) != "" || inProject(sub) {
+				t.Fatalf("%s joined without a proven address", sub)
+			}
+			if code, out := f.doRC(rc(true, now.Add(2*time.Minute)), http.MethodPost, path+"accept/"+token, ""); code != http.StatusAccepted {
+				t.Fatalf("%s with the newest token: %d %s", kind, code, out)
+			}
+			if ok, err := f.db.C("users").Exists(ctx, map[string]any{"sub": sub, "firstName": "Token"}); err != nil || ok {
+				t.Fatalf("an invitation changed the name: %v", err)
+			}
 		}
 	})
 

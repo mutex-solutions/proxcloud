@@ -19,6 +19,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
@@ -60,6 +61,9 @@ func TestMetalConsoleRoutes(t *testing.T) {
 		}
 	}
 	const password, login = "fixture-write-only", "engine-login"
+	if err := user.NewRepo(db).EnsureIndexes(ctx); err != nil { // as the API does at its start
+		t.Fatal(err)
+	}
 	es := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key"))
 	events := audit.NewService(audit.NewRepo(db), slog.New(slog.DiscardHandler))
 	api := adminapi.NewHandler(db, nil, nil, es, events, "machine-realm", "machine-client")

@@ -165,16 +165,19 @@ With per-organization SSO on, tenants choose URLs that Keycloak requests server-
 
 ### Enforcement
 
-With enforcement on, everyone with a verified-domain address and everyone whose account that provider created must arrive through it. Passwords, API tokens and the registry tokens they made stop working for them, and the existing tokens of such members are deleted. A token they make afterwards is refused with `sso_required`. Each pull or push from the container registry gets a pass that is good for up to five minutes. One that was given out before stays good until it ends, and a transfer that has begun is not interrupted. If the existing tokens cannot be deleted, enforcement is not turned on and the page shows an error: save it again.
+With enforcement on, everyone with a verified-domain address and everyone whose account that provider created must sign in through it. Their passwords stop working. ProxCloud deletes covered members' existing API and registry tokens. If it cannot delete them, enforcement stays off and the page shows an error: save it again.
+
+New API and registry tokens from these members are refused with `sso_required`. Their sandbox API keys, including existing keys, return `403 sso_required`. Sandbox keys issued to service accounts keep working.
+
+Each pull or push from the container registry gets a pass that is good for up to five minutes. One that was given out before stays good until it ends, and a transfer that has begun is not interrupted.
 
 Enforcement does not reach a member whose email is outside the verified domains and who never signed in through the provider: an organization adds members by email without their consent, so it cannot decide how a person it merely added signs in elsewhere. Such a member keeps their password and tokens. To put every member behind the provider, give them addresses in a verified domain, or have them sign in through it once.
 
-Up to two owners can be named break-glass. They keep their password, their API tokens and their registry tokens, the bypass ends if they stop being an owner, and their use is audited as break-glass: one event an hour for each person from each API replica, not one for each request. Operators live in their own realm and are never affected.
+Up to two owners can be named break-glass. Their passwords, API tokens, registry tokens and sandbox API keys keep working while they remain owners. Their use is audited as break-glass: one event an hour for each person from each API replica, not one for each request. Operators live in their own realm and are never affected.
 
 What enforcement does not cover:
 
 - **Registry logins that belong to no person.** The login of a Kubernetes cluster (**Use in cluster**) and of a function goes on, so running workloads keep pulling their images.
-- **Sandbox API keys.** A covered member keeps working sandbox keys until an owner removes them from the organization.
 - **Outside members with a managing role.** A member whose address is outside the verified domains and who holds a role with `organization:manage_roles` (`OWNER`, `ADMIN`, or a custom role with it) can change the SSO settings, enforcement included, without signing in through the provider. Give outside members `MEMBER` or a custom role without that permission.
 
 ### Disabling

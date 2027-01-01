@@ -83,7 +83,7 @@ func TestOpenAPIMoneyShapes(t *testing.T) {
 		{"AccountSignInMethod", methodZero, methodFilled},
 		{"AccountUpdatedUser", user.User{}, user.User{
 			ID: "u1", Sub: "sub1", ModelVersion: 2, Consent: []string{"tos"}, CustomInfo: map[string]any{"lang": "en-us"},
-			FirstName: "Ada", LastName: "Lovelace", Email: "ada@example.org", EmailConfirmedAt: &now,
+			FirstName: "Ada", LastName: "Lovelace", Email: "ada@example.org", EmailConfirmedAt: &now, EmailClaimAt: &now,
 			SSOAlias: "org-abc", Tags: []string{"t1"}, Identities: []user.Identity{{Sub: "sub1", Issuer: "issuer"}},
 			Metadata: map[string]any{"k": "v"}, CreatedAt: &now, UpdatedAt: &now,
 		}},
