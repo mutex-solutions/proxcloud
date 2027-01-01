@@ -59,7 +59,7 @@ func keyID(projectID, serviceID, name string) string {
 	return projectID + "_" + serviceID + "_" + name
 }
 
-// ErrKeyExists: the project already has a key of that name on the service, or one is being created right now.
+// ErrKeyExists: the project already has a key of that name on the service.
 var ErrKeyExists = errors.New("an S3 key with this name exists")
 
 // ErrKeyBusy: another request is rotating, creating or deleting this key right now.
@@ -103,7 +103,7 @@ func (r *KeyRepo) Create(ctx context.Context, k *S3Key, issue func(context.Conte
 		return r.Save(ctx, k)
 	})
 	if err == nil && !held {
-		return ErrKeyExists
+		return ErrKeyBusy // the create that holds the lock can still fail
 	}
 	return err
 }

@@ -574,6 +574,9 @@ func (h *Handler) s3KeyCreate(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict,
 			fmt.Sprintf("This project already has an S3 key named %q. Rotate that key for a new secret, or choose another name", req.Name)))
 		return
+	case errors.Is(err, cephcred.ErrKeyBusy):
+		h.failS3Key(w, err)
+		return
 	case storeErr != nil:
 		h.failBucketFeature(w, storeErr)
 		return
@@ -589,7 +592,7 @@ func (h *Handler) s3KeyCreate(w http.ResponseWriter, r *http.Request) {
 // s3StoreError marks an error of the object store among those of a key change.
 type s3StoreError struct{ error }
 
-// failS3Key answers a rotation or a delete of an S3 key that did not happen.
+// failS3Key answers a change of an S3 key that did not happen.
 func (h *Handler) failS3Key(w http.ResponseWriter, err error) {
 	var store s3StoreError
 	switch {

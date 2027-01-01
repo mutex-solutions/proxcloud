@@ -10,3 +10,6 @@
   test with `runner_canary_unread`: build, export and approve a new one.**
 - A runner VM that was ready was thrown away when GitHub did not accept a new registration token at once. The portal now
   tries that one request again, up to three times. No other request to GitHub is repeated.
+- **After an upgrade from 0.20.0-rc.1, have each runner pool drained once and then resumed.** A VM that rc.1 prepared keeps
+  its rules in the wrong order and cannot start. The drain replaces it at once; otherwise its slot stays taken until its
+  deadline, five hours or more after it was reserved.

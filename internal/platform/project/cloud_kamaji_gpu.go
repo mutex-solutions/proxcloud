@@ -452,6 +452,14 @@ func (h *Handler) gpusUsed(ctx context.Context, projectID, self string) (used, o
 	if !complete {
 		return nil, nil, cloud.ErrGPUUsageIncomplete
 	}
+	groups, live, err := h.gpusHeld(ctx, projectID, rows, self)
+	if err != nil {
+		return nil, nil, err
+	}
+	// A cluster that counts by its live values does not count by the hold of its create too.
+	claims = slices.DeleteFunc(claims, func(r PVEReservation) bool {
+		return r.ClusterClaim != nil && live[liveCluster{r.ClusterClaim.ServiceID, r.ClusterClaim.ClusterID}]
+	})
 	missing, err := missingVMGPUs(claims, rows)
 	if err != nil {
 		return nil, nil, err
@@ -467,10 +475,6 @@ func (h *Handler) gpusUsed(ctx context.Context, projectID, self string) (used, o
 			}
 		}
 	}
-	groups, err := h.gpusHeld(ctx, projectID, rows, self)
-	if err != nil {
-		return nil, nil, err
-	}
 	for _, more := range []map[string]int{have, groups} {
 		for model, n := range more {
 			used[model] += n
@@ -479,19 +483,22 @@ func (h *Handler) gpusUsed(ctx context.Context, projectID, self string) (used, o
 	return used, kamajiWorkerGPUs(rows, self), nil
 }
 
+// liveCluster is a managed cluster by its provider and its id there.
+type liveCluster struct{ serviceID, clusterID string }
+
 // kamajiGPUsHeld is how many GPUs of each model the node groups of the project's clusters may have beyond the nodes with a row:
 // a group counts at the most it may have, as in every quota (kamajiClusterDemand). rows are the project's; the cluster self is
 // left out. Only a provider on which a node group ever had GPUs is asked (kamajiMarkScaled), so that no other site depends on
-// its management cluster for a server with a GPU.
-func (h *Handler) kamajiGPUsHeld(ctx context.Context, rows []cloud.CloudResource, self string) (map[string]int, error) {
-	out := map[string]int{}
+// its management cluster for a server with a GPU. counted are the clusters whose live values are in it.
+func (h *Handler) kamajiGPUsHeld(ctx context.Context, rows []cloud.CloudResource, self string) (out map[string]int, counted map[liveCluster]bool, err error) {
+	out, counted = map[string]int{}, map[liveCluster]bool{}
 	clusters := slices.DeleteFunc(slices.Clone(rows), func(r cloud.CloudResource) bool { return r.Type != cloud.TypeKubernetesCluster || r.ExternalID == self })
 	if len(clusters) == 0 {
-		return out, nil
+		return out, counted, nil
 	}
 	marks, err := h.kamajiEverScaled(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	live := map[string][]kamaji.ClusterValues{}
 	for _, r := range clusters {
@@ -507,19 +514,20 @@ func (h *Handler) kamajiGPUsHeld(ctx context.Context, rows []cloud.CloudResource
 				live[r.ServiceID], err = h.kamajiLiveClusters(ctx, es)
 			}
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		i := slices.IndexFunc(live[r.ServiceID], func(c kamaji.ClusterValues) bool { return c.ID == r.ExternalID })
 		if i < 0 {
 			continue // being deleted: its nodes count until they are gone
 		}
+		counted[liveCluster{r.ServiceID, r.ExternalID}] = true
 		there := kamajiWorkerGPUs(rows, r.ExternalID)
 		for model, n := range kamajiClusterGPUs(live[r.ServiceID][i]) {
 			out[model] += max(0, n-there[model])
 		}
 	}
-	return out, nil
+	return out, counted, nil
 }
 
 // ProjectGPUsHeld is gpusHeld over all of a project, for the operator's view of its quota.
@@ -528,7 +536,8 @@ func (h *Handler) ProjectGPUsHeld(ctx context.Context, projectID string) (map[st
 	if err != nil {
 		return nil, err
 	}
-	return h.gpusHeld(ctx, projectID, rows, "")
+	held, _, err := h.gpusHeld(ctx, projectID, rows, "")
+	return held, err
 }
 
 // kamajiClusterGPUs is the most GPUs of each model that a cluster's node groups may have: by its values, or by what its

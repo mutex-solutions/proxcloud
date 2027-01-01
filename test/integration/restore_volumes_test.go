@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -613,6 +614,217 @@ func TestServerRunsAgainAfterALostRestore(t *testing.T) {
 			if power == "STOP" {
 				if code, reply := s.post("/cloud/"+s.ids["101"]+"/action", `{"action":"START"}`); code != http.StatusOK || !on() {
 					t.Fatalf("manual start after repair: %d %s", code, reply)
+				}
+			}
+		})
+	}
+}
+
+// failOnce is the job store whose first Enqueue fails.
+type failOnce struct {
+	*durablejobs.Store
+	failed bool
+}
+
+func (q *failOnce) Enqueue(ctx context.Context, kind, key string, payload []byte, maxAttempts int) (string, error) {
+	if !q.failed {
+		q.failed = true
+		return "", errors.New("no database")
+	}
+	return q.Store.Enqueue(ctx, kind, key, payload, maxAttempts)
+}
+
+// The record of a start ends only together with the job that follows the start: without one a failed start would leave the
+// server off, with no reason on its row and no later try.
+func TestStartAgainStaysUntilItsTaskIsFollowed(t *testing.T) {
+	for _, started := range []bool{true, false} {
+		t.Run(fmt.Sprintf("first start worked: %v", started), func(t *testing.T) {
+			vm, labels := disksOf("scsi0", rootDisk, "root")
+			s := newRestoreSite(t, vm, labels)
+			ctx, db := t.Context(), s.repo.DB()
+			jobs := durablejobs.New(db)
+			if err := jobs.Ensure(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.f.h.SetServerJobs(ctx, jobs, db); err != nil {
+				t.Fatal(err)
+			}
+			s.f.h.SetSDNLock(lock.New(db))
+			s.f.h.SetServerPowerJobs(&failOnce{Store: jobs})
+			row, err := s.repo.FindByID(ctx, s.ids["101"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.repo.SetStartAgain(ctx, row, &cloud.StartAgain{}); err != nil {
+				t.Fatal(err)
+			}
+			pass := func() error {
+				return s.f.h.StartStoppedServers(ctx, s.ps, &externalservice.ExternalService{ID: "svc"}, "p1")
+			}
+			left := func(want int) {
+				t.Helper()
+				if rows, err := s.repo.ServersToStartAgain(ctx, "svc", "p1"); err != nil || len(rows) != want {
+					t.Fatalf("%d records, %v; want %d", len(rows), err, want)
+				}
+			}
+			if err := pass(); err == nil {
+				t.Fatal("a start that nothing follows is no error")
+			}
+			left(1)
+			s.f.mu.Lock()
+			s.f.on[101] = started
+			s.f.mu.Unlock()
+			if err := pass(); err != nil {
+				t.Fatal(err)
+			}
+			left(0)
+			var queued int
+			if err := db.Pool.QueryRow(ctx, `SELECT count(*) FROM durable_job WHERE kind=$1`, durablejobs.ServerPower).Scan(&queued); err != nil {
+				t.Fatal(err)
+			}
+			if want := map[bool]int{true: 0, false: 1}[started]; queued != want {
+				t.Fatalf("%d jobs follow a start, want %d", queued, want)
+			}
+		})
+	}
+}
+
+// newUIDSite is a restoreSite of a service that issues volume UIDs. Its two volumes have none yet.
+func newUIDSite(t *testing.T) *restoreSite {
+	t.Helper()
+	vm, labels := disksOf("scsi0", rootDisk, "root", "scsi1", oneDisk, "alpha")
+	s := newRestoreSite(t, vm, labels)
+	s.ps.VolumeIdentity = true
+	s.f.h.SetProxmox(func(*externalservice.ExternalService) (*pve.Service, error) { return s.ps, nil })
+	const id = "11111111-1111-4111-8111-000000000101"
+	for label, row := range s.ids {
+		set := pgdoc.M{"data.volume.pveUUID": id}
+		if label == "101" {
+			set = pgdoc.M{"data.pveUUID": id}
+		}
+		if _, err := s.repo.DB().C("cloudResource").SetByID(t.Context(), row, set, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return s
+}
+
+// A service that issues volume UIDs restores a server whose volumes have none yet as any other service does.
+func TestRestoreOfVolumesWithoutAUID(t *testing.T) {
+	s := newUIDSite(t)
+	s.restore(http.StatusOK, "")
+	rows, err := s.repo.FindByServiceProjectAndType(t.Context(), "svc", "p1", cloud.TypeVolume)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("%d volume rows, %v", len(rows), err)
+	}
+	for _, r := range rows {
+		if r.MovingSince != nil || r.RestoringSince != nil {
+			t.Errorf("%s is still held: moving %v, restoring %v", r.ID, r.MovingSince, r.RestoringSince)
+		}
+	}
+}
+
+// A volume that gets its first UID while the restore begins is a volume with a UID: the restored disk does not get it.
+func TestRestoreWhileAVolumeGetsItsUID(t *testing.T) {
+	s := newUIDSite(t)
+	ctx, db := t.Context(), s.repo.DB()
+	if err := s.repo.EnsureVolumeIdentities(ctx); err != nil {
+		t.Fatal(err)
+	}
+	row, err := s.repo.FindByID(ctx, s.ids["alpha"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := *row
+	fresh.VerifiedVolume = true
+	var got *cloud.CloudResource
+	answer := make(chan string, 1)
+	if err := db.WithTx(ctx, func(tc context.Context) error {
+		if got, err = s.repo.TouchVolumeUID(tc, row, &fresh); err != nil {
+			return err
+		}
+		go func() {
+			code, body := s.post("/cloud/"+s.ids["101"]+"/action", `{"action":"RESTORE_BACKUP","data":{"id":"nas:backup/a"}}`)
+			answer <- fmt.Sprint(code, " ", body)
+		}()
+		for n, end := 0, time.Now().Add(20*time.Second); n == 0; time.Sleep(10 * time.Millisecond) {
+			if err := db.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`).Scan(&n); err != nil || time.Now().After(end) {
+				return fmt.Errorf("the restore does not wait for the row: %v", err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if a := <-answer; !strings.HasPrefix(a, "200 ") {
+		t.Fatal(a)
+	}
+	rows, err := s.repo.FindByServiceProjectAndType(ctx, "svc", "p1", cloud.TypeVolume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if r.UID == got.UID || r.ID == got.ID {
+			t.Errorf("the restored disk %s has the row %s with UID %q of the one before", r.ExternalID, r.ID, r.UID)
+		}
+	}
+	if n, err := db.C("cloudResourceHistory").Count(ctx, pgdoc.M{"uid": got.UID}); err != nil || n != 1 {
+		t.Errorf("%d ended rows with the UID, %v; want 1", n, err)
+	}
+}
+
+// A restore that is known to have failed holds no volume with a UID: one that changed nothing leaves each as it was, one
+// that lost the disks ends it. The next restore works either way.
+func TestRestoreAfterAFailedOneOfVolumesWithAUID(t *testing.T) {
+	for _, cut := range []bool{false, true} {
+		t.Run(fmt.Sprintf("disks lost %v", cut), func(t *testing.T) {
+			s := newUIDSite(t)
+			ctx := t.Context()
+			if err := s.repo.EnsureVolumeIdentities(ctx); err != nil {
+				t.Fatal(err)
+			}
+			row, err := s.repo.FindByID(ctx, s.ids["alpha"]) // "root" stays without one
+			if err != nil {
+				t.Fatal(err)
+			}
+			fresh := *row
+			fresh.VerifiedVolume = true
+			had, err := s.repo.TouchVolumeUID(ctx, row, &fresh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ended := func(want int64) {
+				t.Helper()
+				if n, err := s.repo.DB().C("cloudResourceHistory").Count(ctx, pgdoc.M{"uid": had.UID}); err != nil || int64(n) != want {
+					t.Fatalf("%d ended rows with the UID, %v; want %d", n, err, want)
+				}
+			}
+			s.f.restoreFails, s.f.restoreCuts = !cut, cut
+			if cut {
+				s.f.fw, s.f.backupFW = &egVM{}, &egVM{}
+				s.restore(http.StatusConflict, "its disks are gone")
+				ended(1)
+			} else {
+				s.restore(http.StatusConflict, "failed before it changed anything")
+				s.matched("after the failed restore")
+				now, err := s.repo.FindByID(ctx, had.ID)
+				if err != nil || now == nil || now.UID != had.UID || now.VolumeBillingID != had.VolumeBillingID || now.MovingSince != nil {
+					t.Fatalf("the volume after the failed restore: %+v, %v", now, err)
+				}
+				ended(0)
+			}
+			s.f.mu.Lock()
+			s.f.restoreFails, s.f.restoreCuts = false, false
+			s.f.mu.Unlock()
+			s.restore(http.StatusOK, "")
+			ended(1)
+			rows, err := s.repo.FindByServiceProjectAndType(ctx, "svc", "p1", cloud.TypeVolume)
+			if err != nil || len(rows) != 2 {
+				t.Fatalf("%d volume rows, %v", len(rows), err)
+			}
+			for _, r := range rows {
+				if r.UID == had.UID || r.MovingSince != nil || r.RestoringSince != nil {
+					t.Errorf("after the restore: %+v", r)
 				}
 			}
 		})

@@ -14,7 +14,9 @@ import (
 // Force restore creates new disks even if every volid and the VM UUID return.
 // A lost result leaves the exact old rows marked and billed, never silently
 // handed to the new generation. No transaction spans backend I/O.
-func (r *Repo) FenceRestoreVolumes(ctx context.Context, server *CloudResource, enabled bool) ([]VolumeMove, error) {
+// A row without a UID is BeginVolumeRestore's, also on a service that issues UIDs. Call both in one transaction: the row
+// locks keep a first UID from being issued between them.
+func (r *Repo) FenceRestoreVolumes(ctx context.Context, server *CloudResource) ([]VolumeMove, error) {
 	var moves []VolumeMove
 	err := r.db.WithTx(ctx, func(tc context.Context) error {
 		if err := r.db.LockXact(tc, volumeScope(server.ServiceID, server.ProjectID)); err != nil {
@@ -25,21 +27,21 @@ func (r *Repo) FenceRestoreVolumes(ctx context.Context, server *CloudResource, e
 			return err
 		}
 		for i := range rows {
-			row := &rows[i]
-			v := volumeData(row)
-			if fmt.Sprint(v["vmid"]) != server.ExternalID || v["k8sCluster"] != nil || (!enabled && row.UID == "") {
+			v := volumeData(&rows[i])
+			if fmt.Sprint(v["vmid"]) != server.ExternalID || v["k8sCluster"] != nil {
 				continue
 			}
-			vmid, err := strconv.Atoi(server.ExternalID)
-			if err != nil || vmid <= 0 || !eligibleVolume(row) || v["pveUUID"] != server.Data["pveUUID"] {
-				return ErrVolumeIdentity
-			}
-			var cur CloudResource
-			found, err := r.resources.GetForUpdate(tc, row.ID, &cur)
+			var cur CloudResource // the locked row alone counts: the listed one can have got its UID since
+			found, err := r.resources.GetForUpdate(tc, rows[i].ID, &cur)
 			if err != nil {
 				return err
 			}
-			if !found || !sameInventoryRow(&cur, row) {
+			if !found && rows[i].UID == "" || found && cur.UID == "" {
+				continue
+			}
+			v = volumeData(&cur)
+			vmid, err := strconv.Atoi(server.ExternalID)
+			if err != nil || vmid <= 0 || !eligibleVolume(&cur) || fmt.Sprint(v["vmid"]) != server.ExternalID || v["pveUUID"] != server.Data["pveUUID"] {
 				return ErrVolumeIdentity
 			}
 			now := time.Now().UTC()
@@ -69,6 +71,30 @@ func (r *Repo) EndRestoredVolumes(ctx context.Context, moves []VolumeMove, at ti
 				return err
 			}
 			if _, err := r.resources.DeleteByID(tc, cur.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// ReleaseRestoreVolumes gives back the rows that FenceRestoreVolumes marked, after a restore that is known to have changed
+// nothing: each is exactly as it was marked, or none is given back.
+func (r *Repo) ReleaseRestoreVolumes(ctx context.Context, moves []VolumeMove) error {
+	return r.db.WithTx(ctx, func(tc context.Context) error {
+		for _, m := range moves {
+			if err := r.db.LockXact(tc, volumeScope(m.Service, m.Project)); err != nil {
+				return err
+			}
+			var cur CloudResource
+			found, err := r.resources.GetForUpdate(tc, m.RowID, &cur)
+			if err != nil {
+				return err
+			}
+			if !found || !m.restoredRow(&cur) {
+				return ErrVolumeIdentity
+			}
+			if _, err := r.resources.SetByID(tc, cur.ID, nil, []string{"movingSince"}); err != nil {
 				return err
 			}
 		}

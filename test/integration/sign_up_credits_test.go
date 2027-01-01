@@ -131,3 +131,37 @@ func TestSignUpCreditsAfterAnEarlierActivation(t *testing.T) {
 	f.fill("owner", "bp-new")
 	f.credits(0)
 }
+
+// So has the owner of an organization that was deleted since. One whose organization is still there gets the next one's.
+func TestSignUpCreditsAfterAnEarlierActivationOfADeletedOrganization(t *testing.T) {
+	f := newSignUpFixture(t)
+	old := f.org("old", map[string]string{"owner": rbac.RoleOwner})
+	mustInsert(t, f.db, "billingProfile", pgdoc.M{"_id": "bp-old", "organizationId": old, "sub": "owner", "status": "ACTIVE", "activatedAt": "2026-01-02T03:04:05Z"})
+	mustInsert(t, f.db, "billingProfile", pgdoc.M{"_id": "bp-none", "sub": "owner", "status": "ACTIVE", "activatedAt": "2026-01-02T03:04:05Z"})
+	f.profile("owner", f.org("second", map[string]string{"owner": rbac.RoleOwner}))
+	f.credits(1)
+
+	mustInsert(t, f.db, "billingProfile", pgdoc.M{"_id": "bp-gone", "organizationId": "deleted", "sub": "other", "status": "ACTIVE", "activatedAt": "2026-01-02T03:04:05Z"})
+	f.profile("other", f.org("new", map[string]string{"other": rbac.RoleOwner}))
+	f.credits(1)
+}
+
+// The owner can delete that profile, and then the organization: the delete of the profile keeps that it had the credits.
+func TestSignUpCreditsAfterAnEarlierProfileIsDeleted(t *testing.T) {
+	f := newSignUpFixture(t)
+	old := f.org("old", map[string]string{"owner": rbac.RoleOwner})
+	mustInsert(t, f.db, "billingProfile", pgdoc.M{"_id": "bp-old", "organizationId": old, "sub": "owner", "status": "ACTIVE", "activatedAt": "2026-01-02T03:04:05Z"})
+	if _, err := f.db.C("organization").SetByID(t.Context(), old, pgdoc.M{"billingProfileId": "bp-old"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.want("owner", http.MethodDelete, "/billing-profile/bp-old", "", http.StatusAccepted)
+	again := f.profile("owner", old) // another profile of the same organization brings none
+	f.credits(0)
+	f.want("owner", http.MethodDelete, "/billing-profile/"+again, "", http.StatusAccepted)
+	if n, err := f.db.C("promotionCodeRedemption").Count(t.Context(), pgdoc.M{"organizationId": old, "sub": "owner"}); err != nil || n != 1 {
+		t.Fatalf("%d records, %v; want 1", n, err)
+	}
+	f.want("owner", http.MethodDelete, "/organizations/"+old, "", http.StatusOK)
+	f.profile("owner", f.org("new", map[string]string{"owner": rbac.RoleOwner}))
+	f.credits(0)
+}

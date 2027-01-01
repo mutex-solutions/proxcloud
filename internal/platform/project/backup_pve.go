@@ -114,14 +114,14 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 		ps.FenceRestoreVolumes = func(tc context.Context, rec cloud.VolumeRestore, slotOf map[string]string) error {
 			return h.cloud.DB().WithTx(tc, func(tc context.Context) error {
 				var err error
-				if replacing, err = h.cloud.FenceRestoreVolumes(tc, cr, ps.VolumeIdentity); err != nil {
+				if replacing, err = h.cloud.FenceRestoreVolumes(tc, cr); err != nil {
 					return err
 				}
 				return h.cloud.BeginVolumeRestore(tc, cr, rec, slotOf)
 			})
 		}
 		ps.FinishRestoreVolumes = func(tc context.Context, end cloud.RestoreEnd, cfg pve.VMConfig, repair bool) error {
-			if end == cloud.RestoreDone && len(replacing) != 0 {
+			if (end == cloud.RestoreDone || end == cloud.RestoreLostDisks) && len(replacing) != 0 { // either way the old disks are gone
 				if err := h.cloud.EndRestoredVolumes(tc, replacing, time.Now().UTC()); err != nil {
 					return err
 				}
@@ -131,7 +131,14 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 			if cfg != nil {
 				disks = pve.RestoredDisks(cfg)
 			}
-			return h.cloud.FinishVolumeRestore(tc, cr, end, disks, repair)
+			return h.cloud.DB().WithTx(tc, func(tc context.Context) error {
+				if end == cloud.RestoreNotBegun {
+					if err := h.cloud.ReleaseRestoreVolumes(tc, replacing); err != nil {
+						return err
+					}
+				}
+				return h.cloud.FinishVolumeRestore(tc, cr, end, disks, repair)
+			})
 		}
 		ps.RestoreEgress = RestoreServerEgress(h.cloud.DB(), ps)
 		guard := h.pveRestoreGuard(ps, proj, es, cr, request, &release)

@@ -387,10 +387,43 @@ func (s *Service) CreateServerBackup(ctx context.Context, projectID, externalID,
 	if !slices.ContainsFunc(after, func(b ServerBackup) bool {
 		return !slices.ContainsFunc(existing, func(was ServerBackup) bool { return was.ID == b.ID })
 	}) {
-		slog.Error("pve backup: the task ended with warnings and left no archive with the project's notes", "project", projectID, "vmid", vm.VMID, "storage", store, "upid", up)
+		// Nobody could list, count or delete it, so it goes.
+		volid, derr := s.archiveOfTask(ctx, vm.VMID, store, up)
+		if derr == nil {
+			derr = s.deleteArchive(ctx, vm.Node, store, volid)
+		}
+		slog.Error("pve backup: the task ended with warnings and left no archive with the project's notes", "project", projectID, "vmid", vm.VMID, "storage", store, "upid", up,
+			"archive", volid, "deleted", derr == nil, "err", derr)
 		return conflictf("The backup of server %s could not be labelled, so it cannot be used. Ask your operator to check the backup storage", vm.Name)
 	}
 	return nil
+}
+
+// vzdumpArchive is the line with which a backup task names its archive: a file, or a snapshot on a Proxmox Backup Server.
+var vzdumpArchive = regexp.MustCompile(`^INFO: creating (?:vzdump|Proxmox Backup Server) archive '(?:/.*/)?((?:vzdump-qemu-|vm/)(\d+)[-/][^/']+)'\s*$`)
+
+// archiveOfTask is the volid of the archive that a backup task of one VM made, by the task's own log. Nothing else tells it
+// from one without notes that is the operator's.
+func (s *Service) archiveOfTask(ctx context.Context, vmid int, store string, up UPID) (string, error) {
+	lines, err := s.C.TaskLog(ctx, up, 500) // from its start, where the name is
+	if err != nil {
+		return "", err
+	}
+	volid := ""
+	for _, line := range lines {
+		m := vzdumpArchive.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		if volid != "" || m[2] != strconv.Itoa(vmid) {
+			return "", errors.New("pve: the backup task names another archive")
+		}
+		volid = store + ":backup/" + m[1]
+	}
+	if volid == "" {
+		return "", errors.New("pve: the backup task does not name its archive")
+	}
+	return volid, nil
 }
 
 // RestoreVolume is what the portal knows about one disk of a server: the name a tenant knows it by, how old its data

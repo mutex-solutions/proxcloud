@@ -49,6 +49,7 @@ type backupCluster struct {
 	afterCfg  string // the config a restore leaves, when it is not what Proxmox makes of the archive (pvetest.Restore)
 	backups   string // the archives vzdump made, as JSON rows with a leading comma
 	noNotes   bool   // vzdump cannot write the notes, which is a warning of its task
+	taskLog   string // the log of every task, as JSON rows
 	// groups are the security groups the cluster holds, fw the rules of VM 101's firewall file as it is now, archiveFW
 	// the file a restore writes (nil = the archive has none), and startFW what the file said at the last start.
 	groups                 []string
@@ -124,7 +125,7 @@ func newBackupCluster(t *testing.T) *backupCluster {
 			if b.noNotes {
 				notes = ""
 			}
-			b.backups += fmt.Sprintf(`,{"volid":"nas-backup:backup/made","ctime":50,"size":9,"notes":%q}`, notes)
+			b.backups += fmt.Sprintf(`,{"volid":"nas-backup:backup/vzdump-qemu-101-made.vma.zst","ctime":50,"size":9,"notes":%q}`, notes)
 			task(w, r)
 		}),
 		"GET /api2/json/nodes/pve1/vzdump/extractconfig": guard("extract", func(w http.ResponseWriter, _ *http.Request) {
@@ -181,6 +182,14 @@ func newBackupCluster(t *testing.T) *backupCluster {
 		"DELETE /api2/json/nodes/pve1/storage/nas-backup/content/nas-backup:backup/new": func(w http.ResponseWriter, r *http.Request) {
 			b.deleted = append(b.deleted, "new")
 			task(w, r)
+		},
+		"DELETE /api2/json/nodes/pve1/storage/nas-backup/content/nas-backup:backup/vzdump-qemu-101-made.vma.zst": guard("delete made", func(w http.ResponseWriter, r *http.Request) {
+			b.deleted = append(b.deleted, "made")
+			b.backups, b.taskErr = "", ""
+			task(w, r)
+		}),
+		"GET /api2/json/nodes/pve1/tasks/" + upid + "/log": func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprintf(w, `{"data":[%s]}`, b.taskLog)
 		},
 		"GET /api2/json/nodes": func(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprint(w, `{"data":[{"node":"pve2","status":"offline"},{"node":"pve1","status":"online"}]}`)
@@ -952,9 +961,30 @@ func TestCreateServerBackupWithWarnings(t *testing.T) {
 	if err := b.s.CreateServerBackup(t.Context(), "p1", "101", "nas-backup", goodStore, 10); err != nil {
 		t.Fatal(err)
 	}
+	// Without them nobody could list, count or delete the archive, so it goes. Only the task's log says which one it is: the
+	// operator's own ("manual") has no notes either, and every delete but that of "made" has no route.
+	const named = `{"n":1,"t":"INFO: starting new backup job: vzdump 101"},{"n":2,"t":"INFO: creating vzdump archive '/mnt/pve/nas-backup/dump/vzdump-qemu-101-made.vma.zst'"}`
+	for name, tc := range map[string]struct {
+		log, deny string
+		deleted   []string
+	}{
+		"named by its task":     {log: named, deleted: []string{"made"}},
+		"the delete is refused": {log: named, deny: "delete made"},
+		"not named":             {log: `{"n":1,"t":"INFO: starting new backup job: vzdump 101"}`},
+		"another server's":      {log: strings.ReplaceAll(named, "qemu-101", "qemu-102")},
+	} {
+		b = newBackupCluster(t)
+		b.taskErr, b.noNotes, b.taskLog, b.deny = "WARNINGS: 1", true, tc.log, tc.deny
+		wantConflict(t, b.s.CreateServerBackup(t.Context(), "p1", "101", "nas-backup", goodStore, 10), "could not be labelled")
+		if !slices.Equal(b.deleted, tc.deleted) || (b.backups == "") != (tc.deleted != nil) {
+			t.Errorf("%s: deleted %v, want %v; left %s", name, b.deleted, tc.deleted, b.backups)
+		}
+	}
 	b = newBackupCluster(t)
-	b.taskErr, b.noNotes = "WARNINGS: 1", true
-	wantConflict(t, b.s.CreateServerBackup(t.Context(), "p1", "101", "nas-backup", goodStore, 10), "could not be labelled")
+	b.taskLog = `{"n":1,"t":"INFO: creating Proxmox Backup Server archive 'vm/101/2026-12-30T10:00:00Z'"}`
+	if id, err := b.s.archiveOfTask(t.Context(), 101, "pbs", "UPID:pve1:0:0:0:x:101:u:"); err != nil || id != "pbs:backup/vm/101/2026-12-30T10:00:00Z" {
+		t.Errorf("on a backup server: %q, %v", id, err)
+	}
 }
 
 // Whatever refuses leaves the archives in place, and the destroy comes after the last of them.

@@ -329,9 +329,9 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, o
 }
 
 // send performs one API call, failing over to another endpoint where that is safe.
-func (c *Client) send(ctx context.Context, method, path string, form url.Values, out any) error {
+func (c *Client) send(ctx context.Context, method, path string, form url.Values, out any) (err error) {
+	defer func() { noteUnanswered(ctx, err) }()
 	start := c.goodIndex()
-	var err error
 	for i := range c.bases {
 		idx := (start + i) % len(c.bases)
 		if err = c.doOne(ctx, c.bases[idx], method, path, form, out); !shouldFailOver(err, method) {
