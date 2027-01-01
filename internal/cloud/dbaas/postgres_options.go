@@ -236,7 +236,7 @@ func (s *Service) optionsCanGoBack(ctx context.Context, app map[string]any, proj
 	}
 	if !slices.ContainsFunc(pods, func(pod map[string]any) bool {
 		status := containerNamed(dig(pod, "status", "containerStatuses"), "postgres")
-		return isInstance(pod, dbID) && status != nil && !cannotStart(status)
+		return isInstance(pod, dbID) && status != nil && !postgresCannotStart(pod)
 	}) {
 		return never, nil
 	}
@@ -472,8 +472,15 @@ func optionRow(app, cluster map[string]any, pods []map[string]any) map[string]an
 
 func instanceCannotStart(pods []map[string]any, cluster string) bool {
 	return slices.ContainsFunc(pods, func(pod map[string]any) bool {
-		return digStr(pod, "metadata", "labels", "cnpg.io/cluster") == cluster && cannotStart(containerNamed(dig(pod, "status", "containerStatuses"), "postgres"))
+		return digStr(pod, "metadata", "labels", "cnpg.io/cluster") == cluster && postgresCannotStart(pod)
 	})
+}
+
+// The bootstrap controller mounts package images before postgres starts. A failed pull there leaves postgres
+// waiting with PodInitializing. Other init containers, such as the backup sidecar, do not load the packages.
+func postgresCannotStart(pod map[string]any) bool {
+	return cannotStart(containerNamed(dig(pod, "status", "containerStatuses"), "postgres")) ||
+		cannotStart(containerNamed(dig(pod, "status", "initContainerStatuses"), "bootstrap-controller"))
 }
 
 // cannotStart reports a container whose machine cannot get an image, its own or one of a package, or cannot mount it, and
@@ -504,7 +511,7 @@ func (s *Service) ReplaceStuckInstances(ctx context.Context, projectID string) e
 		return err
 	}
 	pods = slices.DeleteFunc(slices.Clone(pods), func(pod map[string]any) bool {
-		return dig(pod, "metadata", "deletionTimestamp") != nil || !cannotStart(containerNamed(dig(pod, "status", "containerStatuses"), "postgres"))
+		return dig(pod, "metadata", "deletionTimestamp") != nil || !postgresCannotStart(pod)
 	})
 	if len(pods) == 0 {
 		return nil

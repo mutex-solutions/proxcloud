@@ -299,6 +299,7 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 	if err != nil || u == nil || u.Sub != rc.Sub {
 		return nil, vault.ErrUnavailable
 	}
+	a.event.Actor.DisplayName = u.FullName()
 	p, err := h.svc.getProject(ctx, u.Sub, q.project, vaultPermission(q.action))
 	if err != nil {
 		var e *httpx.HTTPError

@@ -313,7 +313,7 @@ func TestVaultSignInSessionPostgres(t *testing.T) {
 	}
 
 	for _, f := range []nativeFixture{one, two} {
-		if n, err := f.db.C("auditEvent").Count(ctx, pgdoc.M{"action": vaultNativeOIDC, "outcome": audit.OutcomeSuccess, "requestInterface": "VAULT_NATIVE", "actor.id": "customer"}); err != nil || n != 1 {
+		if n, err := f.db.C("auditEvent").Count(ctx, pgdoc.M{"action": vaultNativeOIDC, "outcome": audit.OutcomeSuccess, "requestInterface": "VAULT_NATIVE", "actor.id": "customer", "actor.displayName": "Sam Lee"}); err != nil || n != 1 {
 			t.Error("sign-ins without an audit record", n, err)
 		}
 		var stored int

@@ -280,6 +280,13 @@ func TestVaultNativeChangesPostgres(t *testing.T) {
 	if code := console("orders/second", 0); code != 200 {
 		t.Fatal("second secret", code)
 	}
+	for _, outcome := range []string{"INTENT", audit.OutcomeSuccess} {
+		filter := pgdoc.M{"action": vaultWrite, "outcome": outcome, "requestInterface": audit.InterfaceClientArea,
+			"organizationId": scope.Owner.Organization, "actor.id": f.member.Sub, "actor.displayName": "Sam Lee"}
+		if n, err := f.db.C("auditEvent").Count(ctx, filter); err != nil || n == 0 {
+			t.Error("missing console actor", outcome, err)
+		}
+	}
 	for range 10 {
 		race("orders/native", 0, "orders/console")
 		if ok, err := inventory.Get(ctx, scope.ID, &slots); err != nil || !ok || len(slots.Secrets) != 3 || (&vaultQuota{vaultLedger: slots}).hasPending() {

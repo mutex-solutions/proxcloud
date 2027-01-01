@@ -60,7 +60,7 @@ func TestVaultKubernetesLogin(t *testing.T) {
 		map[string]any{"serviceId": "site", "provider": "proxmox", "region": "az1"},
 	}}
 	account := vaultWorkload{ClusterID: "row-1", ServiceID: "k8s", ExternalID: "pc-c-1", ClusterUID: "uid-cluster", Namespace: "shop", NamespaceUID: "uid-ns", ServiceAccount: "eso", AccountUID: "uid-eso"}
-	login := vaultLogin{ID: vaultRandomID(), Scope: scope, Epoch: appEpoch(p), Item: items["orders/db"].ID, Path: "orders/db", Name: "orders", Creator: "actor", Credential: vaultRandomID(),
+	login := vaultLogin{ID: vaultRandomID(), Scope: scope, Epoch: appEpoch(p), Item: items["orders/db"].ID, Path: "orders/db", Name: "checkout", Creator: "actor", Credential: vaultRandomID(),
 		State: loginActive, Role: roleID, Days: 90, Expires: time.Now().Add(time.Hour).UTC(), Kind: loginKubernetes, Workload: account}
 	login.Audience = loginAudience(login.ID)
 	put("project", p.ID, p)
@@ -232,7 +232,7 @@ func TestVaultKubernetesLogin(t *testing.T) {
 	}
 	refused("token of nobody", login.ID, "another.account.token", true)
 	refused("unknown role", vaultRandomID(), jwt, false)
-	refused("role name", "orders", jwt, false)
+	refused("role name", login.Name, jwt, false)
 	accountUID = "uid-new"
 	refused("account that was made again", login.ID, jwt, false)
 	accountUID = "uid-eso"
@@ -278,8 +278,8 @@ func TestVaultKubernetesLogin(t *testing.T) {
 	}
 
 	var good, bad, leaked int
-	if err := e.db.Pool.QueryRow(e.ctx, `SELECT count(*) FILTER (WHERE doc->>'outcome'=$1), count(*) FILTER (WHERE doc->>'outcome'=$2 AND doc->'actor'->>'id'=$3),
-		count(*) FILTER (WHERE doc::text ~ 'synthetic|orders|bbbbbbbb') FROM "auditEvent" WHERE doc->>'action'='VAULT_APP_LOGIN'`, audit.OutcomeSuccess, audit.OutcomeFailure, login.ID).Scan(&good, &bad, &leaked); err != nil || good != 3 || bad < 3 || leaked != 0 {
+	if err := e.db.Pool.QueryRow(e.ctx, `SELECT count(*) FILTER (WHERE doc->>'outcome'=$1 AND doc->'actor'->>'displayName'=$4), count(*) FILTER (WHERE doc->>'outcome'=$2 AND doc->'actor'->>'id'=$3),
+		count(*) FILTER (WHERE doc::text ~ 'synthetic|orders|bbbbbbbb') FROM "auditEvent" WHERE doc->>'action'='VAULT_APP_LOGIN'`, audit.OutcomeSuccess, audit.OutcomeFailure, login.ID, login.Name).Scan(&good, &bad, &leaked); err != nil || good != 3 || bad < 3 || leaked != 0 {
 		t.Error("audit of the logins", good, bad, leaked, err)
 	}
 	if err := e.db.Pool.QueryRow(e.ctx, `SELECT count(*) FROM vault_sessions WHERE doc::text ~ 'synthetic|bbbbbbbb'`).Scan(&leaked); err != nil || leaked != 0 {

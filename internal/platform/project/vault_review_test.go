@@ -184,7 +184,7 @@ func TestVaultReviewPostgres(t *testing.T) {
 	if got, _ := json.Marshal(view.vaultDifference); !view.Usable || string(got) != `{"lostSecrets":["shop/lost"],"changedSecrets":[{"name":"shop/db","recorded":2,"restored":1}],"unknownSecrets":["shop/unknown"],"lostKeys":[],"changedKeys":[{"name":"orders","recorded":3,"restored":2}],"unknownKeys":["stray"]}` {
 		t.Errorf("difference %s", got)
 	}
-	if want := []vaultReviewMember{{f.member.ID, "customer", true, true, true}, {"m-reader", "reader@example.invalid", true, false, false}}; !slices.Equal(view.Members, want) || !slices.Equal(view.Logins, []string{"orders"}) {
+	if want := []vaultReviewMember{{f.member.ID, "customer", true, true, true}, {"m-reader", "reader@example.invalid", true, false, false}}; !slices.Equal(view.Members, want) || !slices.Equal(view.Logins, []string{f.login.Name}) {
 		t.Errorf("members %+v, logins %v", view.Members, view.Logins)
 	}
 

@@ -218,7 +218,7 @@ func (v *vaultProvider) recordedLogin(ctx context.Context, row vaultBindingRecor
 	if len(rows) != 1 || rows[0].Kind != kind || rows[0].Scope != row || !rows[0].validKind() || !rows[0].active(time.Now()) || rows[0].Epoch != epoch {
 		return vaultLogin{}, vault.ErrDenied
 	}
-	a.event.Actor = &audit.AuditActor{Type: "VAULT_APP", ID: rows[0].ID}
+	a.event.Actor = &audit.AuditActor{Type: "VAULT_APP", ID: rows[0].ID, DisplayName: rows[0].Name}
 	a.item = rows[0].ID
 	return rows[0], nil
 }
@@ -318,6 +318,15 @@ func (s *vaultHolder) item(path string) (string, error) {
 	return slot.ID, nil
 }
 
+// Native sessions store no display name. Keep the verified subject even if the name lookup fails.
+func (h *Handler) vaultActorName(ctx context.Context, sub string) string {
+	u, err := h.users.Live(ctx, sub)
+	if err != nil || u == nil {
+		return ""
+	}
+	return u.FullName()
+}
+
 // withNativeSession checks the record of the token, then the current login or
 // the current rights of the person. Everything but a login goes through here.
 // An action of the console needs its own right, any other one the right to read.
@@ -340,7 +349,8 @@ func (h *Handler) withNativeSession(ctx context.Context, installation, namespace
 			if err := h.checkHumanSession(c, s.session, row, epoch, right); err != nil {
 				return err
 			}
-			a.event.Actor = &audit.AuditActor{Type: audit.ActorUser, ID: s.session.Human.Subject}
+			sub := s.session.Human.Subject
+			a.event.Actor = &audit.AuditActor{Type: audit.ActorUser, ID: sub, DisplayName: h.vaultActorName(c, sub)}
 			if err := use(c, &s); err != nil {
 				return err
 			}
@@ -350,7 +360,7 @@ func (h *Handler) withNativeSession(ctx context.Context, installation, namespace
 		if found, err := v.db.C(vaultLoginTable).Get(c, s.session.LoginID, l); err != nil || !found || !l.matches(row, quota) || l.Epoch != epoch || !s.session.allows(*l, time.Now()) {
 			return vault.ErrDenied
 		}
-		a.event.Actor = &audit.AuditActor{Type: "VAULT_APP", ID: l.ID}
+		a.event.Actor = &audit.AuditActor{Type: "VAULT_APP", ID: l.ID, DisplayName: l.Name}
 		return use(c, &s)
 	})
 	if err == nil && !expiry.After(time.Now()) {

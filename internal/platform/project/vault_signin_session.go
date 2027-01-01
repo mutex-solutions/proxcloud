@@ -49,6 +49,7 @@ func (h *Handler) VaultNativeSignInFinish(ctx context.Context, installation, nam
 		if err != nil {
 			return err
 		}
+		a.event.Actor.DisplayName = h.vaultActorName(c, grant.Subject)
 		a.item, a.appSession = session.PublicID, &session
 		return nil
 	})

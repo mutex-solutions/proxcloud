@@ -232,6 +232,14 @@ func TestPostgresOptionsWriteNothingWhenUnsafe(t *testing.T) {
 	}
 }
 
+func initPullFailure(name string) map[string]any {
+	waiting := func(container, reason string) []any {
+		return []any{map[string]any{"name": container, "state": map[string]any{"waiting": map[string]any{"reason": reason}}}}
+	}
+	return map[string]any{"phase": "Pending", "initContainerStatuses": waiting(name, "ImagePullBackOff"),
+		"containerStatuses": waiting("postgres", "PodInitializing")}
+}
+
 // An option that did not come up can be taken out while the database is not whole, but never one that something uses, and
 // without an answer of the writer only one that no sync has brought.
 func TestPostgresOptionsGoBack(t *testing.T) {
@@ -277,6 +285,10 @@ func TestPostgresOptionsGoBack(t *testing.T) {
 		"the only instance cannot get it": {change: func(api *fakeAPI, spec DatabaseSpec) {
 			single(api, spec)
 			setStatus(api, spec, 1, waiting("ErrImagePull"))
+		}},
+		"the only instance cannot get the package during bootstrap": {change: func(api *fakeAPI, spec DatabaseSpec) {
+			single(api, spec)
+			api.pods[key(NamespaceFor(spec.ProjectID), spec.ID+"-1")]["status"] = initPullFailure("bootstrap-controller")
 		}},
 		"the only instance stops each time": {change: func(api *fakeAPI, spec DatabaseSpec) {
 			single(api, spec)
@@ -360,6 +372,10 @@ func TestReplaceStuckInstances(t *testing.T) {
 	cluster["metadata"].(map[string]any)["name"] = spec.ID
 	api.crs["clusters"][key(NamespaceFor(spec.ProjectID), spec.ID)] = cluster
 	check("the package went", "del:pods/"+spec.ID+"-3@u3")
+	pod["status"] = initPullFailure("bootstrap-controller")
+	check("bootstrap could not pull the removed package", "del:pods/"+spec.ID+"-3@u3")
+	pod["status"] = initPullFailure("plugin-barman-cloud")
+	check("the backup sidecar cannot start")
 	pod["status"] = healthy
 	check("the instance runs: CloudNativePG rolls it")
 	pod["status"] = stuck
@@ -438,6 +454,16 @@ func TestPostgresOptionStates(t *testing.T) {
 			pod(api, spec)["status"] = map[string]any{"containerStatuses": []any{map[string]any{"name": "postgres", "state": map[string]any{"waiting": map[string]any{"reason": "ImagePullBackOff"}}}}}
 			return "available"
 		}, row: map[string]string{"postgis": "FAILED"}, want: each("applying")},
+		"bootstrap cannot pull the package": {change: func(_ *testing.T, api *fakeAPI, spec DatabaseSpec, _ map[string]any, _ *optionWriter, _ []Extension) string {
+			pod(api, spec)["status"] = initPullFailure("bootstrap-controller")
+			return "available"
+		}, row: map[string]string{"pg_cron": "FAILED"}, want: each("applying")},
+		"a replica join job cannot pull the package": {change: func(_ *testing.T, api *fakeAPI, spec DatabaseSpec, _ map[string]any, _ *optionWriter, _ []Extension) string {
+			job := pod(api, spec)
+			job["metadata"].(map[string]any)["labels"] = map[string]any{"cnpg.io/cluster": spec.ID, "app.kubernetes.io/instance": spec.ID, "cnpg.io/jobRole": "join"}
+			job["status"] = initPullFailure("bootstrap-controller")
+			return "available"
+		}, row: map[string]string{"pg_cron": "FAILED"}, want: each("applying")},
 		"libraries that are not loaded": {change: func(_ *testing.T, _ *fakeAPI, _ DatabaseSpec, _ map[string]any, w *optionWriter, _ []Extension) string {
 			*w = optionWriter{}
 			return "unavailable"

@@ -92,7 +92,7 @@ func vaultNativeFixture(t *testing.T) nativeFixture {
 		map[string]any{"serviceId": g.target.location, "provider": "proxmox", "region": g.target.region},
 	}}
 	member := org.Member{ID: f.MembershipID, OrganizationID: owner.Organization, Sub: "customer", Roles: []string{rbac.RoleAdmin}}
-	login := vaultLogin{ID: vaultRandomID(), Scope: scope, Epoch: appEpoch(&p), Item: items["orders/db"].ID, Path: "orders/db", Name: "orders", Creator: "actor", Credential: vaultRandomID(),
+	login := vaultLogin{ID: vaultRandomID(), Scope: scope, Epoch: appEpoch(&p), Item: items["orders/db"].ID, Path: "orders/db", Name: "checkout", Creator: "actor", Credential: vaultRandomID(),
 		State: loginActive, Role: "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa", Accessor: "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb", Days: 90, Expires: time.Now().Add(time.Hour)}
 	person := vaultSessionRow{ID: appDigest(personToken), PublicID: vaultRandomID(), Kind: vaultHumanSession, Scope: scope, Accessor: "person-accessor", Expires: time.Now().Add(time.Hour),
 		Human: &vaultHuman{Subject: "customer", MembershipID: f.MembershipID, Epoch: appEpoch(&p)}}
@@ -102,7 +102,7 @@ func vaultNativeFixture(t *testing.T) nativeFixture {
 		table string
 		row   any
 	}{
-		{"vault_bindings", scope}, {"platformInstallation", pgdoc.M{"id": g.target.installation, "serviceId": g.target.location}}, {"project", p}, {"users", user.User{ID: "u", Sub: "customer"}},
+		{"vault_bindings", scope}, {"platformInstallation", pgdoc.M{"id": g.target.installation, "serviceId": g.target.location}}, {"project", p}, {"users", user.User{ID: "u", Sub: "customer", FirstName: "Sam", LastName: "Lee"}},
 		{"organization_members", member}, {vaultLoginTable, login}, {vaultSessionTable, person}, {vaultSessionTable, app},
 	} {
 		if _, err := db.C(row.table).InsertOne(ctx, row.row); err != nil {
@@ -322,8 +322,12 @@ func TestVaultNativeSessionsPostgres(t *testing.T) {
 		t.Error("revoke-self ended the login", n, err)
 	}
 	// The audit record names the holder and the item, never the path or the token.
-	if n, err := db.C("auditEvent").Count(ctx, pgdoc.M{"action": "VAULT_NATIVE_REVOKE", "outcome": audit.OutcomeSuccess, "requestInterface": "VAULT_NATIVE"}); err != nil || n != 2 {
-		t.Error("revocations without an audit record", n, err)
+	for id, name := range map[string]string{member.Sub: "Sam Lee", f.login.ID: f.login.Name} {
+		filter := pgdoc.M{"action": "VAULT_NATIVE_REVOKE", "outcome": audit.OutcomeSuccess, "requestInterface": audit.InterfaceVaultNative,
+			"actor.id": id, "actor.displayName": name}
+		if n, err := db.C("auditEvent").Count(ctx, filter); err != nil || n != 1 {
+			t.Error("revocation without a named actor", name, n, err)
+		}
 	}
 	var stored int
 	if err := db.Pool.QueryRow(ctx, `SELECT count(*) FROM "auditEvent" WHERE doc::text ~ 'orders|synthetic'`).Scan(&stored); err != nil || stored != 0 {
