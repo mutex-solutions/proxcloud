@@ -7,6 +7,7 @@ package pve
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -244,6 +245,16 @@ const (
 
 // JoinTags renders VM tags for create.
 func JoinTags(tags ...string) string { return strings.Join(tags, ";") }
+
+// SameTags compares two tag lists the way Proxmox stores them. By default (datacenter option tag-style) it sorts the tags,
+// puts them in lower case and drops duplicates, so what is read back is not the text that was sent.
+func SameTags(a, b string) bool { return slices.Equal(storedTags(a), storedTags(b)) }
+
+func storedTags(tags string) []string {
+	l := strings.FieldsFunc(strings.ToLower(tags), func(r rune) bool { return r == ';' || r == ',' || r == ' ' })
+	slices.Sort(l)
+	return slices.Compact(l)
+}
 
 // TagValue extracts "<pref><slug>" → slug from a semicolon-separated tag string.
 func TagValue(tags, pref string) string {

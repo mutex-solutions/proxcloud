@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve/pvetest"
 )
 
 // rebuildSite is a Proxmox with server 101 (boot disk, one data disk) and the image 9000. It keeps what each write did,
@@ -73,7 +75,7 @@ func newRebuildSite(t *testing.T) *rebuildSite {
 
 func (f *rebuildSite) service() *Service {
 	f.t.Helper()
-	srv := httptest.NewServer(f)
+	srv := httptest.NewServer(pvetest.StoreTags(f))
 	f.t.Cleanup(srv.Close)
 	c, err := New(Config{APIURL: srv.URL, TokenID: "t", Secret: "s"})
 	if err != nil {

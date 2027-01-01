@@ -727,7 +727,7 @@ func (x *NvidiaExecutor) template(ctx context.Context, jobID string, p NvidiaPay
 		return nil, false, err
 	}
 	switch {
-	case isTemplate(cfg) && cfg.Str("name") == p.Name() && sameTags(cfg.Str("tags"), p.Tags()):
+	case isTemplate(cfg) && cfg.Str("name") == p.Name() && pve.SameTags(cfg.Str("tags"), p.Tags()):
 		return cfg, true, nil
 	case !x.mine(cfg, jobID):
 		return nil, false, lcErr(http.StatusConflict, NvidiaMissing, fmt.Sprintf("VM %d on %s is not the template that this job made", vmid, p.Node))

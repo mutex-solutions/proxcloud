@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve/pvetest"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 )
 
@@ -256,6 +257,9 @@ func (f *fakePVE) SetVMConfig(_ context.Context, node string, vmid int, params m
 		return leftUPID(vmid), nil
 	}
 	for k, v := range params {
+		if k == "tags" {
+			v = pvetest.StoredTags(v)
+		}
 		vm.cfg[k] = v
 	}
 	if _, final := params["description"]; final && f.finalWaitFails {
@@ -491,7 +495,7 @@ func TestExecutorHappyPathCreatesNewTemplate(t *testing.T) {
 	// Every import lands STAGED (lifecycle): import marker + source + staged, no catalog tag at all,
 	// even though this payload still says publish=true (an old payload; the field is ignored).
 	tags := vm.cfg.Str("tags")
-	if !sameTags(tags, "proxcloud;pc-src-999999999999;pc-tu-import;pc-tu-staged") {
+	if !pve.SameTags(tags, "proxcloud;pc-src-999999999999;pc-tu-import;pc-tu-staged") {
 		t.Fatalf("staged import tags: %s", tags)
 	}
 	if rows := pve.DiscoverTemplates([]pve.ClusterResource{{Type: "qemu", VMID: 9201, Node: "pve1", Template: 1, Pool: pve.TemplatePool, Tags: tags}}); len(rows) != 0 {
