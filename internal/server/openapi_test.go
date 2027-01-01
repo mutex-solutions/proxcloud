@@ -936,6 +936,12 @@ func TestOpenAPIOrgAuditRoleSSOShapes(t *testing.T) {
 		checkOpenAPISchemaShape(t, doc, tc.schema, tc.zero, tc.filled)
 	}
 
+	auditProps := openAPISchemaAt(t, doc, "AuditEvent")["properties"].(map[string]any)
+	outcomes, _ := auditProps["outcome"].(map[string]any)["enum"].([]any)
+	if !slices.Contains(outcomes, "INTENT") {
+		t.Errorf("AuditEvent.outcome: enum %v does not include INTENT", outcomes)
+	}
+
 	// SSOConfiguration mirrors the exported PutRequest fields; protocol and discoveryUrl are the required inputs.
 	ssoConfigSchema := openAPISchemaAt(t, doc, "SSOConfiguration")
 	configProps, _ := ssoConfigSchema["properties"].(map[string]any)
@@ -1144,6 +1150,12 @@ func TestOpenAPIOrgAndProjectInviteOperations(t *testing.T) {
 				}
 				if pm["in"] == "query" {
 					gotQuery = append(gotQuery, fmt.Sprint(pm["name"]))
+					if pm["name"] == "outcome" && strings.HasPrefix(tc.path, "/api/v1/organizations/{id}/audit") {
+						outcomes, _ := pm["schema"].(map[string]any)["enum"].([]any)
+						if !slices.Contains(outcomes, "INTENT") {
+							t.Errorf("%s %s: outcome query enum %v does not include INTENT", tc.method, tc.path, outcomes)
+						}
+					}
 				}
 			}
 		}

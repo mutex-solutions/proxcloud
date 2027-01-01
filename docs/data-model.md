@@ -780,20 +780,20 @@ The single per-deployment config the UI bootstraps from. The active doc has
 | `hiddenServices` | string[] | service slugs (e.g. `kubernetes`, `database`, `object-store`, `registry`) dropped from every tenant's `/init` menu; providers keep syncing |
 
 ### `auditEvent`
-The audit log; written asynchronously after a successful mutation, and after a cloud resource create that was refused or failed (`CLOUD_RESOURCE_CREATE`, outcome `FAILURE`). A Proxmox server create that answered `202` writes its `CLOUD_RESOURCE_CREATE` event when its job ends: `SUCCESS` under the vmid, or `FAILURE` with the reason. A read that hands out a credential or a download link is an event too; other reads are not. No event holds a secret, a token or the source URL of an ISO.
+The audit log; written asynchronously after a successful mutation, and after a cloud resource create that was refused or failed (`CLOUD_RESOURCE_CREATE`, outcome `FAILURE`). A Proxmox server create that answered `202` writes its `CLOUD_RESOURCE_CREATE` event when its job ends: `SUCCESS` under the vmid, or `FAILURE` with the reason. A read that hands out a credential or a download link is an event too. Vault requests, including reads, record intent and outcome synchronously. No event holds a secret, a token or the source URL of an ISO.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `_id` | string | hex id |
 | `timestamp` | time | event time |
-| `requestInterface` | string | `CLIENT_AREA` / `USER_ACCOUNT` / `ADMIN_AREA` / `SYSTEM_JOB` |
+| `requestInterface` | string | `CLIENT_AREA` / `USER_ACCOUNT` / `ADMIN_AREA` / `SYSTEM_JOB` / `VAULT_APP` / `VAULT_NATIVE` / `CSI_GATEWAY` / `LB_GATEWAY` |
 | `eventContext` | string | `ORGANIZATION` / `PROJECT` / `USER` / `PLATFORM` |
 | `action` | string | `CREATE` / `UPDATE` / `DELETE` / `ADD_MEMBER` / `REMOVE_MEMBER` / `CHANGE_ROLE` / `INVITE` / `CANCEL_DELETION` / `RUN` (an operator ran a job) / … |
 | `resourceType`, `resourceId`, `resourceDisplayName` | string | affected resource |
 | `changes` | array | `{field, oldValue, newValue}` diffs |
 | `actor` | object | `{type, id, displayName, role, ipAddress, userAgent}`; `role` is the operator role an operator acted with, returned by the operator's audit routes alone |
 | `organizationId`, `projectId` | string FK | scope |
-| `outcome`, `errorMessage` | string | `SUCCESS` / `FAILURE`; for a failed create `errorMessage` is what the caller was answered |
+| `outcome`, `errorMessage` | string | `SUCCESS` / `FAILURE` / `INTENT` (before a Vault operation); for a failed create `errorMessage` is what the caller was answered |
 | `internalReason` | string | why a `FAILURE` happened, in the backend's own words (addresses, paths). Returned by the operator's audit routes alone: the organization and account readers never get it (`audit.Filter.Operator`) |
 | `archived` | bool | always written |
 

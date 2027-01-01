@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -165,6 +166,73 @@ func TestAuditExportsHoldNoFormula(t *testing.T) {
 		if rows[1][6] != "'@SUM(1),2" || rows[1][7] != "'=1+1" {
 			t.Errorf("%s: %q", who, rows[1])
 		}
+	}
+}
+
+func TestOrganizationAuditIncludesNativeVault(t *testing.T) {
+	f := newAuthzFixture(t)
+	orgID := f.org("o", map[string]string{"owner": rbac.RoleOwner})
+	otherID := f.org("other", map[string]string{"owner": rbac.RoleOwner})
+	as := audit.NewService(audit.NewRepo(f.db), nil)
+	// Use the persisted interface strings to cover events written before the fix.
+	for _, event := range []struct{ requestInterface, outcome string }{
+		{"CLIENT_AREA", audit.OutcomeFailure},
+		{"VAULT_APP", audit.OutcomeFailure},
+		{"VAULT_NATIVE", audit.OutcomeFailure},
+		{"VAULT_NATIVE", "INTENT"},
+		{"ADMIN_AREA", audit.OutcomeFailure},
+		{"SYSTEM_JOB", audit.OutcomeFailure},
+		{"USER_ACCOUNT", audit.OutcomeFailure},
+	} {
+		for _, id := range []string{orgID, otherID} {
+			if err := as.Log(t.Context(), audit.AuditEvent{
+				OrganizationID: id, RequestInterface: event.requestInterface, EventContext: audit.ContextProject,
+				ResourceType: "VAULT", Action: audit.ActionUpdate, Outcome: event.outcome,
+				InternalReason: "operator diagnostic",
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	all := []string{"CLIENT_AREA FAILURE", "VAULT_APP FAILURE", "VAULT_NATIVE FAILURE", "VAULT_NATIVE INTENT"}
+	intent := []string{"VAULT_NATIVE INTENT"}
+	for _, tc := range []struct {
+		endpoint string
+		want     []string
+	}{
+		{"/audit?resourceType=VAULT", all},
+		{"/audit/export?resourceType=VAULT&format=json", all},
+		{"/audit?resourceType=VAULT&outcome=INTENT", intent},
+		{"/audit/export?resourceType=VAULT&format=json&outcome=INTENT", intent},
+	} {
+		t.Run(tc.endpoint, func(t *testing.T) {
+			code, body := f.do("owner", http.MethodGet, "/organizations/"+orgID+tc.endpoint, "")
+			if code != http.StatusOK {
+				t.Fatalf("status %d, want %d", code, http.StatusOK)
+			}
+			var events []audit.AuditEvent
+			dst := any(&events)
+			if strings.HasPrefix(tc.endpoint, "/audit?") {
+				dst = &struct {
+					Data *[]audit.AuditEvent `json:"data"`
+				}{Data: &events}
+			}
+			if err := json.Unmarshal([]byte(body), dst); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, ev := range events {
+				if ev.OrganizationID != orgID || ev.InternalReason != "" {
+					t.Fatalf("event %s crossed the organization or operator visibility boundary", ev.ID)
+				}
+				got = append(got, ev.RequestInterface+" "+ev.Outcome)
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("interface/outcome pairs = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

@@ -3,6 +3,7 @@ package org
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -13,8 +14,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
-// AuditHandler serves the org-scoped audit log:
-// CLIENT_AREA events for the org, cursor-paginated, gated by organization:audit.
+// AuditHandler serves customer audit events for the organization, gated by organization:audit.
 type AuditHandler struct {
 	svc    *Service
 	policy *Policy
@@ -31,8 +31,21 @@ func (h *AuditHandler) Routes(r chi.Router) {
 	r.Get("/organizations/{id}/audit/export", h.export)
 }
 
-// export streams the org's matching CLIENT_AREA audit
-// events (capped 10000) as a CSV (UTF-8 BOM + fixed header) or JSON attachment (?format=json).
+func organizationAuditFilter(id string, q url.Values) audit.Filter {
+	return audit.Filter{
+		OrganizationID:    id,
+		RequestInterfaces: []string{audit.InterfaceClientArea, audit.InterfaceVaultApp, audit.InterfaceVaultNative},
+		ResourceType:      q.Get("resourceType"),
+		Action:            q.Get("action"),
+		Outcome:           q.Get("outcome"),
+		Search:            q.Get("search"),
+		From:              audit.ParseInstant(q.Get("from")),
+		To:                audit.ParseInstant(q.Get("to")),
+	}
+}
+
+// export streams the org's matching audit events (capped at 10000) as a CSV
+// (UTF-8 BOM + fixed header) or JSON attachment (?format=json).
 // Org-membership + organization:audit gated (same as list).
 func (h *AuditHandler) export(w http.ResponseWriter, r *http.Request) {
 	u, err := h.users.Require(r.Context(), httpx.RC(r.Context()).Sub)
@@ -49,16 +62,7 @@ func (h *AuditHandler) export(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	f := audit.Filter{
-		OrganizationID:   id,
-		RequestInterface: audit.InterfaceClientArea,
-		ResourceType:     r.URL.Query().Get("resourceType"),
-		Action:           r.URL.Query().Get("action"),
-		Outcome:          r.URL.Query().Get("outcome"),
-		Search:           r.URL.Query().Get("search"),
-		From:             audit.ParseInstant(r.URL.Query().Get("from")),
-		To:               audit.ParseInstant(r.URL.Query().Get("to")),
-	}
+	f := organizationAuditFilter(id, r.URL.Query())
 	events, err := h.audit.QueryAll(r.Context(), f, 10000)
 	if err != nil {
 		fail(w, err)
@@ -119,16 +123,7 @@ func (h *AuditHandler) list(w http.ResponseWriter, r *http.Request) {
 		fail(w, httpx.BadRequest("Cannot specify both 'after' and 'before'"))
 		return
 	}
-	f := audit.Filter{
-		OrganizationID:   id,
-		RequestInterface: audit.InterfaceClientArea,
-		ResourceType:     r.URL.Query().Get("resourceType"),
-		Action:           r.URL.Query().Get("action"),
-		Outcome:          r.URL.Query().Get("outcome"),
-		Search:           r.URL.Query().Get("search"),
-		From:             audit.ParseInstant(r.URL.Query().Get("from")),
-		To:               audit.ParseInstant(r.URL.Query().Get("to")),
-	}
+	f := organizationAuditFilter(id, r.URL.Query())
 	limit := audit.ParseLimit(r.URL.Query().Get("limit"))
 	events, next, prev, err := h.audit.Query(r.Context(), f, after, before, limit)
 	if err != nil {
