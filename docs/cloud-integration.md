@@ -452,6 +452,12 @@ Existing resources can still be managed. Database backups can still be restored 
 Leave **Sync and metering** (formerly **Services**) alone to keep reading live resources. Turning off `compute` there stops
 Proxmox inventory and metering. After 30 minutes without a verified sample, running servers stop being billed.
 
+To stop every new order at once, set the provider's **Status** to **Disabled** on the **Configuration** tab. Creates,
+restores into something new, and changes to a larger size answer `503` (`requireOffer` and its siblings in
+`internal/platform/project`; the list is in [api.md](api.md#a-provider-that-is-disabled)). What runs goes on and can be
+stopped, made smaller and deleted. Functions [stop](managed-functions.md). The sync
+skips a provider that is DISABLED and takes no usage samples: see [billing.md](billing.md) for what is charged meanwhile.
+
 ### Per-service toggles and the customer portal
 
 `config.services` is a nested map of `slug → { region → bool }`. It drives what

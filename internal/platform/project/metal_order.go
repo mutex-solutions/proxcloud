@@ -271,6 +271,9 @@ func (h *Handler) placeBareMetal(ctx context.Context, u *user.User, proj *Projec
 	if err != nil {
 		return none, err
 	}
+	if err := requireOffer(es, ""); err != nil {
+		return none, err
+	}
 	images, err := h.bareMetalImages(ctx, proj, es)
 	if err != nil {
 		return none, err

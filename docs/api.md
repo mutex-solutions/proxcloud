@@ -543,7 +543,7 @@ minutes it answers `408` and nothing is stored.
 
 ### Bucket usage
 
-A `BUCKET` create on a provider that is `DISABLED` answers `409`; what is there can be read and deleted.
+A `BUCKET` create on a provider that is `DISABLED` answers [`503`](#a-provider-that-is-disabled); what is there can be read and deleted.
 A `BUCKET` create on a RustFS store answers `400` for a name that the S3 gateway reserves, such as `assets` or `admin`.
 If the store changes during creation, the portal also returns `409` and does not record the bucket on the new store.
 Check the bucket list before trying again.
@@ -3341,6 +3341,20 @@ changes in the audit log. An invalid body or a product of another provider retur
 | Registry | `registry` | Refuse a user or cluster token only if the project has neither images nor a current or revoked customer token on this registry. If either check fails, allow the request. Build logins keep working and do not count. |
 
 A refused order returns `403`, for example `Servers are not offered at this location.` This does not change `config.services`, the client menu or metering.
+
+### A provider that is DISABLED
+
+While the status of a provider is `DISABLED`, a request that makes or enlarges something on it answers `503` with
+`This location takes no new work now.`, whatever `config.notOffered` says. This covers:
+
+- every `POST /api/v1/project/{id}/cloud` except a `KEYPAIR`, which belongs to the account. Restores and clones into a new server or database, imports of a server, images, networks and security groups are included;
+- an order of a physical server;
+- the actions `CREATE_SNAPSHOT`, `CREATE_BACKUP`, `ATTACH_PUBLIC_NETWORK`, `ADD_SUBNET`, `RETYPE`, `EXTEND` and `RESIZE_STORAGE`, and `SET_HA` on a cluster;
+- `RESIZE`, `SCALE_REPLICAS`, `SET_NODE_GROUPS`, `RESTORE_BACKUP` and `ROLLBACK_SNAPSHOT` when they ask for more than there is now, and `SET_AUTOSCALE` and `SET_READ_ENDPOINT` of a database with `enabled` `true`. Node groups are refused while the Kubernetes provider or the Proxmox provider of the workers is `DISABLED`.
+
+Functions keep their `403`, and registry tokens their `409`. Reads, stop, start, detach, delete and a change to less
+work as before. So do requests accepted before the switch, and the controllers of clusters that run: a cluster still
+replaces a node and scales within the maximum it has. Once the status is `PUBLIC` or `PRIVATE` again, the next order is taken.
 
 ### Provider region — `/api/v1/admin/service`
 

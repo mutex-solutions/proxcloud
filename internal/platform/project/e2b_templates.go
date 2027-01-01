@@ -182,7 +182,7 @@ type templateReason struct {
 
 func (c *e2bCaller) templatesOff() *templateReason {
 	if c.es.IsDisabled() {
-		return &templateReason{"provider_disabled", sandboxDisabledMessage}
+		return &templateReason{"provider_disabled", errLocationOff.Msg}
 	}
 	if c.ss.Config().TemplateRegistry == "" {
 		return &templateReason{"templates_off", "Your operator has not switched on custom templates at this location. Built-in templates work."}

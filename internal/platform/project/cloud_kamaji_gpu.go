@@ -61,6 +61,17 @@ func (c kamajiTarget) grown(groups []kamaji.NodeGroup) []*kamaji.NodeGroup {
 	return out
 }
 
+// growsNodes reports whether groups, filled in, ask for a node group that the cluster does not have, for more nodes in one
+// than it is set to, or for larger ones.
+func (c kamajiTarget) growsNodes(groups []kamaji.NodeGroup) bool {
+	live := kamaji.GroupPlacements(c.values)
+	return slices.ContainsFunc(groups, func(g kamaji.NodeGroup) bool {
+		i := slices.IndexFunc(live, func(p kamaji.GroupPlacement) bool { return p.Name == g.Name })
+		return i < 0 || g.Most() > live[i].Limit() || g.Cores > live[i].Cores || g.MemoryMiB > live[i].MemoryMiB ||
+			live[i].DiskGiB > 0 && g.RootVolumeGiB > live[i].DiskGiB
+	})
+}
+
 // kamajiKeepGPUs fills in a node group with GPUs that the cluster has, from its live values; its image stays where the values are
 // written (applyNodeGroupImages). Only another disk is the customer's to ask for, and replaces the nodes as in every group.
 func kamajiKeepGPUs(ng *kamaji.NodeGroup, live kamaji.NodeGroup) error {

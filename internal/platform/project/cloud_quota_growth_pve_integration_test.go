@@ -232,6 +232,36 @@ func TestPVEGrowthHoldsTheQuotaWhileProxmoxWorks(t *testing.T) {
 	release()
 	empty("network")
 
+	// On a provider that is DISABLED nothing grows, whatever the quota. What takes away, stops and deletes goes on.
+	off := *es
+	off.Status = externalservice.StatusDisabled
+	if _, err := db.C("flavor").InsertOne(ctx, pgdoc.M{"_id": "huge", "slug": "huge", "name": "huge", "vcpus": 8, "ramMb": 1024, "diskGb": 10, "active": true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.C("flavor").InsertOne(ctx, pgdoc.M{"_id": "small", "slug": "small", "name": "small", "vcpus": 2, "ramMb": 1024, "diskGb": 10, "active": true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		cr   *cloud.CloudResource
+		data map[string]any
+		want int
+	}{
+		{"EXTEND", volume(), map[string]any{"size": 90}, http.StatusServiceUnavailable},
+		{"RESIZE", server, map[string]any{"flavorId": "huge"}, http.StatusServiceUnavailable},
+		{"RESIZE", server, map[string]any{"flavorId": "small"}, http.StatusOK},
+		{"STOP", server, nil, http.StatusOK},
+	} {
+		w := httptest.NewRecorder()
+		if h.pveAction(w, httptest.NewRequest(http.MethodPost, "/", nil), &user.User{Sub: "alice"}, proj, &off, c.cr, c.name, c.data); w.Code != c.want {
+			t.Errorf("%s on a DISABLED provider: %d %s, want %d", c.name, w.Code, w.Body, c.want)
+		}
+	}
+	if _, herr = h.holdPVEGrowth(ctx, proj, &off, pveQuotaDemand{Networks: 1}); herr != errLocationOff {
+		t.Errorf("a network on a DISABLED provider: %v", herr)
+	}
+	empty("DISABLED provider")
+
 	// Ten at once, for a quota with room for two of them.
 	var wg sync.WaitGroup
 	passed := make(chan func(), 10)

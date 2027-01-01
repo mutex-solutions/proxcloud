@@ -181,7 +181,7 @@ func TestConsoleTemplatesAfterSwitchOff(t *testing.T) {
 		t.Errorf("capabilities: %d %s", w.Code, w.Body)
 	}
 	for _, reason := range []*templateReason{caps.Data.BuildReason, caps.Data.ImportReason, caps.Data.SnapshotCaptureReason} {
-		if reason == nil || reason.Code != "provider_disabled" || reason.Message != sandboxDisabledMessage {
+		if reason == nil || reason.Code != "provider_disabled" || reason.Message != errLocationOff.Msg {
 			t.Errorf("disabled reason: %+v", reason)
 		}
 	}
@@ -193,7 +193,7 @@ func TestConsoleTemplatesAfterSwitchOff(t *testing.T) {
 			t.Errorf("unattached: %d %s", w.Code, w.Body)
 		}
 	}
-	if w := consoleSessionRequest(router, ctx, "owner-p", "POST", base+"/import", `{}`); w.Code != 503 || !strings.Contains(w.Body.String(), sandboxDisabledMessage) {
+	if w := consoleSessionRequest(router, ctx, "owner-p", "POST", base+"/import", `{}`); w.Code != 503 || !strings.Contains(w.Body.String(), errLocationOff.Msg) {
 		t.Errorf("import: %d %s", w.Code, w.Body)
 	}
 }

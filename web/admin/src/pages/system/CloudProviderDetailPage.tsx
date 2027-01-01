@@ -1472,6 +1472,9 @@ function ConfigurationTab({ id, provider }: TabProps) {
               <SelectItem value="DISABLED">Disabled</SelectItem>
             </SelectContent>
           </Select>
+          <p className="text-sm text-muted-foreground">
+            Disabled refuses every new order here, and every change to a larger size. What runs goes on and is billed by its last known state. Customers can still see, stop and delete it. Running functions stop. Set Public or Private to take orders again.
+          </p>
         </div>
         <Button
           // /configuration sets name and status only (the rest of the stored doc is preserved).

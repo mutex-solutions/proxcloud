@@ -161,15 +161,13 @@ func (h *Handler) checkReleaseGates(ctx context.Context, es *externalservice.Ext
 var errSandboxesUnavailable = httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable,
 	"Sandboxes are not available on this location right now. Try again later or contact your platform operator.")
 
-const sandboxDisabledMessage = "This location takes no new work now."
-
 // sandboxUsageGate is the suspension gate plus the release gates, for anything that adds usage.
 func (h *Handler) sandboxUsageGate(ctx context.Context, proj *Project, es *externalservice.ExternalService) error {
 	if err := h.sandboxBillingGate(ctx, proj); err != nil {
 		return err
 	}
 	if es.IsDisabled() { // an operator switched the provider off: what runs may finish, nothing new starts
-		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, sandboxDisabledMessage)
+		return errLocationOff
 	}
 	if err := h.sandboxReleaseGate(ctx, es); err != nil {
 		slog.Error("sandbox: release gates do not hold, usage refused", "service", es.ID, "project", proj.ID, "err", err)

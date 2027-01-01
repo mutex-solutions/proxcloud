@@ -266,10 +266,13 @@ func (h *Handler) holdPVEQuota(ctx context.Context, proj *Project, es *externals
 // holdPVEGrowth is the quota gate of a request that grows what the project has: it checks d and holds it in one step, or
 // requests sent together would each see the usage from before the others. Call release as soon as the rows that count d
 // are written, and on every other way out; a second call does nothing. What d takes away is not held: the rows give it
-// back once it is gone.
+// back once it is gone. Nothing grows on a provider that is DISABLED, whatever the quota.
 // ponytail: a request that runs longer than pveReservationTTL (a restore of many disks) is not held for the rest of it.
 func (h *Handler) holdPVEGrowth(ctx context.Context, proj *Project, es *externalservice.ExternalService, d pveQuotaDemand) (release func(), herr *httpx.HTTPError) {
 	d = pveMissing(d, pveQuotaDemand{})
+	if es.IsDisabled() && d != (pveQuotaDemand{}) {
+		return nil, errLocationOff
+	}
 	if !pveQuotaAsks(pveQuotaLimits(proj, es), d) {
 		return func() {}, nil
 	}

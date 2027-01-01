@@ -344,6 +344,16 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 		}
 	}
 
+	if es.IsDisabled() {
+		if more, err := dbaasOrdersMore(r.Context(), ds, cr.ExternalID, action, data); err != nil {
+			h.fail(w, err)
+			return true
+		} else if more {
+			h.fail(w, errLocationOff)
+			return true
+		}
+	}
+
 	cfg := ds.Config()
 	switch action {
 	case "RESIZE":
@@ -1087,6 +1097,33 @@ func (h *Handler) dbaasLiveEngine(ctx context.Context, ds *dbaas.Service, dbID s
 		return "", fmt.Errorf("dbaas: database %s carries no engine", dbID)
 	}
 	return engine, nil
+}
+
+// dbaasOrdersMore reports whether an action makes something new for a database or enlarges it, by its live values: nothing
+// syncs the row of a provider that is DISABLED.
+func dbaasOrdersMore(ctx context.Context, ds *dbaas.Service, dbID, action string, data map[string]any) (more bool, err error) {
+	switch action {
+	case "RESIZE_STORAGE", "CREATE_BACKUP": // a volume only grows
+		return true, nil
+	case "SET_AUTOSCALE", "SET_READ_ENDPOINT":
+		return data["enabled"] == true, nil
+	case "RESIZE", "SCALE_REPLICAS":
+	default:
+		return false, nil
+	}
+	err = ds.PatchDatabaseValues(ctx, dbID, func(values map[string]any) error {
+		if action == "SCALE_REPLICAS" {
+			more = dbaasWhole(data["replicas"]) > intAny(values["instances"])
+		} else {
+			res, _ := values["resources"].(map[string]any)
+			more = dbaasWhole(data["cpu"]) > intAny(res["cpu"]) || dbaasWhole(data["memoryGiB"]) > intAny(res["memoryGi"])
+		}
+		return errDbaasReadOnly
+	})
+	if err == errDbaasReadOnly {
+		err = nil
+	}
+	return more, err
 }
 
 // errDbaasReadOnly aborts a PatchDatabaseApp walk that only wanted to read.

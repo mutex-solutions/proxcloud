@@ -111,7 +111,7 @@ func errNotAttached(id string) error {
 // tenantWriteService builds the bucket WriteService for a ceph-s3 provider — the
 // only kind that still writes through this seam (proxmox/kamaji/dbaas fork before
 // reaching it).
-func (h *Handler) tenantWriteService(ctx context.Context, w http.ResponseWriter, p *Project, svcID string, create bool) (*providers.WriteService, string, bool) {
+func (h *Handler) tenantWriteService(ctx context.Context, w http.ResponseWriter, p *Project, svcID string) (*providers.WriteService, string, bool) {
 	es, err := h.esSvc.Get(ctx, svcID)
 	if err != nil || es == nil {
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "cloud service not available")
@@ -123,11 +123,6 @@ func (h *Handler) tenantWriteService(ctx context.Context, w http.ResponseWriter,
 	}
 	if !es.IsObjectStore() {
 		h.fail(w, httpx.BadRequest("Resource writes are not supported on this provider"))
-		return nil, "", false
-	}
-	// The provider is off, or a run is about to delete the store: what is there can be read and deleted, and nothing is added.
-	if create && es.IsDisabled() {
-		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "Object storage is switched off at this location, so no bucket can be created there"))
 		return nil, "", false
 	}
 	cc, err := h.cephClientForProject(ctx, es, p, region)
@@ -645,11 +640,41 @@ var offerLabels = map[string]string{
 	externalservice.OfferKubernetesGPUs: "New node groups with GPUs, and more nodes for one that is there,",
 }
 
+// errLocationOff is the answer to whatever makes or enlarges something on a provider that the operator has set to DISABLED.
+var errLocationOff = httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "This location takes no new work now.")
+
+// requireOffer refuses a new resource on a provider that is DISABLED, whatever its product ("" for one that has no switch
+// of its own), and a product that the operator does not offer there. What runs, reads, deletes, and the work and the
+// clusters' controllers that were there before do not ask it.
 func requireOffer(es *externalservice.ExternalService, service string) error {
+	if es != nil && es.IsDisabled() {
+		return errLocationOff
+	}
 	if service == "" || es != nil && es.Offered(service) {
 		return nil
 	}
 	return httpx.Forbidden(offerLabels[service] + " are not offered at this location.")
+}
+
+// ordersMore names the actions that make something new on the provider of a resource that is there. Those that ask for an
+// amount are judged where the amount is known: holdPVEGrowth, kamajiHydrateGroups and dbaasOrdersMore.
+func ordersMore(resourceType, action string, data map[string]any) bool {
+	if action == "INVOKEACTION" {
+		action = strings.ToUpper(strAny(data["action"]))
+	}
+	switch resourceType {
+	case cloud.TypeServer:
+		return action == "CREATE_SNAPSHOT" || action == "CREATE_BACKUP" || action == "ATTACH_PUBLIC_NETWORK"
+	case cloud.TypeVolume:
+		return action == "RETYPE" // the disk is written anew on another storage
+	case cloud.TypeNetwork:
+		return action == "ADD_SUBNET"
+	case cloud.TypeShare:
+		return action == "EXTEND"
+	case cloud.TypeKubernetesCluster:
+		return action == "SET_HA"
+	}
+	return false
 }
 
 func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
@@ -777,9 +802,12 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// dbaasSpecFromData and checkRestore validate the source before any write.
-	if req.Type != cloud.TypeDatabaseCluster || req.Data["restoreFrom"] == nil {
-		if err := requireOffer(es, createOffer[req.Type]); err != nil {
+	service := createOffer[req.Type]
+	if req.Type == cloud.TypeDatabaseCluster && req.Data["restoreFrom"] != nil {
+		service = "" // dbaasSpecFromData and checkRestore validate the source before any write
+	}
+	if req.Type != cloud.TypeKeypair { // an SSH key is the account's, and nothing of it is on the provider
+		if err := requireOffer(es, service); err != nil {
 			h.fail(w, err)
 			return
 		}
@@ -805,7 +833,7 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 		h.pveCreate(w, r, u, proj, es, req.Type, req.Data)
 		return
 	}
-	ws, region, ok := h.tenantWriteService(r.Context(), w, proj, svcID, true)
+	ws, region, ok := h.tenantWriteService(r.Context(), w, proj, svcID)
 	if !ok {
 		return
 	}
@@ -1090,7 +1118,7 @@ func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 			httpx.Accepted(w)
 			return
 		}
-		ws, _, ok := h.tenantWriteService(r.Context(), w, proj, svcID, false)
+		ws, _, ok := h.tenantWriteService(r.Context(), w, proj, svcID)
 		if !ok {
 			return
 		}
@@ -1358,6 +1386,13 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 	if proj.IsDisabled() && !allowedWhileDisabled(req.Action, req.Data) {
 		h.fail(w, errProjectDisabled(proj))
 		return
+	}
+	if ordersMore(cr.Type, req.Action, req.Data) {
+		// A provider that cannot be read is answered below, as for every action.
+		if es, err := h.esSvc.Get(r.Context(), svcID); err == nil && es.IsDisabled() {
+			h.fail(w, errLocationOff)
+			return
+		}
 	}
 
 	// ceph-s3 bucket configuration + per-key grants (GET_SETTINGS, SET_VERSIONING, SET_QUOTA, …).

@@ -16,6 +16,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/ironic"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -323,6 +324,16 @@ func TestBareMetalOrderTakesAllOrNothing(t *testing.T) {
 	order := func(want int, why string) {
 		f.t.Helper()
 		f.refused(want, why, "owner", "POST", "p/baremetal", orderBody, "k")
+	}
+
+	for _, status := range []string{externalservice.StatusDisabled, externalservice.StatusPublic} {
+		if ok, err := f.db.C("externalService").SetByID(f.ctx, "pve-1", pgdoc.M{"status": status}, nil); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		if status == externalservice.StatusDisabled {
+			order(503, "This location takes no new work now.")
+			f.nothingTaken("location off")
+		}
 	}
 
 	f.exec(`INSERT INTO "pvePublicIp" (id,doc) SELECT 'pve-1/v1/10.2.3.'||n, jsonb_build_object('serviceId','pve-1','networkId','v1','ip','10.2.3.'||n,'fill',true) FROM generate_series(2,254) n WHERE n<>50`)
