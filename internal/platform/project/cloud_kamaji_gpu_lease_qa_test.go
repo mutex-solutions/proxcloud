@@ -30,7 +30,7 @@ import (
 // Start a disposable PostgreSQL (trust authentication, TCP disabled) and point
 // KAMAJI_GPU_LEASE_TEST_SOCKET to its socket file, e.g. /tmp/lease-test/.s.PGSQL.5432.
 // The fixture never reads an application DSN and creates its own schema.
-func kamajiGroupsLeaseDB(t *testing.T) *pgdoc.DB {
+func leaseTestSocket(t *testing.T) (dir, port string) {
 	t.Helper()
 	socket := os.Getenv("KAMAJI_GPU_LEASE_TEST_SOCKET")
 	if socket == "" {
@@ -43,8 +43,14 @@ func kamajiGroupsLeaseDB(t *testing.T) *pgdoc.DB {
 	if fi, err := os.Lstat(socket); err != nil || fi.Mode()&os.ModeSocket == 0 {
 		t.Fatalf("missing disposable Unix socket at %s: %v", socket, err)
 	}
+	return filepath.Dir(socket), port
+}
+
+func kamajiGroupsLeaseDB(t *testing.T) *pgdoc.DB {
+	t.Helper()
+	dir, port := leaseTestSocket(t)
 	u := url.URL{Scheme: "postgres", Path: "/postgres", User: url.User("postgres")}
-	q := url.Values{"host": {filepath.Dir(socket)}, "port": {port}, "sslmode": {"disable"}}
+	q := url.Values{"host": {dir}, "port": {port}, "sslmode": {"disable"}}
 	u.RawQuery = q.Encode()
 	admin, err := pgx.Connect(t.Context(), u.String())
 	if err != nil {

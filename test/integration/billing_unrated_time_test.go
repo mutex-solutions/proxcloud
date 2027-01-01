@@ -533,3 +533,18 @@ func TestChargeHonoursTheConfiguredTimeUnitLimit(t *testing.T) {
 		})
 	}
 }
+
+// A project whose suspension has not reached it yet is still ENABLED. Its profile is not rated, and neither is the project.
+func TestEnabledProjectOfASuspendedProfileIsNotCharged(t *testing.T) {
+	f := newUnratedFixture(t, nil)
+	profile := f.profile(billing.StatusActive)
+	f.project(profile, project.StatusEnabled, oct(10, 8, 0))
+	f.hourly(oct(10, 9, 0))
+	f.wantBilled("an hour up", profile, oct(10, 0, 0), "1")
+	f.set("billingProfile", profile, pgdoc.M{"status": billing.StatusSuspended})
+	f.hourly(oct(10, 10, 0), oct(10, 11, 0))
+	f.wantBilled("two hours suspended", profile, oct(10, 0, 0), "1")
+	f.set("billingProfile", profile, pgdoc.M{"status": billing.StatusActive})
+	f.hourly(oct(10, 12, 0))
+	f.wantBilled("an hour after it", profile, oct(10, 0, 0), "2")
+}

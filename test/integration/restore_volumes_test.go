@@ -830,3 +830,17 @@ func TestRestoreAfterAFailedOneOfVolumesWithAUID(t *testing.T) {
 		})
 	}
 }
+
+// A disk of a tenant's Kubernetes cluster is its PersistentVolume's: no action of the portal may detach, grow or move it.
+func TestActionsLeaveADiskOfAClusterAlone(t *testing.T) {
+	vm, labels := disksOf("scsi0", rootDisk, "root", "scsi1", oneDisk, "alpha")
+	s := newRestoreSite(t, vm, labels)
+	if _, err := s.repo.DB().C("cloudResource").SetByID(t.Context(), s.ids["alpha"], pgdoc.M{"data.volume.k8sCluster": "pc-c-1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{`{"action":"DETACH","data":{}}`, `{"action":"EXTEND","data":{"size":20}}`, `{"action":"RETYPE","data":{"newType":"bulk"}}`, `{"action":"ATTACH","data":{"serverId":"101"}}`} {
+		if code, got := s.post("/cloud/"+s.ids["alpha"]+"/action", body); code != http.StatusConflict || !strings.Contains(got, "belongs to Kubernetes cluster pc-c-1") {
+			t.Errorf("%s: %d %s", body, code, got)
+		}
+	}
+}

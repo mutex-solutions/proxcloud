@@ -298,3 +298,37 @@ func TestCardInItsExpiryMonth(t *testing.T) {
 		t.Fatalf("stored card: %+v %v", card, err)
 	}
 }
+
+// The bank returned the first refund and the operator refunded again. A pass that had read the deposit before that brings the
+// answer about the first one: it says nothing about the second.
+func TestAnswerAboutAnEarlierRefundChangesNothing(t *testing.T) {
+	ctx := context.Background()
+	f := newRefundFixture(t)
+	f.gw.status = "pending"
+	if _, err := f.svc.RefundFunds(ctx, f.txn); err != nil {
+		t.Fatal(err)
+	}
+	first, err := f.repo.AccountCreditTransactionByID(ctx, f.txn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.gw.status = "failed"
+	again, err := f.repo.AccountCreditTransactionByID(ctx, f.txn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.ReconcileRefund(ctx, again); err != nil {
+		t.Fatal(err)
+	}
+	f.want("the first refund failed", "SUCCESS", "FAILED", "25", "refund_failed")
+	f.gw.status = "pending"
+	if _, err := f.svc.RefundFunds(ctx, f.txn); err != nil {
+		t.Fatal(err)
+	}
+	f.want("refunded again", "REFUNDED", "PENDING", "0", "refund_failed")
+	f.gw.status = "failed"
+	if err := f.svc.ReconcileRefund(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	f.want("the late answer about the first", "REFUNDED", "PENDING", "0", "refund_failed")
+}

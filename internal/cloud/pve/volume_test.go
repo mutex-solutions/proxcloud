@@ -345,6 +345,11 @@ func TestDeleteVolumeStillInSnapshot(t *testing.T) {
 	if err := s.DeleteVolume(context.Background(), "p1", 101, "local-zfs:vm-101-disk-1"); !errors.As(err, &ce) {
 		t.Fatalf("err = %v, want ConflictError", err)
 	}
+	// A task that ends well and leaves the entry has not deleted the volume either.
+	s = volCluster(t, cfgLocalUnused, map[string][]url.Values{"pinned": nil})
+	if err := s.DeleteVolume(context.Background(), "p1", 101, "local-zfs:vm-101-disk-1"); !errors.As(err, &ce) {
+		t.Fatalf("the volume is still there, the delete answered %v", err)
+	}
 }
 
 // A status read that fails in passing mid-move (seen on the lab: a 502 from the node that proxies the question) is

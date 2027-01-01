@@ -62,13 +62,14 @@ func TestMemberCannotLiftSuspension(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	do := func(method, path string) int {
+	doAs := func(sub, method, path string) int {
 		req := httptest.NewRequest(method, path, nil)
 		req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: sub}))
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 		return w.Code
 	}
+	do := func(method, path string) int { return doAs(sub, method, path) }
 	status := func() string {
 		p, err := repo.FindByID(ctx, "p1")
 		if err != nil || p == nil {
@@ -105,6 +106,25 @@ func TestMemberCannotLiftSuspension(t *testing.T) {
 			}
 		})
 	}
+
+	// A member sees the project and works in it, and may not end it.
+	t.Run("a member may not delete", func(t *testing.T) {
+		mustInsert(t, db, "users", pgdoc.M{"sub": "member-sub", "email": "m@example.org"})
+		mustInsert(t, db, "organization_members", pgdoc.M{"organizationId": "o1", "sub": "member-sub", "roles": []string{"MEMBER"}})
+		for _, path := range []string{"/project/p1", "/project/p1/now"} {
+			seed(project.StatusEnabled)
+			if _, err := db.C("project").SetByID(ctx, "p1", pgdoc.M{"memberships": []pgdoc.M{
+				{"sub": sub, "role": project.RoleOwner}, {"sub": "member-sub", "role": project.RoleMember}}}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if code := doAs("member-sub", http.MethodGet, "/project/p1"); code != http.StatusOK {
+				t.Fatalf("the member does not see the project: %d", code)
+			}
+			if code := doAs("member-sub", http.MethodDelete, path); code != http.StatusForbidden || status() != project.StatusEnabled {
+				t.Errorf("DELETE %s as a member: %d, the project is %s", path, code, status())
+			}
+		}
+	})
 
 	t.Run("schedule then cancel keeps DISABLED", func(t *testing.T) {
 		seed(project.StatusDisabled)

@@ -695,3 +695,59 @@ func TestTrafficMovedByAnOlderVersionIsBilledOnce(t *testing.T) {
 		})
 	}
 }
+
+// A pass that was due before a move runs after it. The traffic of the month is a total that no hour bounds, so the profile
+// joined must get nothing from a pass of that time.
+func TestPassFromBeforeAMoveChargesTheProfileJoinedNothing(t *testing.T) {
+	f := newUnratedFixture(t, nil)
+	a, b := f.profile(billing.StatusActive), f.profile(billing.StatusActive)
+	id := f.project(a, project.StatusEnabled, oct(10, 8, 0))
+	total := f.trafficServer(id, oct(1, 0, 0))
+	total("1")
+	f.hourly(oct(10, 9, 0))
+	f.moveTo(id, b, oct(10, 10, 20))
+	total("3")
+	f.hourly(oct(10, 10, 0))
+	f.wantTraffic("the late pass", map[string]string{a: "1", b: "0"})
+	f.hourly(oct(10, 11, 0))
+	f.wantTraffic("the next pass", map[string]string{a: "1", b: "2"})
+}
+
+// A move takes the locks of both profiles in one order whoever pays before it: a move there and a move back at the same time
+// then wait for each other and never both hold one. While the first lock is taken, the move holds nothing else.
+func TestMoveTakesTheLocksOfItsProfilesInOrder(t *testing.T) {
+	f := newUnratedFixture(t, nil)
+	first, second := f.profile(billing.StatusActive), f.profile(billing.StatusActive)
+	if first > second {
+		first, second = second, first
+	}
+	id := f.project(second, project.StatusEnabled, oct(10, 8, 0))
+	f.hourly(oct(10, 9, 0))
+	f.now = oct(10, 9, 20)
+	moved := make(chan error, 1)
+	if err := f.db.WithTx(t.Context(), func(ctx context.Context) error {
+		if err := f.db.LockXact(ctx, pricing.ProfileLockKey(first)); err != nil {
+			return err
+		}
+		go func() {
+			moved <- f.driver.MoveProject(context.Background(), id, func(ctx context.Context) error {
+				_, err := f.db.C("project").SetByID(ctx, id, pgdoc.M{"billingProfileId": first}, nil)
+				return err
+			})
+		}()
+		if err := untilOneWaits(f.db, func() bool { return len(moved) > 0 }); err != nil {
+			return err
+		}
+		if free, err := f.db.TryLockXact(ctx, pricing.ProfileLockKey(second)); err != nil || !free {
+			t.Errorf("the move waits for one profile and holds the other: %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-moved; err != nil {
+		t.Fatal(err)
+	}
+	f.wantBilled("the profile left", second, oct(10, 0, 0), "2")
+	f.wantBilled("the profile joined", first, oct(10, 0, 0), "0")
+}

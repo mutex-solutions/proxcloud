@@ -238,3 +238,14 @@ func TestResizeServerGrowthRefusesBeforePowerOrConfig(t *testing.T) {
 		})
 	}
 }
+
+// Proxmox cannot shrink a disk: a size that is not larger than the live one is refused before anything is asked of it.
+func TestVolumeGrowthMustGrow(t *testing.T) {
+	_, c := fakePVE(t, fakeRoutes{})
+	s := &Service{C: c, PoolPrefix: "tp-"}
+	for _, target := range []int64{9, 10} {
+		if err := s.checkVolumeGrowth(t.Context(), &ClusterResource{Node: "pve1", VMID: 101}, VMDisk{}, 10, target, 10); err == nil || !strings.Contains(err.Error(), "must be larger") {
+			t.Errorf("10 to %d: %v", target, err)
+		}
+	}
+}

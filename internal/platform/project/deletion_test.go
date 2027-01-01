@@ -453,3 +453,87 @@ func (*teardownKube) ListApplications(context.Context, string, string) ([]map[st
 func (*teardownKube) GetNamespace(context.Context, string) (map[string]any, error) {
 	return nil, nil
 }
+
+// The last interval is charged from the rows that the teardown removes: while the charge fails, nothing may be torn down.
+func TestDeletionWaitsForItsFinalCharge(t *testing.T) {
+	ctx, repo := t.Context(), NewRepo(kamajiGroupsLeaseDB(t))
+	insertDueProject(t, repo, "p")
+	torn, chargeErr := 0, errors.New("database away")
+	job := NewDeletionJob(repo, resourceDeleterFunc(func(context.Context, string) error { torn++; return nil }), nil)
+	job.SetFinalCharger(func(context.Context, *Project) error { return chargeErr })
+	if n, err := job.ExecuteAll(ctx); n != 0 || err != nil || torn != 0 {
+		t.Fatalf("went on without the final charge: deleted %d, torn down %d, %v", n, torn, err)
+	}
+	if p, err := repo.FindByID(ctx, "p"); err != nil || p == nil || p.Status != StatusDeleteInProgress {
+		t.Fatalf("the project is not kept for the next sweep: %+v %v", p, err)
+	}
+	chargeErr = nil
+	if n, err := job.ExecuteAll(ctx); n != 1 || err != nil || torn != 1 {
+		t.Fatalf("the next sweep: deleted %d, torn down %d, %v", n, torn, err)
+	}
+}
+
+// The sweep read the project as due. A deletion cancelled and scheduled again meanwhile has its own days of grace.
+func TestSweepLeavesAProjectThatIsNotDueAnyMore(t *testing.T) {
+	ctx, repo := t.Context(), NewRepo(kamajiGroupsLeaseDB(t))
+	due, later := time.Now().UTC().Add(-2*deletionGrace).Truncate(time.Second), time.Now().UTC().Truncate(time.Second)
+	torn := 0
+	job := NewDeletionJob(repo, resourceDeleterFunc(func(context.Context, string) error { torn++; return nil }), nil)
+	for name, now := range map[string]pgdoc.M{
+		"cancelled":               {"status": StatusEnabled, "scheduledForDeletionAt": nil},
+		"cancelled and disabled":  {"status": StatusDisabled, "scheduledForDeletionAt": nil},
+		"cancelled and scheduled": {"status": StatusScheduledForDeletion, "scheduledForDeletionAt": later},
+	} {
+		if _, err := repo.Insert(ctx, &Project{ID: name, Status: StatusScheduledForDeletion, ScheduledForDeletionAt: &due}); err != nil {
+			t.Fatal(err)
+		}
+		read, err := repo.FindByID(ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := repo.col.SetByID(ctx, name, now, nil); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		if job.deleteProject(ctx, read) || torn != 0 {
+			t.Errorf("%s: torn down %d times", name, torn)
+		}
+		if p, err := repo.FindByID(ctx, name); err != nil || p == nil || p.Status != now["status"] {
+			t.Errorf("%s: left as %+v %v", name, p, err)
+		}
+	}
+}
+
+// Both can begin after a deletion was scheduled, so the sweep and the removal of the document ask again.
+func TestDeletionWaitsForMigrationsAndMetal(t *testing.T) {
+	ctx, db := t.Context(), kamajiGroupsLeaseDB(t)
+	repo := NewRepo(db)
+	insertDueProject(t, repo, "p")
+	torn, lease := 0, ""
+	repo.SetMetalBlockingLease(func(context.Context, string) (string, error) { return lease, nil })
+	job := NewDeletionJob(repo, resourceDeleterFunc(func(context.Context, string) error { torn++; return nil }), nil)
+	held := func(what string) {
+		t.Helper()
+		if n, err := job.ExecuteAll(ctx); n != 0 || err != nil || torn != 0 {
+			t.Errorf("%s: deleted %d, torn down %d, %v", what, n, torn, err)
+		}
+	}
+	if err := db.C("pveMigration").Upsert(ctx, "m", pgdoc.M{"projectId": "p", "state": "ready"}); err != nil {
+		t.Fatal(err)
+	}
+	held("open migration")
+	if err := db.C("pveMigration").Upsert(ctx, "m", pgdoc.M{"projectId": "p", "state": "live"}); err != nil {
+		t.Fatal(err)
+	}
+	lease = "ml-1"
+	held("metal lease")
+	if err := repo.Delete(ctx, "p"); err == nil {
+		t.Error("the document went under a metal lease")
+	}
+	if p, err := repo.FindByID(ctx, "p"); err != nil || p == nil {
+		t.Fatal("the project is gone", err)
+	}
+	lease = ""
+	if n, err := job.ExecuteAll(ctx); n != 1 || err != nil || torn != 1 {
+		t.Errorf("nothing holds it: deleted %d, torn down %d, %v", n, torn, err)
+	}
+}

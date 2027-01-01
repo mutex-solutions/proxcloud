@@ -1244,3 +1244,60 @@ func TestNetworkDetailReadsTheLiveZone(t *testing.T) {
 		}
 	}
 }
+
+// A project's DROPs of the gateways it may not reach are replaced, never lifted: the new ones stand before an old one goes.
+// An ACCEPT that names a subnet the project gave up goes before anything else.
+func TestProjectIsolationIsReplacedWithoutAGap(t *testing.T) {
+	const pool, kept, added, freed = "10.100.0.0/16", "10.100.1.0/24", "10.100.0.0/24", "10.100.7.0/24"
+	comment := isolationComment + ":p1"
+	old := append(projectIsolationRules("p1", []string{kept}),
+		FirewallRule{Type: "in", Action: "DROP", Source: kept, Dest: "192.0.2.0/24", Enable: 1, Comment: comment},
+		FirewallRule{Type: "forward", Action: "ACCEPT", Source: kept + "," + freed, Dest: kept + "," + freed, Enable: 1, Comment: comment})
+	var done []string
+	rules := slices.Clone(old)
+	routes := fakeRoutes{
+		"GET /api2/json/cluster/firewall/rules": func(w http.ResponseWriter, _ *http.Request) {
+			for i := range rules {
+				rules[i].Pos = i
+			}
+			json.NewEncoder(w).Encode(map[string]any{"data": rules})
+		},
+		"POST /api2/json/cluster/firewall/rules": func(w http.ResponseWriter, r *http.Request) {
+			r.ParseForm()
+			done = append(done, "add")
+			rules = append([]FirewallRule{{Type: r.PostForm.Get("type"), Action: r.PostForm.Get("action"), Source: r.PostForm.Get("source"),
+				Dest: r.PostForm.Get("dest"), Comment: r.PostForm.Get("comment"), Proto: r.PostForm.Get("proto"), DPort: r.PostForm.Get("dport"), Enable: 1}}, rules...)
+			fmt.Fprint(w, `{"data":null}`)
+		},
+	}
+	for pos := range 50 {
+		routes["DELETE /api2/json/cluster/firewall/rules/"+strconv.Itoa(pos)] = func(w http.ResponseWriter, _ *http.Request) {
+			what := "del " + rules[pos].Action
+			if strings.Contains(rules[pos].Source, freed) {
+				what = "del freed"
+			}
+			done = append(done, what)
+			rules = slices.Delete(rules, pos, pos+1)
+			fmt.Fprint(w, `{"data":null}`)
+		}
+	}
+	_, c := fakePVE(t, routes)
+	s := &Service{C: c, ServiceID: "svc", PoolPrefix: "pc-"}
+	if err := s.setProjectIsolation(t.Context(), "p1", pool, []string{added, kept}); err != nil {
+		t.Fatal(err)
+	}
+	lastAdd, drop := -1, slices.Index(done, "del DROP")
+	for i, d := range done {
+		if d == "add" {
+			lastAdd = i
+		}
+	}
+	if lastAdd < 0 || drop < lastAdd || done[0] != "del freed" {
+		t.Fatalf("order of the writes: %v", done)
+	}
+	for _, r := range rules {
+		if strings.Contains(r.Source, freed) || r.Action == "DROP" && r.Dest == "192.0.2.0/24" {
+			t.Errorf("left: %+v", r)
+		}
+	}
+}

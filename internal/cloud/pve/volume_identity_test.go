@@ -3,6 +3,7 @@ package pve
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"testing"
 	"time"
@@ -167,5 +168,22 @@ func TestVolumeUIDRecoveryAfterToggle(t *testing.T) {
 		if m.pending != nil || m.begins != 0 || m.got == nil || m.got.UID != "disk" || m.got.ExternalID != "z:vm-900-disk-0" {
 			t.Fatalf("recovery: %+v, begins %d", m.got, m.begins)
 		}
+	}
+}
+
+// The repair after a restore writes only to the VM that the restore was of: a VM made since then under the same number keeps
+// its tags. fakePVE answers every request with an error, so a write would show as another error.
+func TestRestoreRepairLeavesAnotherVMAlone(t *testing.T) {
+	_, c := fakePVE(t, fakeRoutes{})
+	s := &Service{C: c, PoolPrefix: "tp-"}
+	vm := &ClusterResource{Node: "pve1", VMID: 101, Status: "stopped"}
+	cfg := VMConfig{"smbios1": "uuid=now", "tags": tagProtected}
+	for _, expected := range []string{"", "before"} {
+		if err := s.repairRestoredVM(t.Context(), vm, cfg, expected, "", true); !errors.Is(err, cloud.ErrVolumeIdentity) {
+			t.Errorf("restore of %q, VM %q: %v", expected, vmConfigUUID(cfg), err)
+		}
+	}
+	if err := s.repairRestoredVM(t.Context(), vm, cfg, "now", "", true); err == nil || errors.Is(err, cloud.ErrVolumeIdentity) {
+		t.Errorf("the own VM was not written to: %v", err)
 	}
 }

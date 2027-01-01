@@ -1116,3 +1116,26 @@ CREATE TRIGGER refuse BEFORE UPDATE ON "accountCreditTransaction" FOR EACH ROW E
 		t.Fatalf("after the approval: %+v %v", c, err)
 	}
 }
+
+// Two requests for one bill, on two replicas: both saw no open charge and both saved theirs. The one saved later gives way.
+func TestSecondChargeForABillGivesWay(t *testing.T) {
+	ctx := context.Background()
+	f := newFollowFixture(t)
+	bill := f.bill("20", 0)
+	if err := f.db.C("collectTransaction").Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The other replica's row lands between this one's check and its own row. Ids are in order of time, so it is older.
+	if _, err := f.db.Pool.Exec(ctx, `CREATE FUNCTION other_replica() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+		INSERT INTO "collectTransaction"(id, doc) VALUES ('000000000000000000000001', NEW.doc || '{"externalId":"pi_other"}') ON CONFLICT DO NOTHING;
+		RETURN NEW; END $$;
+		CREATE TRIGGER other_replica BEFORE INSERT ON "collectTransaction" FOR EACH ROW WHEN (NEW.id <> '000000000000000000000001') EXECUTE FUNCTION other_replica()`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.collect.CollectBill(ctx, f.profile, bill, payment.CollectBillRequest{}); !errors.Is(err, payment.ErrCollectInFlight) || f.gw.charges != 0 {
+		t.Fatalf("charged beside another charge: %v, %d charges", err, f.gw.charges)
+	}
+	if pending, done := f.count("collectTransaction", pgdoc.M{"billId": bill, "status": "PENDING"}), f.count("collectTransaction", pgdoc.M{"billId": bill, "status": "CANCELLED"}); pending != 1 || done != 1 {
+		t.Fatalf("%d charges open and %d given up, want 1 and 1", pending, done)
+	}
+}

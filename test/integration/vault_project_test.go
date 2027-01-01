@@ -281,3 +281,34 @@ func TestVaultGoesWithItsPlatform(t *testing.T) {
 		t.Error("the project is still attached", p, err)
 	}
 }
+
+// The counts a deletion asks to confirm come from the inventory. One that is gone or of another namespace counts nothing,
+// and must not read as an empty Vault.
+func TestProjectWithAnUnreadableVaultInventoryIsNotDeleted(t *testing.T) {
+	db, repo, svc := vaultProjectFixture(t)
+	ctx, id := t.Context(), vaultProject+":vault"
+	refused := func(what string) {
+		t.Helper()
+		p, err := repo.FindByID(ctx, vaultProject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.ScheduleDeletion(ctx, p, false); !conflict(err) {
+			t.Errorf("%s: scheduled: %v", what, err)
+		}
+		if _, err := svc.DeleteNow(ctx, vaultProject); !conflict(err) {
+			t.Errorf("%s: deleted now: %v", what, err)
+		}
+		if p, err = repo.FindByID(ctx, vaultProject); err != nil || p.Status != project.StatusEnabled {
+			t.Fatalf("%s: the project is %+v %v", what, p, err)
+		}
+	}
+	if _, err := db.C("vault_inventory").SetByID(ctx, id, pgdoc.M{"binding.id": "other", "secrets": pgdoc.M{}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	refused("inventory of another namespace")
+	if _, err := db.C("vault_inventory").DeleteByID(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	refused("no inventory")
+}

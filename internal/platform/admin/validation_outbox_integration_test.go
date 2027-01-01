@@ -407,6 +407,10 @@ func TestValidationRouteHistoricalNoAdoptionLegacyOFFAndFailedActivationTruth(t 
 				_, _ = c.db.Pool.Exec(t.Context(), `UPDATE "billingProfileValidation" SET doc=jsonb_set(doc,'{status}','"APPROVED"') WHERE id=$1`, c.id)
 			case "legacy-off":
 				c.h.SetValidationOutbox(nil)
+				// The mail goes to an account that the approval made active, not to one that still waits for a payment method.
+				if _, e := c.db.C(billingProfileCollection).SetFieldsOne(t.Context(), pgdoc.M{"_id": c.bp}, pgdoc.M{"status": billing.StatusActive}, nil); e != nil {
+					t.Fatal(e)
+				}
 			case "durable-failed-tail":
 				c.tail.fail = true
 			}

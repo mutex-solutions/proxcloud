@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The Go jobs of test.yml: the shards of go-guest cover every real-guest test once, and go_test_report.py
+"""The Go jobs of test.yml: the shards of go-guest cover every real-guest test once and the parts of go-platform every
+integration test of the other packages once, a database test that skips fails its job, and go_test_report.py
 fails where a shard would otherwise turn green with nothing tested. What the workflows download with a tool that tries
 once goes through retry.sh.
 
@@ -42,6 +43,11 @@ def guest_files():
 def tests_in(path):
     # Fuzz tests and examples too: go test runs them by the same -run pattern, so a name without a shard runs nowhere.
     return re.findall(r"(?m)^func ((?:Test|Fuzz|Example)\w*)\(", path.read_text(encoding="utf-8"))
+
+
+def tests_in_pattern(pattern):
+    """The names of the pattern ^(TestA|TestB)$ that tagged_tests.sh prints."""
+    return re.fullmatch(r"\^\((.*)\)\$\n", pattern).group(1).split("|")
 
 
 def shards_of(name):
@@ -145,6 +151,48 @@ class GuestShardTests(unittest.TestCase):
                 if "-tags=integration " in step.get("run", "") and "./test/integration/..." in step["run"]]
         self.assertEqual(runs, ["go-integration"])
         self.assertIn("go-integration", WORKFLOW["jobs"]["test-gate"]["needs"])
+
+    def test_every_integration_test_outside_go_integration_is_in_one_part_of_go_platform(self):
+        # The names come from the files as in the job itself: a package that is in no part, or a build constraint that
+        # tagged_tests.sh does not read, would leave its tests unrun with every check green.
+        want = {}
+        for path in sorted(ROOT.glob("**/*_test.go")):
+            rel = path.relative_to(ROOT)
+            build = re.search(r"(?m)^//go:build (.+)$", path.read_text(encoding="utf-8", errors="replace"))
+            if "node_modules" in rel.parts or not build or not re.search(r"\bintegration\b", build.group(1)) \
+                    or rel.parts[:2] in (("test", "integration"), ("cmd", "api")):
+                continue
+            self.assertEqual(build.group(1), "integration", rel)
+            want.setdefault(f"./{rel.parent.as_posix()}", set()).update(set(tests_in(path)) - {"TestMain"})
+        self.assertGreaterEqual(sum(map(len, want.values())), 300, "no tagged test found: this test reads nothing")
+        job = WORKFLOW["jobs"]["go-platform"]
+        ran = {package: [] for package in want}
+        for part in job["strategy"]["matrix"]["include"]:
+            for package in part["packages"].split():
+                result = subprocess.run(["bash", str(ROOT / ".github/scripts/tagged_tests.sh"), part["pick"], part["drop"], package],
+                                        cwd=ROOT, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                ran[package] += tests_in_pattern(result.stdout)
+        for package, names in want.items():
+            self.assertEqual(sorted(ran[package]), sorted(names), f"{package}: each test runs in one part of go-platform")
+        run = next(step for step in job["steps"] if step.get("name") == "Platform integration tests (${{ matrix.part }})")
+        self.assertIn('tagged_tests.sh "$PICK" "$DROP" $PACKAGES', run["run"])
+        self.assertRegex(run["run"], r"go_test_report\.py --no-skip$")
+        self.assertIn("go-platform", WORKFLOW["jobs"]["test-gate"]["needs"])
+
+    def test_a_database_test_that_skips_fails_its_job(self):
+        # Every variable that names a test's PostgreSQL is set by a job that fails when a test that needs it skips.
+        text = (ROOT / ".github/workflows/test.yml").read_text(encoding="utf-8")
+        named = set()
+        for path in ROOT.glob("**/*_test.go"):
+            if "node_modules" not in path.relative_to(ROOT).parts:
+                named |= set(re.findall(r'Getenv\("(\w*(?:TEST_PG|TEST_POSTGRES|PG_SOCKET|TEST_SOCKET))"\)', path.read_text(encoding="utf-8")))
+        self.assertGreaterEqual(len(named), 8)
+        for name in sorted(named - {"METAL_TEST_PG"}):  # its tests take TEMPLATEUPDATES_TEST_POSTGRES too
+            self.assertRegex(text, rf"\b{name}[:=]", f"no job sets {name}")
+        for job, flag in (("go-test", "--no-skip _TEST_POSTGRES"), ("go-integration", "go_test_report.py --no-skip"),
+                          ("go-platform", "--no-skip KAMAJI_GPU_LEASE_TEST_SOCKET")):
+            self.assertRegex("\n".join(step.get("run", "") for step in WORKFLOW["jobs"][job]["steps"]), rf"(?m){re.escape(flag)}$", job)
 
     def test_every_go_test_reports_and_every_job_has_a_budget(self):
         for name, job in WORKFLOW["jobs"].items():
@@ -338,8 +386,28 @@ class ReportTests(unittest.TestCase):
                  event("skip", "TestA/sub", 0.0), event("pass", "TestA", 0.1), event("pass", elapsed=1.0)]
         code, out = run_report(lines, "--no-skip", "SOME_SOCKET")
         self.assertEqual(code, 1)
-        self.assertIn("TestA/sub skipped and asks for SOME_SOCKET", out)
+        self.assertIn("TestA/sub skipped: needs SOME_SOCKET", out)
         self.assertEqual(run_report(lines, "--no-skip", "OTHER_SOCKET")[0], 0)
+
+    def test_a_database_test_may_not_skip_for_any_reason(self):
+        # t.SkipNow() and a reason that does not name the variable: the test is known by its code and its helpers' code.
+        module = "github.com/mutex-solutions/proxcloud/"
+        for folder, test, text in (("internal/cloud/s3meter", "TestCaptureOwnersTracksNativeMovesWithoutUsageLedger", "_TEST_POSTGRES"),
+                                   ("internal/platform/project", "TestD7GuardedKeepRecovery", "KAMAJI_GPU_LEASE_TEST_SOCKET"),
+                                   ("internal/platform/project", "TestGuardedDeleteNeedsEveryDiskOnRecord", "KAMAJI_GPU_LEASE_TEST_SOCKET")):
+            for name in (test, test + "/sub"):
+                for output in ([], [event("output", name, output="    a_test.go:1: not available\n", package=module + folder)]):
+                    lines = [*output, event("skip", name, 0.0, package=module + folder), event("pass", "TestOther", 0.1)]
+                    code, out = run_report(lines, "--no-skip", text)
+                    self.assertEqual(code, 1, out)
+                    self.assertIn(f"{name} skipped: needs {text}", out)
+        # An optional test beside them still may, and no test may where --no-skip stands alone.
+        lines = [event("skip", "TestStripeSmoke", 0.0, package=module + "internal/platform/payment"), event("pass", "TestOther", 0.1)]
+        self.assertEqual(run_report(lines, "--no-skip", "_TEST_POSTGRES")[0], 0)
+        self.assertEqual(run_report(lines)[0], 0)
+        code, out = run_report(lines, "--no-skip")
+        self.assertEqual(code, 1)
+        self.assertIn("TestStripeSmoke skipped: no test of this job may skip", out)
 
     def test_a_test_takes_its_wall_time(self):
         # The parent of parallel subtests reports an Elapsed of about 0; its subtests ran for ten minutes.

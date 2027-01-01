@@ -19,6 +19,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/providers"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/truenas"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -695,4 +696,29 @@ func TestTeardownOfAShareUnderAnEarlierParent(t *testing.T) {
 		t.Fatalf("without the earlier dataset: %v, %d rows, reason %q", err, left, reason)
 	}
 	e.status(t, "p1", project.StatusDeleted)
+}
+
+// A NAS that does not answer at a project's end: its export may still list the project's addresses, so nothing that gives
+// them back may run. The Proxmox teardown waits for the next sweep.
+func TestTeardownKeepsAddressesWhileASharesExportIsLeft(t *testing.T) {
+	ctx := context.Background()
+	f := newShareAccessFixture(t)
+	if _, err := f.db.C("externalService").SetByID(ctx, "svc-nas", pgdoc.M{"config.apiUrl": "wss://127.0.0.1:1/api/current"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.C("project").SetByID(ctx, f.projectID, pgdoc.M{"status": project.StatusDeleteInProgress,
+		"services": []pgdoc.M{{"serviceId": "svc-nas"}, {"serviceId": "svc-pve"}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	proxmox := 0
+	f.handler.SetProxmox(func(*externalservice.ExternalService) (*pve.Service, error) {
+		proxmox++
+		return nil, errors.New("not in this test")
+	})
+	if err := f.handler.TeardownProject(ctx, f.projectID); err == nil {
+		t.Fatal("the teardown is called complete")
+	}
+	if proxmox != 0 || f.held(t) != 1 {
+		t.Fatalf("Proxmox was asked %d times and %d address rows are held, want 0 and 1", proxmox, f.held(t))
+	}
 }

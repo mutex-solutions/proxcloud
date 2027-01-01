@@ -489,3 +489,50 @@ func TestS3MonthOnADatabaseWithAnotherCollation(t *testing.T) {
 	}
 	f.seal()
 }
+
+// The rate is one the payer could know: a tariff authorized when the month had begun is refused, whoever asks.
+func TestS3PeriodNeedsATariffFromBeforeTheMonth(t *testing.T) {
+	ctx := context.Background()
+	f := newS3Fixture(t, "payer")
+	f.authorize("payer")
+	digest := f.seal()
+	authorizedAt := func(at time.Time) {
+		t.Helper()
+		if _, err := f.db.Pool.Exec(ctx, `UPDATE s3_period_tariff SET authorized_at=$1`, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, at := range []time.Time{month(time.January), month(time.January).Add(time.Hour)} {
+		authorizedAt(at)
+		if _, err := billingjob.PostS3Period(ctx, f.db, f.ledger, s3Month, digest, "payer", "s3"); err == nil || !strings.Contains(err.Error(), "backdated") {
+			t.Errorf("authorized at %s: %v", at, err)
+		}
+		f.wantTotal("payer", "10", 0)
+	}
+	authorizedAt(month(time.January).Add(-time.Second))
+	if _, err := billingjob.PostS3Period(ctx, f.db, f.ledger, s3Month, digest, "payer", "s3"); err != nil {
+		t.Fatal(err)
+	}
+	f.wantTotal("payer", "12", 1)
+}
+
+// A payer who is not active yet owes nothing: their period is not posted, and it is once they are.
+func TestS3PeriodIsNotPostedToANewProfile(t *testing.T) {
+	ctx := context.Background()
+	f := newS3Fixture(t, "payer")
+	f.authorize("payer")
+	digest := f.seal()
+	for _, c := range []struct {
+		status string
+		total  string
+		items  int
+	}{{billing.StatusNew, "10", 0}, {billing.StatusActive, "12", 1}} {
+		if _, err := f.db.C("billingProfile").SetByID(ctx, "payer", pgdoc.M{"status": c.status}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := billingjob.PostS3Period(ctx, f.db, f.ledger, s3Month, digest, "payer", "s3"); (err == nil) != (c.items == 1) {
+			t.Errorf("%s: %v", c.status, err)
+		}
+		f.wantTotal("payer", c.total, c.items)
+	}
+}

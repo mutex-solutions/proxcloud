@@ -19,7 +19,7 @@ import (
 func TestCaptureOwnersTracksNativeMovesWithoutUsageLedger(t *testing.T) {
 	db := s3meter.PostgresFixture(t)
 	ctx := t.Context()
-	job := billingjob.New(billingjob.Deps{DB: db, Billing: billing.NewRepo(db), Pricing: pricing.NewRepo(db), Projects: project.NewRepo(db), Orgs: org.NewRepo(db)})
+	job := billingjob.New(billingjob.Deps{DB: db, Billing: billing.NewRepo(db), Pricing: pricing.NewRepo(db), Projects: project.NewRepo(db), Orgs: org.NewRepo(db), Cloud: cloud.NewRepo(db)})
 	if err := job.Prepare(ctx); err != nil {
 		t.Fatal(err)
 	}
