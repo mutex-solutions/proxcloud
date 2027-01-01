@@ -22,6 +22,7 @@ type Hooks = {
   __mockLocations?: object[]
   __mockLB?: { serviceId: string; converged?: boolean; ha?: boolean; pools?: unknown[] | null }
   __mockListeners?: Array<Record<string, unknown>> | null
+  __mockLBAfterSave?: { listeners?: unknown[]; pools?: unknown[] }
   __lbConfig?: { expected?: { listeners: unknown; pools: unknown }; listeners: Array<Record<string, unknown>>; pools: Array<Record<string, unknown>> }
   __mockFail?: (call: string) => number | undefined
   __mockFailMessage?: string
@@ -175,6 +176,60 @@ test("polls and retries keep the original baseline until the user reloads", asyn
   await expect(port).toHaveValue("8080")
   await expect(listener(page, 0).getByRole("listitem")).toHaveCount(2)
   await expect(page.getByRole("alert")).toHaveCount(0)
+})
+
+test("a rule goes to the listener its dialog was opened on, whatever a poll brings meanwhile", async ({ page }) => {
+  await open(page, "edit", { pending: true })
+  const replaced = [listeners[0], { port: 9090, protocol: "http", pool: "fallback" }]
+  const replace = () => page.evaluate((next) => {
+    const hooks = globalThis as Hooks
+    hooks.__mockListeners = next
+    hooks.__mockLB!.converged = true
+  }, replaced)
+  const port = listener(page, 1).getByLabel("Listener port")
+  await listener(page, 1).getByRole("button", { name: "Add rule" }).click()
+  const dialog = page.getByRole("dialog")
+  await dialog.getByLabel("Host", { exact: true }).fill("shop.example.org")
+  await pick(page, combo(dialog, "Action"), "Fixed answer")
+  await replace()
+  await expect(page.getByText("Configuration applied")).toBeVisible({ timeout: 12_000 })
+  await dialog.getByRole("button", { name: "Add rule" }).click()
+  await expect(port).toHaveValue("8080")
+  await save(page).click()
+  await expect(page.getByRole("alert")).toContainText("The load balancer configuration changed since it was read.")
+  const sent = await request(page)
+  expect(sent?.expected).toEqual({ listeners, pools })
+  expect(sent?.listeners[1]).toMatchObject({ port: 8080, rules: [{ host: "shop.example.org", action: "fixed", status: 404 }] })
+  await page.getByRole("button", { name: "Reload and discard draft" }).click()
+  await expect(port).toHaveValue("9090")
+  await expect(listener(page, 1).getByRole("listitem")).toHaveCount(0)
+  // A dialog that is closed without a change leaves no draft.
+  await listener(page, 1).getByRole("button", { name: "Add rule" }).click()
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+  await expect(save(page)).toBeDisabled()
+})
+
+test("a save reads applied in the server's form of it, and changed when another writer came in between", async ({ page }) => {
+  await open(page, "edit")
+  const answer = (after: Hooks["__mockLBAfterSave"]) => page.evaluate((x) => { (globalThis as Hooks).__mockLBAfterSave = x }, after)
+  const member = { serverId: "ext-res-server-001", port: 8081, weight: 1, stamp: "fixture-stamp", address: "192.0.2.11" }
+  await listener(page, 1).getByLabel("Allowed sources").fill("203.0.113.9/24, 198.51.100.7, 203.0.113.0/24")
+  await pool(page, 1).getByRole("spinbutton", { name: "Port", exact: true }).fill("8081")
+  await pool(page, 1).getByLabel("Weight").fill("0")
+  const kept = { port: 8080, protocol: "http", pool: "fallback", sourceRanges: ["198.51.100.7/32", "203.0.113.0/24"] }
+  const { sourceRanges: _none, ...ruled } = listeners[0]
+  await answer({ listeners: [ruled, kept], pools: [{ ...pools[0], members: null }, { ...pools[1], members: [member] }] })
+  await save(page).click()
+  await expect(save(page)).toBeDisabled() // the draft is gone: the answer is in
+  await expect(save(page)).toHaveText("Save configuration")
+  await expect(page.getByText("Configuration applied")).toBeVisible()
+  expect((await request(page))?.listeners[1].sourceRanges).toEqual(["203.0.113.9/24", "198.51.100.7", "203.0.113.0/24"])
+
+  await listener(page, 0).getByRole("button", { name: "Remove rule 3" }).click()
+  await answer({ listeners: [{ ...ruled, rules: [A] }, kept] })
+  await save(page).click()
+  await expect(page.getByText("Configuration changed since your save")).toBeVisible()
+  await expect(page.getByText("Configuration applied")).toHaveCount(0)
 })
 
 test("a closed offer permits middle and last removals but no edits or implicit cascade", async ({ page }) => {

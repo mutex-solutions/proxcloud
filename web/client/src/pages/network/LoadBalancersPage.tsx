@@ -432,7 +432,23 @@ const desiredConfig = (c: Config) => ({
   })),
   pools: (c.pools ?? []).map((p) => ({ ...p, members: (p.members ?? []).map(({ address: _address, stamp: _stamp, missing: _missing, node: _node, ...m }) => m) })),
 })
-const desiredKey = (c: Config) => hashKey([desiredConfig(c)])
+// What the server makes of the networks of a listener: an address is a /32, host bits are cleared, sorted, no repeats.
+const networkOf = (range: string) => {
+  const [address, bits = "32"] = range.split("/")
+  const size = 2 ** (32 - Number(bits))
+  const start = Math.floor(address.split(".").reduce((n, x) => n * 256 + Number(x), 0) / size) * size
+  return `${[24, 16, 8, 0].map((shift) => Math.floor(start / 2 ** shift) % 256).join(".")}/${Number(bits)}`
+}
+// The same key for a configuration as it was sent and as the server keeps it, which fills in defaults and leaves out
+// empty fields.
+const desiredKey = (c: Config) => {
+  const { listeners, pools } = desiredConfig(c)
+  const filled = {
+    listeners: listeners.map((l) => ({ ...l, protocol: listenerProtocol(l, pools), sourceRanges: [...new Set(l.sourceRanges.map(networkOf))].sort() })),
+    pools: pools.map((p) => ({ ...p, members: p.members.map((m) => ({ ...m, weight: m.weight || 1 })) })),
+  }
+  return hashKey([JSON.parse(JSON.stringify(filled, (_, v) => (!v || (Array.isArray(v) && !v.length) ? undefined : v)))])
+}
 
 // What a provider with a closed offer still accepts: an ordered subset on the same listener, or an unchanged cookie.
 function reducesPolicy({ expected, listeners, pools }: Draft) {
@@ -504,9 +520,13 @@ function LoadBalancerDetail({ pid, resourceId }: { pid: string; resourceId: stri
   const [draft, setDraft] = useState<Draft | null>(null)
   const [editError, setEditError] = useState<string>()
   const [reloading, setReloading] = useState(false)
-  const listeners = draft?.listeners ?? lb?.listeners ?? []
+  // The configuration as read when the dialog of a rule was opened. A poll behind the dialog can put another listener in
+  // its place: the rule goes to the one it was opened on, and the save then meets the newer configuration as a conflict.
+  const [opened, setOpened] = useState<Config>()
+  const read = (capability === "edit" ? opened : undefined) ?? lb
+  const listeners = draft?.listeners ?? read?.listeners ?? []
   // Normalize only the editable copy. The compare-and-save copy keeps every field and null as read.
-  const pools = draft?.pools ?? (lb?.pools ?? []).map((p) => p.members ? p : { ...p, members: [] })
+  const pools = draft?.pools ?? (read?.pools ?? []).map((p) => p.members ? p : { ...p, members: [] })
   const policy = hasPolicy(lb) || hasPolicy(draft?.expected) || hasPolicy(draft ?? undefined)
   const readOnly = !capability && policy
   const showPolicy = capability === "edit" || policy
@@ -515,10 +535,10 @@ function LoadBalancerDetail({ pid, resourceId }: { pid: string; resourceId: stri
   const [confirmReplace, setConfirmReplace] = useState(false)
   const [newCertFor, setNewCertFor] = useState<{ port: number; protocol: string } | null>(null) // the listener a new certificate is for
   const edit = (next: Partial<Pick<Draft, "listeners" | "pools">>) => {
-    if (!lb || lb.cluster || readOnly || save.isPending || reloading) return
+    if (!lb || !read || lb.cluster || readOnly || save.isPending || reloading) return
     setEditError(undefined)
     save.reset()
-    setDraft({ expected: draft?.expected ?? structuredClone(configOf(lb)), listeners, pools, ...next })
+    setDraft({ expected: draft?.expected ?? structuredClone(configOf(read)), listeners, pools, ...next })
   }
   const setPool = (i: number, patch: Partial<Pool>) => edit({ pools: pools.map((p, j) => (j === i ? { ...p, ...patch } : p)) })
   const setMember = (i: number, k: number, patch: Partial<Member>) =>
@@ -559,7 +579,7 @@ function LoadBalancerDetail({ pid, resourceId }: { pid: string; resourceId: stri
     if (targets.some((p) => p.sessionPersistence?.type === "cookie" && (p.protocol !== "http" || schemesOf(p.name, next, targets).size > 1)))
       return setEditError("A cookie pool must receive only HTTP or only HTTPS. Change its routes or remove cookie persistence first.")
     // Check against the draft's read baseline even after a cookie temporarily loses its last reference.
-    if (capability === "clear" && !reducesPolicy({ expected: draft?.expected ?? configOf(lb ?? {}), listeners: next, pools: targets }))
+    if (capability === "clear" && !reducesPolicy({ expected: draft?.expected ?? configOf(read ?? {}), listeners: next, pools: targets }))
       return setEditError("The offer is closed. Remove affected rules or cookie persistence before moving them.")
     edit({ listeners: next, pools: targets })
   }
@@ -609,11 +629,12 @@ function LoadBalancerDetail({ pid, resourceId }: { pid: string; resourceId: stri
       ...desiredConfig(config),
       expected: config.expected,
     }),
-    onSuccess: async (fresh) => {
+    onSuccess: async (fresh, sent) => {
       // A poll begun before the save can still carry the old row.
       await qc.cancelQueries({ queryKey: rowKey, exact: true })
-      const current = qc.setQueryData<CloudResource>(rowKey, fresh) ?? fresh
-      if (showPolicy || saved) setSaved(desiredKey(lbOf(current)))
+      qc.setQueryData<CloudResource>(rowKey, fresh)
+      // What was sent, not what came back: another writer may have saved in between.
+      if (showPolicy || saved) setSaved(desiredKey(sent))
       setDraft(null)
       toast.success("Configuration saved")
       void qc.invalidateQueries({ queryKey: certificatesKey(pid) }) // which balancer uses which certificate changed
@@ -627,6 +648,7 @@ function LoadBalancerDetail({ pid, resourceId }: { pid: string; resourceId: stri
     try {
       await Promise.all([row.refetch({ throwOnError: true }), locations.refetch()])
       setDraft(null)
+      setOpened(undefined)
       setSaved(undefined)
       setEditError(undefined)
       save.reset()
@@ -931,6 +953,7 @@ function LoadBalancerDetail({ pid, resourceId }: { pid: string; resourceId: stri
                 <Input className="w-24" type="number" aria-label="Listener port" value={l.port} disabled={capability === "clear" && !!l.rules?.length}
                   onChange={(e) => setListener(i, { port: Number(e.target.value) }, true)} />
                 <LBHTTPRules rules={l.rules ?? []} pools={httpPools} protocol={protocolOf(l)} hasHTTPS={hasHTTPS} mode={capability ?? "view"}
+                  onDialog={(open) => setOpened(open && lb ? configOf(lb) : undefined)}
                   onChange={(rules) => setListener(i, { rules: rules.length ? rules : undefined })} />
                 <span className="text-sm text-muted-foreground">{showPolicy && isHTTP(protocolOf(l)) ? "Default pool" : "forwards to"}</span>
                 <Select value={l.pool} onValueChange={(v) => {

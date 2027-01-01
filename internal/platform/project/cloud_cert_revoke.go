@@ -74,7 +74,7 @@ func (h *Handler) certRevoke(ctx context.Context, p *Project, u *user.User, id s
 	err := h.certLocked(ctx, p.ID, id, func(tc context.Context) error {
 		// p is of before the lock. A deletion that began since may be past the certificates, and then deletes the account
 		// that has to sign this (certDropAccounts); one that comes later waits for the lock and finds the receipt.
-		if err := h.certProjectTakes(tc, p.ID); err != nil {
+		if err := h.projectTakesUsage(tc, p.ID); err != nil {
 			return err
 		}
 		found, err := h.lbCerts.FindOne(tc, pgdoc.M{"_id": id, "projectId": p.ID}, c)

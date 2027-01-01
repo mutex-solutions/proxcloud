@@ -906,8 +906,9 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		// whole config. The standby comes first here too (lbPushOrder).
 		reloadHAProxy := known && a.HAProxyHash != "" && (!st.Serving || differs(st.HAProxySum, a.HAProxyHash) || st.CertFiles != "")
 		// A repair writes the desired file. If its hash changed, that would roll
-		// out a new HTTP configuration past a standby's refusal or hold.
-		if lb.tenantHTTPPolicy() && configHash != a.HAProxyHash && (refused != nil || behind) {
+		// out a new HTTP configuration, or the removal of the last rule, past a
+		// standby's refusal or hold.
+		if lb.mayServeHTTPPolicy() && configHash != a.HAProxyHash && (refused != nil || behind) {
 			reloadHAProxy = false
 		}
 		reloadLVS := known && a.LVSHash != "" && lvs != "" && (!st.LVS || differs(st.LVSSum, a.LVSHash))

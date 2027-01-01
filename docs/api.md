@@ -1417,7 +1417,8 @@ Reading the row needs `project:cloud_resource:read`.
 
 5. `200` means saved, not in service. Poll the row until its lists are the ones you sent, with the platform's defaults and
    resolved fields added, and `converged` is `true`. `ACTIVE` does not say so, and during a rollout the two appliances of a
-   pair can differ. `GET_HEALTH` is another question: which members take traffic, those of pools that only a rule names
+   pair can differ. A member with `missing: true`, whose server is gone, keeps `converged` at `false`: send the lists
+   without it. `GET_HEALTH` is another question: which members take traffic, those of pools that only a rule names
    included.
 
 **Rules.** At most 16 on a listener, tried in order; the first match decides and nothing after it is tried. A rule has an
@@ -1439,6 +1440,8 @@ on headers, methods or the query. Rules route requests; they do not decide who m
 - `"action": "fixed"` with `status` `200`, `403`, `404` or `503`: that status and one fixed word as plain text.
 - A request that no rule matches goes to the listener's `pool`, which stays required. Give it a pool without members to
   answer `503`.
+- A listener with rules sets `X-Forwarded-Proto` to its own protocol, `http` or `https`, and replaces what the client sent.
+  An `http` listener without rules passes that header on unchanged.
 
 **Certificates.** When you add or change an HTTPS rule with a `host`, move it, or change the certificates of its listener,
 one certificate of that listener must be issued, in date and valid for the host (`400` otherwise). For `redirect_https` it
@@ -4304,7 +4307,7 @@ its resources on this provider are not billed until it is proved again, and that
 {"service":"database","offered":false}
 ```
 
-Except for `server-import`, `server-media` and `load-balancer-http`, `false` adds the name to `config.notOffered`; `true` removes it. You can set the initial inverse list when you register a provider.
+Except for `server-import`, `server-media` and `load-balancer-http`, `false` adds the name to `config.notOffered`; `true` removes it. You can set the initial `config.notOffered` when you register a provider.
 After that, only the offer route changes it. The API returns the updated provider (`200`) and records
 changes in the audit log. An invalid body or a product of another provider returns `400`; a missing provider returns `404`.
 

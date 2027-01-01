@@ -13,6 +13,12 @@ func (lb *loadBalancer) tenantHTTPPolicy() bool {
 	return lb.Cluster == nil && lb.HasHTTPPolicy()
 }
 
+// mayServeHTTPPolicy stays true after the last rule or cookie left the row, until every appliance has taken the
+// configuration without it (HTTPPolicyServed). The removal is delivered with the same care as the policy was.
+func (lb *loadBalancer) mayServeHTTPPolicy() bool {
+	return lb.Cluster == nil && (lb.HTTPPolicyServed || lb.HasHTTPPolicy())
+}
+
 // Check the stored policy before starting an appliance. Validate would erase
 // the member stamps and certificate files that belong to the platform.
 func (lb *loadBalancer) validHTTPPolicy() bool {
@@ -37,10 +43,11 @@ func (lb *loadBalancer) httpConfigFits(config string) bool {
 }
 
 // Match the TLS frontends omitted by HAProxy while all their certificates
-// are pending. Keep the desired listeners intact for the next delivery.
+// are pending, with HTTP rules or without. Keep the desired listeners intact
+// for the next delivery.
 func (lb *loadBalancer) listenerRules(vips []string) []pve.FirewallRule {
 	listeners := lb.Listeners
-	if lb.tenantHTTPPolicy() && lb.HasTLS() {
+	if lb.Cluster == nil && lb.HasTLS() {
 		listeners = slices.DeleteFunc(slices.Clone(listeners), func(l pve.LBListener) bool {
 			return (l.Protocol == "https" || l.Protocol == "tls") && len(l.CertFiles) == 0
 		})
@@ -51,7 +58,7 @@ func (lb *loadBalancer) listenerRules(vips []string) []pve.FirewallRule {
 // Guest diagnostics can quote configuration or certificate material. Keep
 // only the retry class or provider status, never the original error chain.
 func (lb *loadBalancer) applianceErr(err error) error {
-	if err == nil || !lb.tenantHTTPPolicy() {
+	if err == nil || !lb.mayServeHTTPPolicy() {
 		return err
 	}
 	for _, safe := range []error{pve.ErrLBPackageBusy, pve.ErrLBPackageDNS, pve.ErrLBInstalling, pve.ErrLBNotReady, context.Canceled, context.DeadlineExceeded} {
@@ -67,7 +74,7 @@ func (lb *loadBalancer) applianceErr(err error) error {
 }
 
 func (lb *loadBalancer) applianceDetail(text, fallback string) string {
-	if text != "" && lb.tenantHTTPPolicy() {
+	if text != "" && lb.mayServeHTTPPolicy() {
 		return fallback
 	}
 	return text
