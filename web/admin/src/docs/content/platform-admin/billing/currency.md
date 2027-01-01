@@ -16,6 +16,8 @@ Choose the currency before you set prices or onboard customers. You can change i
 
 From then on the base currency is fixed, because nothing converts the stored amounts and a card is not collected across currencies. A save or a deletion that would change or remove it is refused with a message that names the currency in use, and nothing is stored. Every other billing setting can still be changed.
 
-With several billing configurations, the currency in effect is the one of the first configuration, which need not be the default one this page shows.
+With several billing configurations, the currency in effect is the one of the first configuration by ID, which need not be the default one this page shows. Registry and Managed Vault price forms and the setup rate-card preview use the currency in effect.
+
+If an older release stored a nonempty code that is no longer accepted, such as `usd`, keep that exact code to save other settings. Changing it, even to `USD`, still counts as a currency change.
 
 Check that your payment gateway accepts charges in the currency you choose. Invoices use the [built-in PDF generator](/docs/platform-admin/billing/invoicing), not an invoicing gateway.

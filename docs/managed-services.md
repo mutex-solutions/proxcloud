@@ -2883,7 +2883,7 @@ when a Remove left that provider disabled: delete it under Cloud providers first
   before is not. With `none` or no setting no project gets it by itself, and one that has it keeps it. A project without it has the entry in its
   menu all the same, because the menu is the site's, and the page says that the registry is not available in this project. The finished card names the
   provider, says when it is disabled or did not take the choice, and its **Projects** tab attaches projects.
-- **The price is set with the switch.** The page shows the price per GB-month beside it. The rules for `registry` in the
+- **The price is set with the switch.** The page shows the price per GB-month in the site's [effective base currency](billing.md#tax-rates-and-currencies), even if the editable default billing configuration uses another code. The rules for `registry` in the
   enabled public plans are shown and kept, all of them, because the charge adds up every one that matches; so are those of
   plans for single billing profiles (`SCOPED`). Where no public plan has one the page proposes 0.10, on a site that bills in
   USD; `0` gives the storage away. The save sends it as `registryPrice` ([api.md](api.md)), one hourly rule of the price

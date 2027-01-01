@@ -1625,8 +1625,8 @@ func (h *Handler) billingConfigList(w http.ResponseWriter, r *http.Request) {
 	httpx.List(w, r, cfgs)
 }
 
-// billingConfigCurrent returns the current billing configuration: the
-// existing default config (billing IS created in the seeded env, so never the create branch).
+// billingConfigCurrent returns the editable default configuration (or the first
+// if none is marked default), with the effective pricing currency alongside it.
 func (h *Handler) billingConfigCurrent(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, "admin:billing_config:read") {
 		return
@@ -1639,6 +1639,11 @@ func (h *Handler) billingConfigCurrent(w http.ResponseWriter, r *http.Request) {
 		httpx.Empty(w)
 		return
 	}
+	base, err := h.billing.BaseCurrency(r.Context())
+	if httpx.WriteError(w, err) {
+		return
+	}
+	cfg.Extra["effectiveBaseCurrency"] = base
 	httpx.OK(w, cfg)
 }
 

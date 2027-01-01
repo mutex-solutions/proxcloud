@@ -15,6 +15,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/admin"
+	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pveflavor"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -42,7 +43,7 @@ func setupDefaultsEnv(t *testing.T) (*pgdoc.DB, func(method, body string) (int, 
 		}
 	}
 	const iss, cid = "test-iss", "test-cid"
-	h := admin.NewHandler(admin.NewRepo(db), nil, nil, nil, nil, nil, nil, nil, nil, nil, "", iss, cid)
+	h := admin.NewHandler(admin.NewRepo(db), nil, nil, nil, nil, billing.NewRepo(db), nil, nil, nil, nil, "", iss, cid)
 	h.SetPVEFlavors(pveflavor.New(db))
 	r := chi.NewRouter()
 	h.Routes(r)
@@ -58,6 +59,36 @@ func setupDefaultsEnv(t *testing.T) (*pgdoc.DB, func(method, body string) (int, 
 		}
 		_ = json.Unmarshal(w.Body.Bytes(), &env)
 		return w.Code, env.Data.Items
+	}
+}
+
+func TestAdminSetupDefaultsUsesEffectiveCurrency(t *testing.T) {
+	for base, stored := range map[string]string{"USD": "JPY", "JPY": "USD"} {
+		t.Run(base, func(t *testing.T) {
+			db, call := setupDefaultsEnv(t)
+			mustInsert(t, db, "billingConfiguration", pgdoc.M{"_id": "first", "baseCurrency": base})
+			if _, err := db.C("billingConfiguration").SetByID(t.Context(), "seed", pgdoc.M{"baseCurrency": stored}, nil); err != nil {
+				t.Fatal(err)
+			}
+			h := newAdminRouter(db, "test-iss", "test-cid", nil)
+			w := doAdmin(h, billingConfigOperator, http.MethodGet, "/admin/billing/configuration/current", "")
+			cfg := dataOf(t, w)
+			if w.Code != http.StatusOK || cfg["id"] != "seed" || cfg["baseCurrency"] != stored || cfg["effectiveBaseCurrency"] != base {
+				t.Fatalf("current configuration: %d %s", w.Code, w.Body)
+			}
+			status, items := call(http.MethodGet, "")
+			for _, it := range items {
+				if it.ID != "pricePlan" {
+					continue
+				}
+				var preview struct{ Currency string }
+				if err := json.Unmarshal(it.Preview, &preview); err != nil || status != http.StatusOK || preview.Currency != base {
+					t.Fatalf("preview: %d %+v, want %s: %v", status, it, base, err)
+				}
+				return
+			}
+			t.Fatalf("no price plan preview: %d %+v", status, items)
+		})
 	}
 }
 

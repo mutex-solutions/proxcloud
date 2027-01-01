@@ -88,6 +88,11 @@ existing catch-up policy. Month fees, month-to-date usage totals, bill-wide adju
 rating services and catalog previews keep their existing policies. Upgrade all native rating workers
 and admin writers before changing assignments; older versions do not honor or preserve these starts.
 
+Managed Vault can use an enabled, assigned legacy scoped plan even when its start clocks were never
+recorded. A single applicable Vault rule must be observed throughout a completed hour before it can
+be charged. Earlier hours are not reconstructed. Reassigning or re-enabling the plan breaks tariff
+continuity.
+
 A plan may be narrowed to specific external services via `serviceProviders`
 (match by `serviceId`); an empty list means "all services"
 (`PricePlan.IsServiceProviderScoped`).
@@ -1986,14 +1991,16 @@ runs each tick.
 - **`billingConfiguration`** — a site normally has one. With several, the jobs and the API read the default one
   (`defaultConfiguration: true`, the one the operator console edits; the first by id when none is the default):
   `Repo.currentConfig`. The base currency is the exception: it stays the first configuration's, because stored prices,
-  credits and bills are in it and nothing converts them.
+  credits and bills are in it and nothing converts them. The Registry and Managed Vault price forms,
+  and the setup rate-card preview, use this effective currency, not the editable default's value.
 - **`billingConfiguration.baseCurrency`** — the product/base currency all bills
   accrue in. Once an active customer, a bill, a payment, a credit, a savings contract or an order exists, a create,
   update or delete of a configuration (`/api/v1/admin/billing/configuration`) that would change or remove the
   currency in effect answers `409` and stores nothing (`admin.Repo.changeBillingConfig`). Before that it is free, and
   the profiles that are still `NEW` move to the new currency. Prices do not count and are not converted. A credit,
   deposit, card payment or order made at the same moment is checked against the change (`billing.Repo.WithBaseCurrency`): one
-  of the two answers `409`.
+  of the two answers `409`. Creation and actual changes require a supported currency code. An update
+  may retain the exact nonempty currency spelling stored by an older release while editing other settings.
 - **`billingConfiguration.settings.timeUnitLimits`** — the units of each cadence in a month: the
   charge's cap and the price display's multiplier (else the 30-day-month defaults; see *Time units
   and their divisors*). The operator's create and update (`POST` / `PUT

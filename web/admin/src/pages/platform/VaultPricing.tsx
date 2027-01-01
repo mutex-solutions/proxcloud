@@ -7,6 +7,7 @@ import { Label } from "@/components/ui/label"
 import { apiFetch } from "@/lib/api"
 import { useAdminMe } from "@/lib/auth"
 import { hasPermission } from "@/lib/permissions"
+import { readEffectiveBaseCurrency } from "./registryForm"
 import { readVaultPrice, vaultMonthlyRates, vaultPriceRule } from "./vaultPrice"
 
 const CHARGE_GUIDE = "https://github.com/mutex-solutions/proxcloud/blob/main/docs/managed-vault.md#4-publish-price-and-attach"
@@ -23,8 +24,8 @@ export function VaultPricing({ providerId, canManage, metering }: { providerId?:
   const qc = useQueryClient()
   const queryKey = ["vault-public-price", providerId]
   const price = useQuery({ queryKey, queryFn: () => readVaultPrice(apiFetch, providerId), enabled: canRead, retry: false })
-  const billing = useQuery({ queryKey: ["vault-price-currency"], queryFn: () => apiFetch<{ baseCurrency?: string }>("/admin/billing/configuration/current"), enabled: canRead && canReadCurrency, retry: false })
-  const currency = canReadCurrency && billing.data?.baseCurrency || "billing currency"
+  const billing = useQuery({ queryKey: ["vault-price-currency"], queryFn: () => readEffectiveBaseCurrency(apiFetch), enabled: canRead && canReadCurrency, retry: false })
+  const currency = canReadCurrency && billing.data || "billing currency"
   const create = useMutation({
     mutationFn: async (rule: NonNullable<ReturnType<typeof vaultPriceRule>>) => {
       const current = await readVaultPrice(apiFetch, providerId)

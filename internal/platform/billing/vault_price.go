@@ -11,9 +11,9 @@ func (p *BillingProfile) VaultPrice(plans []pricing.PricePlan, rules []pricing.P
 	if p == nil || p.PricePlanConfig == nil {
 		return nil, ""
 	}
-	starts := make(map[string]time.Time, len(p.PricePlanConfig.AssignedSince)+1)
-	for id, start := range p.PricePlanConfig.AssignedSince {
-		starts[id] = start
+	starts := make(map[string]time.Time, len(p.PricePlanConfig.PricePlanIDs)+1)
+	for _, id := range p.PricePlanConfig.PricePlanIDs {
+		starts[id] = p.PricePlanConfig.AssignedSince[id] // zero means assigned, but no recorded start
 	}
 	if p.PricePlanConfig.PublicSince != nil {
 		starts[""] = *p.PricePlanConfig.PublicSince

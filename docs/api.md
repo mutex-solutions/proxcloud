@@ -3672,6 +3672,21 @@ audit log is unavailable. The audit log records `VAULT_OPEN_RECOVERY`,
 `VAULT_CONTINUE_RECOVERY`, `VAULT_RESTORE`, `VAULT_CUTOVER` and
 `VAULT_ABANDON_RECOVERY`, never the challenge.
 
+### Operator billing configuration
+
+`GET /api/v1/admin/billing/configuration/current` (`admin:billing_config:read`)
+returns the editable default configuration, or the first by ID if no default is
+marked. `data.baseCurrency` is the editable document's stored value.
+`data.effectiveBaseCurrency` is read-only and names the currency of the first
+configuration by ID, which applies to prices and bills even if the default shows
+another currency. Without a configuration the response has no `data`.
+
+`PUT /api/v1/admin/billing/configuration/{id}` (`admin:billing_config:update`)
+accepts the exact nonempty currency code already stored on that document, even
+if an older release saved a spelling no longer accepted. New values must be
+supported currency codes (`400` otherwise); changing the effective currency
+while it is in use still answers `409`.
+
 ### Platform setup — `/api/v1/admin/setup`
 
 Operator console surface for bringing a new install to its first tenant.
@@ -3722,8 +3737,9 @@ It answers one result per requested item, with `state` `created`, `skipped`
 - **Rates need a confirmation.** The plan is created enabled, so its rates are
   billed from the next charge run. `pricePlan` is refused with `400` unless the
   body carries `"confirmRates": true`. Show the previewed rules to the operator
-  before sending it. The rates are amounts in the billing configuration's base
-  currency; the preview says so when that is not the currency they were written
+  before sending it. The rates are amounts in the effective base currency
+  (first billing configuration by ID, not the editable default). The preview says
+  so when that is not the currency they were written
   in (USD), and refuses (`blocked`) when no base currency is set.
 - **One public plan.** Every enabled PUBLIC plan is billed, so the default plan
   is skipped when one exists, whatever its name. With `serviceId`, only a plan

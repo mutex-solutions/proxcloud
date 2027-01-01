@@ -18226,6 +18226,47 @@
   }
  ],
  "x-admin-paths": {
+  "/api/v1/admin/billing/configuration/current": {
+   "get": {
+    "summary": "Read the editable billing configuration (admin:billing_config:read)",
+    "description": "Returns the default configuration, or the first by ID if none is marked default. The effective base currency is always read from the first configuration by ID.",
+    "responses": {
+     "200": {"description": "The editable configuration, or an empty envelope when unconfigured.", "content": {"application/json": {"schema": {
+      "type": "object", "properties": {"data": {"type": "object", "required": ["id", "effectiveBaseCurrency"], "properties": {
+       "id": {"type": "string"},
+       "baseCurrency": {"type": "string", "description": "Stored value of the editable configuration."},
+       "effectiveBaseCurrency": {"type": "string", "readOnly": true, "description": "Currency used to price services and accrue bills; empty when not set."}
+      }}}
+     }}}},
+     "403": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/admin/billing/configuration/{id}": {
+   "put": {
+    "summary": "Update a billing configuration (admin:billing_config:update)",
+    "description": "A legacy currency spelling can be retained unchanged. An actual change requires a supported code and cannot change the effective base currency while it is in use.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "required": ["baseCurrency"], "properties": {"baseCurrency": {"type": "string", "minLength": 1}}
+    }}}},
+    "responses": {
+     "200": {"description": "Updated configuration."},
+     "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/admin/setup/defaults": {
+   "get": {
+    "summary": "Preview platform setup defaults",
+    "description": "The preview and its price-plan item use the effective base currency, from the first billing configuration by ID rather than the editable default. Requires admin:service:read, admin:price_plan:read, admin:platform_config:read and admin:billing_config:read.",
+    "parameters": [{"name": "serviceId", "in": "query", "schema": {"type": "string"}}],
+    "responses": {
+     "200": {"description": "Read-only preview with data.currency and data.items."},
+     "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
   "/api/v1/admin/metal/site": {
    "get": {
     "summary": "Read the Metal site file (admin:service:manage)",
