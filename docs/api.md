@@ -475,7 +475,7 @@ The `proxcloud_server_*` series and `proxcloud_sample_timestamp_seconds` have no
 | `proxcloud_resource_info` | `1` with the additional label `name` (up to 128 characters, without control characters). |
 | `proxcloud_resource_state` | `1` with `state` set to `running` (ACTIVE, READY), `stopped` (SHUTOFF, PAUSED, SUSPENDED, DOWN), `error` (ERROR, DEGRADED) or `other`. |
 | `proxcloud_database_disk_used_ratio` | Disk usage as a fraction of capacity for supported databases with a current reading. |
-| `proxcloud_cluster_nodes_desired`, `proxcloud_cluster_nodes_ready` | Sums of the configured worker counts and the observed ready counts, respectively. Missing counts omit the corresponding sum. The desired total is absent if any group autoscales: the portal stores its minimum and live size, not the autoscaler's current target. |
+| `proxcloud_cluster_nodes_desired`, `proxcloud_cluster_nodes_ready` | Cluster worker target and observed ready count, respectively. The target sums configured sizes for fixed groups and MachineDeployment target sizes for autoscaled groups. Missing counts omit the corresponding series, including the target on older cached rows until the next cluster sync. |
 | `proxcloud_server_cpu_usage_ratio` | CPU use of a running server, from 0 to 1 of all its vCPUs. |
 | `proxcloud_server_vcpus` | vCPUs of a running server. |
 | `proxcloud_server_memory_used_bytes`, `proxcloud_server_memory_total_bytes` | Memory in use as Proxmox reports it, and the memory of the server. Without a guest agent or a balloon driver in the guest, the used figure includes the guest's cache. |
@@ -486,7 +486,7 @@ The `proxcloud_server_*` series and `proxcloud_sample_timestamp_seconds` have no
 The API takes the first 2,000 rows of the four types in ID order. It skips pending creates and migrations, moves in progress
 and load balancer appliances. Cluster machines remain visible. Missing or stale readings are absent, not zero.
 Server figures are at most about a minute old. They are absent for a server that does not run, for one whose last reading is over
-five minutes old (as in a suspended project), and when the operator does not run the scheduled jobs.
+five minutes old (as in a suspended project), and when the operator does not run the scheduled jobs. If server sample storage could not be prepared at startup, the next state sync retries it without requiring an API restart.
 Each API replica allows 10 scrapes a minute per token (otherwise per subject), burst 5. On `429`, wait for `Retry-After` seconds.
 Each replica can read and format eight scrapes at once. A ninth gets `503` with `Retry-After: 5` while all eight slots are busy.
 A failed read or a five-second read timeout gives `503`. Only the server figures are left out on their own when they cannot be read. The API releases the slot before writing the response and allows five seconds for the write.

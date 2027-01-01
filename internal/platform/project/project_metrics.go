@@ -138,14 +138,11 @@ func metricCount(v any) (int, bool) {
 	return n, n >= 0 && n <= math.MaxInt32 && (v == n || v == float64(n))
 }
 
-func clusterNodes(groups []any, field string) (int, bool) {
+func readyClusterNodes(groups []any) (int, bool) {
 	total := 0
 	for _, group := range groups {
 		g, _ := group.(map[string]any)
-		if field == "count" && g["autoscale"] == true {
-			return 0, false // The stored count is the minimum, not the autoscaler's target.
-		}
-		n, ok := metricCount(g[field])
+		n, ok := metricCount(g["ready_replicas"])
 		if !ok || n > math.MaxInt-total {
 			return 0, false
 		}
@@ -263,10 +260,10 @@ func renderProjectMetrics(rows []cloud.CloudResource, use []cloud.ServerUse, now
 			}
 		case cloud.TypeKubernetesCluster:
 			groups, _ := data["node_groups"].([]any)
-			if n, ok := clusterNodes(groups, "count"); ok {
+			if n, ok := metricCount(data["desired_replicas"]); ok {
 				desired.add(labels+"}", float64(n))
 			}
-			if n, ok := clusterNodes(groups, "ready_replicas"); ok {
+			if n, ok := readyClusterNodes(groups); ok {
 				ready.add(labels+"}", float64(n))
 			}
 		}

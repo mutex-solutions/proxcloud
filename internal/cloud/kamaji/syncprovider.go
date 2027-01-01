@@ -434,14 +434,26 @@ func clusterData(app, tcp map[string]any, mds []map[string]any) map[string]any {
 		}
 	}
 	groups := []any{}
+	desired := 0
+	_, knownDesired := values["nodeGroups"].([]any)
 	for _, g := range NodeGroupsFromValues(values) {
 		name, _ := g["name"].(string)
 		for k, v := range live[name] {
 			g[k] = v
 		}
 		groups = append(groups, g)
+		auto := g["autoscale"] == true
+		// The autoscale minimum is not a target when the deployments have not been read.
+		if (auto && live[name] == nil) || (!auto && g["count"] == nil) {
+			knownDesired = false
+			continue
+		}
+		desired += desiredCount(g, mds)
 	}
 	c["node_groups"] = groups
+	if knownDesired {
+		c["desired_replicas"] = float64(desired)
+	}
 
 	return map[string]any{"cluster": c}
 }

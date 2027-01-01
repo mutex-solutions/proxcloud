@@ -245,7 +245,7 @@ These series show the work that costs money when it stops unnoticed.
 | `proxcloud_scheduled_task_last_run_timestamp_seconds` | Gauge | `task`. End of the last `returned` run on this replica. |
 | `proxcloud_charge_dispatch_failures_total` | Counter | `unit` is `minute`, `hour` or `month`. Charge runs that could not hand over all their work. |
 | `proxcloud_durable_jobs` | Gauge | `kind`, `state` (`pending` or `running`). Absent when there is no such job. A kind this version does not know is `other`. |
-| `proxcloud_durable_job_oldest_due_seconds` | Gauge | `kind`. How long the oldest job has been due without being taken; `0` when none is due. Only for server, load balancer and image creates and, with native billing, charges. |
+| `proxcloud_durable_job_oldest_due_seconds` | Gauge | `kind`. Time since the oldest pending or reclaimable job became due; `0` when none is due. Reclaimable jobs count from lease expiry. Only for server, load balancer and image creates and, with native billing, charges. |
 | `proxcloud_billing_jobs_dead` | Gauge | Charge jobs that gave up. Native billing only. |
 | `proxcloud_provider_info` | Gauge | `provider_id`, `name`, `region`; always `1`. One for each enabled Proxmox provider with compute on. |
 | `proxcloud_provider_metering_clock_timestamp_seconds` | Gauge | `provider_id`. The provider's metering clock: the time of the last sample that proved its servers. |
@@ -388,10 +388,10 @@ Repair the cause, then replay the job. Never delete one. *Clears* when none is l
 ### ProxCloudJobsWaiting
 
 **Warning, after 5 minutes.** A create of a server, a load balancer or an image, or a charge, has been due for over 15
-minutes and no worker took it. The label `kind` says which.
+minutes and no worker took it. This includes a job that can be reclaimed after its lease expired. The label `kind` says which.
 
-*First look:* **Durable jobs** on the dashboard. Jobs that wait while none runs mean that the workers fail: read the API
-log. If jobs run, all workers are busy: find out what they wait for. *Clears* when the oldest job is taken.
+*First look:* **Durable jobs** on the dashboard and the API logs. The running count also includes expired leases, so check
+whether workers are still active or need to recover those jobs. *Clears* once no job of that kind has been due for over 15 minutes.
 
 ## Dashboard
 

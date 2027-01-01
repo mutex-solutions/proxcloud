@@ -1056,7 +1056,7 @@
       "id": 21,
       "type": "timeseries",
       "title": "Oldest job that is due",
-      "description": "How long no worker took it.",
+      "description": "Time since the oldest pending or reclaimable job became due. For reclaimable jobs, time starts at lease expiry.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

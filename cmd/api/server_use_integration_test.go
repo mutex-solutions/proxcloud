@@ -11,20 +11,34 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/syncjob"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 )
 
 // Project metrics that are off make no table on a new site, and empty the one of a site that had them on.
 func TestServerUseSwitch(t *testing.T) {
 	ctx, log := t.Context(), slog.New(slog.DiscardHandler)
 	db := timerDB(t)
-	repo, job := cloud.NewRepo(db), syncjob.New(nil, nil, nil, log)
+	for _, table := range []string{"externalService", "project"} {
+		if err := db.C(table).Ensure(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo := cloud.NewRepo(db)
+	job := syncjob.New(project.NewRepo(db), externalservice.NewService(externalservice.NewRepo(db), nil), repo, log).
+		WithNow(func() time.Time { return time.Unix(0, 0).UTC() }) // leave time for the save before the next tick
 	wire := func(on bool) { wireServerUse(ctx, on, repo, job, log) }
 	wire(false)
 	var there bool
 	if err := db.Pool.QueryRow(ctx, `SELECT to_regclass('server_use') IS NOT NULL`).Scan(&there); err != nil || there {
 		t.Fatalf("a table on a site that never had them on: %v %v", there, err)
 	}
-	wire(true)
+	startup, cancel := context.WithCancel(ctx)
+	cancel() // no database connection for the startup attempt
+	wireServerUse(startup, true, repo, job, log)
+	if _, err := job.RunPVEState(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if err := repo.SaveServerUse(ctx, []cloud.ServerUse{{ServiceID: "s", ExternalID: "1", UUID: "u", ProjectID: "p", At: time.Now(), VCPUs: 1, MaxMem: 1}}); err != nil {
 		t.Fatal(err)
 	}
