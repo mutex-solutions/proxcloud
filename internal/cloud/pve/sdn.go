@@ -217,8 +217,8 @@ func (c *Client) DeleteSDNSubnet(ctx context.Context, vnet, subnetID string) err
 }
 
 // ApplySDN commits all pending SDN changes cluster-wide (PUT /cluster/sdn → UPID).
-// The task reloads the network of every node. It ends OK also when a node's reload
-// failed: that is a warning in its log. Call Service.ApplyAndWait, never this alone.
+// The cluster task dispatches a separate network reload on each node. The cluster task can finish OK
+// before those reloads have settled; provider health reads them separately. Call Service.ApplyAndWait.
 func (c *Client) ApplySDN(ctx context.Context) (UPID, error) {
 	var upid UPID
 	var form url.Values

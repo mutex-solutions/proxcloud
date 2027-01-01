@@ -562,6 +562,27 @@ func TestPVEConnectionTestStoredProvider(t *testing.T) {
 	}
 }
 
+func TestPVESDNReloadWarning(t *testing.T) {
+	cfg := map[string]any{"provider": "proxmox", externalservice.PVESDNReloadFailuresKey: map[string]any{
+		"pve2": map[string]any{"start": 101, "reason": "command 'ifreload -a' failed: exit code 1"},
+	}}
+	es := &externalservice.ExternalService{ID: "svc1", Config: cfg}
+	out, herr := pveConnectionTest(context.Background(), fakeCluster(t, nil), es, true, true)
+	if herr != nil {
+		t.Fatal(herr)
+	}
+	row := checkRow(out.Checks, "sdn-reload")
+	if row == nil || row.Status != checkWarn || !strings.Contains(row.Message, "pve2") || !strings.Contains(row.Message, "pvesh set /cluster/sdn") {
+		t.Fatalf("SDN reload check: %+v", row)
+	}
+	doc := pgdoc.M{"config": cfg}
+	shapeExternalService(doc)
+	notes, _ := doc["configNotes"].([]string)
+	if len(notes) != 1 || notes[0] != row.Message || cfg[externalservice.PVESDNReloadFailuresKey] != nil {
+		t.Fatalf("provider warning: %v; raw state exposed: %v", notes, cfg[externalservice.PVESDNReloadFailuresKey] != nil)
+	}
+}
+
 func TestPVEAuthConfig(t *testing.T) {
 	p := func(s string) *string { return &s }
 	yes, no := true, false

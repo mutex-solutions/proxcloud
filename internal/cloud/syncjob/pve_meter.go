@@ -139,6 +139,7 @@ func (j *Job) samplePVE(ctx context.Context, es *externalservice.ExternalService
 		j.meterFailed(ctx, es, err)
 		return 0
 	}
+	j.checkSDNReloads(ctx, ps, es)
 	incidentNodes(observation, ps, ctx)
 	page, err := ps.C.ClusterResources(ctx, "vm")
 	if err != nil {

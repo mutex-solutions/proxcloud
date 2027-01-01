@@ -1257,6 +1257,15 @@ point (`proxmox.go` header):
   cannot be read; a caller asks `BeforeApply` before it stages anything. The services sync stores the answer as
   `config.networkChanges` ([api.md](api.md)). After each apply the state sync looks whether the workers of tenant clusters
   still report to their API servers (`syncjob.checkTenantPath`) and stores `config.tenantPath`.
+- **An SDN apply finished, but a node did not reload.** An SDN apply can commit the cluster configuration even when
+  a node's `ifreload -a` fails, for example when a bridge names a port that no longer exists. The node may not reload
+  FRR, so tenant DNS or Internet access can fail even though the network exists. Check the provider page or **Test
+  connection** for the affected node. Open its `srvreload networking` task log in Proxmox for the full error.
+  Repair `/etc/network/interfaces` on that node, then run `pvesh set /cluster/sdn` as an operator (or run a provider
+  sync that reapplies SDN). The next health sync clears the warning when it sees a later successful SDN reload on
+  that node or confirms the node is no longer a cluster member. An offline node is still a member. An empty or
+  unreadable node list cannot confirm removal; an unreadable task list or standalone reload cannot confirm recovery.
+  The check uses the existing [node audit grant](proxmox-permissions.md), and it does not delay or fail a tenant request.
 - With `config.sandbox`, the sync puts every VM of that pool behind its own VM firewall (both policies DROP, address
   pinned, only its control plane, DNS, the other workers and the internet allowed) and takes the
   `proxcloud.io/unsecured` taint off a worker once that is in place:
