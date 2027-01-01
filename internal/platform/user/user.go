@@ -216,14 +216,16 @@ func SignInMethod(rc *httpx.RequestContext) string {
 // Repo provides persistence operations for User documents in the `users` collection.
 type Repo struct {
 	deleted    *pgdoc.Store // deletedUsers: the subs of deleted people, {_id: sub, deletedAt}
+	ssoRetired *pgdoc.Store // the sso package's store (it imports this one), for GrantToGuest
 	col        *pgdoc.Store
 	issuer     string       // the customer realm's issuer; "" accepts any (tests, a site without one)
 	localRoles *pgdoc.Store // only without an operator realm do operator grants belong to these users
+	firstSight func(context.Context, *Claims) error
 }
 
 // NewRepo constructs a user repository backed by the `users` collection.
 func NewRepo(db *pgdoc.DB) *Repo {
-	return &Repo{col: db.C("users"), deleted: db.C("deletedUsers")}
+	return &Repo{col: db.C("users"), deleted: db.C("deletedUsers"), ssoRetired: db.C("org_sso_retired_alias")}
 }
 
 // SetIssuers limits user rows to the customer realm. With a separate operator realm, even an
@@ -235,6 +237,10 @@ func (r *Repo) SetIssuers(customer, operator string) {
 		r.localRoles = r.col.DB().C("adminPermission")
 	}
 }
+
+// SetFirstSight wires a check of a sign-in's claims that runs before a person's first row is written (sso.Service.FirstSight).
+// It may refuse the person, or take the proof of the address out of the claims.
+func (r *Repo) SetFirstSight(check func(context.Context, *Claims) error) { r.firstSight = check }
 
 // ErrNotCustomer refuses a token of another realm than the customer one.
 var ErrNotCustomer = httpx.Forbidden("This sign-in is not a customer account")
@@ -460,6 +466,11 @@ func (r *Repo) FromClaims(ctx context.Context, c Claims) (*User, error) {
 		} else if gone {
 			return nil, ErrDeleted
 		}
+		if r.firstSight != nil {
+			if err := r.firstSight(ctx, &c); err != nil {
+				return nil, err
+			}
+		}
 		u := &User{
 			Sub:          c.Sub,
 			Email:        c.Email,
@@ -473,7 +484,14 @@ func (r *Repo) FromClaims(ctx context.Context, c Claims) (*User, error) {
 			UpdatedAt:    &now,
 		}
 		u.applyEmail(c, now)
-		id, err := r.col.InsertOne(ctx, u)
+		var id string
+		err := r.GrantToGuest(ctx, u, func(ctx context.Context) (err error) {
+			id, err = r.col.InsertOne(ctx, u)
+			return err
+		})
+		if errors.Is(err, ErrGuestReleased) {
+			return nil, err
+		}
 		if err != nil {
 			// Lost a concurrent first-sight race (sub_unique): another request
 			// created the user between our find and insert — read theirs back.
@@ -517,7 +535,8 @@ func (r *Repo) refresh(ctx context.Context, existing *User, c Claims, now time.T
 // apply puts the claims of a sign-in token on the row and returns what to store.
 func (u *User) apply(c Claims, now time.Time) (set pgdoc.M, unset []string) {
 	set, unset = u.applyEmail(c, now)
-	if bind := OrgAlias(c.IdP); bind != "" && OrgAlias(u.SSOAlias) == "" {
+	// A guest's row is bound when it is made. One without the binding was released meanwhile, with the provider.
+	if bind := OrgAlias(c.IdP); bind != "" && OrgAlias(u.SSOAlias) == "" && c.Guest == nil {
 		set["ssoAlias"], u.SSOAlias = bind, bind
 	}
 	if c.GivenName != "" && c.GivenName != u.FirstName {
@@ -584,6 +603,40 @@ func (r *Repo) GuestSubs(ctx context.Context, alias string) ([]string, error) {
 		subs = append(subs, row.Sub)
 	}
 	return subs, nil
+}
+
+// SSOProviderLock names the advisory lock that changes of the organization provider with this alias hold.
+func SSOProviderLock(alias string) string { return "sso-provider:" + alias }
+
+// ErrGuestReleased refuses a grant to a guest whose provider was removed meanwhile.
+var ErrGuestReleased = httpx.Forbidden("This guest sign-in was removed. Ask the organization that invited you for a new invitation.")
+
+// GrantToGuest runs fn, which writes the guest u's row, a membership or a credential of theirs. A removal of the guest's
+// provider retires the alias and then, under the provider's lock, takes all of these away. fn runs under the same lock
+// (shared: grants do not wait for each other) and only while the alias is not retired, so none outlives the removal. A
+// request that the guard let in as a guest's is refused when u, read after that, is released already. For anybody else it
+// just runs fn.
+func (r *Repo) GrantToGuest(ctx context.Context, u *User, fn func(ctx context.Context) error) error {
+	if rc := httpx.RC(ctx); rc != nil && rc.Sub == u.Sub && rc.Guest != nil && (u.Guest == nil || rc.IdP != "" && rc.IdP != u.SSOAlias) {
+		return ErrGuestReleased
+	}
+	if u.Guest == nil {
+		return fn(ctx)
+	}
+	locked := false
+	err := r.col.DB().WithAdvisoryLockWait(ctx, SSOProviderLock(u.SSOAlias), true, 10*time.Second, func(ctx context.Context) error {
+		locked = true
+		if gone, err := r.ssoRetired.Exists(ctx, pgdoc.M{"_id": u.SSOAlias}); err != nil {
+			return httpx.AccessUnchecked(err)
+		} else if gone || OrgAlias(u.SSOAlias) == "" {
+			return ErrGuestReleased
+		}
+		return fn(ctx)
+	})
+	if !locked {
+		return httpx.AccessUnchecked(err)
+	}
+	return err
 }
 
 // ClearSSOAlias releases users from an IdP that no longer exists. A former guest's

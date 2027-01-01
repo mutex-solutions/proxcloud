@@ -6,6 +6,7 @@ package account
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -118,7 +119,8 @@ func (h *Handler) getCustomer(w http.ResponseWriter, r *http.Request) {
 	rc := httpx.RC(r.Context())
 	if r.PostFormValue("init") != "" || r.PostFormValue("id_token") != "" {
 		u, err := h.users.FromClaims(r.Context(), user.ClaimsOf(rc))
-		if err == user.ErrNotCustomer || err == user.ErrDeleted {
+		var refused *httpx.HTTPError
+		if errors.As(err, &refused) { // not a customer, deleted, or refused by an organization's sign-in rules
 			httpx.WriteError(w, err)
 			return
 		}

@@ -437,7 +437,7 @@ func (h *Handler) registryTokenCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		err = h.issueServiceLogin(r, u, p, h.regTokens, level, issue)
 	} else {
-		err = issue(r.Context())
+		err = h.users.GrantToGuest(r.Context(), u, issue)
 	}
 	if err != nil {
 		h.fail(w, err)

@@ -131,11 +131,9 @@ func TestEntraMappersAreMadeOnceAndUpdated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for pass, want := range [][3]int{{1, 5, 0}, {2, 5, 0}, {3, 5, 5}} {
-		if pass == 2 { // unchanged mappers stay as they are, changed ones are written again
-			for i := range stored[1:] {
-				stored[i+1].Config = map[string]string{"syncMode": "IMPORT"}
-			}
+	for pass, want := range [][3]int{{1, 5, 0}, {2, 5, 0}, {3, 5, 1}} { // one that is right is not written again
+		if pass == 2 {
+			stored[1].Config["claim"] = "other"
 		}
 		if err := k.EnsureEntraMappers(t.Context(), "org-1"); err != nil {
 			t.Fatal(err)

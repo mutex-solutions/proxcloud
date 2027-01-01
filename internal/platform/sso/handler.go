@@ -113,6 +113,9 @@ type providerView struct {
 	GroupRoleMap      map[string]string `json:"groupRoleMap"`
 	DefaultProjectIDs []string          `json:"defaultProjectIds"`
 	AutoProvision     bool              `json:"autoProvision"`
+	GuestAccess       string            `json:"guestAccess"`
+	GuestsPossible    bool              `json:"guestsPossible"`
+	GuestSignInPath   string            `json:"guestSignInPath,omitempty"`
 	TrustEmail        bool              `json:"trustEmail"`
 	Enabled           bool              `json:"enabled"`
 	EnforceSSO        bool              `json:"enforceSso"`
@@ -132,9 +135,13 @@ func (h *Handler) view(r *http.Request, p *Provider) (*providerView, error) {
 		SPMetadataURL: h.issuer + "/broker/" + p.Alias + "/endpoint/descriptor",
 		Protocol:      p.Protocol, DiscoveryURL: p.DiscoveryURL, ClientID: p.ClientID, HasSecret: p.ClientSecretEnc != "",
 		Scopes: p.Scopes, ProviderName: p.ProviderName, DefaultRole: p.DefaultRole, GroupsClaim: p.GroupsClaim,
-		GroupRoleMap: p.GroupRoleMap, DefaultProjectIDs: p.DefaultProjectIDs,
+		GroupRoleMap: p.GroupRoleMap, DefaultProjectIDs: p.DefaultProjectIDs, GuestAccess: p.GuestAccess,
 		AutoProvision: p.AutoProvision, TrustEmail: p.TrustEmail, Enabled: p.Enabled, EnforceSSO: p.EnforceSSO,
 		BreakGlassSubs: p.BreakGlassSubs, OperatorDisabled: p.OperatorDisabled, Domains: []domainView{},
+	}
+	_, v.GuestsPossible = h.svc.guestTenant(p)
+	if v.GuestsPossible && p.Active() && p.GuestAccess != "" {
+		v.GuestSignInPath = "/sso/" + p.Alias
 	}
 	if v.GroupRoleMap == nil {
 		v.GroupRoleMap = map[string]string{}

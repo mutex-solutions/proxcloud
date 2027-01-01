@@ -651,6 +651,19 @@
             "admin"
           ]
         }
+      },
+      {
+        "displayName": "Made by organization provider",
+        "multivalued": false,
+        "name": "sso_origin",
+        "permissions": {
+          "edit": [
+            "admin"
+          ],
+          "view": [
+            "admin"
+          ]
+        }
       }
     ],
     "unmanagedAttributePolicy": "ADMIN_VIEW"

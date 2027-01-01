@@ -268,6 +268,7 @@ type PutRequest struct {
 	GroupRoleMap      map[string]string `json:"groupRoleMap"`
 	DefaultProjectIDs *[]string         `json:"defaultProjectIds"`
 	AutoProvision     bool              `json:"autoProvision"`
+	GuestAccess       *string           `json:"guestAccess"` // nil keeps the stored setting
 	TrustEmail        bool              `json:"trustEmail"`
 	Enabled           bool              `json:"enabled"`
 	EnforceSSO        bool              `json:"enforceSso"`
@@ -325,6 +326,9 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 	if req.Protocol == protoOIDC && strings.TrimSpace(req.ClientID) == "" {
 		return nil, httpx.BadRequest("A client id is required")
 	}
+	if a := req.GuestAccess; a != nil && *a != "" && *a != GuestsInvited && *a != GuestsAll {
+		return nil, httpx.BadRequest("Guest access must be empty, invited or all")
+	}
 	if len(req.BreakGlassSubs) > maxBreakGlass {
 		return nil, httpx.BadRequest("At most two break-glass owners are allowed")
 	}
@@ -334,6 +338,11 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 		} else if !owner {
 			return nil, httpx.BadRequest("Break-glass accounts must be owners of this organization")
 		}
+		if u, err := s.users.FindBySub(ctx, sub); err != nil {
+			return nil, err
+		} else if u != nil && u.Guest != nil {
+			return nil, httpx.BadRequest("A guest cannot be a break-glass owner")
+		}
 	}
 
 	p, err := s.Draft(ctx, orgID)
@@ -342,10 +351,14 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 	}
 	req.DefaultRole = cmp.Or(req.DefaultRole, rbac.RoleMember)
 	req.GroupsClaim = cmp.Or(strings.TrimSpace(req.GroupsClaim), defaultGroupsClaim)
+	oldAccess := p.GuestAccess
+	if req.GuestAccess != nil {
+		p.GuestAccess = *req.GuestAccess
+	}
 	// Compare the whole rule: dropping a group can make another group or the default win.
 	grant := p.DefaultRole != req.DefaultRole || !maps.Equal(p.GroupRoleMap, req.GroupRoleMap) ||
 		len(req.GroupRoleMap) > 0 && p.GroupsClaim != req.GroupsClaim ||
-		req.AutoProvision && (!p.AutoProvision || req.Enabled && !p.Enabled) // a saved mapping takes effect
+		req.AutoProvision && (!p.AutoProvision || req.Enabled && !p.Enabled || p.GuestAccess == GuestsAll && oldAccess != GuestsAll)
 	was := *p
 	p.DefaultRole, p.GroupsClaim, p.GroupRoleMap = req.DefaultRole, req.GroupsClaim, req.GroupRoleMap
 	if err := s.checkNewBasicMapping(ctx, &was, p); err != nil {
@@ -427,12 +440,19 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 	if err != nil {
 		return nil, err
 	}
+	if p.GuestAccess != "" {
+		p.Issuer = imported[issuerKey(p.Protocol)]
+		if _, ok := s.guestTenant(p); !ok {
+			return nil, httpx.BadRequest("Guests need a Microsoft Entra provider with the address of your own tenant")
+		}
+	}
 	if err := s.repo.exclusive(ctx, orgID, p.Alias, true, func(stored *Provider) error {
 		if err := s.checkNewBasicMapping(ctx, stored, p); err != nil {
 			return err
 		}
 		checkMapped := s.mappedGroupCheck != nil && stored != nil &&
-			(cmp.Or(stored.GroupsClaim, defaultGroupsClaim) != p.GroupsClaim || p.Active() && !stored.Active())
+			(cmp.Or(stored.GroupsClaim, defaultGroupsClaim) != p.GroupsClaim || p.Active() && !stored.Active() ||
+				p.GuestAccess != stored.GuestAccess && p.GuestAccess != "" && stored.GuestAccess != GuestsAll) // more people come in
 		if checkMapped {
 			if err := s.mappedGroupCheck(ctx, actor.Sub, orgID); err != nil {
 				return err
@@ -475,11 +495,15 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 		return nil, err
 	}
 	s.invalidate()
-	s.auditOrg(actor, orgID, actionUpdated, map[string]any{
+	meta := map[string]any{
 		"alias": p.Alias, "protocol": p.Protocol, "enabled": p.Enabled, "enforceSso": p.EnforceSSO,
 		"autoProvision": p.AutoProvision, "defaultRole": p.DefaultRole, "defaultProjectIds": p.DefaultProjectIDs,
 		"secretChanged": req.ClientSecret != "",
-	})
+	}
+	if oldAccess != "" || p.GuestAccess != "" {
+		meta["guestAccess"] = p.GuestAccess
+	}
+	s.auditOrg(actor, orgID, actionUpdated, meta)
 	return p, nil
 }
 
@@ -584,7 +608,22 @@ func (s *Service) push(ctx context.Context, p, stored *Provider, imported map[st
 		}
 		found = false
 	}
+	p.MarksAccounts = stored.MarksAccounts
+	if !stored.Configured() { // nobody has an account of it yet
+		if p.MarksAccounts, err = s.kc.originDeclared(ctx); err != nil {
+			return false, keycloakError(err)
+		}
+	}
+	off := !found || existing["enabled"] != true // also one that a save which broke off left without its mappers
+	if off {
+		rep["enabled"] = false // until it has its mappers, or an account made in between has no mark
+	}
 	if found {
+		if p.TrustEmail { // before Trust Email is on, so that no account is made without the mark
+			if err := s.kc.EnsureOriginMapper(ctx, p.Alias, true); err != nil {
+				return false, keycloakError(err)
+			}
+		}
 		rep["internalId"] = existing["internalId"]
 		if existing["firstBrokerLoginFlowAlias"] == flowFirstLogin {
 			rep["firstBrokerLoginFlowAlias"] = flowFirstLogin // never back, also when the flows cannot be read
@@ -596,9 +635,10 @@ func (s *Service) push(ctx context.Context, p, stored *Provider, imported map[st
 	if err != nil {
 		return false, keycloakError(err)
 	}
-	err = s.kc.EnsureGroupsMapper(ctx, p.Alias, p.Protocol, p.GroupsClaim)
-	if _, entra := s.guestTenant(p); err == nil && entra && p.GuestAccess != "" {
-		err = s.kc.EnsureEntraMappers(ctx, p.Alias)
+	if off && p.Active() {
+		err = s.syncInstance(ctx, p, "") // the mappers, then on
+	} else {
+		err = s.ensureMappers(ctx, p)
 	}
 	if err != nil {
 		if !found {
@@ -607,6 +647,20 @@ func (s *Service) push(ctx context.Context, p, stored *Provider, imported map[st
 		return false, keycloakError(err)
 	}
 	return !found, nil
+}
+
+// ensureMappers gives the provider's instance every mapper it needs.
+func (s *Service) ensureMappers(ctx context.Context, p *Provider) error {
+	if err := s.kc.EnsureGroupsMapper(ctx, p.Alias, p.Protocol, cmp.Or(p.GroupsClaim, defaultGroupsClaim)); err != nil {
+		return err
+	}
+	if err := s.kc.EnsureOriginMapper(ctx, p.Alias, p.TrustEmail); err != nil {
+		return err
+	}
+	if _, entra := s.guestTenant(p); entra && p.GuestAccess != "" {
+		return s.kc.EnsureEntraMappers(ctx, p.Alias)
+	}
+	return nil
 }
 
 // keycloakError hides what Keycloak or the transport said: it names internal addresses. The log has it.
@@ -635,7 +689,9 @@ func representation(p *Provider, imported map[string]string, secret, firstLogin 
 	for k, v := range imported {
 		cfg[k] = v
 	}
-	cfg["syncMode"], cfg[showInAccount] = "FORCE", whenLinked
+	// IMPORT: with FORCE a later sign-in gives an existing account the address the provider sends then, and Trust Email calls
+	// it verified. The mappers that follow the provider at every sign-in have their own FORCE.
+	cfg["syncMode"], cfg[showInAccount] = "IMPORT", whenLinked
 	cfg["validateSignature"] = "true"
 	if p.Protocol == protoSAML {
 		cfg["nameIDPolicyFormat"] = "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress"
@@ -694,6 +750,11 @@ func (s *Service) Delete(ctx context.Context, actor *user.User, orgID string) er
 			return nil // another removal finished it
 		}
 		if stored.Configured() {
+			if !stored.MarksAccounts { // the links that tell whose proof it is go with the instance
+				if err := s.unseenAccounts(ctx, stored.Alias, s.kc.MarkEmailUnverified); err != nil {
+					return keycloakError(err)
+				}
+			}
 			if err := s.kc.DeleteIdP(ctx, p.Alias); err != nil {
 				return keycloakError(err)
 			}
@@ -744,12 +805,16 @@ func (s *Service) removeGuests(ctx context.Context, actor *user.User, p *Provide
 	if err != nil || len(subs) == 0 {
 		return err
 	}
-	for _, t := range s.tokens() {
+	sandboxKeys := s.pat.DB().C("sandbox_api_keys") // enforcement only refuses these, and the person may become break-glass
+	for _, t := range append(s.tokens(), sandboxKeys) {
 		if err := t.Ensure(ctx); err != nil {
 			return err
 		}
 	}
 	if err := s.revokeTokens(ctx, subs); err != nil {
+		return err
+	}
+	if _, err := sandboxKeys.DeleteMany(ctx, pgdoc.M{"sub": pgdoc.M{"$in": subs}}); err != nil {
 		return err
 	}
 	for _, sub := range subs {
@@ -1032,10 +1097,17 @@ func (s *Service) Provision(ctx context.Context, rc *httpx.RequestContext, u *us
 		return err
 	}
 	p := snap.byAlias[rc.IdP]
+	if rc.Guest != nil {
+		// A stale "all" must not turn a pending invitation into membership.
+		p, err = s.repo.ProviderForOrg(ctx, rc.Guest.OrganizationID)
+		if err != nil || p == nil || p.Alias != rc.IdP || !p.Active() || p.GuestAccess == "" {
+			return err
+		}
+	}
 	if p == nil {
 		return nil
 	}
-	if p.AutoProvision {
+	if p.AutoProvision && (rc.Guest == nil || p.GuestAccess == GuestsAll) {
 		if err := s.provisionMember(ctx, p, rc, u); err != nil {
 			return err
 		}
@@ -1066,23 +1138,31 @@ func (s *Service) provisionMember(ctx context.Context, p *Provider, rc *httpx.Re
 		s.audit.LogAsync(ev)
 		return nil
 	}
-	if _, err := s.orgs.AddMember(ctx, p.OrganizationID, u.Sub, role); err != nil {
-		if pgdoc.IsDup(err) { // a concurrent login provisioned it
+	meta := map[string]any{"alias": p.Alias, "role": role, "email": u.Email}
+	if g := rc.Guest; g != nil {
+		meta["tenantId"], meta["objectId"], meta["homeTenantId"] = g.TenantID, g.ObjectID, g.HomeTenantID
+	}
+	if err := s.users.GrantToGuest(ctx, u, func(ctx context.Context) error {
+		if _, err := s.orgs.AddMember(ctx, p.OrganizationID, u.Sub, role); err != nil {
+			return err
+		}
+		if len(p.DefaultProjectIDs) > 0 && s.projects != nil {
+			// A project deleted or moved since the list was saved is left out, not a reason to join none.
+			ids, err := s.orgs.ProjectIDsInOrg(ctx, p.OrganizationID, p.DefaultProjectIDs)
+			if err == nil {
+				meta["projectIds"] = ids
+				err = s.projects.AddMemberToOrgProjects(ctx, p.OrganizationID, u.Sub, ids)
+			}
+			if err != nil {
+				s.log.Warn("sso: default projects not applied", "org", p.OrganizationID, "err", err)
+			}
+		}
+		return nil
+	}); err != nil {
+		if pgdoc.IsDup(err) || errors.Is(err, user.ErrGuestReleased) { // a concurrent login provisioned it, or the provider went
 			return nil
 		}
 		return err
-	}
-	meta := map[string]any{"alias": p.Alias, "role": role, "email": u.Email}
-	if len(p.DefaultProjectIDs) > 0 && s.projects != nil {
-		// A project deleted or moved since the list was saved is left out, not a reason to join none.
-		ids, err := s.orgs.ProjectIDsInOrg(ctx, p.OrganizationID, p.DefaultProjectIDs)
-		if err == nil {
-			meta["projectIds"] = ids
-			err = s.projects.AddMemberToOrgProjects(ctx, p.OrganizationID, u.Sub, ids)
-		}
-		if err != nil {
-			s.log.Warn("sso: default projects not applied", "org", p.OrganizationID, "err", err)
-		}
 	}
 	s.audit.LogAsync(s.orgEvent(u, p.OrganizationID, actionAutoProvisioned, meta))
 	return nil
@@ -1114,7 +1194,7 @@ func (s *Service) tokens() []*pgdoc.Store {
 	return []*pgdoc.Store{s.pat, s.pat.DB().C("registry_tokens"), s.pat.DB().C("access_tokens")}
 }
 
-// revokeTokens deletes the tokens of these people. The registry's other ones, of a cluster and of a build, are nobody's and have no sub.
+// revokeTokens deletes the tokens of these people. Those of a service account, a cluster or a build are nobody's and have no sub.
 // One table that fails keeps no token in the other, unless the caller has a transaction.
 func (s *Service) revokeTokens(ctx context.Context, subs []string) (err error) {
 	for _, t := range s.tokens() {
@@ -1183,6 +1263,7 @@ type OperatorView struct {
 	Enabled          bool     `json:"enabled"`
 	EnforceSSO       bool     `json:"enforceSso"`
 	OperatorDisabled bool     `json:"operatorDisabled"`
+	GuestAccess      string   `json:"guestAccess"`
 	Domains          []string `json:"domains"`
 }
 
@@ -1199,7 +1280,7 @@ func (s *Service) OperatorList(ctx context.Context) ([]OperatorView, error) {
 			continue
 		}
 		v := OperatorView{OrganizationID: p.OrganizationID, Alias: p.Alias, Protocol: p.Protocol, ProviderName: p.ProviderName,
-			Enabled: p.Enabled, EnforceSSO: p.EnforceSSO, OperatorDisabled: p.OperatorDisabled, Domains: []string{}}
+			Enabled: p.Enabled, EnforceSSO: p.EnforceSSO, OperatorDisabled: p.OperatorDisabled, GuestAccess: p.GuestAccess, Domains: []string{}}
 		if o, err := s.orgs.FindByID(ctx, p.OrganizationID); err == nil && o != nil {
 			v.OrganizationName = o.Name
 		}
@@ -1288,9 +1369,13 @@ func (s *Service) OperatorReleaseDomain(ctx context.Context, actorSub, raw strin
 	return nil
 }
 
-// syncInstance makes the instance's enabled match the database and, with firstLogin the realm job's flow,
+// syncInstance makes the instance's enabled match the database (on only with its mappers: a save that broke off may have
+// left it off without them) and, with firstLogin the realm job's flow,
 // moves an instance still on another flow (made before the realm had it) onto it. Never back. It also takes the
-// instance off the account console's list of providers to link, and turns a SAML instance's check of signatures on.
+// instance off the account console's list of providers to link, keeps the provider from changing the address of an
+// existing account (sync mode IMPORT, see representation), and turns a SAML instance's check of signatures on.
+// Trust Email that the database does not have (a save that Keycloak took and the database refused) goes off, or the
+// accounts would be marked as if the provider vouched for nothing. Never on here: the mark has to be there first (push).
 // One without a certificate has nothing to check with, so Keycloak then refuses its sign-ins: the log says so until
 // the provider is saved with metadata that names one.
 func (s *Service) syncInstance(ctx context.Context, p *Provider, firstLogin string) error {
@@ -1303,22 +1388,32 @@ func (s *Service) syncInstance(ctx context.Context, p *Provider, firstLogin stri
 	}
 	move := firstLogin == flowFirstLogin && rep["firstBrokerLoginFlowAlias"] != flowFirstLogin
 	cfg := cfgOf(rep)
-	hide := cfg != nil && cfg[showInAccount] != whenLinked
+	old := cfg != nil && (cfg[showInAccount] != whenLinked || cfg["syncMode"] != "IMPORT") // made before the platform set them
 	unchecked := p.Protocol == protoSAML && cfg != nil && cfg["validateSignature"] != "true"
 	if p.Protocol == protoSAML && p.Active() && !hasSigningCert(str(cfg[signingCertificate])) {
 		s.log.Error("sso: an organization's SAML provider has no signing certificate, so Keycloak refuses its sign-ins: save it again "+
 			"once its metadata names one, or remove it", "alias", p.Alias, "organization", p.OrganizationID)
 	}
-	if rep["enabled"] == p.Active() && !move && !hide && !unchecked {
+	trusts := rep["trustEmail"] == true && !p.TrustEmail
+	if rep["enabled"] == p.Active() && !move && !old && !unchecked && !trusts {
 		return nil
+	}
+	if p.Active() && rep["enabled"] != true {
+		if err := s.ensureMappers(ctx, p); err != nil {
+			return err
+		}
 	}
 	if unchecked {
 		s.log.Warn("sso: an organization's SAML provider did not check signatures; the check is turned on", "alias", p.Alias, "organization", p.OrganizationID)
 		cfg["validateSignature"] = "true"
 	}
 	rep["enabled"] = p.Active()
-	if hide { // made before the platform set it
-		cfg[showInAccount] = whenLinked
+	if trusts {
+		s.log.Warn("sso: an organization's provider had Trust Email on in Keycloak only; it is turned off", "alias", p.Alias, "organization", p.OrganizationID)
+		rep["trustEmail"] = false
+	}
+	if old {
+		cfg[showInAccount], cfg["syncMode"] = whenLinked, "IMPORT"
 	}
 	if move {
 		s.log.Info("sso: an organization provider moves to the flow "+flowFirstLogin, "alias", p.Alias, "from", rep["firstBrokerLoginFlowAlias"])
@@ -1371,10 +1466,22 @@ func (s *Service) Reconcile(ctx context.Context) error {
 				if stored == nil { // removed since the list was read
 					return nil
 				}
+				// Marked only once the provider cannot change an address any more: the marks are for the addresses of now.
 				if err := s.syncInstance(ctx, stored, firstLogin); err != nil {
 					return err
 				}
-				return s.kc.EnsureGroupsMapper(ctx, stored.Alias, stored.Protocol, cmp.Or(stored.GroupsClaim, defaultGroupsClaim))
+				if err := s.kc.EnsureGroupsMapper(ctx, stored.Alias, stored.Protocol, cmp.Or(stored.GroupsClaim, defaultGroupsClaim)); err != nil {
+					return err
+				}
+				if !stored.MarksAccounts {
+					return s.markAccounts(ctx, stored)
+				}
+				if stored.TrustEmail {
+					return nil
+				}
+				// Looked at on every pass: a save that broke off or was refused may have left the mapper with the alias. Keycloak
+				// does not trust the addresses any more here (syncInstance).
+				return s.kc.EnsureOriginMapper(ctx, stored.Alias, false)
 			})
 			if errors.Is(err, errSaving) { // somebody changes it now: the next pass looks again
 				err = nil

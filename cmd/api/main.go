@@ -909,6 +909,7 @@ func run() error {
 		})
 		ssoH = sso.NewHandler(ssoSvc, orgPolicy, users, cfg.Auth.Main.IssuerURI, adminH.Require)
 		authn.SetGuard(ssoSvc.Guard)
+		users.SetFirstSight(ssoSvc.FirstSight)
 		projectH.SetTokenGuard(ssoSvc.GuardToken)
 		projectH.SetVaultGuard(ssoSvc, cfg.Auth.Main.ClientID)
 		inviteH.SetSSORule(ssoSvc.OutsideRequiredSSO)

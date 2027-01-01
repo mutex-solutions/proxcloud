@@ -1,15 +1,18 @@
 # The sign-in drill's identity providers (test/sso-drill/run.sh). Standard library only.
 #   :443  answers on Google's host names (accounts.google.com, oauth2.googleapis.com, openidconnect.googleapis.com,
 #         www.googleapis.com) with the drill's own certificate, so Keycloak's own Google provider runs unchanged.
-#   :80   an organization's own OIDC issuer (ORG_ISS), with a discovery document, and a second one below /b.
+#   :80   an organization's own OIDC issuer (ORG_ISS), with a discovery document, a second one below /b, and one below
+#         each /<GUID>/v2.0, the form of a Microsoft Entra tenant.
 #         /saml/... is SAML metadata of one entity ID with the certificates the path names: signing, encryption, any
 #         (no use), or none. There is no SAML sign-in.
 # There is no account chooser: the drill posts the identity it wants as JSON (form field "claims") to the
-# authorization endpoint, and the code it gets back yields exactly those claims. Never run it anywhere else.
+# authorization endpoint, and the code it gets back yields exactly those claims. The key "_userinfo" holds claims that
+# only UserInfo answers, over the others. Never run it anywhere else.
 import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import ssl
 import threading
@@ -18,6 +21,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ORG_ISS = os.environ["ORG_ISS"]
+ENTRA = re.compile(r"(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/v2\.0)(/.*)")
 CODES, TOKENS = {}, {}
 
 
@@ -113,12 +117,13 @@ class Google(BaseHTTPRequestHandler):
             if not entry or entry["client_id"] != client:
                 return self.send(400, b'{"error":"invalid_grant"}')
             now = int(time.time())
-            claims = entry["claims"]
+            claims = dict(entry["claims"])
+            userinfo = dict(claims, **claims.pop("_userinfo", {}))
             id_token = dict(claims, iss=self.ISS, aud=client, azp=client, iat=now, exp=now + 600)
             if entry["nonce"]:
                 id_token["nonce"] = entry["nonce"]
             access = secrets.token_urlsafe(24)
-            TOKENS[access] = claims
+            TOKENS[access] = userinfo
             return self.send(200, json.dumps({"access_token": access, "token_type": "Bearer", "expires_in": 3600,
                                               "scope": "openid email profile", "id_token": sign(id_token)}).encode())
         return self.send(404, b'{"error":"not_found"}')
@@ -142,6 +147,8 @@ class Org(Google):
         self.ISS = ORG_ISS
         if ok and self.path.startswith("/b/"):
             self.ISS, self.path = ORG_ISS + "/b", self.path[2:]
+        elif ok and (tenant := ENTRA.fullmatch(self.path)):
+            self.ISS, self.path = ORG_ISS + tenant[1], tenant[2]
         return ok
 
 

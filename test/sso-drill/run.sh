@@ -4,6 +4,9 @@
 # providers and DNS, then drill.py, which adds the providers an operator adds by hand, starts the API and runs every
 # scenario. Throwaway secrets, everything removed at the end. Needs Docker with Compose, Go, openssl and python3.
 #   bash test/sso-drill/run.sh            build the API of this tree and run the drill
+#   DRILL_ONLY="invited_person guests" bash test/sso-drill/run.sh    only these scenarios; name also those they need:
+#       most need invited_person; second_provider, address_is_fixed and another_user_in_the_session need new_person,
+#       other_external_id both new_person and second_provider; org_source_is_fixed needs org_rules
 #   DRILL_KEEP=1 bash test/sso-drill/run.sh    leave the stack up for a look (docker compose -p proxcloud-sso-drill ...)
 set -euo pipefail
 

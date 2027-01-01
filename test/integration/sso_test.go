@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"maps"
@@ -47,6 +48,8 @@ type fakeKeycloak struct {
 	realmPuts   int  // writes of the realm's settings
 	users       map[string]*fakeKCUser
 	userPutDeny bool        // user writes answer 403
+	onUserPut   func()      // runs at each user write
+	noOrigin    bool        // the realm's user profile has no sso_origin: the realm job has not run
 	puts        int         // instance writes
 	issuer      string      // the issuer or entity ID the parsed metadata names; "" is https://customer.test
 	noCert      bool        // the parsed SAML metadata names no signing certificate
@@ -61,6 +64,7 @@ type fakeKCUser struct {
 	links     []string // provider aliases
 	creds     int
 	verified  bool
+	origin    string // the attribute sso_origin
 	createdAt int64
 	attrs     map[string][]string
 }
@@ -141,6 +145,12 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 				out = out[:n]
 			}
 			_ = json.NewEncoder(w).Encode(out)
+		case r.URL.Path == realm+"/users/profile":
+			attributes := []map[string]any{{"name": "email"}}
+			if !f.noOrigin {
+				attributes = append(attributes, map[string]any{"name": "sso_origin"})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"attributes": attributes})
 		case strings.HasPrefix(r.URL.Path, realm+"/users/") && f.users[strings.Split(strings.TrimPrefix(r.URL.Path, realm+"/users/"), "/")[0]] != nil:
 			id, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, realm+"/users/"), "/")
 			u := f.users[id]
@@ -148,7 +158,12 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 			case r.Method == http.MethodDelete && rest == "":
 				delete(f.users, id)
 			case r.Method == http.MethodGet && rest == "":
-				_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "email": u.email, "emailVerified": u.verified, "attributes": u.attrs})
+				attributes := map[string][]string{"entra_tid": {"kept"}}
+				maps.Copy(attributes, u.attrs)
+				if u.origin != "" {
+					attributes["sso_origin"] = []string{u.origin}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "email": u.email, "emailVerified": u.verified, "attributes": attributes})
 			case r.Method == http.MethodPut && rest == "":
 				if f.userPutDeny {
 					w.WriteHeader(http.StatusForbidden)
@@ -157,12 +172,18 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 				var rep struct {
 					ID, Email     string
 					EmailVerified bool
+					Attributes    map[string][]string
 				}
-				if err := json.NewDecoder(r.Body).Decode(&rep); err != nil || rep.ID != id || rep.Email != u.email {
+				if err := json.NewDecoder(r.Body).Decode(&rep); err != nil || rep.ID != id || rep.Email != u.email || len(rep.Attributes["entra_tid"]) != 1 {
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
-				u.verified = rep.EmailVerified
+				u.verified, u.origin = rep.EmailVerified, strings.Join(rep.Attributes["sso_origin"], ",")
+				if f.onUserPut != nil {
+					f.mu.Unlock() // the hook may talk to this server
+					f.onUserPut()
+					f.mu.Lock()
+				}
 			case rest == "federated-identity":
 				out := []map[string]any{}
 				for _, l := range u.links {
@@ -206,8 +227,8 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 			}
 			var mapper fakeIdPMapper
 			_ = json.NewDecoder(r.Body).Decode(&mapper)
-			// Once for a save's groups, and for each of Entra's claims.
-			if (mapper.Name == "idp_groups" || strings.HasPrefix(mapper.Name, "entra_")) && f.onMapper != nil {
+			// Once for a save's groups, for the mark of its accounts, and for each of Entra's claims.
+			if (mapper.Name == "idp_groups" || mapper.Name == "sso_origin" || strings.HasPrefix(mapper.Name, "entra_")) && f.onMapper != nil {
 				f.mu.Unlock() // the hook may talk to this server
 				ok := f.onMapper()
 				f.mu.Lock()
@@ -295,6 +316,11 @@ func newSSOEnv(t *testing.T) *ssoEnv {
 
 func newSSOEnvOn(t *testing.T, db *pgdoc.DB) *ssoEnv {
 	t.Helper()
+	return newSSOEnvWithProjects(t, db, nil)
+}
+
+func newSSOEnvWithProjects(t *testing.T, db *pgdoc.DB, projects org.ProjectMemberAdder) *ssoEnv {
+	t.Helper()
 	ctx := context.Background()
 	e := &ssoEnv{db: db, orgs: org.NewRepo(db), users: user.NewRepo(db), repo: sso.NewRepo(db), kc: newFakeKeycloak(t), txt: map[string][]string{}, added: map[string][]string{}}
 	for _, ensure := range []func(context.Context) error{e.orgs.EnsureIndexes, e.users.EnsureIndexes, e.repo.EnsureIndexes} {
@@ -310,8 +336,11 @@ func newSSOEnvOn(t *testing.T, db *pgdoc.DB) *ssoEnv {
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if projects == nil {
+		projects = e
+	}
 	e.svc = sso.NewService(e.repo, kc, textcrypt.New("test-key"), e.orgs, org.NewPolicy(e.orgs), e.users,
-		audit.NewService(audit.NewRepo(db), log), db.C("client_api_keys"), e, log, sso.Options{
+		audit.NewService(audit.NewRepo(db), log), db.C("client_api_keys"), projects, log, sso.Options{
 			MainIssuer:      ssoIssuer,
 			OperatorClients: []string{"proxcloud-admin", ""}, // the Admin API client is not set up
 			ReservedDomains: []string{"ops.test"},
@@ -1035,12 +1064,12 @@ func TestSSODiscoverReconcileDelete(t *testing.T) {
 	}
 }
 
-// Only a provider with guest access whose issuer is one Entra tenant gets the mappers for Entra's claims, also when its
+// Every provider gets the mappers for groups and for the mark of the accounts it makes. Only one with guest access whose issuer is one Entra tenant gets those for Entra's claims, also when its
 // instance is made again. The setting stays when a save does not name it.
 func TestSSOEntraMappers(t *testing.T) {
 	const tenant = "aaaaaaaa-0000-4000-8000-00000000000a"
-	groups := []string{"idp_groups"}
-	all := []string{"idp_groups", "entra_tid", "entra_oid", "entra_idp", "entra_email", "entra_edov"}
+	groups := []string{"idp_groups", "sso_origin"}
+	all := []string{"idp_groups", "sso_origin", "entra_tid", "entra_oid", "entra_idp", "entra_email", "entra_edov"}
 	for _, c := range []struct {
 		name, issuer string
 		want         []string // with guest access
@@ -1078,15 +1107,14 @@ func TestSSOEntraMappers(t *testing.T) {
 				t.Fatalf("without guest access: %v", got)
 			}
 
-			p.GuestAccess = sso.GuestsInvited
-			if err := e.repo.SaveProvider(ctx, p); err != nil {
-				t.Fatal(err)
-			}
 			lose()
-			if p = save(); p.GuestAccess != sso.GuestsInvited {
-				t.Fatalf("a save dropped the guest access: %q", p.GuestAccess)
-			}
-			if got := written(p.Alias); !slices.Equal(got, complete(p.Alias, c.want)) {
+			_, err := e.svc.Put(ctx, &user.User{Sub: "actor"}, id, sso.PutRequest{Protocol: p.Protocol,
+				DiscoveryURL: p.DiscoveryURL, ClientID: p.ClientID, Enabled: true, GuestAccess: new(sso.GuestsInvited)})
+			if c.name == "another provider" {
+				wantStatus(t, err, http.StatusBadRequest)
+			} else if err != nil {
+				t.Fatal(err)
+			} else if got := written(p.Alias); !slices.Equal(got, complete(p.Alias, c.want)) {
 				t.Fatalf("saved with guest access: %v, want %v", got, complete(p.Alias, c.want))
 			}
 			lose()
@@ -1114,6 +1142,244 @@ func TestSSOEntraMappers(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Nobody can sign in through an instance before it has its mappers: an account made in between would have no mark.
+func TestSSOInstanceIsOffUntilItHasItsMappers(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx := t.Context()
+	id := e.org(t, "Acme", "owner")
+	paused := 0
+	e.kc.onMapper = func() bool {
+		e.kc.mu.Lock()
+		defer e.kc.mu.Unlock()
+		for alias, rep := range e.kc.instances {
+			if paused++; rep["enabled"] != false {
+				t.Errorf("%s is on with only the mappers %v", alias, e.kc.mappers[alias])
+			}
+		}
+		return true
+	}
+	var alias string
+	check := func(what string, on bool) {
+		t.Helper()
+		e.kc.mu.Lock()
+		defer e.kc.mu.Unlock()
+		want := []string{"idp_groups", "idp_groups." + alias, "idp_groups_alias", "sso_origin"}
+		if got := slices.Sorted(maps.Keys(e.kc.mappers[alias])); paused != 2 || e.kc.instances[alias]["enabled"] != on || !slices.Equal(got, want) {
+			t.Errorf("%s: %d mappers written while it was off, now %v, on %v", what, paused, got, e.kc.instances[alias]["enabled"])
+		}
+		paused = 0
+		clear(e.kc.mappers)
+	}
+	alias = e.configure(t, id, nil).Alias
+	check("new", true)
+
+	for _, c := range []struct {
+		what string
+		lose func()
+	}{
+		{"made again", func() { clear(e.kc.instances) }},
+		{"left off without mappers by a save that broke off", func() { e.kc.instances[alias]["enabled"] = false }},
+	} {
+		e.kc.mu.Lock()
+		c.lose()
+		e.kc.mu.Unlock()
+		if err := e.svc.Reconcile(ctx); err != nil {
+			t.Fatal(err)
+		}
+		check(c.what, true)
+	}
+
+	alias = e.configure(t, e.org(t, "Off", "owner"), func(r *sso.PutRequest) {
+		r.Enabled = false
+		e.kc.mu.Lock()
+		clear(e.kc.instances)
+		e.kc.mu.Unlock()
+	}).Alias
+	check("turned off by the organization", false)
+}
+
+// The API stopped while it made an instance again, which is off without its mappers. A save that breaks off too leaves it
+// off, so that the reconcile finishes it.
+func TestSSOSaveResumesInterruptedReplacement(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx := t.Context()
+	const tenant = "aaaaaaaa-0000-4000-8000-00000000000a"
+	e.kc.issuer = "https://login.microsoftonline.com/" + tenant + "/v2.0"
+	req := sso.PutRequest{Protocol: "oidc", DiscoveryURL: e.kc.URL + "/" + tenant + "/v2.0/.well-known/openid-configuration",
+		ClientID: "c", ClientSecret: "s3cret", TrustEmail: true, Enabled: true, GuestAccess: new(sso.GuestsInvited)}
+	guests := e.org(t, "Guests", "owner")
+	p, err := e.svc.Put(ctx, &user.User{Sub: "actor"}, guests, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := []string{"entra_edov", "entra_email", "entra_idp", "entra_oid", "entra_tid", "idp_groups", "idp_groups." + p.Alias, "idp_groups_alias", "sso_origin"}
+	state := func() (any, []string) {
+		e.kc.mu.Lock()
+		defer e.kc.mu.Unlock()
+		return e.kc.instances[p.Alias]["enabled"], slices.Sorted(maps.Keys(e.kc.mappers[p.Alias]))
+	}
+	breakOff := func() {
+		e.kc.mu.Lock()
+		defer e.kc.mu.Unlock()
+		e.kc.instances[p.Alias]["enabled"] = false
+		clear(e.kc.mappers)
+	}
+	n, refuse := 0, 2
+	e.kc.onMapper = func() bool {
+		n++
+		if on, got := state(); on != false {
+			t.Errorf("on with only the mappers %v", got)
+		}
+		return n != refuse
+	}
+	breakOff()
+	if _, err := e.svc.Put(ctx, &user.User{Sub: "actor"}, guests, req); err == nil {
+		t.Fatal("a save without all its mappers is no error")
+	}
+	if on, got := state(); on != false || n != 2 {
+		t.Errorf("a save that broke off at mapper %d: on %v with only %v", n, on, got)
+	}
+	refuse = 0
+	if err := e.svc.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if on, got := state(); on != true || !slices.Equal(got, all) {
+		t.Errorf("reconciled: on %v with %v, want %v", on, got, all)
+	}
+	breakOff()
+	if _, err := e.svc.Put(ctx, &user.User{Sub: "actor"}, guests, req); err != nil {
+		t.Fatal(err)
+	}
+	if on, got := state(); on != true || !slices.Equal(got, all) {
+		t.Errorf("saved again: on %v with %v, want %v", on, got, all)
+	}
+}
+
+// A save that Keycloak took and the database refused leaves Trust Email on in Keycloak only. While it is on, the provider
+// never marks its accounts as ones it did not vouch for: their addresses would count as proven without it. Once it is off,
+// new accounts are marked so again, or somebody who confirms the address by mail would be refused.
+func TestSSOTrustEmailOfARefusedSaveIsTakenBack(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		then func(ctx context.Context, e *ssoEnv, p *sso.Provider) error
+	}{
+		{"reconcile", func(context.Context, *ssoEnv, *sso.Provider) error { return nil }},
+		{"upgrade", func(ctx context.Context, e *ssoEnv, p *sso.Provider) error {
+			_, err := e.db.C("org_identity_provider").SetFields(ctx, pgdoc.M{"_id": p.ID}, pgdoc.M{}, []string{"marksAccounts"})
+			return err
+		}},
+		{"stopped and allowed by the operator", func(ctx context.Context, e *ssoEnv, p *sso.Provider) error {
+			return errors.Join(e.svc.OperatorSetDisabled(ctx, "op", p.OrganizationID, true), e.svc.OperatorSetDisabled(ctx, "op", p.OrganizationID, false))
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newSSOEnv(t)
+			ctx := t.Context()
+			actor := &user.User{Sub: "actor"}
+			id := e.org(t, "Acme", "owner")
+			e.verified(t, id, "acme.test")
+			p := e.configure(t, id, func(r *sso.PutRequest) { r.TrustEmail = false })
+			state := func() (on, trust any, mark string) {
+				e.kc.mu.Lock()
+				defer e.kc.mu.Unlock()
+				return e.kc.instances[p.Alias]["enabled"], e.kc.instances[p.Alias]["trustEmail"], e.kc.mappers[p.Alias]["sso_origin"].Config["attribute.value"]
+			}
+			if _, trust, mark := state(); trust != false || mark != "unproven" {
+				t.Fatalf("Trust Email off: %v, mark %q", trust, mark)
+			}
+
+			goes := sync.OnceFunc(func() {
+				if err := e.svc.RemoveDomain(ctx, actor, id, "acme.test"); err != nil {
+					t.Error(err)
+				}
+			})
+			e.kc.mu.Lock()
+			e.kc.onMapper = func() bool { goes(); return true }
+			e.kc.mu.Unlock()
+			_, err := e.svc.Put(ctx, actor, id, sso.PutRequest{Protocol: "oidc", DiscoveryURL: e.kc.URL + "/realms/x/.well-known/openid-configuration",
+				ClientID: "c", ClientSecret: "s", TrustEmail: true, Enabled: true, EnforceSSO: true, BreakGlassSubs: []string{"owner"}})
+			wantStatus(t, err, http.StatusBadRequest)
+			if _, trust, mark := state(); trust != true || mark != p.Alias {
+				t.Fatalf("after the refused save: Trust Email %v, mark %q", trust, mark)
+			}
+
+			if err := c.then(ctx, e, p); err != nil {
+				t.Fatal(err)
+			}
+			if _, trust, mark := state(); trust == true && mark == "unproven" {
+				t.Error("the provider vouches for addresses and its accounts are marked unproven")
+			}
+			_, _, before := state()
+			writes, refuse := 0, true
+			e.kc.mu.Lock()
+			e.kc.onMapper = func() bool {
+				writes++
+				if _, trust, _ := state(); trust != false {
+					t.Errorf("the mark is written with Trust Email %v", trust)
+				}
+				return !refuse
+			}
+			e.kc.mu.Unlock()
+			if before == p.Alias { // Keycloak refuses the mapper once: the next pass writes it
+				if err := e.svc.Reconcile(ctx); err == nil {
+					t.Error("a refused mapper is no error")
+				}
+				if _, trust, mark := state(); trust != false || mark != p.Alias || writes != 1 {
+					t.Errorf("mapper refused: Trust Email %v, mark %q, %d writes", trust, mark, writes)
+				}
+			}
+			refuse, writes = false, 0
+			for range 2 {
+				if err := e.svc.Reconcile(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			on, trust, mark := state()
+			if on != true || trust != false || mark != "unproven" {
+				t.Errorf("reconciled: on %v, Trust Email %v, mark %q; the database has it off", on, trust, mark)
+			}
+			if want := map[bool]int{true: 1}[before == p.Alias]; writes != want {
+				t.Errorf("%d mappers written in two passes, want %d", writes, want)
+			}
+			// An account that the provider makes now, whose holder then confirmed the address by mail.
+			e.kc.mu.Lock()
+			e.kc.users["mail"] = &fakeKCUser{email: "mail@partner.test", links: []string{p.Alias}, creds: 1, verified: true, origin: mark}
+			e.kc.mu.Unlock()
+			if u, got := e.firstSight(ctx, e.svc, local("mail", "mail@partner.test")); got != "" || !u.EmailVerified() {
+				t.Errorf("an address confirmed by mail: %q", got)
+			}
+			if stored, err := e.repo.ProviderForOrg(ctx, id); err != nil || stored.TrustEmail || !stored.MarksAccounts {
+				t.Errorf("stored: %+v, %v", stored, err)
+			}
+		})
+	}
+}
+
+// The accounts of an older provider are marked only once the provider cannot change their addresses any more: one marked
+// before could get another address after it, which nobody would take for the provider's.
+func TestSSOMarksAfterSyncMode(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx := t.Context()
+	p := e.configure(t, e.org(t, "Acme", "owner"), nil)
+	if _, err := e.db.C("org_identity_provider").SetFields(ctx, pgdoc.M{"_id": p.ID}, pgdoc.M{}, []string{"marksAccounts"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, refused := range []bool{true, false} {
+		e.kc.mu.Lock()
+		rep := e.kc.instances[p.Alias]
+		rep["config"].(map[string]any)["syncMode"], rep["firstBrokerLoginFlowAlias"] = "FORCE", "first broker login"
+		if refused {
+			rep["firstBrokerLoginFlowAlias"] = "gone" // Keycloak refuses the write
+		}
+		e.kc.mu.Unlock()
+		err := e.svc.Reconcile(ctx)
+		stored, e2 := e.repo.ProviderForOrg(ctx, p.OrganizationID)
+		if e2 != nil || (err != nil) != refused || stored.MarksAccounts == refused {
+			t.Errorf("write refused %v: reconcile %v, marked %v, %v", refused, err, stored.MarksAccounts, e2)
+		}
 	}
 }
 
@@ -1154,18 +1420,21 @@ func TestSSOOrganizationProviderFirstLoginFlow(t *testing.T) {
 		t.Fatalf("not moved: %v", got)
 	}
 
-	// An instance from before the platform hid it from the account console's list of providers to link, and nothing else.
-	if got := instance()["config"].(map[string]any); got["showInAccountConsole"] != "WHEN_LINKED" {
+	// An instance from before the platform hid it from the account console's list of providers to link, one whose provider
+	// could still change the address of an account, and nothing else.
+	if got := instance()["config"].(map[string]any); got["showInAccountConsole"] != "WHEN_LINKED" || got["syncMode"] != "IMPORT" {
 		t.Fatalf("a new instance: %v", got)
 	}
-	e.kc.mu.Lock()
-	delete(e.kc.instances[p.Alias]["config"].(map[string]any), "showInAccountConsole")
-	e.kc.mu.Unlock()
-	if err := e.svc.Reconcile(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if got := instance()["config"].(map[string]any); got["showInAccountConsole"] != "WHEN_LINKED" || got["clientId"] == nil {
-		t.Fatalf("an older instance after the reconcile: %v", got)
+	for field, before := range map[string]any{"showInAccountConsole": nil, "syncMode": "FORCE"} {
+		e.kc.mu.Lock()
+		e.kc.instances[p.Alias]["config"].(map[string]any)[field] = before
+		e.kc.mu.Unlock()
+		if err := e.svc.Reconcile(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := instance()["config"].(map[string]any); got["showInAccountConsole"] != "WHEN_LINKED" || got["syncMode"] != "IMPORT" || got["clientId"] == nil {
+			t.Fatalf("an instance with an older %s after the reconcile: %v", field, got)
+		}
 	}
 
 	setFlows() // gone: never back to the stock flow
@@ -1576,12 +1845,16 @@ func TestSSOChangesOfAProviderAreSerialized(t *testing.T) {
 	ctx := context.Background()
 	id := e.org(t, "Acme", "owner")
 	req := sso.PutRequest{Protocol: "oidc", DiscoveryURL: e.kc.URL + "/realms/x/.well-known/openid-configuration", ClientID: "c", ClientSecret: "s", Enabled: true}
-	calls, second := 0, error(nil)
+	calls, inSecond, second := 0, false, error(nil)
 	e.kc.onMapper = func() bool {
-		if calls++; calls > 1 {
+		if inSecond {
 			return false // a second save that gets this far fails and takes its instance away
 		}
-		_, second = e.svc.Put(ctx, &user.User{Sub: "actor"}, id, req)
+		if calls++; calls == 1 { // a save writes more than one mapper
+			inSecond = true
+			_, second = e.svc.Put(ctx, &user.User{Sub: "actor"}, id, req)
+			inSecond = false
+		}
 		return true
 	}
 	p, err := e.svc.Put(ctx, &user.User{Sub: "actor"}, id, req)
@@ -1595,11 +1868,11 @@ func TestSSOChangesOfAProviderAreSerialized(t *testing.T) {
 
 	stopped := make(chan error, 1)
 	req.GroupsClaim = "teams" // force a mapper write while testing the concurrent stop
-	e.kc.onMapper = func() bool {
+	stop := sync.OnceFunc(func() {
 		go func() { stopped <- e.svc.OperatorSetDisabled(ctx, "operator", id, true) }()
 		time.Sleep(300 * time.Millisecond) // long enough for a stop that does not wait
-		return true
-	}
+	})
+	e.kc.onMapper = func() bool { stop(); return true }
 	if _, err := e.svc.Put(ctx, &user.User{Sub: "actor"}, id, req); err != nil {
 		t.Fatal(err)
 	}
@@ -1676,12 +1949,12 @@ func TestSSODomainRulesHoldForRequestsAtTheSameTime(t *testing.T) {
 	// The last domain goes while a save that turns the enforcement on is between its check and the database.
 	other := e.org(t, "Other", "owner")
 	e.verified(t, other, "other.test")
-	e.kc.onMapper = func() bool {
+	goes := sync.OnceFunc(func() {
 		if err := e.svc.RemoveDomain(ctx, actor, other, "other.test"); err != nil {
 			t.Error(err)
 		}
-		return true
-	}
+	})
+	e.kc.onMapper = func() bool { goes(); return true }
 	req := sso.PutRequest{Protocol: "oidc", DiscoveryURL: e.kc.URL + "/realms/x/.well-known/openid-configuration", ClientID: "c", ClientSecret: "s", Enabled: true}
 	enforce(&req)
 	_, err := e.svc.Put(ctx, actor, other, req)

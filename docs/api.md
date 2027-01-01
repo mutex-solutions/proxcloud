@@ -154,6 +154,7 @@ before relying on it, even if the first response already says so.
 | 11 | [Project metrics](#project-metrics) and the `metrics` token level. Check `data.projectMetrics` on `GET /api/v1/init/{projectId}` for site availability. |
 | 12 | [HTTP rules and cookie sessions](#http-rules-and-cookie-sessions-on-a-load-balancer) in a load balancer's `UPDATE_CONFIG` and row. `lbHttpRouting` on the [project location](#project-locations) says whether the site offers them. |
 | 13 | [Reverse names](#reverse-names) of public addresses: `GET /api/v1/project/{id}/public-addresses` for `read`, `manage` or `full` project tokens, `PUT` and `DELETE .../{serviceId}/{ip}/reverse` for `manage` or `full` |
+| 13 | `GET` and `PUT /organizations/{id}/sso` support `guestAccess` for [Microsoft Entra B2B guests](auth.md#per-organization-sso-guard). |
 
 The [customer ISO media routes](customer-iso.md#project-api) and [server installation actions](customer-iso.md#install-a-server) are provider-gated. API level 6 alone does not indicate that a provider can import or boot media. `SERVER` accepts `data.source.type: "media"` instead of `imageId` only with qualified media and a bootable storage profile. The stopped-server actions are `ATTACH_MEDIA`, `BOOT_FROM_MEDIA`, `EJECT_MEDIA` and `SET_GUEST_AGENT`.
 
@@ -2657,14 +2658,27 @@ project they cannot see, the `403` names the missing permission and not the proj
 `ACCESS_GROUP_MEMBER` with `member.sub`; and one `UPDATE` with the `joined` and `left` group names when a sign-in
 changes group membership.
 
-Organization single sign-on (customer realm): `PUT /organizations/{id}/sso` requires
-`organization:manage_roles`. When setting or changing `defaultRole` (default `MEMBER`),
+Organization single sign-on (customer realm): `GET` and `PUT /organizations/{id}/sso` require
+`organization:manage_roles`. Both return `guestsPossible` (the provider identifies a single
+Microsoft Entra tenant) and `guestAccess`. An active provider that admits guests also returns
+`guestSignInPath` (`/sso/{alias}`). The operator list `GET /api/v1/admin/sso` (`admin:sso:manage`)
+includes `guestAccess` for each provider.
+
+On `PUT`, omit `guestAccess` or send `null` to keep its value. Set it to `""` to turn it off
+(the default). When `guestsPossible` is true, `"invited"` admits B2B guests with a pending
+organization invitation at first sign-in. They join only on acceptance. `"all"` also admits
+B2B guests without an invitation. Only `"all"` with `autoProvision: true` grants a guest the
+mapped or default role and default projects on `POST /user`. An unsupported value or provider,
+or a guest in `breakGlassSubs`, returns `400`.
+
+When setting or changing `defaultRole` (default `MEMBER`),
 `groupRoleMap` or the `groupsClaim` used by the map, the caller must hold every permission
 of each mapped custom role, including the default. The same holds for a save that turns on
-`autoProvision`, or `enabled` while `autoProvision` is on, with the mapping unchanged. `POST /organizations/{id}/sso/domains/{domain}/verify`
+`autoProvision`, or that enables the provider or switches `guestAccess` to `"all"` while
+`autoProvision` is on, even with the mapping unchanged. `POST /organizations/{id}/sso/domains/{domain}/verify`
 applies the same check when extending the mapping to a new domain. A missing permission
 returns `403` with `errors.details.permission`. Other settings can be saved with the mapping
-unchanged. A new or changed mapping to `Basic` requires access grants to be on; saved mappings continue to provision `Basic` members when off. Changing `groupsClaim`, enabling the provider, or verifying a new domain also requires the right to give every live grant of every mapped access group, even when `autoProvision` is off. Deleting the provider clears access group mappings and their member rows. See [role mapping and provisioning](auth.md#per-organization-sso-guard).
+unchanged. A new or changed mapping to `Basic` requires access grants to be on; saved mappings continue to provision `Basic` members when off. Changing `groupsClaim`, enabling the provider, admitting guests or more of them with `guestAccess`, or verifying a new domain also requires the right to give every live grant of every mapped access group, even when `autoProvision` is off. Deleting the provider clears access group mappings and their member rows. See [role mapping and provisioning](auth.md#per-organization-sso-guard).
 
 `DELETE /organizations/{id}/sso` also requires `organization:manage_roles`. Removing an Entra
 provider removes its guests from the organization and its projects, revokes their personal

@@ -143,7 +143,7 @@ func TestRepresentationNeverAutoLinks(t *testing.T) {
 		t.Fatal("without the realm job's flow the stock one is named")
 	}
 	cfg := rep["config"].(map[string]string)
-	if cfg["clientSecret"] != "s3cret" || cfg["syncMode"] != "FORCE" || cfg["showInAccountConsole"] != "WHEN_LINKED" || cfg["validateSignature"] != "true" || cfg["tokenUrl"] != "https://x/t" {
+	if cfg["clientSecret"] != "s3cret" || cfg["syncMode"] != "IMPORT" || cfg["showInAccountConsole"] != "WHEN_LINKED" || cfg["validateSignature"] != "true" || cfg["tokenUrl"] != "https://x/t" {
 		t.Fatalf("cfg: %v", cfg)
 	}
 	saml := representation(&Provider{Alias: "org-2", Protocol: protoSAML}, map[string]string{"validateSignature": "false"}, "", flowFirstLogin)

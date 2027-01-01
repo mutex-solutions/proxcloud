@@ -26,6 +26,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 import zlib
 
 KC = "http://localhost:18082"
@@ -347,6 +348,11 @@ def type_code(code, seen=None):
     return act
 
 
+def next_second(token):
+    """Wait until Keycloak stamps a new token later than this one."""
+    time.sleep(max(0, claims_of(token)["iat"] + 1.1 - time.time()))
+
+
 def next_window():
     time.sleep(31 - time.time() % 30)  # Keycloak refuses a code it has already taken
 
@@ -357,22 +363,23 @@ def api(method, path, token=None, body=None):
     if token:
         headers["Authorization"] = "Bearer " + token
     status, text = raw(method, API + path, json.dumps(body).encode() if body is not None else None, headers)
+    return status, unwrap(status, text)
+
+
+def unwrap(status, text):
+    """The data of a successful answer. A refusal stays as it is, so that verdict sees the whole envelope."""
     try:
         answer = json.loads(text)
     except ValueError:
-        answer = text[:300]
-    return status, answer.get("data", answer) if isinstance(answer, dict) else answer
+        return text[:300]
+    return answer.get("data", answer) if status < 400 and isinstance(answer, dict) else answer
 
 
 def api_user(token):
     """POST /user as the console sends it after a sign-in (init=1: get-or-create from the claims, binds)."""
     status, text = raw("POST", API + "/user", b"init=1", {"Authorization": "Bearer " + token, "Accept": "application/json",
                                                           "Content-Type": "application/x-www-form-urlencoded"})
-    try:
-        answer = json.loads(text)
-    except ValueError:
-        return status, text[:300]
-    return status, answer.get("data", answer) if isinstance(answer, dict) else answer
+    return status, unwrap(status, text)
 
 
 def compose(*args):
@@ -662,12 +669,23 @@ def another_user_in_the_session():
               and after["claims"]["sub"] == S["ann"], after["end"])
 
 
+def verify_domain(org, domain):
+    token = owner_token()
+    claim = api("POST", "/organizations/%s/sso/domains" % org, token, {"domain": domain})[1]
+    with open(DIR + "/dns/txt.json", "w") as txt:  # in place: the fake DNS reads the same file
+        json.dump({claim["recordName"].rstrip(".").lower(): [claim["recordValue"]]}, txt)
+    return api("POST", "/organizations/%s/sso/domains/%s/verify" % (org, domain), token)[1]
+
+
+def make_old(user_id):
+    """The reconcile leaves accounts younger than ten minutes alone: make this one an hour old."""
+    sql("keycloak", "UPDATE user_entity SET created_timestamp = created_timestamp - 3600000 WHERE id = '%s'" % user_id)
+    ADMIN_API.call("POST", "/clear-user-cache")
+
+
 def org_rules():
     token = owner_token()
-    status, domain = api("POST", "/organizations/%s/sso/domains" % S["org"], token, {"domain": ORG_DOMAIN})
-    with open(DIR + "/dns/txt.json", "w") as txt:  # in place: the fake DNS reads the same file
-        json.dump({domain["recordName"].rstrip(".").lower(): [domain["recordValue"]]}, txt)
-    status, verified = api("POST", "/organizations/%s/sso/domains/%s/verify" % (S["org"], ORG_DOMAIN), token)
+    verified = verify_domain(S["org"], ORG_DOMAIN)
     owner = ADMIN_API.user("olga@" + MAIL)["id"]
     S["sso"] = {
         "protocol": "oidc", "discoveryUrl": ORG_ISS + "/.well-known/openid-configuration", "clientId": "drill-org",
@@ -686,6 +704,7 @@ def org_rules():
     status, answer = api_user(end["access_token"])
     check("Google with an address of the enforcing organization's domain is refused (sso_required)",
           status == 403 and "sso_required" in json.dumps(answer), "POST /user %s %s" % (status, answer))
+    make_old(ADMIN_API.user(email)["id"])
     restart_api()
     check("the reconcile removes the account Google made there, which holds nothing",
           eventually(lambda: not ADMIN_API.users(email)), "")
@@ -822,6 +841,360 @@ def saml_signatures():
     api("DELETE", path, owner_token())
 
 
+# ---------------------------------------------------------------- guests of other Microsoft tenants
+TENANT, TENANT2, HOME = ("7e4a0000-0000-4000-8000-00000000000%s" % n for n in "123")  # the organization's, another one, the guests'
+PERSONAL = "9188040d-6c67-4c5b-b112-36a304b66dad"  # Microsoft's tenant of personal accounts
+GUEST_MAIL, OWN_DOMAIN = "partner.test", "guestco.test"
+
+
+def entra(name, domain=GUEST_MAIL, **claims):
+    """What the organization's tenant says about a guest at a sign-in; a claim given as None is left out."""
+    address = "%s@%s" % (name, domain)
+    identity = dict({"sub": "e-" + name, "email": address, "name": "Drill " + name, "tid": TENANT, "xms_edov": True,
+                     "oid": str(uuid.uuid5(uuid.NAMESPACE_URL, name)), "idp": "https://sts.windows.net/%s/" % HOME}, **claims)
+    return {k: v for k, v in identity.items() if v is not None}
+
+
+def verdict(status, answer):
+    """(status, "") of an API answer, or (status, message) of a refusal. An answer in another form than the API's, such as
+    a page, never looks like either."""
+    if not isinstance(answer, dict):
+        return status, "no answer of the API: %r" % (answer,)
+    if status < 400:
+        return status, ""
+    errors = answer.get("errors")
+    return status, errors["message"] if isinstance(errors, dict) and isinstance(errors.get("message"), str) else "no error envelope: %r" % (answer,)
+
+
+def verdicts():
+    """verdict takes only the API's own refusal: nothing nested, and no page that holds the code."""
+    code = "sso_guest_not_proven"
+    got = [verdict(403, unwrap(403, text)) == (403, code) for text in (
+        json.dumps({"errors": {"message": code}}), json.dumps({"data": {"errors": {"message": code}}}),
+        json.dumps({"errors": {"message": code + "."}}), json.dumps({"message": code}), "<html>%s</html>" % code)]
+    check("control: a refusal counts only in the API's own error envelope", got == [True, False, False, False, False], repr(got))
+
+
+def session(hint, identities, act=None):
+    """A sign-in in a new browser: the access token ("" when it ended anywhere else) and its end."""
+    end = sign_in(Browser(), hint, identities, act)[1]
+    return end.get("access_token", ""), end
+
+
+def first_request(token):
+    return verdict(*api_user(token)) if token else (0, "no session")
+
+
+def row_of(user_id):
+    """The account's row, None when there is none."""
+    doc = sql("proxcloud", "SELECT doc FROM users WHERE doc->>'sub' = '%s'" % user_id)
+    return json.loads(doc) if doc else None
+
+
+def invite(org, address):
+    status, answer = api("POST", "/organizations/%s/member" % org, owner_token(), {"email": address, "role": "MEMBER"})
+    if status >= 300:
+        raise RuntimeError("invite: %s %s" % (status, answer))
+    return invite_token(org, address)
+
+
+def member_of(org, user_id):
+    return next((m for m in api("GET", "/organizations/%s/members" % org, owner_token())[1] if m["sub"] == user_id), None)
+
+
+def refusals(org, token):
+    """The refused sign-ins of the organization's audit log: (account, code, detail, address) each."""
+    events = api("GET", "/organizations/%s/audit?action=sso.login_refused&limit=200" % org, token)[1]
+    return [(e["actor"]["id"], e["errorMessage"], e["resourceMetadata"].get("detail", ""), e["resourceMetadata"]["email"]) for e in events]
+
+
+def set_password(user_id, password=PASSWORD):
+    ADMIN_API.call("PUT", "/users/%s/reset-password" % user_id, {"type": "password", "value": password, "temporary": False})
+
+
+def guests():
+    """Guests of other Microsoft tenants, from the setting to the removal of the provider, each step with its control."""
+    verdicts()
+    org = api("POST", "/organizations", owner_token(), {"name": "Drill Guests"})[1]["id"]
+    path, read = "/organizations/%s/sso" % org, "/organizations/" + org
+    verify_domain(org, OWN_DOMAIN)
+    setting = {"protocol": "oidc", "discoveryUrl": "%s/%s/v2.0/.well-known/openid-configuration" % (ORG_ISS, TENANT),
+               "clientId": "drill-guests", "clientSecret": secrets.token_hex(16), "providerName": "Guestco SSO",
+               "defaultRole": "MEMBER", "trustEmail": True, "enabled": True}
+
+    def save(**changes):
+        status, answer = api("PUT", path, owner_token(), dict(setting, **changes))
+        if status != 200:
+            raise RuntimeError("save: %s %s" % (status, answer))
+        return answer
+
+    # 1. Off, as every provider starts.
+    gus = entra("gus")
+    saved = save()
+    alias = saved["alias"]
+    invitation = invite(org, gus["email"])
+    token, end = session(alias, [gus])
+    gus_id = claims_of(token)["sub"]
+    got = first_request(token)
+    check("guests are off at first: an invited guest is refused and gets no account",
+          saved["guestAccess"] == "" and saved["guestsPossible"] is True and got == (403, "sso_domain_not_allowed")
+          and row_of(gus_id) is None and not [c for c in claims_of(token) if c.startswith("entra_")],
+          "guestAccess %r, guestsPossible %s, %s" % (saved["guestAccess"], saved["guestsPossible"], got))
+
+    # Somebody refused then has no claim of Entra, and with Trust email an address that Keycloak calls verified. Once with a
+    # provider from before accounts were marked: no mapper for the mark, no mark, and nothing in the provider's row.
+    def by_password(name):
+        return session(None, [], type_password(PASSWORD, "%s@%s" % (name, GUEST_MAIL)))[0]
+
+    def mark(user_id):
+        return ADMIN_API.call("GET", "/users/" + user_id).get("attributes", {}).get("sso_origin")
+
+    def turned_away(name):
+        user_id = claims_of(session(alias, [entra(name)])[0])["sub"]
+        set_password(user_id)
+        return user_id
+
+    def kept_out(name, user_id):
+        token = by_password(name)
+        return claims_of(token)["email_verified"] is True and first_request(token) == (403, "sso_idp_mismatch") and row_of(user_id) is None
+
+    unseen = {"olaf": turned_away("olaf")}
+    out = kept_out("olaf", unseen["olaf"])
+    check("somebody refused while guests are off gets no account with a password", out and mark(unseen["olaf"]) == [alias],
+          "refused %s, mark %s" % (out, mark(unseen["olaf"])))
+    mappers = "/identity-provider/instances/%s/mappers" % alias
+    ADMIN_API.call("DELETE", mappers + "/" + next(m["id"] for m in ADMIN_API.call("GET", mappers) if m["name"] == "sso_origin"))
+    sql("proxcloud", "UPDATE org_identity_provider SET doc = doc - 'marksAccounts' WHERE doc->>'alias' = '%s'" % alias)
+    old = ADMIN_API.idp(alias)
+    ADMIN_API.call("PUT", "/identity-provider/instances/" + alias, dict(old, config=dict(old["config"], syncMode="FORCE")))
+    unseen["otto"] = turned_away("otto")
+    unmarked, out = mark(unseen["otto"]), kept_out("otto", unseen["otto"])
+    restart_api()
+    marked = eventually(lambda: mark(unseen["otto"]) == [alias] and sql(
+        "proxcloud", "SELECT doc->>'marksAccounts' FROM org_identity_provider WHERE doc->>'alias' = '%s'" % alias) == "true")
+    check("nor with a provider from before the mark, which the reconcile sets", unmarked is None and out and marked
+          and kept_out("otto", unseen["otto"]), "mark %s, refused %s, marked later %s" % (unmarked, out, marked))
+    was, now = old["config"]["syncMode"], ADMIN_API.idp(alias)["config"]["syncMode"]
+    check("a provider is set up not to change the address of an account, and the reconcile sets an older one that did",
+          (was, now) == ("IMPORT", "IMPORT"), "new %s, older one after the reconcile %s" % (was, now))
+    ivan = ADMIN_API.make_user("ivan@" + GUEST_MAIL, True)
+    token = session(alias, [entra("ivan")], type_password(PASSWORD))[0]
+    got = first_request(token)
+    check("control: an account that was there before the provider's sign-in was linked to it gets no mark",
+          got == (403, "sso_domain_not_allowed") and ADMIN_API.links(ivan) == [(alias, "e-ivan")] and mark(ivan) is None and row_of(ivan) is None,
+          "%s, mark %s" % (got, mark(ivan)))
+
+    # Later the provider sends somebody else's address for an account it is linked to.
+    ADMIN_API.make_user("anna@" + GUEST_MAIL, False)
+    save(trustEmail=False)
+    turned_away("bert")
+    # What a save leaves in Keycloak that the database then refuses: Trust email on and the mark of a provider that vouches.
+    rep = next(m for m in ADMIN_API.call("GET", mappers) if m["name"] == "sso_origin")
+    ADMIN_API.call("PUT", mappers + "/" + rep["id"], dict(rep, config=dict(rep["config"], **{"attribute.value": alias})))
+    ADMIN_API.call("PUT", "/identity-provider/instances/" + alias, dict(ADMIN_API.idp(alias), trustEmail=True))
+
+    def vouches():
+        value = next(m["config"]["attribute.value"] for m in ADMIN_API.call("GET", mappers) if m["name"] == "sso_origin")
+        return ADMIN_API.idp(alias)["trustEmail"], value
+
+    left = vouches()
+    restart_api()
+    back = eventually(lambda: vouches() == (False, "unproven"))
+    beth = turned_away("beth")
+    ADMIN_API.call("PUT", "/users/" + beth, dict(ADMIN_API.call("GET", "/users/" + beth), emailVerified=True))  # by the mail's link
+    got = first_request(by_password("beth"))
+    check("the reconcile takes Trust email of a refused save back, and a later account whose address is confirmed by mail gets in",
+          left == (True, alias) and back and mark(beth) == ["unproven"] and got == (200, ""),
+          "%s, then %s, mark %s, POST /user %s" % (left, vouches(), mark(beth), got))
+    save()
+    ADMIN_API.make_user("cleo@" + GUEST_MAIL, False)
+    first_request(by_password("cleo"))
+    for name, what in (("anna", "a password account"), ("bert", "an account the provider made before Trust email was on"),
+                       ("cleo", "a password account that has been used here")):
+        foreign = name + "@bank.test"
+        accept = "/organization-invites/accept/" + invite(S["org"], foreign)
+        user_id = claims_of(session(alias, [entra(name)], type_password(PASSWORD))[0])["sub"]
+        session(alias, [entra(name, email=foreign)])
+        linked, rep = ADMIN_API.links(user_id), ADMIN_API.call("GET", "/users/" + user_id)
+        token = session(None, [], type_password(PASSWORD, rep["email"]))[0]
+        got = first_request(token), api("POST", accept, token)[0], bool((row_of(user_id) or {}).get("emailConfirmedAt"))
+        check("the provider cannot move %s to somebody else's address, nor confirm the one it has" % what,
+              linked == [(alias, "e-" + name)] and (rep["email"], rep["emailVerified"]) == ("%s@%s" % (name, GUEST_MAIL), False)
+              and got == ((200, ""), 403, False),
+              "%s %s, emailVerified %s, POST /user, accept, confirmed: %s" % (linked, rep["email"], rep["emailVerified"], got))
+
+    # 2. The claims arrive in the access token only.
+    saved = save(guestAccess="invited")
+    token, end = session(alias, [gus])
+    want = {"entra_tid": TENANT, "entra_oid": gus["oid"], "entra_idp": gus["idp"], "entra_email": gus["email"], "entra_edov": "true"}
+    carried = {k: v for k, v in claims_of(token).items() if k.startswith("entra_")}
+    check("with guests on, the access token has the five claims of Entra and the ID token has none",
+          saved["guestSignInPath"] == "/sso/" + alias and carried == want and not [c for c in end["claims"] if c.startswith("entra_")],
+          "%s, ID token %s" % (carried, sorted(end["claims"])))
+
+    # 3. The first sign-in.
+    found = [api("POST", "/auth/sso/discover", None, body)[1] for body in (
+        {"invitation": invitation}, {"provider": alias}, {"invitation": secrets.token_urlsafe(32)}, {"email": gus["email"]})]
+    check("the invitation and the sign-in address find the provider; an unknown invitation and the guest's address do not",
+          [f.get("alias") for f in found] == [alias, alias, None, None] and not found[2]["found"] and not found[3]["found"], repr(found))
+    got, mine = first_request(token), api("GET", "/organization-invites/mine", token)[1]
+    before = member_of(org, gus_id)
+    accepted = api("POST", "/organization-invites/accept/" + invitation, token)[0]
+    member = member_of(org, gus_id) or {}
+    check("an invited guest gets in, sees the invitation, and is a member marked as a guest after accepting it",
+          got == (200, "") and len(mine) == 1 and before is None and accepted == 202 and member.get("guest") == {"homeTenantId": HOME},
+          "POST /user %s, invitations %d, accept %s, member %s" % (got, len(mine), accepted, member))
+
+    refused, owner = {}, owner_token()
+    for name, why, claims, inviter, code, detail in (
+            ("nora", "not invited", {}, None, "sso_guest_not_invited", ""),
+            ("nils", "invited by another organization", {}, S["org"], "sso_guest_not_invited", ""),
+            ("nick", "without xms_edov", {"xms_edov": None}, org, "sso_guest_not_proven", "address"),
+            ("nina", "the invited address in the ID token, another one in UserInfo",
+             {"_userinfo": {"email": "nina.graph@" + GUEST_MAIL}}, org, "sso_guest_not_proven", "address"),
+            ("nele", "the invited address in UserInfo, another one in the ID token",
+             {"email": "nele.token@" + GUEST_MAIL, "_userinfo": {"email": "nele@" + GUEST_MAIL}}, org, "sso_guest_not_proven", "address"),
+            ("noel", "another tenant", {"tid": TENANT2}, org, "sso_guest_not_proven", "tenant"),
+            ("nadia", "a personal account", {"idp": "https://sts.windows.net/%s/" % PERSONAL}, org, "sso_guest_not_proven", "home")):
+        if inviter:
+            invite(inviter, "%s@%s" % (name, GUEST_MAIL))
+        token, end = session(alias, [entra(name, **claims)])
+        got = first_request(token)
+        refused[name] = claims_of(token)["sub"] if token else ""
+        # The organization's audit log says which proof is missing, and no unproven address; the browser gets the code alone.
+        want = (refused[name], code, detail, "")
+        logged = eventually(lambda: want in refusals(org, owner), 15)
+        check("control: %s is refused (%s %s) and gets no account" % (why, code, detail),
+              got == (403, code) and logged and row_of(refused[name]) is None, "%s %s, audited %s" % (end["end"], got, logged))
+
+    # 4. Later sign-ins are bound to the object, not to the proof of the address.
+    token, end = session(alias, [entra("gus", xms_edov=None)])
+    got, attributes = first_request(token), ADMIN_API.call("GET", "/users/" + gus_id).get("attributes", {})
+    check("the second sign-in needs no xms_edov, and the one of before is gone from Keycloak",
+          got == (200, "") and not any(attributes.get("entra_edov", [])) and attributes.get("entra_oid") == [gus["oid"]], "%s %s" % (got, attributes))
+    token, end = session(alias, [entra("gus", oid=str(uuid.uuid4()))])
+    got = first_request(token)
+    check("control: another object behind the same link is refused", claims_of(token)["sub"] == gus_id and got == (403, "sso_idp_mismatch"), repr(got))
+
+    # 5. An address that has an account already.
+    paul = ADMIN_API.make_user("paul@" + GUEST_MAIL, True)
+    before = first_request(session(None, [], type_password(PASSWORD, "paul@" + GUEST_MAIL))[0])
+    invite(org, "paul@" + GUEST_MAIL)
+    token, end = session(alias, [entra("paul")])
+    check("a guest whose address has an account is asked for its password", before == (200, "") and end["end"] == "page"
+          and "link your account" in end["text"] and ADMIN_API.links(paul) == [], "%s, %r" % (before, end.get("text", end["end"])[:80]))
+    token, end = session(alias, [entra("paul")], type_password(PASSWORD))
+    got, again = first_request(token), first_request(session(None, [], type_password(PASSWORD, "paul@" + GUEST_MAIL))[0])
+    check("after it the sign-in as a guest is refused, and the password still signs in to the account",
+          got == (403, "sso_guest_has_account") and again == (200, "") and "guest" not in row_of(paul), "%s, password %s" % (got, again))
+
+    # 6. Other ways in.
+    foreign = invite(S["org"], gus["email"])
+    take = "/organization-invites/accept/" + foreign
+    token, end = session(alias, [gus])
+    first_request(token)
+    status, answer = api("POST", take, token)
+    listed = [i.get("organizationId") for i in api("GET", "/organization-invites/mine", token)[1]]
+    check("a guest cannot take another organization's invitation to the same address", verdict(status, answer) == (403, "You are signed in as a "
+          "guest of another organization. Ask the organization that invited you to invite another address.") and listed == [] and member_of(S["org"], gus_id) is None,
+          "%s %s, listed %s" % (status, answer, listed))
+    set_password(gus_id)
+    password = by_password("gus")
+    got = [verdict(*api("GET", read, password)), verdict(*api("POST", take, password))] if password else []
+    check("a guest who set a password is refused with it, for the organization and for that invitation",
+          got == [(403, "sso_idp_mismatch")] * 2, repr(got))
+    token = session(alias, [gus])[0]
+    got = verdict(*api("GET", read, token))
+    check("control: the session through the provider still works", got == (200, ""), repr(got))
+    set_password(refused["nora"])
+    got = first_request(session(None, [], type_password(PASSWORD, "nora@" + GUEST_MAIL))[0])
+    check("a guest who was not let in gets no account with a password either",
+          got == (403, "sso_idp_mismatch") and row_of(refused["nora"]) is None, repr(got))
+
+    # 7. The sweep at the API's start leaves somebody in the middle of the first sign-in alone.
+    old, young = refused["nick"], refused["noel"]
+    make_old(old)
+    restart_api()
+    swept = eventually(lambda: ADMIN_API.call("GET", "/users/" + old, ok=None).get("error"))
+    check("a refused guest's Keycloak account survives a restart of the API; the control is one older than ten minutes, which goes",
+          swept and ADMIN_API.call("GET", "/users/" + young, ok=None).get("id") == young, "older one gone: %s" % swept)
+
+    # 8. Every guest of the tenant.
+    save(guestAccess="all", autoProvision=True)
+    own = entra("ines", OWN_DOMAIN, idp=None, xms_edov=None)
+    ines = claims_of(session(alias, [own], None)[0])["sub"]
+    first_request(session(alias, [own])[0])
+    gina = entra("gina")
+    token = session(alias, [gina])[0]
+    gina_id, got = claims_of(token)["sub"], first_request(token)
+    made, key = api("POST", "/user/api-keys", token, {"description": "drill"})
+    member, colleague = member_of(org, gina_id) or {}, member_of(org, ines) or {}
+    check("with every guest allowed, one without an invitation is a member at once and makes an API token",
+          got == (200, "") and member.get("guest") == {"homeTenantId": HOME} and made == 200 and "guest" not in colleague and colleague,
+          "%s, member %s, token %s; the organization's own person %s" % (got, member, made, colleague))
+    key = key["token"]
+    set_password(gina_id)
+
+    def ways():
+        """Her session through the provider, a password session, the API token."""
+        password = session(None, [], type_password(PASSWORD, gina["email"]))[0]
+        return [verdict(*api("GET", read, t)) for t in (token, password, key)]
+
+    mismatch, domain = (403, "sso_idp_mismatch"), (403, "sso_domain_not_allowed")
+    on = ways()
+    save(guestAccess="", autoProvision=True)
+    off = ways()
+    save(guestAccess="all", autoProvision=True)
+    back = ways()
+    check("turning guests off refuses the session, the password and the API token; on again, all but the password work",
+          on == back == [(200, ""), mismatch, (200, "")] and off == [domain, mismatch, domain], "on %s, off %s, on again %s" % (on, off, back))
+
+    # 9. The provider goes.
+    was = ADMIN_API.call("GET", "/users/" + gina_id)["emailVerified"]
+    unseen["nora"] = refused["nora"]  # with the claims of Entra, olaf and otto without
+    taken = {n: "/organization-invites/accept/" + invite(S["org"], "%s@%s" % (n, GUEST_MAIL)) for n in unseen}
+    before = {n: by_password(n) for n in unseen}
+    was_out = {n: first_request(t) == (403, "sso_idp_mismatch") and claims_of(t)["email_verified"] is True for n, t in before.items()}
+    status, answer = api("DELETE", path, owner_token())
+    after = [verdict(*api("GET", read, t)) for t in (token, key)]
+    row, rep = row_of(gina_id), ADMIN_API.call("GET", "/users/" + gina_id)
+    check("removing the provider ends the guests' sessions and tokens, their membership and the proof of their address",
+          status == 200 and after[0] == (403, "sso_idp_disabled") and after[1][0] == 401 and not member_of(org, gina_id)
+          and not member_of(org, gus_id) and was is True and rep["emailVerified"] is False
+          and not {"guest", "ssoAlias", "emailConfirmedAt"} & row.keys(),
+          "%s, session and token %s, emailVerified %s -> %s, row %s" % (status, after, was, rep["emailVerified"], sorted(row)))
+    check("control: the organization's own person keeps the membership", bool(member_of(org, ines)))
+    password = session(None, [], type_password(PASSWORD, gina["email"]))[0]
+    got, seen, orgs = first_request(password), verdict(*api("GET", read, password)), api("GET", "/organizations", password)[1]
+    check("the password opens an ordinary account that sees nothing of the organization and proves no address",
+          got == (200, "") and seen[0] in (403, 404) and orgs == [] and not row_of(gina_id).get("emailConfirmedAt"),
+          "%s, organization %s, list %s" % (got, seen, orgs))
+
+    # Whoever was refused before has the address in Keycloak as the provider gave it, and a session that still says so.
+    unproven = ((200, ""), (403, "Verify your email address before accepting an invitation"), None)
+    for n, user_id in unseen.items():
+        asked = [(first_request(t), verdict(*api("POST", taken[n], t)), (row_of(user_id) or {"emailConfirmedAt": "no row"}).get("emailConfirmedAt"))
+                 for t in (before[n], by_password(n))]
+        check("%s, refused before, gets an ordinary account by password then, whose address is not confirmed: not with the session of "
+              "before the removal and not with a new one" % n,
+              was_out[n] and asked == [unproven] * 2 and ADMIN_API.call("GET", "/users/" + user_id)["emailVerified"] is False,
+              "refused before %s, after %s" % (was_out[n], asked))
+    got = first_request(by_password("ivan"))
+    check("control: the account that had proven its address itself opens with it confirmed", got == (200, "")
+          and bool(row_of(ivan).get("emailConfirmedAt")) and ADMIN_API.call("GET", "/users/" + ivan)["emailVerified"] is True, repr(got))
+    check("control: an account of its own behind the same provider keeps its confirmed address",
+          first_request(session(None, [], type_password(PASSWORD, "paul@" + GUEST_MAIL))[0]) == (200, "")
+          and row_of(paul).get("emailConfirmedAt") and ADMIN_API.call("GET", "/users/" + paul)["emailVerified"] is True)
+
+    # 10. And comes back.
+    new = save(guestAccess="all", autoProvision=True)["alias"]
+    token, end = session(new, [gina])
+    asked = end["end"] == "page" and "link your account" in end["text"]
+    got = first_request(session(new, [gina], type_password(PASSWORD))[0])
+    check("added again on the same tenant, a former guest is asked for the password and is no guest any more",
+          new != alias and asked and got == (403, "sso_guest_has_account") and not member_of(org, gina_id), "%r, %s" % (end.get("text", end["end"])[:80], got))
+
+
 def verify_email_rule():
     ADMIN_API.call("PUT", "", {"verifyEmail": True})
     ADMIN_API.call("POST", "/identity-provider/instances", {
@@ -933,6 +1306,7 @@ def confirm_address():
         accept = "/organization-invites/accept/" + invite_token(S["org"], who)
         token = sign_in(browser, None, [], type_password(PASSWORD, who))[1]["access_token"]
         api_user(token)
+        next_second(token)  # of two tokens of one second the API believes the one that does not vouch for the address
         refused, offered = api("POST", accept, token)[0], api("GET", "/account/details", token)[1].get("canConfirmEmail")
         check("%s: an unproven address is refused, and the API offers the confirmation mail" % name,
               refused == 403 and offered is True, "accept %s, canConfirmEmail %s" % (refused, offered))
@@ -1195,11 +1569,14 @@ def killed_realm_job():
 
 SCENARIOS = (pins, new_person, mcp_audience, invited_person, second_provider, other_external_id, no_address, unverified_google,
              password_account, address_is_fixed, console_link, otp_after_social, another_user_in_the_session, org_rules,
-             org_source_is_fixed, saml_signatures, verify_email_rule, realm_mail_rule, races, realm_job_again, killed_realm_job)
+             org_source_is_fixed, saml_signatures, guests, verify_email_rule, realm_mail_rule, races, realm_job_again, killed_realm_job)
 
 if __name__ == "__main__":
+    only = os.environ.get("DRILL_ONLY", "").split()
+    if set(only) - {s.__name__ for s in SCENARIOS}:
+        sys.exit("DRILL_ONLY names no scenario of this drill: " + " ".join(only))
     setup()
-    for scenario in SCENARIOS:
+    for scenario in [s for s in SCENARIOS if not only or s.__name__ in only]:
         print("== " + scenario.__name__, flush=True)
         try:
             scenario()

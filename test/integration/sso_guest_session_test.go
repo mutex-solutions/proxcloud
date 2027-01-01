@@ -3,8 +3,12 @@
 package integration
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +18,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/account"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
@@ -32,14 +37,10 @@ func (e *ssoEnv) entraProvider(t *testing.T, orgID, access string) *sso.Provider
 	e.kc.mu.Lock()
 	e.kc.issuer = "https://login.microsoftonline.com/" + guestTenantID + "/v2.0"
 	e.kc.mu.Unlock()
-	p := e.configure(t, orgID, func(r *sso.PutRequest) {
+	return e.configure(t, orgID, func(r *sso.PutRequest) {
 		r.DiscoveryURL = e.kc.URL + "/" + guestTenantID + "/v2.0/.well-known/openid-configuration"
+		r.GuestAccess = &access
 	})
-	p.GuestAccess = access
-	if err := e.repo.SaveProvider(t.Context(), p); err != nil {
-		t.Fatal(err)
-	}
-	return p
 }
 
 func (e *ssoEnv) markGuest(t *testing.T, p *sso.Provider, sub, alias string) {
@@ -74,7 +75,11 @@ func TestSSOGuestSessions(t *testing.T) {
 				t.Fatal(err)
 			}
 			e.markGuest(t, p, "guest", p.Alias)
-			e.markGuest(t, p, "unbound", "")
+			e.markGuest(t, p, "unbound", p.Alias)
+			// An older version that removed the provider left a mark without an alias.
+			if _, err := e.db.C("users").SetFields(ctx, pgdoc.M{"sub": "unbound"}, pgdoc.M{}, []string{"ssoAlias"}); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := e.users.FromClaims(ctx, user.Claims{Sub: "owner", Email: "owner@acme.test"}); err != nil {
 				t.Fatal(err)
 			}
@@ -156,12 +161,15 @@ func TestSSOGuestRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	credentials := map[string]map[string]string{}
-	for _, c := range []string{"client_api_keys", "registry_tokens", "access_tokens"} {
+	for _, c := range []string{"client_api_keys", "registry_tokens", "access_tokens", "sandbox_api_keys"} {
 		credentials[c] = map[string]string{}
 		for _, sub := range []string{"guest", actor.Sub} {
 			doc := pgdoc.M{"sub": sub, "projectId": proj}
 			if c == "access_tokens" {
 				doc = pgdoc.M{"projectId": proj, "principal": pgdoc.M{"type": "user", "id": sub}}
+			}
+			if c == "sandbox_api_keys" {
+				doc["projectId"] = "elsewhere" // the end of the membership takes the keys of the organization's projects
 			}
 			key, err := e.db.C(c).InsertOne(ctx, doc)
 			if err != nil {
@@ -188,7 +196,7 @@ func TestSSOGuestRemoval(t *testing.T) {
 		t.Errorf("retired guest session: %q", got)
 	}
 	first := local("first", guestEmail)
-	first.Entra = &httpx.EntraClaims{Tenant: guestHomeID}
+	first.Entra = &httpx.EntraClaims{Tenant: guestTenantID}
 	if got := e.svc.Guard(ctx, first); got != sso.RefusedIdPMismatch {
 		t.Errorf("unbound Entra session while last provider retires: %q", got)
 	}
@@ -268,6 +276,290 @@ func TestSSOGuestRemoval(t *testing.T) {
 			t.Fatalf("member removal audit count: %d, want 2", len(events))
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// firstSight is the first request of a person: the sign-in rules of svc, then the row.
+func (e *ssoEnv) firstSight(ctx context.Context, svc *sso.Service, rc *httpx.RequestContext) (*user.User, string) {
+	if code := svc.Guard(ctx, rc); code != "" {
+		return nil, code
+	}
+	e.users.SetFirstSight(svc.FirstSight)
+	u, err := e.users.FromClaims(ctx, user.ClaimsOf(rc))
+	if err != nil {
+		return nil, err.Error()
+	}
+	return u, ""
+}
+
+func (e *ssoEnv) kcUser(sub string) fakeKCUser {
+	e.kc.mu.Lock()
+	defer e.kc.mu.Unlock()
+	return *e.kc.users[sub]
+}
+
+// A person whom the guard refused has a Keycloak account whose address only the provider vouched for (Trust Email). It never
+// becomes an ordinary account with a confirmed address by a password: refused while the provider is there, unconfirmed
+// afterwards, also with the tokens of before. An address that was proven without the provider keeps its proof.
+func TestSSOBrokerOnlyProof(t *testing.T) {
+	for _, c := range []struct {
+		name              string
+		access            string // "": no claim of Entra is mapped
+		upgraded, noRealm bool   // a provider from before the mark; the realm job has not run either
+	}{
+		{"guests on", sso.GuestsInvited, false, false},
+		{"guests never on", "", false, false},
+		{"provider from before the mark", "", true, false},
+		{"provider from before the mark, realm job not run", "", true, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newSSOEnv(t)
+			ctx := t.Context()
+			second := restartedSSOService(t, e, e.kc.URL)
+			if got := second.Guard(ctx, local("anybody", "anybody@mail.test")); got != "" { // its rules are older than the provider
+				t.Fatal(got)
+			}
+			e.kc.noOrigin = c.noRealm
+			actor := &user.User{Sub: "owner"}
+			id := e.org(t, "Acme", actor.Sub)
+			p := e.entraProvider(t, id, c.access)
+			e.verified(t, id, "acme.test")
+			mark := p.Alias
+			if c.upgraded {
+				mark = ""
+				if _, err := e.db.C("org_identity_provider").SetFields(ctx, pgdoc.M{"_id": p.ID}, pgdoc.M{}, []string{"marksAccounts"}); err != nil {
+					t.Fatal(err)
+				}
+			} else if !p.MarksAccounts {
+				t.Fatal("a new provider does not mark its accounts")
+			}
+			e.kc.mu.Lock()
+			for _, sub := range []string{"refused", "again", "later"} {
+				e.kc.users[sub] = &fakeKCUser{email: sub + "@partner.test", links: []string{p.Alias}, creds: 1, verified: true, origin: mark}
+			}
+			e.kc.users["own"] = &fakeKCUser{email: "own@acme.test", links: []string{p.Alias}, creds: 1, verified: true, origin: mark}
+			e.kc.users["plain"] = &fakeKCUser{email: "plain@mail.test", creds: 1, verified: true}
+			e.kc.mu.Unlock()
+			if !c.noRealm {
+				if err := e.svc.Reconcile(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if got := e.kcUser("refused"); got.origin != p.Alias || !got.verified {
+					t.Fatalf("after the reconcile: %+v", got)
+				}
+			}
+			// Linked after a sign-in to it, with its own proof, and never seen here.
+			e.kc.mu.Lock()
+			e.kc.users["independent"] = &fakeKCUser{email: "independent@partner.test", links: []string{p.Alias}, creds: 1, verified: true}
+			e.kc.mu.Unlock()
+
+			session := func(sub string, issued time.Time) *httpx.RequestContext {
+				rc := local(sub, e.kcUser(sub).email)
+				rc.SignInIssuedAt = issued
+				if c.access != "" && sub != "plain" {
+					rc.Entra = &httpx.EntraClaims{Tenant: guestTenantID, Object: guestObjectID, Home: guestHomeID}
+				}
+				return rc
+			}
+			old, newer := time.Now().Add(-2*time.Minute), time.Now().Add(-time.Minute)
+			for name, svc := range map[string]*sso.Service{"first": e.svc, "second": second} {
+				if u, got := e.firstSight(ctx, svc, session("refused", old)); u != nil || got != sso.RefusedIdPMismatch || !e.kcUser("refused").verified {
+					t.Errorf("%s replica, provider there: %q, account %v", name, got, u != nil)
+				}
+			}
+			if u, got := e.firstSight(ctx, second, session("plain", old)); got != "" || !u.EmailVerified() {
+				t.Errorf("an account without a provider: %q", got)
+			}
+			if c.access == "" { // with the claims its own people sign in through the provider first
+				if u, got := e.firstSight(ctx, e.svc, session("own", old)); got != "" || !u.EmailVerified() {
+					t.Errorf("an address in the organization's domain: %q", got)
+				}
+			}
+
+			if err := e.svc.Delete(ctx, actor, id); err != nil {
+				t.Fatal(err)
+			}
+			e.kc.mu.Lock()
+			for _, u := range e.kc.users {
+				u.links = nil // as Keycloak does
+			}
+			denied := !c.noRealm
+			e.kc.userPutDeny = denied
+			e.kc.mu.Unlock()
+			if denied {
+				if u, got := e.firstSight(ctx, e.svc, session("refused", old)); u != nil || got != sso.RefusedUnavailable {
+					t.Errorf("the proof could not be cleared: %q", got)
+				}
+				e.kc.mu.Lock()
+				e.kc.userPutDeny = false
+				e.kc.mu.Unlock()
+			}
+			for sub, svc := range map[string]*sso.Service{"refused": e.svc, "again": second} {
+				for _, issued := range []time.Time{old, newer} {
+					if u, got := e.firstSight(ctx, svc, session(sub, issued)); got != "" || u.EmailVerified() || e.kcUser(sub).verified {
+						t.Errorf("%s: %q, the provider's proof outlived it", sub, got)
+					}
+				}
+				if u, got := e.firstSight(ctx, svc, session(sub, time.Now().Add(time.Second))); got != "" || !u.EmailVerified() {
+					t.Errorf("%s: a confirmation made afterwards does not count: %q", sub, got)
+				}
+			}
+			independent := !c.noRealm // without the attribute a link is all there is
+			if u, got := e.firstSight(ctx, e.svc, session("independent", newer)); got != "" || u.EmailVerified() != independent || e.kcUser("independent").verified != independent {
+				t.Errorf("an address proven without the provider: %q", got)
+			}
+		})
+	}
+}
+
+// A guest's first request that passed every check while the provider is being removed makes no row, and a password session
+// afterwards cannot confirm the address.
+func TestSSOGuestFirstSightDuringRemoval(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx := t.Context()
+	id := e.org(t, "Acme", "owner")
+	p := e.entraProvider(t, id, sso.GuestsAll)
+	e.markGuest(t, p, "known", p.Alias)
+	e.kc.mu.Lock()
+	for _, sub := range []string{"known", "late"} {
+		e.kc.users[sub] = &fakeKCUser{email: guestEmail, links: []string{p.Alias}, verified: true, origin: p.Alias}
+	}
+	e.kc.mu.Unlock()
+	rc := guestLogin(p, "late")
+	if got := e.svc.Guard(ctx, rc); got != "" {
+		t.Fatal(got)
+	}
+	answer := make(chan error, 1)
+	e.kc.onUserPut = func() { // the removal has listed the guests and has not released them yet
+		e.kc.mu.Lock()
+		e.kc.onUserPut = nil
+		e.kc.mu.Unlock()
+		go func() {
+			_, err := e.users.FromClaims(t.Context(), user.ClaimsOf(rc))
+			answer <- err
+		}()
+		time.Sleep(300 * time.Millisecond)
+	}
+	if err := e.svc.Delete(ctx, &user.User{Sub: "owner"}, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-answer; !errors.Is(err, user.ErrGuestReleased) {
+		t.Errorf("first request during the removal: %v", err)
+	}
+	password := local("late", guestEmail)
+	password.SignInIssuedAt = time.Now()
+	if u, got := e.firstSight(ctx, e.svc, password); got != "" || u.EmailVerified() || u.SSOAlias != "" {
+		t.Errorf("password session afterwards: %q, %+v", got, u)
+	}
+	// A late request of somebody who was a guest does not bind the released account again.
+	if u, err := e.users.FromClaims(ctx, user.Claims{Sub: "known", IdP: p.Alias, Email: guestEmail, EmailVerified: true, Guest: rc.Guest}); err != nil || u.SSOAlias != "" || u.EmailVerified() {
+		t.Errorf("released account: %v, %+v", err, u)
+	}
+}
+
+// duringBody is a request body that runs fn when the handler reads it: after it knows the person, before it writes.
+type duringBody struct {
+	io.Reader
+	fn func()
+}
+
+func (b *duringBody) Read(p []byte) (int, error) {
+	if fn := b.fn; fn != nil {
+		b.fn = nil
+		fn()
+	}
+	return b.Reader.Read(p)
+}
+
+// Every credential that acts as a person: one whose request was under way when the provider went is not made, whether the
+// handler had read the person before (as a guest) or reads them afterwards (released, an ordinary account).
+func TestSSOGuestCredentialsDuringRemoval(t *testing.T) {
+	const never, afterRead, beforeRead = "never", "after the person is read", "before the person is read"
+	for _, c := range []struct {
+		name, path, body, table string
+		pat                     bool // made with an API token of the guest, not in a session
+	}{
+		{"API token", "/user/api-keys", `{}`, "client_api_keys", false},
+		{"project token", "/project/%s/access-tokens", `{"name":"t","level":"read"}`, "access_tokens", false},
+		{"sandbox key", "/project/%s/sandbox-api-keys", `{}`, "sandbox_api_keys", false},
+		{"sandbox key by API token", "/project/%s/sandbox-api-keys", `{}`, "sandbox_api_keys", true},
+	} {
+		for _, when := range []string{never, afterRead, beforeRead} {
+			t.Run(c.name+", removed "+when, func(t *testing.T) {
+				ctx := t.Context()
+				f := newAuthzFixture(t)
+				e := newSSOEnvWithProjects(t, f.db, f.projSvc)
+				account.NewHandler(e.users, audit.NewService(audit.NewRepo(f.db), slog.New(slog.DiscardHandler)), f.db.C("client_api_keys")).Routes(f.router)
+				f.projH.SetProjectTokens(f.db.C("access_tokens"), 90)
+				f.projH.SetSandboxKeys(f.db.C("sandbox_api_keys"))
+				p := e.entraProvider(t, f.org("Acme", map[string]string{"owner": rbac.RoleOwner}), sso.GuestsAll)
+				e.markGuest(t, p, "guest", p.Alias)
+				project := f.newProject(f.org("The guest's own", map[string]string{"guest": rbac.RoleOwner}), map[string]string{"guest": "OWNER"})
+				rc := guestLogin(p, "guest")
+				if c.pat {
+					rc = &httpx.RequestContext{Sub: "guest", Issuer: ssoIssuer, PAT: true}
+				}
+				if got := e.svc.Guard(ctx, rc); got != "" {
+					t.Fatal(got)
+				}
+				remove := func() {
+					if err := e.svc.Delete(ctx, &user.User{Sub: "owner"}, p.OrganizationID); err != nil {
+						t.Error(err)
+					}
+				}
+				body := &duringBody{Reader: strings.NewReader(c.body)}
+				switch when {
+				case afterRead:
+					body.fn = remove
+				case beforeRead:
+					remove()
+				}
+				removed := when != never
+				path := c.path
+				if strings.Contains(path, "%s") {
+					path = fmt.Sprintf(path, project)
+				}
+				req := httptest.NewRequest(http.MethodPost, path, body)
+				req = req.WithContext(httpx.WithRC(req.Context(), rc))
+				w := httptest.NewRecorder()
+				f.router.ServeHTTP(w, req)
+				n, err := f.db.C(c.table).Count(ctx, pgdoc.M{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if want := map[bool]int{false: 200, true: 403}[removed]; w.Code != want || (n == 0) != removed {
+					t.Errorf("answer %d %s, want %d; %d credentials", w.Code, w.Body, want, n)
+				}
+			})
+		}
+	}
+}
+
+func TestSSOGuestRegistryTokenDuringRemoval(t *testing.T) {
+	f := newRegFixture(t)
+	const alias = "org-0123456789ab"
+	guest := httpx.Guest{OrganizationID: "o", TenantID: guestTenantID, ObjectID: guestObjectID, HomeTenantID: guestHomeID, Email: guestEmail}
+	if _, err := f.db.C("users").SetFields(t.Context(), pgdoc.M{"sub": sbxA}, pgdoc.M{"ssoAlias": alias, "guest": guest}, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.mint(sbxA, "pa", `{"name":"before"}`)
+	body := &duringBody{Reader: strings.NewReader(`{"name":"late"}`), fn: func() { mustInsert(t, f.db, "org_sso_retired_alias", pgdoc.M{"_id": alias}) }}
+	req := httptest.NewRequest(http.MethodPost, "/project/pa/registry/tokens", body)
+	w := httptest.NewRecorder()
+	f.router.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: sbxA})))
+	if n, err := f.db.C("registry_tokens").Count(t.Context(), pgdoc.M{"name": "late"}); err != nil || n != 0 || w.Code != http.StatusForbidden {
+		t.Errorf("answer %d %s, %d tokens, %v", w.Code, w.Body, n, err)
+	}
+
+	// The guard let the guest in, and the handler reads the account after the removal released it.
+	if err := user.NewRepo(f.db).ClearSSOAlias(t.Context(), alias); err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodPost, "/project/pa/registry/tokens", strings.NewReader(`{"name":"late"}`))
+	w = httptest.NewRecorder()
+	f.router.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: sbxA, IdP: alias, Guest: &guest})))
+	if n, err := f.db.C("registry_tokens").Count(t.Context(), pgdoc.M{"name": "late"}); err != nil || n != 0 || w.Code != http.StatusForbidden {
+		t.Errorf("released account: answer %d %s, %d tokens, %v", w.Code, w.Body, n, err)
 	}
 }
 

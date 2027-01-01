@@ -406,34 +406,120 @@ func (k *KCAdmin) DeleteUser(ctx context.Context, userID string) error {
 	return err
 }
 
-// MarkEmailUnverified clears the proof on a former guest's Keycloak account.
-// Keep the full representation so unrelated fields do not change on PUT.
-func (k *KCAdmin) MarkEmailUnverified(ctx context.Context, userID string) error {
-	path := "/users/" + url.PathEscape(userID)
+// kcAccount is a Keycloak user as read, with every field of its representation: a write sends all of them back, so that
+// unrelated ones do not change on PUT.
+type kcAccount struct {
+	rep        map[string]json.RawMessage
+	attributes map[string]json.RawMessage
+	verified   bool
+}
+
+// account reads a Keycloak user, nil when there is none. Its errors say nothing of the representation: they are logged.
+func (k *KCAdmin) account(ctx context.Context, userID string) (*kcAccount, error) {
 	var rep map[string]json.RawMessage
-	found, err := k.callJSON(ctx, http.MethodGet, path, nil, &rep)
+	found, err := k.callJSON(ctx, http.MethodGet, "/users/"+url.PathEscape(userID), nil, &rep)
 	if err != nil {
-		return errors.New("sso: keycloak could not read the former guest account") // do not log a user representation
+		return nil, errors.New("sso: keycloak could not read the account")
 	}
 	if !found {
-		return nil
+		return nil, nil
 	}
 	var id string
 	if json.Unmarshal(rep["id"], &id) != nil || id != userID {
-		return errors.New("sso: keycloak returned a different user")
+		return nil, errors.New("sso: keycloak returned a different user")
 	}
+	a := &kcAccount{rep: rep}
 	switch string(rep["emailVerified"]) {
-	case "false":
-		return nil
 	case "true":
-		rep["emailVerified"] = json.RawMessage(`false`)
+		a.verified = true
+	case "false":
 	default:
-		return errors.New("sso: keycloak did not return email verification state")
+		return nil, errors.New("sso: keycloak did not return email verification state")
 	}
-	if _, err := k.callJSON(ctx, http.MethodPut, path, rep, nil); err != nil {
-		return errors.New("sso: keycloak could not clear the former guest's email verification")
+	if raw := rep["attributes"]; raw != nil && json.Unmarshal(raw, &a.attributes) != nil {
+		return nil, errors.New("sso: keycloak returned attributes in another form")
+	}
+	return a, nil
+}
+
+// origin is the account's mark (originAttribute), "" for none.
+func (a *kcAccount) origin() string {
+	var v []string
+	if json.Unmarshal(a.attributes[originAttribute], &v) != nil || len(v) != 1 {
+		return ""
+	}
+	return v[0]
+}
+
+func (k *KCAdmin) putAccount(ctx context.Context, userID string, a *kcAccount) error {
+	if a.attributes != nil {
+		raw, err := json.Marshal(a.attributes)
+		if err != nil {
+			return err
+		}
+		a.rep["attributes"] = raw
+	}
+	if _, err := k.callJSON(ctx, http.MethodPut, "/users/"+url.PathEscape(userID), a.rep, nil); err != nil {
+		return errors.New("sso: keycloak could not change the account")
 	}
 	return nil
+}
+
+// MarkEmailUnverified clears the proof that a removed provider gave a Keycloak account, and with it the provider's mark:
+// what the person proves afterwards is their own.
+func (k *KCAdmin) MarkEmailUnverified(ctx context.Context, userID string) error {
+	a, err := k.account(ctx, userID)
+	if err != nil || a == nil || !a.verified {
+		return err
+	}
+	a.rep["emailVerified"] = json.RawMessage(`false`)
+	delete(a.attributes, originAttribute)
+	return k.putAccount(ctx, userID, a)
+}
+
+// originAttribute marks a Keycloak account that a sign-in through an organization's provider made, with the provider's
+// alias. Only an administrator sees or edits it (files/keycloak-sso.json). An account that existed before, and was linked
+// after a sign-in to it, never gets the mark: its address was proven, or not, without the provider.
+const originAttribute = "sso_origin"
+
+// EnsureOriginMapper has Keycloak mark the accounts that a provider makes. IMPORT: at their creation only. With Trust
+// Email off the provider proves no address, and the mark says so.
+func (k *KCAdmin) EnsureOriginMapper(ctx context.Context, alias string, trustEmail bool) error {
+	value := alias
+	if !trustEmail {
+		value = "unproven"
+	}
+	return k.ensureAttributeMappers(ctx, alias, idpMapper{Name: originAttribute, Kind: "hardcoded-attribute-idp-mapper",
+		Config: map[string]string{"attribute": originAttribute, "attribute.value": value, "syncMode": "IMPORT"}})
+}
+
+// originDeclared says whether the realm has the attribute: Keycloak does not show or take one it does not know.
+func (k *KCAdmin) originDeclared(ctx context.Context) (bool, error) {
+	var profile struct {
+		Attributes []struct {
+			Name string `json:"name"`
+		} `json:"attributes"`
+	}
+	_, err := k.callJSON(ctx, http.MethodGet, "/users/profile", nil, &profile)
+	for _, a := range profile.Attributes {
+		if a.Name == originAttribute {
+			return true, err
+		}
+	}
+	return false, err
+}
+
+// markOrigin sets the mark of an account from before the mapper whose address counts as verified.
+func (k *KCAdmin) markOrigin(ctx context.Context, userID, alias string) error {
+	a, err := k.account(ctx, userID)
+	if err != nil || a == nil || !a.verified || a.origin() != "" {
+		return err
+	}
+	if a.attributes == nil {
+		a.attributes = map[string]json.RawMessage{}
+	}
+	a.attributes[originAttribute] = json.RawMessage(`["` + alias + `"]`) // platform-issued: org- and hex digits
+	return k.putAccount(ctx, userID, a)
 }
 
 // CreateUser makes an enabled account with a verified email (the operator vouches for it) and a

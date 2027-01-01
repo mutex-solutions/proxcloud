@@ -16,10 +16,13 @@ const (
 	RefusedRequired     = "sso_required"           // this person must sign in through their org's IdP
 	RefusedIdPDisabled  = "sso_idp_disabled"       // the session's IdP is off or gone
 	RefusedDomain       = "sso_domain_not_allowed" // the IdP asserted an email outside its verified domains
-	RefusedIdPMismatch  = "sso_idp_mismatch"       // this account belongs to another IdP
-	RefusedOperator     = "sso_operator_refused"   // a brokered session on an operator client
-	RefusedScopeMissing = "sso_scope_missing"      // the token cannot tell whether the session was brokered
-	RefusedUnavailable  = "sso_unavailable"        // the rules could not be loaded
+	RefusedGuestProof   = "sso_guest_not_proven"
+	RefusedGuestInvite  = "sso_guest_not_invited"
+	RefusedGuestAccount = "sso_guest_has_account"
+	RefusedIdPMismatch  = "sso_idp_mismatch"     // this account belongs to another IdP
+	RefusedOperator     = "sso_operator_refused" // a brokered session on an operator client
+	RefusedScopeMissing = "sso_scope_missing"    // the token cannot tell whether the session was brokered
+	RefusedUnavailable  = "sso_unavailable"      // the rules could not be loaded
 )
 
 // snapshot is the read side of the rules, cached for a minute so the guard costs nothing per request.
@@ -29,7 +32,7 @@ type snapshot struct {
 	domainOrg map[string]string   // verified domain -> org
 	enforcing []*Provider         // active providers with enforcement on
 	retired   map[string]struct{} // permanently retired platform-issued aliases, including when no providers remain
-	entra     bool                // a configured Entra provider, including one whose removal is in progress
+	tenants   map[string]struct{} // of the configured Entra providers, including one whose removal is in progress
 }
 
 // ctxLock is a mutex whose wait ends with the caller's context: its holder may be reading the database or Keycloak. The
@@ -84,11 +87,11 @@ func (s *Service) readSnapshot(ctx context.Context, allowStale bool) (*snapshot,
 		retired, err = s.repo.retiredAliases(ctx)
 	}
 	if err == nil {
-		next := &snapshot{byAlias: map[string]*Provider{}, byOrg: map[string]*Provider{}, domainOrg: map[string]string{}, retired: retired}
+		next := &snapshot{byAlias: map[string]*Provider{}, byOrg: map[string]*Provider{}, domainOrg: map[string]string{}, retired: retired, tenants: map[string]struct{}{}}
 		for i := range providers {
 			p := &providers[i]
-			if !next.entra {
-				_, next.entra = s.guestTenant(p)
+			if tenant, ok := s.guestTenant(p); ok {
+				next.tenants[tenant] = struct{}{}
 			}
 			if _, gone := retired[p.Alias]; gone || !p.Configured() {
 				continue
@@ -144,7 +147,7 @@ func (s *Service) guard(ctx context.Context, rc *httpx.RequestContext, allowStal
 	// An API token names no client, and an operator client that is not set up is "" in the list.
 	operatorClient := rc.Azp != "" && slices.Contains(s.opt.OperatorClients, rc.Azp)
 	if operatorClient && rc.IdP != "" {
-		return s.refuse(rc, "", RefusedOperator) // only reachable when operators share the customer realm
+		return s.refuse(rc, "", RefusedOperator, "") // only reachable when operators share the customer realm
 	}
 	snap, err := s.readSnapshot(ctx, allowStale)
 	if err != nil {
@@ -154,10 +157,10 @@ func (s *Service) guard(ctx context.Context, rc *httpx.RequestContext, allowStal
 	// brokers added by the operator. Revoke only aliases durably retired from our provider docs,
 	// before the no-org-providers shortcut; a prefix or an unknown alias is not a tombstone.
 	if _, gone := snap.retired[rc.IdP]; rc.IdP != "" && gone {
-		return s.refuse(rc, "", RefusedIdPDisabled)
+		return s.refuse(rc, "", RefusedIdPDisabled, "")
 	}
 	var account *user.User
-	if snap.entra && !operatorClient {
+	if len(snap.tenants) > 0 && !operatorClient {
 		if account, err = s.users.FindBySub(ctx, rc.Sub); err != nil {
 			return RefusedUnavailable
 		}
@@ -165,8 +168,11 @@ func (s *Service) guard(ctx context.Context, rc *httpx.RequestContext, allowStal
 			orgID := ""
 			if account != nil && account.Guest != nil {
 				orgID = account.Guest.OrganizationID
+				if rc.IdP != "" && rc.IdP != account.SSOAlias {
+					rc = &httpx.RequestContext{Sub: rc.Sub} // don't audit another provider's alias or claims here
+				}
 			}
-			return s.refuse(rc, orgID, code)
+			return s.refuse(rc, orgID, code, "")
 		}
 	}
 	// An alias that is no organization's may be a provider the operator added to the realm for
@@ -185,7 +191,7 @@ func (s *Service) guard(ctx context.Context, rc *httpx.RequestContext, allowStal
 			return RefusedUnavailable
 		}
 		if state == realmOff {
-			return s.refuse(rc, "", RefusedIdPDisabled)
+			return s.refuse(rc, "", RefusedIdPDisabled, "")
 		}
 		platform = state == realmOn
 	}
@@ -195,13 +201,13 @@ func (s *Service) guard(ctx context.Context, rc *httpx.RequestContext, allowStal
 	// Without the scope a brokered session looks like a local one. Only tokens from a client that
 	// opted out can lack it, and only /mcp accepts foreign clients at all.
 	if !rc.PAT && !rc.SSOScope {
-		return s.refuse(rc, "", RefusedScopeMissing)
+		return s.refuse(rc, "", RefusedScopeMissing, "")
 	}
 
 	// Read fresh, not cached: a binding or membership that is a minute old is exactly the window an
 	// attacker would use. Both are indexed lookups and only happen when SSO is in play for this token.
 	// Enforcement needs the account too: which IdP provisioned it decides whose rule applies.
-	if !snap.entra && (rc.IdP != "" || rc.PAT || len(snap.enforcing) > 0) {
+	if len(snap.tenants) == 0 && (rc.IdP != "" || rc.PAT || len(snap.enforcing) > 0) {
 		if account, err = s.users.FindBySub(ctx, rc.Sub); err != nil {
 			return RefusedUnavailable
 		}
@@ -209,7 +215,7 @@ func (s *Service) guard(ctx context.Context, rc *httpx.RequestContext, allowStal
 	email := rc.Email
 	if rc.PAT {
 		if account == nil {
-			return s.refuse(rc, "", RefusedUnavailable)
+			return s.refuse(rc, "", RefusedUnavailable, "")
 		}
 		email = account.Email
 	}
@@ -231,26 +237,36 @@ func (s *Service) guard(ctx context.Context, rc *httpx.RequestContext, allowStal
 			if p := snap.byAlias[alias]; p != nil {
 				orgID = p.OrganizationID
 			}
-			return s.refuse(rc, orgID, RefusedIdPMismatch)
+			return s.refuse(rc, orgID, RefusedIdPMismatch, "")
 		}
 	case rc.IdP != "":
 		p := snap.byAlias[rc.IdP]
 		if p == nil || !p.Active() {
-			return s.refuse(rc, "", RefusedIdPDisabled)
+			return s.refuse(rc, "", RefusedIdPDisabled, "")
 		}
-		// An IdP may only speak for its own org's verified domains.
-		if !rc.EmailVerified || snap.domainOrg[domainOf(email)] != p.OrganizationID {
-			return s.refuse(rc, p.OrganizationID, RefusedDomain)
+		// A guest stays bound even if the provider now gives them an in-domain address.
+		if account != nil && account.Guest != nil || !rc.EmailVerified || snap.domainOrg[domainOf(email)] != p.OrganizationID {
+			if code, detail := s.guest(ctx, snap, p, account, rc); code != "" {
+				if p.GuestAccess != "" {
+					// Never put a guest's unproven address in the organization's audit log.
+					rc = &httpx.RequestContext{Sub: rc.Sub, IdP: p.Alias}
+				}
+				return s.refuse(rc, p.OrganizationID, code, detail)
+			}
+			if rc.EmailVerified {
+				rc.EmailVerified = false
+			}
+			break // the organization's own account rules do not apply; enforcement still does
 		}
 		// An account belongs to the IdP that first provisioned it. A local account with no binding
 		// yet can only be claimed when its existing email is already in this org's domains, since
 		// the IdP can rewrite the current email claim at will.
 		if account != nil {
 			if alias != "" && alias != rc.IdP {
-				return s.refuse(rc, p.OrganizationID, RefusedIdPMismatch)
+				return s.refuse(rc, p.OrganizationID, RefusedIdPMismatch, "")
 			}
 			if alias == "" && snap.domainOrg[domainOf(account.Email)] != p.OrganizationID {
-				return s.refuse(rc, p.OrganizationID, RefusedIdPMismatch)
+				return s.refuse(rc, p.OrganizationID, RefusedIdPMismatch, "")
 			}
 		}
 	}
@@ -265,11 +281,11 @@ func (s *Service) guard(ctx context.Context, rc *httpx.RequestContext, allowStal
 				return RefusedUnavailable
 			}
 			if owner {
-				s.auditOnce(rc, p.OrganizationID, actionBreakGlassUsed, audit.OutcomeSuccess, "")
+				s.auditOnce(rc, p.OrganizationID, actionBreakGlassUsed, audit.OutcomeSuccess, "", "")
 				continue
 			}
 		}
-		return s.refuse(rc, p.OrganizationID, RefusedRequired)
+		return s.refuse(rc, p.OrganizationID, RefusedRequired, "")
 	}
 	return ""
 }
@@ -345,22 +361,31 @@ func covered(p *Provider, domainOrg, accountAlias string) bool {
 	return domainOrg == p.OrganizationID || (accountAlias != "" && accountAlias == p.Alias)
 }
 
-func (s *Service) refuse(rc *httpx.RequestContext, orgID, code string) string {
-	s.auditOnce(rc, orgID, actionLoginRefused, audit.OutcomeFailure, code)
+func (s *Service) refuse(rc *httpx.RequestContext, orgID, code, detail string) string {
+	s.auditOnce(rc, orgID, actionLoginRefused, audit.OutcomeFailure, code, detail)
 	return code
 }
 
 // auditOnce writes at most one event per person, org and reason an hour: the guard sees every request.
-func (s *Service) auditOnce(rc *httpx.RequestContext, orgID, action, outcome, code string) {
+func (s *Service) auditOnce(rc *httpx.RequestContext, orgID, action, outcome, code, detail string) {
 	key := rc.Sub + "|" + orgID + "|" + action + "|" + code
-	if _, dup := s.seen.get(key); dup {
+	if detail != "" {
+		key += "|" + detail
+	}
+	if !s.seen.add(key, true) {
 		return
 	}
-	s.seen.put(key, true)
-	ev := audit.ClientUserEvent(rc.Sub, rc.Email)
+	email, alias := rc.Email, rc.IdP
+	if rc.Guest != nil && rc.Guest.OrganizationID != orgID {
+		email, alias = "", "" // a partner's enforcement must not reveal the guest's provider
+	}
+	ev := audit.ClientUserEvent(rc.Sub, email)
 	ev.EventContext, ev.Action, ev.ResourceType = audit.ContextOrganization, action, resourceSSO
-	ev.ResourceID, ev.OrganizationID, ev.Outcome, ev.ErrorMessage = rc.IdP, orgID, outcome, code
-	ev.ResourceMetadata = map[string]any{"email": rc.Email, "alias": rc.IdP}
+	ev.ResourceID, ev.OrganizationID, ev.Outcome, ev.ErrorMessage = alias, orgID, outcome, code
+	ev.ResourceMetadata = map[string]any{"email": email, "alias": alias}
+	if detail != "" {
+		ev.ResourceMetadata["detail"] = detail
+	}
 	s.audit.LogAsync(ev)
 }
 
@@ -394,9 +419,24 @@ func (c *ttlCache[V]) get(k string) (V, bool) {
 	return e.v, true
 }
 
+// add records a key only once, even for concurrent requests.
+func (c *ttlCache[V]) add(k string, v V) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e, ok := c.m[k]; ok && !time.Now().After(e.exp) {
+		return false
+	}
+	c.putLocked(k, v)
+	return true
+}
+
 func (c *ttlCache[V]) put(k string, v V) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.putLocked(k, v)
+}
+
+func (c *ttlCache[V]) putLocked(k string, v V) {
 	if len(c.m) >= maxCacheEntries {
 		c.m = map[string]ttlEntry[V]{}
 	}

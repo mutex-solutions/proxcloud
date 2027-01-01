@@ -351,6 +351,13 @@ class SignInFlowTests(unittest.TestCase):
                         "user.attribute": claim, "claim.name": claim, "jsonType.label": "String",
                         "access.token.claim": "true", "id.token.claim": "false", "userinfo.token.claim": "false"})
 
+    def test_the_mark_of_a_providers_accounts_is_for_administrators_and_in_no_token(self):
+        for name, realm in self.realms.items():
+            with self.subTest(realm=name):
+                [mark] = [a for a in realm["userProfile"]["attributes"] if a["name"] == "sso_origin"]
+                self.assertEqual(mark["permissions"], {"view": ["admin"], "edit": ["admin"]})
+                self.assertNotIn("sso_origin", json.dumps([realm["clientScopes"], realm["clients"]]))
+
     def test_a_password_reset_asks_the_accounts_otp(self):
         for name, realm in self.realms.items():
             with self.subTest(realm=name):

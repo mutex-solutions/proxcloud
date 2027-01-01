@@ -43,7 +43,7 @@ The installer turns this on and generates the secret.
 
 - the client scope `proxcloud-sso`, which puts `idp`, `idp_groups` and `idp_groups_alias` in access tokens, and `entra_tid`, `entra_oid`, `entra_idp`, `entra_email` and `entra_edov` in those of people who have these attributes;
 - the confidential client `proxcloud-idp-admin` with a service account, limited to `manage-identity-providers`, `view-identity-providers`, `query-users`, `view-users`, `manage-users` and `view-realm` (read only: it reads the sign-in flows and whether "Verify email" is on), plus the `kc-admin-api` scope Keycloak 26.8 requires for Admin API tokens;
-- the user attributes `idp_groups`, `idp_groups_alias` and the five `entra_` attributes, which only an administrator can see and edit, with **Unmanaged attributes** set to **Admin can view** so the API can read `idp_groups.<provider alias>` without letting users edit it;
+- the user attributes `idp_groups`, `idp_groups_alias`, `sso_origin` (which organization's provider made the account; in no token) and the five `entra_` attributes, which only an administrator can see and edit, with **Unmanaged attributes** set to **Admin can view** so the API can read `idp_groups.<provider alias>` without letting users edit it;
 - the sign-in flows `proxcloud first login` and `proxcloud post login` ([Sign-in providers for everybody](#sign-in-providers-for-everybody)), and the flow `proxcloud reset password` ([Password reset mail](#password-reset-mail)), which is in force only in the Keycloak ProxCloud installs;
 - a fixed address: username editing off and the **Update Email** required action disabled, so a person cannot change the address of their account in Keycloak;
 - first and last name optional, so a provider that sends no name shows no Keycloak page;
@@ -139,7 +139,57 @@ Create an app registration with a web redirect URI. Create a client secret. The 
 
 ### Guests from other Microsoft tenants
 
-In the Entra app registration, open **Token configuration** and add the optional `email` and `xms_edov` claims to the ID token. Under **Organization → Single sign-on → Provisioning**, choose who can sign in under **Guests from other Microsoft tenants** and save. Send an organization invitation if your setting requires one, and share the guest sign-in address for direct access.
+A guest is somebody of another company whom you invited into your Microsoft Entra tenant (B2B collaboration). They sign in with their own company's Microsoft account, and their address is not in your verified domains. Without the setting below they are refused like any other outside address.
+
+In Entra:
+
+1. Invite the person as a guest, if they are not one yet.
+2. In the app registration, open **Token configuration** and add the optional claims `email` and `xms_edov` to the **ID** token. `xms_edov` says that the guest's own company has verified the domain of the address; Microsoft sends it only together with `email`. Without it no guest gets in.
+3. If the enterprise application has **Assignment required** on, assign the guest to it.
+
+In the console, under **Organization → Single sign-on → Provisioning**, choose **Guests from other Microsoft tenants** and save. The choice is there once the provider is saved with the discovery URL of your own tenant; `common` and `organizations` stand for no single tenant.
+
+| Setting | Who gets in |
+|---|---|
+| **Not allowed** | No guest. This is how every provider starts |
+| **Only people you invite** | A guest whose address has a pending invitation to the organization. They join when they accept it |
+| **Every guest of your tenant** | Every guest who passes the checks below. With **Add people on first sign-in** on, they join at once with the role and the default projects of everybody else; with it off, they get an account but see nothing until you add them |
+
+Send the invitation with **Invite to organization** and tick the projects ([Inviting a guest](/docs/guides/team-members#inviting-a-guest)). A project invitation alone does not let a guest in. The invitation page has the button **Sign in as a guest with** your provider. For later visits give them the **Guest sign-in address**, which the setting shows: on the normal sign-in page their work email leads nowhere.
+
+**What is checked.** At every sign-in: that Microsoft signed the person in to your tenant, which guest of your tenant it is (the object ID), and that the account lives in another company's tenant. At the first sign-in also the address: `xms_edov` must be true, and the address must be the same everywhere Microsoft states it. From then on the account belongs to that guest of your tenant, whatever happens to the address. Only the first address counts for invitations, and only for those of your organization and its projects.
+
+**Who cannot come in as a guest:**
+
+- guests with a personal Microsoft account, a Google account, a one-time code, or a SAML or WS-Fed sign-in: no Entra tenant stands behind their account;
+- a person whose company has verified the domain of the address in this portal: they use their company's own sign-in;
+- a person whose address has an account here already. They sign in as before; invite that account.
+
+**What a guest can do.** What their role allows, like any member. The Members page marks them **Guest**. A guest cannot be a break-glass owner. An account holds one address and belongs to one organization's provider, so another organization that wants to work with the same person must invite another address. A guest reaches everything through this sign-in, also organizations of their own: while your provider does not let them in, they reach none of it.
+
+| What happens | Result |
+|---|---|
+| You switch the setting to **Not allowed**, or disable the provider | Every session and API token of the guests is refused, on each API replica within a minute. Switched on again, they work again |
+| A guest sets a password | Signing in with it is refused. They use the guest sign-in address |
+| A guest leaves | Remove them on the Members page: their access to the organization ends, also with their API tokens. With every guest allowed and **Add people on first sign-in** on, also remove them in Entra, or they join again at the next sign-in |
+| You remove a guest in Entra only | They cannot sign in again. A session lasts until it ends, and API tokens work until you remove the member |
+| You delete a guest in Entra and invite them again | To Microsoft this is another guest, and the old account here stays closed to them. The operator deletes the old account first; then you invite the person again |
+| A guest becomes an employee of yours | The account stays a guest's and is refused. The operator deletes it, and the person signs in as new |
+| You remove single sign-on | The guests leave the organization and its projects, and their API tokens, project tokens, registry tokens and sandbox keys are deleted. Their accounts stay, as ordinary accounts whose address is not confirmed. First make somebody who is not a guest an owner. Somebody who was refused before can then open an ordinary account too, and has to confirm the address in the same way |
+| You add single sign-on again, also to change the client ID or the URL | The former guests have ordinary accounts now and do not come in as guests (`sso_guest_has_account`). Either the operator deletes the account and you invite the person again, or the person keeps it: they set a password with **Forgot password?**, confirm the address with **Confirm email address**, and accept an invitation. The reset and the confirmation need a mail server in the customer realm |
+
+**When a guest is refused.** The organization's audit log gets an event `sso.login_refused`, at most once an hour for each person, reason and API replica. While guests are allowed, the event of a refused first sign-in names the account and not the address, which nobody has proven. The **Audit log** page shows that a sign-in was refused, not why. The API does: `GET /api/v1/organizations/<id>/audit?action=sso.login_refused` has the code in `errorMessage` and the detail in `resourceMetadata.detail`.
+
+| Code | Cause |
+|---|---|
+| `sso_guest_not_proven`, detail `address` | `xms_edov` or `email` is missing in the ID token or `xms_edov` is not true, or the directory has another address for the guest than the ID token. Check step 2 first. A corrected address counts [after about 15 minutes](#limits) |
+| `sso_guest_not_proven`, detail `home` | The account does not live in another Entra tenant: a personal, Google, one-time-code or SAML account, or somebody who belongs to your own tenant |
+| `sso_guest_not_proven`, detail `tenant` or `object` | The token names another tenant than the provider's, or no person of it |
+| `sso_guest_not_invited` | No pending invitation of this organization to this address: it expired, was revoked, or went to another address |
+| `sso_guest_has_account` | The address had an account before the first sign-in as a guest |
+| `sso_domain_not_allowed` | Guests are not allowed, or the address is in a domain that an organization here has verified or that is reserved |
+| `sso_idp_mismatch` | A guest used a password or another provider, or is not the guest of the first sign-in any more |
+| `sso_required` | The guest's own company requires its provider for the address. This event is in that company's audit log |
 
 ### Okta
 
@@ -154,7 +204,7 @@ Create an OAuth client of type Web application with the redirect URI. The discov
 Enforced in the API on every request, not only at login:
 
 - **A domain has one owner.** A domain counts only after the DNS TXT check, and a unique index keeps it to one organization. A pending claim blocks nobody, so a domain cannot be squatted. Reserved domains can never be claimed.
-- **A provider speaks only for its own domains.** A token from an organization's provider with an email outside that organization's verified domains is refused and creates no ProxCloud user, so nobody can invite the fake person by email.
+- **A provider speaks only for its own domains.** A token from an organization's provider with an email outside that organization's verified domains is refused and creates no ProxCloud user, so nobody can invite the fake person by email. The one exception is [guests from other Microsoft tenants](#guests-from-other-microsoft-tenants), where the organization allows them: Microsoft vouches for the address, it counts in that organization only, and never in a domain that an organization here has verified.
 - **Accounts do not change hands.** An organization's provider binds the person it first provisioned: that person stays with it. An organization's provider goes through the realm's `proxcloud first login` flow when the realm has it ([The two sign-in flows](#the-two-sign-in-flows)), which links an existing account only after a sign-in to it (or a finished [password reset](#password-reset-mail)), and an organization's provider linked to an account anyway cannot use it. A local account can be claimed only by the provider that owns the domain of its existing address. A provider you add for everybody binds nothing and is judged by the rules under "Sign-in providers for everybody".
 - **The server behind a provider does not change.** Accounts stay linked to a provider's alias, so an alias keeps the protocol, metadata URL, client ID and issuer it was set up with. Another one needs a new provider, to which no account is linked yet.
 - **SSO never creates an admin.** It cannot grant OWNER, ADMIN or a role that can manage members, roles or service accounts. This is checked when the mapping is saved and again when it is used, and an existing membership is never changed.
@@ -197,6 +247,11 @@ An operator can stop any provider under **System, Organization SSO**. Its sessio
 ### Limits
 
 - One provider per organization.
+- A guest account belongs to one organization, and an account that exists cannot become a guest's.
+- An address that only an organization's provider vouched for never counts as confirmed anywhere else. Somebody whom ProxCloud refused after a sign-in through the provider, and who then sets a password in Keycloak, is refused while the provider exists (`sso_idp_mismatch`), and has to confirm the address by mail after it is removed. An account whose address was confirmed before the provider was linked to it keeps that.
+- On an upgrade to this version, ProxCloud cannot tell for older Keycloak accounts that are linked to an organization's provider and were never used here whether their address was confirmed in another way. It treats them as the provider's: they may have to confirm the address again.
+- On the same upgrade: until then, an organization's provider could change the address of an account linked to it at a later sign-in, and with **Trust email** on the new address counted as confirmed. ProxCloud cannot tell such an account from others once it has been used here. If you do not trust every organization's administrators, look in Keycloak for users linked to an `org-…` provider whose address is not in that organization's domains.
+- An account gets its address and name from an organization's provider at the first sign-in only. When the address changes at the provider, the person keeps signing in to the same account with the old address, so keep its domain verified. The operator can change the address of the account in Keycloak. Somebody who was refused because of a wrong address can sign in with the corrected one after ProxCloud has removed the refused account from Keycloak, about 15 minutes later. An account with a password or a second linked provider is not removed; the operator deletes it.
 - Roles do not follow group changes after the first sign-in, and a person removed at the provider keeps their session until it expires. Set the realm's SSO Session Max to what you can accept.
 - Prefer disabling to deleting a provider. Deletion permanently retires its platform-issued alias before removing Keycloak links, so retained brokered tokens are refused even if it was the last configured provider. Returning people use a new provider alias and sign in to their account once before it is linked. Cleanup failures stay retired; retry DELETE using an authorized non-retired local/break-glass session. Existing cached rules on other replicas can remain stale during a primary database outage; this is not a hard one-minute outage revocation SLA.
 - A domain stays verified after the TXT record is removed.
@@ -261,7 +316,7 @@ To stop a provider, turn it off or delete it in Keycloak. ProxCloud refuses its 
 
 It never links on its own, sends no mail that links an account (only the reset mail a person asks for) and shows no profile page. Keycloak's stock `first broker login` flow shows a profile page and, once the realm has a mail server, links by a mail link.
 
-Organizations' providers go through `proxcloud first login` too. ProxCloud names it when an organization saves its provider and moves older providers to it in the 5-minute reconcile, as soon as the realm has the flow. Until then (the realm job has not run, or `keycloakConfigCli.enabled: false` and the file not applied) they get Keycloak's stock flow: the API log says so and **System, Sign-in providers** shows the missing flow. ProxCloud never moves a provider back to the stock flow, also when it cannot read the realm's flows. **Trust Email** stays what the organization set: the domain check already limits what its provider can vouch for.
+Organizations' providers go through `proxcloud first login` too. ProxCloud names it when an organization saves its provider and moves older providers to it in the 5-minute reconcile, as soon as the realm has the flow. Until then (the realm job has not run, or `keycloakConfigCli.enabled: false` and the file not applied) they get Keycloak's stock flow: the API log says so and **System, Sign-in providers** shows the missing flow. ProxCloud never moves a provider back to the stock flow, also when it cannot read the realm's flows. **Trust Email** stays what the organization set: the domain check already limits what its provider can vouch for. If it is on in Keycloak for a provider whose organization has it off, the reconcile turns it off.
 
 `proxcloud post login` runs after every sign-in through the provider and asks for the account's one-time code when it has one. Without it Keycloak does not ask. On the sign-in that links a provider, an account with a code is asked for it twice.
 
@@ -302,6 +357,7 @@ What each provider proves, with the pinned fields, for an address E it sends:
 | GitHub | No (Keycloak does not read GitHub's own check) | New unverified account | Linked after one sign-in to that account | Same |
 | Password | Through your **Create user**, or when the person opens the link of the confirmation mail ([Password reset mail](#password-reset-mail)) | | | |
 | An organization's provider | Only inside its verified domains | Created at the first sign-in | Linked after one sign-in to that account | Same |
+| An organization's Entra provider, for a [guest](#guests-from-other-microsoft-tenants) | Only for invitations of that organization | Created at the first sign-in, if the organization allows the guest; never counts as confirmed | Linked after one sign-in to that account, and still refused as a guest (`sso_guest_has_account`) | Same |
 
 "One sign-in to that account" is also a password reset finished in the same browser, while the realm has a mail server ([The two sign-in flows](#the-two-sign-in-flows)). A reset does not make an address count as proven.
 
