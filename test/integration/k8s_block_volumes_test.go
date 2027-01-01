@@ -449,7 +449,7 @@ func newBVRig(t *testing.T, endpoint csigw.Endpoint) *bvRig {
 	b.es = externalservice.NewService(externalservice.NewRepo(b.db), enc)
 	b.reg = csigw.NewStore(b.db)
 	b.tokens = &csigw.Tokens{Reg: b.reg, Endpoint: endpoint, Provider: b.es.Get, Save: b.es.SetPVECSIGatewayToken, Started: time.Now()}
-	gw, _ := csigw.ProviderClients(b.es.Get)
+	gw, portal := csigw.ProviderClients(b.es.Get)
 	auditSvc := audit.NewService(audit.NewRepo(b.db), slog.Default())
 	kamajiFor := func(es *externalservice.ExternalService) (*kamaji.Service, error) {
 		return kamaji.NewWithAPI(b.kube, es.KamajiConfig(), es.ID), nil
@@ -461,7 +461,7 @@ func newBVRig(t *testing.T, endpoint csigw.Endpoint) *bvRig {
 		org.NewService(orgRepo, billingRepo, nil), users, auditSvc, billingRepo, rows, b.es, nil, nil, "r1")
 	ph.SetProxmox(pveFor)
 	ph.SetKamaji(kamajiFor)
-	b.gateway = &project.CSIGateway{Reg: b.reg, Endpoint: endpoint, GW: gw, Tokens: b.tokens}
+	b.gateway = &project.CSIGateway{Reg: b.reg, Endpoint: endpoint, GW: gw, Portal: portal, Tokens: b.tokens}
 	ph.SetCSIGateway(b.gateway)
 	ph.SetPublicIPs(project.NewPublicIPRepo(b.db))
 	flavors := pveflavor.New(b.db)
@@ -660,11 +660,27 @@ func TestBlockVolumesTurnedOn(t *testing.T) {
 	if err := b.reg.InsertVolume(ctx, v); err != nil {
 		t.Fatal(err)
 	}
+	// The stores of deleted volumes come along as long as the cluster is not released: their disks are still looked for.
+	for cluster, revoked := range map[string]time.Duration{"live": 0, "releasing": time.Hour, "released": 48 * time.Hour} {
+		if _, _, err := b.reg.MintCredential(ctx, csigw.Credential{ID: "pc-c-" + cluster, ProjectID: "p1", ComputeServiceID: "pve", Pool: "pc-p1", Storages: []string{"nvme"}, ControllerVMID: 9999}); err != nil {
+			t.Fatal(err)
+		}
+		if revoked > 0 {
+			if _, err := b.db.C("csiGatewayCredential").SetByID(ctx, "pc-c-"+cluster, pgdoc.M{"revokedAt": time.Now().UTC().Add(-revoked)}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		v := csiVol("pc-c-"+cluster, "p1", "vm-9999-pvc-"+cluster, csigw.StateDeleted, 1<<30, time.Now().UTC())
+		v.ComputeServiceID, v.Storage, v.ID = "pve", "closed-"+cluster, "pve/closed-"+cluster+"/vm-9999-pvc-"+cluster
+		if err := b.reg.InsertVolume(ctx, v); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if code, msg, on = b.call(t, http.MethodPost, route, `{"rotate":true}`); code != 200 || on["leftToken"] != "" {
 		t.Fatalf("rotate: %d %s", code, msg)
 	}
 	third := b.tokenID(t, "pve")
-	want := []string{"/pool/pc-p1 ProxCloudCAPI", "/storage/nvme ProxCloudCSI", "/storage/old-store ProxCloudCSI"}
+	want := []string{"/pool/pc-p1 ProxCloudCAPI", "/storage/closed-live ProxCloudCSI", "/storage/closed-releasing ProxCloudCSI", "/storage/nvme ProxCloudCSI", "/storage/old-store ProxCloudCSI"}
 	if tokens, rows := b.pve.csi(); third == second || !slices.Equal(tokens, []string{third}) || !slices.Equal(rows, want) {
 		t.Fatalf("after the rotation: %v %v", tokens, rows)
 	}

@@ -555,7 +555,7 @@ func run() error {
 	// while it was on), the endpoint the services cluster's controllers reach only when configured.
 	csiStore := csigw.NewStore(pg)
 	gwPVE, gwPortal := csigw.ProviderClients(esSvc.Get)
-	csiGateway := &project.CSIGateway{Reg: csiStore, GW: gwPVE}
+	csiGateway := &project.CSIGateway{Reg: csiStore, GW: gwPVE, Portal: gwPortal}
 	if cfg.CSIGateway.SelfSigned {
 		if err := csigw.EnsureSelfSigned(cfg.CSIGateway.TLSCert, cfg.CSIGateway.TLSKey, cfg.CSIGateway.URL); err != nil {
 			return fmt.Errorf("csi gateway self-signed certificate: %w", err)

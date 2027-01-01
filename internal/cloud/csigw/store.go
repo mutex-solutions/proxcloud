@@ -57,6 +57,27 @@ type Volume struct {
 	State            string     `json:"state"`
 	CreatedAt        *time.Time `json:"createdAt,omitempty"`
 	DeletedAt        *time.Time `json:"deletedAt,omitempty"`
+	// ResizingAt is when the last resize was let through: SizeBytes is its target from then on, before the disk has it.
+	ResizingAt *time.Time `json:"resizingAt,omitempty"`
+}
+
+// fields is every field of the row that changes, or that tells it from another row under the same name.
+func (v *Volume) fields() pgdoc.M {
+	at := func(t *time.Time) any {
+		if t == nil {
+			return nil
+		}
+		return *t
+	}
+	return pgdoc.M{"clusterId": v.ClusterID, "projectId": v.ProjectID, "state": v.State, "volid": v.VolID, "sizeBytes": v.SizeBytes,
+		"createdAt": at(v.CreatedAt), "deletedAt": at(v.DeletedAt), "resizingAt": at(v.ResizingAt)}
+}
+
+// asRead matches the row only while it is as v was read.
+func (v *Volume) asRead() pgdoc.M {
+	f := v.fields()
+	f["_id"] = v.ID
+	return f
 }
 
 // VolumeID keys a disk by provider, store and name. The name is the file name without the vmid directory file-based
@@ -69,7 +90,7 @@ type Task struct {
 	ClusterID string    `json:"clusterId"`
 	Kind      string    `json:"kind"` // attach, delete, resize
 	VolumeID  string    `json:"volumeId,omitempty"`
-	SizeBytes int64     `json:"sizeBytes,omitempty"`
+	SizeBytes int64     `json:"sizeBytes,omitempty"` // what a resize grows the disk to
 	Done      bool      `json:"done,omitempty"`
 	ExpiresAt time.Time `json:"expiresAt"`
 }
@@ -85,7 +106,14 @@ type Registry interface {
 	InsertVolume(ctx context.Context, v *Volume) error
 	Volume(ctx context.Context, id string) (*Volume, error)
 	UpdateVolume(ctx context.Context, id string, set pgdoc.M) error
-	DeleteVolume(ctx context.Context, id string) error
+	// MoveVolume changes the row's state in one step, and nothing when it is no longer from.
+	MoveVolume(ctx context.Context, id, from, to string) error
+	// SwapVolume writes to over the row, and nothing (false) when the row is no longer as was was read.
+	SwapVolume(ctx context.Context, was, to *Volume) (bool, error)
+	// DropVolume removes the row, and nothing (false) when it is no longer as was was read.
+	DropVolume(ctx context.Context, was *Volume) (bool, error)
+	// GrowVolume raises the size of a row that is not deleted, and never lowers it.
+	GrowVolume(ctx context.Context, id string, size int64) error
 	// ClusterVolumes lists the cluster's rows on one store of one provider, all states but deleted.
 	ClusterVolumes(ctx context.Context, clusterID, serviceID, storage string) ([]Volume, error)
 	// ProjectBytes sums the project's rows on a provider, all states but deleted: what quota counts.
@@ -125,10 +153,18 @@ func (s *Store) MintCredential(ctx context.Context, c Credential) (tokenID, secr
 	return TokenID(c.ID), secret, nil
 }
 
-// RevokeCredential refuses the cluster from now on. No row is not an error.
+// RevokeCredential refuses the cluster from now on. No row is not an error. It takes the lock under which a create
+// reserves its row and the sync opens a closed one (Store.reopen): both check the credential there, so once this
+// returns no row of the cluster comes or comes back but by its release, which reads them all.
 func (s *Store) RevokeCredential(ctx context.Context, clusterID string) error {
-	_, err := s.creds.SetByID(ctx, clusterID, pgdoc.M{"revokedAt": time.Now().UTC()}, nil)
-	return err
+	c, err := s.Credential(ctx, clusterID)
+	if err != nil || c == nil {
+		return err
+	}
+	return s.Locked(ctx, quotaLock(c.ComputeServiceID, c.ProjectID), func(tc context.Context) error {
+		_, err := s.creds.SetByID(tc, clusterID, pgdoc.M{"revokedAt": time.Now().UTC()}, nil)
+		return err
+	})
 }
 
 func hashSecret(secret string) string {
@@ -172,8 +208,21 @@ func (s *Store) UpdateVolume(ctx context.Context, id string, set pgdoc.M) error 
 	return err
 }
 
-func (s *Store) DeleteVolume(ctx context.Context, id string) error {
-	_, err := s.vols.DeleteByID(ctx, id)
+func (s *Store) MoveVolume(ctx context.Context, id, from, to string) error {
+	_, err := s.vols.SetFieldsOne(ctx, pgdoc.M{"_id": id, "state": from}, pgdoc.M{"state": to}, nil)
+	return err
+}
+
+func (s *Store) SwapVolume(ctx context.Context, was, to *Volume) (bool, error) {
+	return s.vols.SetFieldsOne(ctx, was.asRead(), to.fields(), nil)
+}
+
+func (s *Store) DropVolume(ctx context.Context, was *Volume) (bool, error) {
+	return s.vols.DeleteOne(ctx, was.asRead())
+}
+
+func (s *Store) GrowVolume(ctx context.Context, id string, size int64) error {
+	_, err := s.vols.SetFieldsOne(ctx, pgdoc.M{"_id": id, "state": pgdoc.M{"$ne": StateDeleted}, "sizeBytes": pgdoc.M{"$lt": size}}, pgdoc.M{"sizeBytes": size}, nil)
 	return err
 }
 
@@ -204,6 +253,11 @@ func (s *Store) ProjectBytes(ctx context.Context, projectID, serviceID string) (
 	return n, nil
 }
 
+// quotaLock is the Locked key of a project's volumes on a provider.
+func quotaLock(serviceID, projectID string) string {
+	return "csigw-quota:" + serviceID + "/" + projectID
+}
+
 // Locked runs fn in a transaction holding a Postgres advisory lock on key; the registry calls fn makes join it.
 func (s *Store) Locked(ctx context.Context, key string, fn func(ctx context.Context) error) error {
 	db := s.vols.DB()
@@ -215,9 +269,10 @@ func (s *Store) Locked(ctx context.Context, key string, fn func(ctx context.Cont
 	})
 }
 
-// PutTask records a UPID and drops the cluster's expired ones.
+// PutTask records a UPID and drops the cluster's expired ones that are done. One that is not done may still run: it holds
+// a registered cluster's delete until SettleTasks has asked Proxmox.
 func (s *Store) PutTask(ctx context.Context, t *Task) error {
-	if _, err := s.tasks.DeleteMany(ctx, pgdoc.M{"clusterId": t.ClusterID, "expiresAt": pgdoc.M{"$lt": time.Now().UTC()}}); err != nil {
+	if _, err := s.tasks.DeleteMany(ctx, pgdoc.M{"clusterId": t.ClusterID, "done": true, "expiresAt": pgdoc.M{"$lt": time.Now().UTC()}}); err != nil {
 		return err
 	}
 	return s.tasks.Upsert(ctx, t.ID, t)

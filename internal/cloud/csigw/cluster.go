@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -60,61 +61,105 @@ func (s *Store) ControllerSecret(ctx context.Context, c Credential, ep Endpoint)
 }
 
 // ReleaseCluster runs once a deleted cluster's workers are gone: it revokes the credential, then deletes every disk the
-// registry still holds for the cluster and marks its row deleted. gw builds the gateway's client of a compute provider.
-// A provider that no longer exists has nothing left to delete on. Any other error leaves the remaining rows as they are,
+// registry holds for the cluster and marks its row deleted. gw builds the gateway's client of a compute provider, portal the
+// portal's own (census.removed).
+// A provider that no longer exists has nothing left to delete on. Any other error leaves the remaining rows,
 // so the caller's sweep runs it again: a disk a running VM uses may answer in-use until it does not. Which VM a disk is
-// attached to is not asked, so one attached by hand to another VM goes too.
+// attached to is not asked, so one attached by hand to another VM goes too. A disk still being created (creatingGrace)
+// and not on its store yet is such an error: it may show up later, and only its row says whose it is.
 // A PersistentVolume with the Retain policy goes too: with the cluster gone, nothing can mount it again.
-func (s *Store) ReleaseCluster(ctx context.Context, clusterID string, gw func(context.Context, string) (*pve.Client, error)) error {
+func (s *Store) ReleaseCluster(ctx context.Context, clusterID string, gw, portal func(context.Context, string) (*pve.Client, error)) error {
 	if err := s.RevokeCredential(ctx, clusterID); err != nil {
 		return err
 	}
-	var rows []Volume
-	if err := s.vols.Find(ctx, pgdoc.M{"clusterId": clusterID, "state": pgdoc.M{"$ne": StateDeleted}}, &rows); err != nil {
-		return err
-	}
-	clients := map[string]*pve.Client{}
-	for i := range rows {
-		v := &rows[i]
-		cl, ok := clients[v.ComputeServiceID]
-		if !ok {
-			var err error
-			cl, err = gw(ctx, v.ComputeServiceID)
-			if errors.Is(err, externalservice.ErrNotFound) {
-				cl = nil
-			} else if err != nil {
-				return err
-			}
-			clients[v.ComputeServiceID] = cl
-		}
-		if cl != nil {
-			if err := deleteDisk(ctx, cl, v); err != nil {
-				return fmt.Errorf("csigw: delete %s: %w", v.VolID, err)
-			}
-		}
-		if err := s.markDeleted(ctx, v.ID); err != nil {
+	for range 5 { // a few: with the credential revoked, only calls and syncs on their way still change a row
+		if again, err := s.releaseVolumes(ctx, clusterID, gw, portal); err != nil {
+			return err
+		} else if !again {
+			// Nobody can poll the cluster's tasks any more.
+			_, err = s.tasks.DeleteMany(ctx, pgdoc.M{"clusterId": clusterID})
 			return err
 		}
 	}
-	return nil
+	return errors.New("csigw: the cluster's volumes keep changing")
 }
 
-// deleteDisk removes v's disk when its store still lists it. Asking first keeps "already gone" from being read off an
-// error message. The disk is matched by name: a creating row on a file store holds "<s>:<name>" while PVE lists
-// "<s>:<vmid>/<name>", and the delete takes the listed one. The log names the
-// disk before each try, so an operator can tell later what went.
-func deleteDisk(ctx context.Context, cl *pve.Client, v *Volume) error {
-	disks, err := listDisks(ctx, cl, v.Node, v.Storage)
-	if err != nil {
-		return err
+// releaseVolumes is one pass over the cluster's rows. again: a row was no longer as this pass read it, so what the pass
+// knows of the stores may be another row's, and the rows are to be read anew. The closed rows come last: an earlier
+// release may have closed one whose disk is there (Store.reopen), and that disk goes as well.
+func (s *Store) releaseVolumes(ctx context.Context, clusterID string, gw, portal func(context.Context, string) (*pve.Client, error)) (again bool, err error) {
+	var rows, closed []Volume
+	if err := s.vols.Find(ctx, pgdoc.M{"clusterId": clusterID, "state": pgdoc.M{"$ne": StateDeleted}}, &rows); err != nil {
+		return false, err
 	}
-	d, there := disks[diskBase(v.VolID)]
-	if !there {
-		return nil
+	if err := s.vols.Find(ctx, pgdoc.M{"clusterId": clusterID, "state": StateDeleted}, &closed); err != nil {
+		return false, err
 	}
-	_, name, _ := strings.Cut(d.VolID, ":")
-	slog.Info("csi gateway: deleting a disk of a deleted cluster", "cluster", v.ClusterID, "project", v.ProjectID, "volume", d.VolID)
-	return cl.DeleteStorageVolume(ctx, v.Node, v.Storage, name)
+	stores := map[string]*census{} // nil: the provider is gone
+	for _, v := range append(rows, closed...) {
+		c, ok := stores[v.ComputeServiceID]
+		if !ok {
+			cl, err := gw(ctx, v.ComputeServiceID)
+			switch {
+			case err == nil:
+				c = newCensus(cl)
+				c.portal = func(ctx context.Context) (*pve.Client, error) { return portal(ctx, v.ComputeServiceID) }
+			case errors.Is(err, externalservice.ErrNotFound), v.State == StateDeleted && errors.Is(err, ErrNoGatewayToken):
+			default:
+				return false, err
+			}
+			stores[v.ComputeServiceID] = c
+		}
+		same, err := s.releaseVolume(ctx, c, v)
+		if err != nil {
+			return false, fmt.Errorf("csigw: delete %s: %w", v.VolID, err)
+		}
+		again = again || !same
+	}
+	return again, nil
+}
+
+// releaseVolume deletes v's disk when its store still lists it (census.find), through a node that lists it, and closes
+// the row. Asking first keeps "already gone" from being read off an error message. The disk is matched by
+// Volume.isDisk: a creating row on a file store holds "<s>:<name>" while PVE lists "<s>:9999/<name>", and the delete
+// takes the listed one. Before the delete the row turns deleting, if it is still as v was read: a sync drops an expired creating row, and
+// then the name, with the disk under it, can be another cluster's. A deleting row is never dropped. The log names the
+// disk before each try, so an operator can tell later what went. same: the row was as read at each write.
+func (s *Store) releaseVolume(ctx context.Context, c *census, v Volume) (same bool, err error) {
+	closed := v.State == StateDeleted
+	if c != nil {
+		d, node, err := c.find(ctx, &v)
+		switch {
+		case closed && errors.Is(err, errNoPlace):
+			return true, nil
+		case err != nil:
+			return false, err
+		case node == "" && v.young(time.Now()):
+			return false, errors.New("its create may still be running")
+		case node != "":
+			to := v
+			to.State, to.DeletedAt = StateDeleting, nil
+			if closed { // it bills from now until it is gone, as in Store.reopen
+				now := time.Now().UTC()
+				to.CreatedAt = &now
+			}
+			if same, err := s.SwapVolume(ctx, &v, &to); err != nil || !same {
+				return same, err
+			}
+			v, closed = to, false
+			_, name, _ := strings.Cut(d.VolID, ":")
+			slog.Info("csi gateway: deleting a disk of a deleted cluster", "cluster", v.ClusterID, "project", v.ProjectID, "volume", d.VolID)
+			if err := c.cl.DeleteStorageVolume(ctx, node, v.Storage, name); err != nil {
+				return false, err
+			}
+		}
+	}
+	if closed {
+		return true, nil
+	}
+	to, now := v, time.Now().UTC()
+	to.State, to.DeletedAt = StateDeleted, &now
+	return s.SwapVolume(ctx, &v, &to)
 }
 
 // listedDisk is a disk as its store lists it.
@@ -123,26 +168,177 @@ type listedDisk struct {
 	Size  int64
 }
 
-// listDisks lists the disks store s holds on node by name (diskBase). Proxmox leaves out what the token may not see
-// instead of refusing the call, and a disk of vm-9999, which is no VM, shows only with Datastore.Allocate. Both callers
-// take a disk that is not listed for gone, so a token without that right gets an error here, not a short list.
-func listDisks(ctx context.Context, cl *pve.Client, node, s string) (map[string]listedDisk, error) {
+// storeList is what one node says of a store. With err set the node proves nothing.
+type storeList struct {
+	disks  map[string][]listedDisk // by name (diskBase): a file store may hold one name under several "<vmid>/"
+	shared bool
+	err    error
+}
+
+// disk is the one of the listed disks that is v's (Volume.isDisk).
+func (l storeList) disk(v *Volume) (listedDisk, bool) {
+	same := l.disks[diskBase(v.VolID)]
+	if i := slices.IndexFunc(same, func(d listedDisk) bool { return v.isDisk(d.VolID) }); i >= 0 {
+		return same[i], true
+	}
+	return listedDisk{}, false
+}
+
+var (
+	errStoreNotOffered = errors.New("the store is not offered on the node")
+	errStoreInactive   = errors.New("the store is not active on the node")
+	errNodesUnknown    = errors.New("csigw: Proxmox did not list its nodes")
+	errNoPlace         = errors.New("csigw: no node of the provider has the store")
+	errNoRight         = errors.New("so Proxmox hides the clusters' disks from it")
+)
+
+// census reads one provider's stores for one pass over the registry, each store of a node once.
+type census struct {
+	cl    *pve.Client
+	lists map[string]storeList // by node/store
+	nodes []pve.Node
+	// portal builds the portal's client, to ask whether a store the gateway's token has no right on still exists. nil: the
+	// missing right is an error, whatever its cause.
+	portal func(context.Context) (*pve.Client, error)
+}
+
+func newCensus(cl *pve.Client) *census { return &census{cl: cl, lists: map[string]storeList{}} }
+
+func (c *census) list(ctx context.Context, node, s string) storeList {
+	key := node + "/" + s
+	l, ok := c.lists[key]
+	if !ok {
+		l = listDisks(ctx, c.cl, node, s)
+		if errors.Is(l.err, errNoRight) && c.removed(ctx, s) {
+			l.err = fmt.Errorf("%w: %s was removed: %w", errNoPlace, s, l.err)
+		}
+		c.lists[key] = l
+	}
+	return l
+}
+
+// removed: the provider has no store s any more. Proxmox deletes the permissions on a store's path with the store, so a
+// gateway token with a row of its own per store cannot see that itself. The portal's token can, where its right comes from
+// /storage: Proxmox leaves out of the list what a token may not see, so without a right on the path the list says nothing.
+func (c *census) removed(ctx context.Context, s string) bool {
+	if c.portal == nil {
+		return false
+	}
+	cl, err := c.portal(ctx)
+	if err != nil {
+		return false
+	}
+	have, err := cl.Permissions(ctx, "/storage/"+s)
+	if err != nil || !have["Datastore.Audit"] && !have["Datastore.AllocateSpace"] {
+		return false
+	}
+	defs, err := cl.ListStorage(ctx)
+	return err == nil && len(defs) > 0 && !slices.ContainsFunc(defs, func(d pve.StorageDef) bool { return d.Storage == s })
+}
+
+// find says what v's store lists of its disk and on which node; node "" means the disk is gone. One empty list does not
+// prove that: Proxmox gives it without an error on a node where the volume group of a shared store is not active or a
+// shared directory is not mounted. So the disk counts as gone only when the store is active on the row's node and, for a
+// shared store, no other node where it is active lists the disk. When the row's node is offline, or has the store no
+// more, the other nodes of a shared store decide. Only a node that Proxmox calls offline is passed over: one of unknown
+// status is asked like one that is online. Everything else is an error, a list of nodes that is empty or lacks the node
+// that just answered too, and the caller keeps the row. errNoPlace is the error when nothing is left to ask: the store was
+// removed, or the row's node has it no more or is no node any more, and every other one is online and has no shared store
+// of that name.
+func (c *census) find(ctx context.Context, v *Volume) (d listedDisk, node string, err error) {
+	own := c.list(ctx, v.Node, v.Storage)
+	if d, ok := own.disk(v); ok {
+		return d, v.Node, nil
+	}
+	if own.err == nil && !own.shared {
+		return d, "", nil
+	}
+	if errors.Is(own.err, errNoPlace) {
+		return d, "", own.err
+	}
+	if c.nodes == nil {
+		if c.nodes, err = c.cl.Nodes(ctx); err != nil {
+			return d, "", err
+		}
+	}
+	away, answered := true, own.err == nil // away: the row's node has no say
+	asleep := false                        // another node may have the store, but cannot say
+	known := slices.ContainsFunc(c.nodes, func(n pve.Node) bool { return n.Node == v.Node })
+	var failed error
+	if len(c.nodes) == 0 || own.err == nil && !known {
+		failed = errNodesUnknown
+	}
+	for _, n := range c.nodes {
+		if n.Status == "offline" {
+			asleep = true
+			continue
+		}
+		if n.Node == v.Node {
+			away = errors.Is(own.err, errStoreNotOffered)
+			continue
+		}
+		l := c.list(ctx, n.Node, v.Storage)
+		if d, ok := l.disk(v); ok && l.shared {
+			return d, n.Node, nil
+		}
+		switch {
+		case errors.Is(l.err, errStoreNotOffered):
+		case errors.Is(l.err, errStoreInactive):
+			asleep = true
+		case l.err != nil:
+			failed = l.err
+		case l.shared: // not a local store of the same name
+			answered = true
+		}
+	}
+	if failed == nil && own.err != nil && (!away || !answered) {
+		failed = own.err
+		if away && !asleep && (!known || errors.Is(own.err, errStoreNotOffered)) {
+			failed = fmt.Errorf("%w: %w", errNoPlace, own.err)
+		}
+	}
+	return d, "", failed
+}
+
+// listDisks lists the disks store s holds on node. Proxmox leaves out what the token may not see
+// instead of refusing the call, and a disk of vm-9999, which is no VM, shows only with Datastore.Allocate. The callers
+// take a disk that is not listed for gone, so a token without that right gets an error here, not a short list, and so
+// does a store that is not active, which Proxmox lists as empty.
+func listDisks(ctx context.Context, cl *pve.Client, node, s string) storeList {
 	have, err := cl.Permissions(ctx, "/storage/"+s)
 	if err != nil {
-		return nil, err
+		return storeList{err: err}
 	}
 	if !have["Datastore.Allocate"] {
-		return nil, fmt.Errorf("csigw: the gateway token lacks Datastore.Allocate on /storage/%s, so Proxmox hides the clusters' disks from it", s)
+		return storeList{err: fmt.Errorf("csigw: the gateway token lacks Datastore.Allocate on /storage/%s, %w", s, errNoRight)}
+	}
+	stores, err := cl.NodeStorages(ctx, node)
+	if err != nil {
+		return storeList{err: err}
+	}
+	if stores == nil { // no answer, unlike a list without the store
+		return storeList{err: fmt.Errorf("csigw: %s gave no list of its stores", node)}
+	}
+	i := slices.IndexFunc(stores, func(n pve.NodeStorage) bool { return n.Storage == s })
+	if i < 0 {
+		return storeList{err: fmt.Errorf("csigw: %s on %s: %w", s, node, errStoreNotOffered)}
+	}
+	if stores[i].Active != 1 {
+		return storeList{err: fmt.Errorf("csigw: %s on %s: %w", s, node, errStoreInactive)}
 	}
 	list, err := cl.StorageContents(ctx, node, s, "images", 0)
 	if err != nil {
-		return nil, err
+		return storeList{err: err}
 	}
-	out := make(map[string]listedDisk, len(list))
+	if list == nil {
+		return storeList{err: fmt.Errorf("csigw: %s gave no list of the disks on %s", node, s)}
+	}
+	out := storeList{disks: make(map[string][]listedDisk, len(list)), shared: stores[i].Shared == 1}
 	for _, c := range list {
-		out[diskBase(c.VolID)] = listedDisk{VolID: c.VolID, Size: c.Size}
+		name := diskBase(c.VolID)
+		out.disks[name] = append(out.disks[name], listedDisk{VolID: c.VolID, Size: c.Size})
 	}
-	return out, nil
+	return out
 }
 
 // diskBase is a volid's disk name without the store and a file store's "<vmid>/" directory: the name in a row's id.
@@ -151,7 +347,16 @@ func diskBase(volid string) string {
 	return disk[strings.LastIndex(disk, "/")+1:]
 }
 
-func (s *Store) markDeleted(ctx context.Context, id string) error {
-	_, err := s.vols.SetByID(ctx, id, pgdoc.M{"state": StateDeleted, "deletedAt": time.Now().UTC()}, nil)
-	return err
+// isDisk: volid is v's disk. A file store puts the disk of a row that holds the bare name under the controller's VM
+// directory. The same name under any other directory is not the cluster's, whatever the row says: the gateway lets no
+// cluster touch such a disk either (Handler.owned).
+func (v *Volume) isDisk(volid string) bool {
+	s, disk, _ := strings.Cut(volid, ":")
+	name, ok := baseName(ControllerVMID, disk)
+	return ok && (volid == v.VolID || s+":"+name == v.VolID)
+}
+
+// young: a create of the row may still be running, so a disk that is not on its store proves nothing.
+func (v *Volume) young(now time.Time) bool {
+	return v.State == StateCreating && (v.CreatedAt == nil || now.Sub(*v.CreatedAt) <= creatingGrace)
 }

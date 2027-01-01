@@ -96,14 +96,14 @@ func TestCSIGatewayRegistry(t *testing.T) {
 		t.Fatalf("update: %+v", v)
 	}
 
-	if err := st.PutTask(ctx, &csigw.Task{ID: "UPID:old", ClusterID: "c1", ExpiresAt: now.Add(-time.Minute)}); err != nil {
+	if err := st.PutTask(ctx, &csigw.Task{ID: "UPID:old", ClusterID: "c1", Done: true, ExpiresAt: now.Add(-time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.PutTask(ctx, &csigw.Task{ID: "UPID:new", ClusterID: "c1", Kind: "delete", ExpiresAt: now.Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
 	if old, _ := st.Task(ctx, "UPID:old"); old != nil {
-		t.Fatal("an expired task outlived the next insert")
+		t.Fatal("an expired task that is done outlived the next insert")
 	}
 	var wins atomic.Int32
 	var wg sync.WaitGroup
@@ -135,6 +135,10 @@ func TestCSIGatewayConcurrentCreate(t *testing.T) {
 		switch {
 		case r.URL.Path == "/api2/json/cluster/resources":
 			fmt.Fprint(w, `{"data":[{"type":"storage","storage":"local-zfs","node":"pve1","status":"available","shared":0}]}`)
+		case r.URL.Path == "/api2/json/access/permissions":
+			fmt.Fprint(w, `{"data":{"/storage/local-zfs":{"Datastore.Allocate":1}}}`)
+		case r.URL.Path == "/api2/json/nodes/pve1/storage":
+			fmt.Fprint(w, `{"data":[{"storage":"local-zfs","active":1,"shared":0}]}`)
 		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/content"):
 			fmt.Fprint(w, `{"data":[]}`)
 		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/content"):
@@ -206,6 +210,10 @@ func TestCSIGatewayQuotaConcurrent(t *testing.T) {
 		switch {
 		case r.URL.Path == "/api2/json/cluster/resources":
 			fmt.Fprint(w, `{"data":[{"type":"storage","storage":"local-zfs","node":"pve1","status":"available","shared":0}]}`)
+		case r.URL.Path == "/api2/json/access/permissions":
+			fmt.Fprint(w, `{"data":{"/storage/local-zfs":{"Datastore.Allocate":1}}}`)
+		case r.URL.Path == "/api2/json/nodes/pve1/storage":
+			fmt.Fprint(w, `{"data":[{"storage":"local-zfs","active":1,"shared":0}]}`)
 		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/content"):
 			fmt.Fprint(w, `{"data":[]}`)
 		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/content"):

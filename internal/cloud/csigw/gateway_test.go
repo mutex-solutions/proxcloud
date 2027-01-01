@@ -3,12 +3,15 @@ package csigw
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -89,10 +92,40 @@ func (m *memReg) UpdateVolume(_ context.Context, id string, set pgdoc.M) error {
 	return nil
 }
 
-func (m *memReg) DeleteVolume(_ context.Context, id string) error {
+func (m *memReg) MoveVolume(ctx context.Context, id, from, to string) error {
+	if v, _ := m.Volume(ctx, id); v == nil || v.State != from {
+		return nil
+	}
+	return m.UpdateVolume(ctx, id, pgdoc.M{"state": to})
+}
+
+func (m *memReg) SwapVolume(_ context.Context, was, to *Volume) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.vols, id)
+	if !reflect.DeepEqual(m.vols[was.ID], was) {
+		return false, nil
+	}
+	cp := *to
+	m.vols[was.ID] = &cp
+	return true, nil
+}
+
+func (m *memReg) DropVolume(_ context.Context, was *Volume) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !reflect.DeepEqual(m.vols[was.ID], was) {
+		return false, nil
+	}
+	delete(m.vols, was.ID)
+	return true, nil
+}
+
+func (m *memReg) GrowVolume(_ context.Context, id string, size int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if v := m.vols[id]; v != nil && v.State != StateDeleted && v.SizeBytes < size {
+		v.SizeBytes = size
+	}
 	return nil
 }
 
@@ -163,6 +196,10 @@ type fakePVE struct {
 	content map[string][]map[string]any // storage → entries
 	failNew bool
 	dropNew bool // create the disk, then lose the answer
+	lateNew bool // with dropNew: the disk shows up only when the test adds late to content
+	late    []map[string]any
+	// onResize runs before a resize is answered, other calls go on meanwhile; a status other than 0 is the answer.
+	onResize func() int
 }
 
 const (
@@ -226,6 +263,12 @@ func (f *fakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				{"type": "lxc", "vmid": 106, "node": "pve1", "pool": "pc-p1", "tags": "pc-k8s-c1", "template": 0},
 			})
 		}
+	case p == "/access/permissions":
+		data(map[string]any{r.Form.Get("path"): map[string]any{"Datastore.Allocate": 1}})
+	case p == "/nodes":
+		data([]map[string]any{{"node": "pve1", "status": "online"}, {"node": "pve2", "status": "online"}})
+	case len(seg) == 3 && seg[2] == "storage":
+		data([]map[string]any{{"storage": "local-zfs", "active": 1, "shared": 0}, {"storage": "nas", "active": 1, "shared": 1}})
 	case len(seg) == 2 && seg[0] == "storage":
 		data(map[string]any{"storage": seg[1], "type": "zfspool"})
 	case len(seg) == 5 && seg[4] == "status" && seg[2] == "storage":
@@ -239,7 +282,11 @@ func (f *fakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		volid := seg[3] + ":" + r.Form.Get("filename")
-		f.content[seg[3]] = append(f.content[seg[3]], map[string]any{"volid": volid, "size": 1})
+		if disk := map[string]any{"volid": volid, "size": 1}; f.lateNew {
+			f.late = append(f.late, disk)
+		} else {
+			f.content[seg[3]] = append(f.content[seg[3]], disk)
+		}
 		if f.dropNew {
 			conn, _, _ := w.(http.Hijacker).Hijack()
 			_ = conn.Close()
@@ -270,6 +317,15 @@ func (f *fakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		delete(f.config[seg[3]], r.Form.Get("idlist"))
 		data(nil)
 	case len(seg) == 5 && seg[4] == "resize":
+		if hook := f.onResize; hook != nil {
+			f.mu.Unlock()
+			code := hook()
+			f.mu.Lock()
+			if code != 0 {
+				w.WriteHeader(code)
+				return
+			}
+		}
 		data(upid)
 	case len(seg) == 5 && seg[2] == "tasks":
 		data(map[string]any{"status": "stopped", "exitstatus": "OK"})
@@ -772,6 +828,105 @@ func TestResizeCountsAtOnce(t *testing.T) {
 	}
 }
 
+// A resize leaves on the row when it was let through, and its target on the task. One that Proxmox refuses gives the size
+// back, but not the size of a later resize, also of one to the same size.
+func TestRefusedResizeKeepsALaterOne(t *testing.T) {
+	r := newRig(t)
+	id := VolumeID("svc", "local-zfs", "vm-9999-pvc-"+u1)
+	resize := func(size string, want int) {
+		t.Helper()
+		if rec := r.do(c1, "PUT", j+"/nodes/pve1/qemu/101/resize", q("disk", "scsi1", "size", size)); rec.Code != want {
+			t.Fatalf("resize to %s: %d %s", size, rec.Code, rec.Body)
+		}
+	}
+	size := func(want int64) {
+		t.Helper()
+		if v, _ := r.reg.Volume(context.Background(), id); v.SizeBytes != want<<30 {
+			t.Errorf("row holds %d bytes, want %d GiB", v.SizeBytes, want)
+		}
+	}
+	r.pve.onResize = func() int { return 500 }
+	resize("3G", 500)
+	size(1)
+	var later time.Time
+	r.pve.onResize = func() int { // the second resize passes while the first is on its way
+		later = time.Now().UTC()
+		r.reg.mu.Lock()
+		defer r.reg.mu.Unlock()
+		r.reg.vols[id].ResizingAt = &later
+		return 500
+	}
+	resize("3G", 500)
+	size(3)
+	resize("3G", 500) // and the same with a row that has the size already
+	if v, _ := r.reg.Volume(context.Background(), id); v.SizeBytes != 3<<30 || !v.ResizingAt.Equal(later) {
+		t.Errorf("row holds %d bytes since %v, want the later resize of %v", v.SizeBytes, v.ResizingAt, later)
+	}
+	r.pve.onResize = nil
+	resize("4G", 200)
+	size(4)
+	var target int64
+	for _, task := range r.reg.tasks {
+		if task.Kind == "resize" {
+			target = task.SizeBytes
+		}
+	}
+	if v, _ := r.reg.Volume(context.Background(), id); v.ResizingAt == nil || target != 4<<30 {
+		t.Errorf("resizing since %v, the task's target %d", v.ResizingAt, target)
+	}
+}
+
+// A resize that gets no clear answer may still grow the disk: its size stays on the row, for the sync to settle. One that
+// Proxmox refuses gives back the row as it was before, also when it asked for the size the row had already.
+func TestResizeWithoutAnAnswerKeepsItsSize(t *testing.T) {
+	r := newRig(t)
+	id := VolumeID("svc", "local-zfs", "vm-9999-pvc-"+u1)
+	for _, c := range []struct {
+		size         string
+		answer, want int
+		gib          int64
+	}{{"5G", 504, 504, 5}, {"5G", 500, 500, 5}, {"6G", 500, 500, 5}, {"6G", 595, 595, 6}, {"7G", 403, 403, 6}} {
+		before, _ := r.reg.Volume(context.Background(), id)
+		r.pve.onResize = func() int { return c.answer }
+		rec := r.do(c1, "PUT", j+"/nodes/pve1/qemu/101/resize", q("disk", "scsi1", "size", c.size))
+		v, _ := r.reg.Volume(context.Background(), id)
+		if rec.Code != c.want || v.SizeBytes != c.gib<<30 || v.ResizingAt == nil {
+			t.Errorf("%s answered %d: %d, row %d bytes since %v, want %d GiB", c.size, c.answer, rec.Code, v.SizeBytes, v.ResizingAt, c.gib)
+		}
+		if kept := reflect.DeepEqual(before, v); kept != (v.SizeBytes == before.SizeBytes) {
+			t.Errorf("%s answered %d: the row was %+v and is %+v", c.size, c.answer, before, v)
+		}
+	}
+}
+
+// While a resize to 5 GiB is on its way, one to 3 GiB of the same disk is refused and never reaches Proxmox. It would run
+// without a reservation once the first one is refused and gives its size back.
+func TestSmallerResizeDuringALargerOne(t *testing.T) {
+	r := newRig(t)
+	id := VolumeID("svc", "local-zfs", "vm-9999-pvc-"+u1)
+	resize := func(size string) int {
+		return r.do(c1, "PUT", j+"/nodes/pve1/qemu/101/resize", q("disk", "scsi1", "size", size)).Code
+	}
+	calls, second, tasks := 0, 0, len(r.reg.tasks)
+	r.pve.onResize = func() int {
+		if calls++; calls > 1 {
+			return 0
+		}
+		second = resize("3G")
+		return 500
+	}
+	if code := resize("5G"); code != 500 || second != 409 || calls != 1 {
+		t.Errorf("resize to 5 GiB: %d, to 3 GiB meanwhile: %d, %d calls to Proxmox", code, second, calls)
+	}
+	if v, _ := r.reg.Volume(context.Background(), id); v.SizeBytes != 1<<30 || len(r.reg.tasks) != tasks {
+		t.Errorf("row holds %d bytes, tasks %v", v.SizeBytes, r.reg.tasks)
+	}
+	r.pve.onResize = nil
+	if code := resize("3G"); code != 200 {
+		t.Errorf("the next resize to 3 GiB: %d", code)
+	}
+}
+
 // A disk PVE has under a name with no row (one from before the gateway) is never taken over by a create.
 func TestRowlessDiskNameRefused(t *testing.T) {
 	legacy := "vm-9999-pvc-" + u3
@@ -804,6 +959,73 @@ func TestCreateLostAnswerKeepsRow(t *testing.T) {
 	}
 	if n := r.pve.writeCount(); n != 1 {
 		t.Fatalf("PVE asked to create %d times", n)
+	}
+}
+
+// The answer of a create is lost and the disk is not on the store yet when the gateway looks: the row stays, so the disk
+// that shows up later has an owner. A create that Proxmox refused leaves no row, and the name is free again.
+func TestCreateUnansweredKeepsItsRow(t *testing.T) {
+	r := newRig(t)
+	name := "vm-9999-pvc-" + u3
+	target := j + "/nodes/pve1/storage/local-zfs/content?" + q("filename", name, "vmid", "9999", "size", "1G")
+	row := func() *Volume {
+		v, _ := r.reg.Volume(context.Background(), VolumeID("svc", "local-zfs", name))
+		return v
+	}
+	r.pve.failNew = true
+	if rec := r.do(c1, "POST", target, ""); rec.Code < 400 || row() != nil {
+		t.Fatalf("refused create: %d, row %+v", rec.Code, row())
+	}
+	r.pve.failNew, r.pve.dropNew, r.pve.lateNew = false, true, true
+	if rec := r.do(c1, "POST", target, ""); rec.Code != 502 {
+		t.Fatalf("lost answer: %d %s", rec.Code, rec.Body)
+	}
+	if v := row(); v == nil || v.State != StateCreating || v.ClusterID != "c1" {
+		t.Fatalf("row %+v, want creating", v)
+	}
+	n := r.pve.writeCount()
+	r.pve.content["local-zfs"] = append(r.pve.content["local-zfs"], r.pve.late...)
+	if rec := r.do(c1, "POST", target, ""); rec.Code != 409 || !strings.Contains(rec.Body.String(), "is creating") || r.pve.writeCount() != n {
+		t.Fatalf("retry before the reconciler: %d %s, %d writes", rec.Code, rec.Body, r.pve.writeCount()-n)
+	}
+}
+
+func TestRefused(t *testing.T) {
+	for status, want := range map[int]bool{400: true, 403: true, 500: true, 502: false, 503: false, 504: false, 595: false, 596: false} {
+		if got := refused(fmt.Errorf("x: %w", &pve.APIError{Status: status})); got != want {
+			t.Errorf("%d: %v", status, got)
+		}
+	}
+	if !refused(&net.OpError{Op: "dial", Err: io.EOF}) || refused(&net.OpError{Op: "read", Err: io.EOF}) || refused(context.DeadlineExceeded) {
+		t.Error("only a request that never left counts as not created")
+	}
+}
+
+// A polled attach is done like any other task, and a failed delete polled late does not reopen a row that a later delete
+// closed.
+func TestEveryStoppedTaskIsFinished(t *testing.T) {
+	r := newRig(t)
+	poll := func(upid string) {
+		t.Helper()
+		if rec := r.do(c1, "GET", j+"/nodes/pve1/tasks/"+upid+"/status", ""); rec.Code != 200 {
+			t.Fatalf("poll: %d %s", rec.Code, rec.Body)
+		}
+		if task, _ := r.reg.Task(context.Background(), upid); !task.Done {
+			t.Errorf("%s task is not done after its poll said stopped", task.Kind)
+		}
+	}
+	rec := r.do(c1, "POST", j+"/nodes/pve1/qemu/101/config", q("scsi2", disk1b))
+	var out struct{ Data string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != 200 || out.Data == "" {
+		t.Fatalf("attach: %d %s %v", rec.Code, rec.Body, err)
+	}
+	poll(out.Data)
+
+	id := VolumeID("svc", "local-zfs", "vm-9999-pvc-"+u1b)
+	r.reg.vols[id].State = StateDeleted
+	r.reg.tasks["UPID:pve1:first:"] = &Task{ID: "UPID:pve1:first:", ClusterID: "c1", Kind: "delete", VolumeID: id, ExpiresAt: time.Now().Add(time.Hour)}
+	if err := r.h.finish(context.Background(), r.reg.tasks["UPID:pve1:first:"], false); err != nil || r.reg.vols[id].State != StateDeleted {
+		t.Errorf("an old failed delete reopened the row: %s %v", r.reg.vols[id].State, err)
 	}
 }
 
@@ -870,6 +1092,10 @@ func TestListDisksNeedsTheRightToSeeThem(t *testing.T) {
 			_, _ = io.WriteString(w, `{"data":{"/storage/local-zfs":{`+privs+`}}}`)
 			return
 		}
+		if strings.HasSuffix(r.URL.Path, "/nodes/pve1/storage") {
+			_, _ = io.WriteString(w, `{"data":[{"storage":"local-zfs","active":1,"shared":0}]}`)
+			return
+		}
 		_, _ = io.WriteString(w, `{"data":[]}`)
 	}))
 	defer srv.Close()
@@ -877,16 +1103,16 @@ func TestListDisksNeedsTheRightToSeeThem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := listDisks(context.Background(), cl, "pve1", "local-zfs"); err == nil || !strings.Contains(err.Error(), "lacks Datastore.Allocate on /storage/local-zfs") {
-		t.Fatalf("a token without the right: %v %v", got, err)
+	if got := listDisks(context.Background(), cl, "pve1", "local-zfs"); got.err == nil || !strings.Contains(got.err.Error(), "lacks Datastore.Allocate on /storage/local-zfs") {
+		t.Fatalf("a token without the right: %+v", got)
 	}
 	v := &Volume{VolID: "local-zfs:vm-9999-pvc-" + u1, Storage: "local-zfs", Node: "pve1"}
-	if err := deleteDisk(context.Background(), cl, v); err == nil {
+	if _, _, err := newCensus(cl).find(context.Background(), v); err == nil {
 		t.Fatal("the delete took a hidden disk for gone")
 	}
 	privs = `"Datastore.Allocate":1`
-	if _, err := listDisks(context.Background(), cl, "pve1", "local-zfs"); err != nil {
-		t.Fatal(err)
+	if got := listDisks(context.Background(), cl, "pve1", "local-zfs"); got.err != nil {
+		t.Fatal(got.err)
 	}
 }
 

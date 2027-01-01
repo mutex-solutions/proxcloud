@@ -306,7 +306,7 @@ Privileges: `VM.Audit VM.Config.Disk Datastore.Allocate Datastore.AllocateSpace 
 | `csi@pve!gateway` | `/pool` | `ProxCloudCSI` | 1 | the workers of every tenant cluster sit in project pools under it |
 | `csi@pve!gateway` | `/storage` | `ProxCloudCSI` | 1 | the stores of the clusters' StorageClasses are chosen after stage 10 |
 | `csi@pve!gateway-<8 hex>` | `/pool/<project pool>` | `ProxCloudCAPI` | 1 | the portal's own token: one row per project with a cluster, written with its first |
-| `csi@pve!gateway-<8 hex>` | `/storage/<store>` | `ProxCloudCSI` | 1 | the stores of the profiles that hold boot disks, and any store that still holds a cluster's disk |
+| `csi@pve!gateway-<8 hex>` | `/storage/<store>` | `ProxCloudCSI` | 1 | the stores of the profiles that hold boot disks, any store that still holds a cluster's disk, and those of the deleted volumes of clusters that are not released. Proxmox deletes the row with the store |
 
 The user `csi@pve` holds the same role on `/pool` and `/storage`, since a privilege-separated token gets the intersection, and its own row on `/pool/proxcloud-system`.
 

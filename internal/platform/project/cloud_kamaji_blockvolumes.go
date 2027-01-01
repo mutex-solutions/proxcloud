@@ -222,7 +222,7 @@ func (h *Handler) switchCSIGateway(ctx context.Context, ks *kamaji.Service, proj
 	if errors.Is(err, kamaji.ErrNoCluster) {
 		done, rerr := ks.FinalizeCluster(ctx, projectID, clusterID)
 		if done && rerr == nil {
-			rerr = h.csiGW.Reg.ReleaseCluster(ctx, clusterID, h.csiGW.GW)
+			rerr = h.csiGW.Reg.ReleaseCluster(ctx, clusterID, h.csiGW.GW, h.csiGW.Portal)
 		}
 		if rerr != nil {
 			slog.Warn("csi gateway: release of a cluster deleted meanwhile", "cluster", clusterID, "err", rerr)

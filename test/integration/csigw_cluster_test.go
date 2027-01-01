@@ -4,6 +4,7 @@ package integration
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -30,7 +31,21 @@ type fakeStore struct {
 	disks   map[string]int64
 	busy    bool
 	deletes []string
+	// down: what "<node>/<store>" answers instead: "empty", "inactive", "error", "absent" or "null" (the node gives no list
+	// of its stores). offline: nodes that are not
+	// online. The nodes are pve1 and pve2; nfs is shared, local-zfs is not.
+	down    map[string]string
+	offline map[string]bool
+	creates int
+	nodes   string // the answer's data for the nodes, "" = pve1 and pve2
+	task    string // the answer for a task's status, "" = stopped and OK
+	// noRight: the gateway's token has no right on any store. blind: the portal's has none either. defs: the answer's data
+	// for the stores the portal sees, "" = both.
+	noRight, blind bool
+	defs           string
 }
+
+const fakePortalToken = "proxcloud@pve!platform"
 
 func (f *fakeStore) server() *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -39,12 +54,55 @@ func (f *fakeStore) server() *httptest.Server {
 		p := r.URL.Path
 		switch {
 		case strings.HasSuffix(p, "/access/permissions"):
-			fmt.Fprintf(w, `{"data":{%q:{"Datastore.Allocate":1}}}`, r.URL.Query().Get("path"))
+			privs := `"Datastore.Allocate":1`
+			if portal := strings.Contains(r.Header.Get("Authorization"), fakePortalToken); portal && !f.blind {
+				privs = `"Datastore.Audit":1`
+			} else if portal || f.noRight {
+				privs = ""
+			}
+			fmt.Fprintf(w, `{"data":{%q:{%s}}}`, r.URL.Query().Get("path"), privs)
+		case strings.HasSuffix(p, "/api2/json/storage"):
+			fmt.Fprintf(w, `{"data":%s}`, cmp.Or(f.defs, `[{"storage":"local-zfs"},{"storage":"nfs"}]`))
+		case strings.HasSuffix(p, "/cluster/resources"):
+			fmt.Fprint(w, `{"data":[{"type":"storage","storage":"local-zfs","node":"pve1","status":"available","shared":0},
+				{"type":"storage","storage":"nfs","node":"pve1","status":"available","shared":1}]}`)
+		case r.Method == "POST" && strings.HasSuffix(p, "/content"): // takes the create and never answers
+			f.creates++
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			_ = conn.Close()
+		case strings.HasSuffix(p, "/nodes") && f.nodes != "":
+			fmt.Fprintf(w, `{"data":%s}`, f.nodes)
+		case strings.HasSuffix(p, "/nodes"):
+			list := []map[string]any{}
+			for _, n := range []string{"pve1", "pve2"} {
+				list = append(list, map[string]any{"node": n, "status": map[bool]string{true: "offline", false: "online"}[f.offline[n]]})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": list})
+		case strings.Contains(p, "/storage") && f.offline[strings.Split(p, "/")[4]]:
+			w.WriteHeader(595)
+		case r.Method == "GET" && strings.HasSuffix(p, "/storage"):
+			list := []map[string]any{}
+			for s, shared := range map[string]int{"local-zfs": 0, "nfs": 1} {
+				state := f.down[strings.Split(p, "/")[4]+"/"+s]
+				if state == "null" {
+					fmt.Fprint(w, `{"data":null}`)
+					return
+				}
+				if state != "absent" {
+					list = append(list, map[string]any{"storage": s, "shared": shared, "active": map[bool]int{true: 0, false: 1}[state == "inactive"]})
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": list})
 		case r.Method == "GET" && strings.HasSuffix(p, "/content"):
 			store := strings.Split(p, "/")[6]
+			state := f.down[strings.Split(p, "/")[4]+"/"+store]
+			if state == "error" {
+				w.WriteHeader(500)
+				return
+			}
 			list := []map[string]any{}
 			for v, size := range f.disks {
-				if strings.HasPrefix(v, store+":") {
+				if strings.HasPrefix(v, store+":") && state == "" {
 					list = append(list, map[string]any{"volid": v, "size": size, "content": "images"})
 				}
 			}
@@ -59,9 +117,21 @@ func (f *fakeStore) server() *httptest.Server {
 			volid := seg[6] + ":" + strings.Join(seg[8:], "/")
 			f.deletes = append(f.deletes, volid)
 			delete(f.disks, volid)
-			fmt.Fprint(w, `{"data":"UPID:pve1:1:2:3:imgdel::csi@pve!gateway:"}`)
+			fmt.Fprintf(w, `{"data":"UPID:%s:1:2:3:imgdel::csi@pve!gateway:"}`, seg[4])
 		case strings.HasSuffix(p, "/status") && strings.Contains(p, "/tasks/"):
-			fmt.Fprint(w, `{"data":{"status":"stopped","exitstatus":"OK"}}`)
+			switch f.task {
+			case "":
+				fmt.Fprint(w, `{"data":{"status":"stopped","exitstatus":"OK"}}`)
+			case "failed":
+				fmt.Fprint(w, `{"data":{"status":"stopped","exitstatus":"volume is busy"}}`)
+			case "error": // the answering node cannot reach the task's
+				w.WriteHeader(500)
+			case "gone":
+				w.WriteHeader(400)
+				fmt.Fprint(w, `{"data":null,"errors":{"upid":"no such task"}}`)
+			default:
+				fmt.Fprintf(w, `{"data":{"status":%q}}`, f.task)
+			}
 		default:
 			w.WriteHeader(501)
 		}
@@ -119,7 +189,7 @@ func TestCSIGatewayClusterRelease(t *testing.T) {
 	names := map[string]string{}
 	for _, v := range []*csigw.Volume{
 		csiVol("c1", "p1", "vm-9999-pvc-a", csigw.StateReady, 1<<30, now),
-		csiVol("c1", "p1", "vm-9999-pvc-b", csigw.StateCreating, 1<<30, now),
+		csiVol("c1", "p1", "vm-9999-pvc-b", csigw.StateCreating, 1<<30, now.Add(-time.Hour)),
 		csiVol("c1", "p1", "vm-9999-pvc-c", csigw.StateDeleting, 1<<30, now),
 		csiVol("c2", "p2", "vm-9999-pvc-e", csigw.StateReady, 1<<30, now),
 	} {
@@ -127,6 +197,11 @@ func TestCSIGatewayClusterRelease(t *testing.T) {
 			t.Fatal(err)
 		}
 		names[v.VolID] = v.ID
+	}
+	for id, cluster := range map[string]string{"UPID:pve1:1:": "c1", "UPID:pve1:2:": "c2"} {
+		if err := st.PutTask(ctx, &csigw.Task{ID: id, ClusterID: cluster, Kind: "attach", ExpiresAt: now}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	fs := &fakeStore{disks: map[string]int64{"local-zfs:vm-9999-pvc-a": 1 << 30, "local-zfs:vm-9999-pvc-c": 1 << 30,
 		"local-zfs:vm-9999-pvc-e": 1 << 30}, busy: true}
@@ -147,14 +222,14 @@ func TestCSIGatewayClusterRelease(t *testing.T) {
 	oldLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(oldLogger) })
-	if err := st.ReleaseCluster(ctx, "c1", gw); err == nil {
+	if err := st.ReleaseCluster(ctx, "c1", gw, gw); err == nil {
 		t.Fatal("a disk PVE refused to delete: want an error, so the sweep retries")
 	}
 	if code := call(); code != 401 {
 		t.Fatalf("the credential must be revoked before any disk goes: %d", code)
 	}
-	if s := state("local-zfs:vm-9999-pvc-a"); s != csigw.StateReady {
-		t.Fatalf("refused delete changed the row: %s", s)
+	if a, c := state("local-zfs:vm-9999-pvc-a"), state("local-zfs:vm-9999-pvc-c"); a == csigw.StateDeleted || c == csigw.StateDeleted {
+		t.Fatalf("a refused delete closed a row: %s %s", a, c)
 	}
 	if !strings.Contains(logs.String(), "cluster=c1 project=p1 volume=local-zfs:vm-9999-pvc-") {
 		t.Errorf("no line before the delete that PVE refused: %q", logs.String())
@@ -162,13 +237,19 @@ func TestCSIGatewayClusterRelease(t *testing.T) {
 
 	logs.Reset()
 	fs.busy = false
-	if err := st.ReleaseCluster(ctx, "c1", gw); err != nil {
+	if err := st.ReleaseCluster(ctx, "c1", gw, gw); err != nil {
 		t.Fatal(err)
 	}
 	for _, volid := range []string{"local-zfs:vm-9999-pvc-a", "local-zfs:vm-9999-pvc-b", "local-zfs:vm-9999-pvc-c"} {
 		if s := state(volid); s != csigw.StateDeleted {
 			t.Errorf("%s: %s after the release", volid, s)
 		}
+	}
+	if own, err := st.Task(ctx, "UPID:pve1:1:"); own != nil || err != nil {
+		t.Errorf("the released cluster's task is left: %+v %v", own, err)
+	}
+	if other, err := st.Task(ctx, "UPID:pve1:2:"); other == nil || err != nil {
+		t.Errorf("another cluster's task went too: %v", err)
 	}
 	if s := state("local-zfs:vm-9999-pvc-e"); s != csigw.StateReady {
 		t.Errorf("another cluster's row: %s", s)
@@ -186,7 +267,7 @@ func TestCSIGatewayClusterRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	gone := func(context.Context, string) (*pve.Client, error) { return nil, externalservice.ErrNotFound }
-	if err := st.ReleaseCluster(ctx, "c3", gone); err != nil {
+	if err := st.ReleaseCluster(ctx, "c3", gone, gone); err != nil {
 		t.Fatal(err)
 	}
 	if v, _ := st.Volume(ctx, csigw.VolumeID("svc", "local-zfs", "vm-9999-pvc-f")); v.State != csigw.StateDeleted {

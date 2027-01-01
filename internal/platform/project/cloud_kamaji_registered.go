@@ -9,6 +9,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/csigw"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/lbgw"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
@@ -92,6 +93,30 @@ func checkRegisteredInfrastructure(ctx context.Context, repo *cloud.Repo, ips *P
 	return ctx.Err()
 }
 
+// settleCSI brings the CSI registry up to date before the drain check counts it: it finishes the cluster's tasks that
+// Proxmox ended and no poll closed, and opens the rows of disks that an earlier release took for gone.
+func settleCSI(ctx context.Context, ks *kamaji.Service, repo *cloud.Repo, csi *CSIGateway, a cloud.ClusterLifecycle) error {
+	portal := func(ctx context.Context, id string) (*pve.Client, error) {
+		ps, err := ks.WorkerProxmox(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if ps == nil {
+			return nil, cloud.ErrClusterLifecycle
+		}
+		return ps.C, nil
+	}
+	clients := []func(context.Context, string) (*pve.Client, error){portal}
+	if csi != nil && csi.GW != nil {
+		clients = slices.Insert(clients, 0, csi.GW)
+	}
+	reg := csigw.NewStore(repo.DB())
+	if err := reg.SettleTasks(ctx, a.ClusterID, a.ComputeID, clients...); err != nil || csi == nil || csi.GW == nil {
+		return err
+	}
+	return reg.RecoverVolumes(ctx, a.ClusterID, a.ComputeID, csi.GW, portal)
+}
+
 // The legacy hooks tolerate missing providers and partial cleanup. Registered
 // release instead fails closed. Addresses stay reserved until all prior steps
 // are confirmed, including a fresh complete worker census.
@@ -120,6 +145,11 @@ func registeredInfrastructure(ks *kamaji.Service, repo *cloud.Repo, ips *PublicI
 			return ps.VerifyClusterWorkersGone(ctx, a.ProjectID, a.ClusterID, a.Pool)
 		}
 		if err := verifyWorkers(); err != nil {
+			return err
+		}
+		// Proxmox may have answered a call of the controller only after the delete closed the cluster's access: that task
+		// is new since the last check, and the controller can no longer poll it.
+		if err := settleCSI(ctx, ks, repo, csi, a); err != nil {
 			return err
 		}
 		if err := checkRegisteredInfrastructure(ctx, repo, ips, a); err != nil {
