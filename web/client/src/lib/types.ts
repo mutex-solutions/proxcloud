@@ -619,6 +619,7 @@ export type FunctionLimits = {
   domain: string
   publicDomain?: string
   customDomains?: true
+  buildpacks?: true
   /** The platform's floor for every function (0 = may stop when idle) and the highest floor a function may ask for (0 or 1). */
   minInstances: number
   maxMinInstances: number
@@ -645,6 +646,8 @@ export type CloudFunction = {
   memoryMi: number
   /** Values are blank for callers who may not manage the project's resources. */
   env?: Record<string, string>
+  command?: string[]
+  args?: string[]
   /** Secrets are write-only: the API returns their names, and when each was last set, never a value. */
   secretNames?: string[]
   secretsSetAt?: Record<string, string>

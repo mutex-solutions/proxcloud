@@ -212,8 +212,8 @@ function SandboxCertificate({ installationId, stored, canManage }: { installatio
   )
 }
 
-function GitHubBuildSettings({ value, onChange, canManage, canEnable, ready, installationId, dirty, problems }: {
-  value?: FunctionBuildForm; onChange: (v: FunctionBuildForm) => void; canManage: boolean; canEnable: boolean
+export function GitHubBuildSettings({ value, onChange, canManage, canEnable, buildpacksOffered, ready, installationId, dirty, problems }: {
+  value?: FunctionBuildForm; onChange: (v: FunctionBuildForm) => void; canManage: boolean; canEnable: boolean; buildpacksOffered: boolean
   ready: boolean; installationId?: string; dirty: boolean; problems: Problem[]
 }) {
   const { data: me } = useAdminMe()
@@ -225,7 +225,8 @@ function GitHubBuildSettings({ value, onChange, canManage, canEnable, ready, ins
   const [manual, setManual] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
-  const current = value ?? { enabled: false, acknowledgeSharedNode: false, mirrors: null }
+  const current = value ?? { enabled: false, acknowledgeSharedNode: false, mirrors: null, buildpacks: false }
+  const consent = current.enabled && current.acknowledgeSharedNode
   const start = async () => {
     if (!installationId) return
     setBusy(true)
@@ -275,15 +276,26 @@ function GitHubBuildSettings({ value, onChange, canManage, canEnable, ready, ins
   return (
     <section aria-labelledby="sbxFnBuilds-title" className="space-y-2 border p-3">
       <h4 id="sbxFnBuilds-title" className="text-sm font-medium">GitHub Builds</h4>
-      <p id="sbxFnBuilds-hint" className="text-sm text-muted-foreground">{FUNCTION_BUILD_TRUST} Builds run customer code as root inside gVisor and have internet access.</p>
+      <p id="sbxFnBuilds-hint" className="text-sm text-muted-foreground">{FUNCTION_BUILD_TRUST} Dockerfile builds run customer code as root inside gVisor and have internet access.</p>
       <div className="flex items-start gap-2">
-        <Checkbox id="sbxFnBuilds" checked={current.enabled && current.acknowledgeSharedNode} disabled={!canManage || (!canEnable && !current.enabled)}
+        <Checkbox id="sbxFnBuilds" checked={consent} disabled={!canManage || (!canEnable && !current.enabled)}
           aria-describedby={consentProblem ? "sbxFnBuilds-hint sbxFnBuilds-error" : "sbxFnBuilds-hint"}
-          onCheckedChange={(v) => onChange({ ...current, enabled: v === true, acknowledgeSharedNode: v === true })} />
+          onCheckedChange={(v) => onChange({ ...current, enabled: v === true, acknowledgeSharedNode: v === true, buildpacks: v === true && current.buildpacks })} />
         <Label htmlFor="sbxFnBuilds">I accept this risk and allow GitHub builds at this location</Label>
       </div>
       {consentProblem ? <p id="sbxFnBuilds-error" className="text-xs text-destructive">{consentProblem.message}</p> : null}
       {!canEnable && !current.enabled ? <p className="text-xs text-muted-foreground">Enabling builds requires the project registry and a release with sandbox chart 0.3.1 or newer and the pinned fetch helper.</p> : null}
+      {consent && canEnable && <>
+        <div className="flex items-start gap-2">
+          <Checkbox id="sbxFnBuildpacks" checked={current.buildpacks} disabled={!canManage || (!buildpacksOffered && !current.buildpacks)}
+            aria-describedby="sbxFnBuildpacks-hint" onCheckedChange={(v) => onChange({ ...current, buildpacks: v === true })} />
+          <Label htmlFor="sbxFnBuildpacks">Allow Buildpacks (no Dockerfile)</Label>
+        </div>
+        <p id="sbxFnBuildpacks-hint" className="text-xs text-muted-foreground">
+          Buildpacks run untrusted dependency hooks under gVisor with the existing limited egress fence (not HTTPS-only).
+          {!buildpacksOffered && " Enabling Buildpacks requires a platform release with both Buildpacks images pinned. Upgrade before enabling."}
+        </p>
+      </>}
       <Field id="sbxFnMirrors" label="Registry mirrors (optional)" value={current.mirrors ?? "mirror.gcr.io"} problems={problems}
         disabled={!canManage || !current.enabled} onChange={(e) => onChange({ ...current, mirrors: e.target.value })}
         hint="Comma-separated DNS names. A mirror can see requested image names. Clear the field to disable mirrors." />
@@ -315,10 +327,10 @@ function GitHubBuildSettings({ value, onChange, canManage, canEnable, ready, ins
 // stay. Shown only for a release whose BOM has the sandbox chart, or when the stored settings already hold a block.
 // functionsOffered: the BOM pins a sandbox chart with the function objects, or the stored block already names
 // functions; without it nothing of functions is on the page and nothing of them is sent.
-function SandboxSettings({ value, onChange, nodes, problems, canManage, built, schedulerOff, functionsOffered, importsOffered, registryEnabled, buildsOffered, buildsReady, draftDirty, installationId, certificate, autoscale }: {
+function SandboxSettings({ value, onChange, nodes, problems, canManage, built, schedulerOff, functionsOffered, importsOffered, registryEnabled, buildsOffered, buildpacksOffered, buildsReady, draftDirty, installationId, certificate, autoscale }: {
   value: SandboxForm; onChange: (v: SandboxForm) => void; nodes: string[]; problems: Problem[]; canManage: boolean
   built?: NonNullable<Installation["status"]["sandbox"]>; schedulerOff: boolean; functionsOffered: boolean; importsOffered: boolean; registryEnabled: boolean
-  buildsOffered: boolean; buildsReady: boolean; draftDirty: boolean; installationId?: string; certificate?: OperatorCertificate; autoscale: AutoscaleSite
+  buildsOffered: boolean; buildpacksOffered: boolean; buildsReady: boolean; draftDirty: boolean; installationId?: string; certificate?: OperatorCertificate; autoscale: AutoscaleSite
 }) {
   const on = value.placement === "shared" || value.placement === "separate"
   const set = (next: Partial<SandboxForm>) => onChange({ ...value, ...next })
@@ -460,7 +472,7 @@ function SandboxSettings({ value, onChange, nodes, problems, canManage, built, s
               </p>
               <ul className="list-disc pl-5">{FUNCTIONS_GIVE_UP.map((line) => <li key={line}>{line}</li>)}</ul>
               <span className="mt-3 flex items-start gap-2">
-                <Checkbox id="sbxFunctions" className="mt-0.5" checked={fn.enabled} disabled={!canManage} aria-describedby="sbxFunctions-hint" onCheckedChange={(v) => setFn({ enabled: v === true, ...(v !== true && fn.builds ? { builds: { ...fn.builds, enabled: false, acknowledgeSharedNode: false } } : {}) })} />
+                <Checkbox id="sbxFunctions" className="mt-0.5" checked={fn.enabled} disabled={!canManage} aria-describedby="sbxFunctions-hint" onCheckedChange={(v) => setFn({ enabled: v === true, ...(v !== true && fn.builds ? { builds: { ...fn.builds, enabled: false, acknowledgeSharedNode: false, buildpacks: false } } : {}) })} />
                 <Label htmlFor="sbxFunctions" className="font-normal">Functions: I have read this, and tenants of this site may run functions on the sandbox machines.</Label>
               </span>
               <p id="sbxFunctions-hint" className="mt-1 text-xs text-muted-foreground">
@@ -484,7 +496,7 @@ function SandboxSettings({ value, onChange, nodes, problems, canManage, built, s
             </div>
           ) : null}
           {fn.enabled ? <GitHubBuildSettings value={fn.builds} onChange={(builds) => setFn({ builds })} canManage={canManage}
-            canEnable={registryEnabled && buildsOffered} ready={buildsReady} installationId={installationId} dirty={draftDirty} problems={problems} /> : null}
+            canEnable={registryEnabled && buildsOffered} buildpacksOffered={buildpacksOffered} ready={buildsReady} installationId={installationId} dirty={draftDirty} problems={problems} /> : null}
         </>
       ) : null}
     </>
@@ -911,6 +923,7 @@ export function SettingsStep({ installation, live, serviceId, multiple, canManag
           built={installation?.status.sandbox} schedulerOff={!!installation?.schedulerNote} functionsOffered={bomOffersFunctions(bom.data) || form.sandbox.functions.stored}
           importsOffered={!!bom.data?.images?.sandboxImport || form.sandbox.imports !== undefined || form.sandbox.builds !== undefined} registryEnabled={form.registry.enabled}
           buildsOffered={!!bom.data?.images?.functionFetch && chartAtLeast(bom.data.components.find((c) => c.feature === "sandbox")?.chart.version ?? "", [0, 3, 1])}
+          buildpacksOffered={!!bom.data?.images?.buildpacksBuilder && !!bom.data.images.buildpacksRun}
           buildsReady={!!installation?.spec.sandbox?.functions?.builds?.enabled && installation.status.phase === "ready" && !!installation.lastRunId && installation.status.sandbox?.functions?.buildProbe?.runId === installation.lastRunId}
           draftDirty={JSON.stringify(form) !== JSON.stringify(stored)} installationId={installation?.id} certificate={installation?.certificates?.sandbox} autoscale={autoscale} />
       ) : null}

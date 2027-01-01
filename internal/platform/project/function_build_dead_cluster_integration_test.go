@@ -5,6 +5,9 @@ package project
 import (
 	"context"
 	"errors"
+	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -137,4 +140,134 @@ func TestFunctionBuildWaitingReason(t *testing.T) {
 	reason("")
 	h.noteBuildWait(e.ctx, b, "", &buildWait{reason: buildWaitsTurn}) // no longer queued
 	reason("")
+}
+
+// goneCluster has lost the pod, so its log is lost and its cleanup has nothing left to do.
+type goneCluster struct{ deadCluster }
+
+func (goneCluster) Enabled(context.Context, FunctionBuildJob) (bool, error) { return false, nil }
+func (goneCluster) Observe(_ context.Context, j FunctionBuildJob) (FunctionBuildObservation, error) {
+	return FunctionBuildObservation{AttemptID: j.AttemptID, Destination: j.Destination, Missing: true}, nil
+}
+func (goneCluster) Cleanup(context.Context, FunctionBuildJob) error { return nil }
+
+// An older portal cannot observe or clean a Buildpacks pod. The query an operator runs before going back to one
+// (docs/github-app-registration.md) must name a build until the new portal has closed, archived and cleaned it.
+func TestFunctionBuildpacksDowngradeQuery(t *testing.T) {
+	doc, err := os.ReadFile("../../../docs/github-app-registration.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, steps, _ := strings.Cut(string(doc), "### Before you go back to a portal version without Buildpacks")
+	blocks := strings.Split(steps, "```sql\n")
+	if len(blocks) < 3 {
+		t.Fatal("the downgrade steps need the query of open builds and the one of a recorded pod")
+	}
+	query, _, _ := strings.Cut(blocks[1], "```")
+	recorded, _, _ := strings.Cut(blocks[2], "```")
+	e := newFnEnv(t)
+	h := e.h
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := func(want ...string) {
+		t.Helper()
+		got := []string{}
+		must(e.db.WithTx(e.ctx, func(tc context.Context) error {
+			tx, err := e.db.Tx(tc)
+			if err != nil {
+				return err
+			}
+			r, err := tx.Query(tc, query)
+			if err != nil {
+				return err
+			}
+			defer r.Close()
+			for r.Next() {
+				var kind, id, state string
+				if err := r.Scan(&kind, &id, &state); err != nil {
+					return err
+				}
+				got = append(got, kind+" "+state)
+			}
+			return r.Err()
+		}))
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Fatalf("rows %q, want %q", got, want)
+		}
+	}
+	h.SetRegistryTokens(e.db.C("registry_tokens"))
+	h.SetFunctionBuildExecutor(goneCluster{}, 1)
+	h.buildProjects = map[string]bool{"p": true}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	fn, b := queuedFixture(t, now)
+	must(h.fns.Upsert(e.ctx, fn.ID, fn))
+	must(h.buildStore().Upsert(e.ctx, b.ID, b))
+	rows() // a Dockerfile build holds nothing up
+
+	fn.SourceBuild.BuildMethod, fn.SourceBuild.Dockerfile = sandbox.FunctionBuildpacksMethod, ""
+	b.BuildMethod, b.Dockerfile = sandbox.FunctionBuildpacksMethod, ""
+	must(h.fns.Upsert(e.ctx, fn.ID, fn))
+	must(h.buildStore().Upsert(e.ctx, b.ID, b))
+	rows("build QUEUED", "function has a Buildpacks source")
+
+	at := now.Add(-20 * time.Minute)
+	seen := at.Add(3 * time.Minute)
+	b.Attempts = []buildAttempt{{ID: "0123456789abcdef01234567", DispatchedAt: at, PodUID: "pod", RunningSince: &at, LastSeen: &seen, VerifiedThrough: &seen}}
+	b.OpenAttempt, b.LastAttempt, b.State = b.Attempts[0].ID, &at, functionBuildBuilding
+	must(h.buildStore().Upsert(e.ctx, b.ID, b))
+	if _, err := h.fns.SetByID(e.ctx, fn.ID, nil, []string{"sourceBuild"}); err != nil {
+		t.Fatal(err)
+	}
+	must(h.supersedeBuilds(e.ctx, fn.ID))
+	rows("build SUPERSEDED") // the attempt is open
+	h.watchBuilds(e.ctx)
+	rows("build SUPERSEDED") // it has ended; its log and pod have not been settled
+	h.cleanBuilds(e.ctx)     // the log
+	rows("build SUPERSEDED")
+	pod := "build-" + b.Attempts[0].ID
+	identity := func(name string) (got []string) {
+		t.Helper()
+		must(e.db.WithTx(e.ctx, func(tc context.Context) error {
+			tx, err := e.db.Tx(tc)
+			if err != nil {
+				return err
+			}
+			r, err := tx.Query(tc, strings.ReplaceAll(recorded, "build-ATTEMPT", name))
+			if err != nil {
+				return err
+			}
+			defer r.Close()
+			for r.Next() {
+				var line string
+				if err := r.Scan(&line); err != nil {
+					return err
+				}
+				got = append(got, line)
+			}
+			return r.Err()
+		}))
+		return got
+	}
+	if got := identity(pod); len(got) != 0 {
+		t.Fatalf("offers a pod for deletion that the portal still cleans: %q", got)
+	}
+	h.cleanBuilds(e.ctx) // the pod
+	rows()
+	// The order of the words is the one TestFunctionBuildManualCleanupIdentity reads from the pod.
+	want := strings.Join([]string{pod, "pod", b.ServiceID, b.ProjectID, b.FunctionID, b.RegistryID, b.ID, b.Commit}, " ")
+	if got := identity(pod); !slices.Equal(got, []string{want}) {
+		t.Fatalf("recorded pod %q, want %q", got, want)
+	}
+	if got := identity("build-unknown"); len(got) != 0 {
+		t.Fatalf("an unknown pod is recorded: %q", got)
+	}
+
+	b.Attempts, b.OpenAttempt, b.State = nil, "", functionBuildDeploying
+	must(h.buildStore().Upsert(e.ctx, b.ID, b))
+	rows("build DEPLOYING")
 }

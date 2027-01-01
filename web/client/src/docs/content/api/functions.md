@@ -28,7 +28,7 @@ Functions are offered only where the operator has enabled them. You can name a c
 | `GET /project/{id}/functions/{fn}/logs` | logs of the running instances |
 | `GET /project/{id}/functions/{fn}/builds` | newest 20 builds (requires GitHub Builds) |
 | `POST /project/{id}/functions/{fn}/builds` | request the latest branch head; no body; returns `{ "requested": true }` |
-| `GET /project/{id}/functions/{fn}/builds/{build}/log` | archived attempts and stage logs for this build |
+| `GET /project/{id}/functions/{fn}/builds/{build}/log` | archived attempts and stage logs for this build; an attempt has `archived: false` and no stages until it has ended and its log is stored |
 
 ## Where functions are offered
 
@@ -139,6 +139,25 @@ In a project that has functions in several locations, name the sandbox service o
 
 `POST /project/{id}/functions` takes `name` and `image`, and optionally `port` (8080), `cpuMillis` (250), `memoryMi` (256), `env`, `secrets`, `registryAuth`, `idleSeconds`, `minInstances` (0), `maxInstances` (1) and `concurrency`. A number that is left out gets its default. A number sent as `0` is refused with its range, not read as the default (`minInstances` takes `0`). It answers the function object with `status` `DEPLOYING`; poll the function until the status changes. Every few seconds is often enough: the platform looks at a rollout every 2 seconds. A deployment that cannot start is `FAILED` after about two minutes; until then `reason` says what it is waiting for.
 
+### Without a Dockerfile
+
+Where the sandbox service in `GET /project/{id}/service` carries `"buildpacks": true` in its `functions` value, a source can have `"buildMethod": "buildpacks"`. The value is there only for a caller with `project:cloud_resource:read`. Leave `dockerfile` out entirely:
+
+```json
+{
+  "name": "hello-java", "port": 9090, "memoryMi": 1024,
+  "source": { "linkId": "12", "repositoryId": 45, "branch": "main", "rootDir": "", "buildMethod": "buildpacks", "autoDeploy": false }
+}
+```
+
+- Without `buildMethod` a source is built from its Dockerfile. Nothing detects Buildpacks by itself, and a Buildpacks build never falls back to a Dockerfile.
+- `buildMethod` takes only `buildpacks`, and a request with `dockerfile` beside it is refused with **400**. The function object and its builds show the method.
+- The image starts the app: `command` and `args` must be empty. To switch a function that has them, send `"command": [], "args": []` in the same `PATCH`. The current image keeps them until the new one serves.
+- The app listens on `0.0.0.0` and the port in `PORT`. Java needs `memoryMi` of at least `1024`, not the default.
+- Where the location does not offer it, saving such a source and `POST …/builds` for one answer **409** `Buildpacks are not available at this location.` Reads, rollback, `source: null` and delete still work.
+
+The [guide](/docs/guides/functions#without-a-dockerfile) lists the files each language needs.
+
 ## Update
 
 `PATCH /project/{id}/functions/{fn}` takes the same fields except `name`, and `imageFollow` (see **Following a tag** above). Send only what changes. `env` replaces the whole map; `secrets` is merged.
@@ -192,7 +211,7 @@ All functions of all projects share one parent domain. Do not set cookies with t
 | 400 | A repository source is selected in a project without builds, or the selected repository is not connected |
 | 403 | No permission on the project; functions are not offered here (create, update, rollback and the actions); the project or its billing profile cannot be billed |
 | 404 | An unknown function or deployment, or another project's |
-| 409 | The name is already used in the project; a deployment of the function is already in progress; a tag is chosen before a deployment has worked |
+| 409 | The name is already used in the project; a deployment of the function is already in progress; a tag is chosen before a deployment has worked; Buildpacks are not available at this location |
 | 429 | The project has as many functions as it may have, or its function limits are used up |
 | 503 | Functions are not configured; a secret or a registry password cannot be stored because the platform has no key for it (nothing is stored); the cluster cannot be reached |
 

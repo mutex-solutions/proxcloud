@@ -110,6 +110,34 @@ func TestFunctionBuildChoice(t *testing.T) {
 		t.Fatal("renamed repository")
 	}
 }
+
+const testBuildpacksSource = `{"linkId":"12","repositoryId":34,"branch":"main","buildMethod":"buildpacks","autoDeploy":false}`
+
+func TestFunctionBuildSourceMethod(t *testing.T) {
+	h, fn := buildFixture(t)
+	parse := func(raw string) (*buildSource, error) {
+		return h.sourceRequest(fn, map[string]json.RawMessage{"source": json.RawMessage(raw)})
+	}
+	for _, raw := range []string{testBuildSource, strings.TrimSuffix(testBuildSource, "}") + `,"dockerfile":""}`} {
+		if next, err := parse(raw); err != nil || next.BuildMethod != "" || next.Dockerfile != "Dockerfile" {
+			t.Fatalf("legacy source %s: %v %v", raw, next, err)
+		}
+	}
+	if next, err := parse(testBuildpacksSource); err != nil || next.BuildMethod != sandbox.FunctionBuildpacksMethod || next.Dockerfile != "" || !next.Manual || next.AutoDeploy {
+		t.Fatalf("buildpacks source: %v %v", next, err)
+	}
+	for _, method := range []string{`null`, `""`, `"dockerfile"`, `"Buildpacks"`, `false`, `[]`, `"buildpacks","buildMethod":"buildpacks"`, `"buildpacks","dockerfile":""`, `"buildpacks","dockerfile":"Dockerfile"`, `"buildpacks","extra":false`, `"buildpacks","rootDir":null`} {
+		if _, err := parse(strings.Replace(testBuildpacksSource, `"buildpacks"`, method, 1)); err == nil {
+			t.Errorf("accepted build method fields: %s", method)
+		}
+	}
+	for _, field := range []string{"image", "imageFollow", "registryAuth"} {
+		if _, err := h.sourceRequest(fn, map[string]json.RawMessage{"source": json.RawMessage(testBuildpacksSource), field: json.RawMessage(`null`)}); err == nil {
+			t.Errorf("accepted Buildpacks alongside %s", field)
+		}
+	}
+}
+
 func TestFunctionBuildFirstImageSettings(t *testing.T) {
 	s := function.Spec{Name: "hello"}
 	cfg := sandbox.FunctionsConfig{}

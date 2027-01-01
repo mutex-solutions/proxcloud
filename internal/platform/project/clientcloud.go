@@ -230,10 +230,16 @@ func (h *Handler) projectServices(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, err := h.svc.GetProjectToView(r.Context(), u.Sub, chi.URLParam(r, "projectId"))
+	ctx := r.Context()
+	p, err := h.svc.GetProjectToView(ctx, u.Sub, chi.URLParam(r, "projectId"))
 	if err != nil {
 		h.fail(w, err)
 		return
+	}
+	maySeeBuildpacks := false
+	if h.buildProjects[p.ID] && !h.fnBillingExternal {
+		may, err := h.policy.HasProjectPermission(ctx, u.Sub, p, rbac.ProjectCloudResourceRead)
+		maySeeBuildpacks = err == nil && may
 	}
 	out := []map[string]any{}
 	for _, id := range p.ServiceIDs() {
@@ -249,6 +255,8 @@ func (h *Handler) projectServices(w http.ResponseWriter, r *http.Request) {
 		}
 		if h.fnBillingExternal { // functions are offered nowhere (functionsOffered): the menu entry hides with the routes
 			delete(dto, "functions")
+		} else if functions, ok := dto["functions"].(map[string]any); ok && maySeeBuildpacks && h.functionBuildpacksOffered(ctx, p, id) {
+			functions["buildpacks"] = true
 		}
 		// Clusters and sandbox templates keep their location after a provider stops taking new work.
 		if es.IsKamaji() || (es.IsSandbox() && es.IsDisabled()) {

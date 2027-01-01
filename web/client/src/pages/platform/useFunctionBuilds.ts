@@ -1,10 +1,10 @@
 import { useQuery } from "@tanstack/react-query"
 import { apiFetch } from "@/lib/api"
-import type { BuildsGrant, FunctionBuild, SourceChoice } from "@/lib/function-builds"
+import type { BuildsGrant, FunctionBuild, SourceBody } from "@/lib/function-builds"
 
 export const functionPath = (pid: string, id: string) => `/project/${encodeURIComponent(pid)}/functions/${encodeURIComponent(id)}`
 
-export function requestBuildChange(pid: string, id: string, op: "manual" | "save" | "disconnect" | "endFollow", source?: SourceChoice, send = apiFetch) {
+export function requestBuildChange(pid: string, id: string, op: "manual" | "save" | "disconnect" | "endFollow", source?: SourceBody, send = apiFetch) {
   const base = functionPath(pid, id)
   if (op === "manual") return send(`${base}/builds`, { method: "POST" })
   if (op === "save" && !source) throw new Error("Choose a connected repository and branch.")

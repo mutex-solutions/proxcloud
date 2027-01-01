@@ -79,7 +79,7 @@ func (h *Handler) functionBuilds(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	if manual {
-		if !c.offered(w) {
+		if !h.functionSourceOffered(w, c, fn.SourceBuild) {
 			return
 		}
 		if err := h.functionUsageGate(ctx, c); err != nil {
@@ -106,6 +106,9 @@ func (h *Handler) functionBuilds(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, _, ok := cur.SourceBuild.selection(sel); !ok {
 			return conflict("repository no longer connected")
+		}
+		if err := h.checkBuildSourceOffer(tc, step.project, cur.ServiceID, cur.SourceBuild); err != nil {
+			return err
 		}
 		cur.SourceBuild.reset(false)
 		if err := h.supersedeBuilds(tc, fn.ID); err != nil {

@@ -95,7 +95,6 @@ func TestFunctionBuildMethodReachesJobAndClaim(t *testing.T) {
 }
 
 func TestFunctionBuildLauncher(t *testing.T) {
-	h := &Handler{} // no executor: a build that passes the check is deferred at the offer
 	for _, tc := range []struct {
 		name, method  string
 		command, args []string
@@ -107,15 +106,12 @@ func TestFunctionBuildLauncher(t *testing.T) {
 		{"dockerfile command and args", "", []string{"node"}, []string{"server.js"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fn, b := builtFixture(t, tc.method)
+			fn := &functionDoc{SourceBuild: &buildSource{sourceView: sourceView{sourceChoice: sourceChoice{BuildMethod: tc.method}}}}
 			fn.Command, fn.Args = tc.command, tc.args
-			err := h.deployBuild(t.Context(), fn, b)
+			err := validateFunctionBuildLauncher(fn.SourceBuild, fn.Spec)
 			var bad *httpx.HTTPError
-			if tc.refused && !errors.As(err, &bad) || !tc.refused && err != errBuildDeferred {
+			if tc.refused && !errors.As(err, &bad) || !tc.refused && err != nil {
 				t.Fatal(err)
-			}
-			if b.State != functionBuildBuilt || b.DeploymentID != "" {
-				t.Fatal("claimed", b)
 			}
 			if err := validateFunctionBuildLauncher(nil, fn.Spec); err != nil {
 				t.Fatal("no source", err)

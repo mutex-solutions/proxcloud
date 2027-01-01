@@ -69,6 +69,40 @@ The **Builds** tab lists up to 20 builds. A queued build is not a running deploy
 
 If the project loses its connection to the repository, for example because the person who connected GitHub left the project, the tab stays with the builds and the reason. No new build starts until somebody connects the repository again. To go back to an image, choose **Disconnect source** and then **Deploy new version**. The function keeps serving its current image.
 
+### Without a Dockerfile
+
+Where your operator offers it, **Build method** has a second choice, **Buildpacks (no Dockerfile)**. It finds the language from the files in the build context directory, installs the dependencies and makes the image. There is no choice of language, and nothing switches to Buildpacks by itself: a source stays on **Dockerfile** until you change it. With Buildpacks, a `Dockerfile` in the repository is ignored, and a failed build is never tried again with it.
+
+These are the shapes to start from. The files belong in the build context directory:
+
+| App | Files | How it starts |
+|---|---|---|
+| Node.js | `package.json`, `package-lock.json` | the `start` script |
+| Python | `requirements.txt` with exact versions, `Procfile` | the `web` line, for example `web: gunicorn --bind 0.0.0.0:$PORT app:app` |
+| Go | `go.mod`, a `main` package in the same directory | the built program |
+| Java (Maven) | `pom.xml` that builds one runnable JAR (a `Main-Class` in its manifest) | the JAR |
+| Static site | `public/index.html`, and no `package.json`, `go.mod` or other file of a language | nginx serves `public` |
+
+To create such a function:
+
+1. Select **New function**, then **Build from a GitHub repository**, and choose the repository and branch.
+2. Set **Build method** to **Buildpacks (no Dockerfile)**. The Dockerfile path disappears.
+3. Keep or change the **Port**. Your app must listen on `0.0.0.0` and the port in the variable `PORT`, not on a fixed one.
+4. For Java, raise **Memory (MiB)** to at least 1024. The JVM does not start in the default of 256 MiB.
+5. Select **Create function** and follow the build under **Details and deployments → Builds**.
+
+What to know:
+
+- **The image starts your app.** A function built this way cannot have a `command` or `args` of its own. The console says so when the function has them; clear them through the [API](/docs/api/functions#without-a-dockerfile) in the same update.
+- **The build does not see your settings.** Environment variables and secrets of the function reach the running app only. Dependencies must be public, and build settings in the repository, such as `project.toml`, are ignored. Every build downloads its dependencies again.
+- **Logs.** **Show build logs** has the output of the language's own tools, so a missing package or a compile error is there. It appears shortly after the attempt has ended, not while it runs: choose **Refresh logs** then. Every member who can view the project can read them. Known credentials are removed, but do not print a secret in a build.
+- **A failed build changes nothing that runs.** The function keeps serving its current image.
+- **If your operator stops offering Buildpacks**, the function keeps running, and its source, builds and deployments stay visible. You can roll back, choose **Dockerfile**, or disconnect the source, but not start a new Buildpacks build.
+
+### What a build costs
+
+Both build methods cost the same: the minutes in which the build ran, at the location's sandbox rate for 1 vCPU and 2 GiB of memory, rounded up to whole minutes and at most 30 for one attempt. Waiting for a machine is free. A build that failed or was replaced by a newer one is charged for the time it ran, and one that is tried again is charged for each attempt. The image counts for your registry quota, and the running function is billed as any other.
+
 ## Tags and digests
 
 A tag can move: `hello:1` today is not always `hello:1` tomorrow.

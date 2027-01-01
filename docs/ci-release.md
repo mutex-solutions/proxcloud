@@ -839,6 +839,8 @@ pins are a pair. Their tags are the upstream versions, not the portal version:
    ```
 
 4. Only after anonymous verification, put **both** output lines under `images:` in `deploy/platform/platform-bom.yaml`.
+   In the same change `images.functionFetch` must be a helper that knows `stage-buildpacks`
+   ([how to check](function-build-qualification.md#qualifying-a-release-for-buildpacks)).
    `bom_verify.py` compares the served tags with the pins; `bom_upstream.py` watches both upstream releases and
    scans the mirrored digests. A new version or rebuilt upstream manifest requires review and requalification
    of the pair and the worker's order, never an automatic refresh. Keep previous tags and manifests public for

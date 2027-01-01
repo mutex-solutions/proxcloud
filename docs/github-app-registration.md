@@ -243,6 +243,117 @@ A `QUEUED` build that cannot start shows why in its `reason`, in the build list 
 | `waiting: the last attempt did not finish` | Nothing: the next attempt follows |
 | `waiting for other builds` | Nothing: the build has its turn later |
 
+## Offer Buildpacks
+
+With Buildpacks a customer builds a function from a repository that has no Dockerfile. It is a second choice beside
+Dockerfile builds, off on every site until you switch it on, and it uses the same App, lists, workers, network fence
+and isolation probe. The [customer guide](../web/client/src/docs/content/guides/functions.md#without-a-dockerfile) has
+the languages and the files each needs.
+
+1. Finish [Activate builds](#activate-builds), with a Dockerfile build that reached `DEPLOYED` and the executor set to
+   `true`. With the executor off no location offers Buildpacks.
+2. Check that the installed platform release pins `images.buildpacksBuilder` and `images.buildpacksRun`. If it does not,
+   the option is greyed out: [upgrade the platform](managed-services.md#how-to-upgrade) first. Use only a pair that
+   [passed on a site](function-build-qualification.md#qualifying-a-release-for-buildpacks).
+3. In the admin console open **Managed services**, the location's **Functions** settings, and under **GitHub Builds**
+   tick **Allow Buildpacks (no Dockerfile)**. Save. With the API, send the request of step 4 above with
+   `+= {buildpacks: true}` in the `jq` expression.
+4. Run **Check**, review the plan and **Apply** right away. **Every save of these settings ends the site's
+   qualification: no build starts, Dockerfile builds too, until an Apply has passed the isolation probe again.**
+5. In a project of both lists, `GET /api/v1/project/{id}/service` now has `functions.buildpacks: true` on the sandbox
+   service, and the customer's form has the choice **Build method**. Build one small app and open its URL.
+
+A worker that has neither image yet pulls both. The builder is about 1.9 GB compressed and 5 GB on disk, the run image
+0.7 GB on disk. The time counts toward the 30 minutes of the attempt and is charged with it, so on a slow line pull the
+builder by digest on the sandbox machines beforehand.
+
+**To stop offering it**, clear the box (or set `buildpacks` to `false`), save, Check and Apply. New Buildpacks sources
+and builds are refused with `409`, and open Buildpacks builds are stopped. Running functions, the history, rollback,
+disconnecting and deleting stay as they are. Dockerfile builds start again once the Apply has passed the probe.
+
+### Before you go back to a portal version without Buildpacks
+
+The older version does not recognize the pod of a Buildpacks build: it would never store its log or delete it. So let
+the **new** version finish first, with its job scheduler on:
+
+1. Switch Buildpacks off at every site, as above.
+2. Disconnect the source of every function that builds with Buildpacks, choose **Dockerfile** for it, or delete the
+   function if it has never been deployed.
+3. Wait until this query on the portal's database returns no row. It lists the builds that still run, roll out or wait
+   for their log and cleanup, and the functions that step 2 has missed:
+
+   ```sql
+   SELECT 'build' AS kind, id, doc->>'state' AS state FROM function_builds
+   WHERE doc->>'buildMethod' = 'buildpacks'
+     AND (doc->>'openAttempt' IS NOT NULL OR doc->>'cleanupPending' = 'true'
+          OR doc->>'state' IN ('QUEUED', 'BUILDING', 'BUILT', 'DEPLOYING'))
+   UNION ALL
+   SELECT 'function', id, 'has a Buildpacks source' FROM functions
+   WHERE doc->'sourceBuild'->>'buildMethod' = 'buildpacks';
+   ```
+
+   A build leaves the list some minutes after it has ended. One whose cluster does not answer stays up to 24 hours;
+   then the portal gives up and logs `gave up the cleanup of an attempt`.
+4. On the cluster with the sandbox machines, check that no pod with a `creator` stage is left:
+
+   ```sh
+   kubectl -n sbx-build get pods -l proxcloud.io/function-id \
+     -o custom-columns='NAME:.metadata.name,STAGES:.spec.initContainers[*].name'
+   ```
+
+   If one is left, the portal gave up on it: see [below](#remove-a-build-pod-the-portal-gave-up-on).
+5. Stop every replica of the new version, then start the old one.
+
+There is no database change to undo, and images that are already deployed go on running. The old version cannot change
+a platform whose release it does not know: for the next Check, Apply or upgrade of that site, use the newer version again.
+
+#### Remove a build pod the portal gave up on
+
+The portal deletes a build pod only when it has ended and is the very pod it recorded. Do the same by hand, one pod at
+a time, once the cluster answers. **If a check below fails, do not delete the pod.** Once it has ended it can stay: it
+runs nothing and does not count as a running build.
+
+1. Read what the portal recorded, with the pod's name from the list in place of `build-ATTEMPT`:
+
+   ```sql
+   SELECT concat_ws(' ', 'build-' || (a->>'id'), a->>'podUid', doc->>'serviceId', doc->>'projectId',
+                    doc->>'functionId', doc->>'registryId', b.id, doc->>'commit') AS recorded
+   FROM function_builds b, jsonb_array_elements(doc->'attempts') a
+   WHERE 'build-' || (a->>'id') = 'build-ATTEMPT' AND a->>'podUid' <> '' AND a->>'cleanedAt' IS NOT NULL;
+   ```
+
+   No row: the pod is not proven to be the portal's.
+2. Read the same from the cluster. It must print one line that is **equal to the recorded one**. It prints nothing while
+   the pod has not ended; wait then.
+
+   ```sh
+   POD=build-ATTEMPT
+   kubectl -n sbx-build get pod "$POD" -o json | jq -r '
+     select(.status.phase == "Succeeded" or .status.phase == "Failed") | .metadata
+     | [.name, .uid, .labels["proxcloud.io/service"], .labels["proxcloud.io/project"],
+        .labels["proxcloud.io/function-id"], .labels["proxcloud.io/function-build-registry"],
+        .annotations["proxcloud.io/build-operation"], .annotations["proxcloud.io/function-build-commit"]] | join(" ")'
+   ```
+
+3. Delete exactly that pod. Take the UID, the second word, from the **database** line. If another pod has taken the
+   name since, the cluster answers `Conflict` and deletes nothing: stop there. Do not use `kubectl delete pod`, which
+   goes by the name alone.
+
+   ```sh
+   RECORDED_UID='<second word of the database line>'
+   jq -n --arg uid "${RECORDED_UID:?}" '{apiVersion: "v1", kind: "DeleteOptions", preconditions: {uid: $uid}}' \
+     | kubectl delete --raw "/api/v1/namespaces/sbx-build/pods/${POD:?}" -f -
+   ```
+
+4. The source link (ConfigMap) and the registry login (Secret) belong to the pod and go with it. After a minute this
+   must print nothing:
+
+   ```sh
+   kubectl -n sbx-build get "pod/$POD" "configmap/$POD" "secret/$POD-push" --ignore-not-found -o name
+   ```
+
+   If one of the two is still there, leave it and find out why the cluster's garbage collector has not removed it.
+
 ## Queue a function from a branch
 
 **Everybody who can push to this branch can change what this function runs,
@@ -268,7 +379,9 @@ Stop following any image tag first. For example:
 ```
 
 The first poll is requested immediately; later polls run about every 30 seconds
-with backoff. Omit `autoDeploy` or set it false to request only the first head.
+with backoff. For a repository without a Dockerfile, at a location that
+[offers Buildpacks](#offer-buildpacks), send `"buildMethod":"buildpacks"` and leave
+`dockerfile` out. Omit `autoDeploy` or set it false to request only the first head.
 `GET /api/v1/project/{id}/functions/{fn}/builds` returns up to 20 recent records.
 `POST` there resumes a rollback-paused source and requests a fresh poll, even
 for the same commit. A manager can send `source: null` to disconnect, keeping
@@ -312,11 +425,17 @@ that disappears is charged only through the last verified running time.
 An attempt with no evidence of a start costs nothing. A later read of the
 same attempt adds only newly confirmed minutes, never another startup fee.
 
+Buildpacks builds have the same rates and limits and no extra charge. The
+builder and run images are pulled after the first container, so that time is
+part of the charged minutes once a later container has started. The operator pays for
+the mirrored images and their space on the machines.
+
 The executor receives a short-lived GitHub archive URL for the frozen commit
 and a separate push login for one attempt tag. Neither belongs in build logs.
 The project manager should also avoid printing sensitive data during builds:
 automatic log redaction cannot recognize every secret. Project readers can
-retrieve archived output from `GET /api/v1/project/{id}/functions/{fn}/builds/{build}/log`.
+retrieve archived output from `GET /api/v1/project/{id}/functions/{fn}/builds/{build}/log`,
+which has nothing of an attempt until it has ended and its log is stored.
 The worker records log loss if capture cannot complete within ten minutes.
 Each rollout uses the push digest in the project's own registry, not a tag.
 A busy rollout or a suspended function holds a built image for a later pass.

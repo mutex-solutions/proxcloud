@@ -5,7 +5,7 @@ import { StatusBadge } from "@/components/status-badge"
 import { Button } from "@/components/ui/button"
 import { apiFetch } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
-import { emptySource, hasRepo, sourceBody, type BuildLogs, type BuildsGrant, type SourceChoice } from "@/lib/function-builds"
+import { buildMethodLabel, emptySource, hasRepo, sourceBody, type BuildLogs, type BuildsGrant, type SourceChoice } from "@/lib/function-builds"
 import type { CloudFunction } from "@/lib/types"
 import { BuildSourceFields } from "./BuildSourceFields"
 import { functionPath, requestBuildChange, type useBuildHistory } from "./useFunctionBuilds"
@@ -30,12 +30,16 @@ export function AttemptLogs({ pid, fn, build }: { pid: string; fn: string; build
   </section>
 }
 
-function SourceActions({ pid, fn, grant, refresh }: { pid: string; fn: CloudFunction; grant?: BuildsGrant; refresh: () => void }) {
+function SourceActions({ pid, fn, grant, buildpacksOffered, refresh }: {
+  pid: string; fn: CloudFunction; grant?: BuildsGrant; buildpacksOffered: boolean; refresh: () => void
+}) {
   const [draft, setDraft] = useState<SourceChoice>(fn.source ?? emptySource)
   const [editing, setEditing] = useState(false)
   const saved = fn.source
-  const body = sourceBody(grant, draft)
+  const launcherOverride = draft.buildMethod === "buildpacks" && !!(fn.command?.length || fn.args?.length)
+  const body = launcherOverride ? undefined : sourceBody(grant, draft, buildpacksOffered)
   const offered = !!saved && hasRepo(grant, saved) && grant?.buildsEnabled !== false
+  const methodOff = saved?.buildMethod === "buildpacks" && !buildpacksOffered
   const action = useMutation({ mutationFn: (op: "manual" | "save" | "disconnect" | "endFollow") => requestBuildChange(pid, fn.id, op, body), onSuccess: (_r, op) => {
     toast.success(op === "disconnect" ? "Source disconnected" : op === "endFollow" ? "Tag no longer followed" : "Build requested")
     setEditing(false)
@@ -46,12 +50,13 @@ function SourceActions({ pid, fn, grant, refresh }: { pid: string; fn: CloudFunc
     <h3 className="font-medium">Source settings</h3>
     {saved ? <>
       <p className="break-all">{saved.repository} · {saved.branch}</p>
-      <p className="text-xs text-muted-foreground">{saved.paused ? "Paused" : saved.autoDeploy ? "Watching branch changes" : "Manual builds"} · Context: {saved.rootDir || "repository root"} · Dockerfile: {saved.dockerfile}</p>
+      <p className="text-xs text-muted-foreground">{saved.paused ? "Paused" : saved.autoDeploy ? "Watching branch changes" : "Manual builds"} · Context: {saved.rootDir || "repository root"} · {saved.buildMethod ? buildMethodLabel(saved) : `Dockerfile: ${saved.dockerfile}`}</p>
       {saved.sourceError && <p role="status">{saved.sourceError}</p>}
       {!offered && <p>{grant && !hasRepo(grant, saved) ? "This repository is no longer in the project’s grant. Reconnect it or choose another." : "GitHub Builds is not available for this project now."}</p>}
+      {methodOff && !editing && <p>Buildpacks are not available at this location.</p>}
       {fn.suspended && <p>Resume the function before requesting a build.</p>}
       {!editing && <div className="flex flex-wrap gap-2">
-        <Button size="sm" disabled={!offered || fn.suspended || busy} onClick={() => action.mutate("manual")}>{saved.paused ? "Resume and build latest" : "Build latest commit"}</Button>
+        <Button size="sm" disabled={!offered || methodOff || fn.suspended || busy} onClick={() => action.mutate("manual")}>{saved.paused ? "Resume and build latest" : "Build latest commit"}</Button>
         <Button size="sm" variant="outline" disabled={busy || !grant} onClick={() => setEditing(true)}>Edit source</Button>
         {fn.image && <Button size="sm" variant="outline" disabled={busy} onClick={() => action.mutate("disconnect")}>Disconnect source</Button>}
       </div>}
@@ -60,7 +65,8 @@ function SourceActions({ pid, fn, grant, refresh }: { pid: string; fn: CloudFunc
       <Button size="sm" variant="outline" disabled={busy} onClick={() => action.mutate("endFollow")}>End tag following</Button></> : !editing &&
         <Button size="sm" variant="outline" disabled={busy || !grant} onClick={() => setEditing(true)}>Choose a build source</Button>}
     {editing && grant && <>
-      <BuildSourceFields pid={pid} grant={grant} value={draft} change={setDraft} />
+      <BuildSourceFields pid={pid} grant={grant} value={draft} change={setDraft} buildpacksOffered={buildpacksOffered} />
+      {launcherOverride && <p role="alert" className="text-destructive">This function overrides its command or args. Use the Functions API to clear those overrides in the same update as the Buildpacks source.</p>}
       <div className="flex gap-2"><Button size="sm" disabled={busy || !body} onClick={() => action.mutate("save")}>Save source and build</Button>
         <Button size="sm" variant="outline" disabled={action.isPending} onClick={() => { setDraft(saved ?? emptySource); setEditing(false) }}>Cancel edit</Button></div>
     </>}
@@ -68,12 +74,14 @@ function SourceActions({ pid, fn, grant, refresh }: { pid: string; fn: CloudFunc
   </section>
 }
 
-export function FunctionBuilds({ pid, fn, grant, history, refresh, deployments }: {
-  pid: string; fn: CloudFunction; grant?: BuildsGrant; history: ReturnType<typeof useBuildHistory>; refresh: () => void; deployments: () => void
+export function FunctionBuilds({ pid, fn, grant, buildpacksOffered, history, refresh, deployments }: {
+  pid: string; fn: CloudFunction; grant?: BuildsGrant; buildpacksOffered: boolean
+  history: ReturnType<typeof useBuildHistory>; refresh: () => void; deployments: () => void
 }) {
   const [logId, setLogId] = useState<string>()
   const s = fn.source
-  const source = <SourceActions key={JSON.stringify([s?.linkId, s?.repositoryId, s?.branch, s?.dockerfile, s?.rootDir, s?.autoDeploy])} pid={pid} fn={fn} grant={grant} refresh={refresh} />
+  const source = <SourceActions key={JSON.stringify([s?.linkId, s?.repositoryId, s?.branch, s?.dockerfile, s?.rootDir, s?.autoDeploy, s?.buildMethod])}
+    pid={pid} fn={fn} grant={grant} buildpacksOffered={buildpacksOffered} refresh={refresh} />
   // Disconnecting needs no history: where builds were switched off, the history is refused and the source is still there.
   if (history.isError) return <div className="grid gap-4">{s && source}<p role="alert">{history.error.message} <Button variant="outline" size="sm" onClick={() => void history.refetch()}>Try again</Button></p></div>
   if (history.isPending) return <p>Loading builds…</p>
@@ -82,7 +90,7 @@ export function FunctionBuilds({ pid, fn, grant, history, refresh, deployments }
     <h3 className="text-sm font-medium">Recent builds</h3>
     {!history.data.length ? <p className="text-sm">No builds recorded yet. A request appears here once the branch head is resolved.</p> :
       <ul aria-label="Recent builds" className="grid gap-2">{history.data.map(b => <li key={b.id} className="grid min-w-0 gap-2 border p-3 text-sm">
-        <div className="flex flex-wrap items-center gap-2"><StatusBadge status={b.state} /><span>{b.trigger} · {timeAgo(b.createdAt)}</span></div>
+        <div className="flex flex-wrap items-center gap-2"><StatusBadge status={b.state} /><span>{buildMethodLabel(b)} · {b.trigger} · {timeAgo(b.createdAt)}</span></div>
         <p className="break-all">{b.repository} · {b.branch} · <code title={b.commit}>{b.commit.slice(0, 12)}</code></p>
         {b.reason && <p>{b.reason}</p>}
         {b.digest && <p className="break-all">Output digest: <code>{b.digest}</code></p>}

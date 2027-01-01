@@ -39,7 +39,7 @@ import { useBuildHistory, useBuildsGrant } from "./useFunctionBuilds"
 import { BuildSourceFields } from "./BuildSourceFields"
 import { FunctionBuilds } from "./FunctionBuilds"
 import { FunctionEndpoints } from "./FunctionEndpoints"
-import { emptySource, offersBuilds, sourceBody, type SourceChoice } from "@/lib/function-builds"
+import { buildMethodLabel, emptySource, offersBuildpacks, offersBuilds, sourceBody, type SourceChoice } from "@/lib/function-builds"
 import { ownImage, useRegistry } from "@/pages/registry/useRegistry"
 
 // What the API applies where the block does not state a limit.
@@ -552,7 +552,9 @@ function FunctionDialog({
   const [source, setSource] = useState<SourceChoice>(emptySource)
   const creatingFromRepo = !fn && fromRepo
   const usingSource = creatingFromRepo || !!fn?.source
-  const chosen = creatingFromRepo && offersBuilds(grant) ? sourceBody(grant, source) : undefined
+  const buildsOffered = offersBuilds(grant)
+  const buildpacksOffered = offersBuildpacks(grant, limits)
+  const chosen = creatingFromRepo && buildsOffered ? sourceBody(grant, source, buildpacksOffered) : undefined
   const [port, setPort] = useState(String(fn?.port ?? 8080))
   const [cpu, setCpu] = useState(String(fn?.cpuMillis ?? CPU_SIZES[0]))
   const [mem, setMem] = useState(String(fn?.memoryMi ?? 256))
@@ -641,11 +643,11 @@ function FunctionDialog({
               </p>
             </div>
           )}
-          {!fn && (offersBuilds(grant) || fromRepo) && <div className="flex items-center justify-between gap-2">
+          {!fn && (buildsOffered || fromRepo) && <div className="flex items-center justify-between gap-2">
             <Label htmlFor="fn-create-source">Build from a GitHub repository</Label>
             <Switch id="fn-create-source" checked={fromRepo} onCheckedChange={setFromRepo} />
           </div>}
-          {creatingFromRepo && (offersBuilds(grant) && grant ? <BuildSourceFields pid={pid} grant={grant} value={source} change={setSource} /> : <p role="alert">GitHub Builds is no longer available for this project. Switch back to an image to continue.</p>)}
+          {creatingFromRepo && (buildsOffered && grant ? <BuildSourceFields pid={pid} grant={grant} value={source} change={setSource} buildpacksOffered={buildpacksOffered} /> : <p role="alert">GitHub Builds is no longer available for this project. Switch back to an image to continue.</p>)}
           {fn?.source && <p className="text-sm">Built from {fn.source.repository} · {fn.source.branch}. Change the source under Details and deployments → Builds.</p>}
           {!usingSource && <div className="grid gap-2">
             <Label htmlFor="fn-image">Image</Label>
@@ -776,6 +778,7 @@ function DetailDialog({
   // A function with a source keeps the tab without a grant: its builds, and the way back to an image, are only there.
   const builds = !!fn?.source || offersBuilds(grant, history.isSuccess && Array.isArray(history.data))
   const currentTab = tab === "builds" && !builds ? "overview" : tab
+  const buildpacksOffered = offersBuildpacks(grant, endpoints)
   // The single read carries what the list does not: what an unfinished rollout is waiting for.
   const live = useQuery({
     queryKey: ["functions", pid, id],
@@ -877,7 +880,7 @@ function DetailDialog({
                   {maxFor > 1 && <span className="text-muted-foreground"> · up to {maxFor}, one for every {f.concurrency} requests in flight</span>}
                 </Field>
                 <Field label="Image"><span className="font-mono text-xs">{f.image || "No image deployed yet"}</span></Field>
-                {f.source && <Field label="Build source">{f.source.repository} · {f.source.branch}{f.source.paused && " · paused"}</Field>}
+                {f.source && <Field label="Build source">{f.source.repository} · {f.source.branch} · {buildMethodLabel(f.source)}{f.source.paused && " · paused"}</Field>}
                 <Field label="Followed tag">
                   {f.imageFollow ? <><span className="font-mono text-xs">{f.imageFollow.tag}</span>{f.imageFollow.paused && <span className="text-muted-foreground"> · paused</span>}</> : "—"}
                 </Field>
@@ -912,8 +915,9 @@ function DetailDialog({
               </div>
             </TabsContent>
             {builds && <TabsContent value="builds">
-              {grantQuery.isPending ? <p>Loading builds…</p> : <FunctionBuilds pid={pid} fn={f} grant={grant} history={history} refresh={() => {
+              {grantQuery.isPending ? <p>Loading builds…</p> : <FunctionBuilds pid={pid} fn={f} grant={grant} buildpacksOffered={buildpacksOffered} history={history} refresh={() => {
                 changed(); void history.refetch(); void grantQuery.refetch()
+                if (buildpacksOffered || f.source?.buildMethod === "buildpacks") void qc.invalidateQueries({ queryKey: ["project-services", pid] })
               }} deployments={() => onTab("deployments")} />}
             </TabsContent>}
             <TabsContent value="deployments" className="grid gap-2">

@@ -4,10 +4,11 @@ import { runnerImport } from 'vite'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-const { module: { emptySource, grantedRepos, offersBuilds, sourceBody } } = await runnerImport('./src/lib/function-builds.ts')
+const { module: { emptySource, grantedRepos, offersBuildpacks, offersBuilds, sourceBody } } = await runnerImport('./src/lib/function-builds.ts')
 globalThis.window = {}
 const config = { resolve: { alias: { '@': new URL('../src', import.meta.url).pathname } } }
 const { module: { FunctionBuilds, AttemptLogs } } = await runnerImport('./src/pages/platform/FunctionBuilds.tsx', config)
+const { module: { BuildSourceFields } } = await runnerImport('./src/pages/platform/BuildSourceFields.tsx', config)
 const { module: { requestBuildChange } } = await runnerImport('./src/pages/platform/useFunctionBuilds.ts', config)
 
 const grant = { purpose: 'builds', installations: [{ id: 12, account: 'demo', repositories: [{ id: 45, full_name: 'demo/api', default_branch: 'stable' }] }] }
@@ -42,6 +43,26 @@ test('only the current installation/repository pair can be saved; never echo vie
   assert.deepEqual(grantedRepos({ ...grant, installations: [{ ...grant.installations[0], id: 2 ** 54 }] }), [])
 })
 
+test('Buildpacks writes only its method, with a current grant and an offer at the selected service', () => {
+  const current = { ...grant, buildsEnabled: true }
+  const services = { one: { buildpacks: true }, two: { buildpacks: false }, legacy: {} }
+  const offered = (serviceId, g = current) => offersBuildpacks(g, services[serviceId])
+  const draft = { ...emptySource, linkId: '12', repositoryId: 45, branch: ' stable ', rootDir: ' app ', dockerfile: 'Old.Dockerfile', buildMethod: 'buildpacks' }
+  const body = sourceBody(current, draft, offered('one'))
+  assert.equal(JSON.stringify(body), '{"linkId":"12","repositoryId":45,"branch":"stable","rootDir":"app","buildMethod":"buildpacks","autoDeploy":false}')
+  const dockerfile = { ...draft, buildMethod: undefined }
+  assert.equal(JSON.stringify(sourceBody(current, dockerfile)), '{"linkId":"12","repositoryId":45,"branch":"stable","rootDir":"app","dockerfile":"Old.Dockerfile","autoDeploy":false}')
+  for (const id of ['two', 'legacy', 'unknown']) {
+    assert.equal(offered(id), false)
+    assert.equal(sourceBody(current, draft, offered(id)), undefined)
+  }
+  assert.equal(offersBuildpacks(undefined, services.one), false)
+  assert.equal(offered('one', grant), false)
+  assert.equal(offered('one', { ...current, buildsEnabled: false }), false)
+  assert.equal(sourceBody({ ...current, installations: [] }, draft, true), undefined)
+  assert.equal(draft.buildMethod, 'buildpacks')
+})
+
 // Render against isolated QueryClients; no API server, GitHub connection or worker.
 function render(component, props, entries = []) {
   const client = new QueryClient()
@@ -73,6 +94,37 @@ test('build states stay separate from the serving deployment, and grant loss blo
   const error = render(FunctionBuilds, { ...props, history: { ...props.history, isError: true, error: new Error('Unavailable') } })
   assert.match(error, /Unavailable/)
   assert.doesNotMatch(error, /No builds recorded|sha256:fixture/)
+})
+
+test('method picker preserves a stale draft without offering it on an unsupported site', () => {
+  const props = { pid: 'p', grant: { ...grant, buildsEnabled: true }, value: emptySource, change: assert.fail }
+  const legacy = render(BuildSourceFields, { ...props, buildpacksOffered: false })
+  assert.doesNotMatch(legacy, /fn-source-method|Buildpacks/)
+  assert.match(legacy, /Dockerfile path/)
+  const offered = render(BuildSourceFields, { ...props, buildpacksOffered: true })
+  assert.match(offered, /<label[^>]*for="fn-source-method"[^>]*>Build method/)
+  assert.match(offered, /<option value="dockerfile" selected="">Dockerfile/)
+  assert.match(offered, />Buildpacks \(no Dockerfile\)</)
+  const selected = { ...props, value: { ...emptySource, buildMethod: 'buildpacks' } }
+  const stale = render(BuildSourceFields, { ...selected, buildpacksOffered: false })
+  assert.match(stale, /<option[^>]*disabled=""[^>]*selected=""[^>]*>Buildpacks/)
+  assert.match(stale, /role="alert"[^>]*>Buildpacks are not available/)
+  assert.doesNotMatch(stale, /Dockerfile path/)
+  assert.match(render(BuildSourceFields, { ...selected, buildpacksOffered: true }), /0\.0\.0\.0:\$PORT.*1024 MiB/)
+})
+
+test('Buildpacks opt-out keeps saved source, history and deployment access but blocks Build latest', () => {
+  const source = { ...emptySource, linkId: '12', repositoryId: 45, repository: 'demo/api', branch: 'stable', dockerfile: '', buildMethod: 'buildpacks' }
+  const props = { pid: 'p', fn: { id: 'fn', image: 'registry.example/api', source }, grant: { ...grant, buildsEnabled: true },
+    history: { data: [{ ...source, id: 'b', state: 'DEPLOYED', trigger: 'manual', commit: 'abc123', deploymentId: 'd', createdAt: '2026-12-30T12:00:00Z' }] }, refresh: assert.fail, deployments: assert.fail }
+  assert.match(render(FunctionBuilds, { ...props, buildpacksOffered: true }), /<button(?![^>]*\sdisabled=)[^>]*>Build latest commit/)
+  const off = render(FunctionBuilds, { ...props, buildpacksOffered: false })
+  assert.match(off, /Context: repository root · Buildpacks/)
+  assert.match(off, /Buildpacks · manual/)
+  assert.match(off, /<button[^>]*\sdisabled=[^>]*>Build latest commit/)
+  for (const action of ['Edit source', 'Disconnect source', 'View deployments']) {
+    assert.match(off, new RegExp(`<button(?![^>]*\\sdisabled=)[^>]*>${action}`))
+  }
 })
 
 test('attempts distinguish pending, partial loss and truncation, and logs render as text', () => {
