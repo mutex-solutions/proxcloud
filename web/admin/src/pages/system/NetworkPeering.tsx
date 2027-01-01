@@ -1,5 +1,5 @@
 // NetworkPeering.tsx: the operator's card for connections between private networks of customers (docs/api.md, "Network
-// peering at one location"). The part about other locations shows only when the API answers with "gateways".
+// peering of a location"). The part about other locations shows only when the API answers with "gateways".
 import { useEffect, useState } from "react"
 import { useIsMutating, useMutation, useQuery } from "@tanstack/react-query"
 import { Link } from "react-router-dom"

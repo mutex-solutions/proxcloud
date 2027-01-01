@@ -132,16 +132,16 @@ func (c *Client) PeerMismatch(ctx context.Context, g PeerGrant) (string, error) 
 			return end.VNet + " has other address ranges", nil
 		}
 	}
-	if g.Gateway == "" {
-		return "", nil
-	}
 	z, err := c.peerZone(ctx, g.Zone)
 	if err != nil {
 		return "", err
 	}
 	exits := ParseNodeList(z.ExitNodes)
-	if z.Type == "simple" { // routed by the one node of the cluster
-		nodes, err := c.Nodes(ctx)
+	if z.Type == "simple" { // routed by the one node of the cluster, also at one location (PeeringSite)
+		if z.DedicatedVRF != 0 {
+			return fmt.Sprintf("zone %s has a dedicated VRF", g.Zone), nil
+		}
+		nodes, err := c.AllNodes(ctx) // a member that is not open for servers yet still counts
 		if err != nil {
 			return "", err
 		}
@@ -152,8 +152,11 @@ func (c *Client) PeerMismatch(ctx context.Context, g PeerGrant) (string, error) 
 		for _, n := range nodes {
 			exits = append(exits, n.Node)
 		}
+		if len(exits) != 1 {
+			return fmt.Sprintf("the cluster of the simple zone %s has more than one node", g.Zone), nil
+		}
 	}
-	if !slices.Equal(exits, []string{g.Gateway}) {
+	if g.Gateway != "" && !slices.Equal(exits, []string{g.Gateway}) {
 		return fmt.Sprintf("the exit nodes of zone %s are not just %s", g.Zone, g.Gateway), nil
 	}
 	return "", nil

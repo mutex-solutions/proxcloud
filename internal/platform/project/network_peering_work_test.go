@@ -41,6 +41,7 @@ type peeringCluster struct {
 	vmRuleDelay                                    time.Duration
 	away, legacy, frozen, failMarker, refuseDelete bool
 	exitNodes                                      string
+	simple, secondNode                             bool
 }
 
 func (c *peeringCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -54,7 +55,7 @@ func (c *peeringCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var data any
 	if r.Method == http.MethodGet {
 		switch path {
-		case "/cluster/status", "/cluster/firewall/groups", "/cluster/firewall/ipset", "/nodes/node/firewall/rules":
+		case "/cluster/status", "/cluster/firewall/groups", "/cluster/firewall/ipset", "/nodes/node/firewall/rules", "/nodes/second/firewall/rules":
 			data = []any{}
 		case "/cluster/resources":
 			data = []pve.ClusterResource{}
@@ -68,8 +69,12 @@ func (c *peeringCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "/cluster/firewall/options":
 			data = map[string]int{"enable": 1}
 		case "/nodes":
-			data = []pve.Node{{Node: "node", Status: "online"}}
-		case "/nodes/node/firewall/options":
+			nodes := []pve.Node{{Node: "node", Status: "online"}}
+			if c.secondNode {
+				nodes = append(nodes, pve.Node{Node: "second", Status: "online"})
+			}
+			data = nodes
+		case "/nodes/node/firewall/options", "/nodes/second/firewall/options":
 			flag := 1
 			if c.legacy {
 				flag = 0
@@ -87,6 +92,9 @@ func (c *peeringCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			data = c.vnets
 		case "/cluster/sdn/zones":
 			data = []pve.SDNZone{{Zone: "shared", Type: "evpn", ExitNodes: c.exitNodes}}
+			if c.simple {
+				data = []pve.SDNZone{{Zone: "shared", Type: "simple"}}
+			}
 		default:
 			if strings.HasPrefix(path, "/nodes/node/qemu/") && strings.HasSuffix(path, "/firewall/rules") {
 				c.vmRuleReads++
@@ -599,6 +607,10 @@ func TestPeeringPathRefusals(t *testing.T) {
 		{"live range mismatch", "address ranges changed", false, func(f *peeringFixture) {
 			f.set("cloudResource", f.b.NetworkID, pgdoc.M{"data.network.subnets": []string{"10.30.9.0/24"}})
 		}},
+		{"simple zone with a closed second node", "exactly one node", false, func(f *peeringFixture) {
+			f.clusters["site-a"].simple, f.clusters["site-a"].secondNode = true, true
+			f.esSvc.ClosedNodes = func(context.Context, string) ([]string, error) { return []string{"second"}, nil }
+		}},
 		{"overlapping networks", "ranges overlap", false, func(f *peeringFixture) { f.b = f.addNetwork("gamma", "site-a", "vc", peeringTestCIDRA) }},
 		{"out of pool", "inside its location's pool", true, func(f *peeringFixture) { f.b = f.addNetwork("beta", "site-b", "vc", "10.50.9.0/24") }},
 		{"gateway missing", "locations are not connected", true, func(f *peeringFixture) {
@@ -784,5 +796,70 @@ func TestPeeringSweepChecksTunnelAndReusesRuleList(t *testing.T) {
 	f.SweepPeerings(ctx)
 	if f.joined(one, "site-a") || f.get(one.ID).Problem != peering.Unconfirmed {
 		t.Fatal("old ACCEPT remained after the location added another exit node")
+	}
+}
+
+// A simple zone routes on one node only. A second node of the cluster ends the path that was agreed, and its removal
+// brings it back. A node that is enrolled but not open for servers yet counts too.
+func TestPeeringSweepSecondNodeOfSimpleZone(t *testing.T) {
+	for name, closed := range map[string][]string{"open": nil, "closed for servers": {"second"}} {
+		t.Run(name, func(t *testing.T) { testPeeringSweepSecondNode(t, closed) })
+	}
+}
+
+func testPeeringSweepSecondNode(t *testing.T, closed []string) {
+	f := newPeeringFixture(t, false)
+	f.esSvc.ClosedNodes = func(context.Context, string) ([]string, error) { return closed, nil }
+	ctx := t.Context()
+	c := f.clusters["site-a"]
+	change := func(second bool) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.simple, c.secondNode = true, second
+	}
+	change(false)
+	p := f.activate(f.a, f.b)
+	f.must(f.SettlePeering(ctx, p.ID))
+	for _, second := range []bool{false, true, false} {
+		change(second)
+		f.SweepPeerings(ctx)
+		f.SweepPeerings(ctx) // the first one repairs, the second one sees it
+		want := map[bool]string{false: "connected", true: peering.Unconfirmed}[second]
+		if got := peeringStatus(f.get(p.ID)); got != want || f.joined(p, "site-a") == second {
+			t.Fatalf("second node %v: status %s, want %s, ACCEPT %v", second, got, want, f.joined(p, "site-a"))
+		}
+	}
+}
+
+// The tunnel can go down between the acceptance and the first settlement that succeeds.
+func TestPeeringSettlementChecksTunnel(t *testing.T) {
+	for name, settle := range map[string]func(*peeringFixture, string){
+		"request": func(f *peeringFixture, id string) {
+			if f.SettlePeering(f.Context(), id) == nil {
+				f.Error("settled without a word about the tunnel")
+			}
+		},
+		"sweep": func(f *peeringFixture, _ string) { f.SweepPeerings(f.Context()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPeeringFixture(t, true)
+			p := f.activate(f.a, f.b)
+			f.SetPeerTunnel(func(context.Context, string, string) error {
+				if got := peeringStatus(f.get(p.ID)); got != "connecting" {
+					t.Errorf("status %s before the tunnel was checked", got)
+				}
+				return errors.New("upstream tunnel detail")
+			}, nil)
+			settle(f, p.ID)
+			row := f.get(p.ID)
+			if peeringStatus(row) != peering.TunnelDown || !f.joined(p, "site-a") || !f.joined(p, "site-b") || strings.Contains(row.LastError, "upstream") {
+				t.Fatalf("applied rules without a tunnel: %+v", row)
+			}
+			f.SetPeerTunnel(func(context.Context, string, string) error { return nil }, nil)
+			f.SweepPeerings(t.Context())
+			if got := peeringStatus(f.get(p.ID)); got != "connected" {
+				t.Fatalf("status %s after the tunnel came back", got)
+			}
+		})
 	}
 }

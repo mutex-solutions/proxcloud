@@ -376,8 +376,32 @@ func (h *Handler) settlePeering(ctx context.Context, p peering.Peering) error {
 		if err := h.peerings.Withdrawn(ctx, p.ID); err != nil {
 			return err
 		}
-	} else if err := h.peerings.Applied(ctx, p.ID); err != nil {
+		return h.peeringHealth(ctx, p.ID, "", nil)
+	}
+	// The health first: the customer sees it from Applied on, and the tunnel may be down since the activation.
+	health := h.peeringTunnelHealth(ctx, p, h.checkPeerTunnel)
+	if health != nil && health != errPeeringTunnel { // the health was not saved
+		return health
+	}
+	if err := h.peerings.Applied(ctx, p.ID); err != nil {
 		return err
+	}
+	return health
+}
+
+var errPeeringTunnel = errors.New("could not confirm connectivity between the locations")
+
+func (h *Handler) checkPeerTunnel(ctx context.Context, a, b string) error {
+	if h.peerTunnelCheck == nil {
+		return errors.New("no tunnel check")
+	}
+	return h.peerTunnelCheck(ctx, a, b)
+}
+
+// peeringTunnelHealth saves the health of a peering whose rules are in place. Between locations it needs the tunnel too.
+func (h *Handler) peeringTunnelHealth(ctx context.Context, p peering.Peering, tunnel func(ctx context.Context, a, b string) error) error {
+	if p.Requester.ServiceID != p.Accepter.ServiceID && tunnel(ctx, p.Requester.ServiceID, p.Accepter.ServiceID) != nil {
+		return h.peeringHealth(ctx, p.ID, peering.TunnelDown, errPeeringTunnel)
 	}
 	return h.peeringHealth(ctx, p.ID, "", nil)
 }
@@ -453,13 +477,10 @@ func (h *Handler) SweepPeerings(ctx context.Context) {
 	// One live look at each tunnel in a pass, however many peerings use it.
 	tunnels := map[[2]string]error{}
 	tunnel := func(ctx context.Context, a, b string) error {
-		if h.peerTunnelCheck == nil {
-			return errors.New("no tunnel check")
-		}
 		pair := [2]string{min(a, b), max(a, b)}
 		err, known := tunnels[pair]
 		if !known {
-			err = h.peerTunnelCheck(ctx, a, b)
+			err = h.checkPeerTunnel(ctx, a, b)
 			tunnels[pair] = err
 		}
 		return err
@@ -573,10 +594,7 @@ func (h *Handler) checkPeering(ctx context.Context, p peering.Peering, now time.
 	}); err != nil {
 		return h.peeringHealth(ctx, p.ID, peering.Unconfirmed, err)
 	}
-	if p.Requester.ServiceID != p.Accepter.ServiceID && tunnel(ctx, p.Requester.ServiceID, p.Accepter.ServiceID) != nil {
-		return h.peeringHealth(ctx, p.ID, peering.TunnelDown, errors.New("could not confirm connectivity between the locations"))
-	}
-	return h.peeringHealth(ctx, p.ID, "", nil)
+	return h.peeringTunnelHealth(ctx, p, tunnel)
 }
 
 // endProjectPeerings removes this location's rules before teardown frees any ranges. It confirms withdrawal here if

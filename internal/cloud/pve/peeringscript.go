@@ -97,6 +97,9 @@ words() { perl -MJSON::PP -e '
       for (@{ $n->{interfaces} // [] }) {
         my %p = map { my ($k, $v) = split /=/, $_, 2; ($k, $v) } split /,/;
         print "foreign: the interface $p{name} of $id\n" unless $p{name} eq "pcwan";
+        for (sort keys %p) { # the list that this command writes would drop any other setting
+          print "foreign: the setting $_ of the interface $p{name} of $id\n" unless /^(name|listen_port|mtu|public_key)$/;
+        }
         my $key = delete $p{public_key};
         print "key $key\n" if $key;
         push @i, join ",", map { "$_=$p{$_}" } sort keys %p;

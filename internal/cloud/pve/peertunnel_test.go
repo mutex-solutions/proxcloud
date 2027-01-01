@@ -536,6 +536,8 @@ func TestPeeringFabric(t *testing.T) {
 		"another node": {saved: site{fabric, "[" + gw("") + `,{"node_id":"pve2","role":"internal"}]`},
 			want: PeeringFabric{Exists: true, Foreign: true, PublicKey: keyG, Port: 51820, Peers: map[string]FabricPeer{}}},
 		"another type": {saved: site{`[{"id":"pcwan","protocol":"ospf"}]`, `[{"node_id":"pve1"}]`}, want: PeeringFabric{Exists: true, Foreign: true, Peers: map[string]FabricPeer{}}},
+		"an address of the interface": {saved: site{fabric, "[" + strings.Replace(gw(""), "mtu=1420", "mtu=1420,ip=192.0.2.1/32", 1) + "]"},
+			want: PeeringFabric{Exists: true, Foreign: true, PublicKey: keyG, Port: 51820, Peers: map[string]FabricPeer{}}},
 		"another interface": {saved: site{fabric, `[{"node_id":"pve1","role":"internal","interfaces":["name=wg7,listen_port=1"]}]`},
 			want: PeeringFabric{Exists: true, Foreign: true, Peers: map[string]FabricPeer{}}},
 	} {
