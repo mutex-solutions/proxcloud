@@ -24,8 +24,8 @@ import { cn } from "@/lib/utils"
 import { CheckRows, CopyBlock, ErrorNote, LINK, StepCard } from "@/pages/setup/common"
 import { errMsg, fetchText, readProvider, setupStatusQuery, useClusterInfo } from "@/pages/setup/shared"
 import {
-  AUTOSCALE_HINT, CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomAutoscales, bomBuildsThree, bomSpreadsControlPlane, bomServesPages, bomOffersFunctions, bomOffersIssuer, bomOffersRegistry, bomOffersSandboxes, bomSellsMariaDB, checkAction, controlPlaneHosts, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, FUNCTION_BUILD_TRUST, chartAtLeast, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, mariadbCeiling, mariadbNow, mariadbOwnRoom, mariadbRoomTooLarge, placementFixed, plannedMemory, sandboxRoom, sellMariaDB, sizeVaries, specToForm, switchAutoscale, validate,
-  STORE_PRESERVED, bomOffersStore, type BOM, type Check, type Form, type FunctionBuildForm, type GroupForm, type Installation, type MachineForm, type OperatorCertificate, type Plan, type Preset, type Problem, type SandboxForm, type SiteNode, type TenantProbe, type Upgrade, type UpgradePart,
+  AUTOSCALE_HINT, CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomAutoscales, bomBuildsThree, bomSpreadsControlPlane, bomServesPages, bomOffersFunctions, bomOffersIssuer, bomOffersPublicEdge, bomOffersRegistry, bomOffersSandboxes, bomSellsMariaDB, checkAction, controlPlaneHosts, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, FUNCTION_BUILD_TRUST, PUBLIC_EDGE_DRAIN, chartAtLeast, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, mariadbCeiling, mariadbNow, mariadbOwnRoom, mariadbRoomTooLarge, placementFixed, plannedMemory, sandboxRoom, sellMariaDB, sizeVaries, specToForm, switchAutoscale, validate,
+  STORE_PRESERVED, bomOffersStore, type BOM, type Check, type Form, type FunctionBuildForm, type GroupForm, type Installation, type MachineForm, type OperatorCertificate, type Plan, type Preset, type Problem, type PublicEdge, type SandboxForm, type SiteNode, type TenantProbe, type Upgrade, type UpgradePart,
 } from "./model"
 import { PeerFences } from "@/pages/system/PeerFences"
 import { AttachChoice } from "./Tenants"
@@ -165,24 +165,34 @@ function downloadGatewayCA(name: string, ca: string) {
   URL.revokeObjectURL(url)
 }
 
-// The operator's certificate of sandbox-proxy (PUT …/certificates/sandbox): what the stored one says, and an upload
-// that replaces it. The API checks it against *.<the saved domain> and keeps the served one when it refuses; the key
-// is sent once and not kept on this page.
-function SandboxCertificate({ installationId, stored, canManage }: { installationId: string; stored?: OperatorCertificate; canManage: boolean }) {
+// The operator's certificate of sandbox-proxy (PUT …/certificates/sandbox) or of the public function proxy
+// (functions-public): what the stored one says, and an upload that replaces it. The API checks it against
+// *.<the saved domain> and keeps the served one when it refuses; the key is sent once and not kept on this page.
+function SandboxCertificate({ installationId, stored, canManage, use = "sandbox" }: { installationId: string; stored?: OperatorCertificate; canManage: boolean; use?: "sandbox" | "functions-public" }) {
+  const open = use === "functions-public", id = open ? "sbxFnEdgeCert" : "sbxCert"
   const qc = useQueryClient()
   const [chain, setChain] = useState("")
   const [key, setKey] = useState("")
-  const upload = useMutation({
-    mutationFn: () => apiFetch(`${base(installationId)}/certificates/sandbox`, { method: "PUT", body: { certificate: chain, privateKey: key } }),
-    onSuccess: () => {
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState<unknown>(null)
+  // Not a useMutation: the mutation cache would hold the key for minutes after the upload.
+  const upload = async () => {
+    setSending(true)
+    setError(null)
+    try {
+      await apiFetch(`${base(installationId)}/certificates/${use}`, { method: "PUT", body: { certificate: chain, privateKey: key } })
+      toast.success("Certificate stored. The next apply serves it.")
+      void qc.invalidateQueries({ queryKey: PLATFORM_KEY }) // not awaited: the key does not stay on the page for it
+    } catch (e) {
+      setError(e)
+    } finally { // also after a refusal
       setChain("")
       setKey("")
-      toast.success("Certificate stored. The next apply serves it.")
-      return qc.invalidateQueries({ queryKey: PLATFORM_KEY })
-    },
-  })
+      setSending(false)
+    }
+  }
   return (
-    <div className="grid gap-3 border p-3" role="group" aria-label="Your certificate" data-unsaved={!!(chain || key) || undefined}>
+    <div className="grid gap-3 border p-3" role="group" aria-label={open ? "Public wildcard certificate" : "Your certificate"} data-unsaved={!!(chain || key) || undefined}>
       <p className="text-sm" aria-label="Stored certificate">
         {stored
           ? <>Stored: <span className="font-mono">{stored.dnsNames.join(", ")}</span>, issued by {stored.issuer}, valid until {fmtDate(stored.notAfter)}. Fingerprint <span className="font-mono">{stored.fingerprint.slice(0, 16)}</span>.</>
@@ -190,25 +200,80 @@ function SandboxCertificate({ installationId, stored, canManage }: { installatio
       </p>
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="grid content-start gap-1.5">
-          <Label htmlFor="sbxCertChain">Certificate chain (PEM)</Label>
-          <Textarea id="sbxCertChain" className="font-mono text-xs" rows={5} spellCheck={false} value={chain} onChange={(e) => setChain(e.target.value)} disabled={!canManage}
-            placeholder="-----BEGIN CERTIFICATE-----" aria-describedby="sbxCertChain-hint" />
-          <p id="sbxCertChain-hint" className="text-xs text-muted-foreground">The server&apos;s certificate for *.&lt;domain&gt; first, then its intermediates.</p>
+          <Label htmlFor={`${id}Chain`}>Certificate chain (PEM)</Label>
+          <Textarea id={`${id}Chain`} className="font-mono text-xs" rows={5} spellCheck={false} value={chain} onChange={(e) => setChain(e.target.value)} disabled={!canManage}
+            placeholder="-----BEGIN CERTIFICATE-----" aria-describedby={`${id}Chain-hint`} />
+          <p id={`${id}Chain-hint`} className="text-xs text-muted-foreground">The server&apos;s certificate for *.&lt;domain&gt; first, then its intermediates.</p>
         </div>
         <div className="grid content-start gap-1.5">
-          <Label htmlFor="sbxCertKey">Private key (PEM, no passphrase)</Label>
-          <Textarea id="sbxCertKey" className="font-mono text-xs" rows={5} spellCheck={false} autoComplete="off" data-1p-ignore data-lpignore="true" value={key}
-            onChange={(e) => setKey(e.target.value)} disabled={!canManage} placeholder="-----BEGIN PRIVATE KEY-----" aria-describedby="sbxCertKey-hint" />
-          <p id="sbxCertKey-hint" className="text-xs text-muted-foreground">Sent once and stored sealed. It reaches only the Secret sandbox-proxy mounts on the system machines.</p>
+          <Label htmlFor={`${id}Key`}>Private key (PEM, no passphrase)</Label>
+          <Textarea id={`${id}Key`} className="font-mono text-xs" rows={5} spellCheck={false} autoComplete="off" data-1p-ignore data-lpignore="true" value={key}
+            onChange={(e) => setKey(e.target.value)} disabled={!canManage} placeholder="-----BEGIN PRIVATE KEY-----" aria-describedby={`${id}Key-hint`} />
+          <p id={`${id}Key-hint`} className="text-xs text-muted-foreground">Sent once and stored sealed. It reaches only the Secret {open ? "the public proxy" : "sandbox-proxy"} mounts on the system machines. Both fields are emptied after each try: paste both again after a refusal.</p>
         </div>
       </div>
-      <ErrorNote title="The certificate was not stored" error={upload.error} />
+      <ErrorNote title="The certificate was not stored" error={error} />
       <div>
-        <Button variant="outline" disabled={!canManage || upload.isPending || !chain.trim() || !key.trim()} onClick={() => upload.mutate()}>
-          {upload.isPending ? "Storing…" : stored ? "Replace the certificate" : "Store the certificate"}
+        <Button variant="outline" disabled={!canManage || sending || !chain.trim() || !key.trim()} onClick={() => void upload()}>
+          {sending ? "Storing…" : stored ? "Replace the certificate" : "Store the certificate"}
         </Button>
       </div>
     </div>
+  )
+}
+
+// The public address of functions (spec.sandbox.functions.publicEdge): both fields or neither. saved is what the API
+// checks an upload against, built what a run made. Who may use it is set on the provider's page, never here.
+function PublicEdgeSettings({ value, saved, built, providerId, onChange, problems, canManage, installationId, certificate, lbRange }: {
+  value?: PublicEdge; saved?: PublicEdge; built?: PublicEdge; providerId?: string; onChange: (v?: PublicEdge) => void; problems: Problem[]; canManage: boolean
+  installationId?: string; certificate?: OperatorCertificate; lbRange: string
+}) {
+  const set = (k: keyof PublicEdge) => (e: React.ChangeEvent<HTMLInputElement>) => {
+    const next = { domain: "", address: "", ...value, [k]: e.target.value }
+    onChange(next.domain || next.address ? next : undefined)
+  }
+  const domain = value?.domain.trim().toLowerCase(), zone = domain || "<domain>"
+  return (
+    <section className="grid gap-3 border p-3" aria-label="Public function address">
+      <p className="text-sm font-medium">Public function address (optional)</p>
+      <p className="text-sm text-muted-foreground">
+        A second proxy, with its own address and certificate, serves public functions to the Internet at https://&lt;name&gt;-&lt;6 hex&gt;.{zone}. Leave both fields empty for none.
+        Building it makes no function public: after the apply you switch Public function access on and name the projects on the sandbox provider&apos;s page.
+      </p>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field id="sbxFnEdgeDomain" label="Public function domain" value={value?.domain ?? ""} onChange={set("domain")} disabled={!canManage} problems={problems} placeholder="fn.example.org"
+          hint="A DNS zone used for nothing else, apart from the sandbox domain. Without “*.”." />
+        <Field id="sbxFnEdgeAddress" label="Internal address (VIP)" value={value?.address ?? ""} onChange={set("address")} disabled={!canManage} problems={problems}
+          hint={`A free address of the load balancer range${lbRange.trim() ? ` ${lbRange.trim()}` : ""}, which the platform cluster gives the proxy. Behind NAT this is not the Internet address in your DNS.`} />
+      </div>
+      {value ? (
+        <>
+          <ol aria-label="Before you apply" className="list-decimal space-y-1 pl-5 text-sm">
+            <li>In public DNS add a wildcard A record <span className="font-mono">*.{zone}</span> with the site&apos;s Internet (WAN) address. Keep it DNS only, with no CDN or proxy in front.</li>
+            <li>Behind NAT, forward TCP 443 of the WAN address to <span className="font-mono">{value.address.trim() || "the internal address"}</span> and keep the callers&apos; source addresses. Never forward the sandbox proxy address. Without NAT the two addresses are the same.</li>
+            <li>Keep two machines of the group <span className="font-mono">system</span> ready. Each runs one copy of the proxy.</li>
+            <li>Save the settings, then store a publicly trusted certificate for <span className="font-mono">*.{zone}</span> below. Then Check and Apply.</li>
+          </ol>
+          {installationId && saved && saved.domain === domain ? (
+            <>
+              <SandboxCertificate use="functions-public" installationId={installationId} stored={certificate} canManage={canManage} />
+              <p className="text-xs text-muted-foreground">
+                ProxCloud does not renew this wildcard. Before it expires, store the new one here, then Check and Apply. Certificates of customers&apos; own domains renew by themselves.
+              </p>
+            </>
+          ) : <p className="text-xs text-muted-foreground">Save the settings first: the certificate is checked against the saved domain.</p>}
+        </>
+      ) : null}
+      {built ? (
+        <div className="grid gap-1 text-sm" role="note" aria-label="Built public function address">
+          <p>
+            A run built <span className="font-mono">*.{built.domain}</span> at <span className="font-mono">{built.address}</span>.
+            {providerId ? <> Public function access and its projects are in the Functions group of <Link to={`/system/cloud-providers/${providerId}`} className="underline underline-offset-4">the sandbox provider&apos;s page</Link>.</> : null}
+          </p>
+          <p className="text-muted-foreground">To change it or take it away, end its use first. {PUBLIC_EDGE_DRAIN}</p>
+        </div>
+      ) : null}
+    </section>
   )
 }
 
@@ -327,10 +392,11 @@ export function GitHubBuildSettings({ value, onChange, canManage, canEnable, bui
 // stay. Shown only for a release whose BOM has the sandbox chart, or when the stored settings already hold a block.
 // functionsOffered: the BOM pins a sandbox chart with the function objects, or the stored block already names
 // functions; without it nothing of functions is on the page and nothing of them is sent.
-function SandboxSettings({ value, onChange, nodes, problems, canManage, built, schedulerOff, functionsOffered, importsOffered, registryEnabled, buildsOffered, buildpacksOffered, buildsReady, draftDirty, installationId, certificate, autoscale }: {
+function SandboxSettings({ value, onChange, nodes, problems, canManage, built, schedulerOff, functionsOffered, importsOffered, registryEnabled, buildsOffered, buildpacksOffered, buildsReady, draftDirty, installationId, certificate, autoscale, publicEdge }: {
   value: SandboxForm; onChange: (v: SandboxForm) => void; nodes: string[]; problems: Problem[]; canManage: boolean
   built?: NonNullable<Installation["status"]["sandbox"]>; schedulerOff: boolean; functionsOffered: boolean; importsOffered: boolean; registryEnabled: boolean
   buildsOffered: boolean; buildpacksOffered: boolean; buildsReady: boolean; draftDirty: boolean; installationId?: string; certificate?: OperatorCertificate; autoscale: AutoscaleSite
+  publicEdge?: Pick<React.ComponentProps<typeof PublicEdgeSettings>, "saved" | "providerId" | "certificate" | "lbRange"> // absent: the release has no public function proxy
 }) {
   const on = value.placement === "shared" || value.placement === "separate"
   const set = (next: Partial<SandboxForm>) => onChange({ ...value, ...next })
@@ -495,6 +561,8 @@ function SandboxSettings({ value, onChange, nodes, problems, canManage, built, s
               </div>
             </div>
           ) : null}
+          {fn.enabled && publicEdge ? <PublicEdgeSettings {...publicEdge} value={fn.publicEdge} built={built?.functions?.publicEdge} onChange={(edge) => setFn({ publicEdge: edge })}
+            problems={problems} canManage={canManage} installationId={installationId} /> : null}
           {fn.enabled ? <GitHubBuildSettings value={fn.builds} onChange={(builds) => setFn({ builds })} canManage={canManage}
             canEnable={registryEnabled && buildsOffered} buildpacksOffered={buildpacksOffered} ready={buildsReady} installationId={installationId} dirty={draftDirty} problems={problems} /> : null}
         </>
@@ -925,7 +993,9 @@ export function SettingsStep({ installation, live, serviceId, multiple, canManag
           buildsOffered={!!bom.data?.images?.functionFetch && chartAtLeast(bom.data.components.find((c) => c.feature === "sandbox")?.chart.version ?? "", [0, 3, 1])}
           buildpacksOffered={!!bom.data?.images?.buildpacksBuilder && !!bom.data.images.buildpacksRun}
           buildsReady={!!installation?.spec.sandbox?.functions?.builds?.enabled && installation.status.phase === "ready" && !!installation.lastRunId && installation.status.sandbox?.functions?.buildProbe?.runId === installation.lastRunId}
-          draftDirty={JSON.stringify(form) !== JSON.stringify(stored)} installationId={installation?.id} certificate={installation?.certificates?.sandbox} autoscale={autoscale} />
+          draftDirty={JSON.stringify(form) !== JSON.stringify(stored)} installationId={installation?.id} certificate={installation?.certificates?.sandbox} autoscale={autoscale}
+          publicEdge={bomOffersPublicEdge(bom.data) || stored.sandbox.functions.publicEdge ? { saved: installation?.spec.sandbox?.functions?.publicEdge, providerId: installation?.status.providers?.sandbox,
+            certificate: installation?.certificates?.["functions-public"], lbRange: form.metallbRange } : undefined} />
       ) : null}
 
       <H3>Storage</H3>
@@ -971,7 +1041,7 @@ export function SettingsStep({ installation, live, serviceId, multiple, canManag
           <AlertTitle>{answered(save.error) ? "The settings were not saved" : "It is not known whether the settings were saved"}</AlertTitle>
           <AlertDescription>
             <p>{locationConflict && refused.length ? "Another location uses these settings. Change the values below and save again." : errMsg(save.error)}</p>
-            {messages.length ? <ul className="list-disc pl-5">{messages.map((p) => <li key={p}>{p}</li>)}</ul> : null}
+            {errCode(save.error) === "public_edge_in_use" ? <p>{PUBLIC_EDGE_DRAIN}</p> : messages.length ? <ul className="list-disc pl-5">{messages.map((p) => <li key={p}>{p}</li>)}</ul> : null}
           </AlertDescription>
         </Alert>
       ) : null}

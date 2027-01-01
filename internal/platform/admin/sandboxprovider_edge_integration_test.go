@@ -15,11 +15,13 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
+	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
 // The public edge of a sandbox provider: only a run writes it, public access is switched on only through its gate, and
@@ -245,4 +247,63 @@ func TestProviderPublicEdge(t *testing.T) {
 		t.Fatalf("the moved provider has the edge of its old cluster: %+v", f.PublicEdge)
 	}
 	want("deleted once free", 200, "")(call(ctx, http.MethodDelete, "/sbx", ""))
+
+	t.Run("managed installation", func(t *testing.T) {
+		enc := textcrypt.New("test-key")
+		h.esSvc = externalservice.NewService(externalservice.NewRepo(db), enc)
+		forgot := 0
+		h.SetPlatformFunctions(nil, func() { forgot++ })
+		built := &sandbox.FunctionPublicEdge{Domain: "fn.example.net", Address: "192.0.2.10"}
+		in := &platformlife.Installation{ID: "pi-run", ServiceID: "pve"}
+		in.Spec.Sandbox = &platformlife.SandboxSpec{Placement: "shared", Functions: &platformlife.SandboxFunctions{Enabled: true, PublicEdge: built}}
+		in.Status.Providers = &platformlife.ProviderIDs{Sandbox: "run"}
+		in.Status.Sandbox = &platformlife.SandboxStatus{Placement: "shared", Functions: &platformlife.FunctionsStatus{PublicEdge: built}}
+		kc := kubeconfig("192.0.2.1", "a")
+		if err := h.repo.InsertDocKeepID(ctx, externalServiceCollection, pgdoc.M{"_id": "run", "type": "CLOUD", "status": "DISABLED",
+			"config": m{"provider": "sandbox", platformlife.ProviderMarker: in.ID, "sandbox": public(false, 10, "p1")},
+			"secret": m{"kubeconfig": enc.Encrypt(kc), "functionWakeToken": enc.Encrypt("private")}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.PlatformFunctionPublicWakeToken(ctx, in, "plain", "wrong"); err == nil {
+			t.Fatal("wrote on another provider")
+		}
+		if err := h.PlatformFunctionPublicWakeToken(ctx, in, "run", "public-bearer"); err != nil || forgot != 1 {
+			t.Fatalf("bearer: %v, forgets %d", err, forgot)
+		}
+		site := &platformlife.SandboxSite{FunctionProviderID: "run", PublicEdge: built, Kubeconfig: kc}
+		if err := h.PlatformSandboxSite(ctx, in, site); err != nil {
+			t.Fatal(err)
+		}
+		doc, _ := h.repo.FindDoc(ctx, externalServiceCollection, "run")
+		cfg := h.sandboxOf(doc).SandboxConfig()
+		if cfg.Functions.Public.Enabled || cfg.Functions.Public.RateLimit.RPS != 10 || cfg.Functions.PublicEdge == nil || *cfg.Functions.PublicEdge != *built || cfg.FunctionWakeToken != "private" || cfg.FunctionPublicWakeToken != "public-bearer" || doc["secret"].(m)["functionPublicWakeToken"] == "public-bearer" {
+			t.Fatal("wrong published settings or unsealed bearer")
+		}
+		site.PublicEdge = nil
+		if _, err := db.C(externalServiceCollection).SetByID(ctx, "run", m{"config.sandbox.functions.public.enabled": true}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if h.PlatformSandboxSite(ctx, in, site) == nil {
+			t.Fatal("withdrew with public access on")
+		}
+		if _, err := db.C(externalServiceCollection).SetByID(ctx, "run", m{"config.sandbox.functions.public.enabled": false}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.C("function_domains").InsertOne(ctx, m{"_id": "retiring", "serviceId": "run", "deletingAt": time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.PlatformDisable(ctx, in, &platformlife.Secrets{}); err == nil || h.PlatformSandboxSite(ctx, in, site) == nil || h.PlatformSandboxOffRun(ctx, in.ID, time.Now()) == nil {
+			t.Fatal("disabled provider stranded a retiring binding")
+		}
+		if _, err := db.C("function_domains").DeleteByID(ctx, "retiring"); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.PlatformSandboxSite(ctx, in, site); err != nil {
+			t.Fatal(err)
+		}
+		doc, _ = h.repo.FindDoc(ctx, externalServiceCollection, "run")
+		if cfg := h.sandboxOf(doc).SandboxConfig(); cfg.Functions.PublicEdge != nil || cfg.FunctionPublicWakeToken == "" {
+			t.Fatal("withdrawal must keep credentials until cluster cleanup")
+		}
+	})
 }

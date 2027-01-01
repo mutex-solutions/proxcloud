@@ -114,11 +114,15 @@ func (x *acq) sandboxRefusal(ctx context.Context) error {
 
 // sandboxAccess runs at the start of stage 7.
 func (x *acq) sandboxAccess(ctx context.Context, seed *kamajik8s.Client) error {
-	sp, built := x.in.Spec, x.in.Status.Sandbox
+	sp := x.in.Spec
 	want := sp.sandboxMode()
-	if err := x.sandboxRefusal(ctx); err != nil || want == "" && built == nil {
+	if err := x.sandboxRefusal(ctx); err != nil || want == "" && x.in.Status.Sandbox == nil {
 		return err
 	}
+	if err := x.withdrawPublicEdge(ctx, false); err != nil {
+		return err
+	}
+	built := x.in.Status.Sandbox
 	if want == "" {
 		// Before the cluster goes: no function may stay recorded as running on it.
 		if err := x.endFunctions(ctx); err != nil {
@@ -359,6 +363,11 @@ func (x *acq) removeSandboxAccess(ctx context.Context) error {
 			return err
 		}
 	}
+	if x.sec.FunctionPublicWake != nil {
+		if err := x.publicWakeToken(ctx, ""); err != nil {
+			return err
+		}
+	}
 	if built.Placement == SandboxShared {
 		err = x.portal.SetSandboxPoolAccess(ctx, true)
 	} else {
@@ -373,6 +382,8 @@ func (x *acq) removeSandboxAccess(ctx context.Context) error {
 	return x.save(ctx, func(_ *Run, in *Installation, sec *Secrets) {
 		in.Status.Sandbox, sec.Sandbox, sec.SandboxTLSCert, sec.SandboxTLSKey, sec.FunctionWake = nil, nil, "", "", nil
 		delete(sec.Certificates, CertSandbox)
+		sec.FunctionPublicWake = nil
+		delete(sec.Certificates, CertFunctionsPublic)
 		if in.Status.Registry != nil { // the next pool's machines are others: they are opened for the registry again
 			in.Status.Registry.Sandboxes = false
 		}
@@ -554,6 +565,9 @@ func sandboxCertificateProblem(certPEM, domain string) string {
 // Application on the seed's ArgoCD. Done when ArgoCD has synced these settings and every machine is Running and of the
 // size they ask for; a machine CAPMOX gave up on fails the stage with the reason, as in stage 7 (machineLook).
 func (x *acq) sandboxCluster(ctx context.Context, seed, wl *kamajik8s.Client) error {
+	if x.in.Spec.sandboxMode() == SandboxShared {
+		return x.publicEdgeSynced(ctx, wl)
+	}
 	if x.in.Spec.sandboxMode() != SandboxSeparate {
 		return nil
 	}

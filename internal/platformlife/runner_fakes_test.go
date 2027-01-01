@@ -1498,7 +1498,14 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 		// it) is refused with 404. A DELETE already answers not-found there and stays as it is.
 		w.WriteHeader(http.StatusNotFound)
 		fmt.Fprint(w, `{"message":"the server could not find the requested resource"}`)
-	case r.Method == http.MethodPost && (path == "/api/v1/namespaces/vault/secrets" || path == "/api/v1/namespaces/proxcloud-system/secrets"):
+	case r.Method == http.MethodPut && strings.HasPrefix(path, seedNS+"sandbox-system/secrets/"):
+		if str(body, "metadata", "resourceVersion") != str(f.objs[path], "metadata", "resourceVersion") {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		f.objs[path] = body
+		answer(body)
+	case r.Method == http.MethodPost && (path == "/api/v1/namespaces/vault/secrets" || path == "/api/v1/namespaces/proxcloud-system/secrets" || path == seedNS+"sandbox-system/secrets"):
 		key := path + "/" + str(body, "metadata", "name")
 		if f.objs[key] != nil {
 			w.WriteHeader(http.StatusConflict)
@@ -1506,6 +1513,9 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 		}
 		f.uids++
 		body["metadata"].(map[string]any)["uid"] = fmt.Sprintf("90000000-0000-4000-b000-%012x", f.uids)
+		if path == seedNS+"sandbox-system/secrets" {
+			body["metadata"].(map[string]any)["resourceVersion"] = "1"
+		}
 		if body["type"] == "kubernetes.io/service-account-token" { // the token controller
 			token := "rotated-token-of-" + str(body, "metadata", "name")
 			f.extra[token] = true

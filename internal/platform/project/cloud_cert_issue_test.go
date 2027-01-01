@@ -64,6 +64,7 @@ func TestCertificateAlarmsOf(t *testing.T) {
 	for _, c := range []struct {
 		what           string
 		managed        bool
+		madeFor        string
 		lifetime, left time.Duration
 		order          *acme.Order
 		places         []lbCertPlace
@@ -88,8 +89,10 @@ func TestCertificateAlarmsOf(t *testing.T) {
 		{what: "failing for three days", managed: true, lifetime: 90 * day, left: 27 * day, order: &acme.Order{Since: ago(3 * day), Message: "no"}, want: "renewal"},
 		{what: "both", managed: true, lifetime: 90 * day, left: 3 * day, order: &acme.Order{Since: ago(20 * day)}, want: "ends/3 renewal"},
 		{what: "places", lifetime: 90 * day, left: 80 * day, places: []lbCertPlace{{Kind: "a", Ref: "1", State: lbPlaceCurrent}, {Kind: "a", Ref: "2", State: lbPlacePartial}, {Kind: "a", Ref: "3", State: lbPlaceWaiting}}, want: "place/a/2"},
+		{what: "function domain", madeFor: functionDomainCertOwner + "binding", managed: true, lifetime: 90 * day, left: 3 * day,
+			order: &acme.Order{Since: ago(20 * day)}, places: []lbCertPlace{{Kind: functionDomainCertKind, Ref: "binding", State: lbPlaceBehind}}, want: "ends/3 renewal"},
 	} {
-		cert := &lbCertificate{ID: "c", Name: "web", Generation: 4, LBCertificate: pve.LBCertificate{NotBefore: now.Add(c.left - c.lifetime), NotAfter: now.Add(c.left)}}
+		cert := &lbCertificate{ID: "c", Name: "web", Generation: 4, MadeFor: c.madeFor, LBCertificate: pve.LBCertificate{NotBefore: now.Add(c.left - c.lifetime), NotAfter: now.Add(c.left)}}
 		if c.managed {
 			cert.ACME = &lbCertACME{}
 		}

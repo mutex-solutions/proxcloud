@@ -85,14 +85,18 @@ func TestSandboxBuildChartOff(t *testing.T) {
 	}
 }
 
-// The moves from the published 0.3.0, 0.3.1 and 0.3.2 to the chart in the tree (0.3.3): node-setup's runtime image, so its pods
+func sandboxBuildFlags() []string {
+	return []string{"--set", "builds.enabled=true,builds.registryAddress=192.0.2.40,functions.builds.enabled=true," +
+		"builds.importWorkerImage=ghcr.io/mutex-solutions/proxcloud-sandbox-import:dev-0123456@sha256:" + strings.Repeat("a", 64)}
+}
+
+// The moves from the published 0.3.0, 0.3.1 and 0.3.2 to the chart in the tree with the edge off: node-setup's runtime image, so its pods
 // are replaced one machine at a time, sandbox-proxy's image, so its replicas are too, and from below 0.3.2 the agent-sandbox
 // controller. No other pod is replaced. From 0.3.0, with builds on, the build namespace's policy gains its deny too. The
 // policies refuse the taint of the system nodes (0.3.3). The plan says the same of the pods.
 func TestSandboxChartMoveFrom030(t *testing.T) {
 	helm := helmBin(t)
-	on := []string{"--set", "builds.enabled=true,builds.registryAddress=192.0.2.40,functions.builds.enabled=true," +
-		"builds.importWorkerImage=ghcr.io/mutex-solutions/proxcloud-sandbox-import:dev-0123456@sha256:" + strings.Repeat("a", 64)}
+	on := sandboxBuildFlags()
 	for from, digest := range map[string]string{
 		"0.3.0": "sha256:39ad26f27f82b07a27285e23128122b575112a682e75cd35eb2586bc66895a4d",
 		"0.3.1": "sha256:36a6da843af23b27ad9d97ad2cffab0c9206e418831076a040989d15a3e71f87",
@@ -135,6 +139,87 @@ func TestSandboxChartMoveFrom030(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Compare the full render, including every pod template, policy and grant. The chart
+// puts no version metadata on these objects, so even the raw Helm output must match.
+func TestSandboxChartMoveFrom033WithPublicEdgeOff(t *testing.T) {
+	helm := helmBin(t)
+	chart033 := Chart{Repo: "ghcr.io/mutex-solutions/charts", Name: "proxcloud-sandbox", Version: "0.3.3",
+		Digest: "sha256:141c0b754fb1ed7f7d475f53c086ee297520d7dfcdf59de090a0e57936c6c235"}
+	old := pinnedChart(t, chart033)
+	render := func(t *testing.T, chart, example string, args ...string) []byte {
+		t.Helper()
+		out, err := sandboxRenderOf(helm, chart, example, args...)
+		if err != nil {
+			t.Fatalf("helm template %s: %v\n%s", example, err, out)
+		}
+		return out
+	}
+	compare := func(t *testing.T, chart string) {
+		t.Helper()
+		for _, example := range []string{"shared", "shared-functions", "separate", "separate-functions"} {
+			for _, args := range [][]string{nil, sandboxBuildFlags()} {
+				if !bytes.Equal(render(t, old, example, args...), render(t, chart, example, args...)) {
+					t.Errorf("%s (builds %v): render differs from 0.3.3 with the public edge off", example, args != nil)
+				}
+			}
+		}
+	}
+	t.Run("source", func(t *testing.T) { compare(t, sandboxBuildChart) })
+	cur := functionsBOM(t)
+	pin := cur.Feature(FeatureSandbox).Chart
+	if pin == chart033 && strings.HasSuffix(cur.Release, "-dev") {
+		t.Skip("sandbox 0.3.4 has no published pin in this BOM; the source comparison does not qualify the upgrade")
+	}
+	t.Run("published", func(t *testing.T) {
+		if pin.Version != "0.3.4" || !sha256Digest.MatchString(pin.Digest) || pin.Digest == chart033.Digest {
+			t.Fatalf("expected a published sandbox 0.3.4 pin, got %+v", pin)
+		}
+		candidate := pinnedChart(t, pin)
+		compare(t, candidate)
+		// Do not pass an image override: the published chart must supply the public proxy itself.
+		const edge = "functions.publicEdge.domain=fn.example.org,functions.publicEdge.address=192.0.2.151,functions.publicEdge.tokenVersion=1"
+		on := render(t, candidate, "shared-functions", "--set-string", edge)
+		if !bytes.Equal(on, render(t, sandboxBuildChart, "shared-functions", "--set-string", edge)) {
+			t.Fatal("the published public edge differs from the chart in the tree")
+		}
+		private := func(out []byte) map[string]map[string]any {
+			objects := map[string]map[string]any{}
+			for _, o := range yamlObjects(t, out) {
+				if strings.HasPrefix(str(o, "metadata", "name"), "sandbox-proxy") {
+					objects[objectKey(o)] = o
+				}
+			}
+			return objects
+		}
+		if diff := differing(private(render(t, old, "shared-functions")), private(on)); len(diff) != 0 {
+			t.Errorf("enabling the edge changes private proxy objects: %v", diff)
+		}
+		var public map[string]any
+		for _, o := range yamlObjects(t, on) {
+			if str(o, "kind") == "Deployment" && str(o, "metadata", "name") == "sandbox-public-proxy" {
+				public = o
+			}
+		}
+		containers, _ := podSpec(public)["containers"].([]any)
+		if dig(public, "spec", "replicas") != 2 || len(containers) != 1 {
+			t.Fatal("expected a separate two-replica public proxy Deployment")
+		}
+		if image, _ := dig(containers[0], "image").(string); image == proxy033 || !validWorkerImage(image, "proxcloud-sandbox-proxy") {
+			t.Fatalf("unexpected public proxy pin: %s", image)
+		}
+		from := copyBOM(cur.BOM)
+		from.Feature(FeatureSandbox).Chart = chart033
+		for _, placement := range []string{SandboxShared, SandboxSeparate} {
+			in := validInstallation(t)
+			in.Spec.Sandbox, in.Status.Sandbox = &SandboxSpec{Placement: placement}, &SandboxStatus{Placement: placement}
+			rows := in.featureRows(Classify(from, cur.BOM), cur.BOM)
+			if len(rows) != 1 || rows[0].Class != ClassChart || rows[0].Name != FeatureSandbox || rollsSandboxProxy(rows[0]) || !strings.Contains(rows[0].Impact, "no pod is replaced") {
+				t.Errorf("%s: expected a chart move alone, with no rollout: %+v", placement, rows)
+			}
+		}
+	})
 }
 
 func sandboxBuildRender(helm, example string, extra ...string) ([]byte, error) {

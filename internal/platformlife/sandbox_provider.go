@@ -24,6 +24,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
@@ -52,6 +53,11 @@ type SandboxSite struct {
 	Kubeconfig string
 
 	ReservedMemory map[string]int
+
+	// With FunctionProviderID, update only the built edge on the sandbox provider.
+	// Nil withdraws it before a change or removal. Kubeconfig identifies the verified cluster.
+	FunctionProviderID string
+	PublicEdge         *sandbox.FunctionPublicEdge
 }
 
 var sandboxPins = sync.OnceValues(func() (map[string]string, error) {
@@ -385,9 +391,11 @@ func (x *acq) registerSandbox(ctx context.Context, wl *kamajik8s.Client) (id str
 	// The wake token of functions: the row made just now has none yet, and an adopted row must hold the token of the
 	// Secret in the cluster. Without functions nothing is written (functionWake took a stored token away).
 	if token := x.builtWakeToken(); token != "" {
-		return id, x.providerWakeToken(ctx, id, token)
+		if err := x.providerWakeToken(ctx, id, token); err != nil {
+			return id, err
+		}
 	}
-	return id, nil
+	return id, x.publishPublicEdge(ctx, wl, id, portal)
 }
 
 // ownSandboxRanges are the sandbox networks of the provider that are this installation's own: the range of the

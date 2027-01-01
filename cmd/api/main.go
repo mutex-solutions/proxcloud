@@ -472,6 +472,7 @@ func run() error {
 		return fmt.Errorf("certificates: %w", err)
 	}
 	projectH.SetCertificateOrders(certEngine)
+	projectH.RegisterFunctionDomainCertificates()
 	// Serverless functions, on a sandbox provider whose config.sandbox.functions block is on: their records, and the
 	// same key for their secrets and registry passwords (blobKeys nil: a write of one answers 503 and nothing is
 	// stored). No provider can have the block on in this release (the provider save refuses it), so the routes answer
@@ -1619,8 +1620,9 @@ func run() error {
 				SandboxSite: adminH.PlatformSandboxSite, BlockVolumes: adminH.PlatformBlockVolumes,
 				// The wake token of a platform's functions on its sandbox provider (FunctionsExist and EndFunctions:
 				// wireFunctionRecords below).
-				FunctionWakeToken: adminH.PlatformFunctionWakeToken,
-				SandboxOff:        adminH.PlatformSandboxOffRun,
+				FunctionWakeToken:       adminH.PlatformFunctionWakeToken,
+				FunctionPublicWakeToken: adminH.PlatformFunctionPublicWakeToken,
+				SandboxOff:              adminH.PlatformSandboxOffRun,
 				// Not for minutes: the step says that it waits, and asks again until it has the lock.
 				SDNLock: func(ctx context.Context) (context.Context, func(), bool, error) {
 					return project.HoldSDN(ctx, ctx, lock.New(pg), 30*time.Second)
@@ -2508,6 +2510,7 @@ func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, 
 		{Name: "dnsNamesPowerDNS", Spec: scheduler.DNSNamesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: sweep(dnsnames.InPowerDNS)},
 		{Name: "certificates", Spec: scheduler.CertificatesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.RenewCertificates},
 		{Name: "certificatePlaces", Spec: scheduler.CertificatePlacesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.DeliverCertificates},
+		{Name: "functionDomains", Spec: scheduler.FunctionDomainsSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.ReconcileFunctionDomains},
 		{Name: "databaseSweep", Spec: scheduler.DatabaseSweepSpec, AtMostFor: 14 * time.Minute, AtLeastFor: 30 * time.Second, Fn: upkeep.SweepDatabases},
 		{Name: "databaseUsers", Spec: scheduler.DatabaseUsersSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: upkeep.FinishUserRemovals},
 		{Name: "backupExpiry", Spec: scheduler.BackupExpirySpec, AtMostFor: 14 * time.Minute, AtLeastFor: 30 * time.Second, Fn: upkeep.ExpireBackups},

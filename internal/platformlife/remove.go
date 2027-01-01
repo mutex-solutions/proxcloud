@@ -52,6 +52,11 @@ func (x *acq) removeCluster(ctx context.Context) error {
 		gone = vm.absent || vm.foreign
 	}
 	if gone {
+		if x.run.Confirmed || x.run.LostPlatform {
+			if err := x.withdrawPublicEdge(ctx, true); err != nil {
+				return err
+			}
+		}
 		if x.in.vaultRecorded() {
 			if err := x.removeLostVault(ctx); err != nil {
 				return err
@@ -130,6 +135,9 @@ func (x *acq) removeCluster(ctx context.Context) error {
 		if err := x.distributedStoreUnused(ctx, wl); err != nil {
 			return err
 		}
+	}
+	if err := x.withdrawPublicEdge(ctx, true); err != nil {
+		return err
 	}
 	if x.in.vaultRecorded() { // before anything else is deleted, and never on the confirmation alone
 		if wl == nil {

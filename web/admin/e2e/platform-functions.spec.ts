@@ -1,6 +1,6 @@
 // Functions in the operator console, against the mock API (src/mocks/handlers/platform.ts): the Functions tick under
 // Sandboxes in the install settings, the Functions group and the function gates of the sandbox provider, and a
-// project's function quota. Presets: functions (nothing saved, the BOM pins sandbox chart 0.2.0), functionsready (a
+// project's function quota, and the public function address (preset functionsedge). Presets: functions (nothing saved, the BOM pins sandbox chart 0.2.0), functionsready (a
 // shared group with the function side built, functions off on the provider), functionson (on, and a project attached).
 // Under every other preset the BOM pins chart 0.1.0, as the BOM of 0.12.0 does: nothing of functions is on
 // any page and nothing of them is sent. The first tests are the forms' own rules, called in the page.
@@ -388,6 +388,227 @@ test("saved and not applied: the mark and the provider's group follow what a run
   await expect(page.getByRole("group", { name: "Functions" })).toHaveCount(0)
 })
 
+// ── The public function address ────────────────────────────────────────────────
+
+const edgeBox = (page: Page) => page.getByRole("region", { name: "Public function address" })
+
+test("public address: which BOM offers it, what is sent and read back, and what the form refuses", async ({ page }) => {
+  await open(page)
+  const got = await page.evaluate(async (path) => {
+    const m = await import(/* @vite-ignore */ path)
+    const digest = `sha256:${"a".repeat(64)}`
+    const offers = (version: string, d?: string) => m.bomOffersPublicEdge({ components: [{ name: "sandbox", cluster: "workload", feature: "sandbox", chart: { version, digest: d } }] })
+    const functions = { enabled: true, portalURL: "https://cloud.example.org", builds: { enabled: true, acknowledgeSharedNode: true, registryMirrors: ["mirror.example.org"] } }
+    const trip = (fn: unknown) => m.formToSpec(m.specToForm("lab", { sandbox: { placement: "shared", functions: fn } })).sandbox.functions
+    const refused = (publicEdge: unknown, more: Record<string, unknown> = {}, system: Record<string, unknown> = { count: "2" }) => m.validate({
+      ...m.emptyForm, prefix: "10.90.0.0/24", metallbRange: "10.90.0.100-10.90.0.150", ...more,
+      groups: { ...m.emptyForm.groups, system: { ...m.emptyForm.groups.system, ...system } },
+      sandbox: { ...m.emptyForm.sandbox, placement: "shared", accept: true, proxyAddress: "10.90.0.140", domain: "sbx.example.org", functions: { ...m.emptyForm.sandbox.functions, enabled: true, publicEdge } },
+    }).filter((p: { field: string; message: string }) => p.field.startsWith("sbxFnEdge") || p.message.startsWith("Group system: the public")).map((p: { field: string }) => p.field)
+    const ok = { domain: "fn.example.org", address: "10.90.0.141" }
+    return {
+      offers: [offers("0.3.3", digest), offers("0.3.4", digest), offers("0.4.0", digest), offers("0.3.4"), m.bomOffersPublicEdge(undefined)],
+      kept: trip({ ...functions, publicEdge: ok }), without: trip(functions), off: trip({ ...functions, enabled: false, publicEdge: ok }),
+      sent: m.formToSpec({ ...m.emptyForm, sandbox: { ...m.emptyForm.sandbox, placement: "shared", functions: { ...m.emptyForm.sandbox.functions, enabled: true, publicEdge: { domain: " FN.example.org ", address: " 10.90.0.141 " } } } }).sandbox.functions,
+      functions,
+      none: refused(undefined, {}, { count: "1" }), ok: refused(ok),
+      partial: [refused({ ...ok, address: "" }), refused({ ...ok, domain: " " })],
+      domains: ["*.fn.example.org", "fn", "sbx.example.org", "a.sbx.example.org", "example.org"].map((domain) => refused({ ...ok, domain })),
+      addresses: ["203.0.113.10", "10.90.0.20", "nonsense", "10.90.0.140"].map((address) => refused({ ...ok, address })),
+      argo: refused(ok, { argoAddress: ok.address }),
+      system: [refused(ok, {}, { count: "1" }), refused(ok, {}, { autoscale: true, min: "1", max: "3" }), refused(ok, {}, { autoscale: true, min: "2", max: "3" })],
+    }
+  }, MODEL)
+  expect(got.offers).toEqual([false, true, true, false, false])
+  expect(got.kept, "a save that changes nothing keeps the address: a block without it would take it away").toEqual({ ...got.functions, publicEdge: { domain: "fn.example.org", address: "10.90.0.141" } })
+  expect(got.without, "no address stored: none is sent").toEqual(got.functions)
+  expect("publicEdge" in got.off, "the API refuses the address with functions off").toBe(false)
+  expect(got.sent.publicEdge).toEqual({ domain: "fn.example.org", address: "10.90.0.141" })
+  expect([got.none, got.ok]).toEqual([[], []])
+  expect(got.partial).toEqual([["sbxFnEdgeAddress"], ["sbxFnEdgeDomain"]])
+  expect(got.domains).toEqual(Array(5).fill(["sbxFnEdgeDomain"]))
+  expect(got.addresses).toEqual(Array(4).fill(["sbxFnEdgeAddress"]))
+  expect(got.argo).toEqual(["sbxFnEdgeAddress"])
+  expect(got.system).toEqual([["system-count"], ["system-min"], []])
+})
+
+test("public address: nothing of it under a sandbox chart without the proxy, and blank fields send nothing", async ({ page }) => {
+  await open(page, "functionsready")
+  await expect(tick(page)).toBeChecked()
+  await expect(edgeBox(page)).toHaveCount(0)
+
+  await open(page, "functionsedge")
+  await recordCalls(page)
+  await expect(edgeBox(page).getByLabel("Public function domain")).toHaveValue("")
+  await expect(edgeBox(page).getByLabel("Internal address (VIP)")).toHaveValue("")
+  await expect(edgeBox(page).getByRole("list"), "no steps before there is something to do").toHaveCount(0)
+  // Typed and cleared again is as never typed.
+  await edgeBox(page).getByLabel("Public function domain").fill("fn.example.org")
+  await edgeBox(page).getByLabel("Public function domain").fill("")
+  await save(page)
+  await expect(page.getByText("Settings saved")).toBeVisible()
+  const [put] = await calls(page, "PUT", /\/admin\/platform\/installations\/pi-[0-9a-f]+$/)
+  expect(put.body.spec.sandbox.functions).toEqual({ enabled: true, portalURL: "https://cloud.example.org" })
+  await tick(page).uncheck()
+  await expect(edgeBox(page)).toHaveCount(0)
+})
+
+test("public address: save, upload, Check and Apply, then the provider's page has the switch", async ({ page }) => {
+  test.setTimeout(90_000)
+  await open(page, "functionsedge")
+  await recordCalls(page)
+  const box = edgeBox(page), domain = box.getByLabel("Public function domain"), address = box.getByLabel("Internal address (VIP)")
+  await domain.fill("fn.example.org")
+  await save(page)
+  await expect(address).toHaveAttribute("aria-invalid", "true")
+  await expect(box).toContainText("fill in both the domain and the internal address, or leave both empty")
+  expect(await calls(page, "PUT", /./)).toHaveLength(0)
+  await address.fill("10.90.0.141")
+  const steps = box.getByRole("list", { name: "Before you apply" })
+  await expect(steps).toContainText("a wildcard A record *.fn.example.org with the site's Internet (WAN) address. Keep it DNS only")
+  await expect(steps).toContainText("forward TCP 443 of the WAN address to 10.90.0.141 and keep the callers' source addresses. Never forward the sandbox proxy address")
+  await expect(steps).toContainText("Keep two machines of the group system ready")
+  await expect(box).toContainText("Behind NAT this is not the Internet address in your DNS")
+  const cert = box.getByRole("group", { name: "Public wildcard certificate" })
+  await expect(cert, "no upload before the domain is saved").toHaveCount(0)
+  await save(page)
+  await expect(page.getByText("Settings saved")).toBeVisible()
+  const [put] = await calls(page, "PUT", /\/admin\/platform\/installations\/pi-[0-9a-f]+$/)
+  expect(put.body.spec.sandbox.functions.publicEdge).toEqual({ domain: "fn.example.org", address: "10.90.0.141" })
+
+  // Check says what is missing and where it is.
+  const todo = page.getByRole("list", { name: "What to do" }).getByRole("listitem").filter({ hasText: "functions-public" })
+  await page.getByRole("button", { name: "Check", exact: true }).click()
+  await expect(todo).toContainText("store the wildcard certificate under Public function address in step 1")
+
+  // A refused upload says why, without the key. Refused or stored, both fields are emptied; the page shows only what the certificate says.
+  const key = "-----BEGIN PRIVATE KEY-----\nc2VjcmV0LWVkZ2Uta2V5\n-----END PRIVATE KEY-----\n"
+  await cert.getByLabel("Certificate chain (PEM)").fill("nonsense")
+  await cert.getByLabel("Private key (PEM, no passphrase)").fill(key)
+  await cert.getByRole("button", { name: "Store the certificate" }).click()
+  await expect(cert.getByRole("alert")).toContainText("The certificate is not PEM text")
+  await expect(cert.getByRole("alert")).not.toContainText("c2VjcmV0")
+  await expect(cert.getByLabel("Certificate chain (PEM)")).toHaveValue("")
+  await expect(cert.getByLabel("Private key (PEM, no passphrase)")).toHaveValue("")
+  await expect(cert.getByRole("button", { name: "Store the certificate" })).toBeDisabled()
+  await cert.getByLabel("Private key (PEM, no passphrase)").fill(key)
+  await cert.getByLabel("Certificate chain (PEM)").fill("-----BEGIN CERTIFICATE-----\nMIIBZWRnZQ==\n-----END CERTIFICATE-----\n")
+  await cert.getByRole("button", { name: "Store the certificate" }).click()
+  await expect(cert.getByLabel("Stored certificate")).toContainText("*.fn.example.org")
+  await expect(cert.getByLabel("Stored certificate")).toContainText("Fingerprint 9f2c41d07be35a8e")
+  await expect(cert.getByLabel("Certificate chain (PEM)")).toHaveValue("")
+  await expect(cert.getByLabel("Private key (PEM, no passphrase)")).toHaveValue("")
+  expect((await calls(page, "PUT", /\/certificates\/functions-public$/)).at(-1)!.body.privateKey).toBe(key)
+  expect(await calls(page, "PUT", /\/certificates\/sandbox$/), "the private proxy keeps its own certificate").toHaveLength(0)
+  const kept = await page.evaluate(async () => {
+    const values = (s: Storage) => Object.keys(s).map((k) => s.getItem(k)).join()
+    const shown = [...document.querySelectorAll("input, textarea")].map((e) => (e as HTMLInputElement).value).join()
+    return document.documentElement.outerHTML + shown + values(localStorage) + values(sessionStorage) + location.href
+  })
+  expect(kept).not.toContain("c2VjcmV0")
+  await expect(box).toContainText("ProxCloud does not renew this wildcard. Before it expires, store the new one here, then Check and Apply.")
+  await expectAccessible(page)
+
+  await page.getByRole("button", { name: "Check again" }).click()
+  await expect(todo).toHaveCount(0)
+  await expect(box.getByRole("note")).toHaveCount(0)
+  await page.getByRole("button", { name: "Apply this release" }).click()
+  const built = box.getByRole("note", { name: "Built public function address" })
+  await expect(built).toContainText("A run built *.fn.example.org at 10.90.0.141", { timeout: 40_000 })
+  expect(await calls(page, "PUT", /\/admin\/service\//), "the page makes no function public").toHaveLength(0)
+  await built.getByRole("link", { name: "the sandbox provider's page" }).click()
+  await expect(page.getByRole("switch", { name: "Public function access" })).not.toBeChecked()
+  await expect(page.getByRole("group", { name: "Functions" })).toContainText("https://<name>-<6 hex>.fn.example.org")
+})
+
+test("public address: an uploaded key leaves the page before the settings are read again, and no mutation keeps it", async ({ page }) => {
+  await open(page, "functionsedge")
+  await page.evaluate(async () => {
+    const { mockPlatform } = await import(/* @vite-ignore */ "/src/mocks/handlers/platform.ts" as string)
+    mockPlatform.installations[0].spec.sandbox.functions.publicEdge = { domain: "fn.example.org", address: "10.90.0.141" }
+  })
+  await navigate(page, "/system/cloud-providers")
+  await expect(page.getByRole("heading", { level: 1, name: "Managed services" })).toHaveCount(0)
+  await navigate(page, "/platform")
+  const cert = edgeBox(page).getByRole("group", { name: "Public wildcard certificate" })
+  await expect(cert).toBeVisible()
+  // From the first stored upload on, every read waits until the test lets it go.
+  await page.evaluate(async () => {
+    const { setMockHandler } = await import(/* @vite-ignore */ "/src/lib/api.ts" as string)
+    const { dispatch } = await import(/* @vite-ignore */ "/src/mocks/router.ts" as string)
+    const w = window as unknown as { __held: number; __release: () => void }
+    const gate = new Promise<void>((resolve) => { w.__release = resolve })
+    let stored = false
+    w.__held = 0
+    setMockHandler(async (path: string, opts: { method?: string }) => {
+      if (stored && (opts.method ?? "GET") === "GET") {
+        w.__held++
+        await gate
+      }
+      const answer = await dispatch(path, opts)
+      if (opts.method === "PUT" && path.endsWith("/certificates/functions-public")) stored = true
+      return answer
+    })
+  })
+  // The app's query client, found from React's root: how many mutations its cache holds.
+  const mutations = () => page.evaluate(() => {
+    const root = document.getElementById("root") as unknown as Record<string, any>
+    const todo = [root[Object.keys(root).find((k) => k.startsWith("__reactContainer$"))!]]
+    for (let f = todo.pop(); f; f = todo.pop()) {
+      const client = f.memoizedProps?.client
+      if (client?.getMutationCache) return client.getMutationCache().getAll().length as number
+      todo.push(...[f.sibling, f.child].filter(Boolean))
+    }
+    throw new Error("no query client found")
+  })
+  const before = await mutations()
+  const chain = cert.getByLabel("Certificate chain (PEM)"), key = cert.getByLabel("Private key (PEM, no passphrase)")
+  const pem = "-----BEGIN CERTIFICATE-----\nMIIBZWRnZQ==\n-----END CERTIFICATE-----\n"
+  for (const text of ["nonsense", pem]) {
+    await chain.fill(text)
+    await key.fill("-----BEGIN PRIVATE KEY-----\nc2VjcmV0LWVkZ2Uta2V5\n-----END PRIVATE KEY-----\n")
+    await cert.getByRole("button", { name: "Store the certificate" }).click()
+    if (text === pem) await expect.poll(() => page.evaluate(() => (window as unknown as { __held: number }).__held)).toBeGreaterThan(0)
+    else await expect(cert.getByRole("alert")).toContainText("The certificate is not PEM text")
+    await expect(key).toHaveValue("")
+    await expect(chain).toHaveValue("")
+    expect(await mutations(), "the upload is not in the mutation cache").toBe(before)
+  }
+  await expect(cert.getByRole("alert")).toHaveCount(0)
+  await expect(cert.getByLabel("Stored certificate"), "the settings are still being read").toHaveText("No certificate of yours is stored.")
+  await page.evaluate(() => (window as unknown as { __release: () => void }).__release())
+  await expect(cert.getByLabel("Stored certificate")).toContainText("*.fn.example.org")
+})
+
+test("public address: a change the API refuses while it is in use says what to end first and keeps the draft", async ({ page }) => {
+  await open(page, "functionsedge")
+  await page.evaluate(async () => {
+    const { mockPlatform } = await import(/* @vite-ignore */ "/src/mocks/handlers/platform.ts" as string)
+    const in_ = mockPlatform.installations[0], edge = { domain: "fn.example.org", address: "10.90.0.141" }
+    in_.spec.sandbox.functions.publicEdge = edge
+    in_.status.sandbox.functions.publicEdge = edge
+  })
+  const id = await page.evaluate(async () => (await import(/* @vite-ignore */ "/src/mocks/handlers/platform.ts" as string)).mockPlatform.installations[0].id as string)
+  await recordCalls(page, { [`PUT /admin/platform/installations/${id}`]: { apiError: { status: 409, message: "Functions of this provider still have custom domains. Remove them and wait until their removal ends",
+    details: { code: "public_edge_in_use", problems: ["spec.sandbox.functions.publicEdge"] } } } })
+  await navigate(page, "/system/cloud-providers")
+  await expect(page.getByRole("heading", { level: 1, name: "Managed services" })).toHaveCount(0)
+  await navigate(page, "/platform")
+  const box = edgeBox(page)
+  await expect(box.getByRole("note")).toContainText("A run built *.fn.example.org at 10.90.0.141")
+  await box.getByLabel("Public function domain").fill("")
+  await box.getByLabel("Internal address (VIP)").fill("")
+  await save(page)
+  const refused = page.getByRole("alert").filter({ hasText: "The settings were not saved" })
+  await expect(refused).toContainText("Functions of this provider still have custom domains")
+  await expect(refused).toContainText("switch Public function access off")
+  await expect(refused).not.toContainText("spec.sandbox")
+  const puts = await calls(page, "PUT", /\/admin\/platform\/installations\/pi-[0-9a-f]+$/)
+  expect(puts.at(-1)!.body.spec.sandbox.functions, "cleared fields take the address away and nothing else").toEqual({ enabled: true, portalURL: "https://cloud.example.org" })
+  await expect(box.getByLabel("Public function domain")).toHaveValue("")
+  await expect(box.getByRole("note"), "what is built stays on the page").toBeVisible()
+})
+
 // ── The sandbox provider ──────────────────────────────────────────────────────
 
 test("provider: the Functions group, its gates, a block the API would not take, and what a save sends", async ({ page }) => {
@@ -536,6 +757,7 @@ test("the operator docs have the functions page, linked from the settings page a
   await expect(page.getByRole("heading", { name: "Functions on the sandbox provider", level: 1 })).toBeVisible()
   await expect(page.getByRole("heading", { name: "What functions add to what sandboxes give up" })).toBeVisible()
   await expect(page.getByRole("heading", { name: "Switching functions off" })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "The public function address" })).toBeVisible()
   await expectAccessible(page)
   for (const from of ["/docs/platform-admin/managed-services", "/docs/platform-admin/billing/resource-types"]) {
     await page.goto(from)

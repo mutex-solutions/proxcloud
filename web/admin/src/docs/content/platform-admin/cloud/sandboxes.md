@@ -1,6 +1,6 @@
 # Functions on the sandbox provider
 
-Serverless functions run on the machines that run sandboxes. A tenant deploys a container image and calls it at `https://<name>-<6 hex>.<sandbox domain>`: traffic starts it, load scales it out to as many instances as you allow, and it stops after it has been idle. A function is billed per minute while at least one instance runs. This release serves functions from images, on the sandbox proxy's address only: no public endpoint, no hostname of the tenant's own and no GPU. Builds from a GitHub repository are off until you activate them (`docs/github-app-registration.md`, "Activate builds").
+Serverless functions run on the machines that run sandboxes. A tenant deploys a container image and calls it at `https://<name>-<6 hex>.<sandbox domain>`: traffic starts it, load scales it out to as many instances as you allow, and it stops after it has been idle. A function is billed per minute while at least one instance runs. This release serves functions from images, on the sandbox proxy's address unless you build a [public function address](#the-public-function-address), and without a GPU. Builds from a GitHub repository are off until you activate them (`docs/github-app-registration.md`, "Activate builds").
 
 Functions exist only on a sandbox provider that a [managed services](/docs/platform-admin/managed-services) installation built with a **shared node group**, and only once the platform's BOM pins sandbox chart 0.2.0 or newer. This release does not offer functions with a separate sandbox cluster: that placement was never built on a lab within its memory limit, so the settings show the reason in place of the box and the API refuses the tick there. Under an older BOM the console shows nothing of this page: no **Functions** box in the settings, no **Functions** group on the provider, no function quota on a project, and the API refuses the settings that name them.
 
@@ -40,6 +40,33 @@ A function pod cannot reach a portal on a private address. A portal on a public 
 **Taking the tick away** is refused while the provider's functions block is on (`functions_block_on`) or a function exists (`functions_exist`): switch functions off on the provider first (below), let their owners delete them or delete the projects, then take the tick away and apply.
 
 **Switching sandboxes off** with the tick set is allowed, with the provider **DISABLED** as for any sandboxes off. Before the cluster is deleted the run ends every running function in the records, so none is billed while its cluster is gone, and deletes the function namespaces. The functions stay on record: sandboxes built again with functions run them again.
+
+## The public function address
+
+Optional, and off until you fill it in. A second proxy, with its own address, certificate and token, serves functions to the Internet at `https://<name>-<6 hex>.<public domain>`. The sandbox proxy and its address stay as they are. The settings show it once **Functions** is ticked on a shared node group and the platform's BOM pins sandbox chart 0.3.4 or newer.
+
+**Before you start**
+
+- Choose a DNS zone that serves nothing else, such as `fn.example.org`, apart from the sandbox domain and from every service name.
+- Choose a free address of the load balancer range for the proxy (the internal address, or VIP).
+- In public DNS, add the wildcard A record `*.fn.example.org` with the site's Internet (WAN) address. Keep it DNS only, with no CDN or proxy in front.
+- Behind NAT, forward TCP 443 of the WAN address to the internal address, and keep the callers' source addresses. Never forward the sandbox proxy address. Without NAT the two addresses are the same.
+- Give the group `system` at least two machines, both ready.
+- Have a publicly trusted certificate for `*.fn.example.org` with its key.
+- On the platform cluster, switch on encryption of Secrets at rest, and log requests for Secrets in the audit log as metadata only. The console does not check either.
+
+**In the console**
+
+1. **Managed services → Settings → Sandboxes → Public function address.** Fill in **Public function domain** without `*.`, and **Internal address (VIP)**. Fill in both or neither. Press **Save settings**.
+2. In the same box, paste the certificate chain and the private key and press **Store the certificate**. The key is sent once and both fields are emptied, also after a refusal: paste both again to retry. Afterwards the page shows only the names, the issuer, the expiry date and the fingerprint.
+3. Press **Check**. The row **functions-public** reads the certificate and asks public DNS for a name under the wildcard.
+4. Press **Apply this release**. The run waits for two ready copies of the proxy and for your certificate on the internal address. The box then says what was built.
+5. From outside the site, open a TLS connection to any name under `fn.example.org` on port 443. Nothing in the console tests the path from the Internet.
+6. Follow the link to the sandbox provider's page. In **The Functions group**, switch **Public function access** on and list the projects. Until then no function is public.
+
+**Renew the wildcard yourself.** Before it expires, press **Replace the certificate** with the new chain and key, then Check and Apply. ProxCloud renews only the certificates of customers' own domains.
+
+**Change or remove it.** First switch **Public function access** off on the provider. Have every custom domain of its functions removed, and wait until the removals have ended, which takes at least 15 minutes. Then change or clear both fields, save, Check and Apply. Until that is done the save, the Check, the apply and **Remove** refuse. After a removal, take the port forwarding and the wildcard record away too.
 
 ## The function gates
 

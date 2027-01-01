@@ -32,6 +32,8 @@ type functionDomain struct {
 	DeletingAt          *time.Time `json:"deletingAt,omitempty"`
 	PublishedUntil      *time.Time `json:"publishedUntil,omitempty"`
 	CertificateNotAfter *time.Time `json:"certificateNotAfter,omitempty"`
+
+	added bool // putFunctionDomain made this binding, and did not find it
 }
 
 // FunctionDomainProviderLock and a provider's id name the lock that domain admission and a change of the provider's
@@ -164,8 +166,8 @@ func (h *Handler) functionDomainReserved(ctx context.Context) ([]string, error) 
 }
 
 // functionDomainEligible reports whether the binding's function may be served under a custom domain now. It reads the
-// database only, so admission repeats it under its locks. How many proxy replicas run at the moment is not asked: one
-// that is down must not take a domain away.
+// database only and builds no cluster client, so admission repeats it under its locks and a read needs no cluster.
+// How many proxy replicas run at the moment is not asked: one that is down must not take a domain away.
 func (h *Handler) functionDomainEligible(ctx context.Context, d functionDomain) (bool, error) {
 	if h.fns == nil || h.functionFor == nil || !h.fnScheduler || d.DeletingAt != nil {
 		return false, nil
@@ -178,12 +180,16 @@ func (h *Handler) functionDomainEligible(ctx context.Context, d functionDomain) 
 	if err != nil || p == nil || !p.HasService(d.ServiceID) {
 		return false, err
 	}
-	es, fs, err := h.functionSvc(ctx, d.ServiceID)
-	if errors.Is(err, externalservice.ErrNotFound) || errors.Is(err, function.ErrDisabled) || errors.Is(err, errNoPlacement) {
+	es, err := h.esSvc.Get(ctx, d.ServiceID)
+	if errors.Is(err, externalservice.ErrNotFound) {
 		return false, nil
 	}
-	if err != nil || fs.Config().PublicEdge == nil {
+	if err != nil || !es.IsSandbox() {
 		return false, err
+	}
+	fs := function.NewWithAPI(nil, es.SandboxConfig(), es.ID) // for its configuration alone
+	if _, off := es.SandboxOffSince(); off || fs.Config().PublicEdge == nil {
+		return false, nil
 	}
 	return functionMark(&fn, fs.Config(), h.functionsOffered(es, fs), func() bool {
 		return h.projectBillable(ctx, d.ProjectID, map[string]bool{})
@@ -284,6 +290,7 @@ func (h *Handler) putFunctionDomain(ctx context.Context, fn *functionDoc, hostna
 			return err
 		}
 		_, err = s.InsertOne(tc, d)
+		d.added = err == nil
 		return err
 	})
 	if err != nil {

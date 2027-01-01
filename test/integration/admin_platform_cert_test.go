@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"log/slog"
 	"math/big"
 	"net/http"
@@ -222,6 +223,38 @@ func TestPlatformSandboxCertificate(t *testing.T) {
 	}
 	if !strings.Contains(string(rawEvents), stored()) {
 		t.Errorf("no audit entry names the stored certificate's fingerprint: %s", rawEvents)
+	}
+
+	// The domain changes while an upload for the old one waits for the installation's lock: nothing is stored.
+	kept := stored()
+	var late [2]string
+	done := make(chan struct{})
+	if err := db.WithTx(ctx, func(tc context.Context) error {
+		if err := db.LockXact(tc, "platform-run:"+id); err != nil {
+			return err
+		}
+		go func() {
+			defer close(done)
+			status, code, _ := upload(good, goodKey)
+			late = [2]string{http.StatusText(status), code}
+		}()
+		for try, waiting := 0, 0; waiting == 0; try++ {
+			if err := db.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database WHERE d.datname = current_database() AND l.locktype = 'advisory' AND NOT l.granted`).Scan(&waiting); err != nil {
+				return err
+			}
+			if try > 1000 {
+				return errors.New("the upload does not wait for the lock")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		_, err := db.C(platformlife.InstallationCollection).SetByID(tc, id, pgdoc.M{"spec.sandbox.domain": "new.example.org"}, nil)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if late != [2]string{http.StatusText(http.StatusConflict), "certificate_domain_changed"} || stored() != kept {
+		t.Fatalf("an upload for the domain before: %v", late)
 	}
 
 	// Without a blob key (a portal key shorter than 32 characters) nothing is stored.

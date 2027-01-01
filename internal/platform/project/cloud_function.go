@@ -13,10 +13,11 @@ package project
 //	POST   /api/v1/project/{id}/functions/{fn}/action        {action: suspend|resume}
 //	GET    /api/v1/project/{id}/functions/{fn}/logs?tail=
 //	POST   /api/v1/project/{id}/functions/{fn}/token         mint the caller token of a public endpoint (cloud_function_public.go)
+//	GET, POST, DELETE /api/v1/project/{id}/functions/{fn}/domain   the custom domain of a public endpoint (cloud_function_domain.go)
 //
 // A function runs an image the customer names. A public endpoint (exposure, auth, publicRateLimit) is taken where the
 // location offers one to the project (cloud_function_public.go). A GitHub source additionally requires explicit
-// project opt-in (function_build_source.go). A GPU or a custom hostname is refused (400), as is a public
+// project opt-in (function_build_source.go). A GPU or a hostname in these bodies is refused (400), as is a public
 // endpoint where none is offered. So is a key the route does not know, and a number written as 0 where 0 would be read
 // as "left out".
 //
@@ -686,10 +687,8 @@ func (h *Handler) functionSourceOffered(w http.ResponseWriter, c *fnCaller, sour
 	return c.offered(w)
 }
 
-// functionOf loads the function named in the URL, 404 unless it is this project's, and switches the caller to the
-// location the function lives on, offered or not. On a provider with no placement c.fs is nil: nothing of the
-// function is on a cluster, and it is read and deleted from its records.
-func (h *Handler) functionOf(w http.ResponseWriter, r *http.Request, c *fnCaller) (*functionDoc, bool) {
+// functionRecord loads the function named in the URL, 404 unless it is this project's. It asks nothing of the location.
+func (h *Handler) functionRecord(w http.ResponseWriter, r *http.Request, c *fnCaller) (*functionDoc, bool) {
 	var fn functionDoc
 	id := chi.URLParam(r, "fn")
 	if function.ValidID(id) {
@@ -699,18 +698,30 @@ func (h *Handler) functionOf(w http.ResponseWriter, r *http.Request, c *fnCaller
 			return nil, false
 		}
 		if found && fn.ProjectID == c.proj.ID {
-			es, fs, err := h.functionSvc(r.Context(), fn.ServiceID)
-			if err != nil && !errors.Is(err, errNoPlacement) {
-				slog.Error("function: build service", "service", fn.ServiceID, "function", fn.ID, "err", err)
-				httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "functions are not available")
-				return nil, false
-			}
-			c.es, c.fs, c.on = es, fs, h.functionsOffered(es, fs)
 			return &fn, true
 		}
 	}
 	httpx.Err(w, http.StatusNotFound, http.StatusNotFound, "function not found")
 	return nil, false
+}
+
+// functionOf is functionRecord, and switches the caller to the location the function lives on, offered or not. On a
+// provider with no placement c.fs is nil: nothing of the function is on a cluster, and it is read and deleted from its
+// records.
+func (h *Handler) functionOf(w http.ResponseWriter, r *http.Request, c *fnCaller) (*functionDoc, bool) {
+	fn, ok := h.functionRecord(w, r, c)
+	if !ok {
+		return nil, false
+	}
+	es, fs, err := h.functionSvc(r.Context(), fn.ServiceID)
+	if err != nil && !errors.Is(err, errNoPlacement) {
+		// Not the error: it comes from the provider's stored credentials, and can quote them.
+		slog.Error("function: build service", "service", fn.ServiceID, "function", fn.ID, "reason", "PROVIDER_CLIENT")
+		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "functions are not available")
+		return nil, false
+	}
+	c.es, c.fs, c.on = es, fs, h.functionsOffered(es, fs)
+	return fn, true
 }
 
 // errFunctionBusy: one rollout at a time.
@@ -1995,8 +2006,18 @@ func (h *Handler) functionLogs(w http.ResponseWriter, r *http.Request) {
 // functionAudit emits the cloud-resource audit event of a function change, carrying the function's cloud row (read
 // here when the caller has none; a missing row degrades to a project event, never to no event). Its metadata names
 // the function, its image, the deployment the change made and the NAMES of its secrets. Never a value: neither of a
-// secret, nor of env, nor a registry password. extra goes into the metadata as it is.
+// secret, nor of env, nor a registry password. extra goes into the metadata as it is. A change of its custom domain is
+// told by extra and the function's id alone, and the same whether or not the function's row is still there.
 func (h *Handler) functionAudit(c *fnCaller, fn *functionDoc, row *cloud.CloudResource, action, verb string, extra ...map[string]any) {
+	if verb == "ADD_DOMAIN" || verb == "REMOVE_DOMAIN" {
+		ev := newCloudResourceEvent(c.u, c.proj, action, verb, &cloud.CloudResource{Type: cloud.TypeFunction, ExternalID: fn.ID, Data: map[string]any{"name": fn.Name}})
+		ev.ResourceMetadata = map[string]any{"verb": verb, "functionId": fn.ID}
+		for _, m := range extra {
+			maps.Copy(ev.ResourceMetadata, m)
+		}
+		h.audit.LogAsync(ev)
+		return
+	}
 	if row == nil {
 		row, _ = h.cloud.FindByServiceIDAndExternalID(context.Background(), fn.ServiceID, fn.ID)
 	}

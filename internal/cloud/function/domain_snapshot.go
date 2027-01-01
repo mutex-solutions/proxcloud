@@ -5,14 +5,20 @@ package function
 // them by itself.
 
 import (
+	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 )
 
 const (
@@ -109,4 +115,49 @@ func (e DomainEntry) Certificate() (*tls.Certificate, error) {
 		return nil, errors.New("the certificate is not for the host name alone")
 	}
 	return &c, nil
+}
+
+var (
+	ErrDomainSnapshotDelivery = errors.New("function domain snapshot delivery failed")
+	ErrDomainSnapshotConflict = errors.New("function domain snapshot changed")
+)
+
+// DomainSnapshotVersionOf reads the installer-owned Secret without returning any of its data.
+func (s *Service) DomainSnapshotVersionOf(ctx context.Context) (rv string, hasData bool, err error) {
+	// This system-namespace read is not part of the tenant function API.
+	api, ok := s.api.(interface {
+		GetCore(context.Context, string, string, string) (map[string]any, error)
+	})
+	if !ok || s.cfg.Functions.PublicEdge == nil {
+		return "", false, ErrDomainSnapshotDelivery
+	}
+	obj, err := api.GetCore(ctx, "secrets", sandbox.SharedAccountNS, DomainSnapshotSecret)
+	if err != nil {
+		return "", false, ErrDomainSnapshotDelivery
+	}
+	rv = digStr(obj, "metadata", "resourceVersion")
+	if rv == "" || digStr(obj, "type") != "Opaque" {
+		return "", false, ErrDomainSnapshotDelivery
+	}
+	return rv, digStr(obj, "data", DomainSnapshotKey) != "", nil
+}
+
+// PatchDomainSnapshot never creates the Secret or changes its other keys. A caller must rebuild after a conflict.
+func (s *Service) PatchDomainSnapshot(ctx context.Context, rv string, raw []byte) error {
+	if s.cfg.Functions.PublicEdge == nil || rv == "" || len(raw) > DomainSnapshotMaxBytes || ctx.Err() != nil {
+		return ErrDomainSnapshotDelivery
+	}
+	err := s.api.MergePatchCore(ctx, "secrets", sandbox.SharedAccountNS, DomainSnapshotSecret, map[string]any{
+		"metadata": map[string]any{"resourceVersion": rv},
+		"data":     map[string]any{DomainSnapshotKey: base64.StdEncoding.EncodeToString(raw)},
+	})
+	var api *kamajik8s.APIError
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &api) && api.Status == http.StatusConflict:
+		return ErrDomainSnapshotConflict
+	default:
+		return ErrDomainSnapshotDelivery
+	}
 }

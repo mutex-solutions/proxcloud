@@ -2289,7 +2289,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     `file` (the name of its file on an appliance: the SHA-256 of the chain), `createdAt`, `usedBy` (the names of
     the load balancers with a listener that names it), `source` (`upload` or `acme`, below), `names`, `status`, `generation` (1
     after the upload, one more with each new content, 0 while there is none), `updatedAt` (of the last new content) and
-    `places`. **No route returns the private key.**
+    `places`. **No route returns the private key.** Certificates managed for custom function domains are not listed or
+    accessible by ID and cannot be selected for another place. Check their status under Functions.
   - `places` says for each of those load balancers what was **seen** there: `kind` (`load-balancer`; other kinds of places
     will follow, and `usedBy` names them too), `ref` (the id of its cloud resource), `name`, `state` and `reason`. `CURRENT`: every appliance is up and was seen to serve the
     configuration with the certificate as it is now, since its last new content. `PARTIAL`: some of them were; `reason`
@@ -2959,7 +2960,11 @@ Functions: `/api/v1/project/{id}/functions` (list, create), `/functions/{fn}` (g
 `/functions/{fn}/deployments`, `/functions/{fn}/rollback` (`{deploymentId, registryAuth?}`),
 `/functions/{fn}/action` (`{action: suspend|resume}`), `/functions/{fn}/logs?tail=` and `POST
 /functions/{fn}/token` (mints the caller token of a public endpoint, `{token, tokenSetAt}`, shown once); reads need
-`project:cloud_resource:read`, everything else `project:cloud_resource:manage`. Functions are off by default.
+`project:cloud_resource:read`, everything else `project:cloud_resource:manage`. `GET`, `POST` (`{hostname}`, `202`) and
+`DELETE` (`202`, or `204` without one) `/functions/{fn}/domain` are the custom domain of a public function; the `POST`
+also needs `project:cloud_resource:api_access`, and a project token of level `full`. They answer `{hostname, url, status,
+reasonCode?, trafficRecord, checkedAt?, certificateNotAfter?}`; the statuses, the reasons and the refusals are in
+[managed-functions.md](managed-functions.md#custom-domains). Functions are off by default.
 Operators can [switch them on](managed-functions.md#switching-functions-on) on a managed platform with shared
 sandbox placement and a capable BOM. Where the provider does not offer functions, `GET` and `DELETE` still work
 for existing records; all other routes answer `403 functions are not offered here`. Without a function service,
@@ -4997,7 +5002,14 @@ are several, `errors.details.problems`.
   refused while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's
   roots and `portalCA` (the save opens one TLS connection there; the Check's row `functions-portal` says the same);
   a portal that does not answer the API is not refused for it. A PUT whose `spec.sandbox` names no
-  `functions` keeps the stored block. `spec.sandbox.functions.builds` (`{enabled, acknowledgeSharedNode, registryMirrors, buildpacks}`)
+  `functions` keeps the stored block. Optional `spec.sandbox.functions.publicEdge` is `{domain,address}`:
+  a dedicated zone without `*.` and a free MetalLB IPv4 VIP. It requires enabled functions, shared
+  placement, two system machines and a BOM with the public proxy (sandbox chart 0.3.4 or newer).
+  Save before uploading the wildcard. Check tests public DNS, which may point at a NAT address.
+  Apply publishes `status.sandbox.functions.publicEdge` and provider `config.sandbox.functions.publicEdge`
+  after readiness, without enabling public access. To remove it, supply `functions` without `publicEdge`.
+  Changes and removal require public access off and no remaining bindings (`409 public_edge_in_use`).
+  `spec.sandbox.functions.builds` (`{enabled, acknowledgeSharedNode, registryMirrors, buildpacks}`)
   asks a run to qualify the site for builds of functions from GitHub ([function-build-qualification.md](function-build-qualification.md)).
   `enabled: true` also needs `acknowledgeSharedNode: true`: a build runs on a machine of the platform cluster, with gVisor as the
   one wall between a customer's Dockerfile and that machine. It needs functions on, placement `shared`, the project registry
@@ -5191,8 +5203,13 @@ are several, `errors.details.problems`.
   data key (`409 no_encryption_key` when `PROXCLOUD_ENCRYPTION_DEFAULT_KEY` is missing or shorter than 32
   characters); the answer is the installation, whose `certificates.sandbox` says what it holds (`subject`, `issuer`,
   `dnsNames`, `notBefore`, `notAfter`, `fingerprint`, `keyType`, `chainLength`). No route returns the key; the audit
-  entry holds the fingerprints. With `tls.mode: secret` the next apply writes it into sandbox-proxy's Secret. The
-  other uses are `s3-gateway`, `registry` and `vault` below; any other use is a `404`.
+  entry holds the fingerprints. For every use, `409 certificate_domain_changed` means the saved domain or host changed
+  while the upload was checked: nothing is stored. With `tls.mode: secret` the next apply writes it into
+  sandbox-proxy's Secret. The other uses are `functions-public`, `s3-gateway`, `registry` and `vault` below; any other use is a `404`.
+- `PUT /installations/{id}/certificates/functions-public`: same write-only body. The trusted leaf must include
+  `*.<spec.sandbox.functions.publicEdge.domain>` as a SAN (`409 no_public_domain` without saved settings,
+  `400 invalid_certificate` for an invalid chain, key, date or wildcard). The response includes only certificate
+  metadata in `certificates.functions-public`. Apply to install or renew it independently of private TLS.
 - `PUT /installations/{id}/certificates/s3-gateway`: the same body and checks, for the services gateway's host: the
   first certificate must name exactly `spec.objectStore.host` (`400 invalid_certificate` otherwise), and the
   installation must have an object store block with a host (`409 no_store_host`). With `spec.objectStore.tls.mode:
@@ -5563,7 +5580,8 @@ are several, `errors.details.problems`.
   is ignored on every other run; a Retry of a started upgrade needs neither.
   `rotateFunctionWakeToken: true` makes an apply mint a new wake token of functions in place of the one every apply
   keeps: the run writes it, sandbox-proxy's replicas are replaced one at a time to read it, and the provider takes it
-  in stage `register`. A Retry of that run keeps the token it minted. Only an apply of an installation whose
+  in stage `register`. With `publicEdge`, this also rotates its separate bearer before the public pods roll.
+  A Retry keeps the tokens it minted. Only an apply of an installation whose
   functions a run built and whose settings keep them takes it (`409 no_function_wake_token` otherwise, also on a
   remove and on `part: "seed"`, which ends before the token is made); it is recorded on the run
   (`rotateFunctionWakeToken`) and as a change line in the audit entry.

@@ -35,6 +35,9 @@ import (
 // CertSandbox is the use of sandbox-proxy's certificate: *.<spec.sandbox.domain>.
 const CertSandbox = "sandbox"
 
+// CertFunctionsPublic is the operator wildcard of the public function proxy.
+const CertFunctionsPublic = "functions-public"
+
 // CertStore is the use of the services gateway's certificate: the exact host spec.objectStore.host (s3.<site>).
 const CertStore = "s3-gateway"
 
@@ -70,6 +73,9 @@ func (sec *Secrets) CertificateOf(use string) *OperatorCertificate {
 func (in *Installation) CertificateDomain(use string) (domain string, ok bool) {
 	if use == CertSandbox && in.Spec.sandboxMode() != "" && in.Spec.Sandbox.Domain != "" {
 		return in.Spec.Sandbox.Domain, true
+	}
+	if edge := in.Spec.PublicEdge(); use == CertFunctionsPublic && edge != nil && edge.Domain != "" {
+		return edge.Domain, true
 	}
 	if use == CertStore && in.Spec.ObjectStore.enabled() && in.Spec.ObjectStore.Host != "" {
 		return in.Spec.ObjectStore.Host, true
@@ -129,7 +135,10 @@ func certificateAAD(installationID, use, fingerprint string) []byte {
 // textcrypt.ErrBlobKey when keys cannot seal.
 func SealCertificate(keys *textcrypt.BlobKeys, installationID, use, domain, chainPEM, keyPEM string, now time.Time) (*OperatorCertificate, error) {
 	info, bundle, refused := checkOperatorCertificateFor(chainPEM, keyPEM, domain, use == CertStore || use == CertRegistry || use == CertVault, now)
-	if refused == "" && (use == CertRegistry || use == CertVault) {
+	if refused == "" && use == CertFunctionsPublic {
+		refused = publicWildcardProblem(info.DNSNames, domain)
+	}
+	if refused == "" && (use == CertRegistry || use == CertVault || use == CertFunctionsPublic) {
 		refused = notPublic(bundle, now)
 	}
 	if refused != "" {

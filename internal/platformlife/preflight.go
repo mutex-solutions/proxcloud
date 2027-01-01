@@ -62,6 +62,8 @@ type Preflight struct {
 	Seed, Workload *kamajik8s.Client
 	// Blocked reports a digest on the template update blocklist (templateupdates.Receipts.Blocked).
 	Blocked func(ctx context.Context, digest string) (bool, error)
+	// PublicDNS and ReservedDomains come from the operator's provider settings.
+	PublicDNS, ReservedDomains []string
 	// Certificates are the operator's stored certificates (Secrets.Certificates), for the spec row.
 	Certificates map[string]*OperatorCertificate
 	// StoreACME is the sealed gateway ACME solver token (Secrets.StoreACME), for the spec and tls rows.
@@ -451,6 +453,9 @@ func (p Preflight) Run(ctx context.Context) []Check {
 	}
 	out = append(out, p.registryChecks(ctx, in)...)
 	if c := p.vaultTLSCheck(ctx, in, time.Now()); c != nil {
+		out = append(out, *c)
+	}
+	if c := p.publicEdgeCheck(ctx); c != nil {
 		out = append(out, *c)
 	}
 	if c, ok := s.FunctionsPortalCheck(ctx); ok {

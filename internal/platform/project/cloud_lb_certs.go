@@ -537,7 +537,7 @@ func (h *Handler) lbResolveCerts(ctx context.Context, projectID string, cluster 
 				if err != nil {
 					return nil, nil, "", err
 				}
-				if !found {
+				if !found || c.forFunctionDomain() {
 					return nil, nil, fmt.Sprintf("Listener on port %d names a certificate that is not a certificate of this project", l.Port), nil
 				}
 				seen[id] = c
@@ -723,6 +723,7 @@ func (h *Handler) lbCertList(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
+	certs = slices.DeleteFunc(certs, lbCertificate.forFunctionDomain)
 	places, err := h.lbCertPlaces(r.Context(), p, certs)
 	if err != nil {
 		h.fail(w, err)
@@ -758,6 +759,7 @@ func (h *Handler) lbCertAnswer(ctx context.Context, p *Project, id string) (*lbC
 	if err := h.lbCerts.Find(ctx, pgdoc.M{"projectId": p.ID}, &certs); err != nil {
 		return nil, err
 	}
+	certs = slices.DeleteFunc(certs, lbCertificate.forFunctionDomain)
 	i := slices.IndexFunc(certs, func(c lbCertificate) bool { return c.ID == id })
 	if i < 0 {
 		return nil, httpx.NotFound("Certificate not found")
@@ -1087,11 +1089,13 @@ func (h *Handler) lbCertsDue(ctx context.Context, projectID, serviceID, external
 	return false, nil
 }
 
+var errLBCertQuota = httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("A project holds at most %d certificates. Delete one that nothing uses", lbMaxProjectCerts))
+
 // lbCertRoom refuses one more certificate in a project that holds all it may.
 func (h *Handler) lbCertRoom(ctx context.Context, projectID string) error {
 	n, err := h.lbCerts.Count(ctx, pgdoc.M{"projectId": projectID})
 	if err == nil && n >= lbMaxProjectCerts {
-		err = httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("A project holds at most %d certificates. Delete one that nothing uses", lbMaxProjectCerts))
+		err = errLBCertQuota
 	}
 	return err
 }
@@ -1158,7 +1162,7 @@ func (h *Handler) lbCertRemove(ctx context.Context, projectID, id string) (*lbCe
 		if err != nil {
 			return err
 		}
-		if !found {
+		if !found || c.forFunctionDomain() {
 			return httpx.NotFound("Certificate not found")
 		}
 		used, err := h.lbCertsUsed(ctx, projectID)

@@ -49,6 +49,9 @@ func (h *Handler) PlatformSandboxSite(ctx context.Context, in *platformlife.Inst
 		if err := h.repo.db.LockXact(ctx, "platform-run:"+in.ID); err != nil {
 			return err
 		}
+		if site.FunctionProviderID != "" {
+			return h.setBuiltPublicEdge(ctx, in, site)
+		}
 		// Locked: an operator's save of the provider in between would be taken back.
 		var doc pgdoc.M
 		found, err := h.repo.c(externalServiceCollection).GetForUpdate(ctx, in.ServiceID, &doc)
@@ -90,7 +93,17 @@ func (h *Handler) PlatformSandboxOff(ctx context.Context, installationID string,
 			if _, err := h.repo.c(externalServiceCollection).GetForUpdate(ctx, id, &now); err != nil {
 				return err
 			}
-			if cfg, _ := now["config"].(pgdoc.M); cfg[platformlife.ProviderMarker] != installationID || !platformlife.SandboxProviderOff(now, at) {
+			cfg, _ = now["config"].(pgdoc.M)
+			if cfg[platformlife.ProviderMarker] != installationID {
+				continue
+			}
+			withdraw := functionEdge(cfg) != nil
+			if withdraw {
+				if err := h.withdrawFunctionEdge(ctx, id, now); err != nil {
+					return err
+				}
+			}
+			if !platformlife.SandboxProviderOff(now, at) && !withdraw {
 				continue
 			}
 			if err := h.repo.ReplaceDoc(ctx, externalServiceCollection, id, now); err != nil {
@@ -365,20 +378,41 @@ func (h *Handler) functionsOffRefused(ctx context.Context, old, next *platformli
 // is gone, or is not the installation's, is no error: there is nothing of the installation's to take, and a Remove
 // must still end.
 func (h *Handler) PlatformFunctionWakeToken(ctx context.Context, in *platformlife.Installation, providerID, token string) error {
+	return h.platformWakeToken(ctx, in, providerID, token, "functionWakeToken")
+}
+
+// PlatformFunctionPublicWakeToken only changes the public proxy's bearer.
+func (h *Handler) PlatformFunctionPublicWakeToken(ctx context.Context, in *platformlife.Installation, providerID, token string) error {
+	return h.platformWakeToken(ctx, in, providerID, token, "functionPublicWakeToken")
+}
+
+func (h *Handler) platformWakeToken(ctx context.Context, in *platformlife.Installation, providerID, token, key string) error {
 	err := h.repo.db.WithTx(ctx, func(ctx context.Context) error {
 		if err := h.repo.db.LockXact(ctx, "platform-run:"+in.ID); err != nil {
 			return err
 		}
-		doc, err := h.repo.FindDoc(ctx, externalServiceCollection, providerID)
+		var doc pgdoc.M
+		found, err := h.repo.c(externalServiceCollection).GetForUpdate(ctx, providerID, &doc)
 		if err != nil {
 			return err
 		}
 		switch {
-		case doc == nil && token == "":
+		case !found && token == "":
 			return nil
-		case doc == nil:
-			return serviceNotFoundErr(providerID)
-		case !setFunctionWakeToken(doc, in.ID, token, func(secret pgdoc.M, value string) { setSecretLeaf(h, secret, "functionWakeToken", value) }):
+		case !found:
+			return externalservice.ErrNotFound
+		case key == "functionPublicWakeToken" && token != "" && platformlife.OwnsProvider(doc, in.ID):
+			if es := h.sandboxOf(doc); es != nil {
+				cfg := es.SandboxConfig()
+				if cfg.Functions.PublicEdge == nil && cfg.Functions.Public.Enabled || cfg.FunctionWakeToken == token {
+					return platformlife.ErrProviderConflict
+				}
+				if cfg.FunctionPublicWakeToken == token {
+					return nil
+				}
+			}
+		}
+		if !setFunctionWakeToken(doc, in.ID, token, key, func(secret pgdoc.M, value string) { setSecretLeaf(h, secret, key, value) }) {
 			if token == "" {
 				return nil
 			}
@@ -396,14 +430,14 @@ func (h *Handler) PlatformFunctionWakeToken(ctx context.Context, in *platformlif
 
 // setFunctionWakeToken makes the change on the provider document; false when the row is not the installation's
 // sandbox provider, and nothing was changed.
-func setFunctionWakeToken(doc pgdoc.M, installationID, token string, seal func(secret pgdoc.M, value string)) bool {
+func setFunctionWakeToken(doc pgdoc.M, installationID, token, key string, seal func(secret pgdoc.M, value string)) bool {
 	cfg, _ := doc["config"].(map[string]any)
-	if cfg["provider"] != "sandbox" || cfg[platformlife.ProviderMarker] != installationID {
+	if installationID == "" || cfg["provider"] != "sandbox" || !platformlife.OwnsProvider(doc, installationID) {
 		return false
 	}
 	secret := ensureMap(doc, "secret")
 	if token == "" {
-		delete(secret, "functionWakeToken")
+		delete(secret, key)
 	} else {
 		seal(secret, token)
 	}

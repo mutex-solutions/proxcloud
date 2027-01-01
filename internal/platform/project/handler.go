@@ -564,7 +564,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/project/{id}/github/connect", h.githubConnect)
 	r.Post("/github/callback", h.githubCallback)
 	h.codingRoutes(r)
-	// Serverless functions (cloud_function.go, cloud_function_public.go). No build dispatch or hostnames.
+	// Serverless functions (cloud_function.go, cloud_function_public.go, cloud_function_domain.go). No build dispatch.
 	r.Get("/project/{id}/functions", h.functionList)
 	r.Post("/project/{id}/functions", h.functionCreate)
 	r.Get("/project/{id}/functions/{fn}", h.functionGet)
@@ -578,6 +578,9 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/project/{id}/functions/{fn}/action", h.functionAction)
 	r.Get("/project/{id}/functions/{fn}/logs", h.functionLogs)
 	r.Post("/project/{id}/functions/{fn}/token", h.functionToken)
+	r.Get("/project/{id}/functions/{fn}/domain", h.functionDomainGet)
+	r.Post("/project/{id}/functions/{fn}/domain", h.functionDomainAdd)
+	r.Delete("/project/{id}/functions/{fn}/domain", h.functionDomainRemove)
 	// Sandbox API keys: the E2B_API_KEY of the E2B-compatible API (e2b_keys.go).
 	r.Get("/project/{id}/sandbox-paused", h.nativePausedList)
 	r.Post("/project/{id}/sandbox-paused/{sandboxID}/resume", h.nativePausedResume)

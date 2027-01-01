@@ -252,6 +252,13 @@ Published charts:
   agent-sandbox controller too (`TestSandboxChartMoveFrom030`). No other pod restarts, and running sandboxes and function instances
   stay. The platform BOM pins it after `0.20.0-rc.1`.
 
+  The sandbox 0.3.4 source chart adds a separate two-replica HTTPS proxy for `functions.publicEdge` on shared sites.
+  The platform BOM must pin a published chart that includes the `images.publicProxy` digest. Sites on 0.3.3 cannot enable the edge.
+  With the edge off, `TestSandboxChartMoveFrom033WithPublicEdgeOff` compares the full render against published
+  0.3.3 in both placements, with functions and builds independently on and off. Only the `published` check against
+  both OCI digests qualifies the move, not the source comparison. It also enables the edge without overriding the
+  proxy image and checks that the private proxy is unchanged. See the [function domain drill](../../test/lab/function-domains.md).
+
   0.1.18 of `proxmox-kamaji-cluster` reads three optional keys of a node group: `pool` (its Proxmox pool instead of
   `proxmox.pool`), `addresses` (its own ranges: an `InClusterIPPool` `<release>-<group>` with the network's prefix and
   gateway, and `net0` on it with `defaultIPv4: false`) and `dnsServers` (on `net0`), each part of the group's machine

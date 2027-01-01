@@ -86,7 +86,7 @@ func (h *Handler) certRevoke(ctx context.Context, p *Project, u *user.User, id s
 		}
 		renew = generation == c.generation()
 		switch {
-		case !found:
+		case !found || c.forFunctionDomain():
 			return httpx.NotFound("Certificate not found")
 		case generation < 0 || generation > c.generation():
 			return httpx.BadRequest("This certificate has no such generation")

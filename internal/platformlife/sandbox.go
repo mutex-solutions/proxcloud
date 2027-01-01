@@ -222,6 +222,9 @@ func (s Spec) validateSandbox(bad func(string, ...any), prefix netip.Prefix, poi
 	if f := sb.Functions; f != nil && f.Builds != nil && f.Builds.Buildpacks && (!f.Builds.Enabled || !f.Enabled || sb.Placement != SandboxShared) {
 		bad("spec.sandbox.functions.builds.buildpacks requires function builds and functions enabled on shared sandboxes")
 	}
+	if f := sb.Functions; f != nil && f.PublicEdge != nil {
+		s.validatePublicEdge(bad, c, lbs, rangesOK)
+	}
 	if sb.Placement == SandboxOff {
 		return
 	}
@@ -734,6 +737,9 @@ func sandboxChartValues(in RenderInput) map[string]any {
 	}
 	if f := in.Sandbox.Functions; f != nil && f.TokenVersion != "" {
 		v["functions"] = map[string]any{"enabled": true, "wakeURL": f.WakeURL, "portalCA": f.PortalCA, "wakeTokenVersion": f.TokenVersion}
+		if edge := f.PublicEdge; edge != nil && f.PublicTokenVersion != "" && in.Sandbox.Mode == SandboxShared {
+			v["functions"].(map[string]any)["publicEdge"] = map[string]any{"domain": edge.Domain, "address": edge.Address, "tokenVersion": f.PublicTokenVersion}
+		}
 		if addr := in.Sandbox.FunctionBuildAddress; addr != "" {
 			if v["builds"] == nil {
 				v["builds"] = map[string]any{"enabled": true, "registryAddress": addr}
@@ -1028,11 +1034,17 @@ func (p Preflight) proxyAddressTaken(ctx context.Context) []string {
 	}
 	svcs, err := p.Workload.ListServicesAllNamespaces(ctx)
 	if err != nil {
+		if p.Installation.Spec.PublicEdge() != nil {
+			return []string{"Cannot verify that the public proxy address is free."}
+		}
 		return nil // rows nodes and certificates say that the cluster does not answer
 	}
 	var out []string
 	for _, s := range svcs {
 		ns, name := str(s, "metadata", "namespace"), str(s, "metadata", "name")
+		if edge := p.Installation.Spec.PublicEdge(); edge != nil && serviceHolds(s, edge.Address) && !publicProxyOwns(s, "/Service") {
+			out = append(out, fmt.Sprintf("spec.sandbox.functions.publicEdge.address is taken by Service %s/%s. Choose a free MetalLB address", ns, name))
+		}
 		if ns == sandboxNamespace && name == "sandbox-proxy" {
 			continue
 		}

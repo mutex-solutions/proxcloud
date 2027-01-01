@@ -108,7 +108,7 @@ func projectTokenRoute(r *http.Request, match *chi.Context) (string, string) {
 	case "GET /metrics", "GET /resources/counts", "GET /resource-types", "GET /quota-usage", "GET /gpu-capacity", "GET /public-networks",
 		"GET /apps", "GET /apps/{rid}",
 		"GET /certificates", "GET /certificates/{certId}", "GET /certificate-options", "GET /dns-credentials", "GET /dns-names",
-		"GET /functions", "GET /functions/{fn}", "GET /functions/{fn}/deployments", "GET /functions/{fn}/logs",
+		"GET /functions", "GET /functions/{fn}", "GET /functions/{fn}/deployments", "GET /functions/{fn}/logs", "GET /functions/{fn}/domain",
 		"GET /registry", "GET /registry/repositories", "GET /registry/tags", "GET /registry/mirrors",
 		"GET /registry/lifecycle", "POST /registry/lifecycle/preview", "GET /registry/lifecycle/runs", "GET /registry/lifecycle/runs/{run}",
 		"GET /registry/image-report", "GET /baremetal", "GET /baremetal/offers", "GET /baremetal/{server}",
@@ -117,7 +117,7 @@ func projectTokenRoute(r *http.Request, match *chi.Context) (string, string) {
 		return id, rbac.ProjectCloudResourceRead
 	case "POST /cloud", "DELETE /cloud/{resourceId}", "POST /cloud/{resourceId}/action", "POST /cloud/{resourceId}/upload-bucket-file", "POST /cloud/{resourceId}/upload-server-disk/{slot}",
 		"POST /apps/check", "POST /certificates", "POST /certificates/check", "POST /certificates/{certId}/renew", "PUT /certificates/{certId}", "DELETE /certificates/{certId}",
-		"POST /functions", "PATCH /functions/{fn}", "DELETE /functions/{fn}", "POST /functions/{fn}/rollback", "POST /functions/{fn}/action",
+		"POST /functions", "PATCH /functions/{fn}", "DELETE /functions/{fn}", "POST /functions/{fn}/rollback", "POST /functions/{fn}/action", "DELETE /functions/{fn}/domain",
 		"GET /sandbox-paused", "POST /sandbox-paused/{sandboxID}/resume", "DELETE /sandbox-paused/{sandboxID}", "DELETE /registry/tags", "PUT /registry/lifecycle",
 		"PUT /registry/mirrors/{host}", "DELETE /registry/mirrors/{host}",
 		"GET /sandbox-templates", "GET /sandbox-templates/capabilities", "POST /sandbox-templates/import", "POST /sandbox-templates/{templateId}/aliases",
@@ -130,7 +130,7 @@ func projectTokenRoute(r *http.Request, match *chi.Context) (string, string) {
 		"POST /dns-lookup", "POST /dns-names/{nameId}/put-back", "POST /media", "DELETE /media/{mediaId}":
 		return id, rbac.ProjectCloudResourceManage
 	case "POST /apps/{rid}/reveal", "GET /s3-credentials", "GET /s3-keys", "DELETE /s3-keys/{keyId}", "POST /dns-credentials", "PUT /dns-credentials/{credId}",
-		"DELETE /dns-credentials/{credId}", "POST /dns-credentials/{credId}/check":
+		"DELETE /dns-credentials/{credId}", "POST /dns-credentials/{credId}/check", "POST /functions/{fn}/domain":
 		return id, rbac.ProjectCloudResourceAPIAcc
 	}
 	return id, "" // includes account and billing data, access management, and every credential issuer

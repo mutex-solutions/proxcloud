@@ -45,6 +45,14 @@ Existing Cloudflare credentials need no migration. During a mixed-version rollou
 
 To stop using a credential, set up and check another proof first, then replace the credential for any connected zone that needs it. The portal blocks deletion while a zone still depends on the credential or while a renewal has no other proof. A replacement deSEC token must pass a write check at the exact challenge name. Check for leftover test records before revoking the key at the DNS provider. A CNAME used for renewals must stay in place.
 
+## Custom function domains
+
+On an enabled public function edge, the portal orders and renews one DNS-01 certificate for each proved custom hostname. The certificate belongs to that binding: it is not listed under **Certificates** and cannot be borrowed, renewed, revoked or deleted there. Check the domain under **Functions**. A renewal retry does not replace a certificate that the store can still serve and that is still valid. Expiry and renewal alarms still apply, but the edge does not acknowledge certificate versions, so there is no delivery-lag alarm for these certificates.
+
+The traffic CNAME proves ownership of the hostname to the portal. Set it exactly as shown, DNS-only, so the operator's public ownership resolvers can see it. It is separate from ACME's `_acme-challenge` record. Configure a [project DNS token or connected zone](dns-providers.md) with write access to the challenge, or keep a previously supported challenge delegation in place for renewal. Check that the configured ownership resolvers and the authority can read the public zone. A timeout is not a negative answer; the edge can keep the previous positive proof for up to 15 minutes.
+
+Use a publicly trusted default authority in production. For a test site, configure the [test ACME directory and its CA](configuration.md#certificates-the-portal-gets) and disable Let's Encrypt so that the test authority is the default. Clients visiting the custom domain must separately trust the test issuer. Remove the binding before removing its DNS credentials so the certificate service can finish cleaning up its challenge records.
+
 ## Revoke
 
 A key that somebody else may have is of no use to him once the certificate is revoked and clients know it. `POST
