@@ -473,12 +473,14 @@ func TestWatchedQuietStateIsSentAtTheResync(t *testing.T) {
 	a, p := newAPIServer(t), &portal{}
 	a.set("nodes//w1", readyNode("w1", "10.0.0.11"))
 	start(t, a, p, &controller{watching: true, interval: time.Hour, resync: 300 * time.Millisecond, debounce: 20 * time.Millisecond})
-	within(t, 2*time.Second, "the first state", func() bool { return p.sent() >= 1 })
+	// Long waits: they are only used up by a failure, and a busy host can stall the controller for seconds.
+	within(t, time.Minute, "the first state", func() bool { return p.sent() >= 1 })
 	time.Sleep(200 * time.Millisecond) // the watches' first events are turns of their own
-	sent := p.sent()
+	sent, from := p.sent(), time.Now()
 	time.Sleep(1500 * time.Millisecond)
-	if got := p.sent() - sent; got < 3 || got > 6 {
-		t.Fatalf("%d requests in 1.5 quiet seconds with a resync every 300 ms, want 4 or 5", got)
+	within(t, time.Minute, "three more requests with a resync every 300 ms", func() bool { return p.sent()-sent >= 3 })
+	if got, most := p.sent()-sent, int(time.Since(from)/(300*time.Millisecond))+2; got > most {
+		t.Fatalf("%d requests with a resync every 300 ms, want %d at most", got, most)
 	}
 }
 

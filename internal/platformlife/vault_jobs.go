@@ -212,6 +212,9 @@ func (s *Store) withVaultJob(ctx context.Context, id string, op vaultOperation, 
 		}
 		state, err := s.vaultJob(ctx, id)
 		if err != nil || state != nil && !state.matches(in) {
+			if op == vaultAdmission || op == vaultMutation {
+				logVaultGate(id, "record", "the protected record cannot be read or is of another installation")
+			}
 			return ErrVaultJobsState
 		}
 		return fn(ctx, in, state)

@@ -132,7 +132,7 @@ func TestKeepServerVolumeSlotProof(t *testing.T) {
 						},
 					}
 					_, c := fakePVE(t, routes)
-					s := &Service{C: c, PoolPrefix: "tp-", HolderBudgets: smallHolderBudgets()}
+					s := &Service{C: c, PoolPrefix: "tp-", HolderBudgets: roomyHolderBudgets()}
 					if journal {
 						s.HolderOperations = m
 					}

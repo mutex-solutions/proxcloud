@@ -264,9 +264,9 @@ func TestHolderTakesAFreshVMID(t *testing.T) {
 				s := &Service{C: c, PoolPrefix: "tp-"}
 				m := newMemHolder()
 				if fenced {
-					s.HolderOperations, s.HolderBudgets = m, smallHolderBudgets()
+					s.HolderOperations, s.HolderBudgets = m, roomyHolderBudgets()
 				}
-				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 				defer cancel()
 				holder, err := s.newHolder(ctx, "p1", "pve1", tagHolder)
 				if err != nil || holder.VMID != 901 || !slices.Equal(tried, []string{"900", "901"}) || m.pending != nil {

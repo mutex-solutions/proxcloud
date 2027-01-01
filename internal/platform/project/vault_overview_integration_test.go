@@ -5,6 +5,7 @@ package project
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -36,6 +37,19 @@ func (s *describedSite) VaultNativeReady(context.Context, *platformlife.Installa
 }
 func (s *describedSite) VaultUIReady(context.Context, *platformlife.Installation) bool {
 	return s.console
+}
+
+// lostBindings fails from the third read on: the one that the answer makes.
+type lostBindings struct {
+	vaultBindings
+	reads int
+}
+
+func (b *lostBindings) load(ctx context.Context, id string) (vaultBindingRecord, bool, error) {
+	if b.reads++; b.reads > 2 {
+		return vaultBindingRecord{}, false, vault.ErrUnavailable
+	}
+	return b.vaultBindings.load(ctx, id)
 }
 
 func TestVaultOverviewDetails(t *testing.T) {
@@ -190,5 +204,18 @@ func TestVaultOverviewDetails(t *testing.T) {
 	upsert("vault_usage_observations", id, sample)
 	if s, body = get("vault-admin"); !s.MeasuredAt.IsZero() || s.MeasuredStale {
 		t.Fatal("sample of an earlier namespace", body)
+	}
+
+	// A record that the answer cannot read again is refused, and the log says so.
+	var logged strings.Builder
+	was := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(was) })
+	e.h.vaultProvider.bindings = &lostBindings{vaultBindings: e.h.vaultProvider.bindings}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("GET", "/project/"+vaultProjectID+"/vault?serviceId=store&location=pve", nil)
+	e.router.ServeHTTP(w, r.WithContext(httpx.WithRC(e.ctx, &httpx.RequestContext{Sub: "vault-admin"})))
+	if w.Code != 503 || !strings.Contains(logged.String(), "gate=binding") {
+		t.Fatal(w.Code, logged.String())
 	}
 }

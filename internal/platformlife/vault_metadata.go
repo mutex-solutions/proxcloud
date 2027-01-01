@@ -10,7 +10,7 @@ import (
 // health claim, login, private client or credential is made available. Only
 // persisted inventory may be reported. Data calls still need WithVaultAccess.
 func (j *VaultJobs) WithVaultMetadata(ctx context.Context, id, service, location, region string, read func(cluster, seal string) error) error {
-	if j == nil || j.Store == nil || !j.Enabled || j.anchor() == nil || read == nil {
+	if j == nil || j.Store == nil || read == nil || !j.serving(id) {
 		return ErrVaultAccessClosed
 	}
 	return j.Store.withVaultJob(ctx, id, vaultAdmission, func(locked context.Context, in *Installation, r *vaultJobRecord) error {

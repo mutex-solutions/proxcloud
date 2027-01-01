@@ -125,6 +125,8 @@ All other values stop **every request**, reads included, and the customer gets a
 
 | `gate` | What it means |
 | --- | --- |
+| `maintenance` | Vault maintenance is off in this API process (`PROXCLOUD_JOBS_MAINTENANCE_ENABLED=false`). |
+| `binding` | The saved record of the project's Vault could not be read or belongs to another Vault. |
 | `record`, `provider` | The installation or its Vault is in a state that does not serve customers, for example during an upgrade. Read the Vault status. |
 | `continuity`, `journal` | The [continuity storage](vault-continuity.md#independent-online-anchor) or the revocation journal does not answer or does not match. |
 | `last_snapshot` | The internal store does not have the last verified snapshot any more, or does not answer. |

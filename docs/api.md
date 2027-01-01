@@ -2857,7 +2857,9 @@ The row then has these fields, each only while it applies:
   tries again with increasing delays. With `ended: true` it cannot: the table, the column or the logical database is gone, or
   something else has the name.
 
-Three actions go with them, under the same project management permission. Each answers `409` when no index is missing.
+Three actions go with them, under the same project management permission. `RETRY_INDEX_REBUILD` and `LEAVE_INDEX_OUT` answer
+`409` `No index is missing` when `missing_indexes` is empty; `GET_INDEX_DEFINITIONS` only when, besides, no dropped index
+waits to be created. Each also answers `409` `The database has changed` when the database was replaced or is being deleted.
 
 - `GET_INDEX_DEFINITIONS` with empty `data` returns `database`, `name` and `definition` of each missing index in `result`, also
   of those that were dropped and still wait for the image or for their turn. A definition is forgotten once its index is back

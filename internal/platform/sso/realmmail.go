@@ -178,7 +178,7 @@ func (s *Service) noStockFlow(ctx context.Context) error {
 	}
 	for _, rep := range reps {
 		if !forEverybody(rep) && onStockFlow(rep) {
-			return errors.New("sso: no mail server is set in the customer realm while the organization provider " + str(rep["alias"]) + " uses Keycloak's stock first-login flow: run the realm job")
+			return errors.New("sso: no mail server is set in the customer realm while the organization provider " + str(rep["alias"]) + " uses Keycloak's stock first-login flow. " + repairRealm)
 		}
 	}
 	return nil
@@ -231,5 +231,5 @@ func (s *Service) mailWarning(ctx context.Context, realm map[string]any) string 
 			"change it in Keycloak too, or remove it from the realm to have the portal's mail server set there."
 	}
 	return "The portal's mail server is not in the realm yet, so a password reset sends no mail or uses the old server. ProxCloud tries again every 5 minutes. " +
-		"If this stays, run the realm job, which gives the service account the right to set it (manage-realm) and the realm the first-login flow organizations' providers need, and look in the API's log."
+		"If this stays, look in the API's log. " + repairRealm + ": it gives the service account the right to set it (manage-realm) and the realm the first-login flow organizations' providers need."
 }

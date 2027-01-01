@@ -81,7 +81,7 @@ func (j *VaultJobs) setVaultProof(id string, p *vaultProof) {
 // after its call, so a recovery case, a moved head or a lost lock session
 // still suppresses its result.
 func (j *VaultJobs) WithVaultRead(ctx context.Context, id, service, location, region string, use func(context.Context, *Installation, bool) error) error {
-	if j == nil || j.Store == nil || !j.Enabled || j.anchor() == nil || use == nil {
+	if j == nil || j.Store == nil || use == nil || !j.serving(id) {
 		return ErrVaultAccessClosed
 	}
 	return j.Store.withVaultJob(ctx, id, vaultAdmission, func(locked context.Context, in *Installation, r *vaultJobRecord) error {
