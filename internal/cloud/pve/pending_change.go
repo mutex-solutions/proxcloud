@@ -45,8 +45,11 @@ func (s *Service) takeBackPending(ctx context.Context, node string, vmid int, uu
 
 func pendingDelete(row VMConfig) bool { return row.Str("delete") != "" && row.Str("delete") != "0" }
 
+// ErrTakenBack answers a change that the running VM did not take and that was taken back: nothing of it waits.
+var ErrTakenBack error = &ConflictError{Msg: "The server did not take the change. Wait until it has booted and try again, or stop it first"}
+
 // SetLiveConfig writes a change of a VM's network cards and waits for it. A change that the running VM did not take is
-// taken back and answered as a conflict: left pending, it would hold the project's inventory until the VM's next stop.
+// taken back and answered as a conflict (ErrTakenBack): left pending, it would hold the project's inventory until the VM's next stop.
 func (s *Service) SetLiveConfig(ctx context.Context, node string, vmid int, params map[string]string, del ...string) error {
 	up, err := s.C.SetVMConfig(ctx, node, vmid, params, del...)
 	if err != nil {
@@ -72,7 +75,7 @@ func (s *Service) SetLiveConfig(ctx context.Context, node string, vmid int, para
 	if err != nil {
 		return conflictf("The server did not take the change, and it now waits for the server's next stop. Stop the server, then try again")
 	}
-	return conflictf("The server did not take the change. Wait until it has booted and try again, or stop it first")
+	return ErrTakenBack
 }
 
 // allocationStore is the storage of a disk value that asks for a new disk ("<storage>:<GiB>").

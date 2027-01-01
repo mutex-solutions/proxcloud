@@ -311,7 +311,7 @@ func TestFencedEntrypointsRefusePending(t *testing.T) {
 			_, e := s.RetireServer(context.Background(), "p1", "101", "pbs", true)
 			return e
 		},
-		"project backups": func(s *Service) error { return s.DeleteProjectBackups(context.Background(), "p1", "pbs") },
+		"project backups": func(s *Service) error { return s.DeleteProjectBackups(context.Background(), "p1", "tp-p1", "pbs") },
 		"teardown":        func(s *Service) error { return s.TeardownProjectPool(context.Background(), "tp-p1") },
 		"blank":           func(s *Service) error { _, e := s.RemoveBlankVMs(context.Background(), "p1"); return e },
 		"keep":            func(s *Service) error { _, e := s.KeepServerVolumes(context.Background(), "p1", "101"); return e },

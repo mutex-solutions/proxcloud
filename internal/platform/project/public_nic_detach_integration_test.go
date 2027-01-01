@@ -39,8 +39,18 @@ func TestPublicNICThatTheGuestDidNotRelease(t *testing.T) {
 	const vm, up = "/api2/json/nodes/pve1/qemu/101/", "UPID:pve1:0:0:0:qmconfig:101:u:"
 	cfg := map[string]any{"net1": "virtio=BC:24:11:00:00:01,bridge=vmbr1", "ipconfig1": "ip=203.0.113.5/29"}
 	filter, booted, pending, exit := []string{"203.0.113.5"}, false, false, "OK"
+	refuse := 0        // how many writes of the addresses fail
+	var blocked func() // set: what happens while the write that removes the card waits for its answer
+	after := 0         // the writes that come then
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
+		if blocked != nil && r.Method != http.MethodGet {
+			if r.PostForm.Get("delete") == "net1" {
+				blocked()
+			} else if cfg["net1"] == nil {
+				after++
+			}
+		}
 		var data any
 		switch r.Method + " " + strings.TrimPrefix(r.URL.Path, vm) {
 		case "GET config":
@@ -53,6 +63,14 @@ func TestPublicNICThatTheGuestDidNotRelease(t *testing.T) {
 			data = rows
 		case "POST config":
 			data, exit = up, "OK"
+			if r.PostForm.Get("delete") == "ipconfig1" && refuse > 0 {
+				refuse--
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			if v := r.PostForm.Get("ipconfig0"); v != "" {
+				cfg["ipconfig0"] = v
+			}
 			if r.PostForm.Get("revert") == "net1" {
 				pending = false
 			}
@@ -76,6 +94,12 @@ func TestPublicNICThatTheGuestDidNotRelease(t *testing.T) {
 		case "POST firewall/ipset":
 		case "POST firewall/ipset/ipfilter-net1":
 			filter = append(filter, strings.TrimSuffix(r.PostForm.Get("cidr"), "/32"))
+		case "GET /api2/json/cluster/sdn/vnets":
+			data = []map[string]any{{"vnet": "v1", "zone": "z1", "alias": "st:p1:net"}}
+		case "GET /api2/json/cluster/sdn/zones":
+			data = []map[string]any{{"zone": "z1", "type": "simple"}}
+		case "GET /api2/json/cluster/sdn/vnets/v1/subnets":
+			data = []map[string]any{{"cidr": "10.0.0.0/24", "gateway": "10.0.0.1"}}
 		case "GET /api2/json/nodes/pve1/tasks/" + up + "/status":
 			data = map[string]any{"status": "stopped", "exitstatus": exit}
 		default:
@@ -94,8 +118,9 @@ func TestPublicNICThatTheGuestDidNotRelease(t *testing.T) {
 	if _, err := h.publicIPs.col.InsertOne(ctx, PublicIP{ID: "svc/vmbr1/203.0.113.5", ServiceID: "svc", NetworkID: "vmbr1", IP: "203.0.113.5", Prefix: 29, ProjectID: "p1", ServerID: "101", NIC: publicNIC}); err != nil {
 		t.Fatal(err)
 	}
+	work := ctx
 	detach := func() (int, error) {
-		err := h.pveDetachPublicNIC(ctx, ps, &externalservice.ExternalService{ID: "svc"}, &Project{ID: "p1"}, &pve.ClusterResource{Node: "pve1", VMID: 101}, "101")
+		err := h.pveDetachPublicNIC(work, ps, &externalservice.ExternalService{ID: "svc"}, &Project{ID: "p1"}, &pve.ClusterResource{Node: "pve1", VMID: 101}, "101")
 		held, herr := h.publicIPs.ForServer(ctx, "svc", "101")
 		if herr != nil {
 			t.Fatal(herr)
@@ -110,5 +135,33 @@ func TestPublicNICThatTheGuestDidNotRelease(t *testing.T) {
 	booted = true
 	if held, err = detach(); err != nil || held != 0 || len(cfg) != 0 || len(filter) != 0 {
 		t.Fatalf("err=%v held=%d cfg=%v filter=%v", err, held, cfg, filter)
+	}
+
+	// Proxmox refuses the write that gives the private card its gateway back, once: the detach still ends complete.
+	for _, ip := range []PublicIP{
+		{ID: "svc/vmbr1/203.0.113.5", NetworkID: "vmbr1", IP: "203.0.113.5", Prefix: 29, NIC: publicNIC},
+		{ID: "svc/v1/10.0.0.30", NetworkID: "v1", IP: "10.0.0.30", Prefix: 24, NIC: "net0"},
+	} {
+		ip.ServiceID, ip.ProjectID, ip.ServerID = "svc", "p1", "101"
+		if _, err := h.publicIPs.col.InsertOne(ctx, ip); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg["net1"], cfg["ipconfig1"], cfg["ipconfig0"] = "virtio=BC:24:11:00:00:01,bridge=vmbr1", "ip=203.0.113.5/29", "ip=10.0.0.30/24"
+	refuse = 1
+	if held, err = detach(); err != nil || held != 1 || refuse != 0 || cfg["net1"] != nil || cfg["ipconfig1"] != nil || cfg["ipconfig0"] != "ip=10.0.0.30/24,gw=10.0.0.1" {
+		t.Fatalf("a refused second write: err=%v held=%d cfg=%v", err, held, cfg)
+	}
+
+	// The hold on the server is lost while Proxmox removes the card. Another action may have the server by now: this one
+	// writes nothing more, and the address stays held for the next detach.
+	if _, err := h.publicIPs.col.InsertOne(ctx, PublicIP{ID: "svc/vmbr1/203.0.113.5", ServiceID: "svc", NetworkID: "vmbr1", IP: "203.0.113.5", Prefix: 29, ProjectID: "p1", ServerID: "101", NIC: publicNIC}); err != nil {
+		t.Fatal(err)
+	}
+	cfg["net1"], cfg["ipconfig1"] = "virtio=BC:24:11:00:00:01,bridge=vmbr1", "ip=203.0.113.5/29"
+	lost, lose := context.WithCancel(ctx)
+	work, blocked = lost, func() { delete(cfg, "net1"); lose() }
+	if held, err = detach(); err == nil || held != 2 || after != 0 || cfg["ipconfig1"] == nil {
+		t.Fatalf("the hold was lost: err=%v held=%d, %d writes after it, cfg=%v", err, held, after, cfg)
 	}
 }

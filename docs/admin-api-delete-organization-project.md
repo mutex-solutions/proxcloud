@@ -256,9 +256,12 @@ existing routes.
    databases, stacks, servers, floating IPs and public addresses, ports,
    snapshots, volumes, shares, subnets, networks, routers, then leaves),
    up to three sweeps;
-6. file shares, DNS zones;
+6. file shares (they wait while the NAS does not show the parent
+   dataset, or still has the dataset of a share that its list leaves out), DNS zones;
 7. provider anchors: Ceph RGW user and child keys and stored credentials,
-   Proxmox backups/pool/networks/seeds/public IPs;
+   Proxmox backups/pool/networks/seeds/public IPs (the pool waits while the
+   backup store is active on no online node, or while the token may not see
+   the backups of a VM in the pool);
 8. project invitations (`projectinvite.DeleteForProject`, under the invite
    decision lock, cancelling persisted outbox rows in the same transaction): a
    failure joins the retry decision, so the project stays `DELETE_IN_PROGRESS`.

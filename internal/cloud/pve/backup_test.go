@@ -194,6 +194,14 @@ func newBackupCluster(t *testing.T) *backupCluster {
 		"GET /api2/json/nodes": func(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprint(w, `{"data":[{"node":"pve2","status":"offline"},{"node":"pve1","status":"online"}]}`)
 		},
+		"GET /api2/json/pools/tp-p1": say(`{"data":{"poolid":"tp-p1","members":[{"id":"qemu/101","type":"qemu","vmid":101,"node":"pve1"},{"id":"storage/pve1/z","type":"storage","storage":"z","node":"pve1"}]}}`),
+		"GET /api2/json/access/permissions": func(w http.ResponseWriter, r *http.Request) {
+			path := r.URL.Query().Get("path")
+			reply(w, map[string]any{path: map[string]int{map[string]string{"/storage/nas-backup": "Datastore.AllocateSpace", "/vms/101": "VM.Backup"}[path]: 1}})
+		},
+		"GET /api2/json/nodes/pve1/storage":                    say(`{"data":[{"storage":"nas-backup","active":1,"enabled":1}]}`),
+		"GET /api2/json/nodes/pve2/storage":                    say(`{"data":[{"storage":"nas-backup","active":0,"enabled":1}]}`),
+		"GET /api2/json/nodes/pve2/storage/nas-backup/content": say(`{"data":[]}`),
 		"GET /api2/json/nodes/pve1/tasks/" + upid + "/status": func(w http.ResponseWriter, _ *http.Request) {
 			if b.taskErr != "" {
 				fmt.Fprintf(w, `{"data":{"status":"stopped","exitstatus":%q}}`, b.taskErr)
@@ -373,7 +381,7 @@ func TestBackupsOfTheOtherClusterOnASharedStore(t *testing.T) {
 	}
 	for name, remove := range map[string]func(*Service) error{
 		"server":  func(s *Service) error { return s.DeleteServerBackups(ctx, "p1", "101", "nas-backup") },
-		"project": func(s *Service) error { return s.DeleteProjectBackups(ctx, "p1", "nas-backup") },
+		"project": func(s *Service) error { return s.DeleteProjectBackups(ctx, "p1", "tp-p1", "nas-backup") },
 	} {
 		b := shared(t) // a delete of theirs finds no route and fails
 		if err := remove(b.s); err != nil || len(b.deleted) != 2 {
@@ -1034,6 +1042,20 @@ func TestRetireServer(t *testing.T) {
 	if b.stopped != 0 || len(b.order) != 0 || b.destroyedAfter != -1 {
 		t.Fatalf("stopped %d, changes %v, destroyed %d", b.stopped, b.order, b.destroyedAfter)
 	}
+	// So does one that answers without a list.
+	b = newBackupCluster(t)
+	b.requestHook = func(w http.ResponseWriter, r *http.Request) bool {
+		if !strings.HasSuffix(r.URL.Path, "/storage/nas-backup/content") {
+			return false
+		}
+		fmt.Fprint(w, `{"data":null}`)
+		return true
+	}
+	for _, keep := range []bool{true, false} {
+		if _, err := b.s.RetireServer(ctx, "p1", "101", "nas-backup", keep); !errors.Is(err, ErrBackupInventoryUnknown) || b.stopped != 0 || len(b.order) != 0 || b.destroyedAfter != -1 {
+			t.Fatalf("no list, keep %v: %v, stopped %d, changes %v, destroyed %d", keep, err, b.stopped, b.order, b.destroyedAfter)
+		}
+	}
 	// No VM left: a retried delete has nothing to list and must not fail on it.
 	b = newBackupCluster(t)
 	b.storeDown = true
@@ -1091,7 +1113,7 @@ func TestDeleteBackups(t *testing.T) {
 		t.Fatalf("every archive of this project and no other: %v", b.deleted)
 	}
 	b = newBackupCluster(t)
-	if err := b.s.DeleteProjectBackups(ctx, "p1", "nas-backup"); err != nil {
+	if err := b.s.DeleteProjectBackups(ctx, "p1", "tp-p1", "nas-backup"); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Join(b.deleted, ",") != "new,old" {
@@ -1101,7 +1123,99 @@ func TestDeleteBackups(t *testing.T) {
 	b = newBackupCluster(t)
 	b.deny = "delete"
 	wantConflict(t, b.s.DeleteServerBackups(ctx, "p1", "101", "nas-backup"), "VM.Backup")
-	if err := b.s.DeleteProjectBackups(ctx, "p1", "nas-backup"); err == nil {
+	if err := b.s.DeleteProjectBackups(ctx, "p1", "tp-p1", "nas-backup"); err == nil {
 		t.Fatal("teardown must report what it could not remove")
+	}
+	// A node on which the store is not active can list it as empty (pve2): the next node is asked, and none is no empty store.
+	bothOnline := func(b *backupCluster, pve1 string) {
+		b.requestHook = func(w http.ResponseWriter, r *http.Request) bool {
+			switch r.URL.Path {
+			case "/api2/json/nodes":
+				fmt.Fprint(w, `{"data":[{"node":"pve2","status":"online"},{"node":"pve1","status":"online"}]}`)
+			case "/api2/json/nodes/pve1/storage":
+				fmt.Fprint(w, pve1)
+			default:
+				return false
+			}
+			return true
+		}
+	}
+	b = newBackupCluster(t)
+	bothOnline(b, `{"data":[{"storage":"nas-backup","active":1,"enabled":1}]}`)
+	if err := b.s.DeleteProjectBackups(ctx, "p1", "tp-p1", "nas-backup"); err != nil || !slices.Equal(b.deleted, []string{"new", "old"}) {
+		t.Fatalf("inactive on the first node: %v, gone %v", err, b.deleted)
+	}
+	b = newBackupCluster(t)
+	bothOnline(b, `{"data":[{"storage":"nas-backup","active":0,"enabled":1}]}`)
+	if err := b.s.DeleteProjectBackups(ctx, "p1", "tp-p1", "nas-backup"); err == nil || len(b.deleted) != 0 {
+		t.Fatalf("a store that is active nowhere passed as empty: gone %v", b.deleted)
+	}
+	// An answer without a list is none either.
+	b = newBackupCluster(t)
+	b.requestHook = func(w http.ResponseWriter, r *http.Request) bool {
+		if !strings.HasSuffix(r.URL.Path, "/storage/nas-backup/content") {
+			return false
+		}
+		fmt.Fprint(w, `{"data":null}`)
+		return true
+	}
+	for name, remove := range map[string]func(context.Context, string) error{
+		"project": func(ctx context.Context, store string) error {
+			return b.s.DeleteProjectBackups(ctx, "p1", "tp-p1", store)
+		},
+		"server": func(ctx context.Context, store string) error { return b.s.DeleteServerBackups(ctx, "p1", "101", store) },
+	} {
+		if err := remove(ctx, "nas-backup"); !errors.Is(err, ErrBackupInventoryUnknown) {
+			t.Fatalf("no list for the %s: %v", name, err)
+		}
+	}
+	// Nor is an empty one when the token may not see the backups of a VM that is there: Proxmox leaves them out.
+	for _, hidden := range []string{"/vms/101", "/storage/nas-backup"} {
+		b = newBackupCluster(t)
+		b.requestHook = func(w http.ResponseWriter, r *http.Request) bool {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/storage/nas-backup/content"):
+				reply(w, []any{})
+			case r.URL.Query().Get("path") == hidden:
+				reply(w, map[string]any{hidden: map[string]int{"VM.Audit": 1}})
+			default:
+				return false
+			}
+			return true
+		}
+		if err := b.s.DeleteProjectBackups(ctx, "p1", "tp-p1", "nas-backup"); !errors.Is(err, ErrBackupInventoryUnknown) || !strings.Contains(err.Error(), hidden) {
+			t.Fatalf("backups hidden by %s: %v", hidden, err)
+		}
+	}
+	// Nor does a pool that answers without its members say that there is no such VM. The next read may list it, and the
+	// teardown destroys it then. An empty pool and one that is gone hide nothing.
+	for name, c := range map[string]struct {
+		pool   string
+		status int
+		fails  bool
+	}{
+		"no data":     {`{"data":null}`, 200, true},
+		"no members":  {`{"data":{"poolid":"tp-p1"}}`, 200, true},
+		"null":        {`{"data":{"poolid":"tp-p1","members":null}}`, 200, true},
+		"empty":       {`{"data":{"poolid":"tp-p1","members":[]}}`, 200, false},
+		"no pool":     {`{"errors":{"poolid":"pool 'tp-p1' does not exist"}}`, 500, false},
+		"other error": {`{"errors":{"poolid":"got timeout"}}`, 500, true},
+	} {
+		b = newBackupCluster(t)
+		b.requestHook = func(w http.ResponseWriter, r *http.Request) bool {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/storage/nas-backup/content"):
+				reply(w, []any{})
+			case r.URL.Path == "/api2/json/pools/tp-p1":
+				w.WriteHeader(c.status)
+				fmt.Fprint(w, c.pool)
+			default:
+				return false
+			}
+			return true
+		}
+		if err := b.s.DeleteProjectBackups(ctx, "p1", "tp-p1", "nas-backup"); (err != nil) != c.fails {
+			t.Fatalf("pool with %s: %v", name, err)
+		}
 	}
 }

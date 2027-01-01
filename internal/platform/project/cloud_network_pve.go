@@ -488,6 +488,8 @@ func pvePickCIDR(requested, pool string, used []string) (string, *httpx.HTTPErro
 // (SetLiveConfig), with its address and its filter.
 // Lab-verified (PVE 9.2): an empty ipfilter-net1 set drops all net1 egress, and deleting an absent
 // net1/ipconfig1 key only warns.
+// The caller holds the server (admitRebuild), and ctx ends with that hold and not with the client: from then on another
+// action may give the server a public NIC again, so nothing below may outlive ctx.
 func (h *Handler) pveDetachPublicNIC(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, vm *pve.ClusterResource, serverID string) error {
 	if err := ps.SetIPFilter(ctx, vm.Node, vm.VMID, "net1", nil); err != nil {
 		return err
@@ -513,18 +515,24 @@ func (h *Handler) pveDetachPublicNIC(ctx context.Context, ps *pve.Service, es *e
 	}
 	if err := ps.SetLiveConfig(ctx, vm.Node, vm.VMID, nil, "net1"); err != nil {
 		if address != "" {
-			if ferr := ps.SetIPFilter(context.WithoutCancel(ctx), vm.Node, vm.VMID, "net1", []string{address + "/32"}); ferr != nil {
+			if ferr := ps.SetIPFilter(ctx, vm.Node, vm.VMID, "net1", []string{address + "/32"}); ferr != nil {
 				slog.Error("public network: a server that keeps its card has no address filter entry, detach again", "project", proj.ID, "server", serverID, "err", ferr)
 			}
 		}
 		return err
 	}
-	up, err := ps.C.SetVMConfig(ctx, vm.Node, vm.VMID, restore, "ipconfig1")
-	if err != nil {
-		return err
+	giveBack := func() error {
+		up, err := ps.C.SetVMConfig(ctx, vm.Node, vm.VMID, restore, "ipconfig1")
+		if err != nil {
+			return err
+		}
+		return ps.C.WaitTask(ctx, up)
 	}
-	if err := ps.C.WaitTask(ctx, up); err != nil {
-		return err
+	if err := giveBack(); err != nil {
+		slog.Warn("public network: the default route of a detached server, trying once more", "project", proj.ID, "server", serverID, "err", err)
+		if err := giveBack(); err != nil {
+			return err
+		}
 	}
 	return h.publicIPs.ReleaseNIC(ctx, es.ID, serverID, publicNIC)
 }
@@ -679,10 +687,15 @@ func (h *Handler) pvePublicNetworkAction(w http.ResponseWriter, r *http.Request,
 		serr = ps.SetLiveConfig(ctx, vm.Node, vm.VMID, cfgParams)
 	}
 	if serr != nil {
-		// Only an address no NIC was ever plugged with goes straight back; past
-		// that point it stays held until a detach.
+		// Only an address no NIC was ever plugged with goes straight back. A NIC that the guest did not take is out of the
+		// config again, but the write of the addresses may have landed: the detach gives net0 its gateway back and frees
+		// the address once no NIC is there. Anything else may still land, and the address stays held until a detach.
 		if fresh && !plugged {
 			_ = h.publicIPs.ReleaseNIC(ctx, es.ID, cr.ExternalID, publicNIC)
+		} else if fresh && errors.Is(serr, pve.ErrTakenBack) {
+			if err := h.pveDetachPublicNIC(ctx, ps, es, proj, vm, cr.ExternalID); err != nil {
+				slog.Error("public network: a refused attach keeps its address, detach it", "project", proj.ID, "server", cr.ExternalID, "ip", ip.IP, "err", err)
+			}
 		}
 		h.fail(w, pveVolumeErr(serr))
 		return true

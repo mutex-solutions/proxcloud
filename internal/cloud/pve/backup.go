@@ -162,6 +162,9 @@ func (s *Service) ListServerBackups(ctx context.Context, projectID, externalID, 
 	if err != nil {
 		return nil, err
 	}
+	if rows == nil {
+		return nil, ErrBackupInventoryUnknown
+	}
 	return s.ownedBackups(ctx, rows, projectID, vm), nil
 }
 
@@ -177,6 +180,23 @@ var (
 // and tests), in the claim that the caller holds.
 func (s *Service) destroyRecorded(ctx context.Context) bool {
 	return s.HolderOperations != nil || s.ServiceID != "" && ctx.Value(seedLockKey{}) == s.ServiceID
+}
+
+// backupsVisible is nil when the token may see every backup of the VMs on store. PVE filters each archive after granting
+// the storage listing: an empty list alone does not tell no backups from backups that the token may not read. The grants
+// are those of the same token on the exact objects (never fall back to a broader token).
+func (c *Client) backupsVisible(ctx context.Context, store string, vmids ...int) error {
+	err := c.vmInventoryPermission(ctx, "/storage/"+store, "Datastore.AllocateSpace", false)
+	for _, id := range vmids {
+		if err != nil {
+			break
+		}
+		err = c.vmInventoryPermission(ctx, "/vms/"+strconv.Itoa(id), "VM.Backup", false)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrBackupInventoryUnknown, err)
+	}
+	return nil
 }
 
 // CheckServerDeleteBackups is a read-only, fail-closed preflight for guarded
@@ -227,18 +247,8 @@ func (s *Service) CheckServerDeleteBackups(ctx context.Context, server *cloud.Cl
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrBackupStoreTopologyUnknown, err)
 	}
-	// PVE filters each archive after granting the storage listing. An empty
-	// response alone does not distinguish no backups from a token that cannot
-	// see this VM's backups. Prove the existing same-token grants on the exact
-	// objects before trusting the list (never fall back to a broader token).
-	checkVisibility := func() error {
-		if err := s.C.vmInventoryPermission(ctx, "/storage/"+store, "Datastore.AllocateSpace", false); err != nil {
-			return err
-		}
-		return s.C.vmInventoryPermission(ctx, "/vms/"+strconv.Itoa(vm.VMID), "VM.Backup", false)
-	}
-	if err := checkVisibility(); err != nil {
-		return fmt.Errorf("%w: %w", ErrBackupInventoryUnknown, err)
+	if err := s.C.backupsVisible(ctx, store, vm.VMID); err != nil {
+		return err
 	}
 	rows, err := s.C.StorageContents(ctx, vm.Node, store, "backup", vm.VMID)
 	if err != nil {
@@ -295,8 +305,8 @@ func (s *Service) CheckServerDeleteBackups(ctx context.Context, server *cloud.Cl
 	if uncertain {
 		return ErrBackupInventoryUnknown
 	}
-	if err := checkVisibility(); err != nil {
-		return fmt.Errorf("%w: %w", ErrBackupInventoryUnknown, err)
+	if err := s.C.backupsVisible(ctx, store, vm.VMID); err != nil {
+		return err
 	}
 	currentTopology, err := s.C.guardedBackupStore(ctx, store, vm.Node)
 	if err != nil {
@@ -1361,7 +1371,11 @@ func (s *Service) retireServer(ctx context.Context, projectID, externalID, backu
 			return nil, conflictf("The server disappeared from the VM list while preparing to keep its volumes. Reload the page and try again")
 		}
 		if vm != nil && backupStore != "" { // an absent VM has no archive the token could reach
-			if _, err := s.C.StorageContents(ctx, vm.Node, backupStore, "backup", vm.VMID); err != nil {
+			rows, err := s.C.StorageContents(ctx, vm.Node, backupStore, "backup", vm.VMID)
+			if err == nil && rows == nil {
+				err = ErrBackupInventoryUnknown
+			}
+			if err != nil {
 				return nil, fmt.Errorf("list the server's backups: %w", backupDenied(err, backupStore))
 			}
 		}
@@ -1453,8 +1467,10 @@ func (s *Service) stopForDelete(ctx context.Context, projectID, externalID strin
 }
 
 // DeleteProjectBackups removes every archive of the project the token can see, while its VMs still exist. Fail-closed
-// like the rest of teardown: one that lists but cannot go stops it, and the error names it.
-func (s *Service) DeleteProjectBackups(ctx context.Context, projectID, store string) error {
+// like the rest of teardown: one that lists but cannot go stops it, and the error names it. So does a store that is active
+// on no node (where it is not, its listing can be empty while the archives are there), and a VM in pool whose backups the
+// token may not see.
+func (s *Service) DeleteProjectBackups(ctx context.Context, projectID, pool, store string) error {
 	if s.HolderOperations != nil {
 		var release func()
 		var err error
@@ -1468,16 +1484,47 @@ func (s *Service) DeleteProjectBackups(ctx context.Context, projectID, store str
 	if err != nil {
 		return err
 	}
-	i := slices.IndexFunc(nodes, func(n Node) bool { return n.Status == "online" })
-	if i < 0 {
-		return fmt.Errorf("pve teardown: no node online to list storage %s", store)
+	node := ""
+	var unread error
+	for _, n := range nodes {
+		if n.Status != "online" {
+			continue
+		}
+		stores, err := s.C.NodeStorages(ctx, n.Node)
+		if err != nil {
+			unread = errors.Join(unread, err)
+		} else if slices.ContainsFunc(stores, func(st NodeStorage) bool { return st.Storage == store && st.Active == 1 }) {
+			node = n.Node
+			break
+		}
 	}
-	rows, err := s.C.StorageContents(ctx, nodes[i].Node, store, "backup", 0)
+	if node == "" {
+		return errors.Join(fmt.Errorf("pve teardown: storage %s is not active on any online node", store), unread)
+	}
+	info, err := s.holderPool(ctx, pool) // an answer without the members is no empty pool
+	if err != nil && !IsNotFound(err) {
+		return fmt.Errorf("pve teardown: read pool %s: %w", pool, err)
+	}
+	if err == nil { // without the pool no VM is left whose backups could be hidden
+		var vmids []int
+		for _, m := range info.Members {
+			if m.Type == "qemu" {
+				vmids = append(vmids, m.VMID)
+			}
+		}
+		if err := s.C.backupsVisible(ctx, store, vmids...); err != nil {
+			return fmt.Errorf("pve teardown: storage %s: %w", store, err)
+		}
+	}
+	rows, err := s.C.StorageContents(ctx, node, store, "backup", 0)
 	if err != nil {
 		return err
 	}
+	if rows == nil {
+		return fmt.Errorf("pve teardown: storage %s: %w", store, ErrBackupInventoryUnknown)
+	}
 	for _, b := range s.ownedBackups(ctx, rows, projectID, nil) {
-		if err := s.deleteArchive(ctx, nodes[i].Node, store, b.ID); err != nil {
+		if err := s.deleteArchive(ctx, node, store, b.ID); err != nil {
 			return fmt.Errorf("pve teardown: backup %s: %w", b.ID, err)
 		}
 	}

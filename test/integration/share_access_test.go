@@ -8,14 +8,18 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/providers"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/truenas"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
@@ -34,6 +38,12 @@ type exportNAS struct {
 	onUpdate func() // runs at the moment the export changes
 	name     string // the share's name; empty = "data"
 	deleted  []string
+	away     bool   // the pool is not imported: no dataset is listed, the parent neither
+	noExport bool   // the dataset has no export
+	noID     bool   // the export is listed without its id
+	noPath   bool   // the export is listed without its path
+	unlisted bool   // the query of the project's datasets leaves the share out
+	old      string // a dataset under an earlier parent
 }
 
 func (n *exportNAS) current() []string {
@@ -70,6 +80,22 @@ func (n *exportNAS) serve(t *testing.T, projectID string) string {
 			case "auth.login_ex":
 				result = map[string]any{"response_type": "SUCCESS"}
 			case "pool.dataset.query":
+				exact := strings.Contains(string(req.Params[0]), `"="`)
+				if exact && !strings.Contains(string(req.Params[0]), dataset) {
+					result = []any{}
+					if n.old != "" && strings.Contains(string(req.Params[0]), `"`+n.old+`"`) {
+						result = []any{map[string]any{"id": n.old}}
+					}
+				}
+				if exact && strings.Contains(string(req.Params[0]), `"tank/shares"`) {
+					result = []any{map[string]any{"id": "tank/shares", "available": map[string]any{"rawvalue": "1099511627776"}}}
+				}
+				if n.away || result == true && (slices.Contains(n.deleted, dataset) || n.unlisted && !exact) {
+					result = []any{}
+				}
+				if result != true {
+					break
+				}
 				result = []any{map[string]any{"id": dataset, "available": map[string]any{"rawvalue": "1099511627776"}, "user_properties": map[string]any{
 					"proxcloud:project": map[string]any{"rawvalue": projectID}, "proxcloud:protocol": map[string]any{"rawvalue": "NFS"},
 				}}}
@@ -78,7 +104,16 @@ func (n *exportNAS) serve(t *testing.T, projectID string) string {
 				if n.maproot != "" {
 					row["maproot_user"] = n.maproot
 				}
+				if n.noID {
+					row["id"] = nil
+				}
+				if n.noPath {
+					row["path"] = nil
+				}
 				result = []any{row}
+				if n.noExport {
+					result = []any{}
+				}
 			case "sharing.nfs.create":
 				result = map[string]any{"id": 11}
 			case "filesystem.setperm":
@@ -498,4 +533,140 @@ func TestSNATSourceFollowsTheProviderSetting(t *testing.T) {
 	if got := strings.Join(f.nas.current(), ","); got != "10.100.0.0/24,10.100.1.0/24" {
 		t.Fatalf("setting removed: %s", got)
 	}
+}
+
+// A dataset that a cut create left has no export, so nothing on the NAS lists an address of the project: it holds back
+// neither the release of an address or subnet nor the sync.
+func TestShareWithoutExportHoldsNoAddress(t *testing.T) {
+	f := newShareAccessFixture(t)
+	f.nas.noExport = true
+	if err := f.handler.ReconcileShareAccess(t.Context(), f.projectID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ips.ReleaseNIC(t.Context(), "svc-pve", "100", "net1"); err != nil || f.held(t) != 0 || f.nas.updates != 0 {
+		t.Fatalf("%v, %d addresses held, %d exports written", err, f.held(t), f.nas.updates)
+	}
+}
+
+// An export that the NAS lists without its id or path still lists the address, which stays held.
+func TestIncompleteExportHoldsItsAddress(t *testing.T) {
+	f := newShareAccessFixture(t)
+	for _, lack := range []*bool{&f.nas.noID, &f.nas.noPath} {
+		*lack = true
+		if err := f.ips.ReleaseNIC(t.Context(), "svc-pve", "100", "net1"); err == nil || f.held(t) != 1 {
+			t.Fatalf("%v, %d addresses held", err, f.held(t))
+		}
+		*lack = false
+	}
+}
+
+// A share whose dataset the NAS leaves out of the project's list still exports to the address, which stays held. Once the
+// dataset is gone too, nothing holds it.
+func TestShareLeftOutOfTheListHoldsItsAddress(t *testing.T) {
+	f := newShareAccessFixture(t)
+	mustInsert(t, f.db, "cloudResource", pgdoc.M{"_id": "data", "projectId": f.projectID, "serviceId": "svc-nas", "type": cloud.TypeShare,
+		"externalId": "tank/shares/" + f.projectID + "-data", "data": pgdoc.M{"share": pgdoc.M{"name": "data"}}})
+	f.nas.unlisted = true
+	if err := f.ips.ReleaseNIC(t.Context(), "svc-pve", "100", "net1"); err == nil || f.held(t) != 1 || f.nas.updates != 0 {
+		t.Fatalf("%v, %d addresses held, %d exports written", err, f.held(t), f.nas.updates)
+	}
+	f.nas.deleted = []string{"tank/shares/" + f.projectID + "-data"}
+	if err := f.ips.ReleaseNIC(t.Context(), "svc-pve", "100", "net1"); err != nil || f.held(t) != 0 {
+		t.Fatalf("%v, %d addresses held", err, f.held(t))
+	}
+}
+
+// The NAS answers while the pool with the shares is not imported. The project waits for it, and then its data goes.
+func TestTeardownWaitsForThePoolOfTheShares(t *testing.T) {
+	ctx := t.Context()
+	e := newTeardownEnv(t)
+	nas := &exportNAS{away: true}
+	mustInsert(t, e.db, "externalService", pgdoc.M{"_id": "nas", "type": externalservice.TypeCloud,
+		"config": pgdoc.M{"provider": "truenas", "apiUrl": nas.serve(t, "p1"), "username": "u", "insecureTls": true, "parentDataset": "tank/shares"},
+		"secret": pgdoc.M{"apiKey": "k"}})
+	mustInsert(t, e.db, "project", pgdoc.M{"_id": "p1", "name": "p1", "status": project.StatusDeleteInProgress,
+		"services": []pgdoc.M{{"serviceId": "nas", "provider": "truenas"}}})
+	mustInsert(t, e.db, "cloudResource", pgdoc.M{"_id": "data", "projectId": "p1", "serviceId": "nas", "type": cloud.TypeShare,
+		"externalId": "tank/shares/p1-data", "data": pgdoc.M{"share": pgdoc.M{"name": "data"}}})
+	rows := func() int64 {
+		t.Helper()
+		n, err := e.db.C("cloudResource").Count(ctx, pgdoc.M{"projectId": "p1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if err := e.h.TeardownProject(ctx, "p1"); err == nil || rows() != 1 || len(nas.deleted) != 0 {
+		t.Fatalf("without the pool: %v, %d rows, deleted %v", err, rows(), nas.deleted)
+	}
+	e.status(t, "p1", project.StatusDeleteInProgress)
+	nas.mu.Lock()
+	nas.away, nas.unlisted = false, true
+	nas.mu.Unlock()
+	// A sync that saw this list keeps the row: it is what the deletion finds the dataset by.
+	es, err := externalservice.NewService(externalservice.NewRepo(e.db), textcrypt.New("k")).Get(ctx, "nas")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts, err := es.TrueNASService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ts.C.Close()
+	sync := func() error {
+		_, err := providers.Reconcile(ctx, ts.ShareSyncProvider("r1", "p1"), cloud.NewRepo(e.db), "nas", time.Now().UTC())
+		return err
+	}
+	if err := sync(); !errors.Is(err, truenas.ErrShare) || rows() != 1 {
+		t.Fatalf("a sync that leaves out the share: %v, %d rows", err, rows())
+	}
+	if err := e.h.TeardownProject(ctx, "p1"); err == nil || rows() != 1 || len(nas.deleted) != 0 {
+		t.Fatalf("with a share that the list leaves out: %v, %d rows, deleted %v", err, rows(), nas.deleted)
+	}
+	nas.mu.Lock()
+	nas.unlisted = false
+	nas.mu.Unlock()
+	if err := sync(); err != nil || rows() != 1 {
+		t.Fatalf("a sync with the whole list: %v, %d rows", err, rows())
+	}
+	if err := e.h.TeardownProject(ctx, "p1"); err != nil || rows() != 0 || !slices.Contains(nas.deleted, "tank/shares/p1-data") {
+		t.Fatalf("with the pool back: %v, %d rows, deleted %v", err, rows(), nas.deleted)
+	}
+	e.status(t, "p1", project.StatusDeleted)
+}
+
+// The operator gave the provider another parentDataset while a project waited. A share row from before it names a dataset
+// under the earlier one: the project waits, with the reason, while the NAS has that dataset, and ends once it is gone.
+func TestTeardownOfAShareUnderAnEarlierParent(t *testing.T) {
+	ctx := t.Context()
+	e := newTeardownEnv(t)
+	nas := &exportNAS{old: "old/shares/p1-data", deleted: []string{"tank/shares/p1-data"}}
+	mustInsert(t, e.db, "externalService", pgdoc.M{"_id": "nas", "type": externalservice.TypeCloud,
+		"config": pgdoc.M{"provider": "truenas", "apiUrl": nas.serve(t, "p1"), "username": "u", "insecureTls": true, "parentDataset": "tank/shares"},
+		"secret": pgdoc.M{"apiKey": "k"}})
+	mustInsert(t, e.db, "project", pgdoc.M{"_id": "p1", "name": "p1", "status": project.StatusDeleteInProgress,
+		"services": []pgdoc.M{{"serviceId": "nas", "provider": "truenas"}}})
+	mustInsert(t, e.db, "cloudResource", pgdoc.M{"_id": "data", "projectId": "p1", "serviceId": "nas", "type": cloud.TypeShare,
+		"externalId": nas.old, "data": pgdoc.M{"share": pgdoc.M{"name": "data"}}})
+	pass := func() (left int64, reason string, err error) {
+		t.Helper()
+		err = e.h.TeardownProject(ctx, "p1")
+		left, cerr := e.db.C("cloudResource").Count(ctx, pgdoc.M{"projectId": "p1"})
+		p, perr := project.NewRepo(e.db).FindByID(ctx, "p1")
+		if cerr != nil || perr != nil {
+			t.Fatal(cerr, perr)
+		}
+		return left, p.ProvisionFailures["nas"].Message, err
+	}
+	if left, reason, err := pass(); err == nil || left != 1 || !strings.Contains(reason, nas.old) || len(nas.deleted) != 1 {
+		t.Fatalf("with the earlier dataset: %v, %d rows, reason %q, deleted %v", err, left, reason, nas.deleted)
+	}
+	e.status(t, "p1", project.StatusDeleteInProgress)
+	nas.mu.Lock()
+	nas.old = ""
+	nas.mu.Unlock()
+	if left, reason, err := pass(); err != nil || left != 0 || reason != "" {
+		t.Fatalf("without the earlier dataset: %v, %d rows, reason %q", err, left, reason)
+	}
+	e.status(t, "p1", project.StatusDeleted)
 }

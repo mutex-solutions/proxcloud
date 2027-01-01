@@ -1567,6 +1567,19 @@ func (p *NetworkSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, 
 	return out, nil
 }
 
+// MergeCached keeps the name of a network from before ValidNetworkName that its alias holds only the start of.
+func (p *NetworkSyncProvider) MergeCached(cached, fresh map[string]any) {
+	c, _ := cached["network"].(map[string]any)
+	f, _ := fresh["network"].(map[string]any)
+	name, _ := c["name"].(string)
+	if f == nil || ValidNetworkName(p.projectID, name) {
+		return
+	}
+	if _, kept, _ := aliasProject(VnetAlias(p.projectID, name)); f["name"] == vnetName(kept) {
+		f["name"], fresh["networkName"] = name, name
+	}
+}
+
 // NetworkDetail reads a vnet's subnets and its zone into the data.network sub-shape (SubnetDetail).
 func (s *Service) NetworkDetail(ctx context.Context, vnet string) (map[string]any, error) {
 	zone, err := s.vnetZone(ctx, vnet)

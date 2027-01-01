@@ -1382,6 +1382,21 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 		if lbID, ok := strings.CutPrefix(serverID, lbOwnerPrefix); ok {
 			return h.lbReleaseLeftAddress(ctx, ps, es, proj, lbID, strAny(fip["floating_network_id"]), strAny(fip["floating_ip_address"]))
 		}
+		// As the server's own attach and detach: none of them may run between the steps of another.
+		ctx, release, err := h.admitRebuild(ctx, proj.ID, es.ID, serverID)
+		if err != nil {
+			return err
+		}
+		defer release()
+		held, err := h.publicIPs.ForServer(ctx, es.ID, serverID)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(held, func(a PublicIP) bool {
+			return a.IsPublic() && a.ProjectID == proj.ID && a.hasRow(cr)
+		}) {
+			return nil // given back while this waited: what the server has now is another allocation, and the sync makes its row
+		}
 		vm, err := ps.ResolveVM(ctx, proj.ID, serverID)
 		if err != nil {
 			return err

@@ -116,3 +116,57 @@ func TestTeardownWaitsForAVMTheTokenCannotSee(t *testing.T) {
 		t.Fatalf("teardown of a VM that is gone: %v, status %s, reason %q, wrote %v, server %v, %d addresses", err, status, reason, w, g.has("srv"), addresses())
 	}
 }
+
+// Proxmox lists an empty store to a token that may not see the backups of a VM. The VM is what makes them visible, so the
+// project's servers stay, and the project names the right that is missing.
+func TestTeardownWaitsForBackupsTheTokenCannotSee(t *testing.T) {
+	ctx := t.Context()
+	g, _ := unseenRig(t)
+	if _, err := g.db.C("externalService").SetByID(ctx, "pve", pgdoc.M{"config.backupStorage": "nas"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.db.C("cloudResource").DeleteMany(ctx, pgdoc.M{"serviceId": "k8s"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.db.C("project").SetByID(ctx, "p1", pgdoc.M{"services": []any{
+		pgdoc.M{"serviceId": "pve", "provider": "proxmox", "region": "r1", "pool": "pc-p1"}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	g.mu.Lock()
+	g.vms, g.hidden = g.hidden, ""
+	right := "VM.Audit"
+	g.answer = func(read string) (string, bool) {
+		switch {
+		case strings.HasPrefix(read, "/nodes/pve1/storage/nas/content"):
+			return `{"data":[]}`, true
+		case read == "/nodes/pve1/storage":
+			return `{"data":[{"storage":"nas","active":1,"enabled":1}]}`, true
+		case read == "/nodes":
+			return `{"data":[{"node":"pve1","status":"online"}]}`, true
+		case strings.HasPrefix(read, "/access/permissions?path=%2Fstorage%2Fnas"):
+			return `{"data":{"/storage/nas":{"Datastore.AllocateSpace":1}}}`, true
+		case strings.HasPrefix(read, "/access/permissions?path=%2Fvms%2F301"):
+			return `{"data":{"/vms/301":{"` + right + `":1}}}`, true
+		}
+		return "", false
+	}
+	g.mu.Unlock()
+	err := g.h.TeardownProject(ctx, "p1")
+	p, perr := project.NewRepo(g.db).FindByID(ctx, "p1")
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if reason := p.ProvisionFailures["pve"].Message; err == nil || p.Status != project.StatusDeleteInProgress || !strings.Contains(reason, "VM.Backup on /vms/301") {
+		t.Fatalf("teardown with hidden backups: %v, status %s, reason %q", err, p.Status, reason)
+	}
+	if w := g.wrote(); len(w) != 0 || !g.has("srv") {
+		t.Fatalf("teardown with hidden backups wrote %v, server %v", w, g.has("srv"))
+	}
+	g.mu.Lock()
+	right = "VM.Backup"
+	g.mu.Unlock()
+	_ = g.h.TeardownProject(ctx, "p1") // what follows is not this test's: only that the servers go now
+	if w := g.wrote(); !slices.Contains(w, "DELETE /nodes/pve1/qemu/301") {
+		t.Fatalf("teardown with the right wrote %v", w)
+	}
+}

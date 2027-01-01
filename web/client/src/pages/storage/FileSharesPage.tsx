@@ -9,6 +9,7 @@ import { useProviderChoice } from "@/components/provider-choice"
 import { DataTable } from "@/components/data-table"
 import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
+import { StatusBadge } from "@/components/status-badge"
 import { Button } from "@/components/ui/button"
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
@@ -138,6 +139,7 @@ export default function FileSharesPage() {
   const columns = useMemo<ColumnDef<CloudResource>[]>(
     () => [
       { id: "name", header: sortableHeader("Name"), accessorFn: (r) => share(r).name ?? "" },
+      { id: "status", header: "Status", cell: ({ row }) => <StatusBadge status={share(row.original).status} /> },
       { id: "protocol", header: "Protocol", accessorFn: (r) => share(r).protocol ?? "" },
       { id: "size", header: "Size", accessorFn: (r) => fmtBytes(share(r).sizeBytes ?? 0) },
       { id: "used", header: "Used", accessorFn: (r) => fmtBytes(share(r).usedBytes ?? 0) },
@@ -248,7 +250,11 @@ export default function FileSharesPage() {
             <DialogTitle>Mount {details ? share(details).name : ""}</DialogTitle>
             <DialogDescription>Run this on a server of this project.</DialogDescription>
           </DialogHeader>
-          {details ? (
+          {details && share(details).status === "error" ? (
+            <p className="text-sm">
+              Creating this share did not finish, so no server can mount it. It is not billed. Delete it and create it again.
+            </p>
+          ) : details ? (
             <div className="grid gap-3">
               <CopyLine text={String(share(details).mount ?? "")} />
               {password ? (

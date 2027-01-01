@@ -11,10 +11,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/providers"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/syncjob"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -203,5 +205,50 @@ func TestNetworkNamesInEveryLanguage(t *testing.T) {
 	}
 	if err := h.TeardownProject(ctx, "p1"); err != nil || len(site.vnets) != 1 || site.vnets[0]["vnet"] != "vhand" {
 		t.Fatalf("teardown: %v, left %v", err, site.vnets)
+	}
+}
+
+// seenNetworks is the sync of networks without its check of the token's rights, which this Proxmox does not answer.
+type seenNetworks struct{ *pve.NetworkSyncProvider }
+
+func (seenNetworks) VerifyInventory(context.Context, []cloud.CloudResource, []cloud.CloudResource) error {
+	return nil
+}
+
+// A name from before names had a limit does not fit the alias. The repair writes the owner with the start of the name, and
+// the row keeps the whole one.
+func TestLongNetworkNameSurvivesTheRepair(t *testing.T) {
+	ctx := context.Background()
+	rig := newNetworkRig(t)
+	if w := rig.call(ctx, http.MethodPost, "", map[string]any{"type": "NETWORK", "serviceId": "pve", "data": map[string]any{"name": "web"}}); w.Code != http.StatusOK {
+		t.Fatal(w.Code, w.Body)
+	}
+	read := func() cloud.CloudResource {
+		t.Helper()
+		all, err := rig.rows.FindByServiceProjectAndType(ctx, "pve", "p1", cloud.TypeNetwork)
+		if err != nil || len(all) != 1 {
+			t.Fatal(all, err)
+		}
+		return all[0]
+	}
+	row, long := read(), strings.Repeat("ạ", 90)+" 1"
+	if _, err := rig.db.C("cloudResource").SetByID(ctx, row.ID, pgdoc.M{"data.networkName": long, "data.network.name": long}, nil); err != nil {
+		t.Fatal(err)
+	}
+	rig.site.set(func() { rig.site.vnets = []map[string]any{{"vnet": row.ExternalID, "zone": "pcm0"}} })
+	for range 2 {
+		if err := rig.job.SyncOne(ctx, "p1", ""); err != nil { // the repair
+			t.Fatal(err)
+		}
+		if _, err := providers.Reconcile(ctx, seenNetworks{rig.ps.NetworkSyncProvider("r1", "p1")}, rig.rows, "pve", time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+		got := read()
+		if name := got.Data["network"].(map[string]any)["name"]; name != long || got.Data["networkName"] != long {
+			t.Fatalf("after the sync the network is called %q and %q", name, got.Data["networkName"])
+		}
+		if rig.site.vnets[0]["alias"] != pve.VnetAlias("p1", long) {
+			t.Fatalf("the owner was not written back: %v", rig.site.vnets)
+		}
 	}
 }
