@@ -315,7 +315,7 @@ has ended or is gone, the order is counted and waits like any other.
   no longer mounts them): `POST :8081/debug/jobs-selftest` verifies
   enqueue→running worker→ACK without billing fixtures, and `jobs-status` reports
   history. They have no authentication, and the flag mounts every trigger at once
-  (`gen-hmac-key`, `run-project-deletion`, `send-test-mail` included), so
+  (including `gen-hmac-key` and `send-test-mail`), so
   `jobs-selftest` is a development or lab check only; it has no admin equivalent.
   Keep the flag off on a production install, even for a short check: an Admin API
   key minted through `gen-hmac-key` meanwhile stays valid after the flag is off

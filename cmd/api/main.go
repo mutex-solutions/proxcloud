@@ -1993,8 +1993,16 @@ func run() error {
 				jobResult(w, map[string]any{"ran": "collect", "paid": n}, err)
 			},
 			"run-project-deletion": func(w http.ResponseWriter, r *http.Request) {
-				n, err := deletionJob.ExecuteAll(r.Context())
-				jobResult(w, map[string]any{"ran": "project-deletion", "deleted": n}, err)
+				ctx, cancel := context.WithTimeout(r.Context(), projectDeletionBudget)
+				defer cancel()
+				n, err := deletionJob.ExecuteAll(ctx)
+				if errors.Is(err, project.ErrDeletionSweepRunning) {
+					httpx.Err(w, http.StatusConflict, http.StatusConflict, err.Error())
+					return
+				}
+				if !httpx.WriteError(w, err) {
+					httpx.OK(w, map[string]any{"ran": "project-deletion", "deleted": n})
+				}
 			},
 			// sse-emit pushes a synthetic event to the SSE pool (the os-notification source will
 			// do this). ?projectId=&type= → any open /api/v1/events/{projectId} stream receives it.
@@ -2102,7 +2110,7 @@ func run() error {
 	}
 	mgmtSrv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Management.Port),
-		Handler:           server.MgmtRouter(h, jobsDebug, billingCB),
+		Handler:           server.MgmtRouter(h, jobsDebug, billingCB, authn, adminH),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    64 << 10,
@@ -2448,6 +2456,8 @@ func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, 
 	return jobs
 }
 
+const projectDeletionBudget = 30 * time.Minute
+
 // registerJobs wires the charge cron (minutely/hourly/monthly) + the usage metrics job
 // with the verified cron specs + lock names/durations. The charge crons
 // share AtMostFor 5m / AtLeastFor 30s; the metrics job uses AtMostFor 10m / AtLeastFor 30s.
@@ -2599,10 +2609,9 @@ func registerJobs(sched *scheduler.Scheduler, billingProvider string, chargeDisp
 				log.Error("pve traffic job", "err", err)
 			}
 		}},
-		// A teardown runs for minutes, and a lock that expires under it starts a second teardown of the same project. The
-		// price: a sweep killed mid-way holds the next one back for at most this long.
-		{Name: "executeProjectDeletion", Spec: scheduler.ProjectDeletionSpec, AtMostFor: 30 * time.Minute, AtLeastFor: 30 * time.Second, Fn: func(ctx context.Context) {
-			if n, err := deletion.ExecuteAll(ctx); err != nil {
+		// ExecuteAll also guards against a manual run or a teardown still finishing after the cron deadline.
+		{Name: "executeProjectDeletion", Spec: scheduler.ProjectDeletionSpec, AtMostFor: projectDeletionBudget, AtLeastFor: 30 * time.Second, Fn: func(ctx context.Context) {
+			if n, err := deletion.ExecuteAll(ctx); err != nil && !errors.Is(err, project.ErrDeletionSweepRunning) {
 				log.Error("project deletion job", "err", err)
 			} else if n > 0 {
 				log.Info("projects deleted", "count", n)
@@ -2912,15 +2921,15 @@ func (s billingCloudSuspender) resumeVM(ctx context.Context, ps *pve.Service, ro
 }
 
 // debugTriggers returns the management port's POST /debug/<name> job triggers, or nil when they are
-// off. They have no authentication and the management port listens on every interface, so anything
-// that reaches the pod or container could charge bills, delete projects or mint an Admin API key.
+// off. Only project deletion requires authentication. Anything that reaches the management port
+// could still charge bills or mint an Admin API key.
 // Only PROXCLOUD_JOBS_DEBUG_TRIGGERS turns them on, never the scheduler: a production install runs
 // the scheduler, and runs a job on demand through the authenticated /api/v1/admin/job/* endpoints.
 func debugTriggers(cfg *config.Config, log *slog.Logger, build func() map[string]http.HandlerFunc) map[string]http.HandlerFunc {
 	if !cfg.Jobs.DebugTriggers {
 		return nil
 	}
-	log.Warn("job debug triggers ENABLED: POST /debug/* on the management port runs jobs with no authentication",
+	log.Warn("job debug triggers ENABLED: most POST /debug/* jobs on the management port run without authentication",
 		"port", cfg.Management.Port)
 	return build()
 }

@@ -3,16 +3,54 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/coreos/go-oidc/v3/oidc"
+
+	"github.com/mutex-solutions/proxcloud/internal/health"
+	"github.com/mutex-solutions/proxcloud/internal/platform/admin"
 	"github.com/mutex-solutions/proxcloud/internal/platform/mcp"
 	"github.com/mutex-solutions/proxcloud/pkg/auth"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
+
+func TestManualProjectDeletionNeedsOperator(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{&key.PublicKey}}
+	realm := func(name string) auth.Realm {
+		return auth.Realm{Name: name, IssuerURI: name, ClientID: "console",
+			Verifier: oidc.NewVerifier(name, keys, &oidc.Config{ClientID: "console"})}
+	}
+	a := auth.New(slog.Default())
+	a.SetRealms([]auth.Realm{realm("main"), realm("admin")})
+	h := admin.NewHandler(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "", "admin", "console")
+	calls := 0
+	mux := MgmtRouter(health.New(), map[string]http.HandlerFunc{
+		"run-project-deletion": func(w http.ResponseWriter, _ *http.Request) { calls++; w.WriteHeader(http.StatusNoContent) },
+	}, nil, a, h)
+	for issuer, want := range map[string]int{"main": http.StatusForbidden, "admin": http.StatusNoContent} {
+		r := httptest.NewRequest(http.MethodPost, "/debug/run-project-deletion", nil)
+		r.Header.Set("Authorization", "Bearer "+signedToken(t, key, issuer, "console", "console"))
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Errorf("%s: status %d, want %d", issuer, w.Code, want)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("ran %d sweeps, want only the operator's", calls)
+	}
+}
 
 // An authenticated caller reads the API level on the answer of the real router; the same request without a
 // credential, and one whose credential the authenticator refuses, get no such header.

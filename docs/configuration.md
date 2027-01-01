@@ -39,7 +39,7 @@ Legend: **env** = environment variable, **file** = `application.yml` key, **helm
 | Concern | env | file | helm | Default | Meaning |
 |---------|-----|------|------|---------|---------|
 | API port | — | `server.port` | fixed `8080` | `8080` | Public API listener. |
-| Management port | — | `management.server.port` | fixed `8081` | `8081` | Health probes; also the unauthenticated debug triggers when `PROXCLOUD_JOBS_DEBUG_TRIGGERS` is on. |
+| Management port | — | `management.server.port` | fixed `8081` | `8081` | Health probes; also debug triggers (most unauthenticated) when `PROXCLOUD_JOBS_DEBUG_TRIGGERS` is on. |
 | Log level | — | `logging.level.root` | through `api.applicationYml` | `INFO` | Root log level. |
 | CORS origins | `PROXCLOUD_CORS_ALLOWED_ORIGINS` | — | `api.corsAllowedOrigins` | the origins of the UI and admin self URLs | Extra browser origins allowed to call the API (comma list), on top of the two consoles. |
 | Project token lifetime | `PROXCLOUD_PROJECT_TOKEN_MAX_DAYS` | — (env only) | through `api.extraEnv` | `365` | Maximum lifetime in days for new [project tokens](auth.md#project-tokens), from `1` to `365`. `0` stops creation. Existing tokens still work and can be revoked. |
@@ -306,7 +306,7 @@ pause, and there is no `QUEUE_ENABLED` setting.
 |---------|-----|------|---------|---------|
 | Scheduler | `PROXCLOUD_JOBS_SCHEDULER_ENABLED` | `proxcloud.jobs.scheduler-enabled` | `false` | Auto-start the charge/metrics crons (charges bills on a timer). |
 | Maintenance jobs | `PROXCLOUD_JOBS_MAINTENANCE_ENABLED` | `proxcloud.jobs.maintenance-enabled` | `true` | The portal's own upkeep, with a scheduler of its own: it charges nothing and runs with the scheduler off too ([maintenance jobs](jobs-scheduling.md#maintenance-jobs)). `false` only to [start a restored database without new timed jobs](jobs-scheduling.md#maintenance-jobs); every page of the operator console then says so. Any other word refuses startup. |
-| Debug triggers | `PROXCLOUD_JOBS_DEBUG_TRIGGERS` | `proxcloud.jobs.debug-triggers` | `false` | Expose the unauthenticated on-demand `POST :8081/debug/*` triggers **without** starting the crons — for deterministic, manual runs on a development or lab install. The scheduler does not expose them. |
+| Debug triggers | `PROXCLOUD_JOBS_DEBUG_TRIGGERS` | `proxcloud.jobs.debug-triggers` | `false` | Expose the mostly unauthenticated `POST :8081/debug/*` triggers **without** starting the crons — for deterministic, manual runs on a development or lab install. The scheduler does not expose them. |
 | Worker concurrency | `PROXCLOUD_JOBS_WORKER_CONCURRENCY` | — (env only) | `2` | `1..16` bounded workers per API pod (`api.jobs.workerConcurrency`). Always active, using the writable primary. |
 | Poll interval | `PROXCLOUD_JOBS_POLL_INTERVAL` | — (env only) | `1s` | Go duration, `100ms..1m` (`api.jobs.pollInterval`). |
 | Lease duration | `PROXCLOUD_JOBS_LEASE_DURATION` | — (env only) | `1m` | Go duration, `10s..10m` (`api.jobs.leaseDuration`); engine uses database-time owner+epoch CAS fencing. |
@@ -336,8 +336,9 @@ There is no deployment-wide MTU setting.
 
 The debug triggers (`POST :8081/debug/*`, the list is in
 [jobs-scheduling.md](jobs-scheduling.md#manual-triggers)) exist only with
-`PROXCLOUD_JOBS_DEBUG_TRIGGERS` on, never because the scheduler is on. They have no
-authentication, and they include `run-charge`, `run-project-deletion` and
+`PROXCLOUD_JOBS_DEBUG_TRIGGERS` on, never because the scheduler is on. Only
+`run-project-deletion` requires an operator console bearer with `admin:project:delete`.
+The other triggers have no authentication, including `run-charge` and
 `gen-hmac-key` (mint an Admin API key, see `docs/auth.md`): anything that can reach the
 management port could call them. Keep the flag off on a production install and run a
 job on demand through the authenticated `/api/v1/admin/job/*` endpoints instead.

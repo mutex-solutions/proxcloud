@@ -76,7 +76,16 @@ The deletion itself never runs inside the request. `project.DeletionJob`
 and selects `SCHEDULED_FOR_DELETION` and `DELETE_IN_PROGRESS` projects whose
 `scheduledForDeletionAt` is older than the 5-minute grace
 (`project.Repo.ScheduledForDeletion`). A sweep works on up to four projects at a
-time. For each: charge what the project ran up
+time. While any teardown is running and a slot is free, the sweep checks every
+30 seconds for newly due projects. It tries each project only once per sweep.
+If a teardown is still running after 10 minutes, the API logs a warning with
+the project `id`. Scheduled and manual sweeps share a renewable lease across
+replicas. Even if the run times out or the database restarts, another sweep
+cannot start while a teardown finishes. A project whose deletion was cancelled
+and scheduled again after the sweep selected it is left alone until its new
+grace period is over.
+
+For each project: charge what the project ran up
 to `billingStoppedAt` (`ChargeStoppedProject`, native billing only; an error
 keeps the project for the next sweep unless it needs reconciliation, which is
 logged and the deletion goes on), run `project.Handler.TeardownProject`, then
