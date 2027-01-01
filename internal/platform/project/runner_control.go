@@ -181,7 +181,7 @@ func (h *Handler) finishRunnerDelete(ctx context.Context, s *runners.Store, proj
 // installation and organization, and a freshly verified private group.
 func (h *Handler) runnerRemovalGrant(ctx context.Context, proj *Project) (*githubapp.Client, runnerGrant, githubapp.RunnerOrganization, error) {
 	g := h.runnerLinks
-	if g == nil || !g.projects[proj.ID] {
+	if !g.offers(proj.ID) {
 		return nil, runnerGrant{}, githubapp.RunnerOrganization{}, runners.ErrBlocked
 	}
 	client, generation, err := g.app(ctx, githubapp.Runners)

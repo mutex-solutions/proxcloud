@@ -1261,6 +1261,7 @@ class ScriptDryRunTests(unittest.TestCase):
         self.assertEqual({v: api[v] for v in GITHUB_BUILDS.values()}, {
             "PROXCLOUD_GITHUB_BUILDS_LINK_PROJECTS": "", "PROXCLOUD_GITHUB_BUILD_PROJECTS": "",
             "PROXCLOUD_GITHUB_BUILD_EXECUTOR": "false", "PROXCLOUD_FUNCTION_BUILD_CANARIES": ""})
+        self.assertEqual(api["PROXCLOUD_CODING_PROJECTS"], "")
         self.assertEqual((api["PROXCLOUD_UPDATE_CHECK"], api["DO_NOT_TRACK"], api["PROXCLOUD_INSTALL_METHOD"]),
                          ("on", "", "compose"))
         self.assertEqual(services["keycloak"]["environment"]["KC_HOSTNAME"], "https://id.cloud.example.com")
@@ -1949,7 +1950,7 @@ class ScriptRealRunTests(unittest.TestCase):
             if os.environ.get("CI"):
                 self.fail("the Docker Compose plugin is required in CI")
             self.skipTest("no Docker Compose plugin")
-        drop = ("COMPOSE_", "PROXCLOUD_", "TEMPLATE_", *GITHUB_BUILDS, *BILLING_SWITCHES)
+        drop = ("COMPOSE_", "PROXCLOUD_", "TEMPLATE_", "CODING_", *GITHUB_BUILDS, *BILLING_SWITCHES)
         shell = {k: v for k, v in os.environ.items() if not k.startswith(drop)}
         result = subprocess.run(["docker", "compose", "--env-file", ".env", "--profile", "internal", "config", "--format", "json"],
                                 cwd=install.dir, capture_output=True, text=True, timeout=60, env=shell)
@@ -1988,6 +1989,14 @@ class ScriptRealRunTests(unittest.TestCase):
         script = (COMPOSE / SCRIPT).read_text()
         for key in GITHUB_BUILDS:  # an exported variable of the calling shell does not switch builds on
             self.assertRegex(script, r"\s-u %s\s" % key)
+
+    def test_the_projects_with_coding_tasks_come_from_env(self):
+        install = self.installed()
+        env = install.dir / ".env"
+        env.write_text(env.read_text() + "CODING_PROJECTS=prj-one,prj-two\n")
+        self.assertEqual(self.compose_api_env(install)["PROXCLOUD_CODING_PROJECTS"], "prj-one,prj-two")
+        # An exported variable of the calling shell does not switch coding tasks on.
+        self.assertRegex((COMPOSE / SCRIPT).read_text(), r"\s-u CODING_PROJECTS\s")
 
     def test_the_billing_switches_come_from_env(self):
         install = self.installed()

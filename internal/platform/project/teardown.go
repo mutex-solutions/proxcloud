@@ -170,6 +170,9 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	})
 	SortCloudResourcesForDeletion(resources)
 
+	if err := h.deleteCoding(ctx, projectID); err != nil {
+		return fmt.Errorf("teardown coding tasks and links: %w", err)
+	}
 	// Sandboxes first: they run customer code and bill by the minute, and nothing else depends on them. Their rows end
 	// at the delete, and the project's sandbox namespace goes after them.
 	resources, sandboxesLeft := h.teardownSandboxes(ctx, p, resources)

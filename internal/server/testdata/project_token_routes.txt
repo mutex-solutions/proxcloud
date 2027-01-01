@@ -517,6 +517,15 @@
 /api/v1/project/{id}/cloud/{resourceId}/records GET:read=list_dns_records
 /api/v1/project/{id}/cloud/{resourceId}/upload-bucket-file POST:manage
 /api/v1/project/{id}/cloud/{resourceId}/upload-server-disk/{slot} POST:manage
+/api/v1/project/{id}/coding/keys GET POST
+/api/v1/project/{id}/coding/keys/{key} DELETE
+/api/v1/project/{id}/coding/options GET
+/api/v1/project/{id}/coding/tasks GET POST
+/api/v1/project/{id}/coding/tasks/{task} DELETE GET
+/api/v1/project/{id}/coding/tasks/{task}/change GET
+/api/v1/project/{id}/coding/tasks/{task}/draft POST
+/api/v1/project/{id}/coding/tasks/{task}/messages POST
+/api/v1/project/{id}/coding/tasks/{task}/stop POST
 /api/v1/project/{id}/cost-info GET=get_project_cost
 /api/v1/project/{id}/dns-credentials GET:read=list_dns_credentials POST:full
 /api/v1/project/{id}/dns-credentials/{credId} DELETE:full PUT:full

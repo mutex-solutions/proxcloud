@@ -398,6 +398,7 @@ export type UIMenu = {
   items?: Record<string, { enabled?: boolean; newMenuItem?: boolean }>
   hiddenServices?: string[]
   retainedRegistryTokens?: boolean
+  codingTasks?: boolean
 }
 
 // Optional actions a provider's backend serves (/init features, keyed by service id; see

@@ -48,6 +48,28 @@ To report a vulnerability, follow the [security policy](../SECURITY.md).
   can open a way to another customer's servers. ProxCloud cannot check the rules from outside; the script has a `check` for
   each node. See [Networks with the customer's own gateway](cloud-integration.md#networks-with-the-customers-own-gateway).
 
+- **Model keys of coding tasks.** Where [coding tasks](api.md#coding-tasks) are on, a project can store API keys of model
+  vendors. They belong to the project: everyone with `project:cloud_resource:manage` in it can use one. No API returns a
+  value, but a run has its key in its sandbox, where the people who manage the project can read it while the sandbox runs.
+  The values, and the messages, answers and changes of the tasks, are in the portal's database, encrypted with its
+  encryption key and bound to their row, so the operator, who has both, can read them. A task's title, the first 80
+  characters of its first message's first line, is not encrypted. A key's value is in no log, audit
+  row or job, and goes from the database when the key or the project is deleted; the key itself ends only at the vendor.
+  The model key goes over exec stdin, not in the command line or sandbox configuration. Repository fetch uses a read-only
+  token scoped to one repository and does not retain it for the run. The sandbox has no cloud management credentials or
+  public ingress and uses the normal private-network isolation, but it can reach the internet. Code in the sandbox can
+  send out the repository or key; use a restricted vendor key with a spending limit and review the saved change before
+  publishing it.
+
+- **Publishing a coding task.** Only the portal writes to GitHub, not the sandbox. A person with
+  `project:cloud_resource:manage` must [submit the digest](api.md#coding-tasks) of the change they reviewed. It covers
+  the repository ID, task, turn, base commit and exact patch bytes. The portal opens and verifies the saved change again,
+  checks the project, caller and repository connection, and verifies that the person who connected GitHub can still push.
+  Only after checking the patch against the base tree does it request write access to that repository. The write token
+  stays in the portal. The new branch can trigger CI, even for a draft: review the code before submitting it. The portal
+  never updates an existing branch or merges the change. It stores the submitted title in plain text and sends it to GitHub,
+  not the task conversation. The audit event records task and repository IDs, digest and pull number, not the patch.
+
 The Proxmox datacenter firewall must be on and all participating nodes must use the nftables firewall.
 ProxCloud checks this at provider setup and on sync. A failure is an alert, not an automatic block
 on tenant operations; a passing check does not test packet delivery. Verify the site's routes, allowed

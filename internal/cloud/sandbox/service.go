@@ -378,6 +378,11 @@ func (s *Service) CreateSandbox(ctx context.Context, spec *Spec) (map[string]any
 	cr := BuildCR(s.cfg, s.serviceID, *spec, shutdown)
 	stampRuntimeCreate(cr, runtimeAnnotations)
 	armStartup(cr, s.cfg, spec.TimeoutSeconds, s.now())
+	if spec.BeforeCreate != nil {
+		if err := spec.BeforeCreate(spec.ID); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.api.ApplyCR(ctx, CRGroup, CRVersion, CRPlural, cr); err != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
@@ -500,6 +505,15 @@ func (s *Service) get(ctx context.Context, projectID, id string) (map[string]any
 		return nil, ErrNotFound
 	}
 	return obj, nil
+}
+
+// Exists reports whether the owned sandbox CR is still present, including during deletion.
+func (s *Service) Exists(ctx context.Context, projectID, id string) (bool, error) {
+	_, err := s.get(ctx, projectID, id)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // Alive is nil when the sandbox exists and is not being deleted (ErrNotFound otherwise): a sandbox a kill is removing

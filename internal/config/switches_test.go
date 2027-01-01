@@ -5,6 +5,16 @@ import (
 	"testing"
 )
 
+func TestCodingProjects(t *testing.T) {
+	t.Setenv("PROXCLOUD_CONFIG_FILE", t.TempDir()+"/absent")
+	for _, value := range []string{"", "prj-one,prj-two", "*"} {
+		t.Setenv("PROXCLOUD_CODING_PROJECTS", value)
+		if c, err := Load(); err != nil || c.Server.CodingProjects != value {
+			t.Fatalf("%q: %v", value, err)
+		}
+	}
+}
+
 // A switch that is neither true nor false stops the start and is named, instead of being off without a word.
 func TestSwitchesAreTrueOrFalse(t *testing.T) {
 	t.Setenv("PROXCLOUD_CONFIG_FILE", t.TempDir()+"/absent")

@@ -36,25 +36,39 @@ var ghUnavailable = httpx.NewError(503, 503, "GitHub builds connection unavailab
 type gitHubLinks struct {
 	db       *pgdoc.DB
 	projects map[string]bool
+	all      bool
 	enc      *textcrypt.Encryptor
 	keys     *textcrypt.BlobKeys
 	redirect string
+	flows    string
+	grants   string
+	prefix   string
+}
+
+func (g *gitHubLinks) offers(project string) bool {
+	return g != nil && (g.all || g.projects[project])
 }
 
 // ConfigureGitHubLinks is intentionally independent of the admin registration.
 // An empty allowlist is a no-op, including database initialization.
 func (h *Handler) ConfigureGitHubLinks(ctx context.Context, db *pgdoc.DB, enc *textcrypt.Encryptor, keys *textcrypt.BlobKeys, console, allow string) error {
-	return configureLinks(ctx, &h.github, db, enc, keys, console, allow, ghFlows, ghGrants)
+	return configureLinks(ctx, &h.github, db, enc, keys, console, allow, ghFlows, ghGrants, githubapp.Builds)
 }
 
-func configureLinks(ctx context.Context, dest **gitHubLinks, db *pgdoc.DB, enc *textcrypt.Encryptor, keys *textcrypt.BlobKeys, console, allow, flows, grants string) error {
-	projects := map[string]bool{}
+// linkProjects reads a list of exact project IDs. With wildcard a single * stands for every project.
+func linkProjects(allow string, wildcard bool) (projects map[string]bool, all bool) {
+	projects = map[string]bool{}
 	for _, id := range strings.Split(allow, ",") {
-		if id = strings.TrimSpace(id); id != "" {
+		if id = strings.TrimSpace(id); id != "" && (!wildcard || id != "*") {
 			projects[id] = true
 		}
 	}
-	if len(projects) == 0 {
+	return projects, wildcard && strings.TrimSpace(allow) == "*"
+}
+
+func configureLinks(ctx context.Context, dest **gitHubLinks, db *pgdoc.DB, enc *textcrypt.Encryptor, keys *textcrypt.BlobKeys, console, allow, flows, grants string, purpose githubapp.Purpose) error {
+	projects, all := linkProjects(allow, purpose == githubapp.Agents)
+	if !all && len(projects) == 0 {
 		*dest = nil
 		return nil
 	}
@@ -66,7 +80,9 @@ func configureLinks(ctx context.Context, dest **gitHubLinks, db *pgdoc.DB, enc *
 			return err
 		}
 	}
-	*dest = &gitHubLinks{db, projects, enc, keys, strings.TrimRight(console, "/") + "/github/callback"}
+	*dest = &gitHubLinks{db: db, projects: projects, all: all, enc: enc, keys: keys,
+		redirect: strings.TrimRight(console, "/") + "/github/callback",
+		flows:    flows, grants: grants, prefix: "github/" + string(purpose) + "/v1"}
 	return nil
 }
 
@@ -100,8 +116,8 @@ func (g *gitHubLinks) open(v ghEnvelope, aad []byte) (s githubapp.Selection, err
 	}
 	return s, nil
 }
-func ghAAD(kind string, scope githubapp.LinkScope, stamp string) []byte {
-	b, _ := json.Marshal([]any{"github/builds/v1", kind, scope, stamp})
+func (g *gitHubLinks) aad(kind string, scope githubapp.LinkScope, stamp string) []byte {
+	b, _ := json.Marshal([]any{g.prefix, kind, scope, stamp})
 	return b
 }
 
@@ -129,7 +145,7 @@ type ghStep struct {
 func (s *ghStep) grant(ctx context.Context, policy *Policy) (githubapp.Selection, error) {
 	s.grantStamp = ""
 	var row ghGrant
-	ok, err := s.g.db.C(ghGrants).Get(ctx, s.scope.Project, &row)
+	ok, err := s.g.db.C(s.g.grants).Get(ctx, s.scope.Project, &row)
 	if err != nil {
 		return githubapp.Selection{}, err
 	}
@@ -141,12 +157,12 @@ func (s *ghStep) grant(ctx context.Context, policy *Policy) (githubapp.Selection
 		return githubapp.Selection{}, err
 	}
 	if !allowed { // Do not revive the grant if the linker later regains the right.
-		_, err := s.g.db.C(ghGrants).DeleteOne(ctx, pgdoc.M{"_id": s.scope.Project})
+		_, err := s.g.db.C(s.g.grants).DeleteOne(ctx, pgdoc.M{"_id": s.scope.Project})
 		return githubapp.Selection{Installations: []githubapp.Installation{}}, err
 	}
 	scope := s.scope
 	scope.Subject = row.LinkedBy
-	sel, err := s.g.open(row.Choices, ghAAD("grant", scope, ""))
+	sel, err := s.g.open(row.Choices, s.g.aad("grant", scope, ""))
 	if err == nil {
 		s.grantStamp = row.stamp()
 	}
@@ -170,7 +186,7 @@ func (h *Handler) ghStep(ctx context.Context, project, perm string, fn func(cont
 }
 
 func (h *Handler) linkStep(ctx context.Context, g *gitHubLinks, purpose githubapp.Purpose, project, perm string, fn func(context.Context, ghStep) error) error {
-	if g == nil || !g.projects[project] {
+	if !g.offers(project) {
 		return ghOff
 	}
 	rc := httpx.RC(ctx)
@@ -199,7 +215,7 @@ func (h *Handler) withBuildApp(ctx context.Context, project, subject string, fn 
 }
 
 func (g *gitHubLinks) withApp(ctx context.Context, purpose githubapp.Purpose, project, subject string, fn func(context.Context, ghStep) error) error {
-	if g == nil || !g.projects[project] {
+	if !g.offers(project) {
 		return ghOff
 	}
 	return g.db.WithTx(ctx, func(ctx context.Context) error {
@@ -254,18 +270,21 @@ func ghDigest(state string) string {
 	d := sha256.Sum256([]byte(state))
 	return hex.EncodeToString(d[:])
 }
-func (h *Handler) ghAvailable(w http.ResponseWriter, id string) bool {
-	w.Header().Set("Cache-Control", "no-store")
-	if h.github == nil || (id != "" && !h.github.projects[id]) {
-		httpx.WriteError(w, ghOff)
-		return false
+func (h *Handler) repositoryLinks(purpose githubapp.Purpose) *gitHubLinks {
+	switch purpose {
+	case githubapp.Agents:
+		return h.codingLinks
+	case githubapp.Builds:
+		return h.github
+	default:
+		return nil
 	}
-	return true
 }
 func (h *Handler) githubConnect(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	id := chi.URLParam(r, "id")
-	if h.runnerLinks == nil && !h.ghAvailable(w, id) {
+	if h.runnerLinks == nil && !h.github.offers(id) && !h.codingLinks.offers(id) {
+		httpx.WriteError(w, ghOff)
 		return
 	}
 	var req struct {
@@ -280,21 +299,18 @@ func (h *Handler) githubConnect(w http.ResponseWriter, r *http.Request) {
 		h.runnerConnect(w, r, id, req.Organization, req.Installed)
 		return
 	}
-	if req.Purpose != githubapp.Builds || req.Organization != "" {
+	if req.Organization != "" {
 		httpx.WriteError(w, ghOff)
 		return
 	}
-	if !h.ghAvailable(w, id) {
-		return
-	}
 	var location string
-	err := h.ghStep(r.Context(), id, rbac.ProjectCloudResourceManage, func(ctx context.Context, s ghStep) error {
+	err := h.linkStep(r.Context(), h.repositoryLinks(req.Purpose), req.Purpose, id, rbac.ProjectCloudResourceManage, func(ctx context.Context, s ghStep) error {
 		state, u, e := s.client.BeginLink(s.scope, s.g.redirect, req.Installed)
 		if e != nil {
 			return ghUnavailable
 		}
 		location = u
-		return s.g.db.C(ghFlows).Upsert(ctx, id, ghFlow{Digest: ghDigest(state), Phase: "exchange", Expires: time.Now().Add(30 * time.Minute).Unix()})
+		return s.g.db.C(s.g.flows).Upsert(ctx, id, ghFlow{Digest: ghDigest(state), Phase: "exchange", Expires: time.Now().Add(30 * time.Minute).Unix()})
 	})
 	if !httpx.WriteError(w, err) {
 		httpx.OK(w, map[string]string{"url": location})
@@ -321,52 +337,52 @@ func (h *Handler) sourceAvailable(id string, grant githubapp.Selection) bool {
 }
 
 func (h *Handler) githubGet(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	id := chi.URLParam(r, "id")
-	if r.URL.Query().Get("purpose") == string(githubapp.Runners) {
+	purpose := githubapp.Purpose(r.URL.Query().Get("purpose"))
+	if purpose == githubapp.Runners {
 		h.runnerLinkStatus(w, r, id)
 		return
 	}
-	if !h.ghAvailable(w, id) {
-		return
-	}
-	if r.URL.Query().Get("purpose") != "builds" {
-		httpx.WriteError(w, ghOff)
-		return
+	perm := rbac.ProjectCloudResourceRead
+	if purpose == githubapp.Agents {
+		perm = rbac.ProjectCloudResourceManage
 	}
 	var grant githubapp.Selection
-	err := h.ghStep(r.Context(), id, rbac.ProjectCloudResourceRead, func(ctx context.Context, s ghStep) error {
+	err := h.linkStep(r.Context(), h.repositoryLinks(purpose), purpose, id, perm, func(ctx context.Context, s ghStep) error {
 		var err error
 		grant, err = s.grant(ctx, h.policy)
 		return err
 	})
 	if !httpx.WriteError(w, err) {
-		httpx.OK(w, map[string]any{
-			"purpose":       "builds",
-			"installations": grant.Installations,
-			"buildsEnabled": h.sourceAvailable(id, grant),
-		})
+		answer := map[string]any{"purpose": purpose, "installations": grant.Installations}
+		if purpose == githubapp.Builds {
+			answer["buildsEnabled"] = h.sourceAvailable(id, grant)
+		}
+		httpx.OK(w, answer)
 	}
 }
 
-// githubBranches lists the branches a manager can choose as a build source. The
+// githubBranches lists branches a manager can choose for builds or coding tasks. The
 // saved grant decides the repository before any GitHub call; the read runs
 // outside the grant's transaction with a token for that repository alone.
 func (h *Handler) githubBranches(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	id := chi.URLParam(r, "id")
-	if !h.ghAvailable(w, id) {
-		return
-	}
-	if !h.buildProjects[id] {
+	q := r.URL.Query()
+	purpose := githubapp.Builds // Existing build callers do not send a purpose.
+	if q.Get("purpose") == string(githubapp.Agents) {
+		purpose = githubapp.Agents
+	} else if !h.buildProjects[id] {
 		httpx.WriteError(w, ghOff)
 		return
 	}
-	q := r.URL.Query()
 	want := buildSource{sourceView: sourceView{sourceChoice: sourceChoice{LinkID: q.Get("linkId")}}}
 	want.RepositoryID, _ = strconv.ParseInt(q.Get("repositoryId"), 10, 64)
 	var client *githubapp.Client
 	var inst int64
 	var repo githubapp.Repository
-	err := h.ghStep(r.Context(), id, rbac.ProjectCloudResourceManage, func(ctx context.Context, s ghStep) error {
+	err := h.linkStep(r.Context(), h.repositoryLinks(purpose), purpose, id, rbac.ProjectCloudResourceManage, func(ctx context.Context, s ghStep) error {
 		sel, err := s.grant(ctx, h.policy)
 		if err != nil {
 			return err
@@ -409,7 +425,7 @@ func (s ghStep) flow(ctx context.Context, state, phase string) (ghFlow, error) {
 	if s.client.VerifyState(s.scope, state) != nil {
 		return f, ghStale
 	}
-	ok, err := s.g.db.C(ghFlows).GetForUpdate(ctx, s.scope.Project, &f)
+	ok, err := s.g.db.C(s.g.flows).GetForUpdate(ctx, s.scope.Project, &f)
 	if err != nil {
 		return f, err
 	}
@@ -424,7 +440,8 @@ func (f ghFlow) matches(state, phase string, now time.Time) bool {
 }
 func (h *Handler) githubCallback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if h.runnerLinks == nil && !h.ghAvailable(w, "") {
+	if h.runnerLinks == nil && h.github == nil && h.codingLinks == nil {
+		httpx.WriteError(w, ghOff)
 		return
 	}
 	var req struct {
@@ -436,7 +453,8 @@ func (h *Handler) githubCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := githubapp.StateProject(req.State)
-	if githubapp.StatePurpose(req.State) == githubapp.Runners {
+	purpose := githubapp.StatePurpose(req.State)
+	if purpose == githubapp.Runners {
 		if req.Code == "" || req.RepositoryIDs != nil {
 			httpx.WriteError(w, ghStale)
 			return
@@ -448,54 +466,73 @@ func (h *Handler) githubCallback(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, ghStale)
 		return
 	}
+	if purpose == "" {
+		purpose = githubapp.Builds // States issued before purpose was in the payload.
+	}
+	g := h.repositoryLinks(purpose)
 	ctx := r.Context()
 	const manage = rbac.ProjectCloudResourceManage
+	answer := map[string]any{"projectId": id}
+	if purpose == githubapp.Agents {
+		answer["purpose"] = purpose
+	}
 	var choices githubapp.Selection
 	if req.Code != "" {
 		var client *githubapp.Client
-		err := h.ghStep(ctx, id, manage, func(ctx context.Context, s ghStep) error {
+		err := h.linkStep(ctx, g, purpose, id, manage, func(ctx context.Context, s ghStep) error {
 			f, e := s.flow(ctx, req.State, "exchange")
 			if e != nil {
 				return e
 			}
 			f.Phase = "claimed"
 			client = s.client
-			return s.g.db.C(ghFlows).Upsert(ctx, id, f)
+			return s.g.db.C(s.g.flows).Upsert(ctx, id, f)
 		})
 		if httpx.WriteError(w, err) {
 			return
 		}
 		network, cancel := context.WithTimeout(ctx, 60*time.Second)
 		defer cancel()
-		choices, err = client.Exchange(network, req.Code, h.github.redirect)
+		choices, err = client.Exchange(network, req.Code, g.redirect)
 		if err != nil {
 			httpx.WriteError(w, httpx.NewError(502, 502, "Could not verify the complete GitHub repository list; connect again"))
 			return
 		}
-		err = h.ghStep(ctx, id, manage, func(ctx context.Context, s ghStep) error {
+		if purpose == githubapp.Agents {
+			if choices.Installations == nil {
+				choices.Installations = []githubapp.Installation{}
+			}
+			for i := range choices.Installations {
+				if choices.Installations[i].Repositories == nil {
+					choices.Installations[i].Repositories = []githubapp.Repository{}
+				}
+			}
+		}
+		err = h.linkStep(ctx, g, purpose, id, manage, func(ctx context.Context, s ghStep) error {
 			f, e := s.flow(ctx, req.State, "claimed")
 			if e != nil {
 				return e
 			}
-			f.Choices, e = s.g.seal(choices, ghAAD("choices", s.scope, f.Digest))
+			f.Choices, e = s.g.seal(choices, s.g.aad("choices", s.scope, f.Digest))
 			if e != nil {
 				return e
 			}
 			f.Phase = "select"
 			f.Expires = min(f.Expires, time.Now().Add(10*time.Minute).Unix())
-			return s.g.db.C(ghFlows).Upsert(ctx, id, f)
+			return s.g.db.C(s.g.flows).Upsert(ctx, id, f)
 		})
 		if !httpx.WriteError(w, err) {
-			httpx.OK(w, map[string]any{"projectId": id, "installations": choices.Installations})
+			answer["installations"] = choices.Installations
+			httpx.OK(w, answer)
 		}
 		return
 	}
-	err := h.ghStep(ctx, id, manage, func(ctx context.Context, s ghStep) error {
+	err := h.linkStep(ctx, g, purpose, id, manage, func(ctx context.Context, s ghStep) error {
 		f, e := s.flow(ctx, req.State, "select")
 		if e != nil {
 			return e
 		}
-		choices, e = s.g.open(f.Choices, ghAAD("choices", s.scope, f.Digest))
+		choices, e = s.g.open(f.Choices, s.g.aad("choices", s.scope, f.Digest))
 		if e != nil {
 			return e
 		}
@@ -503,20 +540,23 @@ func (h *Handler) githubCallback(w http.ResponseWriter, r *http.Request) {
 		if e != nil {
 			return ghStale
 		}
-		sealed, e := s.g.seal(selected, ghAAD("grant", s.scope, ""))
+		sealed, e := s.g.seal(selected, s.g.aad("grant", s.scope, ""))
 		if e != nil {
 			return e
 		}
-		if e := s.g.db.C(ghGrants).Upsert(ctx, id, ghGrant{Revision: pgdoc.NewID(), Generation: s.scope.Generation, LinkedBy: s.scope.Subject, GrantedAt: time.Now().UTC(), Choices: sealed}); e != nil {
+		if e := s.g.db.C(s.g.grants).Upsert(ctx, id, ghGrant{Revision: pgdoc.NewID(), Generation: s.scope.Generation, LinkedBy: s.scope.Subject, GrantedAt: time.Now().UTC(), Choices: sealed}); e != nil {
 			return e
 		}
-		if e := h.refreshBuildSources(ctx, id, selected); e != nil {
-			return e
+		if purpose == githubapp.Builds {
+			if e := h.refreshBuildSources(ctx, id, selected); e != nil {
+				return e
+			}
 		}
-		_, e = s.g.db.C(ghFlows).DeleteOne(ctx, pgdoc.M{"_id": id})
+		_, e = s.g.db.C(s.g.flows).DeleteOne(ctx, pgdoc.M{"_id": id})
 		return e
 	})
 	if !httpx.WriteError(w, err) {
-		httpx.OK(w, map[string]any{"projectId": id, "saved": true})
+		answer["saved"] = true
+		httpx.OK(w, answer)
 	}
 }

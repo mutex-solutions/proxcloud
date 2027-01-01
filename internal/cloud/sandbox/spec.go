@@ -55,6 +55,9 @@ type Spec struct {
 	RuntimeSource *RuntimeCreateSource       `json:"-"`
 	RuntimePins   *registrypins.RuntimeProof `json:"-"`
 
+	// BeforeCreate lets a durable caller record the server-assigned ID before a CR can exist.
+	BeforeCreate func(id string) error `json:"-"`
+
 	// Minted by CreateSandbox, rendered into the CR by BuildCR; never decoded from callers.
 	envdToken    string
 	trafficToken string

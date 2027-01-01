@@ -23,7 +23,7 @@ const (
 )
 
 func (h *Handler) ConfigureRunnerLinks(ctx context.Context, db *pgdoc.DB, enc *textcrypt.Encryptor, keys *textcrypt.BlobKeys, console, allow string) error {
-	return configureLinks(ctx, &h.runnerLinks, db, enc, keys, console, allow, runnerFlows, runnerGrants)
+	return configureLinks(ctx, &h.runnerLinks, db, enc, keys, console, allow, runnerFlows, runnerGrants, githubapp.Runners)
 }
 
 type runnerFlow struct {
@@ -188,7 +188,7 @@ func (h *Handler) runnerLinkStatus(w http.ResponseWriter, r *http.Request, proje
 // Do not hold SQL locks over GitHub. Re-read the grant revision at commit.
 func (h *Handler) runnerAuthorization(ctx context.Context, p *Project) (*githubapp.Client, runnerGrant, githubapp.RunnerOrganization, error) {
 	g := h.runnerLinks
-	if g == nil || !g.projects[p.ID] || p.Status != StatusEnabled || p.Deleting() {
+	if !g.offers(p.ID) || p.Status != StatusEnabled || p.Deleting() {
 		return nil, runnerGrant{}, githubapp.RunnerOrganization{}, runners.Refused("project is disabled or not on the runner project list", nil)
 	}
 	c, gen, err := g.app(ctx, githubapp.Runners)
@@ -237,7 +237,7 @@ func (h *Handler) resolveRunnerPlacement(ctx context.Context, project, pool stri
 // requests of the hourly quota that all pools of the installation share.
 func (h *Handler) proveRunnerGroup(ctx context.Context, project string, config runners.Config) (runners.Binding, error) {
 	var b runners.Binding
-	if h.runnerGate == nil || h.runnerLinks == nil || !h.runnerLinks.projects[project] {
+	if h.runnerGate == nil || !h.runnerLinks.offers(project) {
 		return b, runners.Refused("no qualified site, or the project is not on the runner project list", nil)
 	}
 	var c *githubapp.Client

@@ -25,6 +25,7 @@ func TestDurableJobPayloads(t *testing.T) {
 		durablejobs.ServerRebuild: &serverRebuildPayload{},
 		durablejobs.Migration:     &struct{}{},
 		durablejobs.ServerImport:  &fileLinks{},
+		durablejobs.CodingTurn:    &codingTurnPayload{},
 	} {
 		t.Run(kind, func(t *testing.T) {
 			if err := durablejobs.DecodePayload(samples[kind].Payload, dst, 0); err != nil {

@@ -20,8 +20,8 @@ export function offersBuilds(grant?: BuildsGrant, historyAvailable = false) {
   return grant?.purpose === "builds" && (grant.buildsEnabled === true || (grant.buildsEnabled === undefined && historyAvailable))
 }
 
-export function grantedRepos(grant?: BuildsGrant) {
-  if (grant?.purpose !== "builds") return []
+export function grantedRepos(grant?: BuildsGrant, purpose = "builds") {
+  if (grant?.purpose !== purpose) return []
   return (grant.installations ?? []).filter(i => Number.isSafeInteger(i.id) && i.id > 0).flatMap(i =>
     (i.repositories ?? []).filter(r => Number.isSafeInteger(r.id) && r.id > 0).map(r => ({ ...r, linkId: String(i.id), account: i.account })))
 }

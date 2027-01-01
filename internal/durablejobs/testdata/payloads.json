@@ -57,5 +57,6 @@
   "pve.server.import/v1": {"payload": {"key": "", "blob": ""}},
   "pve.migration/v1": {"payload": {}},
   "certificate.issue/v1": {"payload": {}},
-  "metal.machine/v1": {"payload": {"machineId": "machine-1", "generation": 7}}
+  "metal.machine/v1": {"payload": {"machineId": "machine-1", "generation": 7}},
+  "coding.turn/v1": {"payload": {"projectId": "project-1", "taskId": "task-1", "turn": 1}}
 }

@@ -129,6 +129,13 @@ func TestPGTemplateUpdateReplay(t *testing.T) {
 	if w := tuDo(r, "POST", "/admin/durable-jobs/"+midflight+"/replay", body, op); w.Code != http.StatusOK {
 		t.Fatalf("mid-flight replay: %d %s", w.Code, w.Body.String())
 	}
+	turn, err := jobs.Enqueue(ctx, durablejobs.CodingTurn, "task/1", []byte(`{}`), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := tuDo(r, "POST", "/admin/durable-jobs/"+turn+"/replay", body, op); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "a new message") {
+		t.Fatalf("replay of a coding task's turn: %d %s", w.Code, w.Body.String())
+	}
 	if j, _ := jobs.Get(ctx, midflight); j.State != "pending" {
 		t.Fatalf("not re-queued: %+v", j)
 	}

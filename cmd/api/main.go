@@ -383,6 +383,12 @@ func run() error {
 	if err := projectH.ConfigureRunnerLinks(ctx, pg, enc, blobKeys, cfg.Self.UIBaseURL, cfg.Server.GitHubRunnersLinkProjects); err != nil {
 		return fmt.Errorf("GitHub runners link store: %w", err)
 	}
+	if err := projectH.ConfigureCoding(ctx, pg, blobKeys, jobStore, cfg.Server.CodingProjects); err != nil {
+		return fmt.Errorf("coding tasks: %w", err)
+	}
+	if err := projectH.ConfigureCodingLinks(ctx, pg, enc, blobKeys, cfg.Self.UIBaseURL, cfg.Server.CodingProjects); err != nil {
+		return fmt.Errorf("coding tasks link store: %w", err)
+	}
 	projectH.ConfigureManagedFunctionBuildExecutor(cfg.Server.GitHubBuildExecutor)
 	// New-zone ownership is mandatory; fail startup rather than serving creates
 	// without the durable one-use proof store after an incomplete upgrade.
@@ -1462,6 +1468,20 @@ func run() error {
 			log.Warn("shutdown: power task runner did not return; its jobs resume elsewhere")
 		}
 	}()
+	codingRunner := &project.CodingRunner{Jobs: jobStore, Handler: projectH, Workers: 4, Poll: cfg.Jobs.PollInterval, Log: log}
+	if codingRunner.Enabled() {
+		codingCtx, stopCoding := context.WithCancel(ctx)
+		codingDone := make(chan struct{})
+		go func() { defer close(codingDone); codingRunner.Run(codingCtx) }()
+		defer func() {
+			stopCoding()
+			select {
+			case <-codingDone:
+			case <-time.After(cfg.Server.ShutdownGrace):
+				log.Warn("shutdown: coding runner did not return; its jobs resume elsewhere")
+			}
+		}()
+	}
 	// The ports of physical machines (docs/metal-a.md) and their joins (docs/metal-worker.md), also with the Metal routes off. A portal that looks at a restored
 	// database must not touch them: their real portal does.
 	if !cfg.Jobs.MaintenanceOff {

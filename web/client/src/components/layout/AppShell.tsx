@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query"
 import { matchRoutes, NavLink, Outlet, useLocation, useNavigate, useParams } from "react-router-dom"
 import {
-  AppWindow, Boxes, BarChart3, BookOpen, Camera, Check, ChevronsUpDown, Database, DatabaseZap, Disc3, FileClock, FolderKanban, HardDrive,
+  AppWindow, Boxes, BarChart3, BookOpen, Camera, Check, ChevronsUpDown, CodeXml, Database, DatabaseZap, Disc3, FileClock, FolderKanban, HardDrive,
   Image, KeyRound, LayoutDashboard, MapPin, LogOut, Monitor, Moon, Network, Package, Scale, Workflow,
   ExternalLink, Search as SearchIcon, Server, ServerCog, Settings, Shield, ShieldCheck, SquareFunction, SquareTerminal, Sun, UserCircle, Users, Wallet, FolderTree, Globe } from "lucide-react"
 import { useEffect, useState, type ReactNode } from "react"
@@ -50,6 +50,8 @@ type Item = {
   functions?: boolean
   isoMedia?: boolean
   vault?: boolean
+  // hidden unless the menu of /init says so: the API knows the operator's switch and the person's right.
+  codingTasks?: boolean
   // hidden unless the project may order physical servers or still rents one (lib/baremetal.ts).
   bareMetal?: boolean
   // hidden unless the site offers an app or the project has one (pages/platform/apps/apps.ts).
@@ -105,6 +107,7 @@ function navGroups(pid: string): Group[] {
         // DatabaseZap: plain Database is taken by object storage above.
         { to: `${p}/databases`, resourceType: "DATABASE_CLUSTER", label: "Databases", icon: DatabaseZap, service: "database" },
         { to: `${p}/sandboxes`, resourceType: "SANDBOX", label: "Sandboxes", icon: SquareTerminal, service: "sandbox" },
+        { to: `${p}/coding`, label: "Coding tasks", icon: CodeXml, codingTasks: true },
         { to: `${p}/functions`, resourceType: "FUNCTION", label: "Functions", icon: SquareFunction, service: "sandbox", functions: true },
         { to: `${p}/runners`, label: "GitHub runners", icon: Workflow, service: "compute", cloudFeature: "runnerPreview", waitForMenu: true },
         { to: `${p}/registry`, resourceType: "REGISTRY", label: "Container registry", icon: Package, service: "registry", waitForMenu: true },
@@ -157,6 +160,7 @@ function useNavGate(pid: string) {
   })
   const featureSet = features ? new Set(features) : undefined
   const allows = (it: Item, at?: string) => {
+    if (it.codingTasks) return init.data?.menu?.codingTasks === true
     if (it.vault) return init.isSuccess && !init.data?.menu?.hiddenServices?.includes("vault") && services.isSuccess && vaultBindings(services.data).length > 0
     if (it.bareMetal) return bareMetal.allowed
     if (it.apps) return apps.allowed
@@ -274,7 +278,7 @@ export function AppShell() {
   const detail = match?.params["*"]?.split("/")[0]
   const rowId = detail?.toLowerCase() === "new" ? undefined : detail
   // Wait for the project-wide gate before looking up a deep link. The row can then move us to its own location.
-  const waiting = item && (item.bareMetal ? gate.bareMetalPending : item.apps ? gate.appsPending : (item.service || item.feature || item.cloudFeature || item.isoMedia || item.vault) && (gate.pending || (item.cloudFeature === "runnerPreview" && gate.runnerPending) || ((item.functions || item.isoMedia || item.vault || item.resourceType === "SANDBOX") && gate.servicesPending)))
+  const waiting = item && (item.bareMetal ? gate.bareMetalPending : item.apps ? gate.appsPending : (item.service || item.feature || item.cloudFeature || item.isoMedia || item.vault || item.codingTasks) && (gate.pending || (item.cloudFeature === "runnerPreview" && gate.runnerPending) || ((item.functions || item.isoMedia || item.vault || item.resourceType === "SANDBOX") && gate.servicesPending)))
   const base = !waiting && item?.resourceType && gate.allows(item) ? match?.pathnameBase : undefined
   const { pending, selection, searchPlaces } = useLocationSwitch(pid, base, rowId, item?.resourceType)
   const at = selection?.current.location

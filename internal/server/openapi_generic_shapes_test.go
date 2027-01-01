@@ -74,6 +74,7 @@ func TestOpenAPIGenericShapes(t *testing.T) {
 		},
 		"hiddenServices":         []string{"functions"},
 		"retainedRegistryTokens": true,
+		"codingTasks":            true,
 	}
 	initMenuItemZero := map[string]any{"enabled": false, "newMenuItem": false}
 	initMenuItemFilled := map[string]any{

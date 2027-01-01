@@ -914,6 +914,18 @@ still counts against the project's number of sandboxes, unless it is deleted. Th
 (the machine is short of disk or memory, or shuts down) ends the same way with a general reason; the kubelet's own words
 are in the portal's log line `sandbox: ended before its time`.
 
+#### Coding task runs
+
+Each [coding task turn](api.md#coding-tasks) uses a fresh sandbox from a built-in provider template, not a project
+template with the same name. Enable coding tasks for the project, install the required template on its sandbox location,
+and allow room for up to 2 vCPUs and 4 GiB per turn. Lower provider limits reduce the size or run time. Each start uses
+the provider's [sandbox startup budget](sandbox-startup-build-budgets.md), separate from the runtime limit. After readiness,
+the sandbox needs five extra minutes for setup and cleanup; the requested run time is reduced if needed to fit the
+provider's timeout.
+A turn uses the normal sandbox quota and meter, with no separate platform charge. Model use requires an API key from the
+model vendor and is billed by that vendor. There is no public ingress. The sandbox is deleted after the turn; a follow-up
+starts from the same repository commit and the last saved change.
+
 ### 3.4 Suspension (D9)
 
 Create, `EXEC` and `SET_TIMEOUT` pass `refuseNewUsage` (`cloudAction`'s allow-list from #84 refuses `EXEC`,

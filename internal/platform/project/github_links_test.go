@@ -21,9 +21,16 @@ func TestGitHubProjectDisabled(t *testing.T) {
 	if err := h.ConfigureGitHubLinks(t.Context(), nil, nil, nil, "", ""); err != nil {
 		t.Fatal(err)
 	}
+	if err := h.ConfigureCodingLinks(t.Context(), nil, nil, nil, "", ""); err != nil || h.codingLinks != nil {
+		t.Fatal("coding links enabled by default", err)
+	}
 	r := chi.NewRouter()
 	h.Routes(r)
-	for _, tc := range [][2]string{{"GET", "/project/p/github?purpose=builds"}, {"GET", "/project/p/github/branches?linkId=1&repositoryId=2"}, {"POST", "/project/p/github/connect"}, {"POST", "/github/callback"}} {
+	for _, tc := range [][2]string{
+		{"GET", "/project/p/github?purpose=builds"}, {"GET", "/project/p/github/branches?linkId=1&repositoryId=2"},
+		{"GET", "/project/p/github?purpose=agents"}, {"GET", "/project/p/github/branches?purpose=agents&linkId=1&repositoryId=2"},
+		{"POST", "/project/p/github/connect"}, {"POST", "/github/callback"},
+	} {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(tc[0], tc[1], nil))
 		if w.Code != 404 || w.Header().Get("Cache-Control") != "no-store" {
@@ -58,11 +65,11 @@ func TestGitHubProjectFlowAndEnvelope(t *testing.T) {
 	if f.matches("one", "exchange", now) {
 		t.Fatal("exchange claim reused")
 	}
-	g := gitHubLinks{}
+	g := gitHubLinks{prefix: "github/builds/v1"}
 	g.keys, _ = textcrypt.NewBlobKeys("fixture", map[string]string{"fixture": strings.Repeat("x", 32)})
 	scope := githubapp.LinkScope{Subject: "s", Project: "p", Generation: "g"}
 	sel := githubapp.Selection{UserID: 42, Installations: []githubapp.Installation{{ID: 2, Account: "private-org", Repositories: []githubapp.Repository{{ID: 3, FullName: "private-org/repo"}}}}}
-	aad := ghAAD("choices", scope, f.Digest)
+	aad := g.aad("choices", scope, f.Digest)
 	seal, e := g.seal(sel, aad)
 	if e != nil {
 		t.Fatal(e)
@@ -71,7 +78,7 @@ func TestGitHubProjectFlowAndEnvelope(t *testing.T) {
 	if bytes.Contains(j, []byte("private-org")) {
 		t.Fatal("cleartext")
 	}
-	for _, bad := range [][]byte{ghAAD("grant", scope, f.Digest), ghAAD("choices", scope, "different"), ghAAD("choices", githubapp.LinkScope{Subject: "other", Project: "p", Generation: "g"}, f.Digest)} {
+	for _, bad := range [][]byte{g.aad("grant", scope, f.Digest), g.aad("choices", scope, "different"), g.aad("choices", githubapp.LinkScope{Subject: "other", Project: "p", Generation: "g"}, f.Digest)} {
 		if _, e := g.open(seal, bad); e == nil {
 			t.Fatal("accepted swapped snapshot")
 		}
@@ -140,7 +147,7 @@ func TestRunnerLinkIsolated(t *testing.T) {
 			t.Fatal("accepted transplanted evidence")
 		}
 	}
-	if _, e := k.Open(kid, blob, ghAAD("grant", githubapp.LinkScope{Project: "p", Subject: "linker", Generation: "g"}, "")); e == nil {
+	if _, e := k.Open(kid, blob, (&gitHubLinks{prefix: "github/builds/v1"}).aad("grant", githubapp.LinkScope{Project: "p", Subject: "linker", Generation: "g"}, "")); e == nil {
 		t.Fatal("evidence accepted for builds")
 	}
 }

@@ -2750,6 +2750,104 @@ name: `200` with `data.branches`, an array of names. Both parameters are require
 it. It answers `404` where builds are off for the project, `400` for a repository outside the project's selection, before
 GitHub is asked, and `502` when GitHub does not give the list or the repository has too many branches.
 
+<a id="coding-tasks"></a>
+
+Coding tasks: where the operator [has switched them on](configuration.md#coding-tasks) for the project, an agent
+works on a repository of the customer in a disposable sandbox. Everywhere else each route answers `404`. `GET /api/v1/init/{projectId}` has
+`menu.codingTasks: true` when the caller can start one: coding tasks are on, the caller has `project:cloud_resource:manage`, and
+the project has a live sandbox provider. Every route, a read too, needs that permission and a person: a session or a personal
+access token. Project tokens, service accounts and SigV4 are refused. Answers carry `Cache-Control: no-store`, and an unknown
+field in a body is a `400`; the stop and the two deletes take no body. The lists take `limit` and `offset`. Base:
+`/api/v1/project/{id}/coding`.
+
+| Route | Body and answer |
+|---|---|
+| `GET /options` | `agents` (`id`, `title`, `keyKinds`, `modelRequired`), `keyKinds` (`id`, `title`, `help`), `places` (live sandbox providers: `serviceId`, `name`, `agents`), `repositories` (the connected ones: `id`, `fullName`, `defaultBranch`, `private`), `cpu`, `memoryGiB`, `minutes` (`min`, `max`, `default`) |
+| `GET /keys`, `POST /keys` | `{name, kind, value}` saves an API key of a model vendor, at most 20 for a project. Answers have `id`, `name`, `kind` and `createdAt`, never the value. A sign-in token (`sk-ant-oat…`) is a `400`: make an API key at the vendor |
+| `DELETE /keys/{key}` | Deletes it here. A run that has begun keeps it until it ends, so end the key at the vendor too |
+| `GET /tasks` | The tasks, newest first, without `base` and `messages` |
+| `POST /tasks` | `{serviceId?, repositoryId, branch, agent, model?, keyId, minutes?, text}` and a required `Idempotency-Key` header; answers the task |
+| `GET /tasks/{task}` | The task with `base` (absent until the first turn has read it) and `messages` (`turn`, `from`: `person` or `agent`, `text`, `at`) |
+| `POST /tasks/{task}/messages` | `{turn, text, keyId?}` starts the next turn. `409` when `turn` is not the present one, while the agent works, or while the last sandbox is still being removed |
+| `POST /tasks/{task}/stop` | Stops the turn, a queued one at once. Repeating it changes nothing |
+| `GET /tasks/{task}/change` | The saved `turn`, `digest`, `base` commit, complete `patch`, `files` (`path`, `status`, `added`, `deleted`), `warnings` (`code`, `path`, `line`), `canPublish` and `why`. `404` before a change is saved. Send `Accept-Encoding: gzip` for compression. |
+| `POST /tasks/{task}/draft` | `{digest, title}` publishes the reviewed change and returns the task with `pull` (`number`, `url`, `branch`). The title is also the commit message: one nonblank line of 1 to 200 characters, no control characters. |
+| `DELETE /tasks/{task}` | Deletes the task and its texts. While a turn or its sandbox is left it asks for the stop, which the audit log has as `CODING_TASK_STOP`, and answers `409`: delete again in a moment |
+
+A task is `queued`, `starting`, `working` or `saving`, and then `ready`, `failed`, `stopped` or `published`; `reason` is
+the code of why a turn failed or was stopped. A `published` task takes no message (`409`). `text` is 1 to 32768 bytes of
+UTF-8 and `minutes` 10 to 60 (30 when absent). `serviceId` is needed only when several places offer the agent. For
+`opencode` the `model` is `provider/model`, and the provider must be the kind of the key. A project has at most 50 tasks
+and 2 unfinished turns; one more is a `409`. A suspended project cannot start a turn or save a key, but its tasks and keys
+can still be read and deleted. Each turn orders a new sandbox: where the operator has closed `sandbox` under
+[New resources](#new-resources), a start and a message are a `403`, and what is there can still be read, stopped and deleted. The same `Idempotency-Key` with the same body answers the task of the first request and
+`Idempotency-Replayed: true` for as long as the task exists; with another body it is a `409`.
+
+**Review and publish.** The patch is a UTF-8 Git diff (up to 4 MiB and 200 files) against the task's fixed base. A failed
+or stopped turn can leave the previous change in place. Check `change.turn`, not just the task's turn. Warnings flag a
+possible `credential`, a `hidden` character or a `workflow` file; `more` means the list stopped after 100. Line numbers
+refer to the new file; zero means the file itself. Warnings are not a guarantee that the patch is safe. When
+`canPublish` is false, `why` is `empty`, `workflow`, `running`, `published` or `suspended`. Save the patch locally if
+it touches `.github/workflows`: the portal cannot publish it. `canPublish` does not contact GitHub. If a base file
+exceeds 4 MiB or the portal cannot read the full directory listing within its limits, the draft returns `409`.
+Download the patch from `GET /tasks/{task}/change` instead.
+
+Submit only the digest from the review, not the patch. A different change returns `409`: read it again. A push to
+`proxcloud/{task}` can trigger CI. Nothing is merged. If the base branch has moved, `pull.baseMoved` is true and the
+commit still uses the reviewed base. Where GitHub does not offer drafts, `pull.number` is zero and `pull.url` compares
+the new branch to the base. Otherwise the URL opens the draft.
+
+Closing the browser does not cancel publication. While `publishing` is true, messages and deletion return `409`.
+Retry the same digest and title after a lost reply, a `409` saying publication is in progress or a `503` (respect
+`Retry-After`). A different title returns `409` with the saved title in `errors.details.title`. If a retry after 15
+minutes confirms a definitive refusal, such as a lost repository connection or a file over the size limit, you can
+send a message or delete the task again. A taken branch name or a temporary error does not release it.
+
+Example in Bash with `curl`, `jq` and a full-scope personal access token in `TOKEN`. Set `API` to the API origin and
+`PROJECT` to the project ID. Use a connected repository with a `main` branch and a saved vendor API key. From
+`GET /options` choose a `SERVICE`, `REPOSITORY` ID and `AGENT` ID with `modelRequired: false`; from `GET /keys` choose
+a compatible `KEY` ID. Reuse `START` and the same body if the start needs a retry.
+
+```bash
+set -euo pipefail
+base="$API/api/v1/project/$PROJECT/coding"
+api() {
+  printf 'Authorization: Bearer %s\n' "$TOKEN" |
+    curl --fail-with-body -sS --compressed -H @- -H 'Content-Type: application/json' "$@"
+}
+api "$base/options" | jq .data
+api "$base/keys" | jq .data
+START=$(uuidgen)
+request=$(jq -n --arg service "$SERVICE" --argjson repo "$REPOSITORY" --arg agent "$AGENT" --arg key "$KEY" \
+  '{serviceId:$service, repositoryId:$repo, branch:"main", agent:$agent, keyId:$key,
+    text:"Add a short usage example to README.md"}')
+id=$(api -H "Idempotency-Key: $START" -d "$request" "$base/tasks" | jq -er .data.id)
+task="$base/tasks/$id"
+while :; do
+  state=$(api "$task" | jq -er .data.state)
+  case "$state" in queued|starting|working|saving) sleep 4 ;; *) break ;; esac
+done
+review=$(api "$task/change")
+printf '%s' "$review" | jq '.data | {turn,base,files,warnings,canPublish,why}'
+printf '%s' "$review" | jq -j .data.patch | less
+digest=$(printf '%s' "$review" | jq -er '.data | select(.canPublish) | .digest')
+read -r -p 'Publish this change on GitHub? Type yes: ' approval
+if [[ $approval == yes ]]; then
+  draft=$(jq -n --arg digest "$digest" '{digest:$digest,title:"Add a usage example"}')
+  api -d "$draft" "$task/draft" | jq .data.pull
+fi
+```
+
+For projects offered [coding task repository linking](github-app-registration.md#offer-repository-selection-for-coding-tasks),
+`POST /api/v1/project/{id}/github/connect` accepts `{"purpose":"agents","installed":true}`. Omit `installed` to start
+installation instead of connecting an existing installation. `POST /api/v1/github/callback` selects the purpose from the
+signed `state`: `{code,state}` returns `data.installations` and `{state,repositoryIds}` replaces the selection and returns
+`data.saved: true`. Both responses include `data.projectId` and `data.purpose: "agents"`. Read the saved selection at
+`GET /api/v1/project/{id}/github?purpose=agents` (`data.purpose` and `data.installations`), and list its branches at
+`GET /api/v1/project/{id}/github/branches?purpose=agents&linkId=<installation id>&repositoryId=<repository id>`.
+All four operations require a signed-in customer session with `project:cloud_resource:manage`; API tokens, service
+accounts and SigV4 cannot call them. They return `404` where agents linking is off. Builds and runners grants are separate.
+
 `sandbox-proxy` calls two routes with the provider's function wake token (`secret.functionWakeToken`, a bearer;
 no user credential): `POST /api/v1/internal/functions/{functionID}/wake` (`200 {functionID, instances}`, `401`,
 `404`, `403`, `409`, `429`, `503`) and `POST /api/v1/internal/functions/activity` (`{ids, every, replica,
@@ -3874,7 +3972,7 @@ changes in the audit log. An invalid body or a product of another provider retur
 | Proxmox | `compute`, `volume`, `load-balancer`, `server-import`, `server-media`, `load-balancer-http` | `server-import` sets `config.migration.customerFiles` (default `false`) and requires `compute` for new servers. `server-media` is off by default and [has its own qualification checks](customer-iso.md). `load-balancer-http` is a separate opt-in for tenant rules and cookie sessions. Cluster workers, volumes and balancers requested by a cluster continue. |
 | Kubernetes | `kubernetes`, `kubernetes-gpu` | `kubernetes` stops new clusters only. `kubernetes-gpu` stops new GPU groups and increases to their node count or autoscaling maximum. Scaling within that maximum and upgrades still work. Neither switch installs GPU support. |
 | Databases | `database` | A restore from a backup is allowed. |
-| Sandbox | `sandbox`, `functions` | Separate switches. A function can still deploy, wake and scale. |
+| Sandbox | `sandbox`, `functions` | Separate switches. A function can still deploy, wake and scale. `sandbox` stops new turns of [coding tasks](#coding-tasks) too. |
 | Ceph S3 or RustFS | `object-store` | Only new buckets are refused. |
 | TrueNAS | `shares` | Existing shares stay usable. |
 | PowerDNS or hosted DNS | `dns` | Existing zones keep working, including record edits and token changes. |

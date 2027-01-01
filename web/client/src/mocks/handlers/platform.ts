@@ -60,6 +60,8 @@ on("PUT /project/:pid/organization", () => ({ data: {} }))
 on("POST /project/:pid/billing/:bpId", () => ({ data: {} }))
 on("GET /project/:pid/service", ({ params }) => ({
   data: [
+    // __mockCodingServices: a spec's sandbox providers behind the locations of __mockCodingPlaces (./coding.ts).
+    ...((globalThis as { __mockCodingServices?: unknown[] }).__mockCodingServices ?? []),
     // firewallEnforced: what the services sync last read of the site's firewall (a spec turns it off with
     // __mockFirewallNotEnforcing).
     {
@@ -75,7 +77,8 @@ on("GET /project/:pid/service", ({ params }) => ({
     },
     {
       id: "svc-sandbox-1", name: "ProxCloud Sandboxes", type: "CLOUD", status: "ACTIVE", sandboxE2B: true,
-      sandboxTemplates: [{ name: "base", image: "registry.example.com/approved/base@sha256:" + "a".repeat(64), cpu: 2, memoryGiB: 2 }],
+      sandboxTemplates: [{ name: "base", image: "registry.example.com/approved/base@sha256:" + "a".repeat(64), cpu: 2, memoryGiB: 2 },
+        ...["claude", "codex", "opencode"].map((name) => ({ name, image: `registry.example.com/approved/${name}@sha256:` + "a".repeat(64), cpu: 1, memoryGiB: 2 }))],
       sandboxLimits: { maxCpu: 8, maxMemoryGiB: 28, egressMbps: 100, maxTimeoutSeconds: 86400 },
       sandboxGpuModels: ["nvidia-a10"],
       // The gate of the Functions page and its menu entry: only prj-aurora previews a location that runs functions.
@@ -226,6 +229,7 @@ on("GET /init/:pid", ({ params }) => ({
     },
     menu: {
       ...uiMenu.menu,
+      codingTasks: !(globalThis as { __mockCodingOff?: boolean }).__mockCodingOff,
       items: {
         ...uiMenu.menu.items,
         ...(params.pid === "prj-staging" ? {

@@ -39,7 +39,7 @@ func (s *buildSource) pauseUnavailableInstallation(link string) bool {
 // same head: a newer head on the same grant does not restore authority.
 func (h *Handler) dropBuildInstallation(ctx context.Context, project, observed string, installation int64) error {
 	return h.withBuildApp(ctx, project, "", func(tc context.Context, step ghStep) error {
-		store := step.g.db.C(ghGrants)
+		store := step.g.db.C(step.g.grants)
 		var row ghGrant
 		ok, err := store.GetForUpdate(tc, project, &row)
 		if err != nil || !ok || row.Generation != step.scope.Generation {
@@ -47,7 +47,7 @@ func (h *Handler) dropBuildInstallation(ctx context.Context, project, observed s
 		}
 		scope := step.scope
 		scope.Subject = row.LinkedBy
-		aad := ghAAD("grant", scope, "")
+		aad := step.g.aad("grant", scope, "")
 		sel, err := step.g.open(row.Choices, aad)
 		if err != nil {
 			return err
