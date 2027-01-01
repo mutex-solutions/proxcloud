@@ -41,6 +41,14 @@ type buildBase struct {
 	ParentTemplateID string
 }
 
+func (b *buildBase) render(steps []sandbox.BuildStep) (*sandbox.BuildResult, error) {
+	workdir := ""
+	if b.Parent != nil {
+		workdir = b.Parent.Workdir
+	}
+	return sandbox.RenderDockerfile(b.Ref, workdir, steps)
+}
+
 const dockerHubAuthKey = "https://index.docker.io/v1/"
 
 var (

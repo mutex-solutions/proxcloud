@@ -1073,7 +1073,7 @@ func (h *Handler) e2bTemplateBuild(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 	}
-	res, err := sandbox.RenderDockerfile(base.Ref, b.Steps)
+	res, err := base.render(b.Steps)
 	if err != nil {
 		e2bErr(w, http.StatusBadRequest, err.Error())
 		return

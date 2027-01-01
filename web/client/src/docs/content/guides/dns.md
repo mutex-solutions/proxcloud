@@ -46,7 +46,9 @@ Choose **Records** on a zone. Seeing them needs the permission to read the proje
 
 - **Name**: `www` for `www.example.org`, or `@` for the zone itself. The full name works too, with or without the final dot.
 - **Type**: A, AAAA, CAA, CNAME, MX, NS, PTR, SRV or TXT.
-- **Content**: one record per line. Saving replaces all records of that name and type. Text records are quoted for you.
+- **Content**: one record per line. Saving replaces all records of that name and type.
+- **TXT**: unquoted text is stored literally, including backslashes. Use `v=DKIM1; k=rsa` as plain text, or put zone-file text with escapes in quotes, such as `"v=DKIM1\; k=rsa"`. An unquoted `\;` stores both characters.
+- **MX**: use `0 .` as the only MX value at a name that does not accept mail (RFC 7505).
 
 When something else in the project needs a record in your zone, such as a certificate, the portal writes it, and your changes keep it. The list marks such values with what needs them, and after a save or a delete the page names those that stayed:
 

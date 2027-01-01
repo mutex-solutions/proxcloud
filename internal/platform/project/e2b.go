@@ -117,6 +117,9 @@ func e2bError(err error) (int, string) {
 	if errors.Is(err, errBuildPinState) {
 		return http.StatusConflict, "template operation is active, held or requires operator recovery"
 	}
+	if errors.Is(err, sandbox.ErrBadBuild) {
+		return http.StatusBadRequest, strings.TrimPrefix(err.Error(), sandbox.ErrBadBuild.Error()+": ")
+	}
 	var se e2bStatusErr
 	if errors.As(err, &se) {
 		return se.code, se.msg

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -77,12 +78,30 @@ func Canonical(typ, content string) string {
 		if a, err := netip.ParseAddr(content); err == nil {
 			return a.String()
 		}
-	case len(f) == 1 && (typ == "CNAME" || typ == "NS" || typ == "PTR"), len(f) == 2 && typ == "MX", len(f) == 4 && typ == "SRV":
+	case len(f) == 2 && typ == "MX":
+		if preference, err := strconv.ParseUint(f[0], 10, 16); err == nil {
+			f[0] = strconv.FormatUint(preference, 10)
+		}
+		f[1] = host(f[1])
+	case len(f) == 1 && (typ == "CNAME" || typ == "NS" || typ == "PTR"), len(f) == 4 && typ == "SRV":
 		f[len(f)-1] = host(f[len(f)-1])
 	case typ == "CAA" && len(f) >= 3:
 		return f[0] + " " + strings.ToLower(f[1]) + ` "` + text(strings.Join(f[2:], " ")) + `"`
 	}
 	return strings.Join(f, " ")
+}
+
+// CheckNullMX enforces RFC 7505 on the entire set that will be written.
+func (s RRSet) CheckNullMX() error {
+	if s.Type == "MX" {
+		for _, r := range s.Records {
+			f := strings.Fields(Canonical(s.Type, r.Content))
+			if len(f) == 2 && f[1] == "." && (f[0] != "0" || len(s.Records) != 1) {
+				return zonef("a null MX record must be the only MX record at its name and have preference 0")
+			}
+		}
+	}
+	return nil
 }
 
 // Content writes a value in the form of Canonical as the content of a record.

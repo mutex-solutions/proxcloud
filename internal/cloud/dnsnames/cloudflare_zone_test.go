@@ -179,6 +179,52 @@ func TestCloudflareEditor(t *testing.T) {
 	}
 }
 
+func TestCloudflareEditorTXTBackslashes(t *testing.T) {
+	_, z := atCloudflare(t)
+	for input, want := range map[string]string{
+		`path=C:\Data\Reports`: `path=C:\Data\Reports`,
+		`ends\`:                `ends\`,
+		`v=DKIM1\; k=rsa`:      `v=DKIM1\; k=rsa`,
+		`"v=DKIM1\; k=rsa"`:    `v=DKIM1; k=rsa`,
+	} {
+		if err := z.SetRecord(t.Context(), "text", "TXT", 60, []string{input}, nil); err != nil {
+			t.Fatal(err)
+		}
+		sets, err := z.Records(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		txt, _ := powerdns.Find(sets, "text.example.org.", "TXT")
+		if got := values(txt); !slices.Equal(got, []string{want}) {
+			t.Errorf("SetRecord(%q) stored %q, want %q", input, got, want)
+		}
+	}
+}
+
+func TestCloudflareEditorNullMX(t *testing.T) {
+	s, z := atCloudflare(t)
+	before := s.Dump("z1")
+	for _, input := range [][]string{{"10 ."}, {"0 .", "10 mx.example.net."}} {
+		if err := z.SetRecord(t.Context(), "@", "MX", 60, input, nil); !errors.Is(err, powerdns.ErrZone) {
+			t.Errorf("SetRecord(%q) = %v, want a refusal", input, err)
+		}
+		if got := s.Dump("z1"); got != before {
+			t.Fatal("refused edit changed the zone")
+		}
+	}
+	if err := z.SetRecord(t.Context(), "@", "MX", 60, []string{"00 ."}, nil); err != nil {
+		t.Fatal(err)
+	}
+	sets, err := z.Records(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mx, _ := powerdns.Find(sets, "example.org.", "MX")
+	if got := values(mx); !slices.Equal(got, []string{"0 ."}) {
+		t.Errorf("MX = %q, want [\"0 .\"]", got)
+	}
+}
+
 // What the portal may conclude from an answer: a refused token, an outage and a zone that was disconnected are three things.
 func TestCloudflareAnswers(t *testing.T) {
 	s, z := atCloudflare(t)

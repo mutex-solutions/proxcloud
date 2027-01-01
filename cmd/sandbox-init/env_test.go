@@ -4,11 +4,46 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestSandboxWorkdir(t *testing.T) {
+	t.Chdir(t.TempDir())
+	imageDir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const home = "/home/user"
+	existing := t.TempDir()
+	file := filepath.Join(existing, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for input, want := range map[string]string{
+		"": home, existing: existing, "app": imageDir, ".": imageDir,
+		existing + "/$APP": imageDir, // an older build saved the variable unexpanded
+		file:               imageDir,
+	} {
+		if got, err := sandboxWorkdir(input, home); err != nil || got != want {
+			t.Errorf("sandboxWorkdir(%q) = %q, %v; want %q", input, got, err, want)
+		}
+	}
+}
+
+func TestReadyCheckStartFailureLeavesSandboxUnready(t *testing.T) {
+	defer func(path string) { readyPath = path }(readyPath)
+	readyPath = filepath.Join(t.TempDir(), "ready")
+	loop := exec.Command("/bin/true")
+	loop.Dir = readyPath // does not exist, so Start fails
+	if pid, err := startReadyCheck(loop); err == nil || pid != 0 || readyCheck(readyPath) == 0 {
+		t.Fatalf("failed ready check: pid %d, err %v, probe code %d", pid, err, readyCheck(readyPath))
+	}
+}
 
 func TestLargeEnvAndIDPropagation(t *testing.T) {
 	// Exercise init payload, start/ready userCmd and actual Linux exec with image ENV

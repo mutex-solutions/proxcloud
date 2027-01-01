@@ -404,7 +404,10 @@ func checkValue(typ, v string) error {
 	case "CNAME", "PTR":
 		ok = len(f) == 1 && hostName.MatchString(v)
 	case "MX":
-		ok = len(f) == 2 && numbers(1, 65535) && hostName.MatchString(f[1])
+		if len(f) == 2 {
+			preference, err := strconv.ParseUint(f[0], 10, 16)
+			ok = err == nil && (hostName.MatchString(f[1]) || preference == 0 && f[1] == ".")
+		}
 	case "SRV":
 		ok = len(f) == 4 && numbers(3, 65535) && (f[3] == "." || hostName.MatchString(f[3]))
 	case "CAA":

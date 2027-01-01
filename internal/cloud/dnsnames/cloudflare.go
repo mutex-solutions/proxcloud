@@ -424,6 +424,9 @@ func (z CloudflareZone) write(ctx context.Context, live, sets []powerdns.RRSet) 
 	var posted []post // of batch.Posts
 	out := make([]powerdns.RRSet, len(sets))
 	for i, s := range sets {
+		if err := s.CheckNullMX(); err != nil {
+			return nil, err
+		}
 		s.Records = slices.Clone(s.Records)
 		out[i] = s
 		recs, seen := names[s.Name]

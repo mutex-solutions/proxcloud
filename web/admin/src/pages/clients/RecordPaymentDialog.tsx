@@ -101,7 +101,7 @@ function RecordPaymentForm({ bill, onClose }: { bill: RecordPaymentBill; onClose
             id="rp-amount"
             type="number"
             min="0"
-            step="0.01"
+            step="any"
             required
             value={shownAmount}
             placeholder={overview.isLoading ? "Loading…" : "0.00"}

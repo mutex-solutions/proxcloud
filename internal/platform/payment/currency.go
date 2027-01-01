@@ -78,7 +78,9 @@ func StripeMajorAmount(units int64, currency string) decimal.Decimal {
 // stripeWireExponent is the power of ten between a major unit and Stripe's integer for the currency.
 func stripeWireExponent(currency string) int32 {
 	c := currencyCode(currency)
-	if stripeTwoDecimalWire[c] {
+	// Keep the existing conversion for the four-decimal accounting units.
+	// Their extra precision is only for manual receipts, not card payments.
+	if stripeTwoDecimalWire[c] || c == "CLF" || c == "UYW" {
 		return 2
 	}
 	return MinorUnitExponent(c)

@@ -19,7 +19,7 @@ func TestIndependentBuildResources(t *testing.T) {
 	if err != nil || r.CPU != 3 || r.MemoryGiB != 12 || r.DiskGiB != 45 {
 		t.Fatal(r, err)
 	}
-	res, _ := RenderDockerfile("python:3.12", nil)
+	res, _ := RenderDockerfile("python:3.12", "", nil)
 	_, p := BuildObjects(cfg, BuildRequest{BuildID: "b1", Result: res})
 	k := firstInitContainer(p, "kaniko")
 	if digStr(k, "resources", "requests", "cpu") != "3" || digStr(k, "resources", "requests", "memory") != "12Gi" || digStr(k, "resources", "limits", "ephemeral-storage") != "45Gi" {

@@ -358,7 +358,7 @@
    },
    "EnvVars": {
     "additionalProperties": {
-     "description": "Environment variables for the sandbox",
+     "description": "Sandbox environment values are literal, including dollar signs.",
      "type": "string"
     }
    },
@@ -3884,7 +3884,7 @@
   },
   "/v2/templates/{templateID}/builds/{buildID}": {
    "post": {
-    "description": "Start the build\n\nProxCloud: steps RUN, COPY, ENV, WORKDIR, USER; `fromImageRegistry` types registry and gcp (aws \u2192 400: use type registry with an ECR token); no layer cache between builds; 30 min per build, 2 at once per project; passes the usage checks of the sandbox create.",
+    "description": "Start the build\n\nProxCloud: steps RUN, COPY, ENV, WORKDIR, USER; `fromImageRegistry` types registry and gcp (aws \u2192 400: use type registry with an ECR token); no layer cache between builds; 30 min per build, 2 at once per project; passes the usage checks of the sandbox create. WORKDIR expands build environment variables. A first relative path without variables requires a known parent template directory; otherwise the request returns 400.",
     "parameters": [
      {
       "$ref": "#/components/parameters/templateID"

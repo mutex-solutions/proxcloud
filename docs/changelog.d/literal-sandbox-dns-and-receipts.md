@@ -1,0 +1,7 @@
+### Fixed
+
+- Sandbox start and ready commands use the final working directory after relative `WORKDIR` steps, including paths with build environment variables. A first relative path without variables requires a known parent template directory. Older templates and paused sandboxes with a saved relative path, or a saved absolute path that does not exist, such as `/srv/$APP` with the variable unexpanded, use the image's starting directory. A ready check that cannot start no longer reports success: a sandbox whose user may not enter the working directory and that has a ready command now fails to start or resume, so give that user access to the directory.
+- Sandbox environment values, start and ready commands, and native command arguments no longer lose or expand dollar signs in Kubernetes. Snapshot templates preserve the command text without escaping it twice. Recreate existing sandboxes to apply the environment fix.
+- A template build from the console or the API with an invalid user in a step answers `400` with the step and the reason instead of `500`.
+- Unquoted DNS TXT values keep literal backslashes. To use zone-file escapes, quote the input; for plain DKIM text, enter `;` rather than `\;`. The DNS editor also accepts `0 .` as the sole MX record at a name that does not receive mail.
+- Manual payments in CLF and UYW retain all four receipt decimals. Invoice, card charge and account-credit precision are unchanged.

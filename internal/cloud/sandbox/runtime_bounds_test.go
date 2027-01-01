@@ -9,7 +9,7 @@ import (
 )
 
 func TestBuilderOneGiBDiskRequestsNeverExceedLimits(t *testing.T) {
-	result, _ := RenderDockerfile("python:3.12", nil)
+	result, _ := RenderDockerfile("python:3.12", "", nil)
 	for _, cfg := range []Config{{}, {Build: BuildConfig{MaxDiskGiB: 1}}} {
 		_, pod := BuildObjects(cfg, BuildRequest{Result: result, DiskGiB: 1})
 		for _, key := range []string{"initContainers", "containers"} {
