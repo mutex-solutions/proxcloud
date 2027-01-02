@@ -186,6 +186,17 @@ Proxmox is a trademark of Proxmox Server Solutions GmbH. ProxCloud is an indepen
 If ProxCloud is useful to you, **star the repository**, and **watch its releases** (Watch → Custom → Releases)
 to hear when a new version ships.
 
+## Sponsors
+
+ProxCloud is free and open source. If it helps you or your company, you can [sponsor its development on GitHub](https://github.com/sponsors/hiento09).
+Sponsorships support development time, test hardware, bug fixes and documentation.
+
+With a monthly tier of $25 your name is listed here, and with $100 your logo, for as long as the sponsorship is active.
+
+<!-- Add sponsors here: logos ($100 a month) first, then names ($25 a month). Remove an entry when its sponsorship ends. -->
+
+*No sponsors listed yet. [Be the first](https://github.com/sponsors/hiento09).*
+
 ## License
 
 [Apache-2.0](LICENSE)
