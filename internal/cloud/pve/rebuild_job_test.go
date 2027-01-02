@@ -56,6 +56,9 @@ type rebuildSite struct {
 	noStart    string // starts have no effect: "task fails", "refused", or "no effect" for a task that ends well
 	bios       string // the image's firmware
 	starting   bool   // a power task visible before the QEMU process
+	hidden     bool   // the donor is in no pool, so the token does not see it
+	lostLog    bool   // the node lost the logs of its tasks
+	cloning    bool   // a clone of the image runs
 
 	imageDisk    string
 	storageDefs  []StorageDef
@@ -171,7 +174,7 @@ func (f *rebuildSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !f.gone {
 			rows = append(rows, map[string]any{"vmid": 101, "type": "qemu", "pool": "tp-p1", "node": f.node, "name": "web"})
 		}
-		if f.donor != nil {
+		if f.donor != nil && !f.hidden {
 			rows = append(rows, map[string]any{"vmid": f.donorID, "type": "qemu", "pool": "tp-p1", "node": f.donorNode, "name": f.donor.Str("name")})
 		}
 		say(rows)
@@ -206,11 +209,17 @@ func (f *rebuildSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if f.release != nil {
 			rows = append(rows, NodeTask{ID: fmt.Sprintf("%d-scsi0>101-scsi0", f.donorID), Type: "qmmove"})
 		}
+		if f.cloning {
+			rows = append(rows, NodeTask{ID: "9000", Type: "qmclone"})
+		}
 		if f.noTaskList {
 			say(nil)
 			return
 		}
 		say(rows)
+	case strings.Contains(p, "/tasks/UPID") && f.lostLog:
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"data":null,"errors":{"upid":"no such task"}}`)
 	case strings.Contains(p, "/tasks/UPID"):
 		name := strings.ReplaceAll(strings.Split(p, ":")[5], "=", ":")
 		if name == "resize" && f.pollLost > 0 {
@@ -247,6 +256,11 @@ func (f *rebuildSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.donorNode = f.node
 			f.donor = VMConfig{"name": r.Form.Get("name"), "digest": "original", "sata0": fmt.Sprintf("store:vm-%d-disk-0,size=4G", f.donorID), "scsi0": "store:vm-0-disk-9,size=1G", "boot": "order=sata0"}
 		})
+	case f.donor != nil && f.hidden && strings.HasPrefix(p, donor):
+		fail(http.StatusForbidden, "Permission check failed (/vms/200, VM.Audit)")
+	case f.donor != nil && f.donor.Str("lock") != "" && p == donor && r.Method == http.MethodDelete:
+		f.t.Error("a locked donor was sent a destroy, which Proxmox refuses")
+		fail(http.StatusInternalServerError, "VM is locked ("+f.donor.Str("lock")+")")
 	case f.donor != nil && p == donor+"/config" && r.Method == http.MethodGet:
 		say(f.donor)
 	case f.donor != nil && p == donor+"/config":

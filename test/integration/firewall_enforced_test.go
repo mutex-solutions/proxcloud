@@ -80,6 +80,10 @@ func (f *fwSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		write(map[string]any{"enable": f.datacenter, "policy_in": "DROP"})
 	case isNodeOptions:
 		write(map[string]any{"nftables": f.nftables[node]})
+	case strings.HasPrefix(path, "/nodes/") && strings.HasSuffix(path, "/time"):
+		write(map[string]any{"time": 1798761600, "localtime": 1798786800})
+	case strings.HasPrefix(path, "/nodes/") && strings.HasSuffix(path, "/syslog"): // the documented roles have no Sys.Syslog
+		w.WriteHeader(http.StatusForbidden)
 	case path == "/nodes":
 		write([]any{map[string]any{"node": "n1", "status": "online"}, map[string]any{"node": "n2", "status": "online"}})
 	case path == "/cluster/firewall/rules", path == "/cluster/firewall/groups/foreign":

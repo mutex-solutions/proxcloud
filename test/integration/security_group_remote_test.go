@@ -125,6 +125,8 @@ func (f *rgPVE) service(t *testing.T) *pve.Service {
 			write(w, out)
 		case len(seg) == 5 && seg[4] == "config" && get: // an attach reads the tags here: a gateway takes a group on its public card only
 			write(w, map[string]any{"name": "vm" + seg[3]})
+		case p == "/nodes/pve1/tasks" && get: // no clone runs
+			write(w, []any{})
 		case len(seg) == 6 && seg[4] == "status" && get:
 			write(w, map[string]any{"status": "running", "name": "vm" + seg[3]})
 		default:

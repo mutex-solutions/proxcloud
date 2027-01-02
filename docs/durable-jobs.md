@@ -172,8 +172,10 @@ unrecoverable, first verify its pool, unique build name and UUID against `pveIma
 is running. Remove only that verified unfinished clone, not unreferenced disks. Once the VMID is confirmed
 free, or held by another guest (a container, or a VM with another name and, when the journal has the clone's
 UUID, another UUID), the worker marks the image `error` and releases its reservation. It does not touch that
-guest, and keeps waiting while the provider's token cannot read it. Never remove a guest or clear a hold
-based on VMID or age alone.
+guest. The image ends the same way when the clone itself was cut off, for example by a crash of the node: Proxmox runs no clone
+of the source any more, and the VM has the lock `clone` or is hidden from the provider's token. The log then names the VM for you to
+remove ([a clone that was cut off](cloud-integration.md#a-clone-that-was-cut-off)). Once the clone was whole, the worker
+keeps waiting while the token cannot read it. Never remove a guest or clear a hold based on VMID or age alone.
 
 #### Server rebuilds
 
@@ -200,6 +202,11 @@ server without running it, the worker sends the start again for about five minut
 same, up to 30 times, for either disk when a busy node began no task for the start (`State.StartRefused`), and looks
 each time whether the server runs by now. One case still
 waits for the operator: a server that Proxmox HA has put in its error state holds the way back (`rebuild_ha_stop`, below).
+
+A clone of the image that was cut off, for example by a crash of the node, does not keep a rebuild pending either, also when the
+node lost the log of the task. When Proxmox runs no clone of the image any more, the rebuild ends with the old disk and a
+fault, and the log names the unfinished VM ([a clone that was cut off](cloud-integration.md#a-clone-that-was-cut-off)). A
+rebuild that an earlier release left waiting for such a VM ends the same way after the upgrade.
 
 **If a rebuild stays pending:**
 

@@ -264,7 +264,8 @@ func TestImageRemovedDuringConversion(t *testing.T) {
 }
 
 // The freed number of a failed or removed clone is the next one PVE hands out.
-// Its new guest ends the build, and only a guest proven to be another's does.
+// Its new guest ends the build. So does one that cannot be read when the clone itself failed: the operator gets its
+// number, and nothing is touched. Later only a guest proven to be another's does.
 func TestImageNumberTakenByAnotherGuest(t *testing.T) {
 	for _, step := range []string{"clone", "template"} {
 		for _, tc := range []struct {
@@ -275,7 +276,7 @@ func TestImageNumberTakenByAnotherGuest(t *testing.T) {
 			{"vm", true, func(*leftSite) {}},
 			{"vm on another node", true, func(f *leftSite) { f.node2 = 118 }},
 			{"container", true, func(f *leftSite) { f.lxc = 118 }},
-			{"unreadable", false, func(f *leftSite) { f.vms[118] = "someone's" }},
+			{"unreadable", step == "clone", func(f *leftSite) { f.vms[118] = "someone's" }},
 			{"no uuid", step == "clone", func(f *leftSite) { f.configs[118] = VMConfig{} }},
 			{"renamed clone", false, func(f *leftSite) { f.configs[118] = VMConfig{"smbios1": "uuid=u-118"} }},
 		} {

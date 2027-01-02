@@ -223,12 +223,19 @@ func (s *Service) ResumeImage(ctx context.Context, project string, st *ImageCrea
 		}
 		return s.rebuildTaskActive(ctx, st.Node, id)
 	}
+	whole := false // the clone's task ended well
 	// Once the task has stopped, an operator can end a stuck build by
 	// removing its clone. Another guest can take the freed number before the
 	// next look. A failed config read alone proves nothing.
 	failure := func(cause error) error {
 		if free, other, err := s.C.cloneVacancy(ctx, st.VMID, st.BuildName, st.UUID); err == nil && (free || other) {
 			return errors.Join(ErrImageCloneFailed, cause)
+		}
+		if st.Step == "clone" && !whole {
+			if left, err := s.C.interruptedClone(ctx, st.Node, st.SourceID, st.VMID, st.BuildName); err == nil && left {
+				reportLeftClone(st.Node, st.VMID, st.BuildName)
+				return errors.Join(ErrImageCloneFailed, cause)
+			}
 		}
 		return cause
 	}
@@ -309,6 +316,7 @@ func (s *Service) ResumeImage(ctx context.Context, project string, st *ImageCrea
 			return err
 		}
 		err = s.C.WaitTask(ctx, st.Task)
+		whole = st.Step == "clone" && st.Task != "" && err == nil
 		var failed *TaskFailedError
 		if err != nil && (!errors.As(err, &failed) || failed.ExitStatus == "") {
 			// Task history can expire while the build is on hold.
@@ -364,6 +372,13 @@ func (s *Service) ResumeImage(ctx context.Context, project string, st *ImageCrea
 			return failure(err)
 		}
 		st.UUID = vmConfigUUID(cfg)
+		if st.Step == "clone" {
+			// The clone has the rules of its source. An image needs no group, a server made from it gets its own, and a
+			// reference would be copied into every clone of the image, also into one that is cut off in no pool.
+			if err := s.dropGroupRefs(ctx, st.Node, st.VMID, func(FirewallRule) bool { return true }); err != nil {
+				return err
+			}
+		}
 		if cfg.Int("template") == 0 && HasTag(cfg.Str("tags"), TagGateway) {
 			// Only the stopped clone, proven by imageTarget. Close its filter before
 			// removing its inherited gateway rules and role.

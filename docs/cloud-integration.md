@@ -1384,7 +1384,25 @@ point (`proxmox.go` header):
   project's console reads. A VM whose rule list names a security group the cluster does not hold is not enforcing
   too, with the node and the VM named: Proxmox stops every firewall update on that node. A rule of the product's
   groups that names an IP set that is gone is a warning only (Proxmox skips that rule). Nothing is refused by it, and
-  one thing is repaired: a project's VM that names a deleted tenant group loses that reference ([api.md](api.md)).
+  one thing is repaired: a project's VM, or an unfinished clone of the portal in no pool, that names a deleted tenant
+  group loses that reference ([api.md](api.md)). An image loses its references to tenant groups that are there, too: a
+  server made from it gets its own groups.
+- **A node that takes no firewall rules.** The same read reports a node whose firewall service fails to apply the rules,
+  whatever the cause, when the portal's token may read the node's log
+  ([the grant](proxmox-permissions.md#the-nodes-firewall-log)). Proxmox shows this nowhere else in its API: every write
+  still answers `200`, and no task fails. Without the grant, and to find the cause, look on each node as root:
+
+  ```
+  journalctl -u proxmox-firewall --since '-2 min' --no-pager | grep 'error updating firewall rules'
+  pve-firewall status
+  ```
+
+  A healthy node prints nothing for the first command. On a node that is stuck the error comes every few seconds, and
+  `pve-firewall status` names a security group that does not exist. Servers that were started there or moved there since
+  run without their security groups, address filter and isolation rules. Find the VM that names the group with
+  `grep -l 'GROUP <group>' /etc/pve/firewall/*.fw` (the file name is the VM ID). The portal repairs the VMs it can see. One that it cannot see is often
+  [a clone that was cut off](#a-clone-that-was-cut-off). Delete the reference with `pvesh` or in the VM's Firewall tab, or
+  remove the VM when it is such a clone.
 - Every SDN apply of the portal goes through `Service.ApplyAndWait`, which refuses it (`pve.ApplyRefused`,
   `applyguard.go`) while a node has a leg on the platform bridge that was added by hand (looked for only where a node may
   need one, `platformlife.Store.LegBridges`), a node or the SDN configuration has an edit that nobody applied, or a node
@@ -2035,7 +2053,10 @@ Teardown (`project/teardown.go`) destroys the pool's VMs and the pool, the
 project's vnets and EVPN zone, its security groups, releases public IPs and
 archives the cache rows. The security groups go in the order that never leaves
 a VM naming a missing group: every reference a VM of the pool still holds to
-one of them, then their rules, then the groups.
+one of them, then their rules, then the groups. Before that the portal looks at every VM it can see, in any pool or
+none (`Service.vmsNaming`). A VM outside the project that names one of the groups stops the teardown, and the reason has
+its VM ID: take the group off that VM in Proxmox, and the next run goes on. So does a copy of one of the project's
+servers or images that still runs, until it is done.
 
 ---
 
@@ -2519,6 +2540,34 @@ pvesm free nas:118/vm-118-cloudinit.qcow2
   know whose it was, but do not leave it under an ID that no VM has: it goes with the next server that gets 118 and is deleted.
   A VM of your own under the ID keeps it: `qm create 118` before step 3, so that no create gets the ID meanwhile, and after step 3
   `qm disk rescan --vmid 118`, which lists the disk as that VM's unused disk. Put that VM into none of the portal's pools.
+
+### A clone that was cut off
+
+Proxmox makes the VM of a clone first, with the lock `clone` and the firewall file of its source, then copies the disks, and
+puts the VM into its pool at the very end. When the node goes down in between, that VM stays: locked, without disks or with a
+part of them, and in no pool. With the documented grants the portal does not see a VM that is in no pool, and Proxmox destroys
+a locked VM for root only. So the portal cannot remove it.
+
+**What the portal does.** Once Proxmox runs no clone of the source any more, nothing waits for that VM: a rebuild ends with its
+fault, the old disk and a server that can be used again; an image ends in `error` and gives its quota back; a new server is
+tried or ended as after any failed clone. The API log has one error with `alert=pve_clone_left`, the `vmid`, the `name` the
+clone was to have and the `node`. Images carry no security groups, so a cut off clone of an image names none.
+
+**What you do**, as root on that node (119 is the `vmid`):
+
+```
+qm config 119                 # "lock: clone", and the name of the log line or none
+qm unlock 119 && qm destroy 119
+```
+
+Run the second line only when the first shows that lock and that name or none, and no `qmclone` task runs on the node. Leave
+any other VM: a later create can have taken the number. Without the log line,
+`grep -l '^lock: clone' /etc/pve/nodes/*/qemu-server/*.conf` lists every VM that is being cloned or was cut off; a
+running `qmclone` task in the node's task list tells the two apart.
+
+**Do this before security groups of that project are deleted** when the clone was made from a server (an image create). That
+VM has the groups of the server, and the portal cannot see it. Proxmox stops every firewall update on a node where a
+VM names a group that is gone ([how it shows](#tenancy-the-pool-is-the-boundary-the-platform-db-decides-the-rest)).
 
 ### The quota while a server is built
 

@@ -602,9 +602,7 @@ const unstartedAfter = 15 * time.Minute
 // configTaskGone: err says that Proxmox has removed the log of op's task, as its daily cleanup does with old ones, and the
 // node runs no task on the VM. The change of a config is over then, and the config itself shows whether it was made.
 func (s *Service) configTaskGone(ctx context.Context, op *HolderOperation, err error) bool {
-	var ae *APIError
-	if op.Proof.Kind != "config" || op.Proof.Volume != nil || op.CreatedAt.IsZero() || time.Since(op.CreatedAt) < unstartedAfter ||
-		!errors.As(err, &ae) || ae.Status != 400 || strings.TrimSpace(ae.Errors["upid"]) != "no such task" {
+	if op.Proof.Kind != "config" || op.Proof.Volume != nil || op.CreatedAt.IsZero() || time.Since(op.CreatedAt) < unstartedAfter || !noSuchTask(err) {
 		return false
 	}
 	busy, err := s.rebuildTaskActive(ctx, op.Proof.Source.Node, op.Proof.Source.VMID)
