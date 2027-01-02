@@ -1,12 +1,12 @@
-import { Fragment, useState } from "react"
+import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Switch } from "@/components/ui/switch"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { apiFetch } from "@/lib/api"
 import { hasPermission, useAdminMe } from "@/lib/auth"
+import { ErrorNote } from "@/pages/setup/common"
 import { OutboundMailRequests } from "./OutboundMailRequests"
 
 type AppOffer = {
@@ -45,68 +45,55 @@ export default function AppsPage() {
     <div className="space-y-4">
       <PageHeader title="Apps" description="Choose which apps customers can install on this site." />
       {apps.isLoading && <p role="status">Checking app images…</p>}
-      {apps.error && <p role="alert">{apps.error.message} <Button variant="outline" onClick={() => void apps.refetch()}>Try again</Button></p>}
-      {save.error && <p role="alert">Could not change the offer. {save.error.message}</p>}
+      <ErrorNote title="Could not read the apps" error={apps.error} />
+      {apps.error && <Button variant="outline" disabled={apps.isFetching} onClick={() => void apps.refetch()}>Try again</Button>}
+      <ErrorNote title="The offer was not changed" error={save.error} />
       {apps.data?.length === 0 && <p>No apps in this release.</p>}
       {!!apps.data?.length && (
-        <Table aria-label="Apps in this release">
-          <TableHeader>
-            <TableRow>
-              <TableHead scope="col">App</TableHead>
-              <TableHead scope="col">Version</TableHead>
-              <TableHead scope="col">Offered</TableHead>
-              <TableHead scope="col">Requirements</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {apps.data.map((app) => (
-              <Fragment key={app.name}>
-                <TableRow>
-                  <TableCell className="whitespace-normal">
-                    <p className="font-medium">{app.title}</p>
-                    <p className="text-muted-foreground">{app.summary}</p>
-                  </TableCell>
-                  <TableCell>{app.version} ({app.stability})</TableCell>
-                  <TableCell>
-                    <Switch
-                      aria-label={`Offer ${app.title}`}
-                      checked={app.enabled}
-                      disabled={!canManage || save.isPending || apps.isFetching}
-                      onCheckedChange={(enabled) => enabled ? save.mutate({ name: app.name, enabled }) : setTurnOff(app)}
-                    />
-                  </TableCell>
-                  <TableCell>
-                    <Button variant="ghost" size="sm" aria-expanded={open === app.name} onClick={() => setOpen(open === app.name ? undefined : app.name)}>
-                      {open === app.name ? "Hide details" : "Show details"}
-                    </Button>
-                    {app.providers.some((p) => p.unreachable || p.missingImages.length > 0) && <p className="text-warning-text">Image availability varies by location.</p>}
-                  </TableCell>
-                </TableRow>
-                {open === app.name && (
-                  <TableRow>
-                    <TableCell colSpan={4} className="space-y-2 py-3 whitespace-normal wrap-anywhere">
-                      <div><strong>Licences:</strong> {app.licences.length ? app.licences.map((l) => `${l.name} (${l.licence}, ${l.url})`).join("; ") : "None listed"}</div>
-                      <div><strong>Downloads from:</strong> {app.downloads.join(", ") || "None"}</div>
-                      {app.needs.length > 0 && <div><strong>Capabilities:</strong> {app.needs.join(", ")}</div>}
-                      <div><strong>Required images:</strong>
-                        <ul className="list-disc ps-5">
-                          {app.roles.map((r) => <li key={r.name}>{r.name}: {r.image} ({r.size.vcpu} vCPU, {r.size.memoryMiB} MiB RAM, {r.size.diskGiB} GiB disk{r.public ? ", public address" : ""}{r.certificate ? ", certificate" : ""})</li>)}
-                        </ul>
-                      </div>
-                      <div><strong>Proxmox providers:</strong>
-                        {app.providers.length === 0 ? " None registered" : (
-                          <ul className="list-disc ps-5">
-                            {app.providers.map((p) => <li key={p.serviceId}>{p.name || p.serviceId}: {p.unreachable ? "Could not check images" : p.missingImages.length ? `Missing images: ${p.missingImages.join(", ")}` : "Required images available"}</li>)}
-                          </ul>
-                        )}
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                )}
-              </Fragment>
-            ))}
-          </TableBody>
-        </Table>
+        // One list for all widths: on a phone each app is a card, from sm on a row.
+        <ul aria-label="Apps in this release" className="grid grid-cols-1 gap-3 text-sm sm:gap-0 sm:border-y">
+          {apps.data.map((app) => (
+            <li key={app.name} className="grid grid-cols-1 gap-3 border p-4 wrap-anywhere sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-center sm:gap-x-6 sm:border-0 sm:border-b sm:px-3 sm:last:border-b-0">
+              <div>
+                <h2 className="font-medium">{app.title}</h2>
+                <p className="text-muted-foreground">{app.summary}</p>
+                <p className="text-muted-foreground">Version {app.version} ({app.stability})</p>
+                {app.providers.some((p) => p.unreachable || p.missingImages.length > 0) && <p className="text-warning-text">Image availability varies by location.</p>}
+              </div>
+              <span className="flex items-center gap-2">
+                <Switch
+                  aria-label={`Offer ${app.title}`}
+                  checked={app.enabled}
+                  disabled={!canManage || save.isPending || apps.isFetching}
+                  onCheckedChange={(enabled) => enabled ? save.mutate({ name: app.name, enabled }) : setTurnOff(app)}
+                />
+                Offered
+              </span>
+              <Button variant="outline" size="sm" className="justify-self-start" aria-expanded={open === app.name} onClick={() => setOpen(open === app.name ? undefined : app.name)}>
+                {open === app.name ? "Hide details" : "Show details"}
+              </Button>
+              {open === app.name && (
+                <div className="space-y-2 sm:col-span-3">
+                  <div><strong>Licences:</strong> {app.licences.length ? app.licences.map((l) => `${l.name} (${l.licence}, ${l.url})`).join("; ") : "None listed"}</div>
+                  <div><strong>Downloads from:</strong> {app.downloads.join(", ") || "None"}</div>
+                  {app.needs.length > 0 && <div><strong>Capabilities:</strong> {app.needs.join(", ")}</div>}
+                  <div><strong>Required images:</strong>
+                    <ul className="list-disc ps-5">
+                      {app.roles.map((r) => <li key={r.name}>{r.name}: {r.image} ({r.size.vcpu} vCPU, {r.size.memoryMiB} MiB RAM, {r.size.diskGiB} GiB disk{r.public ? ", public address" : ""}{r.certificate ? ", certificate" : ""})</li>)}
+                    </ul>
+                  </div>
+                  <div><strong>Proxmox providers:</strong>
+                    {app.providers.length === 0 ? " None registered" : (
+                      <ul className="list-disc ps-5">
+                        {app.providers.map((p) => <li key={p.serviceId}>{p.name || p.serviceId}: {p.unreachable ? "Could not check images" : p.missingImages.length ? `Missing images: ${p.missingImages.join(", ")}` : "Required images available"}</li>)}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
       )}
       <OutboundMailRequests />
       <Dialog open={!!turnOff} onOpenChange={(shown) => { if (!shown) setTurnOff(null) }}>

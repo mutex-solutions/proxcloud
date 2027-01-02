@@ -260,7 +260,7 @@ function FlavorCategoriesTab() {
         />
       )}
 
-      <Dialog open={open} onOpenChange={setOpen}>
+      <Dialog open={open} onOpenChange={(o) => !save.isPending && setOpen(o)}>
         <DialogContent className="max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{editing ? "Edit flavor category" : "Create flavor category"}</DialogTitle>
@@ -310,7 +310,7 @@ function FlavorCategoriesTab() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button variant="outline" disabled={save.isPending} onClick={() => setOpen(false)}>Cancel</Button>
             <Button onClick={() => save.mutate()} disabled={save.isPending || !form.name}>
               {save.isPending ? "Saving…" : editing ? "Save changes" : "Create flavor category"}
             </Button>
@@ -501,7 +501,7 @@ function ImageCategoriesTab() {
         </div>
       )}
 
-      <Dialog open={open} onOpenChange={setOpen}>
+      <Dialog open={open} onOpenChange={(o) => !save.isPending && setOpen(o)}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{editing ? "Edit image category" : "Create image category"}</DialogTitle>
@@ -522,7 +522,7 @@ function ImageCategoriesTab() {
             </label>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button variant="outline" disabled={save.isPending} onClick={() => setOpen(false)}>Cancel</Button>
             <Button onClick={() => save.mutate()} disabled={save.isPending || !form.name}>
               {save.isPending ? "Saving…" : editing ? "Save changes" : "Create image category"}
             </Button>
@@ -734,7 +734,7 @@ function ImageGroupsTab() {
         </div>
       )}
 
-      <Dialog open={open} onOpenChange={setOpen}>
+      <Dialog open={open} onOpenChange={(o) => !save.isPending && setOpen(o)}>
         <DialogContent className="max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{editing ? "Edit image group" : "Create image group"}</DialogTitle>
@@ -816,7 +816,7 @@ function ImageGroupsTab() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button variant="outline" disabled={save.isPending} onClick={() => setOpen(false)}>Cancel</Button>
             <Button onClick={() => save.mutate()} disabled={save.isPending || !form.name || !form.categoryId}>
               {save.isPending ? "Saving…" : editing ? "Save changes" : "Create image group"}
             </Button>
@@ -1066,7 +1066,7 @@ function MetadataOptionsTab() {
         />
       )}
 
-      <Dialog open={open} onOpenChange={setOpen}>
+      <Dialog open={open} onOpenChange={(o) => !save.isPending && setOpen(o)}>
         <DialogContent className="max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{editing ? "Edit metadata option" : "Create metadata option"}</DialogTitle>
@@ -1171,7 +1171,7 @@ function MetadataOptionsTab() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button variant="outline" disabled={save.isPending} onClick={() => setOpen(false)}>Cancel</Button>
             <Button onClick={() => save.mutate()} disabled={save.isPending || !form.key || !form.displayName}>
               {save.isPending ? "Saving…" : editing ? "Save changes" : "Create option"}
             </Button>

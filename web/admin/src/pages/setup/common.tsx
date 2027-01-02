@@ -5,6 +5,7 @@ import { toast } from "sonner"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { errTitle } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import { type SetupItem, type SetupStep, type PVECheck, errMsg, stateView } from "./shared"
 
@@ -98,7 +99,7 @@ export function ErrorNote({ title, error }: { title: string; error: unknown }) {
   if (!error) return null
   return (
     <Alert variant="destructive">
-      <AlertTitle>{title}</AlertTitle>
+      <AlertTitle>{errTitle(title, error)}</AlertTitle>
       <AlertDescription>{errMsg(error)}</AlertDescription>
     </Alert>
   )

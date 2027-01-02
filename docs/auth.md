@@ -108,7 +108,8 @@ keeps the role with the actor of each change and of each job they run.
 
 **Give a role.** Name the person by the e-mail address or the ID of their account in the operator realm. The account does
 not have to exist yet. An address is matched when they sign in, and from then on the row belongs to that account, also
-after its address changes. Without `@`, enter the account ID, not a username or display name. Use the ID if people can
+after its address changes. Without `@`, enter the account ID, not a username or display name. Name one person at
+a time: an entry with a space, a comma or a semicolon is refused (`400`). Use the ID if people can
 change their own address in the realm. It takes `admin:permission:manage`, which also reads the list of roles to choose
 from (`GET /api/v1/admin/admin-roles`).
 

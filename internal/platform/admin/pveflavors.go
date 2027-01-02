@@ -94,7 +94,7 @@ func (h *Handler) pveFlavorUpsert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f := body.Flavor
-	save := h.pveFlavors.Save
+	save := h.pveFlavors.Create
 	// PUT names the slug in the path; a mismatched body slug is a client bug.
 	if slug := chi.URLParam(r, "slug"); slug != "" {
 		save = h.pveFlavors.Edit
@@ -106,9 +106,12 @@ func (h *Handler) pveFlavorUpsert(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := save(r.Context(), &f); err != nil {
-		if errors.Is(err, pveflavor.ErrDeleted) {
+		switch {
+		case errors.Is(err, pveflavor.ErrDeleted):
 			err = httpx.NotFound(err.Error())
-		} else {
+		case errors.Is(err, pveflavor.ErrExists):
+			err = httpx.NewError(http.StatusConflict, http.StatusConflict, err.Error())
+		default:
 			err = httpx.BadRequest(err.Error())
 		}
 		httpx.WriteError(w, err)

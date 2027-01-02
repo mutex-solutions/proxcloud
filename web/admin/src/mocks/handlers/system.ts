@@ -271,6 +271,7 @@ on("GET /admin/flavors", () => ({ data: structuredClone(db.pveFlavors) }))
 
 on("POST /admin/flavors", ({ opts }) => {
   const flavor = { ...(opts.body as Doc) }
+  if (db.pveFlavors.some((f) => f.slug === flavor.slug)) throw new ApiError(409, 409, "a flavor with this slug exists already; edit that one, or choose another slug")
   if (flavor.networkMbps != null) flavor.networkServers = { total: 0, pending: 0, own: 0 }
   db.pveFlavors.push(flavor)
   return { data: flavor }

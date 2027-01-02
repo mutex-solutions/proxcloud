@@ -12,7 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { apiFetch } from "@/lib/api"
+import { apiFetch, errTitle } from "@/lib/api"
 import { useAdminGet, useAdminList } from "@/lib/hooks"
 
 // The read returns the full stored document and the read-only effectiveBaseCurrency.
@@ -461,7 +461,7 @@ export default function BillingConfigurationPage() {
         ) : null}
         {save.error ? (
           <p role="alert" className="border border-destructive/40 p-3 text-sm text-destructive">
-            The configuration was not saved: {save.error.message}
+            {errTitle("The configuration was not saved", save.error)}: {save.error.message}
           </p>
         ) : null}
         <Alert>

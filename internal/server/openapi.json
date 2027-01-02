@@ -22093,11 +22093,11 @@
     }
    },
    "post": {
-    "summary": "Save a Proxmox flavor by slug (admin:service:manage)",
+    "summary": "Add a Proxmox flavor; 409 when its slug is in the catalog (admin:service:manage)",
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PVEFlavor", "required": ["slug"]}}}},
     "responses": {
      "200": {"description": "Saved flavor in data."},
-     "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}
+     "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}
     }
    }
   },

@@ -368,7 +368,7 @@ export default function RolesPage() {
         </TabsContent>
       </Tabs>
 
-      <Dialog open={dialog !== null} onOpenChange={(o) => !o && setDialog(null)}>
+      <Dialog open={dialog !== null} onOpenChange={(o) => !o && !saving && setDialog(null)}>
         <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>{editing ? `Edit role ${editing.name}` : "Create role"}</DialogTitle>
@@ -412,7 +412,7 @@ export default function RolesPage() {
           </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDialog(null)}>
+            <Button variant="outline" disabled={saving} onClick={() => setDialog(null)}>
               Cancel
             </Button>
             <Button onClick={submit} disabled={!canSubmit || saving}>
