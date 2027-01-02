@@ -63,6 +63,8 @@ type lbBuildWire struct {
 	workers        []string // the node of each worker of cluster c1
 	asleep         int      // how many of workers, from the first on, are stopped
 	down           string   // a node that is offline
+	dead           string   // a node that is offline and for which Proxmox answers 595
+	copies         bool     // the template has a copy on n2, and both are found by their tags
 	keep           int      // how many deletes of a VM are refused from now on
 	taken          bool     // while set, a VM whose delete is refused is a tenant's server afterwards: the number changed hands
 	gpus           []any    // the PCI mappings the token sees
@@ -98,7 +100,7 @@ func (f *lbBuildWire) built() map[string]lbBuiltVM {
 }
 
 func (f *lbBuildWire) nodeStatus(node string) string {
-	if node == f.down {
+	if node == f.down || node == f.dead {
 		return "offline"
 	}
 	return "online"
@@ -126,6 +128,22 @@ func (f *lbBuildWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		cloning()
 		f.vm.Lock()
 	}
+	if f.dead != "" && strings.HasPrefix(path, "/nodes/"+f.dead+"/") {
+		switch {
+		case f.hidden != "" && strings.HasPrefix(path, "/nodes/"+f.dead+"/qemu/"+f.hidden+"/"): // the permission is checked first
+			w.WriteHeader(http.StatusForbidden)
+		case strings.HasSuffix(path, "/clone"): // it was sent, and the answer is lost
+			w.WriteHeader(596)
+		default:
+			w.WriteHeader(595)
+		}
+		say(nil)
+		return
+	}
+	source := "n1"
+	if rest, ok := strings.CutPrefix(path, "/nodes/n2/qemu/9001/"); ok && f.copies {
+		source, path = "n2", "/nodes/n1/qemu/9000/"+rest
+	}
 	switch path {
 	case "/cluster/resources":
 		switch r.Form.Get("type") {
@@ -143,6 +161,12 @@ func (f *lbBuildWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				image["maxdisk"] = int64(f.imageGb) << 30
 			}
 			rows := []any{image}
+			if f.copies {
+				image["pool"], image["tags"] = pve.TemplatePool, pve.TagTemplatePub+";"+pve.TagTemplateImage+"debian"
+				second := maps.Clone(image)
+				second["id"], second["vmid"], second["node"] = "qemu/9001", 9001, "n2"
+				rows = append(rows, second)
+			}
 			for i, node := range f.workers {
 				status := "running"
 				if i < f.asleep {
@@ -228,7 +252,7 @@ func (f *lbBuildWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		id, node := r.PostForm.Get("newid"), r.PostForm.Get("target")
 		if node == "" {
-			node = "n1"
+			node = source
 		}
 		f.clones++
 		f.vms[id] = &lbBuiltVM{node: node, pool: r.PostForm.Get("pool"), sets: map[string][]string{},
@@ -236,7 +260,7 @@ func (f *lbBuildWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.guests[id] = &lbGuest{stopped: true, agentDown: f.booting, packages: "installed", haproxy: true} // fresh from its image: no keepalived, no role
 		f.mu.Unlock()
-		say("UPID:n1:00000001:00000002:00000003:qmclone:9000:t@pve:")
+		say("UPID:" + source + ":00000001:00000002:00000003:qmclone:9000:t@pve:")
 		return
 	}
 	p := strings.Split(strings.TrimPrefix(path, "/nodes/"), "/") // n, qemu, vmid, ...

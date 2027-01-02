@@ -83,6 +83,9 @@ func newBuildName(now time.Time) string {
 // process that started it) or its node is down. It can be removed once that is over.
 var ErrBuildBusy = errors.New("pve: the unfinished server is locked or its node is down")
 
+// errBuildHostDown is ErrBuildBusy for a clone that is in its pool, on a node that is down.
+var errBuildHostDown = fmt.Errorf("%w (its node is down)", ErrBuildBusy)
+
 // ErrBuildUnproven: the vmid holds a server of the create's name, and nothing on record says whether it is the
 // create's or another one's.
 var ErrBuildUnproven = errors.New("pve: the vmid holds a server of this name that is not proven to be this create's")
@@ -111,7 +114,10 @@ func (s *Service) RemoveBuildInPool(ctx context.Context, pool, buildName string,
 		if r.Type != "qemu" || r.Pool != pool || r.Template == 1 || !(r.Name == buildName || (r.Name == "" && r.VMID == vmid)) {
 			continue
 		}
-		if r.NodeDown || r.Lock != "" {
+		if r.NodeDown {
+			return r.VMID, errBuildHostDown
+		}
+		if r.Lock != "" {
 			return r.VMID, ErrBuildBusy
 		}
 		cfg, err := s.C.GetVMConfigCurrent(ctx, r.Node, r.VMID) // a uuid that waits for the next start is not the VM's
@@ -176,7 +182,25 @@ func (s *Service) RemoveStoppedClone(ctx context.Context, projectID, buildName s
 
 // RemoveLBCreateSlot settles a recorded appliance without touching a different VM that reused its ID.
 // On a dead job it may also remove a fully configured appliance that was never attached to the balancer.
+//
+// The uuid is recorded once the clone has ended, and nothing is allocated under the number before that. So without one a
+// node that does not answer is not waited for: it can be away for good. A clone that is in the pool, or comes into it
+// later, has its build name, and RemoveStaleBuilds takes it. One that was cut off is the operator's.
 func (s *Service) RemoveLBCreateSlot(ctx context.Context, req CreateServerReq, buildName string, vmid int, uuid string, dead bool) error {
+	err := s.removeLBCreateSlot(ctx, req, buildName, vmid, uuid, dead)
+	switch {
+	case uuid != "":
+		return err
+	case IsNodeUnreachable(err):
+		reportLeftClone(req.TemplateNode, vmid, buildName)
+		return nil
+	case errors.Is(err, errBuildHostDown):
+		return nil
+	}
+	return err
+}
+
+func (s *Service) removeLBCreateSlot(ctx context.Context, req CreateServerReq, buildName string, vmid int, uuid string, dead bool) error {
 	if req.LoadBalancerID == "" {
 		return ErrBuildUnproven
 	}
@@ -227,8 +251,7 @@ func (s *Service) RemoveLBCreateSlot(ctx context.Context, req CreateServerReq, b
 		break
 	}
 	if uuid == "" {
-		// The uuid is recorded once the clone has ended, and nothing is allocated under the number before that. So a
-		// clone that was cut off holds nothing of the balancer, and no wait would end it.
+		// A clone that was cut off holds nothing of the balancer, and no wait would end it.
 		cut, err := s.C.interruptedClone(ctx, req.TemplateNode, req.TemplateVMID, vmid, buildName)
 		if err != nil {
 			return errors.Join(ErrBuildBusy, err)

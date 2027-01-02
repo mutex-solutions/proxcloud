@@ -890,7 +890,7 @@ func (h *Handler) pveRunPlan(ctx context.Context, ps *pve.Service, es *externals
 		if errors.As(cerr, &he) { // the pool ran out
 			return nil, he
 		}
-		return nil, pveVolumeErr(cerr)
+		return nil, pveVolumeErr(cerr).WithCause(cerr) // the create of a load balancer asks it whether a host is down
 	}
 	cr.ServiceID = es.ID
 	return cr, nil

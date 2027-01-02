@@ -1502,14 +1502,16 @@ func (h *Handler) lbRetry(key string, pass func(ctx context.Context) (again bool
 // when they hear each other again (the one with the lower address yields, RFC 5798). DOWN: neither answers.
 //
 // The message names what is wrong with the other appliance and what puts it right: Replace appliances only when one
-// is missing, since everything else the platform's next pass repairs by itself.
+// is missing, since everything else the platform's next pass repairs by itself. Nor for an appliance that a health read
+// could not reach: its host may be down, where a replace is refused, and the next pass says so.
 func lbPairStatus(apps []lbAppliance, stuck, replacing bool) (string, string) {
 	up, holders, building, gone, applied := 0, 0, 0, 0, false
-	paused, nodeDown, holderUp, packageDNS := false, false, false, false
+	paused, nodeDown, unread, holderUp, packageDNS := false, false, false, false, false
 	var reasons []string
 	for _, a := range apps {
 		paused = paused || a.Reason == lbReasonPaused
 		nodeDown = nodeDown || a.Reason == lbReasonNodeDown
+		unread = unread || a.Reason == lbReasonUnreachable
 		switch a.State {
 		case lbAppUp:
 			up++
@@ -1567,6 +1569,8 @@ func lbPairStatus(apps []lbAppliance, stuck, replacing bool) (string, string) {
 			return lbStatusDegraded, "One appliance carries the traffic, with no standby" + why + ". Replace appliances builds the missing one again."
 		case building > 0:
 			return lbStatusDegraded, "One appliance carries the traffic, with no standby" + why + ". The other one is still being prepared."
+		case unread:
+			return lbStatusDegraded, "One appliance carries the traffic, with no standby" + why + ". The platform looks at the other one again at its next pass."
 		}
 		return lbStatusDegraded, "One appliance carries the traffic, with no standby" + why + ". The platform puts the other one right at its next pass; if this stays, Replace appliances builds a new one."
 	case gone == len(apps):
