@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
@@ -223,5 +224,41 @@ func TestDatabaseCleanupRechecks(t *testing.T) {
 				t.Fatalf("pending=%d error=%v marker=%v namespace=%v ops=%v", n, err, markerKept, namespace, f.ops)
 			}
 		})
+	}
+}
+
+// A portal database restored to before the delete has no binding, so the sweep refuses the marker. The repair of
+// docs/managed-dbaas.md takes the four notes of the binding off; the sweep then finishes the delete by the notes that
+// stay: the secrets go, and the backups get their day.
+func TestDatabaseCleanupAfterARestoredPortal(t *testing.T) {
+	f, s, store, row := cleanupFixture(t, EnginePostgreSQL)
+	var expired []string
+	s.cfg.ExpireBackups = func(_ context.Context, _ string, folders []string, _ time.Time) error {
+		expired = append(expired, folders...)
+		return nil
+	}
+	if err := s.DeleteDatabaseRow(t.Context(), p8Project, row); err != nil {
+		t.Fatal(err)
+	}
+	store.bound = cloud.DatabaseCleanup{}
+	notes := f.secrets[key(NamespaceFor(p8Project), MarkerSecretName(p8ID))]["metadata"].(map[string]any)["annotations"].(map[string]any)
+	notes[AnnotationBackupRetention] = "7"
+	if n, err := s.FinalizeAllOrphans(t.Context()); n != 1 || err == nil || len(expired) != 0 {
+		t.Fatalf("a marker that the store does not know: %d pending, %v, %v", n, err, expired)
+	}
+	if marker, auth, ns := f.cleanupState(); !marker || !auth || !ns {
+		t.Fatal("reaped without its archive")
+	}
+	for _, note := range []string{"proxcloud.io/cleanup-row", "proxcloud.io/cleanup-operation", "proxcloud.io/cleanup-application-uid", "proxcloud.io/cleanup-marker-uid"} {
+		if notes[note] == nil {
+			t.Fatalf("no note %s", note)
+		}
+		delete(notes, note)
+	}
+	if n, err := s.FinalizeAllOrphans(t.Context()); n != 0 || err != nil || len(expired) == 0 {
+		t.Fatalf("after the repair: %d pending, %v, %v", n, err, expired)
+	}
+	if marker, auth, ns := f.cleanupState(); marker || auth || ns {
+		t.Fatal("cleanup stranded")
 	}
 }

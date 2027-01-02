@@ -486,6 +486,10 @@ the API's job worker when it starts, and a backup taken while the scheduler was 
 restored database before the last `install`
 (`docker compose exec postgres psql -U proxcloud -d proxcloud`).
 
+**Before the last `install`**, [put the load balancers on hold and compare their VMs](../../docs/portal-database-backup.md#load-balancers-after-a-restore).
+Run its scripts with `docker compose exec -T postgres psql -U proxcloud -d proxcloud` in place of `kubectl`. Otherwise the first sync can
+remove load balancer VMs that were replaced after the backup.
+
 **What was made after the backup** is not in the restored portal, and is still on Proxmox and on the clusters. End
 with `--no-scheduler --no-maintenance`, keep customers out (close the portal's address to all but the operators), and
 start the first services sync by hand. It lists servers, volumes, networks, clusters and databases again, and allocates
@@ -589,8 +593,9 @@ unavailable`. To go back, restore the backup taken before that upgrade; changing
 `upgrade` refuses a release older than v0.20.0 on such a database. What was made or changed after the backup is
 missing from the restored portal, while the servers and other resources stay on Proxmox
 ([what the first sync brings back](../../docs/portal-database-backup.md#after-a-restore-of-an-older-database)). A
-release before v0.20.0 does not claim their addresses, and can give one to another customer: compare the public
-addresses in Proxmox with those the portal lists before you let customers in. If `upgrade` to the older
+release before v0.20.0 does not claim their addresses, and can give one to another customer: compare the public and
+private addresses and [exclude the public ones](../charts/proxcloud/README.md#addresses-after-going-back) before the first
+sync and before you let customers in. If `upgrade` to the older
 release was already forced and the API does not start, run `upgrade` to v0.20.0 again.
 
 To go back to the previous release, first verify that it is compatible with every recorded Vault

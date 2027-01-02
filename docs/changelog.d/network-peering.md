@@ -9,7 +9,8 @@
   more.
 - **Going back to an older version needs a drain first if customers connected networks.** [Drain every
   location](https://github.com/mutex-solutions/proxcloud/blob/main/docs/cloud-integration.md#going-back-to-an-older-version),
-  wait for **Drained** everywhere, then stop both API replicas and restore the pre-upgrade database backup before
+  wait for **Drained** everywhere, then stop both API replicas and [restore the dump from before the
+  upgrade](https://github.com/mutex-solutions/proxcloud/blob/main/deploy/charts/proxcloud/README.md#going-back-from-0200) before
   starting 0.19. Without the drain, a rule of a suspended project can stay and admit traffic to a range that a new project gets.
 
 ### Added

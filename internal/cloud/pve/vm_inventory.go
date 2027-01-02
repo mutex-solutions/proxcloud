@@ -234,7 +234,7 @@ func (s *Service) readVMInventory(ctx context.Context, project, typ string, samp
 	if isSampled && vmPageManifest(page, s.PoolFor(project), nil) != vmPageManifest(sampled, s.PoolFor(project), nil) {
 		return bad(errors.New("sample changed or was incomplete"))
 	}
-	pool, err := s.holderPool(ctx, s.PoolFor(project))
+	pool, err := s.inventoryPool(ctx, s.PoolFor(project))
 	if err != nil {
 		return bad(err)
 	}
@@ -648,7 +648,7 @@ func (v *vmInventory) verify(ctx context.Context, typ string, cached, listed []c
 	if err != nil || vmPageManifest(page, compared, absent) != vmPageManifest(v.page, compared, absent) {
 		return bad("", "VM census changed during proof", err)
 	}
-	pool, err := v.svc.holderPool(ctx, v.pool.PoolID)
+	pool, err := v.svc.inventoryPool(ctx, v.pool.PoolID)
 	if err != nil || !sameVMPool(v.pool, pool) {
 		return bad("", "pool membership changed during proof", err)
 	}

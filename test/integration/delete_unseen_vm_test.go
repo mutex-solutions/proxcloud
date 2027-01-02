@@ -174,3 +174,55 @@ func TestTeardownWaitsForBackupsTheTokenCannotSee(t *testing.T) {
 		t.Fatalf("teardown with the right wrote %v", w)
 	}
 }
+
+// A project that came back with an older database has lost its pool with its VMs. Its deletion ends, with and without a
+// backup store, when Proxmox names that pool as missing. Another 400 says nothing of the pool, and nothing is given back.
+func TestTeardownWithoutThePool(t *testing.T) {
+	for _, store := range []string{"", "nas"} {
+		t.Run("store "+store, func(t *testing.T) {
+			ctx := t.Context()
+			g, addresses := unseenRig(t)
+			g.hidden = ""
+			if _, err := g.db.C("externalService").SetByID(ctx, "pve", pgdoc.M{"config.backupStorage": store}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := g.db.C("cloudResource").DeleteMany(ctx, pgdoc.M{"serviceId": "k8s"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := g.db.C("project").SetByID(ctx, "p1", pgdoc.M{"services": []any{
+				pgdoc.M{"serviceId": "pve", "provider": "proxmox", "region": "r1", "pool": "pc-p1"}}}, nil); err != nil {
+				t.Fatal(err)
+			}
+			answer := func(pool string) {
+				g.mu.Lock()
+				defer g.mu.Unlock()
+				g.noPool = pool
+				g.answer = func(read string) (string, bool) {
+					switch {
+					case strings.HasPrefix(read, "/nodes/pve1/storage/nas/content"):
+						return `{"data":[]}`, true
+					case read == "/nodes/pve1/storage":
+						return `{"data":[{"storage":"nas","active":1,"enabled":1}]}`, true
+					case read == "/nodes":
+						return `{"data":[{"node":"pve1","status":"online"}]}`, true
+					}
+					return "", false
+				}
+			}
+			for _, other := range []string{`{"errors":{"poolid":"pool 'pc-p11' does not exist"}}`, `{"errors":{"poolid":"invalid format"}}`} {
+				answer(other)
+				err := g.h.TeardownProject(ctx, "p1")
+				p, perr := project.NewRepo(g.db).FindByID(ctx, "p1")
+				if perr != nil || err == nil || p.Status != project.StatusDeleteInProgress || !g.has("srv") || addresses() != 1 {
+					t.Fatalf("after %s: %v, project %+v %v, server %v, %d addresses", other, err, p, perr, g.has("srv"), addresses())
+				}
+			}
+			answer(`{"errors":{"poolid":"pool 'pc-p1' does not exist"}}`)
+			err := g.h.TeardownProject(ctx, "p1")
+			p, perr := project.NewRepo(g.db).FindByID(ctx, "p1")
+			if perr != nil || err != nil || p.Status != project.StatusDeleted || g.has("srv") || g.has("vol") || addresses() != 0 {
+				t.Fatalf("without the pool: %v, project %+v %v, server %v, %d addresses", err, p, perr, g.has("srv"), addresses())
+			}
+		})
+	}
+}

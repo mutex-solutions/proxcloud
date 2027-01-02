@@ -136,9 +136,10 @@ sends a new message instead.
 ## Going back to an older version
 
 Wait until no run is left before stopping the API. Otherwise a sandbox can keep running and billing until its timeout,
-without saving the change.
+without saving the change. Let customers download the changes they still need.
 
 Going back to a release before 0.20 requires restoring the portal database backup from before the upgrade
-([Helm or installer](../deploy/charts/proxcloud/README.md#going-back-from-0200), [Compose](../deploy/compose/README.md#upgrade)).
-That backup has no coding tasks, saved changes or vendor keys. Upgrading again does not bring them back. If you need
-those records, keep a separate, protected backup of the 0.20 database and retain its encryption key before restoring.
+([Helm or installer](../deploy/charts/proxcloud/README.md#going-back-from-0200), [Compose](../deploy/compose/README.md#upgrade)):
+an older version starts only on that backup. It has no coding tasks, saved changes or vendor keys. Upgrading again does
+not bring them back. If you need those records, keep a separate, protected backup of the 0.20 database and retain its
+encryption key before restoring.

@@ -173,12 +173,17 @@ This procedure proves that a backup can be restored and lets you read the data i
 
 A portal that starts on an older copy of its database does not know what was made since. The machines and data stay where they are, on Proxmox, on the management cluster and in the object store. The portal finds most of it again with the services sync, which runs every 15 minutes while the job scheduler is on.
 
-**Until the first full sync has ended, let no timed job and no customer write run.** Start the API with the scheduler and the maintenance jobs off (`--no-scheduler --no-maintenance` with Compose, `api.jobs.schedulerEnabled: false` and `api.jobs.maintenanceEnabled: false` with the chart), and keep customers out in front of the portal, for example by closing its address to everybody but the operators. The portal has no switch of its own that refuses customer creates. Work that was already queued in the copy still runs. Then:
+**Until the first full sync has ended, let no timed job and no customer write run.** Start the API with the scheduler and the maintenance jobs off (`--no-scheduler --no-maintenance` with Compose, `api.jobs.schedulerEnabled: false` and `api.jobs.maintenanceEnabled: false` with the chart), and keep customers out in front of the portal, for example by closing its address to everybody but the operators. The portal has no switch of its own that refuses customer creates. Work that was already queued in the copy still runs.
+
+**Before the first API replica starts, put the load balancers on hold and compare them**: [load balancers after a restore](#load-balancers-after-a-restore). The first sync could otherwise remove the VMs of a balancer that were replaced after the backup, and the clusters' controllers reach the portal as soon as it runs, also while its address is closed to customers. Then:
 
 1. Start one sync by hand: `POST /api/v1/admin/job/external-service/sync` ([operator job API](jobs-scheduling.md#operator-job-api)). It works with the scheduler off, and answers when it has gone through every project.
 2. Look at the API log for projects it could not read (`provider inventory unverified`) and for `alert=pve_address_conflict`, or for `ADDRESS_CONFLICT` in the audit log. Repair those first ([addresses that two servers claim](vm-inventory-safety.md#an-address-that-two-servers-claim)), and run the sync again.
 3. With physical servers or [new Proxmox servers](metal-hosts.md#after-a-restored-database), check first what their saved work [would do](metal-delivery.md#when-the-engine-or-the-portal-lost-its-database): with the maintenance jobs it can go on at once, and switch a machine off that is in use.
-4. Compare the list below, turn the jobs on again and let the customers in.
+4. Compare the list below, and find [what was deleted after the backup](#what-was-deleted-after-the-backup). Customers stay out.
+5. End the hold of the [clusters' load balancers](#clusters-on-hold), and run the sync again.
+6. Turn the jobs on again, and at once delete the projects of step 4 again. The portal refuses to delete a project while the scheduler is off, and cannot delete one that has a load balancer on hold.
+7. Let the customers in.
 
 | Made after the backup | After the first sync |
 |---|---|
@@ -186,7 +191,7 @@ A portal that starts on an older copy of its database does not know what was mad
 | Public and private addresses of these servers, and the public address of a load balancer pair | Allocated to the server or balancer that has them again. An address outside the ranges of the public network is not |
 | Kubernetes clusters | Listed again with the addresses they reserved, from their Argo CD Applications. Not one that was created on a provider with `lifecycle` set: it runs on, and the portal does not list it |
 | Managed databases | Listed again, from their Argo CD Applications |
-| Load balancers | Not listed. Their VMs come back as servers. The public address of a pair stays allocated to it, and the project is charged for the servers and the address: see [below](#a-load-balancer-that-is-no-longer-listed) |
+| Load balancers | One that the copy knows can have other VMs by now: [compare it first](#load-balancers-after-a-restore). One that the copy does not know is not listed. Its VMs come back as servers. The public address of a pair stays allocated to it, and the project is charged for the servers and the address: see [below](#a-load-balancer-that-is-no-longer-listed) |
 | Projects, organizations, users and memberships | Not brought back. The machines of such a project stay on Proxmox in a pool that no project names |
 | API keys, access tokens, and settings that only the portal keeps, such as quotas and prices | Not brought back. An API key that was revoked after the backup works again: revoke it once more |
 | Bills, charges and payments | Not brought back. Compare them with the payment provider. What the sync lists again is charged from then on and not for the time before |
@@ -194,9 +199,86 @@ A portal that starts on an older copy of its database does not know what was mad
 
 If an app install stopped while attaching its public address, run the full sync before retrying. The sync checks the server's VM number and UUID and reads its network cards again. **Try again** can reuse the address on the original server, but not an allocation known only by VM number.
 
-What was deleted after the backup is in the copy still. The sync takes it out of the lists once the provider proves that it is gone.
-
 Also without a sync, the portal gives out no address that a VM has: before it allocates one, it reads the addresses of the VMs on that network from Proxmox and skips those in use. It cannot see an address that is set only inside a guest, that of an LXC container, or that of a VM on a node that is down or outside the rights of the portal's token.
+
+### What was deleted after the backup
+
+It is in the copy still, and the portal charges for what it lists. The sync takes a resource out of the lists once the provider proves that it is gone:
+
+- **Servers, volumes and images** go when no VM of the cluster has their number any more, also when the project's whole pool is gone. If the sync cannot prove that, the log of step 2 names the VM: see [a VM the portal cannot see](vm-inventory-safety.md#a-vm-the-portal-cannot-see).
+- **A project that was deleted** is active again. The sync takes its servers, volumes and images out. Its networks, security groups, public addresses and load balancers can stay, and some of them cost money. So delete the project again.
+- **A managed database whose deletion was under way** at the time of the restore can stop with `database cleanup does not match its archive`, and then its project cannot be deleted either: see [its repair](managed-dbaas.md#a-deleted-database-after-a-restore-of-the-portal).
+
+To find these projects, list the pools of each Proxmox provider, as root on a node with `pvesh get /pools`, and compare them with the projects in the operator console. A project that is attached to the provider has the pool `pc-<project id>` there. One without it was most likely deleted after the backup. Make sure before you delete it: ask its owner, or look in the audit log of the database that you replaced, if you still have it. Then choose **Delete now** in the operator console, or send `DELETE /api/v1/admin/project/{id}/now`, and wait until the project is gone.
+
+Compare the open bills of these projects, and of customers who deleted single servers, with the time of the real deletion, and correct the difference. What was used between the backup and the deletion may be missing, and some time after the deletion may have been charged.
+
+### Load balancers after a restore
+
+The portal keeps the numbers of a balancer's VMs in its database. It takes a VM with the balancer's tag that is not in the record for the rest of a broken build and removes it, and it builds a VM that the record lacks. A record from before the VMs were replaced is wrong in both ways. This is true for a restore within one version and for going back to an older one. A portal from 0.20.0 on keeps such VMs while a VM that the record of a pair names is gone, but not in every case, and older ones never do. So compare the records while **every API replica is stopped**.
+
+1. Put every balancer on hold. The script holds the portal's own locks on them, so that neither the sync nor a cluster's controller changes one. What runs goes on serving. For a database outside the chart, run the same scripts with `psql` there.
+
+   ```sh
+   pg=$(kubectl -n proxcloud get cluster.postgresql.cnpg.io proxcloud-pg -o jsonpath='{.status.currentPrimary}')
+   sql() { kubectl -n proxcloud exec -i "$pg" -c postgres -- psql -d proxcloud -v ON_ERROR_STOP=1 "$@"; }
+   release() { echo "DELETE FROM \"shedLock\" WHERE doc->>'lockedBy' = 'restored-dump' AND doc->>'balancer' = :'lb';" | sql -v lb="$1"; }
+   sql < deploy/scripts/hold-load-balancers-of-restored-dump.sql
+   ```
+
+   It prints each balancer with its project, its cluster if it belongs to one, and the number and private address of each VM in its record.
+2. List the VMs that there are, as root on a node of each Proxmox cluster. The tag is `pc-lb-` and the balancer's name without `lb-`, and the address is that of `ipconfig0`. A VM counts only when it is in the pool of the balancer's project (`pvesh get /pools/pc-<project id>`).
+
+   ```sh
+   grep -l '^tags:.*pc-lb-' /etc/pve/nodes/*/qemu-server/*.conf | xargs -r grep -HE '^(name|tags|ipconfig0):'
+   ```
+
+3. Compare number **and** address. Proxmox gives the number of a removed VM out again, so the same number can be a new VM with another address.
+
+   | The record and Proxmox | What to do |
+   |---|---|
+   | Both have the same VMs, two for a `pair` and one for `one VM` | Nothing to correct |
+   | A `pair` whose record names a VM that is gone, has another address, or is missing in the record, while two VMs carry its tag | Correct the record as below, once for each wrong VM |
+   | No VM has the tag, and the record names two (`pair`) or one | It was deleted after the backup. Nothing to correct: delete it again in the portal after the first sync |
+   | `being built` | Its create was open in the backup and goes on as soon as the hold ends: it can build a VM again, or remove one that serves by now. **Leave it on hold**, also when its VMs look right. Let the customer make a new one and move to it. Then end the hold, wait until the portal no longer shows it as being built, and delete it |
+   | `no record` with a cluster | VMs with the tag: the cluster got its first load balancer after the backup, see [below](#clusters-on-hold). None: the cluster has no load balancer |
+   | Anything else, such as more than two VMs, another pool, or a record that names fewer VMs than it should and no second VM | **Leave it on hold.** It goes on serving. Let the customer make a new one, move to it, and only then end the hold and delete the old one. For a cluster's, see [below](#clusters-on-hold) |
+
+   Before you correct a record, look in the database that you replaced, if you still have it: its record has to name the same VMs. Without it, look at the two VMs: both have to run, with HAProxy and keepalived. Then, for each wrong VM (`old` is empty when the record lacks one, and the same as `new` when only the address is wrong):
+
+   ```sh
+   sql -v lb=lb-0123456789ab -v old=101 -v new=103 -v node=pve1 -v ip=10.100.1.9 < deploy/scripts/name-load-balancer-vm.sql
+   ```
+
+   It has to print one row with the VMs of the pair. No row: nothing was changed.
+4. Run the first script again and compare once more. Then end the hold of each balancer **without a cluster** that needs no correction any more: `release lb-0123456789ab`. Each one that stays on hold makes every sync half a minute longer.
+
+After the first sync the balancers have the listeners and members of the backup again. Tell customers who changed theirs since.
+
+#### Clusters on hold
+
+Keep the balancers of clusters on hold until the API runs and the first sync has ended. Their controllers send the Services of today every 30 seconds. The portal stores them and, while the hold lasts, gives out no address and builds nothing. Without that, the portal would bring the Services of the backup to the VMs, with public addresses that somebody else may have by now.
+
+End the hold of a cluster's balancer with `release` when all of this is true, and run the sync again:
+
+- Its state is newer than the start of the API. A cluster that is off, or that cannot reach the portal, sends none: leave it on hold. Only for a cluster that was deleted after the backup, end the hold just before you delete it or its project again.
+
+  ```sh
+  echo "SELECT id AS cluster, doc->>'updatedAt' AS sent FROM \"lbGatewayState\" ORDER BY 2;" | sql
+  ```
+
+- On a portal before 0.20.0: every public address that is missing in the restored table is [excluded](../deploy/charts/proxcloud/README.md#addresses-after-going-back).
+- On a portal before 0.20.0, if the record names fewer than two VMs: no private address of the cluster's network is missing in the restored table either. The portal builds the missing VM at once, and would take one that is in use.
+
+A Service that is newer than the backup can get another public address. A cluster with `no record` whose VMs carry the tag gets **new VMs and new addresses**: the portal removes the old ones first, and its Services are away for some minutes. Agree on a time with the customer.
+
+At the end this has to show no balancer that you do not keep on hold on purpose:
+
+```sh
+echo "SELECT DISTINCT doc->>'balancer', doc->>'project', doc->>'cluster' FROM \"shedLock\" WHERE doc->>'lockedBy' = 'restored-dump';" | sql
+```
+
+The scripts are tested on PostgreSQL with a fake Proxmox API, on this version and on 0.19.1, and not on a live portal.
 
 ### A load balancer that is no longer listed
 

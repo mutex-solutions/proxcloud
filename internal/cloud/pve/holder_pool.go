@@ -3,6 +3,7 @@ package pve
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -21,6 +22,26 @@ func holderList[T any](ctx context.Context, c *Client, path string) ([]T, error)
 		return nil, fmt.Errorf("holder inventory: %s did not return an array", path)
 	}
 	return rows, nil
+}
+
+// poolMissing: Proxmox names this very pool as one that does not exist. A bare 404 or a missing dependency does not
+// prove that the pool is gone.
+func poolMissing(pool string, err error) bool {
+	var ae *APIError
+	missing := "pool '" + pool + "' does not exist"
+	return errors.As(err, &ae) && (ae.Status == 400 || IsNotFound(ae)) &&
+		(strings.TrimSpace(ae.Message) == missing || strings.TrimSpace(ae.Errors["poolid"]) == missing)
+}
+
+// inventoryPool is holderPool for the VM inventory, where a pool that does not exist has no members: after a restore of
+// an older database, a project that was deleted since is back without its pool. That alone retires nothing. Each row
+// still needs its own proof (VMGone), and a VM that lists the pool after all refuses the inventory.
+func (s *Service) inventoryPool(ctx context.Context, id string) (*PoolInfo, error) {
+	pool, err := s.holderPool(ctx, id)
+	if poolMissing(id, err) {
+		return &PoolInfo{PoolID: id}, nil
+	}
+	return pool, err
 }
 
 // holderPool is a proof reader, not the permissive GetPool convenience method.

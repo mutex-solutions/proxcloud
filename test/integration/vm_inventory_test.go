@@ -40,6 +40,7 @@ type vmInventoryWire struct {
 	// on /access or /vms, NoAccess on the fenced pools.
 	documented bool
 	nextids    int
+	noPool     bool // the project's pool went with its VMs
 	// What the drill of v0.11.0-rc.1 saw and this fake did not model (N2-1). power "stopped" or "paused": Proxmox says
 	// so, and the guest agent of such a VM answers nobody. A paused VM is listed as "paused" in /cluster/resources, as
 	// the lab's Proxmox lists it (v0.11.0-rc.2 drill, N3-5: this fake listed it "running", and the inventory refused
@@ -314,6 +315,9 @@ func (f *vmInventoryWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			out = append(out, map[string]any{"type": "node", "name": "n2", "online": 1})
 		}
 		write(out)
+	case path == "/pools/pc-p" && f.noPool:
+		w.WriteHeader(500)
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": nil, "errors": map[string]string{"poolid": "pool 'pc-p' does not exist"}})
 	case path == "/pools/pc-p":
 		if f.mode == "bad-pool" {
 			write(map[string]any{"poolid": "pc-p"})
@@ -651,6 +655,37 @@ func TestVMInventoryRetiresOnDocumentedGrants(t *testing.T) {
 		})
 	}
 }
+
+// A restored database lists a project that was deleted after the backup, with its VMs and its pool. The sync takes its
+// servers, volumes and images out, on the documented grants, and leaves them while a guest holds the number.
+func TestVMInventoryRetiresTheRowsOfAProjectWithoutItsPool(t *testing.T) {
+	for _, mode := range []string{"empty", "hidden"} {
+		for _, typ := range []string{cloud.TypeServer, cloud.TypeVolume, cloud.TypeImage} {
+			t.Run(mode+"/"+typ, func(t *testing.T) {
+				db := freshPG(t)
+				repo := cloud.NewRepo(db)
+				old := vmCached(t, db, typ)
+				f := &vmInventoryWire{mode: mode, documented: true, noPool: true}
+				st, err := providers.Reconcile(t.Context(), vmProvider(vmTestService(t, f), typ), repo, "s", time.Now().UTC())
+				if f.mutations != 0 {
+					t.Fatalf("%d writes to Proxmox", f.mutations)
+				}
+				if mode == "hidden" {
+					var unknown *cloud.InventoryUntrustedError
+					if !errors.As(err, &unknown) || st != (providers.ReconcileStats{}) {
+						t.Fatalf("stats%+v err%v", st, err)
+					}
+					exactVMRow(t, repo, old)
+					return
+				}
+				if got, _ := repo.FindByID(t.Context(), old.ID); err != nil || st.Deleted != 1 || got != nil {
+					t.Fatalf("stats%+v err%v row%+v", st, err, got)
+				}
+			})
+		}
+	}
+}
+
 func TestVMInventoryWholeRowCASAndProtectedVolumes(t *testing.T) {
 	for _, mode := range []string{"same-timestamp", "moving", "csi-collision", "carrier"} {
 		t.Run(mode, func(t *testing.T) {

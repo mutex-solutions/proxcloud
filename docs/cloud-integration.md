@@ -556,7 +556,7 @@ Deleting the app ends billing. Stale DNS at another provider could still send ma
 
 An older portal may treat mail VMs as ordinary servers and release their addresses. **If the router cannot filter outbound traffic, delete the mail apps before downgrading.** Otherwise follow these steps in order:
 
-1. Let all mail installations finish or delete them. From `GET /admin/outbound-mail` record every `publicIp` and `mailboxIp`, including apps using a relay. Already held addresses remain allocated without a project; leave them alone.
+1. Let all mail installations finish or delete them. From `GET /admin/outbound-mail` record every `publicIp` and `mailboxIp`, including apps using a relay. From `held`, record every `ip` with its `serviceId` and `networkId`, also if the app was deleted long ago. Read `held` **last**, just before you stop the API: deleting an app in this step adds its two addresses.
 2. On the router before the public network, block outgoing TCP 25 from those addresses except gateways allowed to send directly (`ALLOWED` and `wanted`). For example, insert this rule before any accept rule in an existing nftables forward chain, replacing the example addresses with the mailbox addresses and unapproved gateway addresses. Keep it in effect across router restarts and note its handle.
 
    ```sh
@@ -564,9 +564,9 @@ An older portal may treat mail VMs as ordinary servers and release their address
    nft -a list chain inet filter forward
    ```
 
-3. Add **all** recorded addresses, including allowed gateways, to `exclude` on their public networks. This prevents reassignment even if the older portal releases them.
-4. Stop **every** replica of the current API before starting the older version. Do not run both versions together while a mail app exists.
-5. After upgrading again, run **Repair** on each mail app. Verify the firewall decisions, remove only the exclusions added for apps still running, then remove the temporary router rule by its handle. Keep unused addresses excluded until DNS is clear.
+3. Add **all** recorded addresses, including allowed gateways and held addresses, to `exclude` on their public networks. This prevents reassignment even if the older portal releases them.
+4. Stop **every** replica of the current API, and go back with the dump from before the upgrade: [Going back from 0.20.0](../deploy/charts/proxcloud/README.md#going-back-from-0200). The restored database has neither the exclusions of step 3 nor the holds, so the older portal could give an address that still receives mail to another customer. Before the first sync and before anybody can create a server, add all recorded addresses to `exclude` again, on **every** public network of every provider whose range contains them: in the restored settings a range can still be on the bridge or provider it has left since. The [address steps](../deploy/charts/proxcloud/README.md#addresses-after-going-back) have a query that lists these networks. Do not run both versions together while a mail app exists. A mail app that is not in the dump is unknown to the portal from then on, also after the next upgrade: its VM comes back as an ordinary server.
+5. After upgrading again, run **Repair** on each mail app that the portal lists. Verify the firewall decisions, remove only the exclusions added for apps still running, then remove the temporary router rule by its handle. Keep held and unused addresses excluded until you have checked yourself that no mail can reach them, as for [**Give free**](#release-held-addresses): after the restore the portal no longer checks their DNS.
 
 ---
 
@@ -1826,8 +1826,9 @@ If there have been no connections, no peering-specific rollback action is needed
    Repair firewall failures rather than proceeding without confirmed withdrawal.
 2. Stop **both** API replicas. Before starting a version earlier than 0.20, restore the portal database backup
    from before the upgrade ([Helm or installer](../deploy/charts/proxcloud/README.md#going-back-from-0200),
-   [Compose](../deploy/compose/README.md#upgrade)). The tunnel can stay: the older version leaves its closing
-   rules in place. Ended connections are not restored when you return to the new version; customers must connect again.
+   [Compose](../deploy/compose/README.md#upgrade)): the older version does not start without it. The tunnel can stay:
+   the older version leaves its closing rules in place. The portal no longer knows the connections and gateways after
+   that, also when you return to the new version; customers must connect again.
 
 **Do not skip the drain.** An older version does not remove the peering rule for a suspended project
 before freeing or reassigning the other side's range. Even if the project's dedicated Kubernetes worker VMs
@@ -3711,7 +3712,9 @@ If a certificate cannot be read during an apply, the portal logs `load balancer:
 
 Closing the offer does not rewrite running configurations. Customers can keep existing rules, remove any individual rule without changing the remaining rules or their relative order, and remove cookie sessions. They cannot add, edit or reorder rules or add or change cookie sessions. Ordinary load balancer orders, reconciliation and certificate rotation are unaffected. Closing is not a kill switch or a barrier to a save already in flight.
 
-Before downgrading, close the offer and pause unrelated edits. Move traffic off the affected listeners or make their default pools safe before removing rules. Export nonsecret desired configuration for reference, then use the new version and fresh `expected` baselines to remove every HTTP rule and cookie session. Check all projects (resolve suspended rows under isolation) and verify convergence on both appliances of each pair and on each single. Drain the upgraded writers before starting the older version. Older writers may drop rules on a rewrite and expose the default pool; do not downgrade with policy still configured.
+Before downgrading, close the offer and pause unrelated edits. Move traffic off the affected listeners or make their default pools safe before removing rules. Export nonsecret desired configuration for reference, then use the new version and fresh `expected` baselines to remove every HTTP rule and cookie session. Check all projects (resolve suspended rows under isolation) and verify convergence on both appliances of each pair and on each single. An older version does not know the rules: it would write the configuration without them and expose the default pool.
+
+Then stop every replica and go back with the dump of the portal database from before the upgrade: [Going back from 0.20.0](../deploy/charts/proxcloud/README.md#going-back-from-0200). The older version does not start on the database of now. Rules and cookie sessions are not in the dump, so customers have to make them again after the next upgrade.
 
 ## VPN apps (preview)
 
@@ -3736,9 +3739,15 @@ Delete from the app, project or organization; do not delete appliance resources 
 
 ### Downgrade with VPNs installed
 
-Stop all new-version API writers before starting the previous release on the same database. Do not roll back the schema, drain VPNs or delete their VMs as a prerequisite. The appliances keep running as ordinary servers. The old API does not enforce the app's VM and target-network guards, serve VPN routes or deliver new appliance certificates. Leave the appliance configuration alone, keep tenant SDN firewall enforcement on, and finish the rollback window before the current certificate expires. Do not run mixed-version writers while VPNs are enabled.
+Versions before 0.20.0 do not have VPN apps, and start only on the dump of the portal database from before the upgrade. That dump knows no VPN app, and a later upgrade does not bring the apps back. So while 0.20.0 still runs:
 
-Removing a selected network while down-level ends reach to that network. After upgrading again, check that the VPN reconciles the surviving **network IDs**, not a reused range, and that the removed target is not reachable. This protection relies on enforced isolation of the configured tenant pool; it is not a promise for out-of-pool routes or an unenforced firewall.
+1. Turn both offers off.
+2. Ask customers to delete the VPN apps that they can do without. This also removes the DNS name and frees the address. It ends the VPN and deletes its devices and policy.
+3. For each app that stays, record the project, the server, its private and public address and its hostname, and when its certificate ends. Keep the firewall of the tenant networks on, and leave the configuration of the server alone.
+
+Then follow [Going back from 0.20.0](../deploy/charts/proxcloud/README.md#going-back-from-0200). Its [address steps](../deploy/charts/proxcloud/README.md#addresses-after-going-back) also cover the addresses of these servers: exclude the public ones before the first sync.
+
+A VPN that stays goes on running, and its server comes back as an ordinary one that is charged and that the customer can delete. Nobody can change the VPN in the portal any more, also not after upgrading again, and nothing checks the networks it reaches. A Headscale server gets no new certificate, so it stops being reachable for clients when the current one ends. To have the app again after the next upgrade, install a new one, move the devices to it, and then delete the old server and its DNS record by hand.
 
 Do not remove a subnet from the network of a Tailscale router on a Simple zone with DHCP while down-level. The IP filter of such a router holds every subnet that its network had at the install, and after the upgrade the portal refuses a filter that names a subnet which is gone: the VPN ends as `FAILED` at the step for the firewall rules. Add the same subnet to the network again, then choose **Repair** on the app page. If another network took that range in the meantime, delete the VPN and install it again.
 

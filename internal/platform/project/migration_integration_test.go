@@ -724,6 +724,18 @@ func TestMigrationJob(t *testing.T) {
 			t.Fatalf("want %d, got %v", status, err)
 		}
 	}
+	t.Run("open in a restored dump", func(t *testing.T) {
+		start(t, req)
+		advance(t, "copying")
+		copies := f.copies
+		stopRestoredCreates(t, db)
+		if err := step(t); err != nil || m.State != "cancelled" || f.copies != copies || f.deletes != 0 {
+			t.Fatalf("%v, %+v, %d copies, %d deletes", err, m, f.copies, f.deletes)
+		}
+		if j, err := jobs.ClaimKinds(ctx, migrationLease, []string{durablejobs.Migration}); err != nil || j != nil {
+			t.Fatalf("the job is still open: %+v %v", j, err)
+		}
+	})
 	t.Run("files, quota, revision and explicit removal", func(t *testing.T) {
 		r := req
 		r.Disks = []string{"files:import/a.raw", "files:import/a.qcow2", "files:import/a.vmdk"}

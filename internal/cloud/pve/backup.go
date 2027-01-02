@@ -1595,7 +1595,7 @@ func (s *Service) DeleteProjectBackups(ctx context.Context, projectID, pool, sto
 		return errors.Join(fmt.Errorf("pve teardown: storage %s is not active on any online node", store), unread)
 	}
 	info, err := s.holderPool(ctx, pool) // an answer without the members is no empty pool
-	if err != nil && !IsNotFound(err) {
+	if err != nil && !IsNotFound(err) && !poolMissing(pool, err) {
 		return fmt.Errorf("pve teardown: read pool %s: %w", pool, err)
 	}
 	if err == nil { // without the pool no VM is left whose backups could be hidden

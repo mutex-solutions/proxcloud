@@ -121,12 +121,8 @@ func hasStagingTag(tags string) bool {
 	return strings.Contains(";"+tags, ";"+stagingTagPrefix)
 }
 
-// A bare 404 or a missing dependency does not prove this pool is gone.
 func stagingPoolError(pool string, err error) error {
-	var ae *APIError
-	missing := "pool '" + pool + "' does not exist"
-	if errors.As(err, &ae) && (ae.Status == 400 || IsNotFound(ae)) &&
-		(strings.TrimSpace(ae.Message) == missing || strings.TrimSpace(ae.Errors["poolid"]) == missing) {
+	if poolMissing(pool, err) {
 		return conflictf("Pool %s no longer exists", pool)
 	}
 	return err

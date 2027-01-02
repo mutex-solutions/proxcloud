@@ -732,6 +732,88 @@ with its machine lost.
 
 Of the other engines only opensearch has objects that wait like this (users, roles and index policies). Nothing was changed for it.
 
+### A deleted database after a restore of the portal
+
+After a [restore of an older portal database](portal-database-backup.md#after-a-restore-of-an-older-database), a delete that was under way
+can stop. Each sweep then logs `database <id>: check Services: cloud: database cleanup does not match its archive`, and a deletion of
+the project waits with `managed-database releases failed or could not be read`. The marker Secret names the delete it belongs to, and the restored
+portal does not know that delete.
+
+**The repair ends in a deletion that cannot be undone**: the sweep deletes the volumes of a MariaDB database that are left, and sets the day on which the backups
+go. The marker alone does not prove that anybody wanted it: the portal writes the note before it deletes, and the delete can fail after that. So
+**stop, and change nothing, when one of the checks below has no answer or a different one.** Everything then stays as it is.
+
+**Not for a database of a [registered lifecycle](#database-lifecycle-registration).** If the first command below shows `proxcloud.io/database-create-operation`, stop here.
+
+1. Read the marker, and write down its labels and notes:
+
+   ```bash
+   kubectl -n pc-db-<project> get secret <id>-marker -o jsonpath='{.metadata.uid}{"\n"}{.metadata.labels}{"\n"}{.metadata.annotations}{"\n"}'
+   ```
+
+   `proxcloud.io/delete-requested-at` has to be there, with a time after the backup.
+2. Find a proof of the delete **outside the marker**. If you still have the database that you replaced, ask it:
+
+   ```bash
+   psql -d proxcloud -c "SELECT doc->>'type' AS type, doc->>'deletedAt' AS deleted, doc->'databaseCleanup' AS cleanup, doc->'data' AS data
+     FROM \"cloudResourceHistory\" WHERE doc->>'externalId' = '<id>'"
+   ```
+
+   It has to be one `DATABASE_CLUSTER` row with a time of deletion, and these have to agree with the marker:
+
+   | `cleanup` | Marker |
+   |---|---|
+   | `projectId`, `serviceId` (the provider) | labels `proxcloud.io/project`, `proxcloud.io/service` |
+   | `engine` | note `proxcloud.io/engine` |
+   | `operationId`, `applicationUid` | notes `proxcloud.io/cleanup-operation`, `proxcloud.io/cleanup-application-uid` |
+   | `markerUid` | the first line of step 1, and note `proxcloud.io/cleanup-marker-uid` |
+
+   Without that database, get it in writing from an owner of the project: the database by its name, engine and project, that it was to be deleted, and when. Compare this with the marker and with the
+   row of the database in the backup.
+3. Check how long the backups stay: `proxcloud.io/backup-retention-days` on the marker has to be the number of days that the customer had for this database (`0`: it
+   had no backups). Look it up in the same source as in step 2. The [day of the backups](#when-backup-files-leave-the-store) is counted from it.
+4. Run the services sync once, and look that the portal does not list the database any more.
+5. Nothing of the database may run any more. Take the namespace of Argo CD from `config.argocd.namespace` of **this** provider (`argocd` if it is not set), and
+   the kind of the engine from the table. An error is no answer: only `NotFound` counts.
+
+   ```bash
+   kubectl -n <argo namespace> get application <id>
+   kubectl -n pc-db-<project> get <kind> <name>
+   kubectl -n pc-db-<project> get services,pods,pvc,secrets | grep -- <id>
+   ```
+
+   | Engine | Kind | Name |
+   |---|---|---|
+   | `postgresql` | `clusters.postgresql.cnpg.io` | `<id>` |
+   | `ferretdb` | `clusters.postgresql.cnpg.io` | `<id>-pg` |
+   | `mariadb` | `mariadbs.k8s.mariadb.com` | `<id>` |
+   | `mysql` | `perconaservermysqls.ps.percona.com` | `<id>` |
+   | `valkey` | `valkeyclusters.valkey.io` | `<id>` |
+   | `opensearch` | `opensearchclusters.opensearch.org` | `<id>` |
+   | `kafka` | `kafkas.kafka.strimzi.io` | `<id>` |
+
+   The last command may show only Secrets, and for MariaDB the volumes `storage-<id>-0` and up.
+6. For MariaDB, check whose these volumes are. Each has to belong to this database alone: label `app.kubernetes.io/instance` is `<id>`, it was made before `proxcloud.io/delete-requested-at`,
+   no pod uses it, and its volume names this claim:
+
+   ```bash
+   kubectl -n pc-db-<project> describe pvc storage-<id>-0
+   kubectl get pv <volume of the claim> -o jsonpath='{.spec.claimRef.namespace}/{.spec.claimRef.name} {.spec.claimRef.uid}{"\n"}'
+   ```
+
+7. Only when all of this agrees, take the four notes that bind the marker to the unknown delete off it, and nothing else:
+
+   ```bash
+   kubectl -n pc-db-<project> annotate secret <id>-marker proxcloud.io/cleanup-row- proxcloud.io/cleanup-operation- \
+     proxcloud.io/cleanup-application-uid- proxcloud.io/cleanup-marker-uid-
+   ```
+
+The next sweep checks the Application, the Services and the pods again. Then it finishes the delete: the volumes of MariaDB, the Secrets, the day for the
+backups, and the marker last. The project's deletion goes on at its next attempt.
+
+**Do not delete the marker or the Secrets by hand.** Only the marker still knows that there are backups to remove.
+Tested with a fake Kubernetes API, not on a cluster.
+
 ### The volumes of a deleted MariaDB database
 
 mariadb-operator keeps the volumes of a deleted database for good. From v0.18.0 the periodic sweep deletes them, `storage-<id>-0`
@@ -2364,6 +2446,8 @@ Application CR is readable by anyone with argocd read).
   portal ends it at the delete, and every sweep tries again, from 30 minutes after the database was created. When no sync runs, the
   database is not ready or still has clients, and the portal may not delete its object
   ([what to do](#a-deleted-database-that-goes-on-running)).
+- **`database cleanup does not match its archive`** at each sweep — the portal's database was restored while the delete was under way:
+  [what to do](#a-deleted-database-after-a-restore-of-the-portal).
 - **`not managed by proxcloud — refusing`** — the object lacks the
   `app.kubernetes.io/managed-by: proxcloud` label; pre-existing/hand-made objects are invisible
   and untouchable by design.
