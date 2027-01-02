@@ -392,6 +392,11 @@ func TestRebuildAdmissionIsPerServer(t *testing.T) {
 	if err := try("102"); err != nil {
 		t.Fatalf("a refused volume move kept its other server: %v", err)
 	}
+	// An attach names the server by any spelling of its number, and still waits for what runs on it, such as a snapshot.
+	volume := &cloud.CloudResource{ServiceID: "svc", ProjectID: "p1", Type: cloud.TypeVolume, Data: map[string]any{"volume": map[string]any{"vmid": 102}}}
+	if vms := h.rebuildVMs(ctx, volume, "0101"); try(vms...) == nil {
+		t.Fatalf("an attach to %v had the server too", vms)
+	}
 	release()
 	if err := try("102", "101", "101"); err != nil {
 		t.Fatal(err)

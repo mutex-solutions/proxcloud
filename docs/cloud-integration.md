@@ -2547,7 +2547,9 @@ may grow is checked later than any other: under the place lock, with the one rea
 placement needs too, and that read is not made while the quota's lock is held. What else grows a project holds what it adds
 in the same way (`holdPVEGrowth`): the create and the extend of a volume, the resize, restore and rollback of a server, a new
 network and an imported image. Its reservation goes as soon as the row that counts the growth is written, or when Proxmox refused; what a
-resize takes away is free only once it is done. One that runs longer than 25 minutes, as a restore of large disks can, is not held for the rest of it. A public address is
+resize takes away is free only once it is done. More disk on a server counts once more for each of its snapshots, as Proxmox
+lists them then (`pveSnapshotsNow`, `503` when it does not). After the change the rows are compared with the VM (`pveCounted`),
+also when a later step failed: while they do not count all that it has, the reservation stays until it runs out. One that runs longer than 25 minutes, as a restore of large disks can, is not held for the rest of it. A public address is
 checked against `floatingIps` and taken in one step per project (`pveTakePublicIP`). The table is
 created by the first create of each API pod, outside the transaction (a missing table aborts it); a create that could
 not create it (the database away for a moment) answers 503, and the next create tries again.

@@ -75,3 +75,33 @@ func TestCreateUserRefused(t *testing.T) {
 		t.Fatal("a refused create must fail")
 	}
 }
+
+// Only a list of credentials that is there and empty says that an account has none: the account is deleted on that answer. One
+// that is missing is an error.
+func TestIsDisposable(t *testing.T) {
+	for answer, want := range map[string]bool{`[]`: true, `null`: false, `[{"type":"password"}]`: false, "": false} {
+		mux := http.NewServeMux()
+		mux.HandleFunc("POST /realms/r/protocol/openid-connect/token", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"access_token":"t","expires_in":300}`))
+		})
+		mux.HandleFunc("GET /admin/realms/r/users/u/federated-identity", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`[{"identityProvider":"org-a"}]`))
+		})
+		mux.HandleFunc("GET /admin/realms/r/users/u/credentials", func(w http.ResponseWriter, _ *http.Request) {
+			if answer == "" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_, _ = w.Write([]byte(answer))
+		})
+		srv := httptest.NewServer(mux)
+		kc, err := NewKCAdmin(srv.URL+"/realms/r", "", "c", "s")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := kc.IsDisposable(t.Context(), "u", "org-a"); got != want || (err != nil) != (answer == "" || answer == "null") {
+			t.Errorf("credentials %q: disposable %t, %v, want %t", answer, got, err, want)
+		}
+		srv.Close()
+	}
+}

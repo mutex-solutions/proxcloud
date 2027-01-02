@@ -1637,7 +1637,8 @@ a cancelled one keeps the data, but the logins from before it have to be issued 
 namespace once, after the final charge, and goes on when the last one is gone. If teardown leaves resources with a
 retryable deletion path, the job keeps the project `DELETE_IN_PROGRESS` and retries after 10 minutes, then 30 minutes,
 then hourly. `project_deletion_incomplete` logs the next attempt time. While the teardown only waits for work that is under way, such as a
-cluster release or another network change, the job looks again every minute and logs no alert. If only resources with no safe deletion path remain,
+cluster release or another network change, the job looks again every minute and logs no alert. Once the schedule is more than four
+hours ago, each such look logs an error with the same alert and what it waits for. If only resources with no safe deletion path remain,
 the project stays `DELETED` and the alert asks for operator action. `DELETE /admin-api/v1/projects/{id}` can queue a retry
 without waiting for the delay, but does not bypass ownership checks or holds, repeat the final charge, or send another notice.
 While an object store cannot revoke the project's credentials, or a Proxmox provider cannot remove the project's VMs or
@@ -2098,7 +2099,11 @@ answers `409` when its server was moved and the disks were matched only now: rea
 `409` while the server moves, and while the portal cannot tell which disk holds which volume.
 
 `CREATE_SNAPSHOT` allows up to 32 customer snapshots per server. Each counts against `diskGb` at the provisioned
-size of the server's disks. Each storage must have room for its attached disks again while keeping `storageHeadroomPct`
+size of the server's disks, as they are now: to add 10 GiB of disk to a server with two snapshots (a larger volume or
+flavor, a new volume, or one that is attached) needs 30 GiB of free quota, or 20 GiB for a volume that exists already. So does a
+`ROLLBACK_SNAPSHOT` that attaches a volume again that was detached since. While its snapshots
+cannot be read, such a change is refused with `503`. When the server or its disks cannot be read after it, also when it failed
+halfway, its growth stays held for up to 25 minutes. Each storage must have room for its attached disks again while keeping `storageHeadroomPct`
 free. A count, quota or space refusal returns `409`. Platform snapshots do not count. Existing snapshots can still be
 listed or deleted above the limit. Proxmox reserves `current` and `pending` (including `Pending`); these names return `400`.
 
@@ -2659,7 +2664,7 @@ Project invitations (`/api/v1/project-invites`, customer realm):
 | `GET /project/{projectId}` | a project admin (`project:manage_members` on a project that they can see) sees every pending invitation of the project; another member of the project sees the ones they sent | `{mailConfigured, invites: [...]}`, each invitation as above |
 | `DELETE /project/{projectId}/{inviteId}` | the same rule as the list | `200`; the link stops working and a queued mail is cancelled. An id the caller may not see is a `404`, as an id that does not exist or an invitation that was accepted meanwhile: the person is then in the project |
 | `GET /mine` | the invitee | the pending invitations of the caller's verified email |
-| `GET /{token}`, `POST /accept/{token}`, `POST /decline/{token}` | the invitee | an account whose email the identity provider has verified as the invited one; otherwise `403`. When the account holds another address, verified or not, the `403` names the invited one masked (`k***@example.com`) and `errors.details.reason` is `other_address`. No such pending invitation: `GET` `{}`, accept `404`, decline `202`. 30 lookups a minute per account, then `429`. Accept is `403` when the sender can no longer send it (the rule of `POST /invite`; not for an invitation of the operator console), and adds the organization and the project membership and uses the invitation up, all of it or nothing: one that is revoked first admits nobody |
+| `GET /{token}`, `POST /accept/{token}`, `POST /decline/{token}` | the invitee | an account whose email the identity provider has verified as the invited one; otherwise `403`. When the account holds another address, verified or not, the `403` names the invited one masked (`k***@example.com`) and `errors.details.reason` is `other_address`. No such pending invitation: `GET` `{}`, accept `404`, decline `202`. 30 lookups a minute per account, then `429`. Accept is `403` when the sender can no longer send it (the rule of `POST /invite`; not for an invitation of the operator console), and adds the organization and the project membership and uses the invitation up, all of it or nothing: one that a revoke or the person's removal from the organization ended first admits nobody (`404`). A project that moved to another organization meanwhile is a `409`: try again |
 
 The people of a project see it, and so does an `OWNER` or `ADMIN` of its
 organization. Anybody else gets the `404` of a project that does not exist on the

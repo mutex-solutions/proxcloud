@@ -215,7 +215,7 @@ func SignInMethod(rc *httpx.RequestContext) string {
 
 // Repo provides persistence operations for User documents in the `users` collection.
 type Repo struct {
-	deleted    *pgdoc.Store // deletedUsers: the subs of deleted people, {_id: sub, deletedAt}
+	deleted    *pgdoc.Store // deletedUsers: the subs of deleted people, {_id: sub, deletedAt}, and with unseen: true those of EndUnseen
 	ssoRetired *pgdoc.Store // the sso package's store (it imports this one), for GrantToGuest
 	col        *pgdoc.Store
 	issuer     string       // the customer realm's issuer; "" accepts any (tests, a site without one)
@@ -485,11 +485,22 @@ func (r *Repo) FromClaims(ctx context.Context, c Claims) (*User, error) {
 		}
 		u.applyEmail(c, now)
 		var id string
-		err := r.GrantToGuest(ctx, u, func(ctx context.Context) (err error) {
-			id, err = r.col.InsertOne(ctx, u)
-			return err
+		if err := r.ensureTables(ctx); err != nil {
+			return nil, httpx.AccessUnchecked(err)
+		}
+		err := r.GrantToGuest(ctx, u, func(ctx context.Context) error {
+			return r.firstRow(ctx, c.Sub, func(ctx context.Context) error {
+				if gone, err := r.deleted.Exists(ctx, pgdoc.M{"_id": c.Sub}); err != nil {
+					return httpx.AccessUnchecked(err)
+				} else if gone { // EndUnseen came first
+					return ErrDeleted
+				}
+				var err error
+				id, err = r.col.InsertOne(ctx, u)
+				return err
+			})
 		})
-		if errors.Is(err, ErrGuestReleased) {
+		if errors.Is(err, ErrGuestReleased) || errors.Is(err, ErrDeleted) {
 			return nil, err
 		}
 		if err != nil {
@@ -504,6 +515,52 @@ func (r *Repo) FromClaims(ctx context.Context, c Claims) (*User, error) {
 		}
 	}
 	return r.refresh(ctx, existing, c, now)
+}
+
+// firstRow runs fn in a transaction in which no other one decides whether sub gets a first row.
+func (r *Repo) firstRow(ctx context.Context, sub string, fn func(ctx context.Context) error) error {
+	return r.col.DB().WithTx(ctx, func(ctx context.Context) error {
+		if err := r.col.DB().LockXact(ctx, "user-first-row:"+sub); err != nil {
+			return err
+		}
+		return fn(ctx)
+	})
+}
+
+// EndUnseen runs remove, which deletes the identity provider's account of sub, unless sub has a row here. From before the
+// delete on a first sign-in is refused like that of a deleted person: its token may still be valid, but the person's next
+// sign-in has another sub. The record of that is committed first and stays when remove fails, because the account may be
+// gone although the answer was lost. kept: the account is certainly still there, and the person may sign in again.
+func (r *Repo) EndUnseen(ctx context.Context, sub string, remove func(ctx context.Context) (kept bool, err error)) error {
+	if err := pgdoc.RejectInheritedTransaction(ctx); err != nil {
+		return err
+	}
+	if err := r.ensureTables(ctx); err != nil {
+		return err
+	}
+	seen := false
+	if err := r.firstRow(ctx, sub, func(ctx context.Context) (err error) {
+		if seen, err = r.col.Exists(ctx, pgdoc.M{"sub": sub}); err != nil || seen {
+			return err
+		}
+		if gone, err := r.deleted.Exists(ctx, pgdoc.M{"_id": sub}); err != nil || gone { // that of a person's delete stays as it is
+			return err
+		}
+		return r.deleted.Upsert(ctx, sub, pgdoc.M{"deletedAt": time.Now().UTC(), "unseen": true})
+	}); err != nil || seen {
+		return err
+	}
+	kept, err := remove(ctx)
+	if kept {
+		err = errors.Join(err, r.KeepUnseen(ctx, sub))
+	}
+	return err
+}
+
+// KeepUnseen takes back the record of an EndUnseen that did not delete the account.
+func (r *Repo) KeepUnseen(ctx context.Context, sub string) error {
+	_, err := r.deleted.DeleteOne(ctx, pgdoc.M{"_id": sub, "unseen": true})
+	return err
 }
 
 // refresh takes what changed from the claims; no write when nothing did: the same token comes again with every page load.

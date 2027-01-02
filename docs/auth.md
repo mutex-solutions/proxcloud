@@ -490,8 +490,10 @@ These rules keep the organization and the project role in step
   (`DELETE /organizations/{id}/member/{sub}`, and the operator and Admin API removals)
   deletes their memberships of the organization's projects in the same transaction, and
   the project tokens, sandbox keys and registry tokens that act as them there
-  (`org.Repo.EndProjectCredentials`). The organization's pending invitations of their proven
-  address go too: a new one brings them back. Removing them from one project, also by the operator,
+  (`org.Repo.EndProjectCredentials`). The pending invitations of their proven address to the
+  organization and to its projects go too: a new one brings them back. An accept reads its
+  invitation and its sender's right again under the organization's member lock, so a removal or a
+  revoke that came first wins. Removing them from one project, also by the operator,
   or moving the project to an organization they are not in, does so for that project. A
   token left from before v0.20.0 is deleted when its person is added again, so it does
   not come back to life. What a service account, a cluster or a build holds stays.
@@ -987,7 +989,13 @@ an account verified because the provider said so. If the guard refuses the perso
 password must not turn that into a confirmed address. So every organization provider has a mapper that marks the
 Keycloak accounts it creates (user attribute `sso_origin`, the provider's alias; only an administrator sees it, and no
 token has it). An instance that is new, made again or found off stays off in Keycloak until it has all its mappers. An account that
-existed before and was linked after a sign-in to it gets no mark. Before the first row of a person is written for a
+existed before and was linked after a sign-in to it gets no mark. Keycloak can refuse (`400`) to write an account back, for
+example for a name that the realm's profile does not allow. When the mark has to be written or taken off for an account
+that was never used here, and it holds nothing but the link to the provider, the account is deleted instead, with a
+warning in the log; the person gets a new one at the next sign-in. A first sign-in at the same moment either comes first, and the
+account stays, or is refused with `401`. When the answer to the delete is lost, a sign-in with that account stays refused until the
+next pass has deleted it or found it in order. An account whose credentials Keycloak does not list is not deleted. Any other account that cannot be written stops the
+change after the rest was tried, and the log names the account's id and Keycloak's status. Before the first row of a person is written for a
 session that no organization's provider opened, `FirstSight` in `guest_session.go` reads the Keycloak account and the
 stored provider, not the cached rules:
 

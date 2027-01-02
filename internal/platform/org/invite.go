@@ -172,11 +172,54 @@ func (r *Repo) deleteInvites(ctx context.Context, orgID, email string) error {
 // dropInvitesOf deletes the organization's invitations that sub may take: they are for somebody who is not a member
 // yet, and must not bring back one who was removed.
 func (r *Repo) dropInvitesOf(ctx context.Context, orgID, sub string) error {
-	var u user.User
-	if found, err := r.users.FindOne(ctx, pgdoc.M{"sub": sub}, &u); err != nil || !found || u.MayTakeInvitation(u.InvitationEmail(), orgID) != nil {
+	email, err := r.invitationEmail(ctx, orgID, sub)
+	if err != nil || email == "" {
 		return err
 	}
-	return r.deleteInvites(ctx, orgID, u.InvitationEmail())
+	return r.deleteInvites(ctx, orgID, email)
+}
+
+// invitationEmail is the address whose invitations of the organization sub may take, "" for none.
+func (r *Repo) invitationEmail(ctx context.Context, orgID, sub string) (string, error) {
+	var u user.User
+	if found, err := r.users.FindOne(ctx, pgdoc.M{"sub": sub}, &u); err != nil || !found || u.MayTakeInvitation(u.InvitationEmail(), orgID) != nil {
+		return "", err
+	}
+	return u.InvitationEmail(), nil
+}
+
+// ProjectInviteCleanup deletes the invitations of an address to these projects in the caller's transaction
+// (projectinvite.Repo.DeleteOfPerson; that package imports this one).
+type ProjectInviteCleanup func(ctx context.Context, email string, projectIDs []string) error
+
+// SetProjectInviteCleanup wires what a removal from an organization does with the person's project invitations. Every Repo
+// that removes members needs it.
+func (r *Repo) SetProjectInviteCleanup(f ProjectInviteCleanup) { r.projectInvites = f }
+
+// dropProjectInvitesOf deletes the pending invitations to projects of these organizations that sub may take: accepting one
+// makes a person a member of the organization too. Not part of dropInvitesOf, which a join runs as well. The caller holds
+// the member locks of all the organizations and has no project row locked: an accept takes the locks in this order.
+func (r *Repo) dropProjectInvitesOf(ctx context.Context, sub string, orgIDs ...string) error {
+	if r.projectInvites == nil {
+		return nil
+	}
+	for _, orgID := range orgIDs {
+		email, err := r.invitationEmail(ctx, orgID, sub)
+		if err != nil {
+			return err
+		}
+		if email == "" {
+			continue
+		}
+		ids, err := r.projectIDs(ctx, pgdoc.M{"organizationId": orgID})
+		if err != nil {
+			return err
+		}
+		if err := r.projectInvites(ctx, email, ids); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ProjectIDsInOrg keeps the ids that are projects of the organization now. nil stays nil: every

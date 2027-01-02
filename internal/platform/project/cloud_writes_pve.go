@@ -2194,22 +2194,36 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 			return true
 		}
 		cr = fresh
-		release, herr := h.holdPVEGrowth(ctx, proj, es, pveResizeDemand(cr, fl))
+		snapshots, herr := h.pveSnapshotsNow(ctx, proj, es, cr.ExternalID)
 		if herr != nil {
 			h.fail(w, herr)
 			return true
 		}
-		defer release()
+		release, herr := h.holdPVEGrowth(ctx, proj, es, pveResizeDemand(cr, fl, snapshots))
+		if herr != nil {
+			h.fail(w, herr)
+			return true
+		}
+		defer func() { release() }()
+		ctx, written := pve.NoteWrites(ctx)
 		ps.StartAgain, ps.MayStart = h.keepStartAgain(cr), h.stillWanted(proj.ID)
 		if err := ps.ResizeServer(ctx, proj.ID, cr.ExternalID, pve.ServerSpec{
 			Slug: fl.Slug, VCPUs: fl.VCPUs, RAMMb: fl.RAMMb, DiskGb: fl.DiskGb,
 			StorageProfile: fl.StorageProfile, GPUModel: fl.GPUModel, GPUCount: fl.GPUCount,
 		}, es.PVEStorageHeadroomPct(), es.PVEGPUAliasOf); err != nil {
+			if written() { // the disk grows before the steps that failed
+				h.pveSyncVolumes(ctx, es, proj)
+				if !h.pveCountedAfter(ctx, ps, es, proj, cr.ExternalID, cr) {
+					release = func() {} // it runs out by itself
+				}
+			}
 			h.fail(w, pveVolumeErr(err))
 			return true
 		}
-		h.pveRefreshServerRow(ctx, ps, proj, cr)
 		h.pveSyncVolumes(ctx, es, proj) // a larger flavor grew the boot disk: its row holds the size the quota counts
+		if !h.pveCounted(ctx, ps, es, proj, cr.ExternalID, cr) {
+			release = func() {} // it runs out by itself
+		}
 		release()
 		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
 		httpx.OK(w, map[string]any{"result": *cr})
@@ -2398,11 +2412,12 @@ func (h *Handler) pveServerEvents(ctx context.Context, es *externalservice.Exter
 }
 
 // pveRefreshServerRow re-reads live VM state into the cached row (best-effort). What the row holds of the VM's
-// identity stays (pve.KeepRowIdentity): this read does not ask for it.
-func (h *Handler) pveRefreshServerRow(ctx context.Context, ps *pve.Service, proj *Project, cr *cloud.CloudResource) *pve.ClusterResource {
+// identity stays (pve.KeepRowIdentity): this read does not ask for it. counted: the row has what the quota counts of the
+// server now, its snapshots too. Without it, an action that made the server larger keeps its hold (pveCounted).
+func (h *Handler) pveRefreshServerRow(ctx context.Context, ps *pve.Service, proj *Project, cr *cloud.CloudResource) (vm *pve.ClusterResource, counted bool) {
 	vm, err := ps.ResolveVM(ctx, proj.ID, cr.ExternalID)
 	if err != nil || vm == nil || vm.NodeDown { // a down node's row has nothing to refresh from
-		return nil
+		return nil, false
 	}
 	stored := cr.Data
 	cr.Data = ps.ReadServerData(ctx, *vm)
@@ -2411,11 +2426,15 @@ func (h *Handler) pveRefreshServerRow(ctx context.Context, ps *pve.Service, proj
 	ps.StampNetworkSpeed(ctx, *vm, stored, cr.Data)
 	cloud.CopyServerAddons(stored, cr.Data)
 	ps.StampProtection(ctx, *vm, cr.Data)
-	ps.StampSnapshots(ctx, *vm, cr.Data)
-	if saved, err := h.saveServerRow(ctx, cr, stored); err == nil {
-		*cr = *saved
+	counted = ps.StampSnapshots(ctx, *vm, cr.Data)
+	read := pveSnapshotCharge(cr)
+	saved, err := h.saveServerRow(ctx, cr, stored)
+	if err != nil {
+		return vm, false
 	}
-	return vm
+	*cr = *saved
+	// Another writer changed the snapshots in the row meanwhile, and it kept those: which of the two reads is newer is not known.
+	return vm, counted && pveSnapshotCharge(cr) == read
 }
 
 // saveServerRow writes a server's row that this request loaded as before: a snapshot or protection another request put on
@@ -2445,15 +2464,16 @@ func (h *Handler) pveFlavorOf(ctx context.Context, flavorID string) (*pveflavor.
 
 // pveResizeDemand is what a resize to fl adds: the vcpus/ram flavor delta, plus
 // the boot-disk growth (ResizeServer grows the boot disk to fl.DiskGb; the cached
-// flavor.disk is the live boot-disk size). Shrinks count as 0 — the gate skips them.
-func pveResizeDemand(cr *cloud.CloudResource, fl *pveflavor.Flavor) pveQuotaDemand {
+// flavor.disk is the live boot-disk size), once more for each of the server's snapshots
+// (pveSnapshotsNow). Shrinks count as 0 — the gate skips them.
+func pveResizeDemand(cr *cloud.CloudResource, fl *pveflavor.Flavor, snapshots int) pveQuotaDemand {
 	var oldVCPUs, oldRAM, oldDisk int
 	if srv, ok := cr.Data["server"].(map[string]any); ok {
 		if flv, ok := srv["flavor"].(map[string]any); ok {
 			oldVCPUs, oldRAM, oldDisk = intAny(flv["vcpus"]), intAny(flv["ram"]), intAny(flv["disk"])
 		}
 	}
-	return pveQuotaDemand{VCPUs: fl.VCPUs - oldVCPUs, RAMMb: fl.RAMMb - oldRAM, DiskGb: fl.DiskGb - oldDisk}
+	return pveQuotaDemand{VCPUs: fl.VCPUs - oldVCPUs, RAMMb: fl.RAMMb - oldRAM, DiskGb: (fl.DiskGb - oldDisk) * (1 + snapshots)}
 }
 
 // enforcePVEGPUQuota gates GPU flavors against the project's quota.gpu (pveQuotaLimits:
@@ -2692,12 +2712,17 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		defer release()
 		ctx = work
 	}
-	release, herr := h.holdPVEGrowth(ctx, proj, es, pveQuotaDemand{DiskGb: sizeGiB})
+	snapshots, herr := h.pveSnapshotsNow(ctx, proj, es, serverExt)
 	if herr != nil {
 		h.fail(w, herr)
 		return
 	}
-	defer release()
+	release, herr := h.holdPVEGrowth(ctx, proj, es, pveQuotaDemand{DiskGb: sizeGiB * (1 + snapshots)})
+	if herr != nil {
+		h.fail(w, herr)
+		return
+	}
+	defer func() { release() }()
 	profiles := es.PVEStorageProfiles()
 	if slug == "" {
 		slug = es.PVEDefaultStorageProfile()
@@ -2711,6 +2736,7 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 	if !ok2 {
 		return
 	}
+	ctx, written := pve.NoteWrites(ctx)
 	if serverRef == "" {
 		node, storage, err := ps.PlaceVolume(ctx, profile.StorageFor, zone, int64(sizeGiB)<<30, es.PVEStorageHeadroomPct())
 		volID := ""
@@ -2720,11 +2746,17 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		}
 		if err != nil {
 			volumeCreateRefusal(ctx, err)
+			if written() && !h.pveSyncVolumes(ctx, es, proj) { // the disk may be there
+				release = func() {} // it runs out by itself
+			}
 			h.fail(w, pveVolumeErr(err))
 			return
 		}
 		h.pveSyncVolumes(ctx, es, proj)
 		created := h.pveCreatedVolume(ctx, es, proj, name, func(cr *cloud.CloudResource, _ map[string]any) bool { return volID != "" && cr.ExternalID == volID })
+		if created == nil {
+			release = func() {} // it runs out by itself
+		}
 		release()
 		if created != nil && (ps.VolumeIdentity || created.UID != "") && h.verifyVolumeUID(ctx, ps, es, proj, created) != nil {
 			omitVolumeUID(created)
@@ -2758,6 +2790,9 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		}
 		volumeCreateRefusal(ctx, err)
 		h.pveSyncVolumes(ctx, es, proj) // a running server that did not take the disk has it as a detached volume
+		if written() && !h.pveCountedAfter(ctx, ps, es, proj, serverExt, nil) {
+			release = func() {} // it runs out by itself
+		}
 		h.fail(w, pveVolumeErr(err))
 		return
 	}
@@ -2767,6 +2802,9 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 	created := h.pveCreatedVolume(ctx, es, proj, name, func(cr *cloud.CloudResource, vol map[string]any) bool {
 		return (volID == "" || cr.ExternalID == volID) && intAny(vol["vmid"]) == vm.VMID && strAny(vol["slot"]) == slot
 	})
+	if !h.pveCounted(ctx, ps, es, proj, serverExt, nil) {
+		release = func() {} // it runs out by itself
+	}
 	release()
 	if created != nil && (ps.VolumeIdentity || created.UID != "") && h.verifyVolumeUID(ctx, ps, es, proj, created) != nil {
 		omitVolumeUID(created)
@@ -2837,9 +2875,7 @@ func (h *Handler) pveServerRef(r *http.Request, proj *Project, es *externalservi
 		if herr := h.ambiguousVMID(r, proj, es, ref); herr != nil {
 			return "", herr
 		}
-		if vm, err := strconv.Atoi(ref); err == nil {
-			ref = strconv.Itoa(vm)
-		}
+		ref = plainVMID(ref)
 		return ref, h.appGuard(ctx, es, proj, &cloud.CloudResource{Type: cloud.TypeServer, ExternalID: ref}, "")
 	}
 	if cr.ServiceID == "" { // stored without a provider: it says no more than its number
@@ -2854,6 +2890,14 @@ func (h *Handler) pveServerRef(r *http.Request, proj *Project, es *externalservi
 		return "", pendingServerErr(cr, false)
 	}
 	return cr.ExternalID, h.appGuard(ctx, es, proj, cr, "")
+}
+
+// plainVMID is the vmid that ref names as the platform writes it: 101 for 0101. What is no number stays.
+func plainVMID(ref string) string {
+	if vm, err := strconv.Atoi(ref); err == nil {
+		return strconv.Itoa(vm)
+	}
+	return ref
 }
 
 // projectRow is the row ref names by its id when it is one of this type and project, nil otherwise.
@@ -3009,12 +3053,13 @@ func (h *Handler) pveCreatedVolume(ctx context.Context, es *externalservice.Exte
 	return nil
 }
 
-// pveSyncVolumes runs one inline VOLUME reconcile (best-effort, post-mutation).
-func (h *Handler) pveSyncVolumes(ctx context.Context, es *externalservice.ExternalService, proj *Project) {
+// pveSyncVolumes runs one inline VOLUME reconcile (best-effort, post-mutation). It reports whether the disks were listed
+// and each has its row.
+func (h *Handler) pveSyncVolumes(ctx context.Context, es *externalservice.ExternalService, proj *Project) bool {
 	ps, err := h.pveFor(es)
 	if err != nil {
 		slog.WarnContext(ctx, "volume rows: open provider for post-write refresh", "service", es.ID, "project", proj.ID, "err", err)
-		return
+		return false
 	}
 	prov := ps.VolumeSyncProvider(h.pveRegion(proj, es), proj.ID, es.PVEVolumeProfileFunc())
 	rows, err := prov.ListReadable(ctx)
@@ -3022,9 +3067,9 @@ func (h *Handler) pveSyncVolumes(ctx context.Context, es *externalservice.Extern
 		// The mutation already ran. Do not report a failed write (and invite a duplicate create), or
 		// refresh rows from an incomplete read. The create's readback or the next sync can retry.
 		slog.WarnContext(ctx, "volume rows: read inventory for post-write refresh", "service", es.ID, "project", proj.ID, "err", err)
-		return
+		return false
 	}
-	h.pveUpsertRows(ctx, es, rows)
+	return h.pveUpsertRows(ctx, es, rows)
 }
 
 // ReconcileVolumeRows makes the project's VOLUME rows equal its disks, after an action that replaced or removed one
@@ -3346,8 +3391,10 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 		return true
 	}
 	renamed := false
-	release := func() {} // what an extend holds of the quota
+	release := func() {} // what an extend or an attach holds of the quota
 	defer func() { release() }()
+	changed := "" // the server whose disks change
+	ctx, written := pve.NoteWrites(ctx)
 	switch action {
 	case "EXTEND":
 		size, serr := wholeField(data["size"], "size")
@@ -3363,7 +3410,13 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 			h.fail(w, httpx.BadRequest("New size must be larger (Proxmox cannot shrink a disk)"))
 			return true
 		}
-		held, herr := h.holdPVEGrowth(ctx, proj, es, pveQuotaDemand{DiskGb: size - intAny(vol["size"])})
+		changed = strconv.Itoa(vmid)
+		snapshots, herr := h.pveSnapshotsNow(ctx, proj, es, changed)
+		if herr != nil {
+			h.fail(w, herr)
+			return true
+		}
+		held, herr := h.holdPVEGrowth(ctx, proj, es, pveQuotaDemand{DiskGb: (size - intAny(vol["size"])) * (1 + snapshots)})
 		if herr != nil {
 			h.fail(w, herr)
 			return true
@@ -3382,6 +3435,7 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 				return true
 			}
 		}
+		changed = strconv.Itoa(vmid) // its snapshots count without the disk from now on
 		aerr = ps.DetachVolume(ctx, proj.ID, vmid, cr.ExternalID)
 	case "ATTACH":
 		target, terr := serverIDOf(data)
@@ -3401,6 +3455,19 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 				return true
 			}
 		}
+		// The volume itself counts already, attached or not.
+		changed = cmp.Or(target, strconv.Itoa(vmid))
+		snapshots, herr := h.pveSnapshotsNow(ctx, proj, es, changed)
+		if herr != nil {
+			h.fail(w, herr)
+			return true
+		}
+		held, herr := h.holdPVEGrowth(ctx, proj, es, pveQuotaDemand{DiskGb: intAny(vol["size"]) * snapshots})
+		if herr != nil {
+			h.fail(w, herr)
+			return true
+		}
+		release = held
 		aerr = h.AttachVolumeRow(ctx, ps, es, proj, cr, vmid, target)
 		// Moving a disk to another server renames it, and the row has followed: the reconcile below refreshes it.
 		renamed = aerr == nil && target != "" && target != strconv.Itoa(vmid)
@@ -3480,6 +3547,9 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 	if aerr != nil {
 		// A failed cross-node attach can leave the disk on a holder under a new name, so the old row must go too.
 		h.ReconcileVolumeRows(ctx, ps, es, proj)
+		if changed != "" && written() && !h.pveCountedAfter(ctx, ps, es, proj, changed, nil) {
+			release = func() {} // it runs out by itself
+		}
 		h.fail(w, pveVolumeErr(aerr))
 		return true
 	}
@@ -3488,6 +3558,9 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 		h.ReconcileVolumeRows(ctx, ps, es, proj)
 	} else {
 		h.pveSyncVolumes(ctx, es, proj)
+	}
+	if changed != "" && !h.pveCounted(ctx, ps, es, proj, changed, nil) {
+		release = func() {} // it runs out by itself
 	}
 	release()
 	h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
@@ -4107,14 +4180,15 @@ func pveCarryRowOnly(cached, fresh map[string]any) {
 // a VM number, a freed number goes to the next VM of any project, and the row of the destroyed disk can still be on
 // record (a cluster worker scaled away is retired by its project's sync, not at once). That row stays as it is and
 // the fresh one is not written: the disk gets its row from this project's sync once the other project's sync has
-// retired the stale one. Writing onto it gave the other project this disk to read and to pay for. The row is read,
+// retired the stale one. It reports whether every row was written. Writing onto it gave the other project this disk to read and to pay for. The row is read,
 // compared and written in one transaction under the id lock (Repo.UpsertOwn): there is no earlier read to go stale.
-func (h *Handler) pveUpsertRows(ctx context.Context, es *externalservice.ExternalService, rows []cloud.CloudResource) {
-	now := time.Now().UTC()
+func (h *Handler) pveUpsertRows(ctx context.Context, es *externalservice.ExternalService, rows []cloud.CloudResource) bool {
+	now, all := time.Now().UTC(), true
 	for i := range rows {
 		rows[i].ServiceID = es.ID
 		rows[i].CreatedAt, rows[i].UpdatedAt = &now, &now // the creation date is written on a new row only
 		_, err := h.cloud.UpsertOwn(ctx, &rows[i], pveCarryRowOnly)
+		all = all && err == nil
 		var held *cloud.ExternalIDHeldError
 		if errors.As(err, &held) {
 			slog.Warn("cloud rows: the id is held by a row of another project, nothing is written", "service", es.ID, "type", rows[i].Type,
@@ -4123,4 +4197,5 @@ func (h *Handler) pveUpsertRows(ctx context.Context, es *externalservice.Externa
 			slog.Error("cloud rows: save a row", "service", es.ID, "type", rows[i].Type, "externalId", rows[i].ExternalID, "project", rows[i].ProjectID, "err", err)
 		}
 	}
+	return all
 }

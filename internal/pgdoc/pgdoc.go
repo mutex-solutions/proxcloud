@@ -210,6 +210,9 @@ func (d *DB) Tx(ctx context.Context) (pgx.Tx, error) {
 // This is the replacement for the old single-document atomic
 // read-modify-write patterns (get-and-lock, upsert-if, OCC).
 //
+// It is READ COMMITTED also where the database defaults to REPEATABLE READ: fn usually waits for a lock first, and must then
+// see what the holder before it committed.
+//
 // Called inside another WithTx, fn joins that transaction (a nested BeginFunc on the pool would
 // be a second transaction, deadlocking on rows the outer one locked).
 func (d *DB) WithTx(ctx context.Context, fn func(ctx context.Context) error) error {
@@ -220,7 +223,7 @@ func (d *DB) WithTx(ctx context.Context, fn func(ctx context.Context) error) err
 		return fn(ctx)
 	}
 	var conn interface {
-		Begin(context.Context) (pgx.Tx, error)
+		BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
 	} = d.Pool
 	if lock, ok := ctx.Value(lockSessionKey{}).(lockedSession); ok {
 		if lock.db != d {
@@ -228,7 +231,7 @@ func (d *DB) WithTx(ctx context.Context, fn func(ctx context.Context) error) err
 		}
 		conn = lock.session
 	}
-	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+	return pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		tctx := context.WithValue(ctx, txKey{}, tx)
 		return fn(context.WithValue(tctx, txOwnerKey{}, d))
 	})
@@ -270,6 +273,7 @@ func (d *DB) WithAdvisoryLock(ctx context.Context, key string, try bool, fn func
 type LockSession interface {
 	querier
 	Begin(context.Context) (pgx.Tx, error)
+	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
 }
 
 var errLockSessionOwner = errors.New("pgdoc: advisory lock belongs to another database")

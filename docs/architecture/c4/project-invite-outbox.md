@@ -92,10 +92,11 @@ queued default-REPEATABLE-READ connection observes the prior writer's commit.
 Each create reads its project again under the lock and refuses one that is being
 deleted or gone, so no invitation lands behind the teardown's cleanup.
 
-Lock order is decision -> invitation rows -> outbox rows, and for an accept then
-the organization's member lock -> project row. Nothing that holds one of the last
-two starts an invite decision. The accept of a guest takes the lock of the guest's
-sign-in provider (shared) before the decision lock. Workers lock outbox
+Lock order is organization's member lock -> decision -> invitation rows -> outbox
+rows -> project row. An accept and a removal from the organization take the member
+lock first; nothing that holds only the decision lock asks for it.
+The accept of a guest takes the lock of the guest's sign-in provider (shared)
+before all of these. Workers lock outbox
 only and never call into the invite repository; rendering/config resolution
 inside the producer is DB/env-only. Large all-match cleanup therefore preserves
 correctness at the cost of serializing invite decisions and potentially holding

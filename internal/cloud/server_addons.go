@@ -161,6 +161,19 @@ func MergeServerAddons(before, cur, fresh map[string]any) {
 		}
 	}
 	setSnapshots(server, keep)
+
+	// Their size is one for all and has no start to go by. Changed since before, it is that of a writer whose read may be
+	// newer, or this one has read none: the row's stays. A writer that must have its own in the row reads again.
+	size := func(server map[string]any) any {
+		snaps, _ := server[AddonSnapshots].(map[string]any)
+		return snaps["diskGb"]
+	}
+	beforeServer, _ := before["server"].(map[string]any)
+	if now := size(curServer); now != nil && fmt.Sprint(now) != fmt.Sprint(size(beforeServer)) {
+		if snaps, ok := server[AddonSnapshots].(map[string]any); ok { // setSnapshots made it: nobody else has it
+			snaps["diskGb"] = now
+		}
+	}
 }
 
 func has(m map[string]ServerAddon, k string) bool { _, ok := m[k]; return ok }

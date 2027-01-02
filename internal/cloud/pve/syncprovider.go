@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"maps"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -421,6 +422,19 @@ func diskGbOf(cfg VMConfig) int {
 		n += d.SizeGiB
 	}
 	return n
+}
+
+// DisksCounted reports whether volumes, the VOLUME rows of a VM's project, have each disk of its config, at no less than the
+// size it has there. The config does not say how large a detached one is.
+func DisksCounted(cfg VMConfig, volumes []cloud.CloudResource) bool {
+	size := map[string]int{}
+	for i := range volumes {
+		vol, _ := volumes[i].Data["volume"].(map[string]any)
+		size[volumes[i].ExternalID] = intOf(vol["size"])
+	}
+	return !slices.ContainsFunc(ParseDisks(cfg), func(d VMDisk) bool {
+		return !isCSIDisk(d.VolID) && size[d.VolID] < max(1, d.SizeGiB)
+	})
 }
 
 // --- VOLUME ---

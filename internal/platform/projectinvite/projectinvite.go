@@ -13,7 +13,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
@@ -89,7 +88,20 @@ func (r *Repo) DeleteByEmailAndProjectID(ctx context.Context, email, projectID s
 	if err := r.invites.Ensure(ctx); err != nil {
 		return err
 	}
-	_, err := r.deleteInvites(ctx, projectInvites{projectID: projectID, email: email})
+	_, err := r.deleteInvites(ctx, projectInvites{projectIDs: []string{projectID}, email: email})
+	return err
+}
+
+// DeleteOfPerson removes the invites of an address to these projects and cancels their queued mail, in the caller's
+// transaction: a leg of the person's removal from the organization (org.Repo.SetProjectInviteCleanup).
+func (r *Repo) DeleteOfPerson(tc context.Context, email string, projectIDs []string) error {
+	if err := r.invites.Ensure(tc); err != nil {
+		return err
+	}
+	if err := r.invites.DB().LockXact(tc, inviteDecisionLock); err != nil {
+		return err
+	}
+	_, err := r.deleteInvitesTx(tc, projectInvites{projectIDs: projectIDs, email: email})
 	return err
 }
 
@@ -98,7 +110,7 @@ func (r *Repo) DeleteForProject(ctx context.Context, projectID string) error {
 	if err := r.invites.Ensure(ctx); err != nil {
 		return err
 	}
-	_, err := r.deleteInvites(ctx, projectInvites{projectID: projectID, everyEmail: true})
+	_, err := r.deleteInvites(ctx, projectInvites{projectIDs: []string{projectID}, everyEmail: true})
 	return err
 }
 
@@ -127,16 +139,16 @@ var errNoInvite = httpx.NotFound("Project invite not found")
 func (r *Repo) Revoke(ctx context.Context, inv pgdoc.M) error {
 	email, _ := inv["email"].(string)
 	projectID, _ := inv["projectId"].(string)
-	n, err := r.deleteInvites(ctx, projectInvites{projectID: projectID, email: email, onlyID: inviteDocID(inv)})
+	n, err := r.deleteInvites(ctx, projectInvites{projectIDs: []string{projectID}, email: email, onlyID: inviteDocID(inv)})
 	if err == nil && n == 0 {
 		err = errNoInvite
 	}
 	return err
 }
 
-// usePendingTx is the decision of an accept or a decline, inside decide: it looks inv up again, as it may have been
+// usePendingTx is the decision of an accept or a decline, under inviteDecisionLock: it looks inv up again, as it may have been
 // revoked or used up since it was read (errNoInvite), and deletes it with the other invites of its address to the project.
-func (r *Repo) usePendingTx(tc context.Context, tx pgx.Tx, inv pgdoc.M) error {
+func (r *Repo) usePendingTx(tc context.Context, inv pgdoc.M) error {
 	pending, err := r.invites.Exists(tc, pgdoc.M{"_id": inviteDocID(inv), "expiresAt": pgdoc.M{"$gt": time.Now().UTC()}})
 	if err != nil {
 		return httpx.AccessUnchecked(err)
@@ -146,7 +158,7 @@ func (r *Repo) usePendingTx(tc context.Context, tx pgx.Tx, inv pgdoc.M) error {
 	}
 	email, _ := inv["email"].(string)
 	projectID, _ := inv["projectId"].(string)
-	_, err = r.deleteInvitesTx(tc, tx, projectInvites{projectID: projectID, email: email})
+	_, err = r.deleteInvitesTx(tc, projectInvites{projectIDs: []string{projectID}, email: email})
 	return err
 }
 
@@ -607,22 +619,47 @@ func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {
 	}
 	email, _ := inv["email"].(string)
 	by, _ := inv["invitedBy"].(string)
-	if byOperator, _ := inv["invitedByOperator"].(bool); !byOperator {
-		if err := h.mayInvite(ctx, by, proj, email); err != nil {
-			if !httpx.IsAccessUnchecked(err) { // a right that could not be read is not a no
-				err = httpx.Forbidden("Whoever sent this invitation can no longer invite to this project. Ask for a new invitation.")
-			}
-			httpx.WriteError(w, err)
-			return
+	byOperator, _ := inv["invitedByOperator"].(bool)
+	maySend := func(ctx context.Context, p *project.Project) error {
+		if byOperator {
+			return nil
 		}
+		err := h.mayInvite(ctx, by, p, email)
+		if err != nil && !httpx.IsAccessUnchecked(err) { // a right that could not be read is not a no
+			err = httpx.Forbidden("Whoever sent this invitation can no longer invite to this project. Ask for a new invitation.")
+		}
+		return err
+	}
+	if httpx.WriteError(w, maySend(ctx, proj)) {
+		return
 	}
 	method := user.SignInMethod(httpx.RC(ctx))
 	meta := map[string]any{"signInMethod": method}
-	// One transaction: a refused project join (a suspended project) leaves no organization membership, and the invite stays.
-	join := func(tc context.Context, tx pgx.Tx) error {
-		if err := h.repo.usePendingTx(tc, tx, inv); err != nil {
+	// One transaction: a refused project join (a suspended project) leaves no organization membership, and the invitation
+	// stays. It is read again and used up under the locks that a removal from the organization, a revoke and a decline take,
+	// and the sender's right is read with it: one of them that came first wins.
+	join := func(tc context.Context) error {
+		if err := h.repo.invites.DB().LockXact(tc, inviteDecisionLock); err != nil {
 			return err
 		}
+		if err := h.repo.usePendingTx(tc, inv); err != nil {
+			return err
+		}
+		p, err := h.projectSvc.GetProjectByID(tc, projectID)
+		if err != nil {
+			return httpx.AccessUnchecked(err)
+		}
+		// The project can move between the token lookup and the lock.
+		if err := u.MayTakeInvitation(email, p.OrganizationID); err != nil {
+			return err
+		}
+		if p.OrganizationID != proj.OrganizationID {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, "The project changed meanwhile. Try again")
+		}
+		if err := maySend(tc, p); err != nil { // the sender can have left while this waited
+			return err
+		}
+		inProject := p.IsMember(u.Sub)
 		if proj.OrganizationID != "" {
 			m, err := h.orgRepo.FindMember(tc, proj.OrganizationID, u.Sub)
 			if err != nil {
@@ -634,22 +671,22 @@ func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {
 					return err
 				}
 				meta["joinedOrganization"] = true
+				inProject = false // joining drops what an earlier time in the organization left
 			}
 		}
-		p, err := h.projectSvc.GetProjectByID(tc, projectID)
-		if err != nil {
-			return httpx.AccessUnchecked(err)
-		}
-		if !p.IsMember(u.Sub) {
-			p, err = h.projectSvc.AddMember(tc, projectID, u.Sub, project.RoleMember, nil)
-			if err != nil {
+		if !inProject {
+			if _, err := h.projectSvc.AddMember(tc, projectID, u.Sub, project.RoleMember, nil); err != nil {
 				return err
 			}
 		}
-		// The project can move between the token lookup and the membership write.
-		return u.MayTakeInvitation(email, p.OrganizationID)
+		return nil
 	}
-	err = h.users.GrantToGuest(ctx, u, func(ctx context.Context) error { return h.repo.decide(ctx, join) })
+	err = h.users.GrantToGuest(ctx, u, func(ctx context.Context) error {
+		if proj.OrganizationID == "" {
+			return h.repo.invites.DB().WithTx(ctx, join)
+		}
+		return h.orgRepo.InOrganization(ctx, proj.OrganizationID, join)
+	})
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -676,7 +713,7 @@ func (h *Handler) decline(w http.ResponseWriter, r *http.Request) {
 	if inv != nil {
 		projectID, _ := inv["projectId"].(string)
 		email, _ := inv["email"].(string)
-		err := h.repo.decide(r.Context(), func(tc context.Context, tx pgx.Tx) error { return h.repo.usePendingTx(tc, tx, inv) })
+		err := h.repo.decide(r.Context(), func(tc context.Context) error { return h.repo.usePendingTx(tc, inv) })
 		if errors.Is(err, errNoInvite) { // revoked or accepted meanwhile: nothing was declined
 			httpx.Accepted(w)
 			return

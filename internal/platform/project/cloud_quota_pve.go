@@ -17,6 +17,7 @@ package project
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -279,10 +280,7 @@ func pveUsageOf(rows []cloud.CloudResource, svcID string) pveQuotaDemand {
 		case cloud.TypeServer:
 			u.Servers++
 			if srv, ok := rows[i].Data["server"].(map[string]any); ok {
-				if snaps, ok := srv[cloud.AddonSnapshots].(map[string]any); ok {
-					items, _ := snaps["items"].([]any)
-					u.DiskGb += len(items) * intAny(snaps["diskGb"])
-				}
+				u.DiskGb += pveSnapshotCharge(&rows[i])
 				// EFI/TPM state stays with the VM and never gets a VOLUME row.
 				if source, _ := srv["source"].(map[string]any); source["type"] == "media" {
 					u.DiskGb += pve.MediaStateGiB(strAny(source["profile"]))
@@ -309,6 +307,89 @@ func pveUsageOf(rows []cloud.CloudResource, svcID string) pveQuotaDemand {
 		}
 	}
 	return u
+}
+
+// pveSnapshotCharge is the disk that the snapshots of a server take of the quota: each the size that all disks of the
+// server have now. So n GiB more disk on the server take n GiB more for each of them too.
+func pveSnapshotCharge(server *cloud.CloudResource) int {
+	srv, _ := server.Data["server"].(map[string]any)
+	snaps, _ := srv[cloud.AddonSnapshots].(map[string]any)
+	items, _ := snaps["items"].([]any)
+	return len(items) * intAny(snaps["diskGb"])
+}
+
+// pveSnapshotsNow is how many snapshots a larger disk of the server vmid is counted for (pveSnapshotCharge), as Proxmox has them
+// now: one that could not be read back after its create is not in the row yet. The caller has the server's admission, so
+// the number holds until its change is done. 0 for a VM that is no server of the project, and without a disk quota.
+func (h *Handler) pveSnapshotsNow(ctx context.Context, proj *Project, es *externalservice.ExternalService, vmid string) (int, *httpx.HTTPError) {
+	if vmid == "" || !pveQuotaAsks(pveQuotaLimits(proj, es), pveQuotaDemand{DiskGb: 1}) {
+		return 0, nil
+	}
+	server, err := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, vmid)
+	if err != nil {
+		return 0, errQuotaUsageUnavailable()
+	}
+	if server == nil || server.Type != cloud.TypeServer || server.ProjectID != proj.ID {
+		return 0, nil
+	}
+	n := 0
+	ps, err := h.pveFor(es)
+	if err == nil {
+		n, err = ps.CountSnapshots(ctx, proj.ID, vmid)
+	}
+	if err != nil {
+		slog.Warn("pve quota: count the snapshots of a server", "project", proj.ID, "server", vmid, "err", err)
+		return 0, errQuotaUsageUnavailable()
+	}
+	return n, nil
+}
+
+// pveCounted brings the row of the server vmid up to date after a change of its disks, and reports whether the rows count
+// all that the VM has now: its snapshots, and its disks, whose rows the caller has just refreshed. If not, what the change
+// added must stay held (holdPVEGrowth). server is its row when the caller has it.
+func (h *Handler) pveCounted(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, vmid string, server *cloud.CloudResource) bool {
+	if server == nil {
+		row, err := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, vmid)
+		if err != nil {
+			return false
+		}
+		if row != nil && row.Type == cloud.TypeServer && row.ProjectID == proj.ID {
+			server = row
+		}
+	}
+	var vm *pve.ClusterResource
+	if server != nil {
+		counted := false
+		for try := 0; try < 3 && !counted; try++ { // again when another request wrote the row meanwhile
+			vm, counted = h.pveRefreshServerRow(ctx, ps, proj, server)
+		}
+		if !counted {
+			return false
+		}
+	} else if found, err := ps.ResolveVM(ctx, proj.ID, vmid); err != nil || found == nil || found.NodeDown {
+		return false
+	} else {
+		vm = found
+	}
+	cfg, err := ps.C.GetVMConfig(ctx, vm.Node, vm.VMID)
+	if err != nil || cfg == nil {
+		return false
+	}
+	volumes, err := h.cloud.FindByServiceProjectAndType(ctx, es.ID, proj.ID, cloud.TypeVolume)
+	return err == nil && pve.DisksCounted(cfg, volumes)
+}
+
+// pveCountedAfter is pveCounted for a change that failed after it was sent to Proxmox (pve.NoteWrites): it may be done all
+// the same, or still run.
+func (h *Handler) pveCountedAfter(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, vmid string, server *cloud.CloudResource) bool {
+	vm, err := ps.ResolveVM(ctx, proj.ID, vmid)
+	if err != nil || vm == nil {
+		return false
+	}
+	if busy, err := ps.C.TaskRunning(ctx, vm.Node, vm.VMID, ""); err != nil || busy {
+		return false
+	}
+	return h.pveCounted(ctx, ps, es, proj, vmid, server)
 }
 
 // CSIDiskQuota gates disk the CSI gateway is about to create or grow for a tenant cluster's volume, against the

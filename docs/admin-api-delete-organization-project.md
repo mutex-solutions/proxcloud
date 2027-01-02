@@ -225,7 +225,9 @@ a managed Kubernetes or database release, another change of a cluster, the conta
 a Vault, another network change, a function build, a template worker that is seen running, a
 function domain, the DNS record of a certificate order or a runner pool still needs time,
 every sweep looks again and logs an INFO line with the reason, also after an incomplete
-attempt. The backoff step stays for the next failure. When a pass has both a failure and a
+attempt. More than four hours after the project's schedule the line is an ERROR with
+`project_deletion_incomplete` and `scheduledForDeletionAt`, each minute until the wait
+ends: see whether what it waits for hangs. The backoff step stays for the next failure. When a pass has both a failure and a
 wait, the failure counts. A managed Kubernetes cluster whose
 deletion is still retryable keeps its Proxmox pool and network in place. A
 previously `DELETED` project with a schedule and resources left can also resume.

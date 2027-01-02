@@ -31,8 +31,10 @@ func (f *authzFixture) operatorCall(method, path, body string) (int, string) {
 	f.t.Helper()
 	const iss, cid = "test-iss", "test-cid"
 	r := chi.NewRouter()
-	admin.NewHandler(admin.NewRepo(f.db), nil, user.NewRepo(f.db), nil, nil, nil, nil, nil,
-		audit.NewService(audit.NewRepo(f.db), slog.Default()), nil, "", iss, cid).Routes(r)
+	h := admin.NewHandler(admin.NewRepo(f.db), nil, user.NewRepo(f.db), nil, nil, nil, nil, nil,
+		audit.NewService(audit.NewRepo(f.db), slog.Default()), nil, "", iss, cid)
+	h.SetProjectInviteCleanup(f.inviteRepo.DeleteOfPerson)
+	h.Routes(r)
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "admin-sub", Issuer: iss, Azp: cid})))
@@ -158,6 +160,95 @@ func TestRemovedMemberNeedsANewInvitation(t *testing.T) {
 	f.want("kate", http.MethodPost, "/organization-invites/accept/"+invite(), "", http.StatusAccepted)
 	if role := f.role(o, "kate"); role != rbac.RoleAdmin {
 		t.Fatalf("after a new invitation: %q", role)
+	}
+}
+
+// A project invitation makes a member of the organization too, so a removal from the organization takes the person's pending
+// ones to its projects along, on every way out. Those of other people and of other organizations stay.
+func TestRemovedMemberNeedsANewProjectInvitation(t *testing.T) {
+	f := newAuthzFixture(t)
+	o, other := f.org("acme", map[string]string{"owner": rbac.RoleOwner}), f.org("other", map[string]string{"owner": rbac.RoleOwner})
+	p, q := f.newProject(o, nil), f.newProject(other, nil)
+	invite := func(sub, projectID string) string {
+		return f.sendInvite("owner", "/project-invites/invite", fmt.Sprintf(`{"email":"%s@example.invalid","projectId":%q}`, sub, projectID))
+	}
+	accept := func(sub, token string, want int) {
+		t.Helper()
+		f.want(sub, http.MethodPost, "/project-invites/accept/"+token, "", want)
+	}
+	f.person("ben")
+	bens := invite("ben", p)
+	for name, remove := range map[string]func(sub string){
+		"organization": func(sub string) {
+			f.want("owner", http.MethodDelete, "/organizations/"+o+"/member/"+sub, "", http.StatusOK)
+		},
+		"operator": func(sub string) {
+			if code, body := f.operatorCall(http.MethodDelete, "/admin/organizations/"+o+"/member/"+sub, ""); code != http.StatusOK {
+				t.Fatalf("operator removal: %d %s", code, body)
+			}
+		},
+		"every organization": func(sub string) {
+			if err := f.orgs.LeaveAll(t.Context(), sub, project.EndPersonCredentials); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		sub := "kate-" + strings.ReplaceAll(name, " ", "-")
+		f.person(sub)
+		if _, err := f.orgs.AddMember(t.Context(), o, sub, rbac.RoleMember); err != nil {
+			t.Fatal(err)
+		}
+		token, elsewhere := invite(sub, p), invite(sub, q)
+		remove(sub)
+		accept(sub, token, http.StatusNotFound)
+		if role := f.role(o, sub); role != "" || f.project(p).IsMember(sub) {
+			t.Fatalf("%s: the removed member is back as %q", name, role)
+		}
+		accept(sub, elsewhere, http.StatusAccepted)
+		// A new one brings them back, also into a project that an earlier time left them on.
+		token = invite(sub, p)
+		if _, err := f.db.C("project").PushToArray(t.Context(), pgdoc.M{"_id": p}, "memberships", project.Membership{Sub: sub, Role: project.RoleOwner}); err != nil {
+			t.Fatal(err)
+		}
+		accept(sub, token, http.StatusAccepted)
+		if role := projectRole(f.project(p), sub); f.role(o, sub) != rbac.RoleMember || role != project.RoleMember {
+			t.Fatalf("%s: after a new invitation %q in the organization, %q in the project", name, f.role(o, sub), role)
+		}
+	}
+	accept("ben", bens, http.StatusAccepted)
+}
+
+// An accept of a project invitation that waits behind a removal or a revoke admits nobody: it reads the invitation again,
+// and the right of its sender.
+func TestProjectInvitationEndedWhileAccepting(t *testing.T) {
+	f := newAuthzFixture(t)
+	o := f.org("acme", map[string]string{"owner": rbac.RoleOwner, "kate": rbac.RoleMember, "boss": rbac.RoleAdmin})
+	p := f.newProject(o, nil)
+	for name, end := range map[string]func(ctx context.Context, token string) error{
+		"sender":  func(ctx context.Context, _ string) error { return f.orgs.RemoveMember(ctx, o, "boss") },
+		"removal": func(ctx context.Context, _ string) error { return f.orgs.RemoveMember(ctx, o, "kate") },
+		"revoke": func(ctx context.Context, token string) error {
+			_, err := f.db.C("projectInvite").DeleteMany(ctx, pgdoc.M{"token": token})
+			return err
+		},
+	} {
+		if f.role(o, "kate") == "" {
+			if _, err := f.orgs.AddMember(t.Context(), o, "kate", rbac.RoleMember); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sender, want := "owner", http.StatusNotFound
+		if name == "sender" {
+			sender, want = "boss", http.StatusForbidden
+		}
+		token := f.sendInvite(sender, "/project-invites/invite", fmt.Sprintf(`{"email":"kate@example.invalid","projectId":%q}`, p))
+		code := f.answerBehind(o, "kate", http.MethodPost, "/project-invites/accept/"+token, func(ctx context.Context) error { return end(ctx, token) })
+		if code != want || f.project(p).IsMember("kate") {
+			t.Errorf("%s: accept %d, want %d; in the project: %t", name, code, want, f.project(p).IsMember("kate"))
+		}
+		if role := f.role(o, "kate"); name == "removal" && role != "" {
+			t.Errorf("the removed member is back as %q", role)
+		}
 	}
 }
 
