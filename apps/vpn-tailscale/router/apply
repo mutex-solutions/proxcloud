@@ -47,6 +47,10 @@ packages() {
     until apt-get -q update && apt-get -q -o DPkg::Lock::Timeout=600 install -y --no-upgrade "$@"; do
         n=$((n + 1))
         [ "$n" -lt 30 ] || fail 'The packages could not be installed. The router needs a way out to its package sources.'
+        # A run that was cut inside dpkg leaves it interrupted, or without a package that another one needs. apt-get refuses
+        # every installation until both are done.
+        dpkg --force-confold --configure -a || :
+        apt-get -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confold --no-remove -y -f install || :
         sleep 10
     done
 }

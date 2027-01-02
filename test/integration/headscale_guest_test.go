@@ -42,6 +42,8 @@ func headscaleGuest(t *testing.T, bundle *apps.Bundle) {
 	g.Write("/etc/apt/apt.conf.d/empty", "")
 	g.Write("/run/proxcloud-app/vpn-maintenance.lock", "")
 	g.Stub("dpkg-docker.io", "not installed")
+	g.Stub("dpkg-interrupted", "")
+	g.Stub("dpkg-unmet", "")
 	g.Write("bin/ip", `#!/bin/sh
 exec /usr/bin/docker exec "$GUEST" ip "$@"`)
 	g.Write("bin/systemctl", `#!/bin/sh
@@ -229,7 +231,8 @@ if action == 'owner':
 		}
 		g.Remove("reject")
 	}
-	run(`grep -q 'docker.io docker-cli docker-compose .* unattended-upgrades' "$HOME/stub/apt-calls"
+	run(`test ! -e "$HOME/stub/dpkg-interrupted" && test ! -e "$HOME/stub/dpkg-unmet"
+grep -q 'docker.io docker-cli docker-compose .* unattended-upgrades' "$HOME/stub/apt-calls"
 for folder in "$VPN_DIR" "$VPN_DIR/headscale" "$VPN_DIR/router"; do test "$(stat -c %a "$folder")" = 700; done
 pinned=$(cat "$VPN_DIR/headscale/.proxcloud-version")
 docker compose exec -T headscale /ko-app/headscale version | grep -Fq "$pinned"

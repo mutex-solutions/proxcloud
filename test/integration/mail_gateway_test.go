@@ -86,6 +86,8 @@ func TestMailGateway(t *testing.T) {
 	bridges := mailBridges(t, ctx)
 	outsideIP := g.outsideIP
 	g.closedDNS(ctx)
+	// The start of the guest has pushed the files of an installation. Cut it among the packages of the gateway itself.
+	appGuestCut(ctx, g.guestAgent, "/opt/proxcloud-app/current/gateway/apply", 100)
 	if code, log := g.Apply(ctx, "install"); code != 0 {
 		t.Fatalf("gateway install exited %d:\n%s", code, log)
 	} else if !strings.Contains(log, "Ignored a welcome entry in the mail domain") {

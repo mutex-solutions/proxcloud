@@ -100,6 +100,81 @@ func TestBashScriptsLeaveSh(t *testing.T) {
 	}
 }
 
+// A run that was cut inside dpkg, by a power loss or the time limit of its unit, leaves dpkg interrupted. The next run of
+// every app has to repair that itself, also when each package that it asks for counts as installed, and also when an
+// update was cut between two packages that need the same version of each other, which dpkg alone cannot finish.
+func TestApplyAfterInterruptedDpkg(t *testing.T) {
+	steps := map[string]string{ // the line after the packages of each script
+		"web-server/server/apply":    "    site=/var/www/site\n",
+		"valkey/server/apply":        "address=$ROLE_SERVER_PRIVATE_IP\n",
+		"wordpress/server/apply":     "umask 077\n",
+		"mail/mailbox/apply":         "systemctl enable --now docker\n",
+		"mail/gateway/apply":         "# Keep any split DNS configuration.",
+		"vpn-headscale/server/apply": "jq -e '.bip",
+		"vpn-tailscale/router/apply": "# The rules come before the daemon",
+	}
+	scripts, err := fs.Glob(appfiles.FS, "*/*/apply")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range scripts {
+		t.Run(name, func(t *testing.T) {
+			raw, err := appfiles.FS.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(raw, []byte("apt-get")) {
+				return
+			}
+			_, step, ok := strings.Cut(string(raw), "export DEBIAN_FRONTEND=noninteractive\n")
+			step, _, end := strings.Cut(step, steps[name])
+			if !ok || !end || steps[name] == "" {
+				t.Fatal("name the line after the packages of this script above")
+			}
+			g := lbguesttest.New(t)
+			g.Stub("dpkg-interrupted", "")
+			g.Stub("dpkg-unmet", "")
+			g.Write("bin/apt-cache", "#!/bin/sh\necho '  Depends: php8.4-fpm'\n")
+			if err := os.Chmod(g.Path("bin/apt-cache"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			sh := "sh"
+			if bytes.HasPrefix(raw, []byte("#!/bin/bash")) {
+				sh = "bash"
+			}
+			run := func(reason, step string) {
+				t.Helper()
+				exit, _, stderr := g.Run(sh, `set -eu
+role=none APP_REASON=`+reason+`
+sleep() { :; }
+perl() { :; }
+fail() { exit 1; }
+`+step)
+				calls, _ := os.ReadFile(g.Path("stub/apt-calls"))
+				for _, left := range []string{"dpkg-interrupted", "dpkg-unmet"} {
+					if _, err := os.Stat(g.Path("stub/" + left)); exit != 0 || !os.IsNotExist(err) {
+						t.Fatalf("exit %d, %s still there: %t\n%s\n%s", exit, left, err == nil, calls, stderr)
+					}
+				}
+				if !bytes.Contains(calls, []byte("DPkg::Lock::Timeout=600 ")) {
+					t.Fatalf("no installation that waits for the package manager:\n%s", calls)
+				}
+			}
+			run("repair", step)
+			if name == "mail/gateway/apply" {
+				// dpkg itself has nothing unfinished here: only the upgrade meets what is missing.
+				_, upgrade, ok := strings.Cut(string(raw), "elif [ \"$APP_REASON\" = update ]; then\n")
+				upgrade, _, end := strings.Cut(upgrade, "\nfi\n")
+				if !ok || !end {
+					t.Fatal("the script has no upgrade")
+				}
+				g.Stub("dpkg-unmet", "")
+				run("update", step+upgrade)
+			}
+		})
+	}
+}
+
 func TestWebServerApply(t *testing.T) {
 	raw, err := appfiles.FS.ReadFile("web-server/server/apply")
 	if err != nil {

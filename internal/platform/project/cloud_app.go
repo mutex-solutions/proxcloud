@@ -317,6 +317,11 @@ func (h *Handler) appQueueRun(tc context.Context, row *cloud.CloudResource, a *a
 		}
 		break
 	}
+	// The scripts upgrade packages only for "update". The new version is on record since the update was asked for, so
+	// every run after one that failed stays an update until it succeeds.
+	if in.Run.Reason == "update" && a.Status != "RUNNING" {
+		reason = "update"
+	}
 	run := appRun{ID: pgdoc.NewID(), Reason: reason, Phase: "server", Since: time.Now().UTC()}
 	job, err := h.serverJobs.EnqueueTx(tc, durablejobs.AppRun, a.ID+"/"+run.ID, []byte(`{}`), serverJobAttempts)
 	if err != nil {

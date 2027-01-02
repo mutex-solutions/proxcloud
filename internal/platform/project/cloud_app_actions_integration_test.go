@@ -174,7 +174,12 @@ func TestAppActionSettingsAndUpdate(t *testing.T) {
 	if !strings.Contains(a.Message, "may still run with its old settings") || !a.Installed || a.Version != "1.1.0" || a.Values["title"] != "new title" || in.Bundle != x.h.appCatalog["cache"].Digest || form["account"] != runSetupMarker+"-new" || updated["token"] != generated["token"] || updated["extra"] == "" {
 		t.Fatal("failed update did not retain the new settings")
 	}
+	// The version is on record, so neither a retry nor other settings may end the update before its script succeeded.
+	x.change(app, "RETRY", nil, 202)
+	x.failed(app)
 	x.px.script("apply-exit", "0")
+	x.change(app, "SET_VALUES", pgdoc.M{"values": pgdoc.M{"title": "new title"}}, 202)
+	x.applied(app, "update")
 	x.change(app, "RETRY", nil, 202)
 	x.applied(app, "repair")
 	x.h.appCatalog = actionCatalog(t, "1.2.0", "server")

@@ -1250,7 +1250,8 @@ After a failed server create, the app can stay `INSTALLING` while the portal che
 request left a VM. If no VM number came back, it can wait about 25 minutes from that attempt before ordering
 a replacement. No second `RETRY` is needed.
 
-A failed change keeps the requested settings and version for `RETRY`. The old links remain available, but the
+A failed change keeps the requested settings and version for `RETRY`. After a failed `UPDATE`, `RETRY` and
+`SET_VALUES` carry on with that update until it succeeds. The old links remain available, but the
 app may still be using its old settings. Certificate renewals continue for unchanged names. If a host name
 change fails, the portal withholds the new certificate. Retry the change or restore the previous settings
 with `SET_VALUES`.

@@ -88,10 +88,21 @@ esac`,
 	// questions of one script.
 	"pgrep": `[ -e "$R/stub/pgrep" ]`,
 	// apt-get installs nothing, is listed in stub/apt-calls and leaves a process behind, as a package's script may.
+	// While stub/dpkg-interrupted exists it refuses to install, as it does after dpkg was killed at work. While
+	// stub/dpkg-unmet exists it refuses too, until "-f install": an update was cut between two packages of one version.
 	"apt-get": `echo "$*" >> "$R/stub/apt-calls"
+case " $* " in *" install "*|*" upgrade "*)
+  [ ! -e "$R/stub/dpkg-interrupted" ] || { echo "E: dpkg was interrupted" >&2; exit 100; }
+  case " $* " in *" -f install "*) rm -f "$R/stub/dpkg-unmet" ;; esac
+  [ ! -e "$R/stub/dpkg-unmet" ] || { echo "E: Unmet dependencies. Try 'apt --fix-broken install' with no packages" >&2; exit 100; } ;;
+esac
 if [ -f "$R/stub/apt-$1-stderr" ]; then cat "$R/stub/apt-$1-stderr" >&2; fi
 if [ -f "$R/stub/apt-$1-fails" ]; then exit 100; fi
 sleep 3 </dev/null >/dev/null 2>&1 &`,
+	"dpkg": `case " $* " in
+*" --audit "*) [ ! -e "$R/stub/dpkg-interrupted" ] || echo "a package is only half installed" ;;
+*" --configure -a "*) rm -f "$R/stub/dpkg-interrupted" ;;
+esac`,
 	"dpkg-query": `for a; do p=$a; done
 f="$R/stub/dpkg-$p"
 [ -e "$f" ] || { printf 'install ok installed'; exit 0; }
