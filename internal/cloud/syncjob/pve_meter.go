@@ -238,7 +238,7 @@ func (j *Job) samplePVE(ctx context.Context, es *externalservice.ExternalService
 					unproved[p.ID] = err
 				}
 				markInventoryFailure(ctx, es.ID, p.ID)
-				j.log.Warn("syncjob: VM inventory unverified; retaining rows and allocations, repair provider visibility", "project", p.ID, "serviceId", es.ID, "type", prov.Type(), "err", err)
+				j.log.Warn("syncjob: VM inventory unverified; retaining rows and allocations, the error names the cause (docs/vm-inventory-safety.md)", "project", p.ID, "serviceId", es.ID, "type", prov.Type(), "err", err)
 			} else if j.saveUse != nil && prov.Type() == cloud.TypeServer {
 				*use = addServerUse(*use, serverProvider.Use, es.ID, now)
 			}

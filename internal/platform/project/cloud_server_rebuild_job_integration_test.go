@@ -476,6 +476,7 @@ func TestRebuildSeedGenerations(t *testing.T) {
 	db, _ := serverJobDB(ctx, t, map[string]int{"p1": 5})
 	const uuid = "11111111-1111-4111-8111-111111111111"
 	es := &externalservice.ExternalService{ID: "svc", Config: pgdoc.M{"metadata": map[string]any{"isoStorage": "iso"}}}
+	var newSite func(t *testing.T, mode string) (*Handler, *pve.Service, *seedSite, *serverRebuild)
 	setup := func(t *testing.T, mode string) (*Handler, *pve.Service, *seedSite, *serverRebuild) {
 		t.Helper()
 		for _, table := range []string{"pveServerSeed", "pveSeedArtifact", "pveSeedOperation"} {
@@ -486,6 +487,10 @@ func TestRebuildSeedGenerations(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		return newSite(t, mode)
+	}
+	newSite = func(t *testing.T, mode string) (*Handler, *pve.Service, *seedSite, *serverRebuild) {
+		t.Helper()
 		site := &seedSite{cfg: pve.VMConfig{"smbios1": "uuid=" + uuid, "digest": "d", "net0": "virtio=BC:24:11:00:00:01,bridge=v1", "ipconfig0": "ip=10.0.0.5/24,gw=10.0.0.1"}}
 		srv := httptest.NewServer(site)
 		t.Cleanup(srv.Close)
@@ -623,6 +628,26 @@ func TestRebuildSeedGenerations(t *testing.T) {
 			}
 		}
 	})
+	t.Run("the write of an earlier VM of the number has no known end", func(t *testing.T) {
+		setup(t, "")
+		left := pgdoc.M{"_id": "left", "serviceId": "svc", "serverId": "101", "projectId": "p2", "vmUuid": "99999999-9999-4999-8999-999999999999", "mutationPending": true, "state": "prepared"}
+		if err := db.C("pveSeedArtifact").Upsert(ctx, "left", left); err != nil {
+			t.Fatal(err)
+		}
+		h, ps, site, b := newSite(t, seedModeISO) // the create of this server
+		for _, restore := range []bool{false, true} {
+			if err := h.reseedRebuild(ctx, ps, es, b, "pve1", 101, restore); err != nil {
+				t.Fatal(err)
+			}
+			generation(t, h, site, map[bool]string{false: "iid-new", true: "iid-old"}[restore])
+		}
+		if _, err := db.C("pveSeedArtifact").SetByID(ctx, "left", nil, []string{"vmUuid"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.reseedRebuild(ctx, ps, es, b, "pve1", 101, false); !errors.Is(err, pve.ErrRebuildSeedFailed) {
+			t.Fatalf("an entry that names no VM holds them all, got %v", err)
+		}
+	})
 	for _, lose := range []string{"upload", "attach"} {
 		t.Run("the answer to the "+lose+" is lost", func(t *testing.T) {
 			h, ps, site, b := setup(t, seedModeISO)
@@ -634,6 +659,9 @@ func TestRebuildSeedGenerations(t *testing.T) {
 			site.mu.Unlock()
 			if err := h.reseedRebuild(cut, ps, es, b, "pve1", 101, false); err == nil || cut.Err() == nil {
 				t.Fatal("expected a lost reply")
+			}
+			if open, err := db.C("pveSeedArtifact").Count(ctx, pgdoc.M{"mutationPending": true, "vmUuid": uuid}); open != 1 || err != nil {
+				t.Fatalf("the journal does not name the VM of the open write: %d, %v", open, err)
 			}
 			deadClaim(t, "rebuild:job-1")
 			if lose == "attach" {

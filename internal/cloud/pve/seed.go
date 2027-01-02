@@ -600,8 +600,8 @@ func (s *Service) SetSeedURL(ctx context.Context, node string, vmid int, uuid, s
 	return s.C.WaitTask(ctx, up)
 }
 
-// ReconcileSeedUploads lifts the fences of interrupted uploads and attachments without changing any VM or stored CD, and
-// with them the claim that a dead holder of such a write left. A dead claim without such a write ends too.
+// ReconcileSeedUploads lifts the fences of interrupted uploads, attachments and removals without changing any VM or
+// stored CD, and with them the claim that a dead holder of such a write left. A dead claim without such a write ends too.
 // Without a recorded task (including older journal entries), there is no proof
 // the write stopped. The regular cleanup proof and grace still apply.
 func (s *Service) ReconcileSeedUploads(ctx context.Context) error {
@@ -610,7 +610,7 @@ func (s *Service) ReconcileSeedUploads(ctx context.Context) error {
 	}
 	var rows []SeedArtifact
 	filter := pgdoc.M{"serviceId": s.ServiceID, "mutationPending": true, "$or": []pgdoc.M{
-		{"uploadTask": pgdoc.M{"$exists": true}}, {"configTask": pgdoc.M{"$exists": true}},
+		{"uploadTask": pgdoc.M{"$exists": true}}, {"configTask": pgdoc.M{"$exists": true}}, {"removeTask": pgdoc.M{"$exists": true}},
 	}}
 	if err := s.SeedArtifacts.col.Find(ctx, filter, &rows); err != nil {
 		return err
@@ -635,8 +635,8 @@ func (s *Service) reconcileSeedUpload(ctx context.Context, volume string) error 
 	if err != nil || !a.MutationPending {
 		return err
 	}
-	task := a.UploadTask
-	if seedUploadTaskID(task) != nil {
+	task := cmp.Or(a.RemoveTask, a.UploadTask)
+	if a.RemoveTask == "" && seedUploadTaskID(task) != nil {
 		if task = a.ConfigTask; seedTaskID(task, a.Node) != nil {
 			return nil
 		}
@@ -649,6 +649,13 @@ func (s *Service) reconcileSeedUpload(ctx context.Context, volume string) error 
 	if err != nil || st.Status != "stopped" || st.ExitStatus == "" {
 		return err
 	}
+	if a.RemoveTask != "" { // it touches the CD alone, whatever has the number now
+		if taskEnd(task, st.ExitStatus) != nil {
+			return s.SeedArtifacts.settle(ctx, a, "", "") // the CD is looked at anew, with a new grace
+		}
+		state, reason := seedRemovalEnd(seedUploadTaskID(task) == nil)
+		return s.SeedArtifacts.settle(ctx, a, state, reason)
+	}
 	vmid, err := strconv.Atoi(a.ServerID)
 	if err != nil || vmid <= 0 {
 		return err
@@ -657,7 +664,7 @@ func (s *Service) reconcileSeedUpload(ctx context.Context, volume string) error 
 	if err != nil || !settled {
 		return err
 	}
-	return s.SeedArtifacts.settle(ctx, a)
+	return s.SeedArtifacts.settle(ctx, a, "", "")
 }
 
 // seedWriteSettled: the journaled task has stopped, and either the VM of the seed is gone or, after a config write, its
@@ -822,12 +829,12 @@ func (s *Service) checkSeedReferences(ctx context.Context, a *SeedArtifact) erro
 }
 
 func (s *Service) checkSeedVolume(ctx context.Context, a *SeedArtifact) error {
-	unknown, err := s.SeedArtifacts.ServerMutationUnknown(ctx, s.ServiceID, a.ServerID)
+	unknown, err := s.SeedArtifacts.ServerMutationUnknown(ctx, s.ServiceID, a.ServerID, a.VMUUID)
 	if err != nil {
 		return err
 	}
 	if unknown {
-		return s.SeedArtifacts.deferRemoval(ctx, a, "a seed mutation on this VMID is unknown; operator reconciliation required", nil)
+		return s.SeedArtifacts.deferRemoval(ctx, a, "a seed mutation of this CD's VM is unknown; operator reconciliation required", nil)
 	}
 	pinned, err := s.SeedArtifacts.recoveryPinned(ctx, s.ServiceID, a.ServerID)
 	if err != nil {
@@ -881,43 +888,47 @@ func (s *Service) removeSeedVolume(ctx context.Context, a *SeedArtifact, empty b
 	if err := s.SeedArtifacts.mutation(ctx, a, true); err != nil {
 		return err
 	}
-	var err error
 	priv := "Datastore.Allocate"
+	var up UPID
+	var err error
 	if empty {
 		priv = "Datastore.AllocateTemplate"
-		err = s.emptySeedVolume(ctx, a.Node, storage, name)
-		if err == nil {
-			slog.Info("seed ISO emptied", "service", a.ServiceID, "server", a.ServerID, "artifact", a.ID, "volume", volid)
-			return s.SeedArtifacts.status(ctx, a, "emptied", "empty stub retained; physical removal needs Datastore.Allocate", nil)
+		var iso []byte
+		if iso, err = BuildSeedISO(nil); err == nil {
+			up, err = s.C.UploadISO(ctx, a.Node, storage, name, iso)
 		}
 	} else {
-		err = s.C.DeleteStorageVolume(ctx, a.Node, storage, "iso/"+name)
-		if err == nil || IsNotFound(err) {
-			slog.Info("seed ISO removed", "service", a.ServiceID, "server", a.ServerID, "artifact", a.ID, "volume", volid, "alreadyAbsent", err != nil)
-			return s.SeedArtifacts.status(ctx, a, "deleted", "", nil)
+		up, err = s.C.startVolumeDelete(ctx, a.Node, storage, "iso/"+name)
+	}
+	if IsForbidden(err) {
+		// A direct 403 started no worker. Recheck rights and references on a
+		// fresh pass, never switch to an overwrite midway through this batch.
+		if err := s.SeedArtifacts.mutation(ctx, a, false); err != nil {
+			return err
+		}
+		return s.SeedArtifacts.deferRemoval(ctx, a, "PVE denied seed cleanup; check "+priv+" on /storage/"+storage+" for the portal user and token", a.NoRefsAt)
+	}
+	absent := !empty && IsNotFound(err)
+	if err == nil {
+		// The journal keeps the task until its end is known, so that the sync can settle one whose wait was cut.
+		if err = s.SeedArtifacts.removeStarted(ctx, a, up); err == nil {
+			err = s.C.WaitTask(ctx, up)
 		}
 	}
-	if !IsForbidden(err) {
+	if err != nil && !absent {
 		return s.SeedArtifacts.deferRemoval(ctx, a, "PVE seed removal outcome is unknown; operator task reconciliation required", nil)
 	}
-	// A direct 403 started no worker. Recheck rights and references on a
-	// fresh pass, never switch to an overwrite midway through this batch.
-	if err := s.SeedArtifacts.mutation(ctx, a, false); err != nil {
-		return err
-	}
-	return s.SeedArtifacts.deferRemoval(ctx, a, "PVE denied seed cleanup; check "+priv+" on /storage/"+storage+" for the portal user and token", a.NoRefsAt)
+	state, reason := seedRemovalEnd(empty)
+	slog.Info("seed ISO "+state, "service", a.ServiceID, "server", a.ServerID, "artifact", a.ID, "volume", volid, "alreadyAbsent", absent)
+	return s.SeedArtifacts.ended(ctx, a, state, reason)
 }
 
-func (s *Service) emptySeedVolume(ctx context.Context, node, storage, name string) error {
-	empty, err := BuildSeedISO(nil)
-	if err != nil {
-		return err
+// seedRemovalEnd is what the journal says of a CD once its removal has succeeded.
+func seedRemovalEnd(empty bool) (state, reason string) {
+	if empty {
+		return "emptied", "empty stub retained; physical removal needs Datastore.Allocate"
 	}
-	up, err := s.C.UploadISO(ctx, node, storage, name, empty)
-	if err != nil {
-		return err
-	}
-	return s.C.WaitTask(ctx, up)
+	return "deleted", ""
 }
 
 // seedTaskID is narrower than WaitTask: seed upload/config/delete endpoints
@@ -1021,14 +1032,19 @@ func (c *Client) UploadISO(ctx context.Context, node, storage, filename string, 
 
 // DeleteStorageVolume removes a volume from a storage (vol is the part after "storage:").
 func (c *Client) DeleteStorageVolume(ctx context.Context, node, storage, vol string) error {
-	up, err := c.deleteTask(ctx, "/nodes/"+node+"/storage/"+url.PathEscape(storage)+"/content/"+url.PathEscape(vol), nil)
+	up, err := c.startVolumeDelete(ctx, node, storage, vol)
 	if err != nil {
 		return err
 	}
-	if err := seedTaskID(up, node); err != nil {
-		return err
-	}
 	return c.WaitTask(ctx, up) // the request only starts it: a delete that fails, fails here
+}
+
+func (c *Client) startVolumeDelete(ctx context.Context, node, storage, vol string) (UPID, error) {
+	up, err := c.deleteTask(ctx, "/nodes/"+node+"/storage/"+url.PathEscape(storage)+"/content/"+url.PathEscape(vol), nil)
+	if err == nil {
+		err = seedTaskID(up, node)
+	}
+	return up, err
 }
 
 // ServerImageSlug reads the image slug out of a cached server row's data ("" = unknown).
