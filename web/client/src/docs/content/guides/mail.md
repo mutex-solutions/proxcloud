@@ -6,7 +6,7 @@ Mail server gives one domain mailboxes, aliases and webmail. Proxmox Mail Gatewa
 
 1. Open **Platform → Apps** and press **Install** on **Mail server**. If you do not see it, ask your operator whether it is offered in your location.
 2. Enter your **Domain** and **First mailbox**, the part before `@`. The first mailbox is also the administrator. Leave **Outgoing mail** on `direct` to request your operator's permission, or choose `relay` if you already have a mail relay.
-3. Check **DNS records and certificate** and press **Install**. If the form asks you to review new records or prices, read them and press **Install** again. The app page shows the steps; you can leave it open or come back later.
+3. Check **DNS records and certificate** and press **Install**. If the form asks you to review new records or prices, read them and press **Install** again. The app page shows the steps; you can leave it open or come back later. If the log of a failed install says that the server cannot look up public names or that its resolver gets no answer, ask your operator to allow outbound DNS from both servers, then try again.
 4. When **Webmail** appears under **Links**, use the full address of the first mailbox and the password under **Logins → Show**. Change that password at the first login. It gives access to all mailboxes.
 
 ## If your domain already receives mail
@@ -58,7 +58,7 @@ If a sender you know gets caught by the gateway's filter, check their authentica
 
 ## Find spam
 
-Suspicious mail that the gateway accepts goes to **Junk** in webmail and your mail program. There is no separate quarantine inbox to check. Viruses and mail that meets the gateway's rejection rules are refused during delivery.
+Suspicious mail that the gateway accepts goes to **Junk** in webmail and your mail program. There is no separate quarantine inbox to check. Viruses and mail that meets the gateway's rejection rules are refused during delivery. If the virus scanner cannot check a mail, the gateway does not deliver it: the sender's server gets a temporary error and is asked to try again.
 
 ## Back up and update
 

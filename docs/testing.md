@@ -93,11 +93,16 @@ go test -count=1 -tags=integration,guest,mail -timeout 35m -run '^TestMail(Guest
 go test -count=1 -tags=integration,guest,mail -timeout 35m -run '^TestMailTogether$' ./test/integration
 ```
 
-The joined test installs both roles on shared private and public bridges. It uses local DNS records
-and SMTP sinks to check filtering, delivery, signatures, queueing during outages, certificate renewal,
-relay changes and an update. The separate `TestMailAppInstall` and `TestMailAppNames` tests in
-`internal/platform/project` use `-tags=integration` and a fake Proxmox API to check the order,
-operator decisions, DNS conflicts, project boundaries and address holds without installing mail software.
+The joined test installs both roles on shared private and public bridges. It uses local DNS records and SMTP
+sinks to check filtering, delivery, signatures, queueing during outages, certificate renewal, relay changes
+and an update. The guests are containers without AppArmor, so they cannot show that the profile of ClamAV lets
+it read the gateway's spool. `TestMailGateway` checks that the rule is written and the profile loaded, and
+closes the spool to the scanner to check that no mail passes unscanned. After a change to the gateway, also
+send the [EICAR test file](https://www.eicar.org/download-anti-malware-testfile/) from outside to a mail app
+on a real Debian 13 server: it must be refused with `554`. The separate `TestMailAppInstall` and
+`TestMailAppNames` tests in `internal/platform/project` use `-tags=integration` and a fake Proxmox API to
+check the order, operator decisions, DNS conflicts, project boundaries and address holds without installing
+mail software.
 
 ## Frontend, installer and image-pipeline checks
 

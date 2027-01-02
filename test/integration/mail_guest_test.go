@@ -267,6 +267,18 @@ func (g *mailGuest) Apply(ctx context.Context, reason string) (int, string) {
 	return g.Exec(ctx, "exec /bin/sh /opt/proxcloud-app/current/"+g.Role+"/apply")
 }
 
+// closedDNS checks that a fresh install names the closed port before it downloads anything.
+func (g *mailGuest) closedDNS(ctx context.Context) {
+	g.t.Helper()
+	// Docker mounts the file, so write into it.
+	g.run(ctx, "cp /etc/resolv.conf /run/mail-test-resolv && echo 'nameserver 127.0.0.1' > /etc/resolv.conf")
+	code, log := g.Apply(ctx, "install")
+	if code == 0 || !strings.Contains(log, "cannot look up public names") || !strings.Contains(log, "UDP and TCP port 53") {
+		g.t.Fatalf("install without DNS exited %d without the reason:\n%s", code, log)
+	}
+	g.run(ctx, "cat /run/mail-test-resolv > /etc/resolv.conf")
+}
+
 func (g *mailGuest) Health(ctx context.Context) bool {
 	code, _ := g.Exec(ctx, "exec timeout 20 /bin/sh /opt/proxcloud-app/current/"+g.Role+"/health")
 	return code == 0
