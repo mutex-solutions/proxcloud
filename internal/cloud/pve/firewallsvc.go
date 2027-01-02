@@ -1389,6 +1389,11 @@ func errGroupHeldOutside(vm ClusterResource) error {
 	return conflictf("VM %d, which is not a server of this project, uses a security group of this project. Contact the operator to take the group off that VM first", vm.VMID)
 }
 
+// errHostSilent refuses the delete of a group while the rules of a VM cannot be read because its node is away.
+func errHostSilent(vmid int) error {
+	return conflictf("The host of VM %d does not answer, so its security groups cannot be checked. Try again when it is back", vmid)
+}
+
 // vmsNaming answers every VM of the cluster whose firewall names one of groups, in whatever pool it is or in none: the
 // firewall of a node stops for all its guests when one of them names a group that is gone (spike V9). pool is where the
 // VMs of the groups' owner are. A VM that cannot be read refuses, as it may name one, and a clone that runs from a VM of
@@ -1419,6 +1424,10 @@ func (s *Service) vmsNaming(ctx context.Context, pool string, groups map[string]
 		if slices.ContainsFunc(rows, func(r ClusterResource) bool { return r.Pool == pool && rowUnread(r) }) {
 			return nil, errUnreadVMs()
 		}
+		// The answer is known without a read, and each read of a dead node waits for it, under locks that others want.
+		if i := slices.IndexFunc(rows, func(r ClusterResource) bool { return r.NodeDown }); i >= 0 {
+			return nil, errHostSilent(rows[i].VMID)
+		}
 		var out []ClusterResource
 		unread = nil
 		again := false
@@ -1430,7 +1439,7 @@ func (s *Service) vmsNaming(ctx context.Context, pool string, groups map[string]
 			case IsForbidden(read.err):
 				unread, again = read.err, true
 			case IsNodeUnreachable(read.err):
-				return nil, conflictf("The host of VM %d does not answer, so its security groups cannot be checked. Try again when it is back", vm.VMID)
+				return nil, errHostSilent(vm.VMID)
 			case read.err != nil:
 				return nil, fmt.Errorf("pve: read the firewall rules of VM %d: %w", vm.VMID, read.err)
 			case !slices.ContainsFunc(read.rules, names):

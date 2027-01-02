@@ -728,7 +728,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 				slog.Error("teardown: customer ISO media", "project", p.ID, "serviceId", svcID, "err", merr)
 				pveTeardownFailed = true
 			}
-			ierr := ps.RemoveImportFiles(ctx, p.ID, es.PVEImportStorage(), true)
+			ierr := ps.RemoveImportFiles(ctx, p.ID, es.PVEImportStorage())
 			if ierr != nil {
 				slog.Error("teardown: uploaded images", "project", p.ID, "serviceId", svcID, "err", ierr)
 				pveTeardownFailed = true

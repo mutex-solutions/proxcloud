@@ -77,37 +77,62 @@ func importFilePrefix(projectID string) string { return "pc-import-" + projectID
 // ImportTimeout, the rest of the import takes another at most, and the margin covers the clocks of node and portal.
 const staleImportFile = 2*ImportTimeout + 15*time.Minute
 
-// RemoveImportFiles deletes the files that imports of the project left on the import store: a process that died, an
-// upload whose answer was lost, or a node that was down when the import wanted to remove its file. Without ended it takes
-// those older than any import, and leaves what it cannot read for the next sync. With ended (the project is being
-// deleted) it takes them all, and nil means that none is left: an import or upload at work, or a node whose store cannot
-// be read, is an error.
-// ponytail: each project's sync lists the store; one listing per provider if a site has too many projects for that.
-func (s *Service) RemoveImportFiles(ctx context.Context, projectID, store string, ended bool) error {
+// ImportFile is a file on the import store, as one node lists it.
+type ImportFile struct {
+	node string
+	StorageContent
+}
+
+// RemoveImportFiles deletes every file that imports of the project left on the import store: a process that died, an
+// upload whose answer was lost, or a node that was down when the import wanted to remove its file. It is for the deletion
+// of the project: nil means that none is left, and an import or upload at work, or a node whose store cannot be read, is
+// an error. The sync takes only files older than any import (ImportFiles, RemoveOldImportFiles).
+func (s *Service) RemoveImportFiles(ctx context.Context, projectID, store string) error {
 	if projectID == "" || store == "" {
 		return nil
 	}
-	if ended {
-		work, release, err := s.LockImageImport(ctx, projectID)
-		if err != nil {
-			return err
-		}
-		defer release()
-		ctx = work
-		if err := s.C.uploadsIdle(ctx); err != nil {
-			return err
-		}
-	}
-	caps, err := s.C.DetectStorage(ctx)
+	ctx, release, err := s.LockImageImport(ctx, projectID)
 	if err != nil {
 		return err
 	}
-	st := caps[store]
-	if !st.HasContent("import") {
-		slog.Warn("pve image import: the import store is not in Proxmox or takes no import content, so files of cut imports on it cannot be looked for", "project", projectID, "storage", store)
+	defer release()
+	if err := s.C.uploadsIdle(ctx); err != nil {
+		return err
+	}
+	files, err := s.importFiles(ctx, store, true)
+	return errors.Join(err, s.removeImportFiles(ctx, projectID, store, files, 0))
+}
+
+// ImportFiles lists the import store for RemoveOldImportFiles: one request for each node with a store of its own, one in
+// all for a shared store. The files are those of every project, and of other portals that use the store. With an error it
+// answers what it could read; a node where the store is not active is no error, its files wait for a later sync.
+func (s *Service) ImportFiles(ctx context.Context, store string) ([]ImportFile, error) {
+	if store == "" {
+		return nil, nil
+	}
+	return s.importFiles(ctx, store, false)
+}
+
+// RemoveOldImportFiles deletes those of files (ImportFiles) that imports of the project left and no import can still use.
+func (s *Service) RemoveOldImportFiles(ctx context.Context, projectID, store string, files []ImportFile) error {
+	if projectID == "" || store == "" {
 		return nil
 	}
-	name := regexp.MustCompile("^" + regexp.QuoteMeta(store+":import/"+importFilePrefix(projectID)) + `[0-9a-z]+\.(qcow2|vmdk)$`)
+	return s.removeImportFiles(ctx, projectID, store, files, staleImportFile)
+}
+
+// importFiles lists the import store. With whole, a part of it that cannot be seen is an error.
+func (s *Service) importFiles(ctx context.Context, store string, whole bool) ([]ImportFile, error) {
+	caps, err := s.C.DetectStorage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	st := caps[store]
+	if !st.HasContent("import") {
+		slog.Warn("pve image import: the import store is not in Proxmox or takes no import content, so files of cut imports on it cannot be looked for", "serviceId", s.ServiceID, "storage", store)
+		return nil, nil
+	}
+	var out []ImportFile
 	var problems []error
 	read := false
 	for _, node := range slices.Sorted(maps.Keys(st.Nodes)) {
@@ -115,7 +140,7 @@ func (s *Service) RemoveImportFiles(ctx context.Context, projectID, store string
 			break
 		}
 		if !st.Nodes[node].Active {
-			if ended && !st.Shared {
+			if whole && !st.Shared {
 				problems = append(problems, fmt.Errorf("import storage %s on node %s is not active, so uploaded images of the project may still be on it; bring it back, or remove the node from the cluster if it is lost", store, node))
 			}
 			continue
@@ -127,18 +152,28 @@ func (s *Service) RemoveImportFiles(ctx context.Context, projectID, store string
 		}
 		read = true
 		for _, f := range files {
-			if !name.MatchString(f.VolID) || !ended && (f.CTime <= 0 || time.Since(time.Unix(int64(f.CTime), 0)) < staleImportFile) {
-				continue
-			}
-			if err := s.C.DeleteStorageVolume(ctx, node, store, strings.TrimPrefix(f.VolID, store+":")); err != nil {
-				problems = append(problems, fmt.Errorf("delete %s on node %s (the API token needs Datastore.Allocate on the storage): %w", f.VolID, node, err))
-				continue
-			}
-			slog.Warn("pve image import: removed the file of an import that was cut", "project", projectID, "node", node, "volume", f.VolID)
+			out = append(out, ImportFile{node, f})
 		}
 	}
-	if ended && st.Shared && !read && len(problems) == 0 {
+	if whole && st.Shared && !read && len(problems) == 0 {
 		problems = append(problems, fmt.Errorf("import storage %s is not active on any node, so uploaded images of the project may still be on it", store))
+	}
+	return out, errors.Join(problems...)
+}
+
+// removeImportFiles deletes those of files that an import of the project uploaded at least olderThan ago (0 = at any time).
+func (s *Service) removeImportFiles(ctx context.Context, projectID, store string, files []ImportFile, olderThan time.Duration) error {
+	name := regexp.MustCompile("^" + regexp.QuoteMeta(store+":import/"+importFilePrefix(projectID)) + `[0-9a-z]+\.(qcow2|vmdk)$`)
+	var problems []error
+	for _, f := range files {
+		if !name.MatchString(f.VolID) || olderThan > 0 && (f.CTime <= 0 || time.Since(time.Unix(int64(f.CTime), 0)) < olderThan) {
+			continue
+		}
+		if err := s.C.DeleteStorageVolume(ctx, f.node, store, strings.TrimPrefix(f.VolID, store+":")); err != nil {
+			problems = append(problems, fmt.Errorf("delete %s on node %s (the API token needs Datastore.Allocate on the storage): %w", f.VolID, f.node, err))
+			continue
+		}
+		slog.Warn("pve image import: removed the file of an import that was cut", "project", projectID, "node", f.node, "volume", f.VolID)
 	}
 	return errors.Join(problems...)
 }
@@ -298,7 +333,7 @@ func (c *countReader) Read(p []byte) (int, error) {
 
 // ImportImage runs an import to a template in the project's pool and returns its vmid and disk size. Whatever fails,
 // no VM is left, and neither is the uploaded file while the token may delete it. What a process that dies here leaves,
-// RemoveStaleBuilds (the VM) and RemoveImportFiles (the file) take.
+// RemoveStaleBuilds (the VM) and RemoveOldImportFiles (the file) take.
 func (s *Service) ImportImage(ctx context.Context, projectID string, req ImageImport) (int, int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, ImportTimeout)
 	defer cancel()
@@ -428,7 +463,7 @@ func (s *Service) ImportImage(ctx context.Context, projectID string, req ImageIm
 
 // dropImportFile removes the uploaded file. It needs Datastore.Allocate on the import store, which the role does
 // not hold anywhere else (docs/proxmox-permissions.md); without it the image still works, the file stays, and Test
-// connection warns. A file that could not be removed is the next syncs' (RemoveImportFiles).
+// connection warns. A file that could not be removed is the next syncs' (RemoveOldImportFiles).
 func (s *Service) dropImportFile(ctx context.Context, node, volid string) {
 	ctx = context.WithoutCancel(ctx)
 	store, vol := slotStorage(volid), volid[len(slotStorage(volid))+1:]

@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
@@ -116,6 +118,74 @@ func TestDownNodeRefusals(t *testing.T) {
 	// A group delete reads every VM of the project; one it cannot read may name the group.
 	if err := s.DeleteSecurityGroup(ctx, "p1", "g1"); !errors.As(err, &ce) {
 		t.Fatalf("DeleteSecurityGroup: err = %v, want a refusal", err)
+	}
+}
+
+// A node with VMs of another project is off. No group can be deleted, and the refusal reads nothing from that node: each
+// read would wait for it under the locks of every firewall and network change of the site. For up to a minute Proxmox
+// still lists the node as online; then its first silence is enough, and the other nodes are read all the same.
+func TestGroupDeleteDoesNotWaitForADeadNode(t *testing.T) {
+	const guests = 40 // five rounds of the reads at once
+	for _, listed := range []string{"offline", "online"} {
+		t.Run(listed, func(t *testing.T) {
+			var asked, others atomic.Int32
+			routes := map[string]func(http.ResponseWriter, *http.Request){
+				"GET /api2/json/cluster/resources": func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Query().Get("type") == "node" {
+						fmt.Fprintf(w, `{"data":[{"type":"node","node":"pve1","status":"online"},{"type":"node","node":"pve2","status":%q}]}`, listed)
+						return
+					}
+					rows := []string{`{"type":"qemu","vmid":101,"node":"pve1","name":"mine","status":"running","pool":"tp-p1"}`}
+					for i := range guests {
+						rows = append(rows, fmt.Sprintf(`{"type":"qemu","vmid":%d,"node":"pve2","name":"theirs","status":"running","pool":"tp-other"}`, 200+i))
+					}
+					rows = append(rows, `{"type":"qemu","vmid":300,"node":"pve1","name":"last","status":"running","pool":"tp-other"}`)
+					fmt.Fprintf(w, `{"data":[%s]}`, strings.Join(rows, ","))
+				},
+				"GET /api2/json/nodes/pve1/tasks": func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"data":[]}`) },
+				"GET /api2/json/cluster/firewall/groups": func(w http.ResponseWriter, _ *http.Request) {
+					fmt.Fprint(w, `{"data":[{"group":"g1","comment":"st:p1:web"}]}`)
+				},
+			}
+			for _, id := range []int{101, 300} {
+				routes[fmt.Sprintf("GET /api2/json/nodes/pve1/qemu/%d/firewall/rules", id)] = func(w http.ResponseWriter, _ *http.Request) {
+					others.Add(1)
+					fmt.Fprint(w, `{"data":[]}`)
+				}
+			}
+			srv, c := fakePVE(t, routes)
+			base := srv.Config.Handler
+			srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.Contains(r.URL.Path, "/nodes/pve2/") {
+					asked.Add(1)
+					time.Sleep(20 * time.Millisecond)
+					w.WriteHeader(595)
+					return
+				}
+				base.ServeHTTP(w, r)
+			})
+			s := &Service{C: c, ServiceID: "svc", PoolPrefix: "tp-"}
+			most := int32(0)
+			if listed == "online" {
+				most = 8 // those at work when the first one came back
+			}
+			for name, del := range map[string]func() error{
+				"one group":                func() error { return s.DeleteSecurityGroup(t.Context(), "p1", "g1") },
+				"every group of a project": func() error { return s.DeleteProjectSecurityGroups(t.Context(), "p1") },
+			} {
+				asked.Store(0)
+				var ce *ConflictError
+				if err := del(); !errors.As(err, &ce) || !strings.Contains(ce.Msg, "does not answer, so its security groups cannot be checked") {
+					t.Fatalf("%s: %v, want the refusal", name, err)
+				}
+				if n := asked.Load(); n > most {
+					t.Errorf("%s: the dead node was asked %d times, want at most %d", name, n, most)
+				}
+			}
+			if want := int32(4); listed == "online" && others.Load() != want {
+				t.Errorf("the VMs of the other node were read %d times, want %d", others.Load(), want)
+			}
+		})
 	}
 }
 

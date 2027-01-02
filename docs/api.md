@@ -2010,7 +2010,8 @@ that was cut off is still there (from v0.20.0; the text has its VM ID, and only
 [the operator can remove it](cloud-integration.md#a-clone-that-was-cut-off)), and
 while a VM that the portal sees cannot be read. That counts for every VM of the
 site: while a node is down, no group can be deleted until the node is back or was
-removed from the cluster. Proxmox would delete it all the same,
+removed from the cluster. Once Proxmox lists the node as
+offline, the refusal does not wait for it. Proxmox would delete it all the same,
 and the node of a server left naming it stops applying firewall changes. The
 check and the delete hold the lock that `ADD_SECURITY_GROUP` and a server's
 create take, so an attach and a delete at the same moment never both succeed.

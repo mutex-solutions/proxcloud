@@ -83,7 +83,13 @@ seconds, then they are cancelled). The lock is released on a context of its own,
 it.
 
 The services sync also bounds each project (`PROXCLOUD_JOBS_SYNC_PROJECT_TIMEOUT`, 5 minutes) and starts its walk
-one project further at every run, so the projects a short run leaves out are the first of the next. The pass over the
+one project further at every run, so the projects a short run leaves out are the first of the next. The walk gets 70 % of
+the time the run has left, about 10 of the 14 minutes. The passes over each provider come after it and run also when the
+walk was cut: the checks of the firewall and of network changes, the end of a dead seed claim, load balancers, isolation,
+and the firewalls of Kubernetes workers and sandboxes. After a cut walk, what deletes because something is missing from a list
+(start-up data of servers that are gone, old sandbox firewall groups) waits for a run that reached every project of the
+provider. Such a run logs the warning `the run ended before every project was synced` and the error `services sync job`, and
+its metric says `returned`. A sync that an operator starts has no such limit. The pass over the
 platform addresses before that walk asks all providers at once and has the same limit in all. When a provider gives no
 answer to a write, the rest of its changes waits for the next run.
 
