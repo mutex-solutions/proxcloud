@@ -334,14 +334,14 @@ database, so a new CVE in a sandbox template showed up on the next pull request 
 
 ### The Go test jobs
 
-The Go tests of `test.yml` run in five jobs side by side, so that a round waits for the longest
+The Go test jobs of `test.yml` run side by side, so that a round waits for the longest
 of them and not for their sum (until 2026-12 one job, `go-test`, ran them one after the other in
 about 41 minutes, 30 of them the ten real-guest tests):
 
 | Job | What it runs |
 |---|---|
 | `go-test` | `gofmt`, `govulncheck` (with the release toolchain), the unit tests (`go test ./...`) with a PostgreSQL for the ones that ask for it (`TEMPLATEUPDATES_TEST_POSTGRES` and the variables like it), the Compose install test and the prepull policy module |
-| `go-integration` | the integration tests of `test/integration` that start no load balancer guest, with `cmd/api`. |
+| `go-integration (a-p)`, `go-integration (rest)` | the integration tests of `test/integration` that start no guest, with `cmd/api`. Each part has its own runner and PostgreSQL service. |
 | `go-guest (udp-stop-start)`, `go-guest (udp-a)`, `go-guest (udp-b)`, `go-guest (other-a)`, `go-guest (other-b)`, `go-guest (apps)` | load balancer and app guests (build tags `integration && guest`), each shard on its own runner |
 | `mail-guest` | [Mail guest tests](testing.md#mail-guests) (`integration && guest && mail`), in parallel on separate runners: mailbox, gateway and both together. A failed download is not a reason to skip a test. |
 | `go-platform (race)`, `go-platform (project)`, `go-platform (packages)` | every test behind the build tag `integration` outside `test/integration` and `cmd/api`, each part on its own runner: the function and certificate tests of `internal/platform/project` under `-race`, the other tests of that package, and the other packages (below). The part `packages` then runs all of `internal/platform/project` once more against a disposable PostgreSQL 17 on a Unix socket (`KAMAJI_GPU_LEASE_TEST_SOCKET`): its tests that need one skip in `go-test`, and one of those that skips fails this job (`go_test_report.py --no-skip KAMAJI_GPU_LEASE_TEST_SOCKET`). One of them, `TestNodeLeg` (`node_leg_test.go`), runs the node leg command in a privileged container and builds its image, `test/integration/images/node-leg.Dockerfile`, in every run (`TestWireScript` runs the wire command of a Metal node in the same image): it needs the Debian mirror and `download.proxmox.com`, which it reaches over the network of the machine itself (a Docker host may have no NAT for its containers). When one of them does not answer in three tries the job is red and the build says `mirror:`. The test takes about 1 to 2 minutes. To run it many times at once, give each copy a virtual machine: all its nodes change networks under one lock of the kernel, which every other container of a shared machine needs too |
@@ -368,6 +368,11 @@ about 41 minutes, 30 of them the ten real-guest tests):
   The extra `mail` tag has its own check that every fixture is on exactly one `mail-guest` list. The plain
   `TestLBCertificateRoutes` also matches the pattern of `other-b` and runs there as well as in
   `go-integration`.
+- **Every non-guest integration test runs in one `go-integration` part.** `a-p` runs names
+  matching `^Test[A-P]`, and `rest` runs its complement. Neither runs the Ceph tests that need a
+  live cluster. `test_go_test_split.py` checks both packages and the complementary patterns, so
+  new tests need no matrix edit. The database image rebuild and registry front fixtures share a
+  limit of four Docker networks per test process, held through container and network cleanup.
 - **Every database test runs, by construction.** No job names the tests of `go-platform`:
   `.github/scripts/tagged_tests.sh` reads them from the files, so a new test in a package of the
   matrix runs without a change of the workflow. A test that skips fails `go-platform` and

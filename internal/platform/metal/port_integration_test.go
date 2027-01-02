@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -40,7 +41,7 @@ type fakePVE struct {
 	group                          string // owner comment of the default group
 	version                        string // of pve-manager
 	down, noStorage                bool
-	restarted                      bool // the node, a short time ago
+	bootedAt                       time.Time
 	starts, opens, deletes, clones int
 }
 
@@ -65,7 +66,7 @@ func (f *fakePVE) vm(id int) *fakeVM {
 // restart is a power cut of the node: every port VM is stopped at once, and none starts by itself.
 func (f *fakePVE) restart() {
 	f.do(func() {
-		f.restarted = true
+		f.bootedAt = time.Now().Add(-time.Minute) // the node is back and already reports positive uptime
 		for id := 210; id <= 212; id++ {
 			f.vm(id).status, f.vm(id).ruled = "stopped", false
 		}
@@ -111,7 +112,7 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 	case "GET /cluster/status":
 		reply([]map[string]any{{"type": "node", "name": "node", "ip": "192.0.2.11"}})
 	case "GET /nodes/node/status":
-		reply(map[string]any{"uptime": map[bool]int{false: 3600, true: 60}[f.restarted]})
+		reply(map[string]any{"uptime": time.Now().Unix() - f.bootedAt.Unix()})
 	case "GET /nodes/node/time":
 		reply(map[string]any{"time": time.Now().Unix()})
 	case "GET /nodes/node/network":
@@ -262,6 +263,28 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func TestFakePVENodeUptime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := fakePVE{bootedAt: time.Now().Add(-time.Hour)}
+		check := func(want int64) {
+			t.Helper()
+			w := httptest.NewRecorder()
+			f.serve(w, httptest.NewRequest(http.MethodGet, "/api2/json/nodes/node/status", nil))
+			var reply struct{ Data struct{ Uptime int64 } }
+			if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || reply.Data.Uptime != want {
+				t.Fatalf("uptime: got %s, want %d (%v)", w.Body.String(), want, err)
+			}
+		}
+		check(3600)
+		time.Sleep(11 * time.Second) // longer than the production boot-time tolerance
+		check(3611)
+		f.restart()
+		check(60)
+		time.Sleep(11 * time.Second)
+		check(71)
+	})
+}
+
 // do changes the cluster by hand, as an operator in Proxmox does.
 func (f *fakePVE) do(change func()) {
 	f.mu.Lock()
@@ -295,7 +318,9 @@ type portFixture struct {
 func newPortFixture(t *testing.T) *portFixture {
 	t.Helper()
 	ctx, db, s, _, _ := metalFixture(t)
-	f := &portFixture{t: t, ctx: ctx, db: db, s: s, pve: &fakePVE{group: pve.OwnershipAlias("p", pve.DefaultSecurityGroupName)}}
+	f := &portFixture{t: t, ctx: ctx, db: db, s: s, pve: &fakePVE{
+		group: pve.OwnershipAlias("p", pve.DefaultSecurityGroupName), bootedAt: time.Now().Add(-time.Hour),
+	}}
 	srv := httptest.NewServer(http.HandlerFunc(f.pve.serve))
 	t.Cleanup(srv.Close)
 	for col, row := range map[string]pgdoc.M{

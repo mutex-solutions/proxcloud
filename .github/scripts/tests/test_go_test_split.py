@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The Go jobs of test.yml: the shards of go-guest cover every real-guest test once and the parts of go-platform every
-integration test of the other packages once, a database test that skips fails its job, and go_test_report.py
-fails where a shard would otherwise turn green with nothing tested. What the workflows download with a tool that tries
-once goes through retry.sh.
+integration test of the other packages once. The go-integration parts cover test/integration and cmd/api once.
+A database test that skips fails its job, and go_test_report.py fails where a shard would otherwise turn green with
+nothing tested. What the workflows download with a tool that tries once goes through retry.sh.
 
 Uses the installer lane's Python/PyYAML; no network, no Go, no Docker.
 """
@@ -162,10 +162,33 @@ class GuestShardTests(unittest.TestCase):
         self.assertIn("go-guest", WORKFLOW["jobs"]["test-gate"]["needs"])
 
     def test_the_integration_tests_run_once_and_the_gate_waits_for_them(self):
-        runs = [name for name, job in WORKFLOW["jobs"].items() for step in job.get("steps", [])
+        jobs = WORKFLOW["jobs"]
+        runs = [(name, step) for name, job in jobs.items() for step in job.get("steps", [])
                 if "-tags=integration " in step.get("run", "") and "./test/integration/..." in step["run"]]
-        self.assertEqual(runs, ["go-integration"])
-        self.assertIn("go-integration", WORKFLOW["jobs"]["test-gate"]["needs"])
+        self.assertEqual([name for name, _ in runs], ["go-integration"])
+        self.assertIn("go-integration", jobs["test-gate"]["needs"])
+        step = runs[0][1]
+        self.assertIn('./cmd/api/...', step["run"])
+        self.assertIn('-run "$RUN" -skip "$SKIP"', step["run"])
+        self.assertEqual(step["env"]["RUN"], "${{ matrix.run }}")
+        self.assertEqual(step["env"]["SKIP"], "${{ matrix.skip }}")
+
+        first, rest = jobs["go-integration"]["strategy"]["matrix"]["include"]
+        live_ceph = "^TestCephE2E"
+        self.assertEqual(first["skip"], live_ceph)
+        # A prefix and its complement cover any new name without an allowlist. No slash can select subtests.
+        self.assertRegex(first["run"], r"^\^Test\[[A-Z]-[A-Z]\]$")
+        self.assertEqual(rest["run"], "")
+        self.assertEqual(rest["skip"], f"{first['run']}|{live_ceph}")
+
+        for package in ("test/integration", "cmd/api"):
+            names = {name for path in (ROOT / package).rglob("*_test.go")
+                     if not re.search(r"(?m)^//go:build .*\b(guest|cephlive)\b", path.read_text(encoding="utf-8"))
+                     for name in tests_in(path) if name != "TestMain" and not re.search(live_ceph, name)}
+            self.assertTrue(names, package)
+            selected = [name for part in (first, rest) for name in names
+                        if re.search(part["run"], name) and not re.search(part["skip"], name)]
+            self.assertCountEqual(selected, names, package)
 
     def test_every_integration_test_outside_go_integration_is_in_one_part_of_go_platform(self):
         # The names come from the files as in the job itself: a package that is in no part, or a build constraint that
