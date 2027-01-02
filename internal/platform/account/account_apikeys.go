@@ -129,7 +129,7 @@ func (h *Handler) createAPIKey(w http.ResponseWriter, r *http.Request) {
 	if err := h.pat.Ensure(r.Context()); httpx.WriteError(w, err) { // a transaction cannot make a missing table
 		return
 	}
-	err := h.pat.DB().WithTx(r.Context(), func(ctx context.Context) error {
+	insert := func(ctx context.Context) error {
 		if err := h.pat.DB().LockXact(ctx, "client-api-keys:"+u.Sub); err != nil {
 			return err
 		}
@@ -142,7 +142,8 @@ func (h *Handler) createAPIKey(w http.ResponseWriter, r *http.Request) {
 		}
 		_, err = h.pat.InsertOne(ctx, doc)
 		return err
-	})
+	}
+	err := h.users.GrantToGuest(r.Context(), u, func(ctx context.Context) error { return h.pat.DB().WithTx(ctx, insert) })
 	if httpx.WriteError(w, err) {
 		return
 	}

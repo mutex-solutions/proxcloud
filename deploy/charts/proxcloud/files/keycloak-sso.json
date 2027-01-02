@@ -652,6 +652,19 @@
           "edit": ["admin"]
         },
         "multivalued": false
+      },
+      {
+        "name": "sso_origin",
+        "displayName": "Made by organization provider",
+        "permissions": {
+          "view": [
+            "admin"
+          ],
+          "edit": [
+            "admin"
+          ]
+        },
+        "multivalued": false
       }
     ]
   }

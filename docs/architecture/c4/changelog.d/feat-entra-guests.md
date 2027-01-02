@@ -1,0 +1,3 @@
+## 2026-12-31: Microsoft Entra B2B guest sign-in
+
+The organization SSO guard can admit a guest outside the provider's verified domains. Before the first account insert it checks the Entra claims and reads the current provider, alias retirement, domain ownership and, in invitation-only mode, organization invitation from PostgreSQL. Later requests match the stored organization, tenant, object and home tenant. Other organizations' domain enforcement still applies. Only `all` permits automatic guest membership. Managed Vault keeps the Entra claims needed to recheck a console session without storing the bearer token.

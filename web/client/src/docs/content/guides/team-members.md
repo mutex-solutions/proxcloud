@@ -36,6 +36,18 @@ A project invitation is checked again too: its sender must still be allowed to i
 
 In an organization that requires single sign-on, a project invitation to an address outside the organization's verified domains needs the right to manage the organization's members, not only the project's. A project owner can still invite colleagues at the company's address.
 
+### Inviting a guest
+
+If your organization signs in through Microsoft and allows [guests from other Microsoft tenants](/docs/self-hosting/sso#guests-from-other-microsoft-tenants), people of a partner company can sign in with their own company's Microsoft account:
+
+1. Your Entra administrator invites the person into your Microsoft tenant.
+2. You invite the same address with **Invite to organization** and tick the projects. A project invitation alone does not let a guest in for the first time; once they have signed in, it works like any other.
+3. The guest opens the link, chooses **Sign in as a guest with** your provider, and accepts.
+
+After accepting, the guest sees an address to keep for later visits, `/sso/…` on your portal. It is also on their account page, and on your **Single sign-on** page. The Members page shows **Guest** next to the name.
+
+One address is one account. Someone who already has an account with the address signs in to it as before, and you invite that account. A guest can take invitations only from your organization and its projects, so another organization invites them under another address.
+
 ## Accepting an invitation
 
 The invitation email, or the link you copied, is a deep link into the portal (`/join-project?invite-token=…`, or `/join-organization?invite-token=…` for an organization invitation). When the recipient opens it:

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -49,7 +50,8 @@ type Provider struct {
 	Enabled           bool              `json:"enabled"`
 	EnforceSSO        bool              `json:"enforceSso"`
 	BreakGlassSubs    []string          `json:"breakGlassSubs,omitempty"`
-	OperatorDisabled  bool              `json:"operatorDisabled"` // the org cannot re-enable until an operator lifts it
+	OperatorDisabled  bool              `json:"operatorDisabled"`        // the org cannot re-enable until an operator lifts it
+	MarksAccounts     bool              `json:"marksAccounts,omitempty"` // every Keycloak account the provider made has its mark (originAttribute)
 	CreatedAt         *time.Time        `json:"createdAt,omitempty"`
 	UpdatedAt         *time.Time        `json:"updatedAt,omitempty"`
 }
@@ -196,11 +198,16 @@ func (r *Repo) setIssuer(ctx context.Context, id, issuer string) error {
 	return err
 }
 
+func (r *Repo) setMarksAccounts(ctx context.Context, id string) error {
+	_, err := r.providers.SetFieldsOne(ctx, pgdoc.M{"_id": id}, pgdoc.M{"marksAccounts": true}, nil)
+	return err
+}
+
 // exclusive runs fn, a change of the organization's provider in Keycloak and the database, with no other one of the
 // same alias running on any replica, and hands it the provider stored now (nil: none). With try it answers
 // errSaving instead of waiting for another one.
 func (r *Repo) exclusive(ctx context.Context, orgID, alias string, try bool, fn func(stored *Provider) error) error {
-	acquired, err := r.providers.DB().WithAdvisoryLock(ctx, "sso-provider:"+alias, try, func() error {
+	acquired, err := r.providers.DB().WithAdvisoryLock(ctx, user.SSOProviderLock(alias), try, func() error {
 		stored, err := r.ProviderForOrg(ctx, orgID)
 		if err != nil {
 			return err

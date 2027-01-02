@@ -417,7 +417,7 @@ about 41 minutes, 30 of them the ten real-guest tests):
 ### The sign-in drill
 
 The job `sso-drill` of `test.yml` runs `test/sso-drill/run.sh`: the product's sign-in flows against a real Keycloak,
-in about 6 minutes. It starts the Compose install itself (`deploy/compose/compose.yaml`, so the Keycloak and realm job
+in about 7 minutes. It starts the Compose install itself (`deploy/compose/compose.yaml`, so the Keycloak and realm job
 pins, the realm files, the seed and the API's settings are the product's), with the changes of
 `test/sso-drill/compose.yaml`: Keycloak on `http://localhost:18082` trusting a throwaway CA, the API built from the
 tree, a fake DNS server, a fake mail server, and fake identity providers (`fake_idp.py`). The fake answers on Google's host names inside the
@@ -443,6 +443,7 @@ starts the API (whose reconcile pins them) and signs in with a scripted browser 
 | An organization that enforces its own provider | Google with an address of its domain is refused (`sso_required`) and the reconcile removes that account; a squatted address and the organization's first sign-in: no link by mail, only the squatter's password would link; the realm has no mail server |
 | An organization changes its provider | another metadata URL is refused and Keycloak keeps the issuer; a new client secret is saved; removing the provider removes its links; added again it has a new alias, and an account is linked to it only after its password |
 | An organization connects a SAML provider | metadata without a signing certificate, or with one for encryption only, is refused; with one or several, Keycloak refuses an answer without a signature and one with a wrong signature; the reconcile turns the check on for a provider that has it off, and the API log names one without a certificate |
+| Guests of other Microsoft tenants | an organization's provider in the form of an Entra tenant (`fake_idp.py` answers below `/<GUID>/v2.0`): guests are off at first, and somebody refused then gets no account with a password either, also with a provider from before the accounts were marked; the provider cannot give an account it is linked to another address (a password account, one it made itself, one used before), and the reconcile sets that for an older provider; Trust email that a refused save left on in Keycloak goes off at the reconcile, and a later account gets in once its address is confirmed by mail; switched on, the five claims are in the access token and not in the ID token; an invited guest is found by the invitation, accepts it and is a member marked as a guest. Refused, each with its code, its audit detail and no account: not invited, invited by another organization, no `xms_edov`, another address in UserInfo than in the ID token (both ways round), another tenant, a personal account. A later sign-in needs no `xms_edov`, another object ID is refused; an address with an account keeps that account; a password opens nothing to a guest or to a refused one; the reconcile spares an account younger than ten minutes; every guest allowed with provisioning, switched off and on again; the provider removed (session, API token, membership and proof of the address gone, the organization's own person stays; whoever was refused before, with and without the claims of Entra, gets an account by password whose address is not confirmed, with an old session and a new one; an account that had proven its address before it was linked keeps the proof) and added again |
 | Verify email | a provider that does not prove the address (GitHub) is turned off while Verify email is on; Google stays on |
 | Password reset mail | without a mail server the sign-in page has no "Forgot password?"; an SMTP integration reaches the realm, whose other settings all stay as they were, and the reset mail arrives at a fake mail server (`fake_smtp.py`), its link sets a password that signs in; an account with a one-time code is asked for it before the new password, and gets no new code; an invited person with a password account confirms the address by mail (`kc_action=VERIFY_EMAIL`), with the link opened in the same browser and in another one, and accepts the invitation; the realm job run again keeps the server and its password, and puts a realm on Keycloak's own reset flow back on `proxcloud reset password`; the password is in no log and no audit event; a mail server set by hand stays; without the integration both are gone |
 | The realm job | run again, it keeps a hand-made flow and the hand-added providers; killed while it changes a flow in use (it points the providers at Keycloak's stock flow for a moment), the job run again without its import cache makes the flow again and the API's reconcile puts the product's flow back |
@@ -457,8 +458,8 @@ starts the API (whose reconcile pins them) and signs in with a scripted browser 
   and GitHub (their hosts are not faked; the pins of those kinds have unit tests), the chart and installer paths (the
   same realm file, kept equal by `deploy/tests/test_compose_production.py`).
 - **Locally**: `bash test/sso-drill/run.sh` (Docker with Compose, Go, openssl, python3; ports 18082, 18090 and 18443
-  of `127.0.0.1`). `DRILL_KEEP=1` leaves the stack up (project `proxcloud-sso-drill`), `DRILL_API_BIN` takes a built
-  API instead of building one.
+  of `127.0.0.1`). `DRILL_ONLY="invited_person guests"` runs only these scenarios, `DRILL_KEEP=1` leaves the stack up
+  (project `proxcloud-sso-drill`), `DRILL_API_BIN` takes a built API instead of building one.
 
 ### The MariaDB drill
 

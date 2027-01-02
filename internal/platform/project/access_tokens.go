@@ -361,8 +361,10 @@ func (h *Handler) withAccessWrite(r *http.Request, u *user.User, p *Project, act
 		}
 		return write(ctx, f)
 	}
-	if manageAccounts && p.OrganizationID != "" {
-		return h.svc.orgRepo.InOrganization(ctx, p.OrganizationID, apply)
-	}
-	return h.svc.repo.col.DB().WithTx(ctx, apply)
+	return h.users.GrantToGuest(ctx, u, func(ctx context.Context) error {
+		if manageAccounts && p.OrganizationID != "" {
+			return h.svc.orgRepo.InOrganization(ctx, p.OrganizationID, apply)
+		}
+		return h.svc.repo.col.DB().WithTx(ctx, apply)
+	})
 }

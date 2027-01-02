@@ -42,16 +42,17 @@ type vaultSessionRow struct {
 // Only the verified claims used by GuardVault, not an HTTP request or token.
 // Every human token is read-capable at most, plus write if explicitly issued.
 type vaultHuman struct {
-	Subject       string `json:"subject"`
-	MembershipID  string `json:"membershipId"`
-	Epoch         string `json:"epoch"`
-	Issuer        string `json:"issuer"`
-	Client        string `json:"client"`
-	IdP           string `json:"idp"`
-	Email         string `json:"email"`
-	EmailVerified bool   `json:"emailVerified"`
-	SSOScope      bool   `json:"ssoScope"`
-	Write         bool   `json:"write"`
+	Subject       string             `json:"subject"`
+	MembershipID  string             `json:"membershipId"`
+	Epoch         string             `json:"epoch"`
+	Issuer        string             `json:"issuer"`
+	Client        string             `json:"client"`
+	IdP           string             `json:"idp"`
+	Email         string             `json:"email"`
+	EmailVerified bool               `json:"emailVerified"`
+	Entra         *httpx.EntraClaims `json:"entra,omitempty"`
+	SSOScope      bool               `json:"ssoScope"`
+	Write         bool               `json:"write"`
 }
 
 // policy is what a client shows as the policy of the token.
@@ -71,7 +72,7 @@ func (h *Handler) newHumanSession(ctx context.Context, rc *httpx.RequestContext,
 	}
 	s := vaultSessionRow{ID: appDigest(token), PublicID: vaultRandomID(), Kind: vaultHumanSession, Scope: scope, Accessor: accessor, Expires: expires.UTC(),
 		Human: &vaultHuman{Subject: rc.Sub, MembershipID: f.MembershipID, Epoch: epoch, Issuer: rc.Issuer, Client: rc.Azp,
-			IdP: rc.IdP, Email: rc.Email, EmailVerified: rc.EmailVerified, SSOScope: rc.SSOScope, Write: write}}
+			IdP: rc.IdP, Email: rc.Email, EmailVerified: rc.EmailVerified, Entra: rc.Entra, SSOScope: rc.SSOScope, Write: write}}
 	action := vaultReveal
 	if write {
 		action = vaultWrite
@@ -106,7 +107,7 @@ func (h *Handler) authorizeHuman(ctx context.Context, s vaultSessionRow, scope v
 		return vault.ErrUnavailable
 	}
 	return h.vaultGuard(ctx, &httpx.RequestContext{Sub: user.Subject, Email: user.Email, EmailVerified: user.EmailVerified,
-		Issuer: user.Issuer, Azp: user.Client, IdP: user.IdP, SSOScope: user.SSOScope})
+		Issuer: user.Issuer, Azp: user.Client, IdP: user.IdP, Entra: user.Entra, SSOScope: user.SSOScope})
 }
 
 func (h *Handler) checkHumanSession(ctx context.Context, s vaultSessionRow, scope vaultBindingRecord, epoch, action string) error {

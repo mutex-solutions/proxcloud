@@ -591,7 +591,7 @@ func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {
 	method := user.SignInMethod(httpx.RC(ctx))
 	meta := map[string]any{"signInMethod": method}
 	// One transaction: a refused project join (a suspended project) leaves no organization membership.
-	err = h.repo.invites.DB().WithTx(ctx, func(tc context.Context) error {
+	join := func(tc context.Context) error {
 		if proj.OrganizationID != "" {
 			m, err := h.orgRepo.FindMember(tc, proj.OrganizationID, u.Sub)
 			if err != nil {
@@ -617,7 +617,8 @@ func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {
 		}
 		// The project can move between the token lookup and the membership write.
 		return u.MayTakeInvitation(email, p.OrganizationID)
-	})
+	}
+	err = h.users.GrantToGuest(ctx, u, func(ctx context.Context) error { return h.repo.invites.DB().WithTx(ctx, join) })
 	if err != nil {
 		httpx.WriteError(w, err)
 		return

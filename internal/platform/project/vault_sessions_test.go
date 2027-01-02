@@ -9,11 +9,14 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -54,12 +57,13 @@ func TestVaultSessionHumanProofAndCeiling(t *testing.T) {
 		t.Fatal(err)
 	}
 	rc := &httpx.RequestContext{SignInExpiry: time.Now().Add(12 * time.Minute), Sub: "customer", Issuer: "https://id.invalid", Azp: "console", IdP: "provider", Email: "member@example.invalid", EmailVerified: true, SSOScope: true}
+	rc.Entra = &httpx.EntraClaims{Tenant: "tenant-id", Object: "object-id", Home: "home-id", Email: rc.Email, EmailOwner: true}
 	var stale bool
 	h := Handler{vaultGuard: func(_ context.Context, got *httpx.RequestContext) error {
 		if stale {
 			return vault.ErrUnavailable
 		}
-		if got.Sub != rc.Sub || got.Email != rc.Email || !got.EmailVerified || got.Issuer != rc.Issuer || got.Azp != rc.Azp || got.IdP != rc.IdP || !got.SSOScope {
+		if got.Sub != rc.Sub || got.Email != rc.Email || !got.EmailVerified || got.Issuer != rc.Issuer || got.Azp != rc.Azp || got.IdP != rc.IdP || !got.SSOScope || got.Entra == nil || *got.Entra != *rc.Entra {
 			return vault.ErrDenied
 		}
 		return nil
@@ -82,7 +86,7 @@ func TestVaultSessionHumanProofAndCeiling(t *testing.T) {
 	if err != nil || view.ID != s.PublicID || view.Principal != rc.Sub {
 		t.Fatal("missing session metadata")
 	}
-	for _, private := range []string{id, token, s.Accessor, rc.Email, rc.IdP, rc.Issuer, f.MembershipID, g.row.Namespace.Path} {
+	for _, private := range []string{id, token, s.Accessor, rc.Email, rc.IdP, rc.Issuer, rc.Entra.Tenant, rc.Entra.Object, rc.Entra.Home, f.MembershipID, g.row.Namespace.Path} {
 		if strings.Contains(string(b), private) {
 			t.Fatal("private session metadata exposed")
 		}
@@ -148,7 +152,7 @@ func TestVaultSessionPostgres(t *testing.T) {
 	if _, err := resolveVaultBinding(ctx, g, g, g.target, owner, true); err != nil {
 		t.Fatal(err)
 	}
-	h := Handler{svc: NewService(NewRepo(db), nil, nil, nil, nil), policy: NewPolicy(org.NewPolicy(org.NewRepo(db))), vaultGuard: func(context.Context, *httpx.RequestContext) error { return nil }}
+	h := Handler{svc: NewService(NewRepo(db), nil, nil, nil, nil), policy: NewPolicy(org.NewPolicy(org.NewRepo(db))), users: user.NewRepo(db)}
 	p := Project{ID: vaultProjectID, OrganizationID: owner.Organization, Status: StatusEnabled}
 	if _, err := db.C("project").InsertOne(ctx, p); err != nil {
 		t.Fatal(err)
@@ -158,7 +162,23 @@ func TestVaultSessionPostgres(t *testing.T) {
 	if _, err := members.InsertOne(ctx, member); err != nil {
 		t.Fatal(err)
 	}
-	rc := &httpx.RequestContext{SignInExpiry: time.Now().Add(12 * time.Minute), Sub: member.Sub, Issuer: "https://id.invalid", Azp: "console", SSOScope: true}
+	// A console guest has no globally verified address. The saved session
+	// must still pass the real guard on each use, with the same Entra identity.
+	binding := &httpx.Guest{OrganizationID: owner.Organization, Email: "guest@example.invalid", TenantID: uuid.NewString(), ObjectID: uuid.NewString(), HomeTenantID: uuid.NewString()}
+	issuer := "https://login.microsoftonline.com/" + binding.TenantID + "/v2.0"
+	providers := sso.NewRepo(db)
+	provider := &sso.Provider{OrganizationID: owner.Organization, Alias: "org-acme", Protocol: "oidc", Enabled: true,
+		Issuer: issuer, DiscoveryURL: issuer + "/.well-known/openid-configuration", GuestAccess: sso.GuestsInvited}
+	if err := providers.InsertProvider(ctx, provider); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.users.FromClaims(ctx, user.Claims{Sub: member.Sub, IdP: provider.Alias, Guest: binding, Email: binding.Email}); err != nil {
+		t.Fatal(err)
+	}
+	rc := &httpx.RequestContext{SignInExpiry: time.Now().Add(12 * time.Minute), Sub: member.Sub, Issuer: "https://id.invalid", Azp: "console", SSOScope: true,
+		IdP: provider.Alias, Email: binding.Email, Entra: &httpx.EntraClaims{Tenant: binding.TenantID, Object: binding.ObjectID, Home: binding.HomeTenantID}}
+	guard := sso.NewService(providers, nil, nil, nil, nil, h.users, audit.NewService(audit.NewRepo(db), nil), nil, nil, nil, sso.Options{MainIssuer: rc.Issuer})
+	h.SetVaultGuard(guard, rc.Azp)
 	s, err := h.newHumanSession(ctx, rc, f, g.row, appEpoch(&p), "sample-native-token", "sample-accessor", time.Now().Add(time.Minute), true)
 	if err != nil {
 		t.Fatal(err)
@@ -167,6 +187,11 @@ func TestVaultSessionPostgres(t *testing.T) {
 	if err := check(); err != nil {
 		t.Fatal(err)
 	}
+	s.Human.Entra = nil
+	if check() != vault.ErrDenied {
+		t.Fatal("guest session without Entra claims accepted")
+	}
+	s.Human.Entra = rc.Entra
 	member.Roles = []string{rbac.RoleMember}
 	if _, err := members.Replace(ctx, member.ID, member); err != nil || check() == nil {
 		t.Fatal("role change not enforced")

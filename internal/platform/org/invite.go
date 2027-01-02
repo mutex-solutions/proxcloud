@@ -463,7 +463,7 @@ func (h *Handler) acceptInvite(w http.ResponseWriter, r *http.Request) {
 	var meta map[string]any
 	// The invitation is read again under the member lock, which a revoke, a new invitation and a removal take too, and the
 	// membership is written with its deletion: all of it or nothing.
-	err := h.repo.InOrganization(ctx, orgID, func(ctx context.Context) (err error) {
+	accept := func(ctx context.Context) (err error) {
 		if inv, err = h.repo.PendingInvite(ctx, inv.Token); err != nil {
 			return httpx.AccessUnchecked(err)
 		}
@@ -472,7 +472,9 @@ func (h *Handler) acceptInvite(w http.ResponseWriter, r *http.Request) {
 		}
 		meta, err = h.join(ctx, u, inv)
 		return err
-	})
+	}
+	// Around the transaction, so that it is committed before a removal of the guest's provider can look for memberships.
+	err := h.users.GrantToGuest(ctx, u, func(ctx context.Context) error { return h.repo.InOrganization(ctx, orgID, accept) })
 	if err != nil {
 		h.fail(w, err)
 		return

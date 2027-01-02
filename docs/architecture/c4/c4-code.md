@@ -2015,6 +2015,12 @@ The guard runs in `pkg/auth.Enforce` before any handler, so a refused identity n
 ProxCloud user, whichever route it calls first. Keycloak runs before ProxCloud sees anything, so
 an IdP asserting a foreign address does get a Keycloak account; `SweepForeignUsers` removes those.
 
+A guest of the organization's Microsoft Entra tenant goes the same way with two differences. The SPA finds the alias from the
+organization invitation or from the sign-in address `/sso/<alias>` (`DiscoverGuest`), never from an e-mail address. And where the
+guard would refuse the address, `guest` checks the `entra_*` claims, at the first sight with fresh reads of the provider, the
+verified domains and, with `invited`, the invitation; `POST /user` then stores the mark (`user.User.Guest`) with the binding. The guest
+becomes a member by accepting the invitation, or just in time with `all` and `autoProvision`.
+
 A session through a provider the operator added to the realm for everybody is not in the diagram:
 there is no discovery step and no organization. The SPA's sign-in page (`Login.tsx`) shows a button
 for each provider of the public `GET /api/v1/auth/providers` and sends `kc_idp_hint` with the alias
@@ -2042,7 +2048,7 @@ sequenceDiagram
   KC->>KC: proxcloud first login (stock flow until the realm has it), no silent account linking
   KC-->>SPA: tokens with idp, idp_groups, email_verified, scope proxcloud-sso, and entra_* for an Entra provider with guest access
   SPA->>API: POST /user
-  API->>API: guard: IdP active, verified email in its org's domains, account not bound elsewhere
+  API->>API: guard: IdP active, verified email in its org's domains (or a guest of its Entra tenant, see above), account not bound elsewhere
   alt refused
     API-->>SPA: 403 sso_* and no user row
     SPA-->>U: explains why, offers sign out

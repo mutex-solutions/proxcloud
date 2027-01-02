@@ -619,8 +619,8 @@ cannot undo a newer synchronization. Without `auth_time` or matching groups from
 but groups are not synchronized. Switching off access grants prevents new group members but still applies departures.
 Remove people at the provider so they do not regain access on their next sign-in.
 
-Changing the groups claim, enabling the provider, or verifying a new domain requires the right to give every live
-grant of every mapped group, even with auto-provisioning off. Deleting the provider removes its mappings and their
+Changing the groups claim, enabling the provider, admitting guests or more of them (`guestAccess`), or verifying a new
+domain requires the right to give every live grant of every mapped group, even with auto-provisioning off. Deleting the provider removes its mappings and their
 members. A replacement provider does not fill those groups until they are mapped again.
 
 **What a `MEMBER` reads of billing.** The built-in `MEMBER` role holds `billing_profile:read`,
@@ -747,7 +747,8 @@ With SSO on, a guard (`internal/platform/sso/guard.go`, installed with
 `authn.SetGuard`) gets the last word on every authenticated `auth.main` request,
 public paths included. A refused request on a protected path answers `403` with a
 code (`sso_required`, `sso_idp_disabled`, `sso_domain_not_allowed`,
-`sso_idp_mismatch`, `sso_operator_refused`, `sso_scope_missing`, `sso_unavailable`);
+`sso_idp_mismatch`, `sso_guest_not_proven`, `sso_guest_not_invited`, `sso_guest_has_account`,
+`sso_operator_refused`, `sso_scope_missing`, `sso_unavailable`);
 on a public path the caller is treated as anonymous. Operators in their own realm and
 hmac keys are out of its scope.
 
@@ -781,12 +782,55 @@ its attribute, and an empty attribute gives no claim. Other providers get no suc
 | `entra_edov` | `xms_edov` | whether the home tenant owns the domain of that address (an optional claim of the app registration) |
 
 The API reads them into `RequestContext.Entra` (`httpx.NewEntraClaims`): IDs only when they are
-GUIDs, and no home tenant for personal accounts or an account that is not in Entra. The claims
-are never logged.
+GUIDs, and no home tenant for personal accounts or an account that is not in Entra.
+
+**First guest sign-in.** Guest access is off by default. Use the OIDC discovery URL for your
+own Microsoft Entra tenant, not `common` or `organizations`. In the app registration's token
+configuration, add `email` and `xms_edov` to the ID token. In the organization's single sign-on
+settings choose whether to admit only invited B2B guests (`invited`) or all B2B guests of that
+tenant (`all`). Neither setting requires Trust Email or changes the rules for a verified
+address in the organization's own domain.
+
+For a new guest, the guard checks the tenant against the issuer, requires a guest object ID
+and a different work or school home tenant, and checks that `xms_edov` is true and the ID
+token address matches the session address. It reads the current provider, retirement status
+and domain ownership before allowing the account to be created. A reserved domain or a domain
+verified by **any** organization is excluded. A guest's address never counts as globally verified.
+
+- `sso_guest_not_proven`: missing or invalid proof. The organization's `sso.login_refused` audit
+  event gives `detail`: `tenant`, `object`, `home` or `address`, once an hour per reason and
+  person on each API replica. For `address`, check both optional claims and the address in UserInfo.
+- `sso_guest_not_invited`: `invited` requires an unexpired invitation from this organization to
+  that address. A project invitation alone does not qualify. Accept the invitation to join.
+- `sso_guest_has_account`: the person already has a local account. Sign in as before and ask
+  for an invitation to that account. An existing account cannot be converted to a guest.
+
+Later sign-ins must match the original organization, tenant, object and home tenant, even if the
+address has changed to one in the organization's own domain. Neither a new invitation nor the
+address proof is required again. Another organization's enforcement for the current address still
+applies (`sso_required`). Managed Vault rechecks the Entra identity of console sessions; its own
+sign-in page cannot sign in a guest.
+
+The guard applies the first rule that fits (`guest` in `guest.go`), to a marked account always and to anybody else where
+the domain rule would refuse:
+
+| # | Case | Answer |
+|---|---|---|
+| 1 | guest access is off, or the provider stands for no single Entra tenant | `sso_domain_not_allowed` |
+| 2 | no Entra claims or another tenant; no object ID; no home tenant, the provider's own, or the one of personal accounts | `sso_guest_not_proven` (`tenant`, `object`, `home`) |
+| 3 | the account is a guest's: organization, tenant, object and home tenant are the stored ones | let in, else `sso_idp_mismatch` |
+| 4 | any other existing account: bound to nobody, to this provider, to another one | `sso_guest_has_account`, `sso_domain_not_allowed`, `sso_idp_mismatch` |
+| 5 | first sight: `entra_edov` is not true, or `entra_email` is not the address of the session | `sso_guest_not_proven` (`address`) |
+| 6 | first sight, read fresh: the provider is gone, retired or disabled; guest access is off now | `sso_idp_disabled`; `sso_domain_not_allowed` |
+| 7 | first sight: the address's domain is reserved or verified by any organization | `sso_domain_not_allowed` |
+| 8 | first sight with `invited`: no pending organization invitation to this address | `sso_guest_not_invited` |
+| 9 | first sight, otherwise | let in |
 
 **Guest sessions.** A guest must sign in through the organization's provider, even when the
 organization does not enforce SSO for its other members. Password sessions and sessions from
-another provider are refused with `sso_idp_mismatch`. A guest's personal tokens are refused with
+another provider are refused with `sso_idp_mismatch`, before the rules about accounts (`guestSession` in `guest_session.go`). So is a
+person without an account whose session came no such way while the token has the claims of a configured provider's tenant: a
+refused guest does not get an ordinary account by setting a password. A guest's personal tokens are refused with
 `sso_domain_not_allowed` while guest access is off, the organization or operator has disabled the
 provider, or the provider is being removed. This restriction applies to all of the guest's work,
 not just requests for resources in the organization that brought them in.
@@ -796,6 +840,9 @@ organization invitation link or the organization's `/sso/<alias>` sign-in addres
 active Entra provider with guest access enabled can be found this way. An invitation to an
 address in any verified or reserved domain does not offer guest sign-in. Email discovery
 continues to look up verified domains only; it does not identify a guest's provider.
+
+The [sign-in drill](ci-release.md#the-sign-in-drill) goes this way with a real Keycloak, from the setting to the removal of the
+provider.
 
 **Providers of the realm** (`realmProvider` in `guard.go`). The `idp` claim names
 whatever provider the Keycloak session came through, and the operator may add
@@ -854,7 +901,8 @@ the realm on it (`resetCredentialsFlow`) in the Keycloak ProxCloud installs only
 Organizations' providers get `proxcloud first login` too (`orgFirstLogin` in
 `service.go`): on every save, and in the reconcile for an instance made before the
 realm had it. Without the flow they get Keycloak's stock `first broker login`, logged;
-no save or reconcile moves one back, also when the flows cannot be read. Their Trust Email stays the organization's. It
+no save or reconcile moves one back, also when the flows cannot be read. Their Trust Email stays the organization's:
+where Keycloak has it on and the database does not, the reconcile turns it off. The job
 also keeps the address fixed (username editing off, **Update Email** disabled) and gives
 the service account `view-realm`, read only.
 
@@ -904,18 +952,64 @@ Each write is audited (`sso.realm_mail_updated`) without the password. The opera
 **Role mapping.** `organization:manage_roles` lets a member configure single sign-on. When they
 set or change the default role, the group mappings or the claim those mappings read, they must
 hold every permission of each custom role in the resulting mapping (`org.Policy.RequireRoleWithinOwn`).
-The same holds when they turn on provisioning, or enable a provider that has it on: the saved
-mapping takes effect then. `MEMBER` is always allowed. Selecting `Basic` for a new or changed mapping requires access grants to be enabled; unchanged mappings keep working when disabled. A member can change other settings without holding the permissions
+The same holds when they turn on provisioning, enable a provider that has it on, or switch
+`guestAccess` to `all` with provisioning on: the saved mapping takes effect then. Only that
+combination grants guests the mapped or default role and default projects automatically. The
+`member.auto_provisioned` audit event then includes `tenantId`, `objectId` and `homeTenantId`.
+Without provisioning, `all` gives a guest an account but no membership. Guests cannot serve as
+break-glass owners. A guest who is a member follows the [mapped groups](#groups) like any other member.
+`MEMBER` is always allowed. Selecting `Basic` for a new or changed mapping requires access grants to be enabled; unchanged mappings keep working when disabled. A member can change other settings without holding the permissions
 of the saved roles. Verifying a new domain extends the mapping to new addresses, so the same
 check applies. Removing a provider keeps the verified domains but not the mapping.
 
 **Removing an Entra provider with guests.** Make somebody who is not one of its guests an owner
-before removing the provider. Removal revokes the guests' API, registry and access tokens,
+before removing the provider. Removal revokes the guests' API, registry and access tokens and sandbox keys,
 removes them from the organization and its projects, and clears their email verification in
 Keycloak and ProxCloud. Other members keep their access and tokens. Former guests keep their
 accounts, but must verify their addresses again before those addresses can be used for invitations.
+A guest's first account row, memberships and credentials (API tokens, project tokens, registry tokens and
+sandbox keys) are written under the provider's advisory lock and only while the provider is not retired
+(`user.Repo.GrantToGuest`). A request that was under way waits for the removal and is then refused, also when it reads
+the account only after the removal released it, so none of these outlives the provider.
 If removal fails after the provider is retired, retry **Remove single sign-on** to finish cleanup.
 The retired provider and the remaining guest bindings stay blocked during cleanup.
+
+**An address that only an organization's provider vouched for.** With **Trust email**, Keycloak calls the address of
+an account verified because the provider said so. If the guard refuses the person, no account exists here, and a
+password must not turn that into a confirmed address. So every organization provider has a mapper that marks the
+Keycloak accounts it creates (user attribute `sso_origin`, the provider's alias; only an administrator sees it, and no
+token has it). An instance that is new, made again or found off stays off in Keycloak until it has all its mappers. An account that
+existed before and was linked after a sign-in to it gets no mark. Before the first row of a person is written for a
+session that no organization's provider opened, `FirstSight` in `guest_session.go` reads the Keycloak account and the
+stored provider, not the cached rules:
+
+| The Keycloak account | Result |
+|---|---|
+| no mark, verified | an ordinary account with a confirmed address |
+| marked, the provider exists | `sso_idp_mismatch`, unless the address is in a domain that the provider's organization has verified |
+| marked, the provider is gone | the verification and the mark are cleared in Keycloak; an ordinary account with an unconfirmed address, also with a token issued earlier |
+| not verified any more | an ordinary account with an unconfirmed address |
+
+The person then confirms the address by mail. If Keycloak does not answer, the first request gets
+`sso_unavailable`. Accounts that exist here are not touched, and a site that never had an organization provider asks
+nothing.
+
+The provider cannot change the address of an account that exists: its instance has sync mode `IMPORT`, set on every
+save and by the reconcile for an older instance with `FORCE` (`syncInstance`), before any account is marked. Under `FORCE`
+Keycloak gives a linked account the address of each later sign-in and, with Trust Email, calls it verified, whoever made the
+account. The mappers for groups and Entra's claims have `FORCE` of their own and still follow every sign-in.
+
+With Trust Email off the mapper writes `unproven` instead of the alias, which counts as no mark. A save reaches Keycloak
+before the database, so one that the database refuses can leave Trust Email on in Keycloak only. `syncInstance` turns it
+off there, before accounts are marked and in the same write that turns a stopped provider on again. It never turns it on: that is for a
+save, which writes the mark first. Once it is off, the reconcile sets the mapper back to `unproven` for new accounts; it
+looks at the mapper on every pass, so a refused write is tried again. Accounts that exist keep their mark.
+
+A provider from before the mark gets the mapper at the next reconcile, which also marks its linked accounts that
+have a verified address and no row here (`markAccounts`). Nobody can tell any more which of these had proven the address
+on their own: they count as the provider's. Until that is done, and while the realm does not have the attribute
+because the realm job has not run, a link to the provider counts as the mark, and removing the provider clears the
+verification of these accounts.
 
 The foreign-user sweep skips Keycloak accounts created less than ten minutes ago so it does not
 remove a guest who is still completing their first sign-in.

@@ -226,7 +226,11 @@ func TestSSOAccessGroupDelegationWhenMappingTakesEffect(t *testing.T) {
 	if err := f.orgs.SaveRole(ctx, staff); err != nil {
 		t.Fatal(err)
 	}
-	p := e.configure(t, id, func(r *sso.PutRequest) { r.AutoProvision, r.Enabled = false, false })
+	e.kc.issuer = "https://login.microsoftonline.com/" + guestTenantID + "/v2.0"
+	p := e.configure(t, id, func(r *sso.PutRequest) {
+		r.DiscoveryURL = e.kc.URL + "/" + guestTenantID + "/v2.0/.well-known/openid-configuration"
+		r.AutoProvision, r.Enabled = false, false
+	})
 	groupID := f.newGroup("owner", groups, "Ops")
 	path := groups + "/" + groupID
 	grant := groupGrant(id, f.newProject(id, nil), groupID, "read")
@@ -249,7 +253,9 @@ func TestSSOAccessGroupDelegationWhenMappingTakesEffect(t *testing.T) {
 	save(403)
 	req.GroupsClaim, req.Enabled = p.GroupsClaim, true
 	save(403)
-	req.Enabled, req.ProviderName = false, "Renamed"
+	req.Enabled, req.GuestAccess = false, new(sso.GuestsInvited)
+	save(403)
+	req.GuestAccess, req.ProviderName = nil, "Renamed"
 	save(200)
 	d, err := e.svc.ClaimDomain(ctx, &user.User{Sub: "staff"}, id, "company.test")
 	if err != nil {
@@ -281,4 +287,38 @@ func TestSSOAccessGroupDelegationWhenMappingTakesEffect(t *testing.T) {
 	if err != nil || stored == nil || stored.GroupsClaim != p.GroupsClaim || kcClaim != p.GroupsClaim {
 		t.Fatalf("groups mapper was not restored after rejected save: Keycloak=%q, err=%v", kcClaim, err)
 	}
+}
+
+// A guest with "invited" joins by the invitation only, and as a member follows the mapped groups.
+func TestSSOAccessGroupsOfGuests(t *testing.T) {
+	f, e, id, groups := providerGroupEnv(t)
+	p := e.entraProvider(t, id, sso.GuestsInvited)
+	path := groups + "/" + f.newGroup("owner", groups, "Ops")
+	f.want("owner", "PATCH", path, `{"idpGroup":"ops"}`, 200)
+	e.markGuest(t, p, "guest", p.Alias)
+	at := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+	signIn := func(want int, names ...string) {
+		t.Helper()
+		at = at.Add(time.Minute)
+		rc := e.groupSignIn("guest", p.Alias, at, at, names...)
+		rc.Email, rc.Entra = guestEmail, guestLogin(p, "guest").Entra
+		if code := e.svc.Guard(t.Context(), rc); code != "" || rc.Guest == nil {
+			t.Fatalf("guest refused: %q", code)
+		}
+		if code, out := f.doRC(rc, "POST", "/user", ""); code != http.StatusOK {
+			t.Fatalf("sign-in: %d %s", code, out)
+		}
+		if got := answer[[]struct{ Sub string }](f, "owner", "GET", path+"/members", ""); len(got) != want {
+			t.Fatalf("groups %v: %+v, want %d people", names, got, want)
+		}
+	}
+	signIn(0, "ops")
+	if role := f.role(id, "guest"); role != "" {
+		t.Fatalf("a guest without an accepted invitation is %s", role)
+	}
+	if _, err := f.orgs.AddMember(t.Context(), id, "guest", rbac.RoleMember); err != nil {
+		t.Fatal(err)
+	}
+	signIn(1, "ops")
+	signIn(0)
 }

@@ -881,7 +881,7 @@ func TestOpenAPIOrgAuditRoleSSOShapes(t *testing.T) {
 	domainFilled := map[string]any{"domain": "example.org", "verified": true, "verifiedAt": now, "recordName": "_proxcloud-challenge.example.org", "recordValue": "proxcloud-verify=abc"}
 	providerZero := map[string]any{
 		"configured": false, "alias": "", "redirectUri": "", "spMetadataUrl": "", "hasSecret": false,
-		"groupRoleMap": map[string]string{}, "defaultProjectIds": []string{},
+		"groupRoleMap": map[string]string{}, "defaultProjectIds": []string{}, "guestAccess": "", "guestsPossible": false,
 		"autoProvision": false, "trustEmail": false, "enabled": false, "enforceSso": false,
 		"breakGlassSubs": []string{}, "operatorDisabled": false, "domains": []any{},
 	}
@@ -893,7 +893,7 @@ func TestOpenAPIOrgAuditRoleSSOShapes(t *testing.T) {
 		"defaultRole": "MEMBER", "groupsClaim": "groups", "groupRoleMap": map[string]string{"admins": "MEMBER"},
 		"defaultProjectIds": []string{"p1"}, "autoProvision": true, "trustEmail": true, "enabled": true,
 		"enforceSso": true, "breakGlassSubs": []string{"owner1"}, "operatorDisabled": false,
-		"domains": []any{domainFilled},
+		"guestAccess": "invited", "guestsPossible": true, "guestSignInPath": "/sso/org-abc", "domains": []any{domainFilled},
 	}
 	viewZero := map[string]any{"id": "", "email": "", "projectId": "", "expiresAt": now, "mailConfigured": false, "inviteUrl": ""}
 	viewFilled := map[string]any{"id": "inv1", "email": "a@example.org", "projectId": "p1", "expiresAt": now, "mailConfigured": true, "inviteUrl": "https://console.example.org/join-project?invite-token=tok"}
@@ -927,6 +927,7 @@ func TestOpenAPIOrgAuditRoleSSOShapes(t *testing.T) {
 		{"OrganizationPermission", rbac.PermissionMeta{}, rbac.PermissionMeta{Key: "organization:read", Description: "Read the organization", ResourceType: "organization"}},
 		{"SSODomain", domainZero, domainFilled},
 		{"SSOProvider", providerZero, providerFilled},
+		{"SSOOperatorProvider", sso.OperatorView{}, sso.OperatorView{OrganizationName: "Acme", GuestAccess: sso.GuestsInvited}},
 		{"SSOTestResult", sso.TestResult{}, sso.TestResult{OK: true, Issuer: "https://idp.example.org", Error: "not configured"}},
 		{"ProjectInviteView", viewZero, viewFilled},
 		{"ProjectInviteList", map[string]any{"mailConfigured": false, "invites": []any{}}, map[string]any{"mailConfigured": true, "invites": []any{viewFilled}}},
@@ -951,7 +952,7 @@ func TestOpenAPIOrgAuditRoleSSOShapes(t *testing.T) {
 		ClientID: "client1", ClientSecret: "secret", Scopes: "openid email profile", ProviderName: "Company SSO",
 		DefaultRole: "MEMBER", GroupsClaim: "groups", GroupRoleMap: map[string]string{"admins": "MEMBER"},
 		DefaultProjectIDs: &defaultProjects, AutoProvision: true, TrustEmail: true, Enabled: true, EnforceSSO: true,
-		BreakGlassSubs: []string{"owner1"},
+		BreakGlassSubs: []string{"owner1"}, GuestAccess: new(sso.GuestsInvited),
 	})
 	if got := slices.Sorted(maps.Keys(configProps)); !slices.Equal(got, wantConfigProps) {
 		t.Errorf("SSOConfiguration: documented properties %v, serialized %v", got, wantConfigProps)
