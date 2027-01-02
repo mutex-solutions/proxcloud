@@ -2554,7 +2554,7 @@ func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, 
 		{Name: "databaseSweep", Spec: scheduler.DatabaseSweepSpec, AtMostFor: 14 * time.Minute, AtLeastFor: 30 * time.Second, Fn: upkeep.SweepDatabases},
 		{Name: "databaseUsers", Spec: scheduler.DatabaseUsersSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: upkeep.FinishUserRemovals},
 		{Name: "backupExpiry", Spec: scheduler.BackupExpirySpec, AtMostFor: 14 * time.Minute, AtLeastFor: 30 * time.Second, Fn: upkeep.ExpireBackups},
-		{Name: "gpuQuotaHolds", Spec: scheduler.GPUQuotaHoldsSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.SweepClusterGPUClaims},
+		{Name: "gpuQuotaHolds", Spec: scheduler.GPUQuotaHoldsSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.SweepGPUClaims},
 		{Name: "clusterAPIAccess", Spec: scheduler.ClusterAPIAccessSpec, AtMostFor: 2 * time.Minute, AtLeastFor: 10 * time.Second, Fn: upkeep.LetClusterAPIIn},
 		{Name: "networkPeerings", Spec: scheduler.NetworkPeeringsSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.SweepPeerings},
 	}

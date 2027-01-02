@@ -102,6 +102,8 @@ type pveServerBuild struct {
 	ClaimedGPU bool      `json:"claimedGpu,omitempty"` // older queued jobs keep the legacy handoff
 	Started    time.Time `json:"started,omitzero"`
 	CreatedAt  time.Time `json:"createdAt"`
+	// gone: this run failed, and no VM of it has or can still get the cards of the plan. Not stored: a later run proves its own end.
+	gone bool
 }
 
 // vmUUID is the uuid of this create's own VM, the one under VMID ("" = none is known to be).
@@ -809,6 +811,12 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 	if ctx.Err() != nil {
 		return ctx.Err() // the lease is lost: the job's owner takes it from here
 	}
+	if err != nil {
+		// The cards go into a VM's config only once its uuid is recorded (Cloned), and from there on an error that names no
+		// VM left is Proxmox's word that it is gone (undoBuild).
+		var left *pve.VMLeftError
+		b.gone = !errors.As(err, &left) && !errors.As(backendCause(err), &left)
+	}
 	if err != nil && plan.Req.Install != nil {
 		var left *pve.VMLeftError
 		if b.Publishing || errors.As(err, &left) {
@@ -972,7 +980,7 @@ func serverCreateUncertain(b *pveServerBuild, code string) bool {
 		return true
 	}
 	switch code {
-	case "image_gone", "project_refused", "gpu_set_apart":
+	case "image_gone", "project_refused", "gpu_set_apart", "media_gone":
 		return false
 	}
 	return b.BuildName != ""
@@ -1034,9 +1042,9 @@ func (h *Handler) failServerJob(ctx context.Context, jobs *durablejobs.Store, j 
 			if err := h.gpuCheckpoint(tc, b, "verify"); err != nil {
 				return err
 			}
-			// A remote attempt may still own the physical mappings. Preserve
-			// that generation until an operator reconciles the outcome.
-			if b.BuildName != "" {
+			// A VM that may be left can have the physical cards. Keep their hold, and no other
+			// quota, until the VM is proven gone (sweepVMGPUClaim).
+			if uncertain && !b.gone {
 				if _, err := h.pveReservations.col.SetByID(tc, b.Plan.ReservationID, pgdoc.M{"vcpus": 0, "ramMb": 0, "diskGb": 0, "servers": 0}, nil); err != nil {
 					return err
 				}

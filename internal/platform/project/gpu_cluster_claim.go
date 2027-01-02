@@ -125,12 +125,13 @@ func (h *Handler) settleClusterClaims(ctx context.Context, ks *kamaji.Service, p
 	return err
 }
 
-// SweepClusterGPUClaims is the maintenance job gpuQuotaHolds: it settles the holds of creates that ended without doing so, as
+// SweepGPUClaims is the maintenance job gpuQuotaHolds: it settles the holds of creates that ended without doing so, as
 // when the API stopped or the management cluster did not answer.
-func (h *Handler) SweepClusterGPUClaims(ctx context.Context) {
+func (h *Handler) SweepGPUClaims(ctx context.Context) {
 	if h.pveReservations == nil {
 		return
 	}
+	h.sweepVMGPUClaims(ctx)
 	var held []PVEReservation
 	if err := h.pveReservations.col.Find(ctx, pgdoc.M{"clusterClaim": pgdoc.M{"$exists": true}, "dispatched": true}, &held); err != nil {
 		slog.Warn("gpu quota: list the holds of cluster creates", "err", err)
