@@ -7,7 +7,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -31,26 +30,49 @@ func (l *Leases) Ensure(ctx context.Context) error {
 	_, err := l.Pool.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('schema:operationLease'));
 		CREATE TABLE IF NOT EXISTS "operationLease" (
 		name text PRIMARY KEY, owner uuid NOT NULL, epoch bigint NOT NULL,
+		until_at timestamptz NOT NULL);
+		CREATE TABLE IF NOT EXISTS "operationLeaseQueue" (
+		owner uuid PRIMARY KEY, name text NOT NULL, place bigint GENERATED ALWAYS AS IDENTITY,
 		until_at timestamptz NOT NULL)`)
 	return err
 }
 
 // Acquire is a single DB-clock CAS. A lease admits a worker, but cannot fence
 // an external API: the caller MUST also persist a nonexpiring dispatch intent.
-func (l *Leases) Acquire(ctx context.Context, name string, ttl time.Duration) (*Lease, error) {
+//
+// nil = not now. The try then keeps a place in the queue for owner, a UUID that the caller makes for one acquisition and
+// names again in every try. Until an earlier place is served, given up (Leave) or 5 seconds without a try, nobody behind
+// it gets the lease, whichever replica asks. Waiting is a row and not a database lock, so it holds no pool connection.
+func (l *Leases) Acquire(ctx context.Context, name, owner string, ttl time.Duration) (*Lease, error) {
 	if ttl <= 0 {
 		return nil, errors.New("lease TTL must be positive")
 	}
-	x := &Lease{Name: name, Owner: uuid.NewString()}
-	err := l.Pool.QueryRow(ctx, `INSERT INTO "operationLease" (name,owner,epoch,until_at)
-		VALUES ($1,$2,1,clock_timestamp()+$3*interval '1 microsecond')
+	x := &Lease{Name: name, Owner: owner}
+	err := l.Pool.QueryRow(ctx, `WITH got AS (INSERT INTO "operationLease" (name,owner,epoch,until_at)
+		SELECT $1::text,$2::uuid,1,clock_timestamp()+$3*interval '1 microsecond'
+		WHERE NOT EXISTS (SELECT 1 FROM "operationLeaseQueue" WHERE name=$1::text AND until_at>clock_timestamp()
+			AND place < COALESCE((SELECT place FROM "operationLeaseQueue" WHERE owner=$2::uuid), 9223372036854775807))
 		ON CONFLICT (name) DO UPDATE SET owner=EXCLUDED.owner,
 		epoch="operationLease".epoch+1, until_at=clock_timestamp()+$3*interval '1 microsecond'
-		WHERE "operationLease".until_at <= clock_timestamp() RETURNING epoch`, name, x.Owner, ttl.Microseconds()).Scan(&x.Epoch)
+		WHERE "operationLease".until_at <= clock_timestamp() RETURNING epoch),
+		served AS (DELETE FROM "operationLeaseQueue" WHERE EXISTS (SELECT 1 FROM got)
+			AND (owner=$2::uuid OR name=$1::text AND until_at<=clock_timestamp())),
+		waits AS (INSERT INTO "operationLeaseQueue" (owner,name,until_at)
+			SELECT $2::uuid,$1::text,clock_timestamp()+interval '5 seconds' WHERE NOT EXISTS (SELECT 1 FROM got)
+			ON CONFLICT (owner) DO UPDATE SET until_at=EXCLUDED.until_at)
+		SELECT epoch FROM got`, name, x.Owner, ttl.Microseconds()).Scan(&x.Epoch)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	return x, err
+}
+
+// Leave ends the wait of owner: its place goes, and so does a lease that its last try got without hearing of it.
+func (l *Leases) Leave(ctx context.Context, name, owner string) error {
+	_, err := l.Pool.Exec(ctx, `WITH place AS (DELETE FROM "operationLeaseQueue" WHERE owner=$2::uuid)
+		UPDATE "operationLease" SET until_at=clock_timestamp()
+		WHERE name=$1 AND owner=$2::uuid AND until_at>clock_timestamp()`, name, owner)
+	return err
 }
 
 // CheckTx locks only the lease row, in the caller's SHORT database transaction.

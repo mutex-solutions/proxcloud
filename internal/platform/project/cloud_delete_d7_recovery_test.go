@@ -473,7 +473,7 @@ func TestD7GuardedKeepRecovery(t *testing.T) {
 				// with a pending intent. Model elapsed time on the test-owned lease;
 				// its pending journal is unchanged and still fences replay.
 				if tc.fault == "move" {
-					if err := attempt(); err == nil || !strings.Contains(err.Error(), "Another volume operation owns this project") {
+					if err := attempt(); err == nil || !strings.Contains(err.Error(), "Other changes of this project's servers and volumes are still running") {
 						t.Fatalf("early retry before holder lease expiry: %v", err)
 					} else {
 						t.Logf("early retry, before holder lease expiry: %v", err)

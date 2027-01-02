@@ -1,6 +1,7 @@
 package pve
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 )
@@ -97,27 +99,9 @@ func (s *Service) beginHoldersExpected(ctx context.Context, projectID, expected 
 		return ctx, rel, err
 	}
 	b := s.HolderBudgets.defaults()
-	wait, cancel := context.WithTimeout(ctx, b.Acquire)
-	defer cancel()
-	var x *lock.Lease
-	for {
-		q, c := context.WithTimeout(wait, b.DB)
-		var err error
-		x, err = s.HolderOperations.Acquire(q, s.holderScope(projectID), b.Lease)
-		c()
-		if err != nil {
-			return ctx, nil, err
-		}
-		if x != nil {
-			break
-		}
-		t := time.NewTimer(250 * time.Millisecond)
-		select {
-		case <-wait.Done():
-			t.Stop()
-			return ctx, nil, conflictf("Another volume operation owns this project; try again later")
-		case <-t.C:
-		}
+	x, err := s.waitHolders(ctx, s.holderScope(projectID), b)
+	if err != nil {
+		return ctx, nil, err
 	}
 	work, stop := context.WithCancel(ctx)
 	h := &holderSession{lease: *x, scope: x.Name, store: s.HolderOperations, budgets: b, cancel: stop, done: make(chan struct{})}
@@ -176,6 +160,38 @@ func (s *Service) beginHoldersExpected(ctx context.Context, projectID, expected 
 		return ctx, nil, err
 	}
 	return work, release, nil
+}
+
+// ErrHoldersBusy: the project's holder lock stayed taken for the whole wait. The caller has changed nothing under it.
+var ErrHoldersBusy error = conflictf("Other changes of this project's servers and volumes are still running. Try again in a minute")
+
+// waitHolders asks for the lease of scope until b.Acquire is over (ErrHoldersBusy) or ctx ends. Who asked first gets it
+// first, on any replica.
+func (s *Service) waitHolders(ctx context.Context, scope string, b HolderBudgets) (*lock.Lease, error) {
+	wait, cancel := context.WithTimeout(ctx, b.Acquire)
+	defer cancel()
+	owner := uuid.NewString()
+	for {
+		q, c := context.WithTimeout(wait, b.DB)
+		x, err := s.HolderOperations.Acquire(q, scope, owner, b.Lease)
+		c()
+		if err == nil && x != nil {
+			return x, nil
+		}
+		if err == nil && sleepCtx(wait, 250*time.Millisecond) {
+			continue
+		}
+		q, c = context.WithTimeout(context.WithoutCancel(ctx), b.DB)
+		defer c()
+		_ = s.HolderOperations.Leave(q, scope, owner) // else the place ends after seconds, and a lease nobody heard of with its TTL
+		switch {
+		case ctx.Err() != nil:
+			return nil, cmp.Or(err, ctx.Err())
+		case wait.Err() != nil: // in the pause or in the database
+			return nil, ErrHoldersBusy
+		}
+		return nil, err
+	}
 }
 func (s *Service) holderCheck(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {

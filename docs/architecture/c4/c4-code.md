@@ -876,7 +876,7 @@ stop a callback. Timeout-only changes made new-holder/carrier cleanup unsafe.
 
 | Component / symbol | Responsibility and invariant |
 |---|---|
-| `lock.Leases` | Separate from scheduler ShedLock: UUID owner, retained monotonic epoch, DB clock; renew/check/release CAS only the unexpired acquisition. Row-lock wait is followed by a fresh clock check. |
+| `lock.Leases` | Separate from scheduler ShedLock: UUID owner, retained monotonic epoch, DB clock; renew/check/release CAS only the unexpired acquisition. Row-lock wait is followed by a fresh clock check. `Acquire` is one try; one that fails keeps a place in `operationLeaseQueue` (5 seconds, renewed by each try), and an earlier live place on any replica goes first. `Leave` ends a wait. |
 | `HolderOperationRepo.Begin` | Short transaction commits one unique, nonexpiring `DISPATCHING` intent per provider/project **before** POST. Lease expiry never admits a writer past pending work. No PVE I/O inside SQL transactions. |
 | `beginHolders`, `holderTask`, `holderSync` | Renewable local session, cancel on lease loss; journal first, real UPID after response, no unknown cleanup/release. Known recovery never sends the operation again and returns refresh-required409. |
 | `takeBackHolder`, `holderTakenBack`, `SetLiveConfig` | A task that has ended while its own change is still pending in Proxmox (a running guest did not take it): `revert` of that slot, bound to the recorded UUID, disk and config digest, then the readback and `FAILED`. Runs in the request and in recovery. A network card write has the same rule without a journal row; its conflict is `ErrTakenBack`, after which an attach gives its new address back (`pveDetachPublicNIC`). |

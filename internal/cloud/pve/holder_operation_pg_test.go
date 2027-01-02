@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
@@ -74,7 +75,11 @@ func TestHolderPostgresLeaseAndDurableFence(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				x, e := l.Acquire(ctx, "two", time.Minute)
+				owner := uuid.NewString()
+				x, e := l.Acquire(ctx, "two", owner, time.Minute)
+				if e == nil && x == nil {
+					e = l.Leave(ctx, "two", owner)
+				}
 				if e != nil {
 					t.Error(e)
 				}
@@ -97,7 +102,7 @@ func TestHolderPostgresLeaseAndDurableFence(t *testing.T) {
 		if _, e := db.Pool.Exec(ctx, `UPDATE "operationLease" SET until_at=clock_timestamp()-interval '1 second' WHERE name='two'`); e != nil {
 			t.Fatal(e)
 		}
-		second, e := l.Acquire(ctx, "two", time.Minute)
+		second, e := l.Acquire(ctx, "two", uuid.NewString(), time.Minute)
 		if e != nil || second == nil || second.Owner == first.Owner || second.Epoch <= first.Epoch {
 			t.Fatalf("successor=%+v %v", second, e)
 		}
@@ -110,8 +115,83 @@ func TestHolderPostgresLeaseAndDurableFence(t *testing.T) {
 			t.Fatal("old release freed successor", e)
 		}
 	})
+	t.Run("who waits longer is served first, on two replicas", func(t *testing.T) {
+		r2 := NewHolderOperationRepo(db)
+		try := func(r *HolderOperationRepo, owner string, want bool) *lock.Lease {
+			t.Helper()
+			x, e := r.Acquire(ctx, "queue", owner, time.Minute)
+			if e != nil || (x != nil) != want {
+				t.Fatalf("lease %+v, %v; want one: %t", x, e, want)
+			}
+			return x
+		}
+		give := func(x *lock.Lease) {
+			t.Helper()
+			if e := r.Release(ctx, *x); e != nil {
+				t.Fatal(e)
+			}
+		}
+		var w [6]string
+		for i := range w {
+			w[i] = uuid.NewString()
+		}
+		held := try(r, w[0], true)
+		try(r, w[1], false)
+		try(r2, w[2], false)
+		try(r, w[1], false) // a second try keeps the place
+		try(r, w[3], false)
+		try(r2, w[4], false)
+		give(held)
+		try(r2, w[2], false)
+		try(r2, w[5], false) // new, and the lease is free
+		held = try(r, w[1], true)
+		give(held)
+		held = try(r2, w[2], true)
+		give(held)
+		if e := r.Leave(ctx, "queue", w[3]); e != nil { // its wait ended
+			t.Fatal(e)
+		}
+		held = try(r2, w[4], true)
+		try(r, w[3], false)
+		give(held)
+		// The process of w[5] died: its place ends by itself, and the next lease clears it away.
+		if _, e := db.Pool.Exec(ctx, `UPDATE "operationLeaseQueue" SET until_at=clock_timestamp() WHERE owner=$1`, w[5]); e != nil {
+			t.Fatal(e)
+		}
+		try(r, w[3], true)
+		var left int
+		if e := db.Pool.QueryRow(ctx, `SELECT count(*) FROM "operationLeaseQueue" WHERE name='queue'`).Scan(&left); e != nil || left != 0 {
+			t.Fatalf("places left: %d, %v", left, e)
+		}
+		// A try whose answer was lost may have got the lease.
+		if e := r.Leave(ctx, "queue", w[3]); e != nil {
+			t.Fatal(e)
+		}
+		try(r2, w[0], true)
+	})
+	t.Run("a wait that ends in the database is a busy project", func(t *testing.T) {
+		s := &Service{ServiceID: "svc", PoolPrefix: "tp-", HolderOperations: r, HolderBudgets: HolderBudgets{Acquire: 300 * time.Millisecond}}
+		if _, e := r.Acquire(ctx, s.holderScope("p1"), uuid.NewString(), time.Minute); e != nil {
+			t.Fatal(e)
+		}
+		block, e := db.Pool.Begin(ctx)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer func() { _ = block.Rollback(ctx) }()
+		if _, e = block.Exec(ctx, `SELECT 1 FROM "operationLease" WHERE name=$1 FOR UPDATE`, s.holderScope("p1")); e != nil {
+			t.Fatal(e)
+		}
+		if _, _, e = s.beginHolders(ctx, "p1"); !errors.Is(e, ErrHoldersBusy) {
+			t.Fatalf("%v, want ErrHoldersBusy", e)
+		}
+		var left int
+		if e := db.Pool.QueryRow(ctx, `SELECT count(*) FROM "operationLeaseQueue" WHERE name=$1`, s.holderScope("p1")).Scan(&left); e != nil || left != 0 {
+			t.Fatalf("places left: %d, %v", left, e)
+		}
+	})
 	t.Run("crash after intent and lost UPID reply survive TTL", func(t *testing.T) {
-		x, e := r.Acquire(ctx, "crash", time.Minute)
+		x, e := r.Acquire(ctx, "crash", uuid.NewString(), time.Minute)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -124,7 +204,7 @@ func TestHolderPostgresLeaseAndDurableFence(t *testing.T) {
 			t.Fatal(e)
 		}
 		r2 := NewHolderOperationRepo(db)
-		next, e := r2.Acquire(ctx, "crash", time.Minute)
+		next, e := r2.Acquire(ctx, "crash", uuid.NewString(), time.Minute)
 		if e != nil || next == nil {
 			t.Fatal(e)
 		}
@@ -146,7 +226,7 @@ func TestHolderPostgresLeaseAndDurableFence(t *testing.T) {
 		}
 	})
 	t.Run("known UPID settlement exactly once not dispatch", func(t *testing.T) {
-		x, e := r.Acquire(ctx, "known", time.Minute)
+		x, e := r.Acquire(ctx, "known", uuid.NewString(), time.Minute)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -163,7 +243,7 @@ func TestHolderPostgresLeaseAndDurableFence(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		next, e := r.Acquire(ctx, "known", time.Minute)
+		next, e := r.Acquire(ctx, "known", uuid.NewString(), time.Minute)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -189,7 +269,7 @@ func TestHolderPostgresLeaseAndDurableFence(t *testing.T) {
 	})
 	t.Run("lock-only waits may not revive expired owners", func(t *testing.T) {
 		for _, name := range []string{"checktx", "renew", "release"} {
-			x, e := l.Acquire(ctx, name, time.Second)
+			x, e := l.Acquire(ctx, name, uuid.NewString(), time.Second)
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -226,7 +306,7 @@ func TestHolderPostgresLeaseAndDurableFence(t *testing.T) {
 		}
 	})
 	t.Run("database partition and backend death cannot clear fence", func(t *testing.T) {
-		x, e := r.Acquire(ctx, "partition", time.Minute)
+		x, e := r.Acquire(ctx, "partition", uuid.NewString(), time.Minute)
 		if e != nil {
 			t.Fatal(e)
 		}

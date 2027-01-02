@@ -45,7 +45,7 @@ func taskRefused(err error) bool {
 	return errors.As(err, &ae) && (ae.Status < 500 || strings.Contains(ae.Error(), "is locked") || holderRefused(err))
 }
 
-// lockHolders takes the project's holder lock and returns its release. Busy = ConflictError.
+// lockHolders takes the project's holder lock and returns its release. Busy = ErrHoldersBusy.
 func (s *Service) lockHolders(ctx context.Context, projectID string) (func(), error) {
 	if s.HolderLock == nil {
 		return func() {}, nil
@@ -55,7 +55,7 @@ func (s *Service) lockHolders(ctx context.Context, projectID string) (func(), er
 		return nil, err
 	}
 	if !acquired {
-		return nil, conflictf("Another volume change is running in this project. Try again in a moment")
+		return nil, ErrHoldersBusy
 	}
 	return release, nil
 }
