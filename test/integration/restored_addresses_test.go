@@ -199,7 +199,7 @@ func (f *netPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		out := []any{}
 		if set == "" {
 			for n := range f.sets[id] {
-				out = append(out, map[string]any{"name": n})
+				out = append(out, map[string]any{"name": n, "comment": "proxcloud anti-spoof"})
 			}
 		}
 		for _, c := range f.sets[id][name] {
@@ -211,6 +211,9 @@ func (f *netPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		write(nil)
 	case inSet && r.Method == http.MethodPost:
 		f.sets[id][name] = append(f.sets[id][name], strings.TrimSuffix(r.PostForm.Get("cidr"), "/32"))
+		write(nil)
+	case inSet && entry == "":
+		delete(f.sets[id], name)
 		write(nil)
 	case inSet:
 		f.sets[id][name] = slices.DeleteFunc(f.sets[id][name], func(c string) bool { return c == strings.TrimSuffix(entry, "/32") })

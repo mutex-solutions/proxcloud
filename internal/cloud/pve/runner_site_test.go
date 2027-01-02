@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -390,6 +391,52 @@ func TestPrepareRunnerSiteNamesMissingSDNDirectory(t *testing.T) {
 	var conflict *ConflictError
 	if !errors.As(err, &conflict) || !strings.Contains(err.Error(), "mkdir /etc/pve/sdn") {
 		t.Fatalf("missing SDN directory: %v", err)
+	}
+}
+
+// A process that died during a preparation left Proxmox's SDN lock. Each SDN write that Proxmox refuses for it says so, with
+// the command that ends it, is logged as paused network changes, and nothing is unlocked by force.
+func TestLeftSDNLockIsNamed(t *testing.T) {
+	var logged strings.Builder
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	locked := func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack() // Proxmox puts the error on the status line
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		fmt.Fprint(conn, "HTTP/1.1 500 create sdn object failed: invalid lock token provided!\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+	}
+	routes := runnerSiteRoutes()
+	routes["GET /api2/json/pools/proxcloud-runners"] = say(`{"data":{"comment":"proxcloud: managed runner VMs"}}`)
+	routes["GET /api2/json/cluster/sdn/zones"] = say(`{"data":[]}`)
+	routes["GET /api2/json/cluster/sdn/vnets"] = say(`{"data":[]}`)
+	routes["DELETE /api2/json/cluster/sdn/lock"] = func(http.ResponseWriter, *http.Request) { t.Error("somebody's lock was taken away") }
+	for _, path := range []string{"POST /api2/json/cluster/sdn/lock", "POST /api2/json/cluster/sdn/zones", "POST /api2/json/cluster/sdn/vnets",
+		"DELETE /api2/json/cluster/sdn/vnets/v1", "PUT /api2/json/cluster/sdn"} {
+		routes[path] = locked
+	}
+	_, c := fakePVE(t, routes)
+	c.serviceID = "svc-7"
+	s := &Service{C: c}
+	for name, write := range map[string]func() error{
+		"runner preparation": func() error { return s.PrepareRunnerSite(t.Context(), []string{"pve1"}, "10.35.2.0/24", "10.35.2.1") },
+		"zone":               func() error { return c.CreateSDNZone(t.Context(), "z1", "simple", nil) },
+		"network":            func() error { return c.CreateSDNVnet(t.Context(), "v1", "z1", "a", 0) },
+		"network delete":     func() error { return c.DeleteSDNVnet(t.Context(), "v1") },
+		"apply":              func() error { _, err := c.ApplySDN(t.Context()); return err },
+	} {
+		logged.Reset()
+		var refused *ApplyRefused
+		if err := write(); !errors.As(err, &refused) || !strings.Contains(refused.Reason, "pvesh delete /cluster/sdn/lock --force 1") {
+			t.Errorf("%s: %v", name, err)
+		}
+		if got := logged.String(); !strings.Contains(got, "alert=network_changes_paused") || !strings.Contains(got, "serviceId=svc-7") {
+			t.Errorf("%s: logged %q", name, got)
+		}
 	}
 }
 

@@ -933,6 +933,10 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 	if err := project.ReconcileServerEgress(ctx, j.cloud.DB(), j.audit, ps, es.ID, p.ID, now); err != nil {
 		j.log.Warn("syncjob: outbound filters of servers, retrying on the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
 	}
+	// Servers whose private card lost the filter with their own address: it drops what they send, or lets any address through.
+	if err := project.ReconcileServerPins(ctx, j.cloud.DB(), ps, serverProvider, es.ID, p.ID); err != nil {
+		j.log.Warn("syncjob: address filters of servers, retrying on the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
+	}
 	if err := ps.ShowGraphicalDisplay(ctx, p.ID); err != nil {
 		j.log.Warn("syncjob: graphical display, retrying on the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
 	}

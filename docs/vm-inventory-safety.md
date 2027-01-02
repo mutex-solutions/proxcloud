@@ -95,7 +95,7 @@ One project's failed proof holds back what is decided from an absence in that pr
 | Held back in that run | Why |
 |---|---|
 | The project's own SERVER, VOLUME, IMAGE, NETWORK, SECURITY_GROUP and FLOATING_IP rows after the type that failed | each write is decided against the proved list |
-| The project's isolation ACCEPTs, protection healing, blank-VM removal and address release | they are written from those rows, and the last three delete |
+| The project's isolation ACCEPTs, the repair of its servers' address filters, protection healing, blank-VM removal and address release | they are written from those rows, or from the servers that were proved, and some of them delete |
 | The provider's seed sweep | it removes the seed of a server whose row is gone |
 | The sandbox pass's sweep of old firewall generations | it deletes the generations no worker it lists refers to |
 
