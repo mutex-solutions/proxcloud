@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -83,13 +85,29 @@ func transientPoll(ctx context.Context, err error) bool {
 	}
 	var ae *APIError
 	if errors.As(err, &ae) {
-		switch ae.Status {
-		case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-			return true
-		}
-		return ae.Status >= 595 && ae.Status <= 599 // pveproxy's own: no connection to the node, timeout, broken pipe
+		return ae.passing()
 	}
 	return !strings.Contains(err.Error(), "malformed UPID") && !strings.Contains(err.Error(), "decode")
+}
+
+// passing: a proxy answered in place of the API, or the API asked to come back later.
+func (e *APIError) passing() bool {
+	switch e.Status {
+	case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+	return e.Status >= 595 && e.Status <= 599 // pveproxy's own: no connection to the node, timeout, broken pipe
+}
+
+// Unanswered reports a request that Proxmox did not answer. Unlike transientPoll it is false for an error that never
+// was a request, so a caller may pass it whatever its work returned. A change that got no answer may have run.
+func Unanswered(err error) bool {
+	var ae *APIError
+	if errors.As(err, &ae) {
+		return ae.passing()
+	}
+	var ne net.Error // the HTTP client's errors are all of this kind
+	return errors.As(err, &ne) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 // sleepCtx waits d or until ctx ends, whichever is first; false = ctx ended.

@@ -377,11 +377,23 @@ func shouldFailOver(err error, method string) bool {
 	if errors.As(err, &ae) {
 		return ae.Status >= 500 && strings.Contains(ae.Error(), "no quorum")
 	}
+	return dialFailed(err) || method == http.MethodGet
+}
+
+func dialFailed(err error) bool {
 	var op *net.OpError
-	if errors.As(err, &op) && op.Op == "dial" {
-		return true
-	}
-	return method == http.MethodGet
+	return errors.As(err, &op) && op.Op == "dial"
+}
+
+// notSentError is a refusal of our own before a request to Proxmox.
+type notSentError struct{ error }
+
+func (e notSentError) Unwrap() error { return e.error }
+
+// neverSent: the change that failed with err did not reach the node that was to do it.
+func neverSent(err error) bool {
+	var own notSentError
+	return errors.As(err, &own) || dialFailed(err) || notSent(err)
 }
 
 func (c *Client) doOne(ctx context.Context, base, method, path string, form url.Values, out any) error {

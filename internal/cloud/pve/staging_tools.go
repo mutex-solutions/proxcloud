@@ -24,7 +24,10 @@ func (m *Staging) CheckTools(ctx context.Context, iso string) error {
 		return conflictf("The repair boot configuration changed")
 	}
 	state, err := m.power(ctx)
-	if err != nil || state != "running" {
+	if err != nil {
+		return err
+	}
+	if state != "running" {
 		return errors.New("the repair CD is not running")
 	}
 	return nil
