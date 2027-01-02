@@ -69,6 +69,9 @@ func appGuestTailscale(t *testing.T, bundle *apps.Bundle) {
 			put("/root/key", once["key"]) // a copy from outside does not reach the tmpfs /run
 			g.run(ctx, "install -d -m700 /run/proxcloud-app /run/proxcloud-app/once && mv /root/key /run/proxcloud-app/once/key")
 		}
+		if reason == "install" {
+			appGuestCut(ctx, g, role+"apply", 3)
+		}
 		// The arguments of every process while it runs.
 		code, out, stderr := g.sh(ctx, "apply", "sh", "-c", `umask 077
 sh `+role+`apply & p=$!

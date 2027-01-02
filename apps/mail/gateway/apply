@@ -111,7 +111,17 @@ apt_update() {
         sleep 10
     done
 }
-apt_install() { apt-get -o DPkg::Lock::Timeout=600 install -y "$@"; }
+# A run that was cut inside dpkg leaves it interrupted, and apt-get refuses every installation until dpkg has finished
+# its work. An update can also be cut between packages that need the same version of each other: only "-f install" gets
+# the missing ones. dpkg does not wait for its lock, but the apt-get before it did.
+apt_get() {
+    apt-get -o DPkg::Lock::Timeout=600 "$@" || {
+        dpkg --force-confold --configure -a || :
+        apt-get -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confold --no-remove -y -f install || :
+        apt-get -o DPkg::Lock::Timeout=600 "$@"
+    }
+}
+apt_install() { apt_get install -y "$@"; }
 installed() { [ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null)" = 'install ok installed' ]; }
 
 # These source names and the enterprise stanza belong to the PMG package.
@@ -146,6 +156,11 @@ subscription() {
 }
 
 package=proxmox-mailgateway-container
+# Packages that a cut run left unfinished can be others than those asked for below. Without a name this finishes them,
+# as a rule from the archives of that run. Only then does the package manager need its sources again.
+if [ -n "$(dpkg --audit)" ]; then
+    apt_install || { installed "$package" || repo_enable "$enterprise" no; apt_update; apt_install; }
+fi
 if installed "$package"; then
     subscription
 fi
@@ -224,8 +239,7 @@ EOF
 elif [ "$APP_REASON" = update ]; then
     apt_update
     # The metapackage's version can stay unchanged across PMG API updates.
-    apt-get -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confold \
-        --no-remove --with-new-pkgs -y upgrade
+    apt_get -o Dpkg::Options::=--force-confold --no-remove --with-new-pkgs -y upgrade
     subscription
 fi
 

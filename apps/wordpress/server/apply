@@ -23,8 +23,18 @@ done
 # WordPress lists mod_php first. Select Debian's default FPM instead, without removing an installed module.
 fpm=$(LC_ALL=C apt-cache depends php-fpm | awk '/Depends: php[0-9.]+-fpm$/ { print $2; exit }')
 test -n "$fpm"
-apt-get -o DPkg::Lock::Timeout=600 --no-remove install -y \
-    wordpress nginx php php-fpm php-cli mariadb-server curl unattended-upgrades "libapache2-mod-${fpm%-fpm}-"
+packages() {
+    apt-get -o DPkg::Lock::Timeout=600 --no-remove install -y \
+        wordpress nginx php php-fpm php-cli mariadb-server curl unattended-upgrades "libapache2-mod-${fpm%-fpm}-"
+}
+# A run that was cut inside dpkg leaves it interrupted, and apt-get refuses every installation until dpkg has finished
+# its work. An update can also be cut between packages that need the same version of each other: only "-f install" gets
+# the missing ones. dpkg does not wait for its lock, but the apt-get before it did.
+packages || {
+    dpkg --force-confold --configure -a || :
+    apt-get -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confold --no-remove -y -f install || :
+    packages
+}
 
 umask 077
 owner="Managed by ProxCloud ($APP_ID)"

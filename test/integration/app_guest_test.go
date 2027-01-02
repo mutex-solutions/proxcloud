@@ -15,6 +15,7 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -63,6 +64,59 @@ func appGuestImage(t *testing.T) string {
 		t.Fatal("build the apps target of test/integration/images/debian-trixie.Dockerfile and set APP_TEST_IMAGE_DEBIAN")
 	}
 	return image
+}
+
+// appGuestCut starts the script and kills it with its package manager while dpkg unpacks, as a power loss or the time
+// limit of the unit does. What is left refuses every installation, which is what the next run of the script meets.
+func appGuestCut(ctx context.Context, g *guestAgent, script string, unpacked int) {
+	g.t.Helper()
+	g.run(ctx, `set -eu
+setsid sh `+script+` > /root/cut-log 2>&1 &
+n=0
+until [ "$(grep -c '^Unpacking' /root/cut-log)" -ge `+strconv.Itoa(unpacked)+` ]; do
+    n=$((n + 1))
+    [ "$n" -lt 3600 ] || { tail -n 20 /root/cut-log; exit 1; }
+    sleep 0.05
+done
+pkill -9 -f "^[a-z/]*sh `+script+`"
+pkill -9 -x apt-get || :
+pkill -9 -x dpkg || :
+sleep 1
+rm /root/cut-log
+if apt-get install -y curl > /root/cut-check 2>&1 || ! grep -q 'dpkg was interrupted' /root/cut-check; then
+    cat /root/cut-check
+    exit 1
+fi
+rm /root/cut-check`)
+}
+
+// appGuestHalfUpdate leaves an update that was cut between two packages, of which one needs the same version of the
+// other. dpkg has nothing to finish then, and apt-get still refuses every installation. The packages are made here.
+func appGuestHalfUpdate(ctx context.Context, g *guestAgent) {
+	g.t.Helper()
+	g.run(ctx, `set -eu
+mkdir -p /var/cut-repo/build/DEBIAN
+cd /var/cut-repo
+for version in 1 2; do
+    for name in one two; do
+        printf '%s\n' "Package: cut-$name" "Version: $version" 'Architecture: all' 'Maintainer: Test <test@example.org>' \
+            'Description: test' > build/DEBIAN/control
+        [ "$name" = one ] || echo "Depends: cut-one (= $version)" >> build/DEBIAN/control
+        deb=cut-$name-$version.deb
+        dpkg-deb --build build "$deb" >/dev/null
+        { cat build/DEBIAN/control; printf '%s\n' "Filename: ./$deb" "Size: $(stat -c %s "$deb")" \
+            "SHA256: $(sha256sum "$deb" | cut -d' ' -f1)" ''; } >> Packages
+    done
+done
+echo 'deb [trusted=yes] file:/var/cut-repo ./' > /etc/apt/sources.list.d/cut.list
+dpkg -i cut-one-1.deb cut-two-1.deb
+dpkg --unpack cut-one-2.deb
+dpkg --configure -a
+if apt-get install -y curl > /root/cut-check 2>&1 || ! grep -q 'Unmet dependencies' /root/cut-check; then
+    cat /root/cut-check
+    exit 1
+fi
+rm /root/cut-check`)
 }
 
 func appGuest(t *testing.T, bundle *apps.Bundle) {
@@ -187,6 +241,10 @@ func appGuest(t *testing.T, bundle *apps.Bundle) {
 	if m.Roles[0].Certificate {
 		newCertificate()
 	}
+	if code, _, _ := run("install", "true"); code != 0 { // only the files of a run
+		t.Fatalf("exit %d", code)
+	}
+	appGuestCut(ctx, g, role+"apply", 3)
 	if m.Name == "wordpress" {
 		// A first run cut after the tables, and one cut before the commit, leave no site. The next run installs it.
 		// The cut ends PHP with status 0, as WordPress does when it dies: that must not count as done.
@@ -283,7 +341,9 @@ PHP`)
 		}
 	}
 	check()
-	apply("install")
+	appGuestHalfUpdate(ctx, g)
+	apply("update")
+	g.run(ctx, `test "$(dpkg-query -W -f='${Version}' cut-two)" = 2`)
 	health(true)
 	check()
 
