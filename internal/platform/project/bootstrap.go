@@ -35,6 +35,10 @@ var (
 // provisionRecordTimeout bounds writing down a failure. It has its own context: the attempt's may be what just ran out.
 const provisionRecordTimeout = 5 * time.Second
 
+// provisionUnfinished is stored for each provider before the first one is asked, and goes with its binding. Under the attach
+// lock a stored one is of a process that died, so it is tried at once.
+const provisionUnfinished = "the provisioning has not ended; if it was interrupted, it runs again when the project is opened, 5 minutes after it began at the earliest"
+
 // ProvisionByOperator is the admin API's provision: the operator's enable of what it asks to provision, so it also ends an
 // operator's disable. A DISABLED project already provisioned has nothing to provision and may hold paused VMs, so it stays:
 // enabling that is the operator's enable, which resumes them.
@@ -156,7 +160,7 @@ func (h *Handler) provisionAll(ctx context.Context, p *Project) error {
 	changed := false
 	// A failure on a provider that has since gone or been disabled is nothing to retry.
 	live := map[string]bool{}
-	var lastErr error
+	var todo []*externalservice.ExternalService
 	for _, es := range slices.Concat(cephES, kamajiES, dbaasES, pveES, truenasES, dnsES, sandboxES, registryES) {
 		live[es.ID] = true
 		failed, known := p.ProvisionFailures[es.ID]
@@ -167,13 +171,17 @@ func (h *Handler) provisionAll(ctx context.Context, p *Project) error {
 			delete(p.ProvisionFailures, es.ID)
 			changed = true
 			continue
-		case known && time.Since(failed.At) < provisionRetryAfter:
+		case known && failed.Message != provisionUnfinished && time.Since(failed.At) < provisionRetryAfter:
 			continue
 		}
-		if err := h.provisionOn(ctx, p, es); err != nil {
-			lastErr = err
+		todo = append(todo, es)
+		if !known || failed.Message == provisionUnfinished {
+			if p.ProvisionFailures == nil {
+				p.ProvisionFailures = map[string]ProvisionFailure{}
+			}
+			p.ProvisionFailures[es.ID] = ProvisionFailure{Message: provisionUnfinished, At: time.Now().UTC()}
+			changed = true
 		}
-		changed = true
 	}
 	for id := range p.ProvisionFailures {
 		if !live[id] {
@@ -185,6 +193,17 @@ func (h *Handler) provisionAll(ctx context.Context, p *Project) error {
 		if err := h.setFailures(context.WithoutCancel(ctx), p); err != nil {
 			return err
 		}
+	}
+	var lastErr, recordErr error
+	for _, es := range todo {
+		if err := h.provisionOn(ctx, p, es); err != nil {
+			lastErr = err
+		}
+		// Each write holds all of them, so a later one makes up for one that failed.
+		recordErr = h.setFailures(context.WithoutCancel(ctx), p)
+	}
+	if recordErr != nil {
+		return recordErr
 	}
 	// The first bootstrap ran: bindings an operator attach added before it are now ordinary ones.
 	if err := h.clearMarks(context.WithoutCancel(ctx), p); err != nil {

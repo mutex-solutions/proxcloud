@@ -671,6 +671,29 @@ func TestTeardownBusyNetworkHidesNoFailure(t *testing.T) {
 	}
 }
 
+// A sandbox provider that cannot be read may hold the project's namespace and templates, so the pass is not a clean one. One
+// that was removed, or is of another kind, holds up nothing.
+func TestTeardownSandboxesRetriesAnUnreadProvider(t *testing.T) {
+	ctx, db := t.Context(), kamajiGroupsLeaseDB(t)
+	h := NewHandler(NewService(NewRepo(db), nil, nil, nil, nil), nil, nil, nil, nil, nil, cloud.NewRepo(db),
+		externalservice.NewService(externalservice.NewRepo(db), nil), nil, nil, "")
+	for _, doc := range []pgdoc.M{{"_id": "unread", "status": 5}, {"_id": "other", "type": "CLOUD", "config": pgdoc.M{"provider": "powerdns"}}} {
+		if _, err := db.C("externalService").InsertOne(ctx, doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, want := range map[string]bool{"unread": true, "other": false, "removed": false} {
+		bound := &Project{ID: "p", Services: []any{map[string]any{"serviceId": id}}}
+		if _, failed := h.teardownSandboxes(ctx, bound, nil); failed != want {
+			t.Errorf("provider %s: failed = %v, want %v", id, failed, want)
+		}
+		row := cloud.CloudResource{ID: "row", ProjectID: "p", ServiceID: id, ExternalID: "sbx-1", Type: cloud.TypeSandbox}
+		if left, failed := h.teardownSandboxes(ctx, &Project{ID: "p"}, []cloud.CloudResource{row}); failed != want || len(left) != 1 {
+			t.Errorf("a sandbox on provider %s: failed = %v, want %v; %d rows left", id, failed, want, len(left))
+		}
+	}
+}
+
 type teardownDatabases struct{ dbaas.K8sAPI }
 
 func (teardownDatabases) ListSecrets(context.Context, string, string) ([]map[string]any, error) {

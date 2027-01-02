@@ -82,7 +82,7 @@ func (s *keyStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		delete(s.keys, uid)
 		s.mu.Unlock()
 		if !known {
-			w.WriteHeader(http.StatusNotFound)
+			http.Error(w, `{"Code":"NoSuchUser"}`, http.StatusNotFound)
 		}
 	default:
 		w.WriteHeader(http.StatusBadRequest)

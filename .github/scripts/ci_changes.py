@@ -71,7 +71,7 @@ RULES = (
     # The Vault ESO reference test reads this example.
     ("docs", r"docs/examples/vault-kubernetes-eso\.yaml$", ("go_test",)),
     # Helm examples and API commands in these are run by deploy/tests/test_compose_production.py, a step of go-test.
-    ("docs", r"docs/(api|update-check|dns-providers|github-app-registration)\.md$", ("go_test",)),
+    ("docs", r"docs/(admin-api-delete-organization-project|api|update-check|dns-providers|github-app-registration)\.md$", ("go_test",)),
     ("docs", r"docs/releases/|(CHANGELOG|SECURITY)\.md$", ("installer",)),
     # deploy/tests/test_monitoring.py wants an entry for each alert in it.
     ("docs", r"docs/monitoring\.md$", ("installer",)),

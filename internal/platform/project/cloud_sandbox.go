@@ -930,6 +930,10 @@ func (h *Handler) teardownSandboxes(ctx context.Context, p *Project, rows []clou
 		}
 		es, err := h.esSvc.Get(ctx, res.ServiceID)
 		if err != nil || es == nil || !es.IsSandbox() || h.sandboxFor == nil {
+			if err != nil && !errors.Is(err, externalservice.ErrNotFound) {
+				slog.Error("teardown: read the sandbox's provider", "project", p.ID, "sandbox", res.ExternalID, "serviceId", res.ServiceID, "err", err)
+				failed = true
+			}
 			left = append(left, *res)
 			continue
 		}
@@ -966,7 +970,15 @@ func (h *Handler) teardownSandboxes(ctx context.Context, p *Project, rows []clou
 	}
 	for _, svcID := range p.ServiceIDs() {
 		es, err := h.esSvc.Get(ctx, svcID)
-		if err != nil || es == nil || !es.IsSandbox() {
+		if errors.Is(err, externalservice.ErrNotFound) {
+			continue
+		}
+		if err != nil { // it may hold the project's namespace and templates
+			slog.Error("teardown: read provider", "project", p.ID, "serviceId", svcID, "err", err)
+			failed = true
+			continue
+		}
+		if !es.IsSandbox() {
 			continue
 		}
 		if _, off := es.SandboxOffSince(); off {
