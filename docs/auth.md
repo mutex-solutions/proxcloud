@@ -833,7 +833,11 @@ person without an account whose session came no such way while the token has the
 refused guest does not get an ordinary account by setting a password. A guest's personal tokens are refused with
 `sso_domain_not_allowed` while guest access is off, the organization or operator has disabled the
 provider, or the provider is being removed. This restriction applies to all of the guest's work,
-not just requests for resources in the organization that brought them in.
+not just requests for resources in the organization that brought them in. Both refusals also hold for a guest whose
+provider an older version removed without releasing the account; an operator deletes such an account. The mark is read
+from the account, not concluded from the cached rules, so a replica that does not know the provider yet refuses a guest's
+password session too. Only the answer that an account is no guest's is kept (`unmarked`, one hour): such an account never
+becomes one. A site without single sign-on therefore reads each person's account once an hour for the guard.
 
 **Guest sign-in discovery.** The console can look up the guest sign-in provider from an
 organization invitation link or the organization's `/sso/<alias>` sign-in address. Only an
@@ -879,7 +883,10 @@ An alias that starts with `org-` (`user.OrgIdPPrefix`, the prefix of every alias
 ProxCloud issues) is never looked up and never one of these: it is an organization's
 provider this replica's rules do not know yet, and must stay under the
 verified-domain rule (refused next to an organization provider, and as before
-accepted while there is none). Only an alias with that prefix is written to `users.ssoAlias`
+accepted while there is none). Rules without any provider are read again for such an
+alias (`readSnapshot`), so the first people of the site's first provider are checked on
+every replica. The alias of a draft, a provider that was never saved, is always refused (`sso_idp_disabled`):
+Keycloak has the instance shortly before the first save is stored, and may keep it when that save breaks off. Only an alias with that prefix is written to `users.ssoAlias`
 (`user.OrgAlias` in `FromClaims`) and read back as a binding, so a provider of the
 realm never binds an account and never counts in `covered`. A row where an older
 version stored such an alias reads as not bound. A provider the operator named in

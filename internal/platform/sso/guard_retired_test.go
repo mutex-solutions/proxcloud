@@ -15,9 +15,17 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
+// known says that the account of sub exists and is no guest's, so the guard does not read it.
+func known(sub string) *ttlCache[bool] {
+	c := newTTLCache[bool](time.Hour)
+	c.put(sub, true)
+	return c
+}
+
 // A cached snapshot is sufficient for these boundary decisions: no repository or user lookup is
 // needed for a retired alias, for a realm-level provider the operator turned off, or for the
-// no-org-providers fast path.
+// no-org-providers fast path. Only an organization's alias that rules without any provider do not
+// know is read again, and there is no database here (TestSSOGuestFirstProviderWarmReplica has one).
 func TestGuardRetiredAliasBeforeEmptyProviderShortcut(t *testing.T) {
 	const issuer = "https://id.test/realms/customers"
 	const retired = "org-0123456789ab"
@@ -37,15 +45,13 @@ func TestGuardRetiredAliasBeforeEmptyProviderShortcut(t *testing.T) {
 		{"operator-added social with no providers", false, request("github"), ""},
 		{"operator-added social turned off, no providers", false, request("gitlab"), RefusedIdPDisabled},
 		{"operator-added social turned off, another provider", true, request("gitlab"), RefusedIdPDisabled},
-		// No answer is seeded for these and there is no Keycloak here: the realm is never asked
-		// about a name in the product's namespace.
-		{"unknown org-shaped alias with no providers", false, request("org-fedcba987654"), ""},
-		{"not an alias prefix denylist", false, request(retired + "-social"), ""},
+		{"unknown org-shaped alias with no providers", false, request("org-fedcba987654"), RefusedUnavailable},
+		{"not an alias prefix denylist", false, request(retired + "-social"), RefusedUnavailable},
 		{"unauthenticated", false, nil, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &Service{opt: Options{MainIssuer: issuer}, seen: newTTLCache[bool](time.Hour), realm: newTTLCache[int](time.Hour)}
+			s := &Service{opt: Options{MainIssuer: issuer}, seen: newTTLCache[bool](time.Hour), realm: newTTLCache[int](time.Hour), unmarked: known("person")}
 			s.realm.put("github", realmOn)
 			s.realm.put("gitlab", realmOff)
 			s.snap.cur = &snapshot{byAlias: map[string]*Provider{}, retired: map[string]struct{}{retired: {}}}
@@ -78,7 +84,7 @@ func TestGuardRetirementKeepsExistingExemptions(t *testing.T) {
 		{"retired claim without SSO scope", func(rc *httpx.RequestContext) { rc.SSOScope = false }, RefusedIdPDisabled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &Service{opt: Options{MainIssuer: issuer, OperatorClients: []string{"proxcloud-admin"}}, seen: newTTLCache[bool](time.Hour)}
+			s := &Service{opt: Options{MainIssuer: issuer, OperatorClients: []string{"proxcloud-admin"}}, seen: newTTLCache[bool](time.Hour), unmarked: known("person")}
 			s.snap.cur = &snapshot{byAlias: map[string]*Provider{}, retired: map[string]struct{}{retired: {}}}
 			s.snap.load = time.Now()
 			rc := &httpx.RequestContext{Sub: "person", Issuer: issuer, Azp: "proxcloud-ui", IdP: retired, SSOScope: true}
@@ -134,14 +140,14 @@ func TestGuardAsksTheRealmAboutAnAliasThatIsNoOrganizations(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &Service{kc: kc, opt: Options{MainIssuer: issuer}, log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		seen: newTTLCache[bool](time.Hour), realm: newTTLCache[int](time.Minute)}
+		seen: newTTLCache[bool](time.Hour), realm: newTTLCache[int](time.Minute), unmarked: known("person")}
 	s.snap.cur = &snapshot{byAlias: map[string]*Provider{}}
 	s.snap.load = time.Now()
 	s.seen.put("person||"+actionLoginRefused+"|"+RefusedIdPDisabled, true)
 	guard := func(alias string) string {
 		return s.Guard(context.Background(), &httpx.RequestContext{Sub: "person", Issuer: issuer, Azp: "proxcloud-ui", IdP: alias, SSOScope: true})
 	}
-	for alias, want := range map[string]string{"google": "", "microsoft": RefusedIdPDisabled, "deleted": RefusedIdPDisabled, "org-222222222222": "", "broken": RefusedUnavailable,
+	for alias, want := range map[string]string{"google": "", "microsoft": RefusedIdPDisabled, "deleted": RefusedIdPDisabled, "org-222222222222": RefusedUnavailable, "broken": RefusedUnavailable,
 		"noflag": RefusedIdPDisabled, "ghost": RefusedIdPDisabled} {
 		for range 2 {
 			if got := guard(alias); got != want {
@@ -202,6 +208,7 @@ func TestGuardKeepsTheRealmsAnswerOneMinute(t *testing.T) {
 		s := NewService(nil, kc, nil, nil, nil, nil, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), Options{MainIssuer: issuer})
 		s.snap.cur = &snapshot{byAlias: map[string]*Provider{}}
 		s.seen.put("person||"+actionLoginRefused+"|"+RefusedIdPDisabled, true)
+		s.unmarked = known("person")
 		guard := func() string {
 			s.snap.load = time.Now() // the rules stay fresh: there is no database here
 			return s.Guard(context.Background(), &httpx.RequestContext{Sub: "person", Issuer: issuer, Azp: "proxcloud-ui", IdP: "google", SSOScope: true})

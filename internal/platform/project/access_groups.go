@@ -498,7 +498,7 @@ func (h *Handler) accessGroupMemberAdd(w http.ResponseWriter, r *http.Request) {
 			added.Name, added.Email = person.FullName(), person.Email
 		}
 		ev.ResourceID, ev.ResourceDisplayName = id, g.Name
-		ev.ResourceMetadata = org.MemberSnapshot(m.Sub, person)
+		ev.ResourceMetadata = org.MemberSnapshot(orgID, m.Sub, person)
 		_, err = h.svc.orgRepo.Access().Members.InsertOne(ctx, row)
 		return err
 	})
@@ -542,7 +542,7 @@ func (h *Handler) accessGroupMemberRemove(w http.ResponseWriter, r *http.Request
 			return err
 		}
 		ev.ResourceID, ev.ResourceDisplayName = id, g.Name
-		ev.ResourceMetadata = org.MemberSnapshot(sub, person)
+		ev.ResourceMetadata = org.MemberSnapshot(orgID, sub, person)
 		return nil
 	})
 	if err != nil {

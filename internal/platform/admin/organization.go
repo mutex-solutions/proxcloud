@@ -566,7 +566,10 @@ func (h *Handler) organizationAddMember(w http.ResponseWriter, r *http.Request) 
 	if httpx.WriteError(w, h.repo.orgs.RequireRoleEnabled(r.Context(), req.Role)) {
 		return
 	}
-	if _, err := h.repo.orgs.AddMember(r.Context(), id, sub, req.Role); httpx.WriteError(w, err) {
+	if httpx.WriteError(w, h.users.GrantToGuest(r.Context(), resolved, func(ctx context.Context) error {
+		_, err := h.repo.orgs.AddMember(ctx, id, sub, req.Role)
+		return err
+	})) {
 		return
 	}
 	recordMember(r.Context(), audit.ActionAddMember, sub, "", req.Role)

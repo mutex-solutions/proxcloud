@@ -389,7 +389,7 @@ func (h *Handler) projectAudit(u *user.User, p *Project, action string, changes 
 func (h *Handler) memberAudit(ctx context.Context, u *user.User, p *Project, action, sub, oldRole, newRole string) {
 	member, _ := h.users.FindBySub(ctx, sub)
 	ev := newProjectEvent(u, p, action)
-	ev.ResourceMetadata = org.MemberSnapshotIn(p.OrganizationID, sub, member, "oldRole", oldRole, "newRole", newRole)
+	ev.ResourceMetadata = org.MemberSnapshot(p.OrganizationID, sub, member, "oldRole", oldRole, "newRole", newRole)
 	h.audit.LogAsync(ev)
 }
 

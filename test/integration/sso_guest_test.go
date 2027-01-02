@@ -5,15 +5,20 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/account"
+	"github.com/mutex-solutions/proxcloud/internal/platform/admin"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
@@ -436,6 +441,61 @@ func TestSSOGuestRemovalWaitsForGrant(t *testing.T) {
 	}
 }
 
+// An operator who adds a guest again while the removal waits for Keycloak waits too, and is refused.
+func TestSSOGuestOperatorAddDuringRemoval(t *testing.T) {
+	for _, api := range []string{"operator console", "Admin API"} {
+		t.Run(api, func(t *testing.T) {
+			e := newSSOEnv(t)
+			ctx := t.Context()
+			id := e.org(t, "Acme", "owner")
+			p := e.entraProvider(t, id, sso.GuestsAll)
+			e.markGuest(t, p, "guest", p.Alias)
+			u, err := e.users.FindBySub(ctx, "guest")
+			if err != nil {
+				t.Fatal(err)
+			}
+			const iss, cid = "operators", "console"
+			router := chi.NewRouter()
+			admin.NewHandler(admin.NewRepo(e.db), nil, e.users, nil, nil, nil, nil, nil, nil, nil, "", iss, cid).Routes(router)
+			add := func() (int, string) {
+				if api == "Admin API" {
+					return adminAPICall(t, e.db, http.MethodPost, "/organizations/"+id+"/members", `{"sub":"guest","role":"MEMBER"}`)
+				}
+				req := httptest.NewRequest(http.MethodPost, "/admin/organizations/"+id+"/member", strings.NewReader(`{"userId":"`+u.ID+`","role":"MEMBER"}`))
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "operator", Issuer: iss, Azp: cid})))
+				return w.Code, w.Body.String()
+			}
+			if code, body := add(); code >= 300 {
+				t.Fatalf("adding a guest of a provider that stays: %d %s", code, body)
+			}
+			answer := make(chan string, 1)
+			e.kc.mu.Lock()
+			e.kc.users["guest"] = &fakeKCUser{email: guestEmail, links: []string{p.Alias}, verified: true, origin: p.Alias}
+			e.kc.onUserPut = func() { // the membership is gone, the mark is not
+				e.kc.mu.Lock()
+				e.kc.onUserPut = nil
+				e.kc.mu.Unlock()
+				go func() {
+					code, body := add()
+					answer <- fmt.Sprint(code, " ", body)
+				}()
+				time.Sleep(500 * time.Millisecond)
+			}
+			e.kc.mu.Unlock()
+			if err := e.svc.Delete(ctx, &user.User{Sub: "owner"}, id); err != nil {
+				t.Fatal(err)
+			}
+			if got := <-answer; !strings.HasPrefix(got, "403 ") || !strings.Contains(got, "This guest sign-in was removed") {
+				t.Errorf("answer %s, want 403", got)
+			}
+			if m, err := e.orgs.FindMember(ctx, id, "guest"); err != nil || m != nil {
+				t.Errorf("a membership outlived the provider: %v", err)
+			}
+		})
+	}
+}
+
 func TestSSOGuestWarmReplica(t *testing.T) {
 	for _, c := range []struct{ change, first, known string }{
 		{"off", sso.RefusedDomain, sso.RefusedDomain},
@@ -507,6 +567,138 @@ func TestSSOGuestWarmReplica(t *testing.T) {
 				t.Fatalf("known guest after cache refresh: %q, want %q", got, c.known)
 			}
 		})
+	}
+}
+
+// The site's first provider is younger than the rules another replica keeps. Its first people are checked there too, and a
+// guest gets the mark.
+func TestSSOGuestFirstProviderWarmReplica(t *testing.T) {
+	for access, want := range map[string]string{sso.GuestsAll: "", sso.GuestsInvited: sso.RefusedGuestInvite, "": sso.RefusedDomain} {
+		t.Run("guests "+access, func(t *testing.T) {
+			ctx := t.Context()
+			e := newSSOEnv(t)
+			id := e.org(t, "Acme", "owner")
+			second := restartedSSOService(t, e, e.kc.URL)
+			if got := second.Guard(ctx, local("anybody", "anybody@plain.test")); got != "" {
+				t.Fatalf("warming second replica: %q", got)
+			}
+			p := e.entraProvider(t, id, access)
+			rc := guestLogin(p, "new")
+			if got := second.Guard(ctx, rc); got != want || (rc.Guest != nil) != (want == "") {
+				t.Fatalf("first guest: %q, want %q; %+v", got, want, rc.Guest)
+			}
+			if want != "" {
+				return
+			}
+			if u, err := e.users.FromClaims(ctx, user.ClaimsOf(rc)); err != nil || u.Guest == nil {
+				t.Fatalf("account without the mark: %+v, %v", u, err)
+			}
+			if got := second.Guard(ctx, guestLogin(p, "new")); got != "" {
+				t.Errorf("second request: %q", got)
+			}
+		})
+	}
+}
+
+// Rules from before the site's first provider do not let a guest's other sessions through, nor a refused guest who sets a
+// password. The guest's own token works.
+func TestSSOGuestOtherSessionWarmReplica(t *testing.T) {
+	refused := local("refused", "refused@partner.test")
+	refused.EmailVerified, refused.Entra = false, httpx.NewEntraClaims(guestTenantID, guestObjectID, "https://sts.windows.net/"+guestHomeID+"/", "refused@partner.test", "1")
+	for name, c := range map[string]struct {
+		rc    *httpx.RequestContext
+		other bool // the site has another organization's provider already
+		want  string
+	}{
+		"password":                          {local("known", guestEmail), false, sso.RefusedIdPMismatch},
+		"password, next to another":         {local("known", guestEmail), true, sso.RefusedIdPMismatch},
+		"provider for everybody":            {brokered("known", "google", guestEmail), false, sso.RefusedIdPMismatch},
+		"token":                             {&httpx.RequestContext{Sub: "known", Issuer: ssoIssuer, PAT: true}, false, ""},
+		"password of a guest without a row": {refused, false, sso.RefusedIdPMismatch},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			e := newSSOEnv(t)
+			e.realmProvider("google", true)
+			if c.other {
+				e.configure(t, e.org(t, "Other", "other-owner"), nil)
+			}
+			id := e.org(t, "Acme", "owner")
+			second := restartedSSOService(t, e, e.kc.URL)
+			if got := second.Guard(ctx, local("anybody", "anybody@plain.test")); got != "" {
+				t.Fatalf("warming second replica: %q", got)
+			}
+			p := e.entraProvider(t, id, sso.GuestsAll)
+			e.markGuest(t, p, "known", p.Alias)
+			if got := second.Guard(ctx, c.rc); got != c.want {
+				t.Errorf("Guard = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// Keycloak has the instance of a first save shortly before the save is stored. Nobody gets an account through it until then,
+// nor while it is left there by a save that failed; the next save lets guests in with their mark.
+func TestSSOGuestFirstSaveBreaksOff(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx := t.Context()
+	id := e.org(t, "Acme", "owner")
+	draft, err := e.svc.Draft(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := restartedSSOService(t, e, e.kc.URL)
+	if got := second.Guard(ctx, local("anybody", "anybody@plain.test")); got != "" {
+		t.Fatalf("warming second replica: %q", got)
+	}
+	refused := func(when string) {
+		t.Helper()
+		for name, svc := range map[string]*sso.Service{"first": e.svc, "second": second} {
+			if got := svc.Guard(ctx, guestLogin(draft, "new")); got != sso.RefusedIdPDisabled {
+				t.Errorf("%s, %s replica: %q, want %q", when, name, got, sso.RefusedIdPDisabled)
+			}
+		}
+	}
+	instance := func() map[string]any {
+		e.kc.mu.Lock()
+		defer e.kc.mu.Unlock()
+		return e.kc.instances[draft.Alias]
+	}
+	save, cancel := context.WithCancel(ctx)
+	defer cancel()
+	saved := make(chan error, 1)
+	if err := e.orgs.InOrganization(ctx, id, func(context.Context) error { // the save waits for this before it is stored
+		go func() {
+			_, err := e.svc.Put(save, &user.User{Sub: "owner"}, id, sso.PutRequest{Protocol: "oidc", ClientID: "c", ClientSecret: "s",
+				DiscoveryURL: e.kc.URL + "/x/.well-known/openid-configuration", DefaultRole: rbac.RoleMember, Enabled: true})
+			saved <- err
+		}()
+		for end := time.Now().Add(20 * time.Second); instance()["enabled"] != true; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("the save did not reach Keycloak")
+			}
+		}
+		refused("save not stored yet")
+		cancel()
+		if err := <-saved; err == nil {
+			t.Error("the cancelled save was stored")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if left := instance(); left != nil {
+		t.Errorf("a cancelled save left its instance: %v", left)
+	}
+	e.put(map[string]any{"alias": draft.Alias, "enabled": true}) // Keycloak did not answer the cleanup either
+	refused("instance left behind")
+	p := e.entraProvider(t, id, sso.GuestsAll)
+	rc := guestLogin(p, "new")
+	if got := second.Guard(ctx, rc); got != "" || p.Alias != draft.Alias {
+		t.Fatalf("after the next save: %q", got)
+	}
+	if u, err := e.users.FromClaims(ctx, user.ClaimsOf(rc)); err != nil || u.Guest == nil {
+		t.Fatalf("account without the mark: %+v, %v", u, err)
 	}
 }
 

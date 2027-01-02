@@ -609,7 +609,7 @@ func (r *Repo) GuestSubs(ctx context.Context, alias string) ([]string, error) {
 func SSOProviderLock(alias string) string { return "sso-provider:" + alias }
 
 // ErrGuestReleased refuses a grant to a guest whose provider was removed meanwhile.
-var ErrGuestReleased = httpx.Forbidden("This guest sign-in was removed. Ask the organization that invited you for a new invitation.")
+var ErrGuestReleased = httpx.Forbidden("This guest sign-in was removed. A new invitation from the organization is needed.")
 
 // GrantToGuest runs fn, which writes the guest u's row, a membership or a credential of theirs. A removal of the guest's
 // provider retires the alias and then, under the provider's lock, takes all of these away. fn runs under the same lock

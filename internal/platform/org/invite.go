@@ -495,7 +495,7 @@ func (h *Handler) join(ctx context.Context, u *user.User, inv *Invite) (map[stri
 		return nil, err
 	}
 	method := user.SignInMethod(httpx.RC(ctx))
-	meta := MemberSnapshot(u.Sub, u, "role", inv.Role, "signInMethod", method, "invitedBy", inv.InvitedBy)
+	meta := MemberSnapshot(orgID, u.Sub, u, "role", inv.Role, "signInMethod", method, "invitedBy", inv.InvitedBy)
 	m, err := h.repo.FindMember(ctx, orgID, u.Sub)
 	if err != nil {
 		return nil, httpx.AccessUnchecked(err)
