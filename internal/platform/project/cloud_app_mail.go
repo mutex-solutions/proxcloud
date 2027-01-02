@@ -84,7 +84,8 @@ func (h *Handler) mailBeforeNames(ctx context.Context, _ *cloud.CloudResource, a
 		return err
 	}
 	if len(problems) != 0 {
-		return errMailName(problems[0].Message)
+		// The form's advice alone would lead nowhere: an app that exists keeps its names.
+		return errMailName(problems[0].Message + ". The names of this app cannot be changed: delete it and install it again")
 	}
 	return nil
 }

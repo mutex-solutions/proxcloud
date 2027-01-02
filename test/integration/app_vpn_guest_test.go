@@ -88,6 +88,17 @@ wait $p`)
 
 	apply("install", "10.90.1.0/24 10.90.2.0/24", "gave no sign-in link")
 	healthy(true)
+	// The two networks touch, so the kernel holds one range. The rules in force count, not the file they came from.
+	g.run(ctx, "nft list set inet proxcloud_vpn networks | grep -Fq 10.90.1.0-10.90.2.255")
+	for _, live := range []string{"", "10.90.1.0/24", "10.90.1.0/24, 10.90.2.0/24, 10.90.3.0/24"} {
+		g.run(ctx, "nft flush set inet proxcloud_vpn networks")
+		if live != "" {
+			g.run(ctx, "nft add element inet proxcloud_vpn networks '{ "+live+" }'")
+		}
+		healthy(false)
+	}
+	g.run(ctx, "nft -f /etc/proxcloud-vpn.nft")
+	healthy(true)
 	if status := g.run(ctx, "sh "+role+"vpn-status"); !strings.Contains(status, `"state":"NeedsLogin","hasNodeKey":false,"linkPending":false`) {
 		t.Fatalf("status of a router that never joined: %s", status)
 	}
@@ -179,6 +190,7 @@ cat /root/before /root/after`); got != "one one\nnone two" {
 	reach("client", "10.90.1.2", false)
 	reach("client", "10.90.2.2", true)
 	apply("settings", "", "gave no sign-in link")
+	healthy(true)
 	reach("client", "10.90.2.2", false)
 
 	g.run(ctx, `set -e

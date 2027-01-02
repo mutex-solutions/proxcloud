@@ -8,7 +8,7 @@ const CANARY = "TransientLink42"
 type VpnHooks = {
   __mockVpnOffers?: string[]; __mockVpnInstalled?: "ready" | "busy" | "stale-network"
   __mockAppVersion?: string; __mockVpnIsolationOff?: boolean
-  __mockVpnState?: "needs_login" | "joined"; __mockVpnPending?: boolean; __mockVpnBadLink?: boolean
+  __mockVpnState?: "needs_login" | "joined"; __mockVpnPending?: boolean; __mockVpnBadLink?: boolean; __mockVpnFirewallOff?: boolean
   __mockHeadscaleReady?: boolean; __mockHeadscaleInstalled?: "ready" | "no-rule" | "stale-dns"; __mockNoPublicNetwork?: boolean
   __mockCloudEnding?: string
 }
@@ -221,6 +221,12 @@ test("polling pauses when hidden and stops when approved, even without expiry", 
   await page.getByRole("button", { name: "Delete", exact: true }).click()
   await expect(page.getByRole("dialog")).toContainText("Access through this VPN ends immediately")
   await expect(page.getByRole("dialog")).toContainText("Remove the old device")
+})
+
+test("a degraded firewall is reported in the words of the API alone", async ({ page }) => {
+  await seed(page, { __mockVpnInstalled: "ready", __mockVpnFirewallOff: true })
+  await page.goto(DETAIL)
+  await expect(detail(page).getByRole("alert")).toHaveText("Firewall enforcement is degraded. Stop the VPN and ask your operator to restore enforcement.")
 })
 
 test("readers cannot sign in; busy and inactive VPNs do not read live status", async ({ page }) => {

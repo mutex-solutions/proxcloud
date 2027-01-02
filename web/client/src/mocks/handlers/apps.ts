@@ -7,6 +7,7 @@
 //   __mockAppStorage    the storage that the check answers for every server, null: only the placement decides it
 //   __mockAppBodies     what the page sent with each check, create, action and reveal
 //   __mockMailGrant     seed an installed mail server with ASKED, REFUSED or ALLOWED for direct sending
+//   __mockMailManaged   its domain is a zone of the project, so that no record is the customer's to remove
 // The image needs a disk of 12 GiB, whatever the app says, and every flavor but the smallest is on the fast storage.
 // Names below example.org are in a zone of the project, and something stands at taken.example.org already; any other domain needs
 // its records from the customer. An install at fails.example.org stops, and a delete waits for DNS once at slow.example.org.
@@ -20,7 +21,7 @@ import { mailOffer, mailProblems, mailRecords, mailTodo, type MailGrant } from "
 
 import { headscaleProblems, officeCidrs, vpnOffers, vpnCheck, type VpnHooks } from "../fixtures/vpnApp"
 
-type Hooks = VpnHooks & { __mockCloudEnding?: string; __mockAppVersion?: string; __mockApps?: "none" | "gone"; __mockRecordsRight?: boolean; __mockAppStorage?: AppSize["storage"]; __mockAppBodies?: { call: string; body: unknown }[]; __mockMailGrant?: MailGrant }
+type Hooks = VpnHooks & { __mockCloudEnding?: string; __mockAppVersion?: string; __mockApps?: "none" | "gone"; __mockRecordsRight?: boolean; __mockAppStorage?: AppSize["storage"]; __mockAppBodies?: { call: string; body: unknown }[]; __mockMailGrant?: MailGrant; __mockMailManaged?: boolean }
 const hooks = () => globalThis as Hooks
 const sent = (call: string, body: Record<string, any>) => {
   const safe = structuredClone(body)
@@ -327,7 +328,8 @@ on("GET /project/:pid/apps/:id", ({ params }) => {
     read.links = []
     read.elsewhere = []
     read.vpn = { mode: app.app === "vpn-tailscale" ? "tailscale" : "headscale", appliedCidrs: ["192.0.2.0/24"], appliedVersion: app.version,
-      canSignIn: app.app === "vpn-tailscale" && hooks().__mockVpnInstalled !== "busy", externalCleanup: "Remove the old device yourself in Tailscale." }
+      canSignIn: app.app === "vpn-tailscale" && hooks().__mockVpnInstalled !== "busy", externalCleanup: "Remove the old device yourself in Tailscale.",
+      ...(hooks().__mockVpnFirewallOff ? { firewallWarning: "Firewall enforcement is degraded. Stop the VPN and ask your operator to restore enforcement." } : {}) }
     if (app.app === "vpn-headscale") {
       const state = hooks().__mockHeadscaleInstalled
       read.vpn.externalCleanup = "Remove any external identity provider registration and DNS records you manage."
@@ -338,7 +340,7 @@ on("GET /project/:pid/apps/:id", ({ params }) => {
   }
   if (isMail(app.app)) {
     const { domain, mxHost, outgoing } = app.values ?? {}
-    read.elsewhere = app.installed && !String(domain).endsWith(".example.org") ? [{ name: String(domain), type: "MX", values: [`10 ${mxHost}.`] }] : []
+    read.elsewhere = app.installed && !hooks().__mockMailManaged && !String(domain).endsWith(".example.org") ? [{ name: String(domain), type: "MX", values: [`10 ${mxHost}.`] }] : []
     if (app.installed) {
       if (outgoing === "direct") read.todo = [...read.todo, ...mailTodo(String(mxHost), hooks().__mockMailGrant ?? "ASKED", !!hooks().__mockRecordsRight)]
       read.links = [{ label: "Webmail", url: `https://${name}/webmail/` }, { label: "Mailboxes and aliases", url: `https://${name}/admin/` }]

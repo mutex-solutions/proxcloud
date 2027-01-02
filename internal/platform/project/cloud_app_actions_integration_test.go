@@ -199,7 +199,7 @@ func TestAppActionNames(t *testing.T) {
 	x.until(app, "first correction", false, waiting)
 	correction := x.instance(app).Run.JobID
 	x.change(app, "SET_VALUES", host("first.example.org"), 202)
-	x.applied(app, "settings")
+	x.applied(app, "install") // nothing was installed before
 	x.wantCount("replaced install", "auditEvent", pgdoc.M{
 		"action": "CLOUD_RESOURCE_CREATE", "actor.id": "alice", "resourceMetadata.cacheId": app.row.ID,
 		"resourceMetadata.jobId": create, "resourceMetadata.replaced": true,

@@ -336,7 +336,7 @@ func TestVPNRunArchivedTargets(t *testing.T) {
 		x.vpnTestNetwork("p1", "svc", "new"+row.ExternalID, "zone", "zone", vpnTestSubnet(networkCIDRs(row)[0]))
 		x.h2.vpnQueueDrift(x.ctx)
 		a := x.running(app)
-		if !slices.Equal(a.VPN.AppliedCIDRs, surviving) || !slices.Equal(x.vpnGrants(uuid), surviving) || len(a.Todo) == 0 {
+		if !slices.Equal(a.VPN.AppliedCIDRs, surviving) || !slices.Equal(x.vpnGrants(uuid), surviving) || len(a.Todo) == 0 || !strings.Contains(x.detail(app), `"id":"vpn-networks"`) {
 			t.Fatalf("unexpected surviving networks: %+v", a.VPN)
 		}
 		routes, err := os.ReadFile(x.guests()[0].Guest.Path("stub/routes"))

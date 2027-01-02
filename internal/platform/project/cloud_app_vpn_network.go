@@ -383,14 +383,14 @@ func (h *Handler) vpnAppCheck(ctx context.Context, c appHookCheck) (appHookCheck
 	ids, valid := vpnNetworkIDs(c.Values["networks"])
 	var scope vpnScope
 	var err error
-	if c.Manifest.Name == "vpn-headscale" {
+	if c.Manifest.Name == headscaleApp {
 		scope, err = h.vpnCheckMode(ctx, c.Project, c.Service, c.Bridge, ids, true)
 	} else {
 		scope, err = h.vpnCheck(ctx, c.Project, c.Service, c.Bridge, ids)
 	}
 	out := appHookChecked{Node: scope.Node, vpnScope: &scope,
 		VPN: &vpnCheckData{Networks: scope.Options, StrandedNodes: scope.Stranded, AutoApproverRule: scope.autoApprover}}
-	if c.Manifest.Name == "vpn-headscale" {
+	if c.Manifest.Name == headscaleApp {
 		out.Problems = vpnSignInProblems(c.Values)
 	}
 	var invalid *vpnNetworkError
@@ -465,7 +465,7 @@ func (h *Handler) vpnLockPlan(ctx context.Context, p *Project, es *externalservi
 	if err == nil && (len(checked.Problems) != 0 || checked.Node != prior.Node) {
 		err = changed
 	}
-	if err == nil && m.Name == "vpn-headscale" && slices.ContainsFunc(m.Roles, func(r apps.Role) bool { return r.Public }) &&
+	if err == nil && m.Name == headscaleApp && slices.ContainsFunc(m.Roles, func(r apps.Role) bool { return r.Public }) &&
 		!vpnPublicReady(pveAllowedPublicNetwork(live, p, a.PublicNetworkID)) {
 		err = changed
 	}
@@ -500,7 +500,7 @@ func vpnPublicReady(n *externalservice.PVEPublicNetwork) bool {
 }
 
 func vpnOnceOptional(a *appRow, in *appInstance, f apps.Field) bool {
-	return a.App == "vpn-tailscale" && f.Key == "key" && f.Once && slices.Contains(in.OnceGone, f.Key)
+	return a.App == tailscaleApp && f.Key == "key" && f.Once && slices.Contains(in.OnceGone, f.Key)
 }
 
 // The offer needs one eligible network. Check and create validate the actual selection and placement.

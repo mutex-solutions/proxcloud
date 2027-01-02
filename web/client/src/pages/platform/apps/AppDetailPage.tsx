@@ -159,7 +159,7 @@ function AppDetail({ pid, read }: { pid: string; read: AppRead }) {
         app={app} form={read.updateForm} vpnLocation={vpnLocation} version={read.update} once={[]} cloudEnding="" send={send} onClose={() => setDialog(undefined)} />}
       {dialog === "retry" && <AppChangeDialog action="RETRY" title={again} text={`The portal does not keep a one-time secret after it was used. ${tailscale ? "Leave it empty to sign in at Tailscale after the install." : app.installed ? "Leave it empty if the app does not need it again." : "Enter it again."}`} app={app} form={read.form} once={read.onceNeeded}
         cloudEnding="" send={send} onClose={() => setDialog(undefined)} />}
-      {dialog === "delete" && <DeleteDialog pid={pid} read={read} offer={offer} onClose={() => { setDialog(undefined); refresh() }} />}
+      {dialog === "delete" && <DeleteDialog pid={pid} read={read} onClose={() => { setDialog(undefined); refresh() }} />}
     </>
   )
 }
@@ -267,7 +267,7 @@ function Log({ pid, id, allowed }: { pid: string; id: string; allowed?: boolean 
   )
 }
 
-function DeleteDialog({ pid, read, offer, onClose }: { pid: string; read: AppRead; offer?: AppOffer; onClose: () => void }) {
+function DeleteDialog({ pid, read, onClose }: { pid: string; read: AppRead; onClose: () => void }) {
   const app = appOf(read.resource)
   const navigate = useNavigate()
   const qc = useQueryClient()
@@ -282,7 +282,7 @@ function DeleteDialog({ pid, read, offer, onClose }: { pid: string; read: AppRea
     },
   })
   const elsewhere = read.elsewhere ?? []
-  const hasMX = offer?.dns?.some((r) => r.type === "MX") || elsewhere.some((r) => r.type === "MX")
+  const isMail = app.app === "mail" // by its name: the offer can be gone, and elsewhere leaves out what the portal wrote
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-h-[90vh] overflow-y-auto">
@@ -298,12 +298,12 @@ function DeleteDialog({ pid, read, offer, onClose }: { pid: string; read: AppRea
             <li>the logins and the settings of the app</li>
             {app.app === "vpn-headscale" && <li>all enrolled devices and the access policy</li>}
             <li>its certificates and the DNS records that the portal wrote for it</li>
-            {hasMX && <li>all mailboxes and all their mail</li>}
+            {isMail && <li>all mailboxes and all their mail</li>}
           </ul>
           {isVpn(app.app) && <p className="text-sm">Access through this VPN ends immediately. {read.vpn?.externalCleanup || (app.app === "vpn-tailscale"
             ? "Remove the old device and revoke any OAuth client credential you no longer need in Tailscale."
             : "Remove external identity-provider registrations and any DNS records you manage yourself.")}</p>}
-          {hasMX && (
+          {isMail && (
             <p className="text-sm">Remove any MX record pointing here if your DNS is managed elsewhere. Otherwise senders will still try to deliver mail to an address that is no longer yours. The address is held until no DNS record points to it.</p>
           )}
           {elsewhere.length > 0 && (

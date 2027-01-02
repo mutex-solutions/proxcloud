@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -60,6 +61,42 @@ func TestCatalog(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// The portal starts every script with /bin/sh, whatever its first line says. One for bash must start itself again with it
+// before it does anything.
+func TestBashScriptsLeaveSh(t *testing.T) {
+	const again = `[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"`
+	found := 0
+	for _, pattern := range []string{"../../apps/*/*/", "testdata/*/*/"} {
+		for _, name := range []string{"apply", "health"} {
+			paths, err := filepath.Glob(pattern + name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range paths {
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.HasPrefix(string(raw), "#!/bin/bash\n") {
+					continue
+				}
+				found++
+				for line := range strings.Lines(string(raw)) {
+					if line = strings.TrimSpace(line); line != "" && line[0] != '#' {
+						if line != again {
+							t.Errorf("%s runs %q with /bin/sh", path, line)
+						}
+						break
+					}
+				}
+			}
+		}
+	}
+	if found != 4 {
+		t.Errorf("%d scripts for bash, want the 4 of the mail server", found)
 	}
 }
 

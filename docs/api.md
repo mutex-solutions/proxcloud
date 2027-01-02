@@ -1201,6 +1201,7 @@ The app has no separate fee.
 `elsewhere` (DNS records managed outside the portal) and `onceNeeded` (one-time fields to supply again).
 While the app is `RUNNING`, `todo` has its DNS records as the last check found them, at most ten minutes old while one is
 not `READY`. Otherwise it has the tasks of the last run.
+While the app is `RUNNING`, the DNS items of `todo` show the last check of each record, not the state at the end of the run.
 `form`, `cloudNameField` and `cloudEnding` describe the settings of the installed version. `updateForm` is the form
 of the version in `update`. An installed app keeps its settings and updates when it is no longer offered.
 `POST /apps/{rid}/reveal` requires `project:cloud_resource:api_access`. Send `{"what":"logins"}` to get

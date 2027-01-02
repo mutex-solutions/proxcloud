@@ -232,7 +232,7 @@ func (h *Handler) appCheck(ctx context.Context, u *user.User, p *Project, es *ex
 	var noAddresses *httpx.HTTPError
 	if demand.FloatingIPs > 0 {
 		a.PublicNetworkID = strAny(data["publicNetworkId"])
-		if n := pveAllowedPublicNetwork(es, p, a.PublicNetworkID); n == nil || n.Gateway == "" || m.Name == "vpn-headscale" && !vpnPublicReady(n) {
+		if n := pveAllowedPublicNetwork(es, p, a.PublicNetworkID); n == nil || n.Gateway == "" || m.Name == headscaleApp && !vpnPublicReady(n) {
 			o.problem("publicNetworkId", "Choose a public network available to this project.")
 		} else {
 			noAddresses, rest.FloatingIPs = h.appAddressQuota(ctx, p, es, n.ID, demand.FloatingIPs), 0

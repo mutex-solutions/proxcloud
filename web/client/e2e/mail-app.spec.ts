@@ -77,7 +77,7 @@ test("relay fields are required only for a relay and are omitted after switching
   expect(await creates(page)).toMatchObject([{ app: "mail", values: { domain: "new.example.org", outgoing: "direct" } }])
   const [body] = await creates(page) as { values: Record<string, unknown> }[]
   expect(body.values).toEqual({ domain: "new.example.org", outgoing: "direct" })
-  // A managed domain has no external records to list. The offer alone supplies the MX warning.
+  // A managed domain has no external records to list.
   await page.getByRole("button", { name: "Delete", exact: true }).click()
   await expect(page.getByRole("dialog")).toContainText("all mailboxes and all their mail")
   await expect(page.getByRole("dialog")).not.toContainText("Remove these records yourself")
@@ -133,6 +133,16 @@ test("a running app with pending sending and reverse DNS lists what remains", as
   await expect(dialog).toContainText("an address that is no longer yours")
   await expect(dialog).toContainText("held until no DNS record points to it")
   await expect(dialog).toContainText("MX example.net 10 mx.example.net.")
+})
+
+test("deleting a mail server warns about its mail, also when it is not offered any more and its domain is managed here", async ({ page }) => {
+  await page.addInitScript(() => Object.assign(globalThis, { __mockApps: "none", __mockMailGrant: "ALLOWED", __mockMailManaged: true, __mockRecordsRight: true }))
+  await page.goto(MAIL)
+  await page.getByRole("button", { name: "Delete", exact: true }).click()
+  const dialog = page.getByRole("dialog")
+  await expect(dialog).toContainText("all mailboxes and all their mail")
+  await expect(dialog).toContainText("Remove any MX record")
+  await expect(dialog).not.toContainText("Remove these records yourself")
 })
 
 test("a refused request preserves the reason and Settings offers a relay", async ({ page }) => {

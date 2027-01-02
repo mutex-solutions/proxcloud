@@ -4,7 +4,7 @@ Start with [web-server](../apps/web-server/app.yaml). It installs nginx on one D
 
 ## Files and checks
 
-Create `apps/<name>/app.yaml` and a directory for each role. Each role needs two scripts, `apply` and `health`, starting with `#!/bin/sh` or `#!/bin/bash`. Put supporting text files in the role directory. The only other file at the app root is an optional `icon.svg`, for display as a base64 image, never inline HTML.
+Create `apps/<name>/app.yaml` and a directory for each role. Each role needs two scripts, `apply` and `health`, starting with `#!/bin/sh` or `#!/bin/bash`. The portal starts both with `/bin/sh`, whatever the first line says. A script that needs bash starts itself again before its first command: `[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"`. Put supporting text files in the role directory. The only other file at the app root is an optional `icon.svg`, for display as a base64 image, never inline HTML.
 
 Use UTF-8 text, regular files and short relative paths that fit in a USTAR archive. No links, absolute paths, `..` components, backslashes or control characters in paths. The limits include the manifest and icon: 64 files, 64 KiB each, 256 KiB total. The bundle contains files in name order, without local timestamps or ownership. Its SHA-256 digest identifies the exact archive.
 
@@ -89,6 +89,7 @@ A hook is a set of functions. The platform calls them in this order. A function 
 |---|---|---|
 | `Check` | In the advisory check and in a create, before anything is reserved. For a VPN also before a server that was never built is ordered again. | Adds problems, details for the form and the node the server needs. It changes nothing. |
 | `Rules` | For each role, when its firewall is set up and when access is opened. | Adds firewall rules to those of the manifest. |
+| `BeforeNames` | At the end of the address step, before DNS tasks are shown, and again right before DNS records are written. | Keeps a record of the addresses the names will point to. An error ends the run before a record changes. |
 | `BeforeApply` | Right before the environment of `apply` is sent. | Returns the prepared values. Only a VPN can have them. |
 | `AfterRun` | Once health is good and the DNS records are written. | Changes the app's row and instance in memory. The run stores them with its last checkpoint, not before. If it fails, its changes are dropped. The step runs again, or the run fails if the server is not the one the app made. |
 | `View` | When the detail of the app is read. | Adds tasks and details. If it fails, the detail shows a fixed message and no links. |
@@ -143,7 +144,7 @@ The guest receives role files under `/opt/proxcloud-app/current/<role>/`, ordina
 
 Reviewers should check each script line by line:
 
-1. `apply` must tolerate interruption and repetition for `install`, `update`, `settings` and `repair`. Use signed packages, wait for package locks and stop on errors. `-o DPkg::Lock::Timeout=600` waits for the dpkg lock during `apt-get install`, but not for the list lock during `apt-get update`. Retry `update` with a delay and a limit, as in [web-server](../apps/web-server/server/apply). Preserve customer files, users and passwords. Never replace or remove data unless the app owns it. Restore the previous configuration if validation fails.
+1. `apply` must tolerate interruption and repetition for `install`, `update`, `settings` and `repair`. The reason stays `install` until a run has succeeded, also when the settings or the version change before. Use signed packages, wait for package locks and stop on errors. `-o DPkg::Lock::Timeout=600` waits for the dpkg lock during `apt-get install`, but not for the list lock during `apt-get update`. Retry `update` with a delay and a limit, as in [web-server](../apps/web-server/server/apply). Preserve customer files, users and passwords. Never replace or remove data unless the app owns it. Restore the previous configuration if validation fails.
 2. For `APP_REASON=certificate`, only test the configuration and reload the service. Do not reinstall packages or reset settings.
 3. `health` must change nothing, finish within 20 seconds and return zero only if the service answers. Test the real name and certificate locally before DNS or public access is available. Do not turn off TLS verification.
 4. Compare the declared software, downloads, ports, secret recipients and DNS changes with the scripts. Check a second run, changed settings, certificate replacement and a stopped service. Verify that neither success nor failure exposes a secret.

@@ -965,19 +965,6 @@ func (n *Name) todo() Item {
 	return it
 }
 
-// Items are the records that an owner wants, as the last Ensure or sweep left them. It asks no DNS server.
-func (e *Engine) Items(ctx context.Context, projectID, owner string) ([]Item, error) {
-	rows, err := e.wantedOf(ctx, &Name{ProjectID: projectID, Owner: owner})
-	slices.SortFunc(rows, func(x, y *Name) int {
-		return cmp.Or(strings.Compare(x.FQDN, y.FQDN), strings.Compare(x.Type, y.Type), strings.Compare(x.ID, y.ID))
-	})
-	items := make([]Item, len(rows))
-	for i, n := range rows {
-		items[i] = n.todo()
-	}
-	return items, err
-}
-
 // ForeignRecordsAt reports whether a portal zone has any record at name that
 // the named owner did not write. An equal value alone is not proof of ownership.
 func (e *Engine) ForeignRecordsAt(ctx context.Context, projectID, owner, name string) (bool, error) {
@@ -1201,6 +1188,23 @@ func over(n *Name, wanted []*Name) bool {
 func (e *Engine) wantedOf(ctx context.Context, n *Name) ([]*Name, error) {
 	rows, err := e.rowsOf(ctx, n.ProjectID, n.Owner)
 	return slices.DeleteFunc(rows, func(o *Name) bool { return o.Old || len(o.Want) == 0 }), err
+}
+
+// Items are the tasks of what an owner wants, as the last look at each record left them. Ensure's answer is that of its own
+// time: the sweep goes on with the records after it. MX records come last.
+func (e *Engine) Items(ctx context.Context, projectID, owner string) ([]Item, error) {
+	rows, err := e.wantedOf(ctx, &Name{ProjectID: projectID, Owner: owner})
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(rows, func(x, y *Name) int {
+		return cmp.Or(rank(x)-rank(y), strings.Compare(x.FQDN, y.FQDN), strings.Compare(x.Type, y.Type), strings.Compare(x.ID, y.ID))
+	})
+	items := make([]Item, len(rows))
+	for i, n := range rows {
+		items[i] = n.todo()
+	}
+	return items, nil
 }
 
 func rank(n *Name) int {

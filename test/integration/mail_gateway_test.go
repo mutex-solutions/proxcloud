@@ -119,7 +119,7 @@ sleep() {
 EOF`)
 	g.Reason = "repair"
 	g.push(ctx)
-	if code, log := g.Exec(ctx, "BASH_ENV=/run/mail-test-signatures /opt/proxcloud-app/current/gateway/apply"); code != 0 || state() != before {
+	if code, log := g.Exec(ctx, "BASH_ENV=/run/mail-test-signatures /bin/sh /opt/proxcloud-app/current/gateway/apply"); code != 0 || state() != before {
 		t.Fatalf("repair changed gateway settings or failed (%d):\n%s", code, log)
 	}
 	if !g.Health(ctx) {

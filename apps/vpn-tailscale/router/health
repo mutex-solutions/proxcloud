@@ -1,8 +1,22 @@
 #!/bin/sh
-# The router works when its rules are in force and the daemon answers. Whether it has joined an account is another matter.
+# The router works when it forwards to the chosen networks and no others, and the daemon answers. Whether it has joined an
+# account is another matter.
 set -eu
+# shellcheck source=/dev/null
+. /etc/proxcloud-app/env
 # shellcheck source=SCRIPTDIR/common
 . /opt/proxcloud-app/current/router/common
-nft list table inet proxcloud_vpn >/dev/null 2>&1
+# What is in force, not the file. nft joins networks that touch, so both sides become ranges of addresses first.
+nft -j list set inet proxcloud_vpn networks 2>/dev/null | jq -e --arg want "$FORM_NETWORKS" '
+    def ip: split(".") | map(tonumber) | .[0] * 16777216 + .[1] * 65536 + .[2] * 256 + .[3];
+    def net($bits): ip | [., . + pow(2; 32 - $bits)];
+    def joined: sort | reduce .[] as $r ([];
+        if . != [] and .[-1][1] >= $r[0] then .[-1][1] = ([.[-1][1], $r[1]] | max) else . + [$r] end);
+    ([.nftables[].set // empty | .elem // [] | .[]
+        | if type == "string" then net(32)
+          elif .prefix then .prefix.len as $bits | .prefix.addr | net($bits)
+          else [(.range[0] | ip), (.range[1] | ip) + 1] end] | joined)
+    == ([$want | splits(" +") | select(. != "") | split("/") | (.[1] | tonumber) as $bits | .[0] | net($bits)] | joined)
+' >/dev/null
 look
 [ "$state" != unknown ] && [ "$state" != NoState ]

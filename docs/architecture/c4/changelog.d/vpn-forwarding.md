@@ -1,5 +1,0 @@
-## 2026-12-31: VPN forwarding follows network row IDs
-
-The app runner takes the app lock before the SDN lock and freezes the validated network IDs, IPv4 prefixes and placement in the run before changing firewall rules. It releases SDN before guest work. The first firewall pass removes obsolete grants. Only after guest apply and health can the second pass add private grants on `net0`. The final checkpoint records the applied IDs, ranges and bundle version after readback. A failed change leaves the last applied scope intact, even if traffic has already been restricted.
-
-The maintenance pass compares cached network rows without locks or provider calls. On drift it checks that the server is running, then takes the same locks and rereads the project, app, networks and server before queuing a repair. An automatic repair never powers on the VM. Like a manual change, it keeps the last working links and certificate inputs until it succeeds. After a downgrade, only an archive for the exact project, location and row proves a removed target. No survivors means no private forwarding. Cluster isolation continues to fence recycled tenant ranges.
