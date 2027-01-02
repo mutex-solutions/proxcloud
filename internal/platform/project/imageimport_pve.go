@@ -34,7 +34,7 @@ func validateImageImport(name, format, checksum, algorithm string) *httpx.HTTPEr
 	if !imageNameRe.MatchString(name) {
 		return httpx.BadRequest("An image name uses 1 to 40 letters, digits and dashes, and starts and ends with a letter or digit")
 	}
-	if pve.ReservedName(name) { // the import's VM is named after it, and the stale build sweep must not take it
+	if pve.ReservedName(name) { // the template takes this name, and the stale build sweep must not take it
 		return httpx.BadRequest("This name is reserved. Choose another one")
 	}
 	return validateImageDisk(format, checksum, algorithm)
@@ -202,12 +202,15 @@ func (h *Handler) pveImportImage(w http.ResponseWriter, r *http.Request, u *user
 		conflict(fmt.Sprintf("No open node has both storage %s and storage profile %s active", store, slug))
 		return
 	}
-	release, err := ps.LockImageImport(ctx, proj.ID)
+	// The lock outlives the import's time limit: the wait for the upload's task does too.
+	held, release, err := ps.LockImageImport(context.WithoutCancel(ctx), proj.ID)
 	if err != nil {
 		h.fail(w, pveVolumeErr(err))
 		return
 	}
 	defer release()
+	ctx, endImport := context.WithTimeout(held, pve.ImportTimeout)
+	defer endImport()
 
 	fetchCtx, endFetch := context.WithCancelCause(ctx)
 	defer endFetch(nil)

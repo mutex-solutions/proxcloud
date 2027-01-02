@@ -13,14 +13,20 @@ package pve
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -51,19 +57,112 @@ type ImageImport struct {
 }
 
 // LockImageImport allows one import at a time per project: each holds a portal connection and a node's temporary space
-// for as long as it runs. The release must be called. Busy = ConflictError.
-func (s *Service) LockImageImport(ctx context.Context, projectID string) (func(), error) {
-	if s.HolderLock == nil {
-		return func() {}, nil
-	}
-	release, acquired, err := s.HolderLock(ctx, "pve-image-import-"+projectID, ImportTimeout+time.Minute, 0)
+// for as long as it runs. The work runs under the context it returns, which ends when the lock is lost, and the release
+// must be called. A process that dies frees the lock within its short lease. Busy = ConflictError.
+func (s *Service) LockImageImport(ctx context.Context, projectID string) (context.Context, func(), error) {
+	work, release, acquired, err := s.takeWorkLock(ctx, "pve-image-import-"+projectID, 0)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !acquired {
-		return nil, conflictf("Another image import is running in this project. Try again when it has finished")
+		return nil, nil, conflictf("Another image import is running in this project. Try again when it has finished")
 	}
-	return release, nil
+	return work, release, nil
+}
+
+// importFilePrefix starts the name of every file an import uploads for the project.
+func importFilePrefix(projectID string) string { return "pc-import-" + projectID + "-" }
+
+// staleImportFile is the age past which no import can still use its file: the upload's task may write it for one
+// ImportTimeout, the rest of the import takes another at most, and the margin covers the clocks of node and portal.
+const staleImportFile = 2*ImportTimeout + 15*time.Minute
+
+// RemoveImportFiles deletes the files that imports of the project left on the import store: a process that died, an
+// upload whose answer was lost, or a node that was down when the import wanted to remove its file. Without ended it takes
+// those older than any import, and leaves what it cannot read for the next sync. With ended (the project is being
+// deleted) it takes them all, and nil means that none is left: an import or upload at work, or a node whose store cannot
+// be read, is an error.
+// ponytail: each project's sync lists the store; one listing per provider if a site has too many projects for that.
+func (s *Service) RemoveImportFiles(ctx context.Context, projectID, store string, ended bool) error {
+	if projectID == "" || store == "" {
+		return nil
+	}
+	if ended {
+		work, release, err := s.LockImageImport(ctx, projectID)
+		if err != nil {
+			return err
+		}
+		defer release()
+		ctx = work
+		if err := s.C.uploadsIdle(ctx); err != nil {
+			return err
+		}
+	}
+	caps, err := s.C.DetectStorage(ctx)
+	if err != nil {
+		return err
+	}
+	st := caps[store]
+	if !st.HasContent("import") {
+		slog.Warn("pve image import: the import store is not in Proxmox or takes no import content, so files of cut imports on it cannot be looked for", "project", projectID, "storage", store)
+		return nil
+	}
+	name := regexp.MustCompile("^" + regexp.QuoteMeta(store+":import/"+importFilePrefix(projectID)) + `[0-9a-z]+\.(qcow2|vmdk)$`)
+	var problems []error
+	read := false
+	for _, node := range slices.Sorted(maps.Keys(st.Nodes)) {
+		if st.Shared && read {
+			break
+		}
+		if !st.Nodes[node].Active {
+			if ended && !st.Shared {
+				problems = append(problems, fmt.Errorf("import storage %s on node %s is not active, so uploaded images of the project may still be on it; bring it back, or remove the node from the cluster if it is lost", store, node))
+			}
+			continue
+		}
+		files, err := completeList[StorageContent](ctx, s.C, storageContentPath(node, store), url.Values{"content": {"import"}})
+		if err != nil {
+			problems = append(problems, fmt.Errorf("list import storage %s on node %s: %w", store, node, err))
+			continue
+		}
+		read = true
+		for _, f := range files {
+			if !name.MatchString(f.VolID) || !ended && (f.CTime <= 0 || time.Since(time.Unix(int64(f.CTime), 0)) < staleImportFile) {
+				continue
+			}
+			if err := s.C.DeleteStorageVolume(ctx, node, store, strings.TrimPrefix(f.VolID, store+":")); err != nil {
+				problems = append(problems, fmt.Errorf("delete %s on node %s (the API token needs Datastore.Allocate on the storage): %w", f.VolID, node, err))
+				continue
+			}
+			slog.Warn("pve image import: removed the file of an import that was cut", "project", projectID, "node", node, "volume", f.VolID)
+		}
+	}
+	if ended && st.Shared && !read && len(problems) == 0 {
+		problems = append(problems, fmt.Errorf("import storage %s is not active on any node, so uploaded images of the project may still be on it", store))
+	}
+	return errors.Join(problems...)
+}
+
+// uploadsIdle refuses while a node still copies an upload of the portal's token: the file of an import that was cut can be
+// in it, and the task does not say so. The token sees its own tasks without Sys.Audit.
+func (c *Client) uploadsIdle(ctx context.Context) error {
+	nodes, err := c.AllNodes(ctx)
+	if err != nil {
+		return err
+	}
+	for _, n := range nodes {
+		if n.Status != "online" {
+			continue // nothing runs there
+		}
+		tasks, err := c.nodeTasks(ctx, n.Node, formVals{"source": "active", "typefilter": "imgcopy"})
+		if err != nil {
+			return fmt.Errorf("read the uploads that run on node %s: %w", n.Node, err)
+		}
+		if slices.ContainsFunc(tasks, func(t NodeTask) bool { return t.EndTime == 0 }) {
+			return fmt.Errorf("an upload is running on node %s, which may be an image of the project", n.Node)
+		}
+	}
+	return nil
 }
 
 // LockImportUpload allows one upload at a time per provider: pveproxy spools a body to the API node's root disk before PVE
@@ -185,9 +284,21 @@ func (c *Client) VolumeSizeBytes(ctx context.Context, node, storage, volid strin
 	return out.Size, nil
 }
 
+// countReader says how much of a source was read.
+type countReader struct {
+	r io.Reader
+	n atomic.Int64 // the transport can still read while the call that started it has returned
+}
+
+func (c *countReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n.Add(int64(n))
+	return n, err
+}
+
 // ImportImage runs an import to a template in the project's pool and returns its vmid and disk size. Whatever fails,
-// no VM is left, and neither is the uploaded file while the token may delete it.
-// ponytail: a crash of the portal mid-import leaves the file and a pc-img-build- VM; a sweep can take them if it ever happens.
+// no VM is left, and neither is the uploaded file while the token may delete it. What a process that dies here leaves,
+// RemoveStaleBuilds (the VM) and RemoveImportFiles (the file) take.
 func (s *Service) ImportImage(ctx context.Context, projectID string, req ImageImport) (int, int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, ImportTimeout)
 	defer cancel()
@@ -208,9 +319,19 @@ func (s *Service) ImportImage(ctx context.Context, projectID string, req ImageIm
 		slog.Warn("pve image import: the API node has no room for the upload", "project", projectID, "bytes", req.SourceSize, "avail", space.Avail)
 		return 0, 0, conflictf("This image is too large to upload right now. Try again later, or use a smaller image")
 	}
-	file := "pc-import-" + projectID + "-" + importSuffix() + "." + req.Format
-	up, err := s.C.UploadImportFile(upload, req.Node, req.ImportStorage, file, req.Source, req.SourceSize, req.Checksum, req.ChecksumAlgorithm)
+	file := importFilePrefix(projectID) + importSuffix() + "." + req.Format
+	volid := req.ImportStorage + ":import/" + file
+	source := &countReader{r: req.Source}
+	stored := true // the node can hold the file
+	defer func() {
+		if stored {
+			s.dropImportFile(ctx, req.Node, volid)
+		}
+	}()
+	up, err := s.C.UploadImportFile(upload, req.Node, req.ImportStorage, file, source, req.SourceSize, req.Checksum, req.ChecksumAlgorithm)
 	if err != nil {
+		// Without the whole body, or with a refusal, the node has nothing. Otherwise only its answer was lost.
+		stored = source.n.Load() == req.SourceSize && !taskRefused(err)
 		if IsForbidden(err) {
 			return 0, 0, conflictf("The provider's API token cannot import images (it needs Datastore.AllocateTemplate on storage %s)", req.ImportStorage)
 		}
@@ -218,13 +339,6 @@ func (s *Service) ImportImage(ctx context.Context, projectID string, req ImageIm
 	}
 	// The node has the body now and works on it whatever happens to this call. So the wait outlives ctx, or the file would
 	// land after everything here had given up on it, with the project's lock released and nothing to remove it.
-	volid := req.ImportStorage + ":import/" + file
-	refused := false // the node keeps no file of an upload it refused
-	defer func() {
-		if !refused {
-			s.dropImportFile(ctx, req.Node, volid)
-		}
-	}()
 	if !s.C.TaskStopped(ctx, up, ImportTimeout) {
 		return 0, 0, fmt.Errorf("pve image import: upload task %s: no answer from the node", up)
 	}
@@ -233,7 +347,7 @@ func (s *Service) ImportImage(ctx context.Context, projectID string, req ImageIm
 		return 0, 0, err
 	}
 	if !TaskOK(st.ExitStatus) {
-		refused = true
+		stored = false // the node keeps no file of an upload it refused
 		slog.Warn("pve image import: upload", "project", projectID, "err", st.ExitStatus)
 		return 0, 0, conflictf("The image is not a valid %s file, or does not match its checksum (a backing file is not allowed)", req.Format)
 	}
@@ -256,7 +370,7 @@ func (s *Service) ImportImage(ctx context.Context, projectID string, req ImageIm
 	}
 	// Empty first: the disk and CD need a VM already in the pool. Named from the start, or the sampler bills the
 	// VM as a server for as long as import-from runs (the config, name included, lands when the task ends).
-	o, made := CloneOpts{Name: imageBuildPrefix + req.Name, Pool: s.PoolFor(projectID), Storage: req.DiskStorage}, false
+	o, made := CloneOpts{Name: newImportBuildName(nowUTC()), Pool: s.PoolFor(projectID), Storage: req.DiskStorage}, false
 	lost := make(map[int]bool)
 	err = PastLeftVolumes(ctx, s.C, req.Node, 0, func() (CloneOpts, error) {
 		id, _, err := s.takeVMIDRetry(ctx, o, lost, func(ctx context.Context, id int) (UPID, error) {
@@ -314,11 +428,11 @@ func (s *Service) ImportImage(ctx context.Context, projectID string, req ImageIm
 
 // dropImportFile removes the uploaded file. It needs Datastore.Allocate on the import store, which the role does
 // not hold anywhere else (docs/proxmox-permissions.md); without it the image still works, the file stays, and Test
-// connection warns.
+// connection warns. A file that could not be removed is the next syncs' (RemoveImportFiles).
 func (s *Service) dropImportFile(ctx context.Context, node, volid string) {
 	ctx = context.WithoutCancel(ctx)
 	store, vol := slotStorage(volid), volid[len(slotStorage(volid))+1:]
 	if err := s.C.DeleteStorageVolume(ctx, node, store, vol); err != nil {
-		slog.Error("pve image import: the uploaded file stays on the store", "volume", volid, "err", err)
+		slog.Error("pve image import: could not remove the uploaded file; if it stays on the store, a later sync of the project tries again (the API token needs Datastore.Allocate there)", "volume", volid, "err", err)
 	}
 }

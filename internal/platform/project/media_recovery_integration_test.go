@@ -3,6 +3,7 @@
 package project
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -60,6 +61,12 @@ func TestMediaRecovery(t *testing.T) {
 				members = append(members, pgdoc.M{"name": "dest", "type": "node"})
 			}
 			data = members
+		case "/cluster/resources":
+			data = []pgdoc.M{{"type": "qemu", "vmid": 9, "node": "dest", "pool": "pc-project", "lock": "rollback"}}
+		case "/nodes/dest/qemu/9/config":
+			data = pgdoc.M{"name": "web", "lock": "rollback"}
+		case "/nodes/dest/qemu/9/pending":
+			data = []pgdoc.M{}
 		case "/access/permissions":
 			path := r.URL.Query().Get("path")
 			data = pgdoc.M{path: pgdoc.M{"Sys.Audit": 1, "Datastore.Audit": 1}}
@@ -323,10 +330,17 @@ func TestMediaRecovery(t *testing.T) {
 	if now := get(present); now.QuotaBytes() != 42 || now.Volume != "iso:iso/"+file || now.StagingBytes != 0 {
 		t.Fatalf("provider file not retained: %+v", now)
 	}
-	// The storage delete finished, but the API died before clearing the row.
-	if _, err := repo.Edit(ctx, es.ID, present.ProjectID, present.ID, (*media.Row).BeginDelete); err != nil {
-		t.Fatal(err)
+	// A guest is in the way: the operator reads which one, in every pass.
+	var held *pve.MediaHeldError
+	if err := h.removeMedia(ctx, es, present.ProjectID, present.ID); !errors.Is(err, media.ErrState) || !errors.As(err, &held) || held.VMID != 9 {
+		t.Fatalf("removal with a locked server: %v", err)
 	}
+	var logged bytes.Buffer
+	h.recoverMedia(ctx, slog.New(slog.NewTextHandler(&logged, nil)), "")
+	if got := logged.String(); !strings.Contains(got, "vmid=9") || !strings.Contains(got, "qm unlock 9") || !strings.Contains(got, present.ID) {
+		t.Fatalf("recovery does not name the guest: %q", got)
+	}
+	// The storage delete finished, but the API died before clearing the row.
 	file = ""
 	recover()
 	if _, err := repo.Get(ctx, es.ID, present.ProjectID, present.ID); !errors.Is(err, media.ErrNotFound) {

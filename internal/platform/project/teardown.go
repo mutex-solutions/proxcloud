@@ -718,41 +718,51 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 				h.noteNotDeleted(ctx, p, svcID, err)
 				continue
 			}
-			if err := h.removeProjectMedia(ctx, es, p.ID); err != nil {
-				slog.Error("teardown: customer ISO media", "project", p.ID, "serviceId", svcID, "err", err)
+			// Files that cannot go yet keep the project, and no more than that: nothing below depends on them. Each note below
+			// has them too.
+			merr := h.removeProjectMedia(ctx, es, p.ID)
+			if merr != nil {
+				slog.Error("teardown: customer ISO media", "project", p.ID, "serviceId", svcID, "err", merr)
 				pveTeardownFailed = true
-				h.noteNotDeleted(ctx, p, svcID, err)
-				continue
+			}
+			ierr := ps.RemoveImportFiles(ctx, p.ID, es.PVEImportStorage(), true)
+			if ierr != nil {
+				slog.Error("teardown: uploaded images", "project", p.ID, "serviceId", svcID, "err", ierr)
+				pveTeardownFailed = true
+			}
+			filesLeft := errors.Join(merr, ierr)
+			if filesLeft != nil {
+				h.noteNotDeleted(ctx, p, svcID, filesLeft)
 			}
 			if nerr := h.pveTeardownNetworks(ctx, ps, svcID, p.ID); errors.Is(nerr, errNetworkBusy) || errors.Is(nerr, pve.ErrFirewallLockBusy) {
 				slog.Info("teardown: the project's networks wait for the next sweep", "project", p.ID, "serviceId", svcID, "reason", nerr)
 				if ctx.Err() != nil { // the sweep ended while it waited: no later leg can do anything
 					return nerr
 				}
-				h.noteNotDeleted(ctx, p, svcID, nil)
+				h.noteNotDeleted(ctx, p, svcID, filesLeft)
 				networksWait = append(networksWait, svcID)
 				continue
 			} else if nerr != nil {
 				slog.Error("teardown: pve networks", "project", p.ID, "serviceId", svcID, "err", nerr)
 				pveTeardownFailed = true
-				h.noteNotDeleted(ctx, p, svcID, nerr)
+				h.noteNotDeleted(ctx, p, svcID, errors.Join(filesLeft, nerr))
 				continue
 			}
 			if serr := h.pveReleaseProjectSeeds(ctx, ps, svcID, p.ID); serr != nil {
 				slog.Error("teardown: release seeds", "project", p.ID, "serviceId", svcID, "err", serr)
 				pveTeardownFailed = true
-				h.noteNotDeleted(ctx, p, svcID, serr)
+				h.noteNotDeleted(ctx, p, svcID, errors.Join(filesLeft, serr))
 				continue
 			}
 			if h.publicIPs != nil {
 				if rerr := h.publicIPs.ReleaseProject(ctx, svcID, p.ID); rerr != nil {
 					slog.Error("teardown: release public IPs", "project", p.ID, "serviceId", svcID, "err", rerr)
 					pveTeardownFailed = true
-					h.noteNotDeleted(ctx, p, svcID, rerr)
+					h.noteNotDeleted(ctx, p, svcID, errors.Join(filesLeft, rerr))
 					continue
 				}
 			}
-			h.noteNotDeleted(ctx, p, svcID, nil)
+			h.noteNotDeleted(ctx, p, svcID, filesLeft)
 			now := time.Now().UTC()
 			var stillLeft []cloud.CloudResource
 			for i := range remaining {

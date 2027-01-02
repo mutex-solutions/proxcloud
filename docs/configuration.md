@@ -102,7 +102,8 @@ grace; at the same time the scheduler stops firing, gives its running jobs 30 s,
 creates build in durable jobs: the pod cancels them and waits, within the grace, for them to undo what they made,
 and the next process resumes them (see [cloud-integration.md](cloud-integration.md#a-create-that-does-not-finish)).
 Rebuilds, server images and load balancer creates resume the same way. An image import from a URL that runs when
-the grace ends is cut, as any request is; what such a cut leaves is described with each. A second signal ends the wait.
+the grace ends is cut, as any request is; the syncs remove what it leaves
+(see **Image import** in [cloud-integration.md](cloud-integration.md)). A second signal ends the wait.
 
 
 ### Operator metrics

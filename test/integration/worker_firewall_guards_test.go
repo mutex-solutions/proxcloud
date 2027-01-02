@@ -47,6 +47,7 @@ type wfwRig struct {
 	noPool string   // the body of the 400 that the project's pool answers, "" = the pool is there
 	// answer, when set, is asked first about each GET (path and query), with mu held. An empty body is an error.
 	answer func(read string) (body string, ok bool)
+	task   string // the task that a write answers, "" = none
 }
 
 func newWFWRig(t *testing.T) *wfwRig {
@@ -68,6 +69,10 @@ func newWFWRig(t *testing.T) *wfwRig {
 		switch {
 		case r.Method != http.MethodGet:
 			g.writes = append(g.writes, r.Method+" "+path)
+			if g.task != "" {
+				fmt.Fprintf(w, `{"data":%q}`, g.task)
+				return
+			}
 			fmt.Fprint(w, `{"data":null}`)
 		case path == "/cluster/firewall/options":
 			fmt.Fprint(w, `{"data":{"enable":1}}`)

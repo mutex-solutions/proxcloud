@@ -98,6 +98,10 @@ func newImportCluster(t *testing.T) *importCluster {
 				}
 			}
 			_, _ = io.Copy(io.Discard, r.Body) // to the stated length, as pveproxy does: a body cut short never gets an answer
+			if b.failTask == "answer" {
+				http.Error(w, "proxy error", http.StatusBadGateway)
+				return
+			}
 			task(w, "upload")
 		},
 		"GET /api2/json/cluster/status": func(w http.ResponseWriter, _ *http.Request) {
@@ -229,7 +233,7 @@ func TestImportImage(t *testing.T) {
 	if !strings.HasPrefix(file, "pc-import-p1-") || !strings.HasSuffix(file, ".qcow2") {
 		t.Fatalf("the name comes from the portal, never the tenant: %q", file)
 	}
-	if b.created.Get("pool") != "tp-p1" || b.created.Get("name") != imageBuildPrefix+"golden" {
+	if b.created.Get("pool") != "tp-p1" || !importBuildRe.MatchString(b.created.Get("name")) {
 		t.Fatalf("in the pool, and named so that no sample takes it for a server: %v", b.created)
 	}
 	if got := b.cfg.Get("scsi0"); got != "local-zfs:0,discard=on,import-from=imp:import/"+file {
@@ -470,19 +474,135 @@ func TestImportStopsWhenUploadLockIsLost(t *testing.T) {
 
 func firstErr(_ int, _ int64, err error) error { return err }
 
+// One import per project, also across API processes, by the short lease that a dead process loses.
 func TestLockImageImport(t *testing.T) {
-	s := &Service{}
-	release, err := s.LockImageImport(context.Background(), "p1")
-	if err != nil {
+	_, c := fakePVE(t, nil)
+	s := &Service{C: c}
+	work, release, err := s.LockImageImport(t.Context(), "p1")
+	if err != nil || work == nil {
 		t.Fatal(err)
 	}
-	release()
-	s.HolderLock = func(_ context.Context, name string, _, wait time.Duration) (func(), bool, error) {
-		if name != "pve-image-import-p1" || wait != 0 {
-			t.Fatalf("%s waits %v", name, wait)
-		}
-		return nil, false, nil
-	}
-	_, err = s.LockImageImport(context.Background(), "p1")
+	_, _, err = s.LockImageImport(t.Context(), "p1")
 	wantConflict(t, err, "Another image import")
+	if _, other, err := s.LockImageImport(t.Context(), "p2"); err != nil {
+		t.Fatalf("another project: %v", err)
+	} else {
+		other()
+	}
+	release()
+	s.FirewallLock = func(ctx context.Context, name string, lease, wait time.Duration) (context.Context, func(), bool, error) {
+		if name != "pve-image-import-p1" || lease > time.Minute || wait != 0 {
+			t.Fatalf("%s for %v, waits %v", name, lease, wait)
+		}
+		return ctx, func() {}, true, nil
+	}
+	if _, _, err := s.LockImageImport(t.Context(), "p1"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The node has the whole file and its answer is lost: the file is removed all the same.
+func TestImportDropsTheFileOfALostAnswer(t *testing.T) {
+	b := newImportCluster(t)
+	b.failTask = "answer"
+	if err := firstErr(b.s.ImportImage(t.Context(), "p1", goodImport())); err == nil || b.created != nil || b.deletedVol == "" {
+		t.Fatalf("%v, VM %v, dropped %q", err, b.created, b.deletedVol)
+	}
+}
+
+// What a cut import left on the import store goes: in the sync once no import can use it, at the project's end at once,
+// and there nil means that nothing is left.
+func TestRemoveImportFiles(t *testing.T) {
+	now := time.Now()
+	old, young := now.Add(-staleImportFile-time.Minute).Unix(), now.Add(-staleImportFile+time.Minute).Unix()
+	const mine, yours, longer = "pc-import-p1-abc.qcow2", "pc-import-p2-abc.qcow2", "pc-import-p1-x-abc.qcow2"
+	for _, c := range []struct {
+		name          string
+		ended, shared bool
+		ctime         int64
+		down, denied  bool // node pve2; the delete
+		absent, busy  bool // the store; an upload
+		locked        bool
+		deletes       int
+		err           string
+	}{
+		{name: "sync, old", ctime: old, deletes: 2},
+		{name: "sync, an import may use it", ctime: young},
+		{name: "sync, no time", ctime: 0},
+		{name: "sync, shared store", ctime: old, shared: true, deletes: 1},
+		{name: "sync, a node is down", ctime: old, down: true, deletes: 1},
+		{name: "sync, may not delete", ctime: old, denied: true, err: "Datastore.Allocate"},
+		{name: "end", ended: true, ctime: young, deletes: 2},
+		{name: "end, a node is down", ended: true, ctime: young, down: true, deletes: 1, err: "on node pve2 is not active"},
+		{name: "end, shared store, a node is down", ended: true, shared: true, ctime: young, down: true, deletes: 1},
+		{name: "end, may not delete", ended: true, ctime: young, denied: true, err: "Datastore.Allocate"},
+		{name: "end, an upload runs", ended: true, ctime: young, busy: true, err: "an upload is running on node pve1"},
+		{name: "end, an import runs", ended: true, ctime: young, locked: true, err: "Another image import"},
+		{name: "end, the store is gone from Proxmox", ended: true, ctime: young, absent: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			deletes, shared := 0, 0
+			if c.shared {
+				shared = 1
+			}
+			routes := fakeRoutes{
+				"GET /api2/json/nodes": say(`{"data":[{"node":"pve1","status":"online"},{"node":"pve2","status":"offline"}]}`),
+				"GET /api2/json/storage": func(w http.ResponseWriter, _ *http.Request) {
+					if c.absent {
+						fmt.Fprint(w, `{"data":[]}`)
+						return
+					}
+					fmt.Fprintf(w, `{"data":[{"storage":"imp","type":"dir","content":"import","shared":%d}]}`, shared)
+				},
+				"GET /api2/json/cluster/resources": func(w http.ResponseWriter, _ *http.Request) {
+					second := "available"
+					if c.down {
+						second = "unknown"
+					}
+					fmt.Fprintf(w, `{"data":[{"type":"storage","storage":"imp","node":"pve1","status":"available"},{"type":"storage","storage":"imp","node":"pve2","status":%q}]}`, second)
+				},
+				"GET /api2/json/nodes/pve1/tasks": func(w http.ResponseWriter, _ *http.Request) {
+					if c.busy {
+						fmt.Fprint(w, `{"data":[{"node":"pve1","type":"imgcopy","starttime":1}]}`)
+						return
+					}
+					fmt.Fprint(w, `{"data":[{"node":"pve1","type":"imgcopy","starttime":1,"endtime":2}]}`)
+				},
+			}
+			for _, node := range []string{"pve1", "pve2"} {
+				up := "UPID:" + node + ":0:0:0:imgdel:x:u:"
+				base := "/api2/json/nodes/" + node
+				routes["GET "+base+"/tasks/"+up+"/status"] = say(`{"data":{"status":"stopped","exitstatus":"OK"}}`)
+				routes["GET "+base+"/storage/imp/content"] = func(w http.ResponseWriter, _ *http.Request) {
+					var rows []string
+					for _, f := range []string{mine, yours, longer, "customer.qcow2"} {
+						rows = append(rows, fmt.Sprintf(`{"volid":"imp:import/%s","content":"import","ctime":%d,"size":1}`, f, c.ctime))
+					}
+					fmt.Fprintf(w, `{"data":[%s]}`, strings.Join(rows, ","))
+				}
+				// Any other file has no route, which fails the test.
+				routes["DELETE "+base+"/storage/imp/content/import/"+mine] = func(w http.ResponseWriter, _ *http.Request) {
+					if c.denied {
+						http.Error(w, "Permission check failed", http.StatusForbidden)
+						return
+					}
+					deletes++
+					fmt.Fprintf(w, `{"data":%q}`, up)
+				}
+			}
+			_, client := fakePVE(t, routes)
+			s := &Service{C: client}
+			if c.locked {
+				_, release, err := s.LockImageImport(t.Context(), "p1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+			}
+			err := s.RemoveImportFiles(t.Context(), "p1", "imp", c.ended)
+			if deletes != c.deletes || (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) {
+				t.Fatalf("deleted %d, want %d: %v, want %q", deletes, c.deletes, err, c.err)
+			}
+		})
+	}
 }

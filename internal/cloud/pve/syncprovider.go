@@ -33,7 +33,7 @@ const vanishGrace = 2 * time.Minute
 // bill a phantom hour, disk included. Nor is a row PVE knows nothing about (rowUnread).
 func splitVMs(rows []ClusterResource, pool string) (vms, templates []ClusterResource) {
 	for _, r := range rows {
-		if r.Type != "qemu" || r.Pool != pool || rowUnread(r) || strings.HasPrefix(r.Name, imageJobPrefix) {
+		if r.Type != "qemu" || r.Pool != pool || rowUnread(r) || strings.HasPrefix(r.Name, imageJobPrefix) || importBuildRe.MatchString(r.Name) {
 			continue
 		}
 		if r.Template == 1 {

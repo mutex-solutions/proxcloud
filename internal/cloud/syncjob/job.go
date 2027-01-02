@@ -832,6 +832,9 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 	// Before the lists: what a create that never finished left is destroyed on the word of its own mark, not of an
 	// absence, so it needs no proved inventory, and the lists below no longer see it.
 	j.removeStaleBuilds(ctx, ps, p, es)
+	if err := ps.RemoveImportFiles(ctx, p.ID, es.PVEImportStorage(), false); err != nil {
+		j.log.Warn("syncjob: remove the files of image imports that were cut, retrying on the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
+	}
 	j.restoreNetworkOwners(ctx, ps, p, es)
 	// A restore that no request saw end holds the project's volume rows. Before the lists: the record is on the server's row.
 	restored, err := j.cloud.ServersWithVolumeRestore(ctx, es.ID, p.ID)

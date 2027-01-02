@@ -844,7 +844,7 @@ func (h *Handler) removeMediaLocked(ctx context.Context, es *externalservice.Ext
 	if err != nil {
 		return err
 	}
-	if err := removeMediaCopy(ctx, ps.C, row); err != nil {
+	if err := removeMediaCopy(ctx, ps, row); err != nil {
 		return err
 	}
 	if row.Volume != "" {
@@ -856,7 +856,8 @@ func (h *Handler) removeMediaLocked(ctx context.Context, es *externalservice.Ext
 // removeMediaCopy runs under the operation and provider locks after the row
 // enters Deleting. A retry after a successful DELETE observes the file absent.
 // The row keeps its volume: a project row bills until DeleteStored ends it.
-func removeMediaCopy(ctx context.Context, c *pve.Client, row media.Row) error {
+func removeMediaCopy(ctx context.Context, ps *pve.Service, row media.Row) error {
+	c := ps.C
 	if row.Volume == "" {
 		return nil
 	}
@@ -872,8 +873,8 @@ func removeMediaCopy(ctx context.Context, c *pve.Client, row media.Row) error {
 		return media.ErrState
 	}
 	if file != nil {
-		if err := c.MediaUnreferenced(ctx, a.Name); err != nil {
-			return fmt.Errorf("%w: %w", media.ErrState, err) // the cause is for the operator: a customer reads the text of ErrState
+		if err := ps.MediaUnreferenced(ctx, row.ProjectID, a.Name); err != nil {
+			return fmt.Errorf("%w: %w", media.ErrState, err) // for the log and the operator: callers answer a customer by ErrState
 		}
 		if err := c.DeleteStorageVolume(ctx, a.Node, a.Storage, "iso/"+a.Name); err != nil {
 			return media.ErrState
@@ -898,7 +899,7 @@ func (h *Handler) removeProjectMedia(ctx context.Context, es *externalservice.Ex
 	}
 	for _, row := range rows {
 		if err := h.removeMedia(ctx, es, projectID, row.ID); err != nil && !errors.Is(err, media.ErrNotFound) {
-			return err
+			return fmt.Errorf("remove ISO %s (the provider's Storage page lists one that is stuck under Unconfirmed ISO copies): %w", row.ID, err)
 		}
 	}
 	return nil

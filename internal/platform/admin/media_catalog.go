@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -221,7 +222,11 @@ func writeCatalogError(w http.ResponseWriter, err error) bool {
 	case errors.Is(err, media.ErrInUse):
 		err = httpx.NewError(conflict, conflict, "The catalog ISO is in use or has an unconfirmed attachment")
 	case errors.Is(err, media.ErrState):
-		err = httpx.NewError(conflict, conflict, "The catalog ISO has an active or unverified storage operation")
+		msg := "The catalog ISO has an active or unverified storage operation"
+		if held := (*pve.MediaHeldError)(nil); errors.As(err, &held) {
+			msg = "The catalog ISO cannot be removed yet: " + held.Error()
+		}
+		err = httpx.NewError(conflict, conflict, msg)
 	}
 	return httpx.WriteError(w, err)
 }

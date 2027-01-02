@@ -157,7 +157,7 @@ ACLs:
 | `/sdn` | `ProxCloudPlatform` | 1 | zones, vnets, controllers, apply |
 | `/storage` | `ProxCloudPlatform` | 1 | or one ACL per storage the provider's profiles use |
 | `/mapping/pci` | `ProxCloudPlatform` | 1 | GPU clusters only |
-| `/storage/<importStorage>` | `PVEDatastoreAdmin` | 0 | image import only: PVE wants `Datastore.Allocate` to delete any file that is not a backup. Without it an imported image works, the uploaded file stays on the store, and Test connection warns. The installer adds it with a NAS. It shadows the `/storage` grant on that store, so with minted cluster tokens add `ProxCloudKubeMint` on the same path too |
+| `/storage/<importStorage>` | `PVEDatastoreAdmin` | 0 | image import only: PVE wants `Datastore.Allocate` to delete any file that is not a backup. Without it an imported image works, the uploaded file stays on the store, Test connection warns, and the deletion of a project with such a file waits for the right. The installer adds it with a NAS. It shadows the `/storage` grant on that store, so with minted cluster tokens add `ProxCloudKubeMint` on the same path too |
 | `/storage/<customer ISO storage>` | `PVEDatastoreAdmin` | 0 | [customer ISOs](customer-iso.md#set-up-the-provider) only: the portal uploads, lists and deletes the files. `capmox@pve`, `csi@pve` and `images@pve` hold `NoAccess` there, which caps their tokens too. The installer writes these rows when the site sets `customer_iso.storage`. |
 | `/storage/<ESXi source>` | `PVEDatastoreAdmin` | 0 | [ESXi import](#esxi-import-sources) only: the portal user and token need `Datastore.Allocate` to copy a disk that has no owner in Proxmox. Never grant this on `/storage` itself. |
 

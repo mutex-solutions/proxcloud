@@ -160,14 +160,14 @@ func TestTeardownNamesWhatHoldsItUpAfterTheVMs(t *testing.T) {
 	if err := discs.Insert(ctx, &media.Row{ID: "disc", ServiceID: "pve", ProjectID: "p1", State: media.Ready, Volume: "iso:iso/pc-disc-1.iso", UsedBy: []string{gone.ID}}); err != nil {
 		t.Fatal(err)
 	}
-	lock := ""
+	lock, disc := "", `,"sata4":"iso:iso/pc-disc-1.iso,media=cdrom"`
 	g.mu.Lock()
 	g.answer = func(read string) (string, bool) {
 		if strings.HasPrefix(read, "/cluster/resources?type=vm") {
 			return `{"data":[{"id":"qemu/8","type":"qemu","vmid":8,"node":"pve1","name":"other","pool":"pc-p2","status":"stopped","lock":"` + lock + `"}]}`, true
 		}
 		if strings.HasPrefix(read, "/nodes/pve1/qemu/8/config") {
-			return `{"data":{"name":"other","lock":"` + lock + `"}}`, true
+			return `{"data":{"name":"other","lock":"` + lock + `"` + disc + `}}`, true
 		}
 		return "", false
 	}
@@ -184,11 +184,14 @@ func TestTeardownNamesWhatHoldsItUpAfterTheVMs(t *testing.T) {
 		}
 		return p.Status, p.ProvisionFailures["pve"].Message
 	}
-	if status, why := teardown("clone"); status != project.StatusDeleteInProgress || !strings.Contains(why, "guest 8 on node pve1 is locked (clone)") {
+	if status, why := teardown("backup"); status != project.StatusDeleteInProgress || !strings.Contains(why, "guest 8 on node pve1 has the ISO in its config") {
 		t.Fatalf("status %s, reason %q", status, why)
 	}
-	// The lock of a backup holds nobody up. The file itself cannot be proved here, and that is said too.
-	if status, why := teardown("backup"); status != project.StatusDeleteInProgress || why == "" || strings.Contains(why, "locked") {
+	g.mu.Lock()
+	disc = ""
+	g.mu.Unlock()
+	// The lock of another project's server holds nobody up. The file itself cannot be proved here, and that is said too.
+	if status, why := teardown("clone"); status != project.StatusDeleteInProgress || why == "" || strings.Contains(why, "locked") {
 		t.Fatalf("status %s, reason %q", status, why)
 	}
 	if row, err := discs.Get(ctx, "pve", "p1", "disc"); err != nil || row.HasClaims() {
