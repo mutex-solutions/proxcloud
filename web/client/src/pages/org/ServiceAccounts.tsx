@@ -21,26 +21,28 @@ import { AccountDetails } from "./Workloads"
 
 const accountLink = (pid: string, id: string) => `/p/${pid}/org/members?serviceAccount=${encodeURIComponent(id)}`
 
-// A person can issue tokens for an account somebody else created. Check the token issuer, not the account creator.
+// A person can issue tokens and add workloads for an account somebody else created. Check who did that, not the account creator.
 export function MemberTokens({ projects, sub }: { projects: Project[]; sub: string }) {
   const checks = useQueries({ queries: projects.map(({ id }) => ({
     queryKey: ["service-account-issuer", id, sub],
     queryFn: () => apiFetch<ServiceAccount[]>(`/project/${id}/service-accounts?tokenMadeBy=${encodeURIComponent(sub)}`),
     retry: false, gcTime: 0,
   })) })
-  const links = checks.flatMap((check, i) => check.isError ? [] : (check.data ?? []).filter((a) => !a.disabled).map((a) => (
+  // An account that is off keeps its workloads, and they work again once it is on. Only after a move to another organization does switching on drop them.
+  const links = checks.flatMap((check, i) => check.isError ? [] : (check.data ?? []).filter((a) => a.disabledReason !== "project_moved").map((a) => (
     <li key={a.id}>
       <Link className="text-primary-text underline" to={accountLink(projects[i].id, a.id)}>{projects[i].name}: {a.name}</Link>
+      {a.disabled && " (off; its workloads work again when it is switched on)"}
     </li>
   )))
   return (
     <div className="grid gap-2 text-sm wrap-anywhere empty:hidden" aria-live="polite">
-      {checks.some((q) => q.isPending) && <p>Checking service account tokens…</p>}
+      {checks.some((q) => q.isPending) && <p>Checking service accounts…</p>}
       {checks.map(({ error }, i) => error && !(error instanceof ApiError && error.status === 404) && (
         <p key={projects[i].id} role="alert" className="text-destructive-text">Could not check service accounts in {projects[i].name}: {error.message}</p>
       ))}
       {links.length > 0 && <>
-        <p>This member has seen tokens that will keep working after removal. Replace or revoke them on these service accounts:</p>
+        <p>This member has seen tokens of these service accounts or added workloads to them. Removing the member leaves both in place. Replace or revoke the tokens, and check the workloads:</p>
         <ul>{links}</ul>
       </>}
     </div>

@@ -605,6 +605,22 @@ func TestWorkloadRules(t *testing.T) {
 	f.want("limited", "POST", f.path(reader)+"/workloads", good, 200)
 	f.want("owner", "POST", f.path(reader)+"/workloads", good, 409)
 	f.want("owner", "POST", f.path(manager)+"/workloads", good, 200)
+	// The check before a member is removed names the accounts where they added a workload, and no other.
+	madeBy := func(sub, want string) {
+		t.Helper()
+		code, body := f.do("owner", "GET", "/project/"+f.p.ID+"/service-accounts?tokenMadeBy="+sub, "")
+		var out struct{ Data []struct{ ID string } }
+		if code != 200 || json.Unmarshal([]byte(body), &out) != nil {
+			t.Fatalf("accounts of %s: %d %s", sub, code, body)
+		}
+		if want == "" && len(out.Data) == 0 || len(out.Data) == 1 && out.Data[0].ID == want {
+			return
+		}
+		t.Errorf("accounts where %s added a workload: %s, want %q", sub, body, want)
+	}
+	madeBy("limited", reader)
+	madeBy("owner", manager)
+	madeBy("member", "")
 	if n := f.count("auditEvent", pgdoc.M{"resourceType": "WORKLOAD_RULE", "action": audit.ActionCreate}); n != 2 {
 		t.Errorf("%d events of two rules", n)
 	}
@@ -621,6 +637,10 @@ func TestWorkloadRules(t *testing.T) {
 		t.Fatalf("rules with the switch off: %+v", rules)
 	}
 	f.want("owner", "DELETE", f.path(manager)+"/workloads/"+rules[0].ID, "", 200)
+	madeBy("owner", reader) // the other 19 rules
+	f.want("owner", "PATCH", f.path(reader), `{"disabled":true}`, 200)
+	madeBy("limited", reader) // the rule works again when the account is switched on
+	f.want("owner", "PATCH", f.path(reader), `{"disabled":false}`, 200)
 	restore := unreadable(t, f.db, "platformConfiguration")
 	f.want("owner", "POST", f.path(reader)+"/workloads", good, 503)
 	restore()

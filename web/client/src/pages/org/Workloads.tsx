@@ -178,14 +178,14 @@ export function AccountDetails({ pid, account, creators }: { pid: string; accoun
       </TabsList>
       <TabsContent value="tokens">{tokens}</TabsContent>
       <TabsContent value="workloads" className="min-w-0">
-        <Workloads pid={pid} account={account} enabled={access.workloadIdentity} rules={rules} />
+        <Workloads pid={pid} account={account} creators={creators} enabled={access.workloadIdentity} rules={rules} />
       </TabsContent>
     </Tabs>
   )
 }
 
-function Workloads({ pid, account, enabled, rules }: {
-  pid: string; account: ServiceAccount; enabled: boolean; rules: ReturnType<typeof useWorkloadRules>
+function Workloads({ pid, account, creators, enabled, rules }: {
+  pid: string; account: ServiceAccount; creators: Map<string, string>; enabled: boolean; rules: ReturnType<typeof useWorkloadRules>
 }) {
   const [adding, setAdding] = useState(false)
   const [setup, setSetup] = useState<WorkloadRule | null>(null)
@@ -205,6 +205,9 @@ function Workloads({ pid, account, enabled, rules }: {
         <p className="text-muted-foreground">{rule.kind === "kubernetes" ? "Kubernetes pod" : "GitHub Actions"}</p>
       </div>
     ) },
+    { accessorKey: "madeBy", header: "Created by", cell: ({ row: { original: rule } }) => (
+      <span className="wrap-anywhere">{creators.get(rule.madeBy) ?? rule.madeBy}</span>
+    ) },
     { accessorKey: "lastUsedAt", header: "Last used", cell: ({ row: { original: rule } }) => rule.lastUsedAt
       ? <time dateTime={rule.lastUsedAt}>{fmtDateTime(rule.lastUsedAt)}</time> : "Never" },
     { accessorKey: "lastRefusal", header: "Last refusal", cell: ({ row: { original: rule } }) => rule.lastRefusal ? (
@@ -219,7 +222,7 @@ function Workloads({ pid, account, enabled, rules }: {
         <Button size="sm" variant="ghost" onClick={() => setTarget(rule)} aria-label={`Remove ${identity(rule)}`}>Remove</Button>
       </div>
     ) },
-  ], [])
+  ], [creators])
   const full = account.level === "full"
   return (
     <>

@@ -19852,14 +19852,14 @@
     "operationId": "getProjectByIdServiceAccounts",
     "tags": ["project"],
     "summary": "List service accounts",
-    "description": "Requires a signed-in customer session and iam:manage in this project. Removing a member does not stop service account credentials they issued. Use tokenMadeBy to find accounts whose credentials may need to be replaced.",
+    "description": "Requires a signed-in customer session and iam:manage in this project. Removing a member does not stop service account credentials they issued or workloads they added. Use tokenMadeBy to find accounts whose credentials or workloads may need to be replaced or removed.",
     "parameters": [
      {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
      {
       "name": "tokenMadeBy",
       "in": "query",
       "schema": {"type": "string"},
-      "description": "Only accounts with an unexpired access token, unexpired registry token, or sandbox key issued by this member (subject ID)."
+      "description": "Only accounts with an unexpired access token, unexpired registry token, or sandbox key issued by this member (subject ID), or with a workload they added. Includes disabled accounts, whose workloads work again when the account is enabled."
      }
     ],
     "responses": {

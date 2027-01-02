@@ -110,8 +110,11 @@ test("a failed check does not block removal or leave a previous member’s links
   const remove = async (email: string) => {
     const actions = button(page, `Actions for ${email}`)
     await expect(actions).toHaveCount(2)
-    await actions.last().click()
-    await page.getByRole("menuitem", { name: "Remove" }).click()
+    // A role that is still being saved closes the menu once.
+    await expect(async () => {
+      await actions.last().click({ timeout: 2_000 })
+      await page.getByRole("menuitem", { name: "Remove" }).click({ timeout: 2_000 })
+    }).toPass()
   }
   // An owner of the project is made a member before they can be removed.
   await page.getByLabel("Project role for dev@example.com").click()

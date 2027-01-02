@@ -498,7 +498,7 @@ Use a signed-in session with `iam:manage` in the project. Under `/api/v1/project
 | Method and suffix | Result in `data` |
 |---|---|
 | `POST` | Create an account with `name` and `level` (`read`, `manage` or `full`). You must hold that level. `metrics` is only a token level. No secret is issued. |
-| `GET` | List accounts. Before removing a member, use `?tokenMadeBy={sub}` to find accounts with unexpired access tokens, unexpired registry tokens, or sandbox keys that member issued. |
+| `GET` | List accounts. Before removing a member, use `?tokenMadeBy={sub}` to find accounts with unexpired access tokens, unexpired registry tokens, or sandbox keys that member issued, or workloads they added. Accounts that are switched off are included: their workloads work again when the account is enabled. |
 | `PATCH /{accountId}` | Set `disabled` to `true` or `false`. Disabling revokes all credentials. Enabling requires the account's level and does not restore credentials. |
 | `DELETE /{accountId}` | Delete the account and revoke all its credentials. |
 
