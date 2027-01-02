@@ -970,7 +970,7 @@ func (h *Handler) finishServerJob(ctx context.Context, jobs *durablejobs.Store, 
 	}); err != nil {
 		return err
 	}
-	h.pveSyncVolumes(ctx, es, proj)
+	h.pveSyncVolumes(ctx, es, proj, cr.ExternalID)
 	made := *cr
 	if row != nil {
 		made.ID = row.ID

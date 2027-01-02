@@ -294,7 +294,7 @@ func TestFencedEntrypointsRefusePending(t *testing.T) {
 	for name, run := range map[string]func(*Service) error{
 		"new holder": func(s *Service) error { _, e := s.newHolder(context.Background(), "p1", "pve1", tagHolder); return e },
 		"create": func(s *Service) error {
-			_, e := s.CreateDetachedVolume(context.Background(), "p1", "pve1", "nas", 1, 0)
+			_, _, e := s.CreateDetachedVolume(context.Background(), "p1", "pve1", "nas", 1, 0)
 			return e
 		},
 		"add":    func(s *Service) error { _, e := s.AddVolume(context.Background(), "p1", "101", 1, "nas", 0); return e },

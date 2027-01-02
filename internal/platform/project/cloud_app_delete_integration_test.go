@@ -213,11 +213,6 @@ func (x *appDeleteFixture) install(name string, noted bool) *testApp {
 	if app.uuid == "" {
 		x.t.Fatal("the create left no uuid in its row")
 	}
-	// The row that the create's look at the disks leaves (pveSyncVolumes); the fake has no inventory that it would believe.
-	vmid, _ := strconv.Atoi(app.vmid)
-	_, err = x.h.cloud.Insert(x.ctx, &cloud.CloudResource{ProjectID: "p1", ServiceID: "svc", ExternalID: "local:vm-" + app.vmid + "-disk-0", Type: cloud.TypeVolume,
-		CreatedAt: app.server.CreatedAt, Data: map[string]any{"volume": map[string]any{"vmid": vmid, "pveUUID": app.uuid, "size": 10}}})
-	x.must(err)
 	app.public, err = x.h.publicIPs.Allocate(allocateFor(x.ctx, app.server.ID), "svc", "p1", app.vmid, publicNIC, x.es.PVENetworkConfig().PublicNetworks[0])
 	x.must(err)
 	x.dns("p1", "app/"+app.id, name+".example.org", app.public.IP)
@@ -234,6 +229,7 @@ func (x *appDeleteFixture) install(name string, noted bool) *testApp {
 		x.must(x.h.appSave(x.ctx, app.row, a))
 	}
 	x.wantCount("installed", "pvePublicIp", pgdoc.M{"rowId": app.server.ID}, 2)
+	// The create's look at the disks left the row of the server's own (pveSyncVolumes).
 	x.wantCount("installed", "cloudResource", pgdoc.M{"type": cloud.TypeVolume, "data.volume.pveUUID": app.uuid}, 1)
 	return app
 }

@@ -463,6 +463,8 @@ func TestCloudDeleteIfNoBackups(t *testing.T) {
 					}
 					w.WriteHeader(http.StatusBadRequest)
 					fmt.Fprint(w, `{"errors":{"vmid":"VM 101 already exists"}}`)
+				case "GET " + holderPath + "/status/current":
+					fmt.Fprint(w, `{"data":{"status":"stopped","name":"holder","tags":"pc-holder"}}`)
 				case "GET " + p8VMPath + "/status/current":
 					status := "running"
 					if stopped {

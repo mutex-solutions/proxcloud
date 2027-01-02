@@ -3,7 +3,6 @@
 package integration
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -87,8 +86,8 @@ func assertVolumeRouterBuilding(t *testing.T, w *httptest.ResponseRecorder, f *r
 }
 
 // #697: a new disk's provider ID can reuse an old ID held by another project.
-// The physical create succeeds, but its inline refresh must never adopt, label,
-// expose or archive that other project's row.
+// The disk is made, but its inline refresh must never adopt, label, expose or archive that other project's row, and
+// without a row of its own the create is no success.
 func TestVolumeRouterCreatePreservesForeignRowHoldingDiskID(t *testing.T) {
 	const disk = "local-zfs:vm-101-disk-1"
 	f := &rowsPVE{}
@@ -110,21 +109,9 @@ func TestVolumeRouterCreatePreservesForeignRowHoldingDiskID(t *testing.T) {
 		t.Fatal("fixture did not create the target server row")
 	}
 	w := post("/cloud", `{"type":"VOLUME","data":{"serverId":"`+ids["101"]+`","sizeGiB":5,"name":"my-volume"}}`)
-	if w.Code != http.StatusOK {
-		t.Fatalf("create: %d %s; want a successful disk creation receipt", w.Code, w.Body)
-	}
-	var answer struct {
-		Data cloud.CloudResource `json:"data"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil {
-		t.Fatal(err)
-	}
-	row := answer.Data
-	vol, _ := row.Data["volume"].(map[string]any)
-	if row.ID != "" || row.UID != "" || row.VolumeBillingID != "" || row.ProjectID != "p1" || row.ServiceID != "svc" || row.Type != cloud.TypeVolume ||
-		(row.ExternalID != "" && row.ExternalID != disk) || vol["name"] != "my-volume" || asFloat(vol["size"]) != 5 || vol["status"] != "in-use" ||
-		asFloat(vol["vmid"]) != 101 || vol["slot"] != "scsi1" || strings.Contains(w.Body.String(), "foreign-volume") || strings.Contains(w.Body.String(), foreign.ID) {
-		t.Fatalf("unexpected fallback receipt or foreign row data leaked: %s", w.Body)
+	if w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), "Do not create it again") ||
+		strings.Contains(w.Body.String(), "foreign-volume") || strings.Contains(w.Body.String(), foreign.ID) {
+		t.Fatalf("create: %d %s; want a 502 that says the disk exists, without the foreign row's data", w.Code, w.Body)
 	}
 	if after := volumeRouterRow(t, repo, foreign.ID); !reflect.DeepEqual(after, before) {
 		t.Fatalf("create changed the foreign volume row: before %+v, after %+v", before, after)

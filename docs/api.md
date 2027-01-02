@@ -1037,6 +1037,12 @@ segment. Use a random UUID, never a secret: intermediaries may log URLs. The res
 with `data.state` and, when known, `resourceId`, `serviceId`, `type` and the original `externalId` inside `data`.
 This read does not call the provider, return row contents or expose account keypairs.
 
+**Proxmox volumes.** A `VOLUME` create answers `200` with the volume's `id`, also while other servers of the project are
+being created, renamed or deleted. A `502` that says the volume was created means that its disk exists and could not be
+recorded yet: do not create it again. It appears in the list of volumes with the next sync, under a name made from its
+server or disk. The lookup above then answers `UNCERTAIN`, with the disk's `externalId` when it is known. A server that is locked by
+another operation gets no new volume (`409`): nothing was made, and the key is free again.
+
 **Proxmox SSH keys.** `POST /api/v1/project/{id}/cloud` with `type: KEYPAIR` creates an account key.
 A new create with a name already used by the account returns `409`, even when the original key lives at another
 location. It does not replace the stored public key. To introduce a replacement, create it under a new name.
@@ -2011,7 +2017,7 @@ name it was given. It gets a new resource id, as it always did before, and is
 named after its disk (`vm-<vmid>-disk-N`, where `<vmid>` is the VM that holds
 the project's detached volumes on that node, not the deleted server), when its
 row cannot follow the disk: for example a type change or an attach of that
-volume is under way, or the project's disks cannot be listed after the delete.
+volume is under way, or that VM cannot be read after the delete.
 A data volume that a snapshot of the server names cannot be kept this way: the delete answers `409`
 and asks to delete the snapshots first, with the server unchanged.
 `?deleteVolumes=true` destroys the data volumes with the server. If a volume

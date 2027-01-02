@@ -29,6 +29,11 @@ including legacy rows that have not learned UUID yet. Template flags, when prese
 must be numeric0 or1 before any SERVER/IMAGE classification decision. Legacy SERVER rows learn UUID
 from a full strict mapping before sampled enrichment can be carried forward.
 
+The proof is for reconciliation, which archives rows. After its own change the portal also adds and updates the volume
+rows of the one VM it changed, from a read of that VM alone: the VM has to be in the project's pool, readable and not
+locked by an operation that changes its disks. Such a write never archives a row, and the state of other VMs does not
+matter to it.
+
 ## A VM that cannot be asked
 
 "A malformed or missing guest-agent result is unknown" is about a VM that runs: its agent was asked and did not give
