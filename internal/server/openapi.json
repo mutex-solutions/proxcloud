@@ -16326,7 +16326,8 @@
     "responses": {
      "200": {"description": "Accepted immediately, or the existing pair. An incoming request is not accepted by asking in reverse.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NetworkPeeringResult"}}}},
      "202": {"description": "Waiting for up to seven days. This does not confirm whether the other project or network exists.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NetworkPeeringResult"}}}},
-     "409": {"$ref": "#/components/responses/Error", "description": "The pair is closing, a limit was reached, or a check failed. Immediate acceptance requires confirmation that no existing firewall rule connects the networks."},
+     "409": {"$ref": "#/components/responses/Error", "description": "The pair is closing, a limit was reached, or a check failed. Immediate acceptance is refused if a firewall rule connects the networks or references a missing firewall group, or if a potentially matching rule has an unresolved address."},
+     "503": {"$ref": "#/components/responses/Error", "description": "A required location or firewall read failed. Try again in a moment."},
      "401": {"$ref": "#/components/responses/Unauthorized"}, "default": {"$ref": "#/components/responses/Error"}
     }
    }
@@ -16363,7 +16364,8 @@
     }}}},
     "responses": {
      "200": {"description": "Accepted. The status remains connecting until the rules are confirmed.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NetworkPeeringResult"}}}},
-     "409": {"$ref": "#/components/responses/Error", "description": "The request expired, the networks changed, or a check failed. Each location must confirm that no existing firewall rule connects the networks."},
+     "409": {"$ref": "#/components/responses/Error", "description": "The request expired, the networks changed, or a check failed. Acceptance is refused if a firewall rule connects the networks, references a missing firewall group, or has an unresolved address that might connect the pair."},
+     "503": {"$ref": "#/components/responses/Error", "description": "A required location or firewall read failed. Try again in a moment."},
      "401": {"$ref": "#/components/responses/Unauthorized"}, "default": {"$ref": "#/components/responses/Error"}
     }
    }

@@ -7,8 +7,13 @@ package platformlife
 import (
 	"cmp"
 	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"net"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -33,11 +38,35 @@ type cpuUsage struct {
 	unread    string
 }
 
+// CPU read errors are shown to operators, but an upstream response or URL can contain credentials.
+func cpuReadReason(err error) string {
+	var api *pve.APIError
+	var cert *tls.CertificateVerificationError
+	var network net.Error
+	var syntax *json.SyntaxError
+	var shape *json.UnmarshalTypeError
+	switch {
+	case errors.As(err, &api):
+		return strings.TrimSpace(fmt.Sprintf("Proxmox returned HTTP %d %s", api.Status, http.StatusText(api.Status)))
+	case errors.As(err, &cert):
+		return "Proxmox TLS certificate verification failed"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network) && network.Timeout():
+		return "Proxmox did not answer in time"
+	case errors.Is(err, context.Canceled):
+		return "the read was canceled"
+	case errors.As(err, &syntax), errors.As(err, &shape):
+		return "Proxmox returned an invalid response"
+	default:
+		return "the connection to Proxmox failed"
+	}
+}
+
 // Read both groups from one inventory with the CAPI token's VM.Audit. The upgrade plan needs only kamaji.
 func readMachineCPU(ctx context.Context, capi *pve.Client, in *Installation, includeControlPlane bool) (kamaji, cp cpuUsage) {
 	vms, err := capi.ClusterResources(ctx, "vm")
 	if err != nil {
-		kamaji.unread, cp.unread = "the VM list", "the VM list"
+		kamaji.unread = "the VM list (" + cpuReadReason(err) + ")"
+		cp.unread = kamaji.unread
 		return kamaji, cp
 	}
 	for _, vm := range vms {
@@ -52,7 +81,7 @@ func readMachineCPU(ctx context.Context, capi *pve.Client, in *Installation, inc
 		}
 		use, minutes, err := capi.VMCPULastHour(ctx, vm.Node, vm.VMID)
 		if err != nil {
-			group.unread = fmt.Sprintf("the CPU history of VM %d on %s", vm.VMID, vm.Node)
+			group.unread = fmt.Sprintf("the CPU history of VM %d on %s (%s)", vm.VMID, vm.Node, cpuReadReason(err))
 			continue // a missing reading must not hide another busy machine
 		}
 		if minutes < cpuMinutes {

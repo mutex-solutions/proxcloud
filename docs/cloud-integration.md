@@ -1507,8 +1507,13 @@ deleted and ended. To remove it, run `systemctl disable --now proxcloud-snat-cle
 Before accepting a peering, the portal checks that it can later close the connection. At each location it looks for
 an enabled `FORWARD ACCEPT` between the two networks in either direction, including rules in firewall groups.
 Even a rule for ICMP alone counts, regardless of earlier `DROP` rules. The portal resolves datacenter aliases and
-IP sets. If it cannot read an address, it still rules out a match when the other address is outside both networks.
-Otherwise a matching or unreadable rule prevents acceptance (`409`). This check is separate from the node script above.
+IP sets. If it cannot resolve an address, it still rules out a match when the other address is outside both networks.
+Otherwise a matching rule or an unresolved address prevents acceptance (`409`), as does a reference to a missing
+firewall group. If required firewall data could not be read from Proxmox, the request returns `503`; retry after a
+moment. The provider card checks firewall enforcement, not separation of a particular pair. For an acceptance
+refusal, check the API log on the replica that handled the request. The log gives the provider service ID and,
+when known, the zero-based rule position in **Datacenter → Firewall**. It does not include rule contents.
+This check is separate from the node script above.
 
 The same check runs after the portal removes its own rule. If a connection stays **Closing**, look under
 **Network connections between projects and locations** on the provider page. The message identifies the location
@@ -1540,6 +1545,12 @@ Trên thẻ **Network connections between projects and locations** của nhà cu
 kết nối ngang hàng đã lưu. Nhà cung cấp đang tắt không tiếp nhận yêu cầu kết nối mới, kể cả khi công tắc đã lưu ở trạng
 thái bật. Hãy bật nhà cung cấp trước khi bật kết nối ngang hàng. Bạn vẫn có thể tắt tính năng hoặc yêu cầu kết thúc các
 kết nối khi nhà cung cấp đang tắt.
+
+Thẻ kiểm tra việc thực thi tường lửa, không kiểm tra riêng từng cặp mạng. Khi chấp nhận kết nối, mã `409` có thể
+cho biết một quy tắc tường lửa đã nối hai mạng, tham chiếu đến nhóm tường lửa không còn tồn tại, hoặc dùng địa chỉ
+không phân giải được. Hãy kiểm tra nhật ký API của bản sao đã xử lý yêu cầu: nhật ký ghi mã dịch vụ của nhà cung cấp
+và vị trí quy tắc trong **Datacenter → Firewall** (đếm từ 0) nếu xác định được, nhưng không ghi nội dung quy tắc.
+Nếu không đọc được dữ liệu tường lửa cần thiết, API trả về `503`; hãy đợi một lát rồi thử lại.
 
 Nếu thẻ báo đã lưu thay đổi nhưng không thể làm mới trạng thái đường hầm, hãy đọc lại trạng thái thay vì gửi lại thay đổi.
 Trước khi quay về phiên bản cũ hơn, hãy kết thúc các kết nối ở mọi địa điểm và đợi từng thẻ xác nhận **Drained** sau khi

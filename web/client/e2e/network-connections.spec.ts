@@ -95,6 +95,19 @@ test("changed ranges require a second explicit acceptance", async ({ page }) => 
   await expect(page.getByRole("heading", { name: "Connections", exact: true })).toBeFocused()
 })
 
+test("firewall refusal does not ask to confirm the ranges again", async ({ page }) => {
+  const message = "Cannot confirm that the firewall can end the connection. Ask your provider to check the firewall rules"
+  await page.addInitScript(({ path, message }) => Object.assign(globalThis, {
+    __mockFail: (call: string) => call === `POST ${path}` ? 409 : undefined,
+    __mockFailMessage: message,
+  }), { path: `${api}/${incoming.id}/accept`, message })
+  await openConnections(page, { items: [incoming] })
+  await page.getByRole("button", { name: "Accept", exact: true }).click()
+  const dialog = page.getByRole("dialog", { name: "Accept connection" })
+  await dialog.getByRole("button", { name: "Accept", exact: true }).click()
+  await expect(dialog.getByRole("alert")).toHaveText(message)
+})
+
 test("reject an incoming request", async ({ page }) => {
   await openConnections(page, { items: [incoming] })
   await page.getByRole("button", { name: "Reject", exact: true }).click()

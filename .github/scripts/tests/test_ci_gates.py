@@ -76,6 +76,14 @@ class GateWiringTests(unittest.TestCase):
                 ok, _ = ci.gate({"changes": changes, "mail-guest": {"result": result}})
                 self.assertEqual(ok, result == "success" or (result == "skipped" and not selected), (path, result))
 
+    def test_network_drills_run_their_self_tests_without_a_lab(self):
+        steps = workflow("test.yml")["jobs"]["installer"]["steps"]
+        for drill in ("peering-drill", "reverse-dns-drill"):
+            with self.subTest(drill=drill):
+                self.assertEqual(ci.classify([f"test/{drill}/drill.py"])["installer"], "true")
+                self.assertIn(f"python3 -m unittest discover -s test/{drill} -p 'test_*.py' -v",
+                              [step.get("run") for step in steps if "if" not in step])
+
     def test_a_lint_warning_in_a_console_fails_its_job(self):
         steps = [step.get("run") for step in workflow("test.yml")["jobs"]["spa-smoke"]["steps"]]
         self.assertIn("npm run lint", steps)

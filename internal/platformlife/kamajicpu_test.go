@@ -26,7 +26,7 @@ func TestKamajiCPU(t *testing.T) {
 		"half":                {hour(60, "0.5"), CheckOK, spare},
 		"time to spare":       {hour(60, "0.2"), CheckOK, fmt.Sprintf(short, "20%")},
 		"new":                 {hour(29, "0.9"), "", ""},
-		"cannot be read":      {"!", CheckWarn, "is not known"},
+		"cannot be read":      {"!", CheckWarn, "CPU history of VM 101 on pve1 (Proxmox returned HTTP 403 Forbidden)"},
 		"no figure at all":    {"[]", "", ""},
 		"figures of 30 lines": {hour(30, "0.51"), CheckWarn, fmt.Sprintf(short, "51%")},
 	} {
@@ -77,6 +77,22 @@ func TestKamajiCPU(t *testing.T) {
 				t.Errorf("blocked: %q", plan.Upgrade.Blocking)
 			}
 		})
+	}
+}
+
+func TestCPUChecksReportInventoryFailureWithoutUpstreamDetails(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprint(w, `{"errors":{"token":"upstream-secret"}}`)
+	}))
+	defer srv.Close()
+	capi := (&preflightPVE{}).client(t, srv.URL, pve.CAPITokenID)
+	rows := checkMap(cpuChecks(t.Context(), capi, validInstallation(t)))
+	for _, id := range []string{"kamaji-cpu", "control-plane-cpu"} {
+		row := rows[id]
+		if row.Status != CheckWarn || !strings.Contains(row.Message, "VM list (Proxmox returned HTTP 401 Unauthorized)") || strings.Contains(row.Message, "upstream-secret") {
+			t.Errorf("%s: %+v", id, row)
+		}
 	}
 }
 

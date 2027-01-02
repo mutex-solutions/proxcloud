@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"slices"
@@ -94,7 +95,7 @@ func (b *bench) hostStopped(reason string) {
 type unreadableFleet struct{}
 
 func (unreadableFleet) Read(context.Context) ([]metal.Member, error) {
-	return nil, errors.New("cannot read members")
+	return nil, fmt.Errorf("%w: cannot read members", metal.ErrUnread)
 }
 
 func TestHostApprovalRefusals(t *testing.T) {
@@ -237,6 +238,32 @@ func TestHostMemberBeforeInstallerBoot(t *testing.T) {
 		if strings.HasPrefix(call, "power ") || strings.HasPrefix(call, "boot ") {
 			t.Fatalf("changed power or boot device after a member claimed the disk: %v", b.engine.calls)
 		}
+	}
+}
+
+func TestHostInstallRetriesUnreadMembers(t *testing.T) {
+	b, in, log := hostInstallBench(t)
+	approved := b.approve(in)
+	fleet := b.runner.Fleet
+	for _, step := range []string{"host_install_insert", "host_install_boot"} {
+		b.until(step)
+		b.engine.calls = nil
+		log.Reset()
+		b.runner.Fleet = unreadableFleet{}
+		b.hostStep()
+		h := readHost(t, b)
+		if h.State != metal.HostInstalling || h.Step != step || h.WaitingFor == "" || h.ApprovedAt == nil || !h.ApprovedAt.Equal(*approved.ApprovedAt) || h.Found == nil || h.Found.Check != in.Check {
+			t.Fatalf("approval or step was lost during an unread member check: %+v", h)
+		}
+		if !strings.Contains(log.String(), "cannot read members") {
+			t.Fatal("the retry did not log why the inventory was unreadable")
+		}
+		b.noInstall()
+		b.runner.Fleet = fleet
+	}
+	b.until("host_install_run")
+	if b.engine.boots != 1 {
+		t.Fatalf("installer boots after recovery: %d", b.engine.boots)
 	}
 }
 

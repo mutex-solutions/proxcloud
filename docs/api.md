@@ -781,8 +781,10 @@ Two networks of one project at one location already reach each other, except a n
   project or when a signed-in browser user can manage both projects. Across projects, personal and project tokens
   always require a separate acceptance. An existing pair returns `200` without accepting an incoming request, also while another network change is being applied.
   A closing pair or a limit of 10 live connections or 20 outstanding requests per network returns `409`.
-  Both immediate acceptance and `POST /{peeringId}/accept` return `409` if either location cannot verify
-  that no existing firewall rule connects the two networks. Ask the operator to check the datacenter firewall.
+  Both immediate acceptance and `POST /{peeringId}/accept` return `409` if an existing datacenter firewall rule
+  connects the networks or references a missing firewall group, or if a rule that might connect the pair uses an
+  address that cannot be resolved. Ask the operator to check the datacenter firewall. A failed firewall read returns
+  `503`; retry after a moment. Diagnostic details are in the API log, not the response.
 - `GET` returns `data.items` and `data.canManage`, which reports whether the caller has the project's cloud resource
   manage permission. Filter with `?networkId=net-b`. Each item includes `id`, `status`, `direction`
   (`incoming` or `outgoing`), `local`, `peer`, `createdAt`, and, where applicable, `sameLocation` and `expiresAt`.

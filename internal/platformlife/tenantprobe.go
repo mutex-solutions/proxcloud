@@ -367,9 +367,19 @@ func (x *TenantProber) Run(ctx context.Context, p *TenantProbe) {
 		if errors.Is(err, context.DeadlineExceeded) {
 			p.Message = fmt.Sprintf("The test did not finish in %s (last step: %s), so nothing is known about the path: %s", x.Deadline, step, clip(err.Error()))
 		}
-		var collision *probeZoneCollision
-		if x.hideErrorDetails && !errors.As(err, &collision) {
-			p.Message = fmt.Sprintf("The test could not finish (last step: %s). Check the node and try again.", step)
+		if x.hideErrorDetails {
+			var collision *probeZoneCollision
+			var paused *pve.ApplyRefused
+			switch {
+			case errors.As(err, &collision):
+				p.Message = collision.Error()
+			case errors.As(err, &paused):
+				p.Message = paused.Error()
+			case errors.Is(err, errProbeSDNBusy):
+				p.Message = errProbeSDNBusy.Error()
+			default:
+				p.Message = fmt.Sprintf("The test could not finish (last step: %s). Check the node and try again.", step)
+			}
 		}
 	} else {
 		p.State, p.Message = x.Verdict(p)
@@ -447,7 +457,7 @@ func (x *TenantProber) locked(ctx context.Context, fn func(context.Context) erro
 		return err
 	}
 	if !ok {
-		return errors.New("another network change is being applied on this site; try again in a moment")
+		return errProbeSDNBusy
 	}
 	defer release()
 	if err := x.Portal.BeforeApply(ctx); err != nil {
@@ -455,6 +465,8 @@ func (x *TenantProber) locked(ctx context.Context, fn func(context.Context) erro
 	}
 	return fn(ctx)
 }
+
+var errProbeSDNBusy = errors.New("another network change is being applied on this site; try again in a moment")
 
 type probeZoneCollision struct{ id string }
 

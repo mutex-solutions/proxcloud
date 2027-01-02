@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/netip"
 	"slices"
 	"strings"
@@ -162,6 +163,9 @@ func (c *Client) PeerMismatch(ctx context.Context, g PeerGrant) (string, error) 
 	return "", nil
 }
 
+// ErrFirewallRead means Proxmox did not return data needed to check the cluster firewall.
+var ErrFirewallRead = errors.New("could not read the cluster firewall")
+
 // errNoRuleList: Proxmox answered without a rule list. No rule is an empty list.
 var errNoRuleList = errors.New("pve: no cluster firewall rule list returned")
 
@@ -245,30 +249,34 @@ func (s *Service) joiningRule(ctx context.Context, a, b []string) (*FirewallRule
 	}
 	rules, err := s.listedRules(ctx)
 	if err != nil {
-		return nil, errors.New("could not read back the cluster firewall rules")
+		return nil, fmt.Errorf("%w: rule list", ErrFirewallRead)
 	}
-	aliases := sync.OnceValue(func() map[string]string {
+	aliases := sync.OnceValues(func() (map[string]string, error) {
 		var rows []struct{ Name, CIDR string }
-		if s.C.get(ctx, "/cluster/firewall/aliases", nil, &rows) != nil {
-			return nil
+		if err := s.C.get(ctx, "/cluster/firewall/aliases", nil, &rows); err != nil || rows == nil {
+			return nil, fmt.Errorf("%w: alias list", ErrFirewallRead)
 		}
 		out := make(map[string]string, len(rows))
 		for _, row := range rows {
 			name := strings.ToLower(row.Name)
 			if _, duplicate := out[name]; duplicate {
-				return nil
+				return nil, errors.New("duplicate firewall alias")
 			}
 			out[name] = strings.TrimSpace(row.CIDR)
 		}
-		return out
+		return out, nil
 	})
-	var unread error
+	var unread, unresolved error
 	for _, r := range rules {
 		checks := []FirewallRule{r}
 		if r.Enable != 0 && r.Type == "group" {
 			checks, err = s.C.ListFirewallRules(ctx, r.Action)
-			if err != nil || checks == nil {
-				unread = fmt.Errorf("could not read the group of datacenter firewall rule at position %d", r.Pos)
+			switch {
+			case missingFirewallObject(err, "no such security group"):
+				unresolved = fmt.Errorf("missing group of datacenter firewall rule at position %d", r.Pos)
+				continue
+			case err != nil || checks == nil:
+				unread = fmt.Errorf("%w: group of datacenter firewall rule at position %d", ErrFirewallRead, r.Pos)
 				continue
 			}
 		}
@@ -288,7 +296,14 @@ func (s *Service) joiningRule(ctx context.Context, a, b []string) (*FirewallRule
 				continue
 			}
 			if srcErr != nil || dstErr != nil {
-				unread = fmt.Errorf("could not resolve the addresses of datacenter firewall rule at position %d", r.Pos)
+				switch {
+				case errors.Is(srcErr, ErrFirewallRead):
+					unread = fmt.Errorf("datacenter firewall rule at position %d: %w", r.Pos, srcErr)
+				case errors.Is(dstErr, ErrFirewallRead):
+					unread = fmt.Errorf("datacenter firewall rule at position %d: %w", r.Pos, dstErr)
+				default:
+					unresolved = fmt.Errorf("could not resolve the addresses of datacenter firewall rule at position %d", r.Pos)
+				}
 				continue
 			}
 			if srcA && dstB || srcB && dstA {
@@ -296,11 +311,21 @@ func (s *Service) joiningRule(ctx context.Context, a, b []string) (*FirewallRule
 			}
 		}
 	}
+	if unresolved != nil {
+		return nil, unresolved
+	}
 	return nil, unread
 }
 
+// Proxmox can report missing firewall objects as HTTP 500 instead of 404.
+func missingFirewallObject(err error, reason string) bool {
+	var api *APIError
+	return errors.As(err, &api) && (IsNotFound(api) ||
+		api.Status == http.StatusInternalServerError && strings.Contains(strings.ToLower(api.Error()), reason))
+}
+
 // ruleNetworks resolves datacenter aliases in both rules and IP sets, including set exceptions.
-func (c *Client) ruleNetworks(ctx context.Context, list string, aliases func() map[string]string) ([]netip.Prefix, error) {
+func (c *Client) ruleNetworks(ctx context.Context, list string, aliases func() (map[string]string, error)) ([]netip.Prefix, error) {
 	if list == "" {
 		return []netip.Prefix{netip.PrefixFrom(netip.IPv4Unspecified(), 0)}, nil // any
 	}
@@ -311,7 +336,11 @@ func (c *Client) ruleNetworks(ctx context.Context, list string, aliases func() m
 				return nil, errors.New("missing firewall address")
 			}
 			if !strings.Contains(name, ":") && (name[0] < '0' || name[0] > '9') {
-				name = aliases()[strings.TrimPrefix(strings.ToLower(name), "dc/")]
+				rows, err := aliases()
+				if err != nil {
+					return nil, err
+				}
+				name = rows[strings.TrimPrefix(strings.ToLower(name), "dc/")]
 				if _, err := netip.ParseAddr(name); err != nil {
 					if _, err := netip.ParsePrefix(name); err != nil {
 						return nil, errors.New("missing or invalid firewall alias")
@@ -327,11 +356,11 @@ func (c *Client) ruleNetworks(ctx context.Context, list string, aliases func() m
 		names, except := []string{e}, []string(nil)
 		if set, isSet := strings.CutPrefix(strings.TrimSpace(e), "+"); isSet {
 			entries, err := c.ListClusterIPSetEntries(ctx, strings.TrimPrefix(set, "dc/"))
-			if err != nil {
-				return nil, err
+			if missingFirewallObject(err, "no such ipset") {
+				return nil, errors.New("missing firewall IP set")
 			}
-			if entries == nil {
-				return nil, fmt.Errorf("pve: no entry list returned for IP set %s", set)
+			if err != nil || entries == nil {
+				return nil, fmt.Errorf("%w: IP set entries", ErrFirewallRead)
 			}
 			names = nil
 			for _, entry := range entries {

@@ -246,7 +246,8 @@ portal URL, and use the actual project IDs, network IDs and tokens. In this same
 `project-a` sends the request;
 `project-b` accepts it. Read the incoming request from
 `GET /api/v1/project/project-b/network-peerings?networkId=network-b` to get `PEERING_ID` and review both sets
-of CIDRs before sending the second command. A `409` on acceptance means the request can't be accepted as sent.
+of CIDRs before sending the second command. If acceptance returns `409`, follow the response message: for a firewall
+conflict, ask your provider to check the rules. If the location could not be read (`503`), retry after a moment.
 
 ```sh
 curl --fail-with-body "$PORTAL_URL/api/v1/project/project-a/network-peerings" \
