@@ -556,6 +556,27 @@ func (r *SeedArtifactRepo) ForSeed(ctx context.Context, service, seedID string) 
 	return out, err
 }
 
+// Returned says whether the seed CD in cfg, which is not the current one, is an older CD of the same seed, as after a restore
+// or a rollback, and of which instance. "" = not known: a CD from before the journal, when current proves that the seed is
+// this VM's.
+func (r *SeedArtifactRepo) Returned(ctx context.Context, service, seedID, current string, cfg VMConfig) (instance string, ours bool, err error) {
+	volume, uuid := cfg.SeedCDVolume(), vmConfigUUID(cfg)
+	if volume == "" {
+		return "", false, nil
+	}
+	rows, err := r.ForSeed(ctx, service, seedID)
+	if err != nil {
+		return "", false, err
+	}
+	for _, a := range rows {
+		if a.Volume == volume {
+			return a.InstanceID, a.VMUUID == "" || strings.EqualFold(a.VMUUID, uuid), nil
+		}
+		ours = ours || a.Volume == current && uuid != "" && strings.EqualFold(a.VMUUID, uuid)
+	}
+	return "", ours && legacySeedVolumeRE.MatchString(volume), nil
+}
+
 // SeedCleanupReport is an operator-facing, secret-free read of durable cleanup
 // status. Attached files are separate: they still hold the live seed by design.
 func (r *SeedArtifactRepo) Report(ctx context.Context, service string) (map[string]any, error) {

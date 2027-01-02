@@ -68,6 +68,17 @@ func TestGuestAddresses(t *testing.T) {
 	if has, err := s.HasGuestAddress(t.Context(), want[1]); err != nil || !has {
 		t.Fatalf("the balancer's address read again: %v %v", has, err)
 	}
+	// An address that the card's filter does not allow is not in use: the config is that of an old snapshot.
+	const filter = "/nodes/n1/qemu/101/firewall/ipset"
+	for entries, in := range map[string]bool{`[{"cidr":"198.51.100.5"}]`: true, `[{"cidr":"198.51.100.7"}]`: false, `[]`: false, "": true} {
+		answers[filter], answers[filter+"/ipfilter-net1"] = `[{"name":"ipfilter-net1"}]`, entries
+		if entries == "" { // a server without such a filter
+			answers[filter] = `[]`
+		}
+		if has, err := s.HasGuestAddress(t.Context(), want[0]); err != nil || has != in {
+			t.Fatalf("with the filter %q: %v %v, want %v", entries, has, err, in)
+		}
+	}
 	other := want[0]
 	other.UUID = "replacement"
 	if has, err := s.HasGuestAddress(t.Context(), other); err != nil || has {

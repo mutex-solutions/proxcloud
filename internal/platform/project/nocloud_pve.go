@@ -302,6 +302,9 @@ func (h *Handler) pveWriteSeedLocked(ctx context.Context, ps *pve.Service, es *e
 	if unknown {
 		return fmt.Errorf("an earlier write to this server's start-up CD has no known end; check its pending entry in the seed journal (pveSeedArtifact)")
 	}
+	// A NIC change keeps the instance ID. Retrying it must not replace a
+	// matching CD, but a rebuild needs a new seed even on the same network.
+	reseed, returned := s.readInstanceID != "" && s.InstanceID == s.readInstanceID, false
 	if s.readInstanceID != "" && s.Mode == seedModeISO {
 		// VMIDs are reusable, including within one project. The existing source
 		// must still be positively bound to this VM, not merely found by vmid.
@@ -314,7 +317,17 @@ func (h *Handler) pveWriteSeedLocked(ctx context.Context, ps *pve.Service, es *e
 			}
 		}
 		if s.ISO == "" || !bound {
-			return fmt.Errorf("server seed attachment identity changed; operator reconciliation required")
+			// A restore brings back the CD of its time. The guest's disk is of that instance too, and keeps its ID.
+			instance, ours, err := h.seeds.artifacts.Returned(ctx, es.ID, s.ID, s.ISO, cfg)
+			if err != nil {
+				return err
+			}
+			if !ours {
+				return fmt.Errorf("server seed attachment identity changed; operator reconciliation required")
+			}
+			if returned = true; reseed && instance != "" {
+				s.InstanceID = instance
+			}
 		}
 	}
 	dns, err := ps.C.SeedDNS(ctx, s.Node, cfg)
@@ -324,10 +337,7 @@ func (h *Handler) pveWriteSeedLocked(ctx context.Context, ps *pve.Service, es *e
 	if s.NetworkConfig, err = pve.RenderNetworkConfig(cfg, dns); err != nil {
 		return err
 	}
-	// A NIC change keeps the instance ID. Retrying it must not replace a
-	// matching CD, but a rebuild needs a new seed even on the same network.
-	reseed := s.readInstanceID != "" && s.InstanceID == s.readInstanceID
-	if reseed && s.NetworkConfig == current.NetworkConfig {
+	if reseed && !returned && s.NetworkConfig == current.NetworkConfig {
 		return nil
 	}
 	switch s.Mode {

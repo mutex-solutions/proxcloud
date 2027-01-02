@@ -37,6 +37,10 @@ type Service struct {
 	// RestoreEgress puts the server's outbound policy as it was asked for back on the firewall file a restore wrote, before
 	// the server starts. Nil = not known: tools and tests.
 	RestoreEgress func(ctx context.Context, vm *ClusterResource) error
+	// RestoreAddress holds the addresses that a restore gave a server against the allocations, before the server starts: a
+	// public card whose address is not the server's goes, and a private address of another server is ErrAddressTaken. Nil =
+	// not known: tools and tests.
+	RestoreAddress func(ctx context.Context, vm *ClusterResource) error
 	// StartAgain keeps on the server's row that an action stopped it and has to start it again, nil once that is served
 	// (startagain.go). Nil = not kept: tools and tests.
 	StartAgain func(ctx context.Context, rec *cloud.StartAgain) error

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -141,9 +142,25 @@ func (s *Service) StartStopped(ctx context.Context, projectID, externalID string
 	if restoreCutDown(cfg) {
 		return "", true, conflictf("The restore of server %s failed and its disks are gone", vm.Name)
 	}
+	if (rec.VMUUID != "" || len(rec.Cards) != 0) && !strings.EqualFold(rec.VMUUID, vmConfigUUID(cfg)) {
+		return "", true, conflictf("The number of server %s belongs to another VM than the one that was rolled back", vm.Name)
+	}
 	rememberGateway(vm, cfg)
 	if HasTag(vm.Tags, TagGateway) {
 		if err := sameVM(ctx, vm, cfg); err != nil {
+			return "", false, err
+		}
+	}
+	// A rollback that ended before it set the network back. Another card or address than the snapshot's is from a later
+	// attach or detach, and stays.
+	rolledBack := len(rec.SnapshotCards) != 0
+	for key, value := range rec.SnapshotCards {
+		has, _, _ := strings.Cut(cfg.Str(key), ",")
+		was, _, _ := strings.Cut(value, ",")
+		rolledBack = rolledBack && has == was
+	}
+	if rolledBack {
+		if err := s.setNetworkBack(ctx, vm, rec.Cards); err != nil {
 			return "", false, err
 		}
 	}

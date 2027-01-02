@@ -1333,7 +1333,13 @@ func (h *Handler) pveDeleteServerResource(ctx context.Context, es *externalservi
 	retire := func(ctx context.Context) error {
 		if guard || !deleteVolumes { // what is kept is picked by the disks' names
 			if err := h.settleVolumeRestore(ctx, ps, cr); err != nil {
-				return err
+				// Without rows the volumes are settled, and only a server that stays needs the rest, as an address of its own.
+				if rec, rerr := h.cloud.PendingVolumeRestore(ctx, cr); rerr != nil || rec == nil || rec.End != cloud.RestoreDone || len(rec.Rows) != 0 {
+					return err
+				}
+				if err := ps.PlaceVolumes(ctx, cr.ProjectID, cr.ExternalID); err != nil {
+					return pveVolumeErr(err)
+				}
 			}
 		}
 		if guard {

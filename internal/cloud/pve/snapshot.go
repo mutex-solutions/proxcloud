@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strings"
@@ -128,7 +129,8 @@ func (s *Service) CreateServerSnapshot(ctx context.Context, projectID, externalI
 // RollbackServerSnapshot returns a pool VM to a snapshot; a running VM comes back running. onlyLatest
 // reports whether a storage rolls back to its newest snapshot only (ZFS). The guest's disk state after
 // the snapshot is gone, so the caller confirms with the tenant first. A rollback brings back the snapshot's cores, memory
-// and devices too (lab, PVE 9.2), so guard gets the VM's config and the snapshot's and can refuse.
+// and devices too (lab, PVE 9.2), so guard gets the VM's config and the snapshot's and can refuse. The network stays as it
+// is now (networkChange): an address that the server gave back since can be another customer's.
 func (s *Service) RollbackServerSnapshot(ctx context.Context, projectID, externalID, name string, onlyLatest func(storage string) bool, guard func(ctx context.Context, cur, target VMConfig) error) error {
 	vm, err := s.resolveOwned(ctx, projectID, externalID)
 	if err != nil {
@@ -168,8 +170,9 @@ func (s *Service) RollbackServerSnapshot(ctx context.Context, projectID, externa
 		}
 	}
 	// The firewall file is not part of a snapshot: the server's group rules stay as they are now.
+	cards, was := networkChange(cfg, target)
 	if vm.Status == "running" {
-		if err := s.keepStartAgain(ctx, &cloud.StartAgain{}); err != nil {
+		if err := s.keepStartAgain(ctx, &cloud.StartAgain{VMUUID: vmConfigUUID(cfg), Cards: cards, SnapshotCards: was}); err != nil {
 			return err
 		}
 	}
@@ -181,6 +184,13 @@ func (s *Service) RollbackServerSnapshot(ctx context.Context, projectID, externa
 		return err
 	}
 	tagErr := s.keepProtectionTags(ctx, vm, cfg.Str("tags"))
+	if err := s.setNetworkBack(ctx, vm, cards); err != nil {
+		slog.Error("pve rollback: the network of the server is the snapshot's", "project", projectID, "vmid", vm.VMID, "err", err)
+		if vm.Status == "running" { // the record of the start is there
+			return conflictf("Server %s was rolled back, but its network could not be set back yet, so it is stopped. The portal tries again in a few minutes and then starts it", vm.Name)
+		}
+		return conflictf("Server %s was rolled back, but its network could not be set back. Before you start it, attach its public network again, or detach it if it had none", vm.Name)
+	}
 	s.speedBeforeStart(ctx, projectID, vm)
 	if err := s.beforeMediaStart(ctx, projectID, vm, true); err != nil {
 		return err
@@ -195,6 +205,58 @@ func (s *Service) RollbackServerSnapshot(ctx context.Context, projectID, externa
 		return fmt.Errorf("pve rollback: protection tags: %w", tagErr)
 	}
 	return nil
+}
+
+var networkKeyRe = regexp.MustCompile(`^(net|ipconfig)\d+$`)
+
+// networkChange says what a rollback from cur to target changes of the server's network: its cards, their addresses and
+// the platform's seed CD, which tells them to the guest. now has the values of cur and was those of target, "" = not there.
+func networkChange(cur, target VMConfig) (now, was map[string]string) {
+	now, was = map[string]string{}, map[string]string{}
+	note := func(key string) {
+		if a, b := cur.Str(key), target.Str(key); a != b {
+			now[key], was[key] = a, b
+		}
+	}
+	for _, cfg := range []VMConfig{cur, target} {
+		for key := range cfg {
+			if networkKeyRe.MatchString(key) {
+				note(key)
+			}
+		}
+	}
+	// Proxmox makes its own cloud-init drive anew at each start, and a slot with anything else in it is not touched.
+	if slot, seed := seedMediaOf(cur); seed != "" {
+		if old, was := seedMediaOf(target); old == slot && was != "" || target.Str(slot) == "" {
+			note(slot)
+		}
+	}
+	return now, was
+}
+
+// setNetworkBack writes the values that networkChange answered for the config before a rollback.
+func (s *Service) setNetworkBack(ctx context.Context, vm *ClusterResource, now map[string]string) error {
+	if len(now) == 0 {
+		return nil
+	}
+	params, drop := map[string]string{}, []string(nil)
+	for key, value := range now {
+		if value == "" {
+			drop = append(drop, key)
+		} else {
+			params[key] = value
+		}
+	}
+	for attempt := 1; ; attempt++ {
+		up, err := s.C.SetVMConfig(ctx, vm.Node, vm.VMID, params, drop...)
+		if err == nil {
+			err = s.C.WaitTask(ctx, up)
+		}
+		// Right after a rollback the config lock can still be held (DeleteServerSnapshot).
+		if err == nil || ctx.Err() != nil || attempt == snapshotLockAttempts || !strings.Contains(err.Error(), "can't lock file") {
+			return err
+		}
+	}
 }
 
 // DeleteServerSnapshot removes a snapshot of a pool VM.

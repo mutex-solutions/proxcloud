@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -755,4 +756,241 @@ func TestFloatingIPDeleteHoldsItsServer(t *testing.T) {
 	if code, body := s.do(http.MethodDelete, "p1", "/cloud/"+again(second.Add(time.Minute), second), ""); code != http.StatusAccepted || s.f.config(101, "net1") != "" {
 		t.Fatalf("delete of a row with the time of its first sample: %d %s, card %q", code, body, s.f.config(101, "net1"))
 	}
+}
+
+// The config of a server can name the public address of an old snapshot, which the filter of its card does not allow. The
+// sync does not give the server that address, and above all does not take away the one it has.
+func TestSyncLeavesTheAddressOfASnapshot(t *testing.T) {
+	s := newRestoredSite(t)
+	own := s.attach("p1", 101)
+	if _, err := s.db.C("pvePublicIp").SetByID(t.Context(), "s/vmbr1/"+own, pgdoc.M{"createdAt": time.Now().UTC().Add(-2 * time.Hour)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.f.mu.Lock()
+	s.f.cfg[101]["ipconfig1"] = "ip=" + pubPrefix + "9/24,gw=" + pubPrefix + "1"
+	s.f.mu.Unlock()
+	before := s.table()
+	s.sync()
+	s.want(before)
+	// The same after a detach, which leaves the filter empty.
+	if _, err := s.db.C("pvePublicIp").DeleteByID(t.Context(), "s/vmbr1/"+own); err != nil {
+		t.Fatal(err)
+	}
+	s.f.mu.Lock()
+	s.f.sets[101]["ipfilter-net1"] = nil
+	s.f.mu.Unlock()
+	delete(before, "vmbr1/"+own)
+	s.sync()
+	s.want(before)
+}
+
+// A backup restored after a failed restore can name a public address that another customer has by now. The server loses the
+// card before it starts, its default route goes back to the private network, and the allocations stay as they are.
+func TestRestoredServerLosesAnAddressOfAnotherServer(t *testing.T) {
+	s := newRestoredSite(t)
+	ctx := t.Context()
+	first := s.attach("p1", 101)
+	vm, err := s.ps.ResolveVM(ctx, "p1", "101")
+	if err != nil || vm == nil {
+		t.Fatal(vm, err)
+	}
+	s.f.mu.Lock()
+	writes := len(s.f.writes)
+	s.f.mu.Unlock()
+	if err := s.h.RestoreServerAddress(ctx, s.ps, vm); err != nil || s.f.config(101, "net1") == "" || len(s.f.writes) != writes {
+		t.Fatalf("a server with its own address was changed: %v, %v", err, s.f.writes[writes:])
+	}
+	if _, err := s.db.C("pvePublicIp").SetByID(ctx, "s/vmbr1/"+first, pgdoc.M{"projectId": "p2", "serverId": "102"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	held := pubPrefix + "11" // what the server got since the backup
+	mustInsert(t, s.db, "pvePublicIp", pgdoc.M{"_id": "s/vmbr1/" + held, "serviceId": "s", "networkId": "vmbr1", "ip": held, "prefix": 24,
+		"projectId": "p1", "serverId": "101", "nic": "net1", "createdAt": now})
+	before := s.table()
+	if err := s.h.RestoreServerAddress(ctx, s.ps, vm); err != nil {
+		t.Fatal(err)
+	}
+	s.want(before)
+	s.f.mu.Lock()
+	cfg, filter := fmt.Sprint(s.f.cfg[101]), s.f.sets[101]["ipfilter-net1"]
+	s.f.mu.Unlock()
+	if strings.Contains(cfg, pubPrefix) || s.f.config(101, "net1") != "" || len(filter) != 0 || s.f.config(101, "ipconfig0") != "ip=10.0.0.30/24,gw=10.0.0.1" {
+		t.Fatalf("after the check: %s, filter %v", cfg, filter)
+	}
+	if got := s.attach("p1", 101); got != held {
+		t.Fatalf("the next attach gave %q, want the address it has, %s", got, held)
+	}
+}
+
+// A restore that is not settled left the address and the filter of the backup on the server. The sync neither allocates that
+// address nor takes away the one the server has: the next settlement would take it for the server's own.
+func TestSyncLeavesTheAddressOfAnUnsettledRestore(t *testing.T) {
+	s := newRestoredSite(t)
+	own := s.attach("p1", 101)
+	if _, err := s.db.C("pvePublicIp").SetByID(t.Context(), "s/vmbr1/"+own, pgdoc.M{"createdAt": time.Now().UTC().Add(-2 * time.Hour)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.f.mu.Lock()
+	s.f.cfg[101]["ipconfig1"] = "ip=" + pubPrefix + "9/24,gw=" + pubPrefix + "1"
+	s.f.sets[101]["ipfilter-net1"] = []string{pubPrefix + "9"}
+	s.f.mu.Unlock()
+	s.unsettled(101)
+	answer := errors.New("no answer")
+	s.job.WithRestoredAddresses(func(ctx context.Context, ps *pve.Service, vm *pve.ClusterResource) error {
+		if answer != nil {
+			return answer
+		}
+		return s.h.RestoreServerAddress(ctx, ps, vm)
+	})
+	before := s.table()
+	s.sync()
+	s.want(before)
+	answer = nil
+	s.sync()
+	s.want(before)
+	if s.f.config(101, "net1") != "" || s.f.config(101, "ipconfig1") != "" {
+		t.Fatalf("the server kept the address of the backup: %q", s.f.config(101, "ipconfig1"))
+	}
+}
+
+// unsettled puts the record of a restore that is done, but not checked, on a server.
+func (s *restoredSite) unsettled(vmid int) *cloud.CloudResource {
+	s.t.Helper()
+	row, err := cloud.NewRepo(s.db).FindByServiceIDAndExternalID(s.t.Context(), "s", strconv.Itoa(vmid))
+	if err != nil || row == nil {
+		s.t.Fatal(row, err)
+	}
+	if _, err := s.db.C("cloudResource").SetByID(s.t.Context(), row.ID, pgdoc.M{"volumeRestore": cloud.VolumeRestore{Since: time.Now().UTC(), End: cloud.RestoreDone}}, nil); err != nil {
+		s.t.Fatal(err)
+	}
+	return row
+}
+
+// The check of a restored server stops between its writes. The next one finishes what is left, without the card.
+func TestRestoredServerCheckIsResumed(t *testing.T) {
+	s := newRestoredSite(t)
+	ctx := t.Context()
+	own := s.attach("p1", 101)
+	if _, err := s.db.C("pvePublicIp").SetByID(ctx, "s/vmbr1/"+own, pgdoc.M{"projectId": "p2", "serverId": "102"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	vm, err := s.ps.ResolveVM(ctx, "p1", "101")
+	if err != nil || vm == nil {
+		t.Fatal(vm, err)
+	}
+	before := s.table()
+	s.f.mu.Lock()
+	s.f.onConfig = func(form url.Values) bool { return form.Get("delete") == "ipconfig1" }
+	s.f.mu.Unlock()
+	if err := s.h.RestoreServerAddress(ctx, s.ps, vm); err == nil || s.f.config(101, "net1") != "" || s.f.config(101, "ipconfig1") == "" {
+		t.Fatalf("%v, card %q, address %q", err, s.f.config(101, "net1"), s.f.config(101, "ipconfig1"))
+	}
+	s.f.mu.Lock()
+	s.f.onConfig, s.f.cfg[101]["ipconfig0"] = nil, "ip=10.0.0.30/24"
+	s.f.mu.Unlock()
+	if err := s.h.RestoreServerAddress(ctx, s.ps, vm); err != nil || s.f.config(101, "ipconfig1") != "" || s.f.config(101, "ipconfig0") != "ip=10.0.0.30/24,gw=10.0.0.1" {
+		t.Fatalf("%v, addresses %q and %q", err, s.f.config(101, "ipconfig0"), s.f.config(101, "ipconfig1"))
+	}
+	s.want(before)
+	// A card that an operator put on a bridge of their own is not the platform's.
+	s.f.mu.Lock()
+	s.f.cfg[101]["net1"], s.f.cfg[101]["ipconfig1"] = "virtio=BC:24:11:00:00:77,bridge=vmbr7", "ip=192.0.2.7/24"
+	s.f.mu.Unlock()
+	if err := s.h.RestoreServerAddress(ctx, s.ps, vm); err != nil || s.f.config(101, "net1") == "" {
+		t.Fatalf("the operator's card: %v, %q", err, s.f.config(101, "net1"))
+	}
+}
+
+// The private address of a restored server can be another server's since the portal's database was recovered. The server stays
+// off then, and can be deleted. An address that nobody has is allocated to it.
+func TestRestoredServerWithAPrivateAddressOfAnotherServer(t *testing.T) {
+	s := newRestoredSite(t)
+	ctx := t.Context()
+	const id = "s/v1/10.0.0.30"
+	check := func(vmid string, want error) {
+		t.Helper()
+		vm, err := s.ps.ResolveVM(ctx, map[string]string{"101": "p1", "102": "p2"}[vmid], vmid)
+		if err != nil || vm == nil {
+			t.Fatal(vm, err)
+		}
+		if err := s.h.RestoreServerAddress(ctx, s.ps, vm); !errors.Is(err, want) {
+			t.Fatalf("server %s: %v, want %v", vmid, err, want)
+		}
+	}
+	own := s.table()
+	if _, err := s.db.C("pvePublicIp").DeleteByID(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	check("101", nil)
+	s.want(own)
+	check("102", nil) // its network has DHCP
+	s.want(own)
+	if _, err := s.db.C("pvePublicIp").SetByID(ctx, id, pgdoc.M{"serverId": "103"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	check("101", pve.ErrAddressTaken)
+	row := s.unsettled(101)
+	s.job.WithRestoredAddresses(s.h.RestoreServerAddress)
+	s.sync()
+	if code, body := s.do(http.MethodPost, "p1", "/cloud/"+row.ID+"/action", `{"action":"START"}`); code != http.StatusConflict || !strings.Contains(body, "not settled") {
+		t.Fatalf("start: %d %s", code, body)
+	}
+	if code, body := s.do(http.MethodDelete, "p1", "/cloud/"+row.ID, ""); code >= 300 || s.f.config(101, "net0") != "" {
+		t.Fatalf("delete: %d %s", code, body)
+	}
+	if got := s.table()["v1/10.0.0.30"]; got != "p1/103/net0" {
+		t.Fatalf("the other server's address is %q", got)
+	}
+}
+
+// A rollback was interrupted after it had put the network back, and the customer detached or attached the public network
+// before the sync started the server. The sync does not write the network of before over that.
+func TestInterruptedRollbackLeavesALaterDetach(t *testing.T) {
+	s := newRestoredSite(t)
+	ctx := t.Context()
+	repo := cloud.NewRepo(s.db)
+	row, err := repo.FindByServiceIDAndExternalID(ctx, "s", "101")
+	if err != nil || row == nil {
+		t.Fatal(row, err)
+	}
+	without := s.f.config(101, "ipconfig0")
+	s.attach("p1", 101)
+	saved := func() *cloud.StartAgain {
+		t.Helper()
+		rec := &cloud.StartAgain{VMUUID: "11111111-1111-4111-8111-000000000101",
+			Cards:         map[string]string{"net1": s.f.config(101, "net1"), "ipconfig1": s.f.config(101, "ipconfig1"), "ipconfig0": s.f.config(101, "ipconfig0")},
+			SnapshotCards: map[string]string{"net1": "", "ipconfig1": "", "ipconfig0": without}}
+		if err := repo.SetStartAgain(ctx, row, rec); err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	left := func(when string) {
+		t.Helper()
+		rec, err := repo.StartAgainOf(ctx, row)
+		if err != nil || rec == nil || rec.VMUUID == "" || len(rec.Cards)+len(rec.SnapshotCards) != 0 {
+			t.Fatalf("%s: record %+v, %v", when, rec, err)
+		}
+	}
+	saved()
+	if code, body := s.do(http.MethodPost, "p1", "/cloud/"+row.ID+"/action", `{"action":"DETACH_PUBLIC_NETWORK"}`); code != http.StatusOK {
+		t.Fatalf("detach: %d %s", code, body)
+	}
+	left("after the detach")
+	jobs := durablejobs.New(s.db)
+	if err := jobs.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.h.SetServerJobs(ctx, jobs, s.db); err != nil {
+		t.Fatal(err)
+	}
+	s.job.WithStoppedServers(s.h.StartStoppedServers)
+	s.sync()
+	if s.f.config(101, "net1") != "" || s.f.config(101, "ipconfig1") != "" {
+		t.Fatalf("the sync gave the server its card back: %q", s.f.config(101, "ipconfig1"))
+	}
+	saved()
+	s.attach("p1", 101)
+	left("after the attach")
 }

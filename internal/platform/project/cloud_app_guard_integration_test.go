@@ -361,3 +361,85 @@ func TestAppAttachPublicSeedISO(t *testing.T) {
 		}
 	}
 }
+
+// A backup from before the public address changed brings back the seed CD of its time, which routes the guest through a card
+// that goes. The restored server gets a CD with the network it has, and with the instance that its disk is of. Until it has,
+// the check fails, also when the card is gone already.
+func TestRestoredServerGetsASeedForItsNetwork(t *testing.T) {
+	ctx := t.Context()
+	x := newCertFixture(t)
+	h := x.h
+	if _, err := x.db.C("externalService").SetByID(ctx, "svc", pgdoc.M{"config.metadata": pgdoc.M{"isoStorage": "iso"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	es, err := h.esSvc.Get(ctx, "svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	appGuardRows(t, h)
+	h.SetSeeds(NewSeedRepo(x.db, textcrypt.New("k")))
+	const archived, later = "203.0.113.11", "203.0.113.12"
+	site := &seedSite{cfg: pve.VMConfig{"smbios1": "uuid=" + appGuardUUID, "digest": "d", "net0": "virtio=BC:24:11:00:00:01,bridge=v1", "ipconfig0": "ip=10.0.0.5/24"}}
+	plug := func(mac, ip string) {
+		site.cfg["net1"], site.cfg["ipconfig1"] = "virtio=BC:24:11:00:00:"+mac+",bridge=vmbr1,firewall=1", "ip="+ip+"/24,gw=203.0.113.1"
+	}
+	refuse := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if refuse && strings.HasSuffix(r.URL.Path, "/upload") {
+			http.Error(w, "refused", http.StatusForbidden)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/101/config") && r.Method != http.MethodGet {
+			_ = r.ParseForm()
+			for _, key := range strings.Split(r.PostForm.Get("delete"), ",") {
+				delete(site.cfg, key)
+			}
+			r.PostForm.Del("delete")
+		}
+		site.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	ps, err := pve.NewService(pve.Config{APIURL: srv.URL, TokenID: "t", Secret: "s"}, "svc", "pc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plug("02", archived)
+	if err := h.pveWriteSeed(ctx, ps, es, &ServerSeed{ServiceID: "svc", ProjectID: "p1", ServerID: "101", Node: "pve1", Mode: seedModeISO, InstanceID: "iid-first", Hostname: "web"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	old := site.cfg.SeedCDVolume()
+	plug("03", later)
+	seed, err := h.seeds.ForServer(ctx, "svc", "p1", "101")
+	if err != nil || seed == nil {
+		t.Fatal(seed, err)
+	}
+	seed.InstanceID = "iid-rebuilt"
+	if err := h.pveWriteSeed(ctx, ps, es, seed, ""); err != nil || site.cfg.SeedCDVolume() == old {
+		t.Fatalf("the CD of the rebuild: %v", err)
+	}
+
+	slot := ""
+	for key := range site.cfg {
+		if strings.Contains(site.cfg.Str(key), "pcseed-") {
+			slot = key
+		}
+	}
+	plug("02", archived)
+	site.cfg[slot] = old + ",media=cdrom"
+	vm := &pve.ClusterResource{VMID: 101, Node: "pve1", Pool: "pc-p1"}
+	refuse = true
+	for range 2 {
+		if err := h.restoreServerAddress(ctx, ps, vm); err == nil || site.cfg.Str("net1") != "" || site.cfg.Str("ipconfig1") == "" {
+			t.Fatalf("without a CD: %v, config %v", err, site.cfg)
+		}
+	}
+	refuse = false
+	if err := h.restoreServerAddress(ctx, ps, vm); err != nil {
+		t.Fatal(err)
+	}
+	seed, err = h.seeds.ForServer(ctx, "svc", "p1", "101")
+	if err != nil || seed == nil || seed.ISO == old || seed.ISO != site.cfg.SeedCDVolume() || seed.InstanceID != "iid-first" ||
+		strings.Contains(seed.NetworkConfig, "203.0.113.") || site.cfg.Str("ipconfig1") != "" {
+		t.Fatalf("after the check: seed %+v, %v, config %v", seed, err, site.cfg)
+	}
+}
