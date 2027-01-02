@@ -1903,6 +1903,8 @@ At `ready` the copy waits outside the project pool. `GoLiveMigration` reserves a
 
 If the move is refused, an operator can retry from `attention` with `handoverRefused`. `MigrationAction` queues `going-live` with the same `serverId`. As with a customer import, the worker retries only `MoveToProject`, never the copy or start. A pool, identity or configuration conflict blocks retry.
 
+`pve.Unanswered` separates a request without an answer from a refusal. `runMigration` then defers the job and never ends it. `Staging.submitted` records `not-sent` when a request provably did not leave. For a lost answer, `settleLost` waits `lostReplyGrace`, then decides from the active tasks, the VM and the store. It never removes anything. `settleCopies` runs hourly in `expireMigrations` and observes the copies in `attention` without a result, because `migrationPending` keeps other copies off their storage.
+
 ## Sequence (b): create network
 
 ```mermaid

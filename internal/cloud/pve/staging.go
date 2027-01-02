@@ -19,6 +19,10 @@ const (
 	stagingPool      = "proxcloud-migration"
 	stagingMarker    = "ProxCloud migration pool "
 	stagingTagPrefix = "pc-mig-"
+
+	// Far longer than a request to Proxmox may take. After it, a request
+	// whose task ID was lost has started its task or never will.
+	lostReplyGrace = 5 * time.Minute
 )
 
 var (
@@ -78,6 +82,12 @@ type StagingTask struct {
 	Stopping    bool        `json:"stopping,omitempty"`
 }
 
+// Lost is a request whose task ID never reached the record. wait can settle it
+// from what Proxmox shows. The other actions need the ID.
+func (t StagingTask) Lost() bool {
+	return t.Result == "" && t.UPID == "" && slices.Contains([]string{"create", "tag", "copy", "remove"}, t.Action)
+}
+
 // Staging has one writer. Save must commit the new record against the job's
 // revision before returning, keeping each copy's UPID and result with that
 // disk. On error reload the record, never retry from an old revision.
@@ -85,6 +95,7 @@ type Staging struct {
 	Service *Service
 	Poll    bool // return ErrStagingRunning instead of waiting inside one lease
 	VM      StagedVM
+	Saved   time.Time // when VM was last saved; zero never settles a lost request
 	Save    func(context.Context, StagedVM) error
 	// GuardMove serializes just the pool PUT with disabling the destination.
 	GuardMove func(context.Context, func(context.Context) error) error
@@ -329,6 +340,10 @@ func (m *Staging) submitted(ctx context.Context, up UPID, err error) error {
 		}
 		return err
 	}
+	// Start settles its own intent by observing the VM.
+	if v.Task.Action != "start" && neverSent(err) {
+		return errors.Join(err, m.finish(ctx, "not-sent", nil))
+	}
 	if err != nil || !v.validTask(up) {
 		return errors.Join(ErrStagingUnresolved, err)
 	}
@@ -363,6 +378,9 @@ func (m *Staging) wait(ctx context.Context) error {
 	if t.Result != "" {
 		return conflictf("The previous staging task did not succeed")
 	}
+	if t.Lost() {
+		return m.settleLost(ctx)
+	}
 	if !m.VM.validTask(t.UPID) {
 		return ErrStagingUnresolved
 	}
@@ -389,6 +407,74 @@ func (m *Staging) wait(ctx context.Context) error {
 	return r.Err
 }
 
+// settleLost ends an intent without a task ID once no task can still act on it.
+// Nil means the work is done and the caller checks it like a finished task's.
+// Anything that is not proven stays unresolved, and nothing is removed here.
+func (m *Staging) settleLost(ctx context.Context) error {
+	v, c := m.VM, m.Service.C
+	if m.Saved.IsZero() || time.Since(m.Saved) < lostReplyGrace {
+		return ErrStagingUnresolved
+	}
+	active, err := c.TaskRunning(ctx, v.Node, v.VMID, "")
+	if err != nil {
+		return err
+	}
+	if active {
+		return ErrStagingRunning
+	}
+	switch v.Task.Action {
+	case "create", "remove":
+		free, err := c.VMIDFree(ctx, v.VMID)
+		if err != nil {
+			return err
+		}
+		if free == (v.Task.Action == "remove") {
+			return nil
+		}
+		if !free {
+			if _, err := m.config(ctx); err != nil {
+				return err
+			}
+		}
+	case "tag":
+		if _, err := m.config(ctx); Unanswered(err) {
+			return err
+		} else if err != nil {
+			return nil // no longer the untagged VM
+		}
+	case "copy":
+		d := v.Task.Copy
+		cfg, err := m.config(ctx, d.slots()...)
+		if err != nil {
+			return err
+		}
+		if cfg.Str(d.Slot) != "" {
+			// Without the task's own result the disk is only good for removal.
+			if err := m.checkCopied(ctx, cfg); err != nil {
+				return err
+			}
+			return errors.Join(errors.New("the copy's task ID was lost"), m.finish(ctx, "failed", cfg, d.slots()...))
+		}
+		if d.EFI && cfg.Str("efidisk0") != "" {
+			return conflictf("VM %d on node %s has a variables disk but no copied disk", v.VMID, v.Node)
+		}
+		rows, err := c.StorageContents(ctx, v.Node, d.Storage, "images", v.VMID)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			known := func(raw string) bool { return diskVol(raw) == r.VolID }
+			if r.VMID == v.VMID && !slices.ContainsFunc(slices.Collect(maps.Values(v.Disks)), known) {
+				return conflictf("No task runs, but volume %s is left and VM %d does not use it. If it is not needed, remove it on node %s with: pvesm free %s", r.VolID, v.VMID, v.Node, r.VolID)
+			}
+		}
+	}
+	if err := m.finish(ctx, "not-sent", nil); err != nil {
+		return err
+	}
+	return ErrStagingRunning // the next turn goes on from the settled record
+}
+
 // Create sets the name and UUID first. PVE 9 checks tag permissions before
 // the new VM belongs to its pool, so tag it in a separate, recorded task.
 func (m *Staging) Create(ctx context.Context, node, id string) error {
@@ -397,7 +483,7 @@ func (m *Staging) Create(ctx context.Context, node, id string) error {
 	if !ValidVMName(node) || id == "" || !ValidVMName(name) || strings.HasPrefix(stagingPool, s.PoolPrefix) {
 		return conflictf("Invalid staging identity or project pool prefix")
 	}
-	if m.VM.VMID == 0 {
+	if t := m.VM.Task; m.VM.VMID == 0 || t.Action == "create" && t.Result == "not-sent" {
 		pool, err := s.holderPool(ctx, stagingPool)
 		if IsNotFound(err) {
 			if err := s.C.CreatePool(ctx, stagingPool, stagingMarker+uuid.NewString()); err != nil {
@@ -432,9 +518,12 @@ func (m *Staging) Create(ctx context.Context, node, id string) error {
 		_, err := m.Check(ctx)
 		return err
 	}
-	if v.Task.Action == "create" && v.Untagged {
-		if err := m.wait(ctx); err != nil {
-			return err
+	tagUnsent := v.Task.Action == "tag" && v.Task.Result == "not-sent"
+	if v.Task.Action == "create" && v.Untagged || tagUnsent {
+		if !tagUnsent {
+			if err := m.wait(ctx); err != nil {
+				return err
+			}
 		}
 		cfg, err := m.config(ctx)
 		if err != nil {
@@ -468,6 +557,13 @@ func (m *Staging) finishCreate(ctx context.Context) error {
 func validStagingVolume(vol string) bool {
 	store, path, ok := strings.Cut(vol, ":")
 	return ok && stagingStore.MatchString(store) && path != "" && !strings.ContainsAny(path, ",\x00\r\n")
+}
+
+func (d StagingCopy) slots() []string {
+	if d.EFI {
+		return []string{d.Slot, "efidisk0"}
+	}
+	return []string{d.Slot}
 }
 
 // CopyDisk copies one import volume, whether from a file store or an import
@@ -522,14 +618,21 @@ func (m *Staging) CopyDisk(ctx context.Context, d StagingCopy, headroomPct float
 	if err := m.wait(ctx); err != nil {
 		return err
 	}
-	slots, limit := []string{d.Slot}, m.VM.Task.TargetBytes
-	if d.EFI {
-		slots = append(slots, "efidisk0")
-		limit -= efiTargetBytes
-	}
-	cfg, err := m.config(ctx, slots...)
+	cfg, err := m.config(ctx, d.slots()...)
 	if err != nil {
 		return err
+	}
+	if err := m.checkCopied(ctx, cfg); err != nil {
+		return err
+	}
+	return m.finish(ctx, "ok", cfg, d.slots()...)
+}
+
+// checkCopied checks the new disks of the recorded copy against its store and size.
+func (m *Staging) checkCopied(ctx context.Context, cfg VMConfig) error {
+	v, d, limit := m.VM, m.VM.Task.Copy, m.VM.Task.TargetBytes
+	if d.EFI {
+		limit -= efiTargetBytes
 	}
 	raw := cfg.Str(d.Slot)
 	size, ok := diskSizeBytes(raw)
@@ -563,7 +666,7 @@ func (m *Staging) CopyDisk(ctx context.Context, d StagingCopy, headroomPct float
 			return conflictf("The staged VM has the wrong EFI variables disk")
 		}
 	}
-	return m.finish(ctx, "ok", cfg, slots...)
+	return nil
 }
 
 func (m *Staging) sendCopy(ctx context.Context, d StagingCopy, storeNode string, headroomPct float64) error {

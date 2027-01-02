@@ -673,8 +673,13 @@ If Proxmox does not answer during handover, the worker waits and checks again. T
 - If the pool move was refused (`attention` with `handoverRefused: true`), check the project's status, its provider attachment and the provider's pool permissions. Restore access, then POST the current `revision` to `/api/v1/admin/migrations/{id}/retry`. The worker returns to `going-live` and checks both pools and the VM again. It only finishes the handover. It never copies disks or starts the VM again. You cannot cancel at this point.
 - A conflict in pool membership, VM identity or staged configuration puts the job in `attention` without Retry. Check the VM and both pools in Proxmox. Do not start a second copy or downgrade with the handover unresolved.
 
-In `attention`, read `reason`. A missing task ID after dispatch blocks another copy and removal. Check the task and VM in Proxmox. A changed identity or disk also stops removal.
-After seven days in `attention`, cleanup cancels only unfinished copies with no unresolved task. A copy that reached `ready` never expires. Finish or cancel open migrations before deleting the project or downgrading.
+If Proxmox does not answer while the worker reads a task, the VM or a store, the job keeps its state and asks again. `reason` says so until the next answer. Cancel remains available. A customer's import waits at most 20 hours from its creation, then it is cancelled.
+
+If the answer to a create, tag, copy or remove request is lost, the job has no task ID. It waits five minutes, then reads the node's active tasks, the VM and the target store. A request that never ran is sent again. A copied disk without a task result is recorded as `failed`, so that Cancel or Retry can remove it. If the outcome is not proven, for example because a volume is left that the VM does not use, the job goes to `attention` and `reason` names what to check. Until it is settled, no other copy starts on that storage. Once the cause is gone, Cancel works, and for a copy the hourly check also settles it. For the other actions a missing task ID still blocks Cancel: check the task and VM in Proxmox.
+
+In `attention`, read `reason`. A changed identity or disk stops removal. The API also logs `a migration needs attention` with the migration, node and task ID.
+Every hour, cleanup reads again the copies in `attention` without a result. As soon as the task has ended, it records the result and frees the storage for other copies. A customer's import is then cancelled. An operator's copy stays in `attention` for Retry or Cancel. While a copy cannot be settled, the API logs `a disk copy without a result keeps other copies off its storage`.
+After seven days in `attention`, cleanup cancels unfinished copies, but never around a task that may still run. A copy that reached `ready` never expires. Finish or cancel open migrations before deleting the project or downgrading.
 
 ### Project cost overview
 

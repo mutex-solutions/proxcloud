@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +16,9 @@ import (
 )
 
 const migrationLease = time.Minute
+
+// Shown while a job waits for Proxmox, and cleared with its next answer.
+const migrationSilent = "Proxmox does not answer. The portal keeps asking and sends nothing twice. Check the node and the provider's connection"
 
 // RunMigrations observes a running task once per turn. Even a long copy lets
 // another store make progress and a cancel reach the task that is in flight.
@@ -58,13 +62,100 @@ func (h *Handler) runMigrationQueue(ctx context.Context, kind string) {
 	}
 }
 
-func (h *Handler) expireMigrations(ctx context.Context, now time.Time) error {
+// settleCopies reads again what became of the copies that ended in attention
+// without a result: such a copy keeps every other one off its storage. It only
+// records the result. A customer's import is then cancelled, as after any other
+// failure. An operator chooses between Retry and Cancel.
+func (h *Handler) settleCopies(ctx context.Context) error {
 	var rows []Migration
-	if err := h.migrations.Find(ctx, pgdoc.M{"state": "attention", "wasReady": false, "updatedAt": pgdoc.M{"$lte": now.Add(-7 * 24 * time.Hour)}}, &rows); err != nil {
+	if err := h.migrations.Find(ctx, pgdoc.M{"state": "attention", "wasReady": false, "vm.task.action": "copy"}, &rows); err != nil {
 		return err
 	}
+	var failed error
 	for _, m := range rows {
-		if m.unresolved() {
+		if !m.unresolved() {
+			continue
+		}
+		log := slog.With("migration", m.ID, "serviceId", m.ServiceID, "node", m.Node, "storage", m.Storage, "upid", m.VM.Task.UPID)
+		if err := h.settleCopy(ctx, &m); m.unresolved() {
+			log.Warn("a disk copy without a result keeps other copies off its storage", "err", err)
+			continue
+		}
+		log.Info("a disk copy without a result is settled", "result", m.VM.Task.Result)
+		if m.Customer != nil {
+			_, err := h.MigrationAction(ctx, m.ID, m.Revision, false)
+			failed = errors.Join(failed, err)
+		}
+	}
+	return failed
+}
+
+func (h *Handler) settleCopy(ctx context.Context, m *Migration) error {
+	read := *m
+	read.State = "cancelling" // a disabled provider can still be read
+	es, ps, err := h.migrationProvider(ctx, &read)
+	if err != nil {
+		return err
+	}
+	stage := &pve.Staging{Service: ps, VM: m.VM, Saved: m.UpdatedAt, Poll: true, Save: func(ctx context.Context, v pve.StagedVM) error {
+		next := *m
+		next.Disks = slices.Clone(m.Disks)
+		next.receive(v)
+		switch v.Task.Result {
+		case "ok":
+			next.Reason = "The disk copy has ended, but this job has stopped. Retry copies again from the source files"
+		case "not-sent":
+			next.Reason = "The disk copy never started. Retry copies again from the source files"
+		default:
+			next.Reason = "Proxmox could not complete the task"
+		}
+		err := h.migrations.DB().WithTx(ctx, func(tc context.Context) error {
+			var cur Migration
+			ok, err := h.migrations.GetForUpdate(tc, m.ID, &cur)
+			if err != nil {
+				return err
+			}
+			if !ok || cur.Revision != m.Revision {
+				return errMigrationChanged
+			}
+			return h.writeMigration(tc, &next)
+		})
+		if err == nil {
+			*m = next
+		}
+		return err
+	}}
+	// The record already holds this copy, so this only observes it.
+	return stage.CopyDisk(ctx, m.VM.Task.Copy, es.PVEStorageHeadroomPct())
+}
+
+// receive takes over the staging record, with a copy's task and result on its disk.
+func (m *Migration) receive(v pve.StagedVM) {
+	m.VM = v
+	t := v.Task
+	if t.Action != "copy" {
+		return
+	}
+	for i := range m.Disks {
+		d := &m.Disks[i]
+		if d.Slot == t.Copy.Slot {
+			d.UPID, d.Result = t.UPID, t.Result
+			if t.Result == "ok" {
+				d.CopiedAt = time.Now().UTC()
+			}
+		}
+	}
+}
+
+func (h *Handler) expireMigrations(ctx context.Context, now time.Time) error {
+	failed := h.settleCopies(ctx)
+	var rows []Migration
+	if err := h.migrations.Find(ctx, pgdoc.M{"state": "attention", "wasReady": false, "updatedAt": pgdoc.M{"$lte": now.Add(-7 * 24 * time.Hour)}}, &rows); err != nil {
+		return errors.Join(failed, err)
+	}
+	for _, m := range rows {
+		// The job settles a lost request itself before it removes anything.
+		if m.unresolved() && !m.VM.Task.Lost() {
 			if m.VM.Task.UPID == "" {
 				continue
 			}
@@ -79,10 +170,10 @@ func (h *Handler) expireMigrations(ctx context.Context, now time.Time) error {
 			}
 		}
 		if _, err := h.MigrationAction(ctx, m.ID, m.Revision, false); err != nil {
-			return err
+			failed = errors.Join(failed, err)
 		}
 	}
-	return nil
+	return failed
 }
 
 // Called under Staging's pool/store lock, after the intent and before reading
@@ -145,6 +236,22 @@ func (h *Handler) saveMigration(ctx context.Context, j *durablejobs.Job, m *Migr
 	})
 }
 
+// saveReason changes only what the operator reads, not the step in memory.
+func (h *Handler) saveReason(ctx context.Context, j *durablejobs.Job, m *Migration, reason string) error {
+	return h.serverJobs.Checkpoint(ctx, j, func(tc context.Context) error {
+		var cur Migration
+		ok, err := h.migrations.GetForUpdate(tc, m.ID, &cur)
+		if err != nil {
+			return err
+		}
+		if !ok || cur.JobID != j.ID || cur.Revision != m.Revision {
+			return errMigrationChanged
+		}
+		cur.Reason = reason
+		return h.writeMigration(tc, &cur)
+	})
+}
+
 // The caller holds the migration row. Start all meters with the ownership
 // receipt, even if a tenant request beat the worker to it.
 func (h *Handler) writeMigration(ctx context.Context, m *Migration) error {
@@ -201,21 +308,14 @@ func (h *Handler) runMigration(ctx context.Context, j *durablejobs.Job) error {
 		return finish()
 	}
 	before := m.State
+	silent := m.Reason == migrationSilent
+	if silent {
+		m.Reason = "" // any save of this turn follows an answer
+	}
 	var saveErr error
-	stage := &pve.Staging{VM: m.VM, Poll: true, Save: func(ctx context.Context, v pve.StagedVM) error {
-		m.VM = v
+	stage := &pve.Staging{VM: m.VM, Saved: m.UpdatedAt, Poll: true, Save: func(ctx context.Context, v pve.StagedVM) error {
+		m.receive(v)
 		t := v.Task
-		if t.Action == "copy" {
-			for i := range m.Disks {
-				d := &m.Disks[i]
-				if d.Slot == t.Copy.Slot {
-					d.UPID, d.Result = t.UPID, t.Result
-					if t.Result == "ok" {
-						d.CopiedAt = time.Now().UTC()
-					}
-				}
-			}
-		}
 		saveErr = h.saveMigration(ctx, j, m, t.UPID != "" || t.Result != "")
 		if saveErr == nil && before != "cancelling" && m.State == "cancelling" {
 			saveErr = errMigrationChanged // saved the receipt; do not start the next task
@@ -266,12 +366,33 @@ func (h *Handler) runMigration(ctx context.Context, j *durablejobs.Job) error {
 	if err != nil && (started || m.ServerID != "" || startPending && (m.Customer != nil || errors.Is(err, pve.ErrStagingUnresolved))) {
 		return h.serverJobs.Defer(ctx, j, 5*time.Second, "waiting_for_handover")
 	}
-	if errors.Is(err, pve.ErrStagingRunning) || errors.Is(err, pve.ErrStagingBusy) || errors.Is(err, errNetworkBusy) {
+	lost := m.VM.Task.Lost() && errors.Is(err, pve.ErrStagingUnresolved)
+	waiting := lost || errors.Is(err, pve.ErrStagingRunning) || errors.Is(err, pve.ErrStagingBusy) || errors.Is(err, errNetworkBusy)
+	// A read without an answer says nothing about the task or the VM. An operator
+	// can end the wait with Cancel. A customer's import ends at its own limit.
+	unanswered := !waiting && pve.Unanswered(err) && !errors.Is(err, pve.ErrStagingUnresolved) && (m.Customer == nil || !expired)
+	if (waiting && silent) || (unanswered && !silent && m.Reason == "") {
+		reason := ""
+		if unanswered {
+			reason = migrationSilent
+			slog.Warn("a migration waits for an answer from Proxmox", "migration", m.ID, "serviceId", m.ServiceID, "node", m.Node, "upid", m.VM.Task.UPID, "err", err)
+		}
+		if saveErr := h.saveReason(ctx, j, m, reason); errors.Is(saveErr, errMigrationChanged) {
+			return h.serverJobs.Defer(ctx, j, 0, "cancel_requested")
+		} else if saveErr != nil {
+			return saveErr
+		}
+	}
+	if waiting {
 		return h.serverJobs.Defer(ctx, j, 2*time.Second, "waiting_for_task")
+	}
+	if unanswered {
+		return h.serverJobs.Defer(ctx, j, 10*time.Second, "waiting_for_proxmox")
 	}
 	// Unlike an operator, a customer cannot retry Go live. Clean up even a
 	// repaired copy on failure, but never around an unresolved task or handover.
 	cancelOnFailure := m.Customer != nil && before != "cancelling" && m.ServerID == "" && !m.unresolved()
+	var conflict *pve.ConflictError
 	if err != nil {
 		m.State, m.Reason = "attention", "Check the provider, task and staged VM identity before continuing"
 		switch {
@@ -283,6 +404,8 @@ func (h *Handler) runMigration(ctx context.Context, j *durablejobs.Job) error {
 			}
 		case startPending:
 			m.Reason = "The start request may still take effect. Check Proxmox. The VM stays in staging"
+		case m.VM.Task.Lost() && errors.As(err, &conflict):
+			m.Reason = "The task ID is missing and its result is not proven. " + conflict.Msg
 		case m.unresolved() && m.VM.Task.UPID == "":
 			m.Reason = "The task ID is missing. Check Proxmox. No operation will be repeated"
 		case errors.Is(err, pve.ErrStorageFull):
@@ -301,6 +424,9 @@ func (h *Handler) runMigration(ctx context.Context, j *durablejobs.Job) error {
 	}
 	if cancelOnFailure && m.State == "attention" {
 		m.State = "cancelling"
+	}
+	if m.State == "attention" {
+		slog.Warn("a migration needs attention", "migration", m.ID, "serviceId", m.ServiceID, "node", m.Node, "action", m.VM.Task.Action, "upid", m.VM.Task.UPID, "reason", m.Reason, "err", err)
 	}
 	if err := h.saveMigration(ctx, j, m, false); errors.Is(err, errMigrationChanged) {
 		return h.serverJobs.Defer(ctx, j, 0, "cancel_requested")
@@ -375,7 +501,9 @@ func (h *Handler) migrationStep(ctx context.Context, j *durablejobs.Job, m *Migr
 	}
 	if m.State == "checking" {
 		if m.VM.VMID == 0 && m.Repair.ISO != "" {
-			if err := m.verifyToolISO(ctx, ps.C); err != nil {
+			if err := m.verifyToolISO(ctx, ps.C); pve.Unanswered(err) {
+				return err
+			} else if err != nil {
 				m.State, m.Repair.Status, m.Reason = "attention", "failed", err.Error()
 				return nil
 			}

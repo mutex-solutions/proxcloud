@@ -119,10 +119,10 @@ func (c *Client) Closed(ctx context.Context) (map[string]bool, error) {
 func (c *Client) refuseClosed(ctx context.Context, node string) error {
 	closed, err := c.Closed(ctx)
 	if err != nil {
-		return err
+		return notSentError{err}
 	}
 	if closed[node] {
-		return conflictf("Node %s is not open for servers yet", node)
+		return notSentError{conflictf("Node %s is not open for servers yet", node)}
 	}
 	return nil
 }

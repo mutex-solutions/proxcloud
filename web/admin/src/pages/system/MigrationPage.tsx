@@ -71,12 +71,17 @@ function canGoLive(m: Migration) {
   return !m.customer && m.state === "ready" && !inactiveReason(m) && (!m.repair.network || inStaticPool(m.repair.network))
 }
 
-// MigrationAction accepts an in-flight cancellation. Once idle, an unresolved task needs a known task ID.
+// A lost request: no task ID came back. The worker can settle these from what Proxmox shows, before it removes anything.
+function isLost({ vm: { task } }: Migration) {
+  return ["create", "tag", "copy", "remove"].includes(task.action) && !task.result && !task.upid
+}
+
+// MigrationAction accepts an in-flight cancellation. Once idle, any other unresolved task needs a known task ID.
 function canCancel(m: Migration) {
   const task = m.vm.task
   if (m.serverId || (task.action === "start" && m.state !== "ready")) return false
   if (["checking", "copying", "repairing"].includes(m.state)) return true
-  return ["ready", "attention"].includes(m.state) && !(task.action && !task.result && !task.upid)
+  return ["ready", "attention"].includes(m.state) && (isLost(m) || !(task.action && !task.result && !task.upid))
 }
 
 function Details({ copy: m }: { copy: Migration }) {
@@ -98,6 +103,7 @@ function Details({ copy: m }: { copy: Migration }) {
           {m.handoverRefused ? "Keep the original off. Fix the project or pool permissions, then choose Retry. This only retries the pool move. It does not copy disks or start the VM again."
             : m.serverId || task.action === "start" ? "The VM may be running. Keep the original off. Check the VM, the start task and both pools in Proxmox before intervening."
             : !canCancel(m) ? "The task ID is missing. Check the task and VM in Proxmox. Do not remove the disks or start another copy."
+            : isLost(m) ? "The task ID is missing. Cancel first checks that no task runs and that the VM and its disks are as recorded. If it cannot prove this, it removes nothing and the reason names what to check."
             : m.customer ? "Check the staged VM before cancelling. The customer can submit a new server request."
             : m.wasReady ? "Check the VM identity, disks and pool before cancelling. Retry cannot make a fresh copy after ready."
             : "Check the task, VM and source files. Retry makes a fresh copy with the original file fingerprints and repair CD digest. If you re-exported a disk or need different settings, cancel and start a new copy."}

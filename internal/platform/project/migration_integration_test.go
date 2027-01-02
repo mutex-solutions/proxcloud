@@ -3,6 +3,7 @@
 package project
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -66,6 +67,7 @@ type migrationFake struct {
 	consumed                             bool
 	boots, shutdowns, attaches, detaches int
 	inspections, repairs                 int
+	leftover                             string
 }
 
 func (f *migrationFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -156,6 +158,9 @@ func (f *migrationFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(pve.NodeStorage{Total: 100 << 30, Avail: f.avail, Enabled: 1, Active: 1, Shared: f.shared})
 	case p == "/nodes/n/storage/data/content":
 		var rows []pve.StorageContent
+		if f.leftover != "" {
+			rows = append(rows, pve.StorageContent{VMID: 101, VolID: f.leftover, Size: 4 << 30})
+		}
 		if f.cfg.Str("efidisk0") != "" && f.fault != "unowned EFI" {
 			rows = append(rows, pve.StorageContent{VMID: 101, VolID: "data:vm-101-disk-16", Size: 528 << 10})
 		}
@@ -166,6 +171,11 @@ func (f *migrationFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(rows)
 	case p == "/cluster/nextid":
+		if r.Form.Get("vmid") != "" && f.cfg != nil {
+			w.WriteHeader(400)
+			_ = json.NewEncoder(w).Encode(map[string]any{"errors": map[string]string{"vmid": "VM 101 already exists"}})
+			return
+		}
 		reply("101")
 	case p == "/pools/proxcloud-migration":
 		if f.failPool || f.interruptStart {
@@ -717,6 +727,14 @@ func TestMigrationJob(t *testing.T) {
 			t.Fatalf("action: %+v %v", m, err)
 		}
 	}
+	// The time in which a lost request could still start its task is over.
+	age := func(t *testing.T) {
+		t.Helper()
+		m.UpdatedAt = time.Now().UTC().Add(-time.Hour)
+		if _, err := h.migrations.Replace(ctx, m.ID, m); err != nil {
+			t.Fatal(err)
+		}
+	}
 	expectHTTP := func(t *testing.T, err error, status int) {
 		t.Helper()
 		var he *httpx.HTTPError
@@ -885,15 +903,77 @@ func TestMigrationJob(t *testing.T) {
 	t.Run("pool failure before create releases quota on cancel", func(t *testing.T) {
 		start(t, req)
 		f.failPool = true
-		advance(t, "attention")
+		for range 3 {
+			if err := step(t); err != nil || m.State != "checking" {
+				t.Fatal(m, err)
+			}
+		}
 		f.failPool = false
-		if m.VM.Task.Result != "not-sent" || f.creates != 0 {
+		if m.VM.Task.Result != "not-sent" || m.Reason != migrationSilent || f.creates != 0 {
 			t.Fatal(m, f.creates)
 		}
 		action(t, false)
 		advance(t, "cancelled")
 		if f.deletes != 0 || f.copies != 0 || h.svc.CanScheduleDeletion(ctx, "p") != nil {
 			t.Fatal(m)
+		}
+	})
+	t.Run("a create that was not sent goes on after an outage", func(t *testing.T) {
+		start(t, req)
+		f.failPool = true
+		for range 2 {
+			if err := step(t); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.failPool = false
+		advance(t, "ready")
+		if m.Reason != "" || f.creates != 1 || f.copies != 1 {
+			t.Fatal(m, f.creates, f.copies)
+		}
+	})
+	t.Run("a copy outlives unanswered reads", func(t *testing.T) {
+		start(t, req)
+		f.hold = true
+		advance(t, "copying")
+		for _, status := range []string{"", "unavailable", "unavailable", ""} {
+			f.copyStatus = status
+			if err := step(t); err != nil {
+				t.Fatal(err)
+			}
+			if silent := status != ""; m.State != "copying" || !m.unresolved() || (m.Reason == migrationSilent) != silent {
+				t.Fatalf("status %q: %+v", status, m)
+			}
+		}
+		// The task ended during the next outage, in which the VM cannot be read.
+		f.hold, f.cfg["virtio0"], f.stagingDown = false, "data:vm-101-disk-0,size=4G", true
+		if err := step(t); err != nil || m.State != "copying" || m.Reason != migrationSilent {
+			t.Fatal(m, err)
+		}
+		f.stagingDown = false
+		advance(t, "ready")
+		if f.copies != 1 || f.deletes != 0 || m.Reason != "" {
+			t.Fatal(m, f.copies, f.deletes)
+		}
+	})
+	t.Run("cancel waits for an answer", func(t *testing.T) {
+		start(t, req)
+		f.hold = true
+		advance(t, "copying")
+		if err := step(t); err != nil {
+			t.Fatal(err)
+		}
+		action(t, false)
+		f.copyStatus = "unavailable"
+		for range 2 {
+			if err := step(t); err != nil || m.State != "cancelling" || m.Reason != migrationSilent || f.stops != 0 {
+				t.Fatal(m, err)
+			}
+		}
+		f.copyStatus = ""
+		advance(t, "cancelled")
+		if f.stops != 1 || f.deletes != 1 {
+			t.Fatal(f.stops, f.deletes)
 		}
 	})
 	t.Run("power changes during space check", func(t *testing.T) {
@@ -1003,7 +1083,7 @@ func TestMigrationJob(t *testing.T) {
 	})
 	t.Run("expiry rechecks a saved copy task", func(t *testing.T) {
 		start(t, req)
-		f.copyStatus = "unavailable"
+		f.copyStatus = "stopped" // without an exit status
 		advance(t, "attention")
 		if !m.unresolved() || m.VM.Task.UPID == "" {
 			t.Fatal(m)
@@ -1028,21 +1108,87 @@ func TestMigrationJob(t *testing.T) {
 			t.Fatal(held, err)
 		}
 	})
-	t.Run("lost copy reply is not retried or reaped", func(t *testing.T) {
+	lose := func(t *testing.T) {
+		t.Helper()
 		start(t, req)
 		f.lost = true
-		advance(t, "attention")
-		for _, retry := range []bool{false, true} {
-			_, err := h.MigrationAction(ctx, m.ID, m.Revision, retry)
-			expectHTTP(t, err, 409)
+		advance(t, "copying")
+		for range 3 {
+			if err := step(t); err != nil || m.State != "copying" || !m.VM.Task.Lost() || f.copies != 1 {
+				t.Fatal("lost reply not waited for", m, err)
+			}
 		}
-		if err := h.expireMigrations(ctx, m.UpdatedAt.Add(30*24*time.Hour)); err != nil {
+	}
+	busy := func(t *testing.T) bool {
+		t.Helper()
+		_, busy, err := h.migrationPending(ctx, &Migration{ID: "other"}, migrationPoolID, "data", "n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return busy
+	}
+	t.Run("lost copy reply, disk copied", func(t *testing.T) {
+		lose(t)
+		if !busy(t) {
+			t.Fatal("another copy may start beside a lost one")
+		}
+		age(t)
+		advance(t, "attention")
+		if m.VM.Task.Result != "failed" || m.VM.Disks["virtio0"] == "" || f.copies != 1 || f.deletes != 0 || busy(t) {
+			t.Fatal(m)
+		}
+		action(t, false)
+		advance(t, "cancelled")
+		if f.deletes != 1 {
+			t.Fatal(f.deletes)
+		}
+	})
+	t.Run("lost copy request, never started", func(t *testing.T) {
+		start(t, req)
+		f.lost, f.hold = true, true
+		advance(t, "copying")
+		if err := step(t); err != nil {
+			t.Fatal(err)
+		}
+		f.lost, f.hold = false, false
+		age(t)
+		advance(t, "ready")
+		if f.copies != 2 {
+			t.Fatal(f.copies)
+		}
+	})
+	t.Run("stuck copy from an older version", func(t *testing.T) {
+		lose(t)
+		delete(f.cfg, "virtio0")
+		f.leftover = "data:vm-101-disk-7"
+		m.State = "attention"
+		age(t)
+		if err := h.expireMigrations(ctx, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		load(t)
-		if !m.unresolved() || m.State != "attention" || f.copies != 1 || f.deletes != 0 {
+		if !m.VM.Task.Lost() || !busy(t) {
+			t.Fatal("settled around an unknown volume", m)
+		}
+		// Cancel makes the same checks, and names the volume.
+		action(t, false)
+		age(t)
+		advance(t, "attention")
+		if !strings.Contains(m.Reason, "pvesm free data:vm-101-disk-7") || f.deletes != 0 {
 			t.Fatal(m)
 		}
+		f.leftover = ""
+		age(t)
+		if err := h.expireMigrations(ctx, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		load(t)
+		if m.State != "attention" || m.VM.Task.Result != "not-sent" || busy(t) || f.deletes != 0 {
+			t.Fatal(m)
+		}
+		action(t, true)
+		f.lost = false
+		advance(t, "ready")
 	})
 	for _, tc := range []struct {
 		name   string
@@ -1115,25 +1261,26 @@ func TestMigrationJob(t *testing.T) {
 			sql(t, `TRUNCATE stop_after`)
 			h = newHandler(t)
 			f.h = h
-			if n == 2 || n == 4 || n == 8 || n == 14 {
-				advance(t, "attention")
-			} else {
-				if n <= 12 {
-					advance(t, "ready")
-					action(t, false)
+			if lost := n == 2 || n == 4 || n == 8 || n == 14; m.VM.Task.Lost() != lost {
+				t.Fatal(m.VM.Task)
+			} else if lost {
+				// The request may still be on its way. Nothing is sent again yet.
+				writes := f.creates + f.tags + f.copies + f.deletes
+				if err := step(t); err != nil || !m.VM.Task.Lost() || writes != f.creates+f.tags+f.copies+f.deletes {
+					t.Fatal(m, err)
 				}
-				advance(t, "cancelled")
+				age(t)
 			}
-			wantTags, wantCopies, wantDeletes := 1, 1, 1
-			switch n {
-			case 2:
-				wantTags, wantCopies, wantDeletes = 0, 0, 0
-			case 4:
-				wantCopies, wantDeletes = 0, 0
-			case 8:
-				wantDeletes = 0
+			if n <= 12 {
+				want := "ready"
+				if n == 8 { // copied, but without the task's own result
+					want = "attention"
+				}
+				advance(t, want)
+				action(t, false)
 			}
-			if f.creates != 1 || f.tags != wantTags || f.copies != wantCopies || f.deletes != wantDeletes {
+			advance(t, "cancelled")
+			if f.creates != 1 || f.tags != 1 || f.copies != 1 || f.deletes != 1 {
 				t.Fatalf("create %d tag %d copy %d delete %d", f.creates, f.tags, f.copies, f.deletes)
 			}
 		})
@@ -2429,7 +2576,7 @@ func TestMigrationJob(t *testing.T) {
 			bills(t, 0)
 		})
 	}
-	for _, scenario := range []string{"default start", "stopped", "dirty", "huge disk", "short upload", "timeout", "newer payload timeout", "internal link", "mixed sources", "slow link", "refused move", "refused start", "failed start", "compute disabled", "delayed start", "lost copy reply", "disk quota"} {
+	for _, scenario := range []string{"default start", "stopped", "dirty", "huge disk", "short upload", "timeout", "newer payload timeout", "internal link", "mixed sources", "slow link", "refused move", "refused start", "failed start", "compute disabled", "delayed start", "lost copy reply", "silent copy", "silent for too long", "disk quota"} {
 		t.Run("customer files "+scenario, func(t *testing.T) {
 			sql(t, `TRUNCATE "pvePublicIp", "pveMigration",durable_job,stop_after; DELETE FROM "cloudResource" WHERE doc->>'type'!='NETWORK'`)
 			h = newHandler(t)
@@ -2639,6 +2786,13 @@ func TestMigrationJob(t *testing.T) {
 			switch scenario {
 			case "lost copy reply":
 				f.lost = true
+				advance(t, "copying")
+				if err := step(t); err != nil || !m.VM.Task.Lost() {
+					t.Fatal(m, err)
+				}
+				f.leftover = "data:vm-101-disk-7"
+				delete(f.cfg, "virtio0")
+				age(t)
 				advance(t, "attention")
 				if !m.unresolved() || !strings.Contains(m.Reason, "task ID") || f.deletes != 0 || f.starts != 0 {
 					t.Fatal(m)
@@ -2652,7 +2806,45 @@ func TestMigrationJob(t *testing.T) {
 					t.Fatal("operator instructions on the customer row", fault)
 				}
 				bills(t, 0)
-				return
+				// The hourly pass ends the import once its copy is settled.
+				f.leftover = ""
+				age(t)
+				if err := h.expireMigrations(ctx, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				load(t)
+			case "silent copy":
+				f.hold = true
+				advance(t, "copying")
+				if err := step(t); err != nil {
+					t.Fatal(err)
+				}
+				f.copyStatus = "unavailable"
+				for range 2 {
+					if err := step(t); err != nil || m.State != "copying" {
+						t.Fatal(m, err)
+					}
+				}
+				row, err = h.cloud.FindByID(ctx, row.ID)
+				if err != nil || row == nil || serverCreateFailedRow(row) {
+					t.Fatal("an unanswered read failed the import", row, err)
+				}
+				f.hold, f.copyStatus, f.cfg["virtio0"] = false, "", "data:vm-101-disk-0,size=4G"
+			case "silent for too long":
+				f.hold = true
+				advance(t, "copying")
+				if err := step(t); err != nil {
+					t.Fatal(err)
+				}
+				f.copyStatus = "unavailable"
+				m.CreatedAt = time.Now().Add(-20 * time.Hour)
+				age(t)
+				advance(t, "attention")
+				f.hold, f.copyStatus, f.cfg["virtio0"] = false, "", "data:vm-101-disk-0,size=4G"
+				if err := h.expireMigrations(ctx, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				load(t)
 			case "refused start":
 				f.refuseStart = true
 			case "failed start":
@@ -2683,7 +2875,7 @@ func TestMigrationJob(t *testing.T) {
 				f.moveStatus = 0
 				billAfterDelay(t)
 			}
-			if scenario == "default start" || scenario == "stopped" || scenario == "mixed sources" || scenario == "refused move" || scenario == "delayed start" {
+			if scenario == "default start" || scenario == "stopped" || scenario == "mixed sources" || scenario == "refused move" || scenario == "delayed start" || scenario == "silent copy" {
 				advance(t, "live")
 				if m.ServerID != row.ID || f.running != (scenario != "stopped") || f.starts > 1 || f.moves != 1 || f.repairs != 1 || f.copies != 2 || m.Address.IP != m.Repair.Network.Address || !reflect.DeepEqual(m.Repair.Network.DNS, []string{"192.0.2.53"}) {
 					t.Fatal(m, f)
@@ -2714,11 +2906,11 @@ func TestMigrationJob(t *testing.T) {
 					t.Fatal(ips, err)
 				}
 				row, err = h.cloud.FindByID(ctx, row.ID)
-				if err != nil || row == nil || !serverCreateFailedRow(row) || m.Reason == "" {
+				if err != nil || row == nil || !serverCreateFailedRow(row) || m.State != "cancelled" {
 					t.Fatal(row, m, err)
 				}
 				fault, _ := row.Data["server"].(map[string]any)["fault"].(map[string]any)
-				if fault["message"] != m.Reason || strings.Contains(m.Reason, "Go live") || strings.Contains(m.Reason, "staged VM") {
+				if fault["message"] != cmp.Or(m.Reason, serverCreateFailed) || strings.Contains(m.Reason, "Go live") || strings.Contains(m.Reason, "staged VM") {
 					t.Fatal("missing or operator-only reason", fault)
 				}
 				if scenario == "slow link" && m.Reason != errImportSourceSlow.Error() {

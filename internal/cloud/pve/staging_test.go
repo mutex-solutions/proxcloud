@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -41,6 +44,8 @@ type stageFake struct {
 	locked, busy, denyLock             bool
 	wrongOwner, shared                 bool
 	lists                              int
+	gone                               bool // the VM number is free
+	left                               string
 }
 
 func newStage(t *testing.T) *stageFake {
@@ -79,6 +84,9 @@ func newStage(t *testing.T) *stageFake {
 		w := httptest.NewRecorder()
 		path := r.URL.Path
 		if r.Method != "GET" {
+			if f.lose == "dial" {
+				return nil, &net.OpError{Op: "dial", Err: errors.New("connection refused")}
+			}
 			f.writes = append(f.writes, path)
 		}
 		task := f.saved.Task
@@ -107,6 +115,11 @@ func newStage(t *testing.T) *stageFake {
 			}
 			reply(w, nil)
 		case path == "/cluster/nextid":
+			if r.FormValue("vmid") != "" && !f.gone {
+				w.WriteHeader(400)
+				_, _ = w.WriteString(`{"errors":{"vmid":"VM 101 already exists"}}`)
+				break
+			}
 			reply(w, "101")
 		case path == "/nodes/n/qemu" && r.Method == "POST":
 			if r.FormValue("tags") != "" { // PVE 9 checks tags before pool permissions apply.
@@ -170,7 +183,14 @@ func newStage(t *testing.T) *stageFake {
 			if f.wrongOwner {
 				id++
 			}
-			reply(w, []StorageContent{{VolID: diskVol(f.cfg.Str(task.Copy.Slot)), Size: f.allocation, VMID: id}})
+			var rows []StorageContent
+			if vol := diskVol(f.cfg.Str(task.Copy.Slot)); vol != "" {
+				rows = append(rows, StorageContent{VolID: vol, Size: f.allocation, VMID: id})
+			}
+			if f.left != "" {
+				rows = append(rows, StorageContent{VolID: f.left, VMID: 101})
+			}
+			reply(w, rows)
 		case path == "/nodes/"+f.node+"/qemu/101/config" && r.Method == "PUT":
 			if f.pool != "pc-p" || r.FormValue("digest") != "d" || len(r.PostForm) != 2 || !HasTag(f.cfg.Str("tags"), f.saved.Tag) {
 				t.Fatalf("unexpected tag update: %v", r.PostForm)
@@ -538,6 +558,131 @@ func TestStagingLostCopy(t *testing.T) {
 				t.Fatalf("%v lists=%d vm=%+v", f.writes, f.lists, f.saved)
 			}
 		})
+	}
+}
+
+func TestStagingLostRequestSettles(t *testing.T) {
+	gone := func(f *stageFake) { f.gone, f.pool = true, "" }
+	for _, tc := range []struct {
+		name, action string
+		after        func(*stageFake)
+		early        bool
+		result       string // of the record after one turn
+		want         error
+	}{
+		{name: "copy within the grace time", action: "copy", early: true, want: ErrStagingUnresolved},
+		{name: "copy with a running task", action: "copy", after: func(f *stageFake) { f.active = []NodeTask{{ID: "101"}} }, want: ErrStagingRunning},
+		{name: "copy that ran", action: "copy", result: "failed"},
+		{name: "copy that did not run", action: "copy", after: func(f *stageFake) { delete(f.cfg, "virtio1") }, result: "not-sent", want: ErrStagingRunning},
+		{name: "copy that left a volume", action: "copy", after: func(f *stageFake) { delete(f.cfg, "virtio1"); f.left = "data:vm-101-disk-9" }},
+		{name: "copy of another size", action: "copy", after: func(f *stageFake) { f.cfg["virtio1"] = "data:vm-101-disk-1,size=9G" }},
+		{name: "copy on a changed VM", action: "copy", after: func(f *stageFake) { f.cfg["smbios1"] = "uuid=two" }},
+		{name: "create that ran", action: "create", result: "ok"},
+		{name: "create that did not run", action: "create", after: gone, result: "not-sent", want: ErrStagingRunning},
+		{name: "tag that ran", action: "tag", result: "ok"},
+		{name: "tag that did not run", action: "tag", after: func(f *stageFake) { f.cfg["tags"] = "" }, result: "not-sent", want: ErrStagingRunning},
+		{name: "remove that ran", action: "remove", after: gone, result: "ok"},
+		{name: "remove that did not run", action: "remove", result: "not-sent", want: ErrStagingRunning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newStage(t)
+			f.Poll = true
+			v := f.saved
+			v.Task = StagingTask{Action: tc.action}
+			step := func() error { return f.Remove(t.Context()) }
+			switch tc.action {
+			case "copy":
+				v.Task.Copy, v.Task.TargetBytes = nextCopy, nextCopy.TargetBytes()
+				f.cfg["virtio1"] = "data:vm-101-disk-1,size=4G"
+				step = func() error { return f.CopyDisk(t.Context(), nextCopy, 10) }
+			case "create", "tag":
+				v.Disks, v.Untagged = nil, true
+				delete(f.cfg, "virtio0")
+				if tc.action == "create" {
+					f.cfg["tags"] = ""
+				}
+				step = func() error { return f.finishCreate(t.Context()) }
+			}
+			if tc.action == "create" {
+				step = func() error { // the tag is the next request
+					if err := f.wait(t.Context()); err != nil {
+						return err
+					}
+					return f.finish(t.Context(), "ok", nil)
+				}
+			}
+			f.saved, f.VM, f.Saved = v, v, time.Now().Add(-time.Hour)
+			if tc.early {
+				f.Saved = time.Now()
+			}
+			if tc.after != nil {
+				tc.after(f)
+			}
+			err := step()
+			if f.saved.Task.Result != tc.result || tc.want != nil && !errors.Is(err, tc.want) || tc.want == nil && (err == nil) != (tc.result == "ok") || len(f.writes) != 0 {
+				t.Fatalf("result %q, err %v, writes %v", f.saved.Task.Result, err, f.writes)
+			}
+			if tc.result == "failed" && f.saved.Disks["virtio1"] == "" {
+				t.Fatal("the disk to remove is not recorded")
+			}
+			if f.left != "" && !strings.Contains(err.Error(), "pvesm free "+f.left) {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// A request that never left is sent again, without a wait for its lost task.
+func TestStagingUnsentRequests(t *testing.T) {
+	for _, cause := range []string{"dial", "closed node"} {
+		t.Run(cause, func(t *testing.T) {
+			f := newStage(t)
+			var closed []string
+			f.Service.C.closedNodes = func(context.Context) ([]string, error) { return closed, nil }
+			if cause == "dial" {
+				f.lose = "dial"
+			} else {
+				closed = []string{"n"}
+			}
+			err := f.CopyDisk(t.Context(), nextCopy, 10)
+			if err == nil || errors.Is(err, ErrStagingUnresolved) || Unanswered(err) != (cause == "dial") || f.saved.Task.Result != "not-sent" || len(f.writes) != 0 {
+				t.Fatal(err, f.saved.Task)
+			}
+			f.lose, closed = "", nil
+			if err := f.CopyDisk(t.Context(), nextCopy, 10); err != nil || len(f.writes) != 1 {
+				t.Fatal(err, f.writes)
+			}
+		})
+	}
+	t.Run("create", func(t *testing.T) {
+		f := newStage(t)
+		lock := f.Service.FirewallLock
+		f.Service.FirewallLock = nil
+		defer func() { f.Service.FirewallLock = lock }()
+		f.VM, f.pool, f.lose = StagedVM{}, "", "dial"
+		if err := f.Create(t.Context(), "n", "one"); !Unanswered(err) || f.saved.Task.Result != "not-sent" {
+			t.Fatal(err, f.saved.Task)
+		}
+		f.lose = ""
+		if err := f.Create(t.Context(), "n", "one"); err != nil || len(f.writes) != 2 {
+			t.Fatal(err, f.writes)
+		}
+	})
+}
+
+func TestUnanswered(t *testing.T) {
+	for err, want := range map[error]bool{
+		&APIError{Status: 503}: true, &APIError{Status: 595}: true,
+		&url.Error{Op: "Get", Err: io.EOF}: true,
+		&APIError{Status: 500}:             false, &APIError{Status: 403}: false,
+		conflictf("changed"): false, ErrStagingUnresolved: false, ErrStorageFull: false,
+	} {
+		if Unanswered(fmt.Errorf("read: %w", err)) != want {
+			t.Errorf("%v: want %v", err, want)
+		}
+	}
+	if Unanswered(nil) {
+		t.Error("nil")
 	}
 }
 

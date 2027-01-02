@@ -120,6 +120,9 @@ func (f importFiles) read(ctx context.Context, node, volume string) (int64, int6
 
 func (m *Migration) verifySource(ctx context.Context, src migrationSource, d migrationDisk) error {
 	size, ctime, err := src.read(ctx, m.Node, d.Source)
+	if pve.Unanswered(err) {
+		return err
+	}
 	if err != nil || d.Bytes != size || d.CTime != ctime {
 		return errMigrationSource
 	}
@@ -333,7 +336,7 @@ func (h *Handler) MigrationAction(ctx context.Context, id string, revision int64
 			m.State, m.Reason, m.HandoverRefused = "going-live", "", false
 		case m.ServerID != "" || (m.VM.Task.Action == "start" && m.State != "ready") ||
 			(!idle && m.State != "checking" && m.State != "copying" && m.State != "repairing") ||
-			(retry && (m.State != "attention" || m.WasReady)) || (idle && m.unresolved() && m.VM.Task.UPID == ""):
+			(retry && (m.State != "attention" || m.WasReady)) || (idle && m.unresolved() && m.VM.Task.UPID == "" && !m.VM.Task.Lost()):
 			return conflict
 		default:
 			m.State, m.Reason, m.Retry = "cancelling", "", retry

@@ -39,10 +39,14 @@ The VM may already be running in `going-live`. Keep the original off. Server and
 
 ## When a copy needs attention
 
-Read the reason and check the task, VM identity, disks and pool in Proxmox. If a start or handover is uncertain, check both pools and keep the original off. A missing task ID can block removal. Do not start another copy while the outcome is unknown.
+Read the reason and check the task, VM identity, disks and pool in Proxmox. If a start or handover is uncertain, check both pools and keep the original off.
+
+If Proxmox stops answering during a copy, the copy is not lost. It keeps its state, shows the reason and continues with the next answer. If the answer to a request is lost, the portal waits five minutes, then checks the tasks, the VM and the storage. It sends again only what never ran.
+
+A copy whose result is unknown keeps all other copies off its storage, including customer imports. The portal checks it again every hour and settles it once the task has ended. If a volume is left that the VM does not use, the reason names it and the command that removes it. Check that nothing needs the volume, remove it on the node, then choose **Cancel** or wait for the next check.
 
 - **Refused pool move after Go live:** re-enable the project and provider if needed. Check the project is attached to the provider and fix the provider's pool permissions. Open the copy and choose **Retry**. The portal checks both pools and the VM again, then finishes handover without starting the VM or copying disks again. The address and quota stay reserved. You cannot cancel at this stage.
 - **Uncertain handover:** if the pools, VM identity or configuration disagree, **Retry** is unavailable. Resolve the mismatch before proceeding. Do not downgrade until the handover is confirmed.
 - **Failure before `ready`:** **Retry** removes the failed copy and starts a fresh copy. It checks the original file sizes and timestamps and uses the same repair CD digest and network settings. If you re-exported a disk or need different settings, cancel and start a new copy.
 - **Cancel**, when available, requests removal of the staged VM, not the source files. Check that another copy exists first. Wait for `cancelled` before reusing the quota or starting over with different settings.
-- After seven days in `attention`, cleanup can cancel unfinished copies without an unresolved task. A copy that reached `ready` does not expire.
+- After seven days in `attention`, cleanup can cancel unfinished copies, but never around a task that may still run. A copy that reached `ready` does not expire.

@@ -126,6 +126,9 @@ func (m *Migration) setRepairNetwork(network *MigrationNetwork) error {
 func (m *Migration) verifyToolISO(ctx context.Context, c *pve.Client) error {
 	store, name, _ := strings.Cut(m.Repair.ISO, ":iso/")
 	stores, err := c.NodeStorages(ctx, m.Node)
+	if pve.Unanswered(err) {
+		return err
+	}
 	if err != nil {
 		return errToolISO
 	}
@@ -136,6 +139,9 @@ func (m *Migration) verifyToolISO(ctx context.Context, c *pve.Client) error {
 		return errToolISO
 	}
 	rows, err := c.StorageContents(ctx, m.Node, store, "iso", 0)
+	if pve.Unanswered(err) {
+		return err
+	}
 	if err != nil {
 		return errToolISO
 	}
@@ -215,7 +221,9 @@ func (m *Migration) repairGuest(ctx context.Context, s *pve.Staging) error {
 	}
 	if r.Status == "pending" {
 		if v.Task.Action == "copy" || v.Task.Action == "tools" {
-			if err := m.verifyToolISO(ctx, c); err != nil {
+			if err := m.verifyToolISO(ctx, c); pve.Unanswered(err) {
+				return err
+			} else if err != nil {
 				return fail(err.Error())
 			}
 		}

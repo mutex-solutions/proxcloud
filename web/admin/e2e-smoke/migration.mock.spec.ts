@@ -348,7 +348,7 @@ test("a stale revision reloads before another action and does not replay it", as
 test("state gates include unresolved tasks, prior readiness, handover and a refused start", async ({ page }) => {
   const base = { serviceId: provider, projectId: project, revision: 6, state: "attention", repair: { status: "skipped" }, disks: [], vm: { task: {} } }
   const cases = [
-    { id: "lost", vm: { task: { action: "copy" } } }, { id: "uncertain", vm: { task: { action: "start", upid: "task" } } },
+    { id: "lost", vm: { task: { action: "copy" } } }, { id: "lost-tools", vm: { task: { action: "tools" } } }, { id: "uncertain", vm: { task: { action: "start", upid: "task" } } },
     { id: "moving", serverId: "server" }, { id: "was-ready", wasReady: true }, { id: "known", vm: { task: { action: "copy", upid: "task" } } },
     { id: "refused", state: "ready", wasReady: true, vm: { task: { action: "start", result: "refused" } }, target: { name: "shop", flavorId: "small", networkId: "private-1" } },
     ...["checking", "copying", "repairing", "going-live", "cancelling", "cancelled", "live", "unknown"].map((id) => ({ id, state: id })),
@@ -357,8 +357,8 @@ test("state gates include unresolved tasks, prior readiness, handover and a refu
   const d = page.getByRole("dialog")
   for (const { id } of cases) {
     await page.getByRole("button", { name: `Details for ${id}`, exact: true }).click()
-    await expect(d.getByRole("button", { name: "Cancel", exact: true })).toHaveCount(["checking", "copying", "repairing", "known", "was-ready", "refused"].includes(id) ? 1 : 0)
-    await expect(d.getByRole("button", { name: "Retry" })).toHaveCount(id === "known" ? 1 : 0)
+    await expect(d.getByRole("button", { name: "Cancel", exact: true })).toHaveCount(["checking", "copying", "repairing", "lost", "known", "was-ready", "refused"].includes(id) ? 1 : 0)
+    await expect(d.getByRole("button", { name: "Retry" })).toHaveCount(["lost", "known"].includes(id) ? 1 : 0)
     await expect(d.getByRole("button", { name: "Go live" })).toHaveCount(id === "refused" ? 1 : 0)
     if (id === "refused") {
       await d.getByRole("button", { name: "Go live" }).click()
