@@ -39,6 +39,7 @@ test("add pod and GitHub workloads, copy setup, see a refusal, and remove a rule
   await tab(page).click()
   await expect(page.getByText("The workflow runs on another branch.")).toBeVisible()
   await expect(page.locator('time[datetime="2026-12-30T10:30:00Z"]')).toBeVisible()
+  await expect(page.locator('tr, [data-slot="data-table-card"]').filter({ hasText: "example/inventory / main" }).first()).toContainText("alice@example.com")
   await expect(page.locator('time[datetime="2026-12-29T10:00:00Z"]')).toBeVisible()
   await button(page, "Refresh").click()
   await expect(button(page, "Refresh")).toBeEnabled()
@@ -90,6 +91,35 @@ test("Full access cannot add workloads, and switching off an account leaves its 
   await tab(page).click()
   await expect(button(page, "Add workload")).toBeDisabled()
   await expect(page.getByText(/Full access accounts cannot have workloads/)).toBeVisible()
+})
+
+test("removing a member names the account where they only added a workload", async ({ page }) => {
+  await page.goto(members)
+  const actions = button(page, "Actions for alice@example.com")
+  const dialog = page.getByRole("dialog")
+  const review = async (menu: "first" | "last") => {
+    await expect(actions).toHaveCount(2)
+    await actions[menu]().click()
+    await page.getByRole("menuitem", { name: "Remove" }).click()
+    await expect(dialog).toContainText("Removing the member leaves both in place.")
+    await expect(dialog.getByRole("link", { name: /Build inventory/ })).toBeVisible()
+  }
+  await review("last")
+  await expect(dialog).not.toContainText("(off")
+  await button(page, "Cancel").click()
+
+  // Its workloads work again when the account is switched on, so an account that is off is named too.
+  await page.getByRole("tab", { name: "Service accounts" }).click()
+  await button(page, "Actions for Build inventory").click()
+  await page.getByRole("menuitem", { name: "Switch off" }).click()
+  await button(page, "Switch off").click()
+  await expect(dialog).toHaveCount(0)
+  await page.getByRole("tab", { name: "Members" }).click()
+  for (const menu of ["first", "last"] as const) {
+    await review(menu)
+    await expect(dialog.getByRole("listitem")).toHaveText(/Build inventory \(off; its workloads work again when it is switched on\)/)
+    await button(page, "Cancel").click()
+  }
 })
 
 test("operator switch off leaves existing rules removable but hides empty workload tabs", async ({ page }) => {

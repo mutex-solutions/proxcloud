@@ -53,6 +53,27 @@ test("Viewer: the server page shows the server and no actions", async ({ page })
   await expect(page.getByRole("button", { name: /^(Start|Stop|Reboot|More actions|Console)$/ })).toHaveCount(0)
 })
 
+// The level decides, not the role: the Viewer is a MEMBER here, and the other two have the role Basic.
+for (const [as, manage, add] of [["viewer", false, false], ["editor", true, false], ["full", true, true]] as const) {
+  test(`functions: public access and custom domain with the level of ${as}`, async ({ page }) => {
+    await page.addInitScript(() => Object.assign(globalThis, {
+      __mockFunctionOffers: { "prj-aurora": { "svc-sandbox-1": { publicDomain: "edge.example.com", customDomains: true } } },
+    }))
+    await page.goto(`${P}/functions?as=${as}`)
+    await page.getByRole("button", { name: "Actions for hello-api" }).click()
+    await page.getByRole("menuitem", { name: "Details and deployments" }).click()
+    const detail = page.getByRole("dialog", { name: "hello-api", exact: true })
+    const open = detail.getByRole("button", { name: "Make public with caller token" })
+    await expect(detail.getByRole("region", { name: "Public access" })).toContainText("Private")
+    await expect.poll(() => calls(page, "GET /init/prj-aurora")).toBeGreaterThan(0)
+    await expect(open).toHaveCount(manage ? 1 : 0)
+    if (!manage) return
+    await open.click()
+    await expect(detail.getByRole("button", { name: "Make private" })).toBeVisible()
+    await expect(detail.getByRole("button", { name: "Add domain" })).toHaveCount(add ? 1 : 0)
+  })
+}
+
 test("Viewer: the registry has no token to create and no tag to delete", async ({ page }) => {
   await page.goto(`${P}/registry?as=viewer`)
   await page.getByRole("button", { name: "apps/api", exact: true }).click()

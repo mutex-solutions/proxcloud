@@ -71,7 +71,8 @@ func (h *Handler) serviceAccountList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filter := pgdoc.M{"projectId": p.ID}
-	// Before removing a member, list the accounts for which they have seen a credential that has not expired.
+	// Before removing a member, list the accounts for which they have seen a credential that has
+	// not expired, or added a workload, which goes on getting tokens.
 	if sub := r.URL.Query().Get("tokenMadeBy"); sub != "" {
 		now := time.Now().UTC()
 		var ids []string
@@ -84,6 +85,7 @@ func (h *Handler) serviceAccountList(w http.ResponseWriter, r *http.Request) {
 			{h.regTokens, "serviceAccountId", pgdoc.M{"projectId": p.ID, "kind": registry.KindServiceAccount,
 				"$or": []pgdoc.M{{"expiresAt": nil}, {"expiresAt": pgdoc.M{"$gt": now}}}}},
 			{h.sbKeys, "serviceAccountId", pgdoc.M{serviceSandboxProjectField: p.ID, "kind": serviceAccountKind}},
+			{h.accessTokens.DB().C(workloadRules), "serviceAccountId", pgdoc.M{"projectId": p.ID, "organizationId": p.OrganizationID}},
 		} {
 			if query.store == nil {
 				continue

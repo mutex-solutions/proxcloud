@@ -228,7 +228,7 @@ const servicePath = "/project/:pid/service-accounts"
 on(`GET ${servicePath}`, ({ params, query }) => {
   const sub = query.get("tokenMadeBy")
   return { data: accounts.filter((a) => a.projectId === params.pid && (!sub || projectTokens.some((t) =>
-    t.accountId === a.id && t.madeBy === sub && Date.parse(t.expiresAt) > Date.now()))) }
+    t.accountId === a.id && t.madeBy === sub && Date.parse(t.expiresAt) > Date.now()) || workloads.get(a.id)?.some((rule) => rule.madeBy === sub))) }
 })
 on(`POST ${servicePath}`, ({ params, opts }) => {
   const { name, level } = opts.body as { name: string; level: string }

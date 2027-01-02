@@ -5,14 +5,12 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { ApiError, apiFetch } from "@/lib/api"
-import { useAuth } from "@/lib/auth"
 import { copy } from "@/lib/copy"
-import { useProject } from "@/lib/hooks"
+import { useCloudRight } from "@/lib/hooks"
 import type { CloudFunction, FunctionDomainView, FunctionLimits } from "@/lib/types"
 import { type TodoItem, neededItems, useCertificateOptions } from "@/pages/network/certificates"
 import { TokenWay } from "@/pages/network/DnsTokens"
 import { TodoItems } from "@/pages/network/TodoItems"
-import { holds, useOrg } from "@/pages/org/useOrg"
 import { functionPath } from "./useFunctionBuilds"
 
 const guide = "/docs/guides/functions"
@@ -20,13 +18,8 @@ const guide = "/docs/guides/functions"
 export function FunctionEndpoints({ pid, fn, limits, onChanged }: {
   pid: string; fn: CloudFunction; limits?: FunctionLimits; onChanged: () => void
 }) {
-  const sub = useAuth().user?.profile.sub
-  const { project } = useProject(pid)
-  const { org, error } = useOrg(pid)
-  const owningOrg = !error && org?.id === project?.organizationId ? org : undefined
-  const owner = !!sub && (!project?.organizationId || !!owningOrg) && project?.memberships?.some((m) => m.sub === sub && m.role === "OWNER")
-  const manage = !!owner || holds(owningOrg?.currentUserPermissions, "project:cloud_resource:manage")
-  const apiAccess = !!owner || holds(owningOrg?.currentUserPermissions, "project:cloud_resource:api_access")
+  const manage = useCloudRight(pid, "manage")
+  const apiAccess = useCloudRight(pid, "api_access")
   const path = functionPath(pid, fn.id)
   return (
     <>
