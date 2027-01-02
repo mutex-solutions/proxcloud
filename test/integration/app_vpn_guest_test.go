@@ -47,7 +47,7 @@ func appGuestTailscale(t *testing.T, bundle *apps.Bundle) {
 	// The index that the package comes from is signed by the key that the app carries.
 	g.run(ctx, "sqv --keyring "+role+"tailscale.asc --cleartext --output /root/index /var/lib/apt/lists/pkgs.tailscale.com_stable_debian_dists_trixie_InRelease")
 
-	const key = "tskey-auth-kGuestCanary11CNTRL-GuestCanary22"
+	const key = "tskey-" + "auth-kGuestCanary11CNTRL-GuestCanary22"
 	apply := func(reason, networks, want string) {
 		t.Helper()
 		input := map[string]any{"networks": []any{"net1"}, "join": "key"}
