@@ -22,8 +22,11 @@ import (
 
 var (
 	ErrSeedCleanupPending = errors.New("seed cleanup pending")
-	// ErrSeedOperationPending: a write to a seed of the provider has no recorded end, and its holder is gone.
+	// ErrSeedOperationPending: a write to a seed of the provider has no recorded end.
 	ErrSeedOperationPending = fmt.Errorf("%w: unfinished seed operation requires reconciliation", ErrSeedCleanupPending)
+	// errSeedClaimLeft: the claim of another operation is there while nobody has the provider's lock, so its holder is gone.
+	// The sync or an operator ends it, much later than a build can wait.
+	errSeedClaimLeft = fmt.Errorf("%w: its holder is gone", ErrSeedOperationPending)
 )
 
 // SeedArtifact contains identity and cleanup evidence, never seed payloads or credentials.
@@ -151,7 +154,7 @@ func (r *SeedArtifactRepo) withClaim(ctx context.Context, service, owner string,
 			return err
 		}
 		if found && (owner == "" || old["owner"] != owner) {
-			return ErrSeedOperationPending
+			return errSeedClaimLeft
 		}
 		return r.operations.Upsert(ctx, service, pgdoc.M{"claim": claim, "owner": owner, "serviceId": service, "startedAt": time.Now().UTC(), "state": "running-or-reconciliation-required"})
 	})

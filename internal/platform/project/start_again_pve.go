@@ -22,6 +22,23 @@ func (h *Handler) keepStartAgain(cr *cloud.CloudResource) func(context.Context, 
 	}
 }
 
+// finishRollback sets the network back that an interrupted rollback left as the snapshot has it, before an action that
+// starts the server and ends the record of it. The caller has the server's admission.
+func (h *Handler) finishRollback(ctx context.Context, es *externalservice.ExternalService, cr *cloud.CloudResource) error {
+	rec, err := h.cloud.StartAgainOf(ctx, cr)
+	if err != nil || rec == nil || len(rec.SnapshotCards) == 0 {
+		return err
+	}
+	ps, err := h.pveFor(es)
+	if err != nil || ps == nil {
+		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox client not ready")
+	}
+	if err := ps.FinishRollback(ctx, cr.ProjectID, cr.ExternalID, *rec); err != nil {
+		return pveVolumeErr(err)
+	}
+	return nil
+}
+
 // StartStoppedServers starts the servers of a project that a restore, a rollback or a resize stopped and that the API did
 // not start again, because it ended in between. The sync calls it after it settled the restores. A server with an action or
 // a rebuild under way, or whose restore is not settled, waits for the next run.
@@ -80,7 +97,7 @@ func (h *Handler) startStoppedServer(ctx context.Context, ps *pve.Service, es *e
 	// SetPowerTask ends the record too. It stays when nothing would follow the start and show on the row that it failed: the
 	// next sync then looks at the server again.
 	return h.cloud.DB().WithTx(work, func(tc context.Context) error {
-		if err := h.cloud.SetPowerTask(tc, row.ID, up.Digest()); err != nil {
+		if err := h.cloud.SetPowerTask(tc, row.ID, up.Digest(), false); err != nil {
 			return err
 		}
 		if !h.serverPowerQueue(tc, es, proj, row.ID, row.ExternalID, string(up), "START") && h.powerJobs != nil {

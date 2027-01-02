@@ -128,6 +128,7 @@ type VolumeRestore struct {
 
 // StartAgain is the record on a SERVER row that a restore, a rollback or a resize stopped a running server and has to start
 // it again. It is there from before the stop until the start, and a power action of the customer ends it too (SetPowerTask).
+// A stop leaves of it the network that an interrupted rollback has to set back.
 type StartAgain struct {
 	// Groups are the security group rules the server had before a restore, which brings back those of the backup: with
 	// other ones it is not started. "" = the action does not touch them.
@@ -139,6 +140,8 @@ type StartAgain struct {
 	// was changed since, and is left as it is. An attach or a detach takes both out.
 	Cards         map[string]string `json:"cards,omitempty"`
 	SnapshotCards map[string]string `json:"snapshotCards,omitempty"`
+	// Off: the customer stopped the server since. Its network is still to be set back, and it is not started.
+	Off bool `json:"off,omitempty"`
 }
 
 // SetStartAgain writes the record, or removes it (nil).

@@ -2022,6 +2022,14 @@ func (h *Handler) pveAdmit(ctx context.Context, proj *Project, es *externalservi
 			}
 		}
 	}
+	switch action {
+	case "START", "REBOOT", "SOFTREBOOT", "REBOOT_SOFT", "HARDREBOOT", "REBOOT_HARD", "REBUILD":
+		if cr.Type == cloud.TypeServer {
+			if err := h.finishRollback(ctx, es, cr); err != nil {
+				return ctx, release, err
+			}
+		}
+	}
 	return ctx, release, nil
 }
 
@@ -2036,10 +2044,11 @@ func (h *Handler) pvePower(ctx context.Context, ps *pve.Service, u *user.User, p
 	// fault over). A job of an earlier task writes its fault only while the row still carries that task's
 	// digest (cloud.Repo.SetServerFault), so its late failure cannot land on the row after this action.
 	task := up.Digest()
-	recordErr := h.cloud.SetPowerTask(ctx, cr.ID, task)
+	stop := action == "STOP" || action == "SHUTOFF" || action == "SHUTDOWN"
+	recordErr := h.cloud.SetPowerTask(ctx, cr.ID, task, stop)
 	if recordErr != nil {
 		slog.Warn("pve power: record the accepted task", "server", cr.ExternalID, "err", recordErr)
-		if action == "STOP" || action == "SHUTOFF" || action == "SHUTDOWN" {
+		if stop {
 			return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "The stop could not be recorded. Try again")
 		}
 	} else {

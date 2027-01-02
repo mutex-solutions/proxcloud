@@ -103,6 +103,35 @@ func TestInterruptedRollbackLeavesALaterAttach(t *testing.T) {
 	networkIs(t, v, later)
 }
 
+// The customer starts the server before the sync does: the network is set back first, once the rollback is over, and only on
+// the VM that was rolled back.
+func TestFinishRollbackBeforeAStart(t *testing.T) {
+	const ours, theirs = `{"smbios1":"uuid=11111111-1111-4111-8111-000000000101",`, `{"smbios1":"uuid=11111111-1111-4111-8111-000000000102",`
+	v, rec, run, ctx := rollbackNetwork(t, ours+moved[1:], ours+snapNet[1:])
+	v.cut = "rollback"
+	if err := run(ctx); err == nil || len(rec.Cards) == 0 {
+		t.Fatalf("%v, record %+v", err, rec)
+	}
+	v.cut, v.calls = "", nil
+	finish := func() error { return v.s.FinishRollback(t.Context(), "p1", "101", *rec) }
+	v.tasks = `[{"upid":"UPID:pve1:0:0:0:qmrollback:101:u:","type":"qmrollback","id":"101"}]`
+	var conflict *ConflictError
+	if err := finish(); !errors.As(err, &conflict) || len(v.calls) != 0 {
+		t.Fatalf("while the rollback runs: %v, calls %v", err, v.calls)
+	}
+	v.tasks = "[]"
+	back := v.cfg
+	v.cfg = theirs + snapNet[1:]
+	if err := finish(); err != nil || len(v.calls) != 0 {
+		t.Fatalf("another VM: %v, calls %v", err, v.calls)
+	}
+	v.cfg = back
+	if err := finish(); err != nil || strings.Join(v.calls, " ") != "config" {
+		t.Fatalf("%v, calls %v", err, v.calls)
+	}
+	networkIs(t, v, moved)
+}
+
 // A VM that took the number of the one that was rolled back gets neither its network nor a start.
 func TestInterruptedRollbackLeavesAReplacement(t *testing.T) {
 	const smbios = `"smbios1":"uuid=11111111-1111-4111-8111-00000000010`

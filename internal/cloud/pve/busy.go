@@ -70,13 +70,33 @@ func noStartTask(err error) error {
 }
 
 // Busy reports a refusal that ends by itself, of a step that wrote nothing: another task or another writer of the portal was
-// at work. The step may be made again on the same VM.
+// at work. The step may be made again on the same VM. A seed claim that a dead process left does not end in the time of a build.
 func Busy(err error) bool {
 	return vmLocked(err) || StorageBusy(err) || endedWith(err, firewallLockText) ||
-		errors.Is(err, ErrFirewallLockBusy) || errors.Is(err, ErrFirewallBusy) || errors.Is(err, ErrSeedOperationPending) || errors.Is(err, errNoStartTask)
+		errors.Is(err, ErrFirewallLockBusy) || errors.Is(err, ErrFirewallBusy) || errors.Is(err, errNoStartTask) ||
+		errors.Is(err, ErrSeedOperationPending) && !errors.Is(err, errSeedClaimLeft)
 }
 
-// ErrStayedBusy is the answer of a build whose time ended while it waited.
+// nodeGoneFor is how long a build waits for a node that does not answer: the builds of all locations share a few workers,
+// and a node that has died does not come back in the time of a build. A variable for the tests alone.
+var nodeGoneFor = 3 * time.Minute
+
+// nodeGone is since when a node has not answered, zero = it did.
+type nodeGone time.Time
+
+// tooLong notes one more answer, and reports that the node has been out of reach for nodeGoneFor without a break.
+func (g *nodeGone) tooLong(unreachable bool) bool {
+	if !unreachable {
+		*g = nodeGone{}
+		return false
+	}
+	if time.Time(*g).IsZero() {
+		*g = nodeGone(time.Now())
+	}
+	return time.Since(time.Time(*g)) >= nodeGoneFor
+}
+
+// ErrStayedBusy is the answer of a build whose time ended while it waited, or whose node stayed out of reach.
 var ErrStayedBusy = &ConflictError{Msg: "Other operations kept the host busy for too long. Create it again; if it fails again, contact support."}
 
 // busyReason is what the log and ErrStayedBusy say of such a refusal. Proxmox's own answer stays out of both: it can hold
@@ -89,7 +109,7 @@ func busyReason(err error) string {
 	case StorageBusy(err):
 		reason = "the storage is locked"
 	case errors.Is(err, ErrSeedOperationPending):
-		reason = "another write of start-up data has no known end"
+		reason = "an earlier write of its start-up data has no known end"
 	case errors.Is(err, errNoStartTask):
 		reason = errNoStartTask.Error()
 	case IsNodeUnreachable(err):
@@ -111,8 +131,9 @@ func busyReason(err error) string {
 func stayedBusy(err error) error { return fmt.Errorf("%w (%s)", ErrStayedBusy, busyReason(err)) }
 
 // WhenFree makes one step of a build on the VM of uuid, and makes it again for as long as the VM, its storage or its node is
-// busy and ctx lasts (ErrStayedBusy then). step has to bear a repeat: a node that did not answer may have done it. Before each
-// repeat the number is asked whether it still holds that VM: ErrOtherVM, also when there is no uuid to tell it by.
+// busy and ctx lasts, a node that does not answer for nodeGoneFor at most (ErrStayedBusy then). step has to bear a repeat: a
+// node that did not answer may have done it. Before each repeat the number is asked whether it still holds that VM:
+// ErrOtherVM, also when there is no uuid to tell it by.
 func (s *Service) WhenFree(ctx context.Context, node string, vmid int, uuid string, step func() error) error {
 	return whenFree(ctx, node, vmid, func() error {
 		if uuid == "" {
@@ -126,6 +147,7 @@ func (s *Service) WhenFree(ctx context.Context, node string, vmid int, uuid stri
 // whenFree is WhenFree with its own question before each repeat (nil = none, for a step that only reads).
 func whenFree(ctx context.Context, node string, vmid int, same, step func() error) error {
 	var busy error
+	var gone nodeGone
 	for attempt := 0; ; attempt++ {
 		var err error
 		if busy != nil && same != nil {
@@ -141,6 +163,8 @@ func whenFree(ctx context.Context, node string, vmid int, same, step func() erro
 			return stayedBusy(busy)
 		case !Busy(err) && !IsNodeUnreachable(err):
 			return err
+		case gone.tooLong(IsNodeUnreachable(err)):
+			return stayedBusy(err)
 		}
 		busy = err
 		slog.Warn("pve: a step of a build found its VM or node busy; it is made again", "vmid", vmid, "node", node, "attempt", attempt+1, "reason", busyReason(err))

@@ -667,14 +667,15 @@ func (r *Repo) SetNetworkSpeed(ctx context.Context, rowID, vmUUID, observed stri
 
 // SetPowerTask records task ("" for a no-op: unset) as the last accepted power task of a server row, by its id, and
 // drops data.server.fault and the record of a start that is still to come (StartAgain): a new power action took over, so
-// an older task's late fault is dropped by the filter in SetServerFault and the old fault goes with its task. ErrRowGone when no row took it: the caller must then not leave
-// the task to a job, whose fault would be dropped as stale.
-func (r *Repo) SetPowerTask(ctx context.Context, id, task string) error {
-	set, unset := pgdoc.M(nil), []string{"data.server.fault", "startAgain"}
+// an older task's late fault is dropped by the filter in SetServerFault and the old fault goes with its task. A stop ends
+// only the wish to start: the network that an interrupted rollback has to set back stays on record. ErrRowGone when no row
+// took it: the caller must then not leave the task to a job, whose fault would be dropped as stale.
+func (r *Repo) SetPowerTask(ctx context.Context, id, task string, stop bool) error {
+	set, unset := pgdoc.M{}, []string{"data.server.fault"}
 	if task == "" {
 		unset = append(unset, "powerTask")
 	} else {
-		set = pgdoc.M{"powerTask": task}
+		set["powerTask"] = task
 	}
 	return r.db.WithTx(ctx, func(tc context.Context) error {
 		var stored restoreRecords
@@ -687,10 +688,12 @@ func (r *Repo) SetPowerTask(ctx context.Context, id, task string) error {
 		}
 		// Cancel the restart, not the firewall repair. Older restores saved groups in startAgain only.
 		if stored.Restore != nil && stored.Restore.Groups == "" && stored.Start != nil && stored.Start.Groups != "" {
-			if set == nil {
-				set = pgdoc.M{}
-			}
 			set["volumeRestore.groups"] = stored.Start.Groups
+		}
+		if stop && stored.Start != nil && len(stored.Start.SnapshotCards) != 0 {
+			set["startAgain"] = StartAgain{VMUUID: stored.Start.VMUUID, Cards: stored.Start.Cards, SnapshotCards: stored.Start.SnapshotCards, Off: true}
+		} else {
+			unset = append(unset, "startAgain")
 		}
 		_, err = r.resources.SetByID(tc, id, set, unset)
 		return err

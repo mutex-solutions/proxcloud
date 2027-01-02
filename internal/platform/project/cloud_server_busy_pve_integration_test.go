@@ -266,6 +266,22 @@ func TestServerSeedWaitsForABusyVM(t *testing.T) {
 	}
 }
 
+// A process died in a seed write and left its claim. Another server's create does not wait for the end of that claim: it
+// would hold a worker that the creates of all locations share.
+func TestServerSeedDoesNotWaitForADeadClaim(t *testing.T) {
+	db, _ := serverJobDB(t.Context(), t, map[string]int{"p1": 1})
+	h, ps, site, _ := busySeedSite(t, db, 0, false)
+	if _, err := db.C("pveSeedOperation").InsertOne(t.Context(), pgdoc.M{"_id": "svc", "serviceId": "svc", "claim": "dead", "owner": "", "startedAt": time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	err := h.pveSeedStep(ps, busySeedService, &Project{ID: "p1"}, pveSeedInput{Name: "web", UserData: "#cloud-config"}, true, func() {})(ctx, "pve1", 101, busySeedUUID)
+	if !errors.Is(err, pve.ErrSeedOperationPending) || ctx.Err() != nil || site.uploads != 0 {
+		t.Fatalf("%v, the build's time is over: %v, %d uploads; want the claim's error at once", err, ctx.Err(), site.uploads)
+	}
+}
+
 // The seed of a rebuild waits from run to run, with the CD of the first one.
 func TestRebuildSeedCDWaitsForABusyVM(t *testing.T) {
 	ctx := t.Context()
