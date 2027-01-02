@@ -102,9 +102,11 @@
    "ProviderPeeringResponse": {
     "$ref": "#/components/schemas/CustomHttpResponse",
     "properties": {"data": {
-     "type": "object", "required": ["enabled", "gateway", "sameLocation", "enforced", "livePeerings", "drained"],
+     "type": "object", "required": ["enabled", "providerDisabled", "gateway", "sameLocation", "enforced", "livePeerings", "drained"],
      "properties": {
-      "enabled": {"type": "boolean"},
+      "enabled": {"type": "boolean", "description": "The saved switch, not effective availability."},
+      "providerDisabled": {"type": "boolean", "description": "The provider is disabled and does not accept new peerings, regardless of the saved switch."},
+      "tunnelRefreshFailed": {"type": "boolean", "description": "True only when a write committed but the tunnel view could not be refreshed. gateways, publicKey, tunnelConnections and peers are omitted."},
       "gateway": {"oneOf": [{"type": "null"}, {
        "type": "object", "required": ["node", "address", "port", "draining"],
        "properties": {
@@ -22392,9 +22394,9 @@
      }
     }}}},
     "responses": {
-     "200": {"description": "Updated settings and checks.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProviderPeeringResponse"}}}},
+     "200": {"description": "Committed settings and checks. A subsequent tunnel refresh failure is reported in tunnelRefreshFailed.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProviderPeeringResponse"}}}},
      "400": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"},
-     "409": {"description": "A check failed, a location changed during the check, live peerings need a drain first, or the tunnel is still on the node."},
+     "409": {"description": "The provider is disabled and enabled is true, a check failed, a location changed during the check, live peerings need a drain first, or the tunnel is still on the node."},
      "503": {"description": "Proxmox could not be read. Nothing was changed."},
      "default": {"$ref": "#/components/responses/Error"}
     }
@@ -22409,7 +22411,7 @@
      "type": "object", "additionalProperties": false, "required": ["scope"], "properties": {"scope": {"enum": ["all", "locations"]}}
     }}}},
     "responses": {
-     "202": {"description": "Drain requested. Poll the peering view until drained is true, or with locations until tunnelConnections is zero.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProviderPeeringResponse"}}}},
+     "202": {"description": "Drain committed. A subsequent tunnel refresh failure is reported in tunnelRefreshFailed. Poll GET until drained is true, or with locations until tunnelConnections is zero.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProviderPeeringResponse"}}}},
      "400": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"},
      "409": {"description": "scope is locations and this location has no gateway."}, "default": {"$ref": "#/components/responses/Error"}
     }

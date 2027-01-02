@@ -4456,20 +4456,23 @@ template has no `nameserver`; without the setting they inherit their node's DNS 
 
 **Network peering of a location** (`/api/v1/admin/service/{id}/peering`, Proxmox only):
 
-- `GET` (`admin:service:read`) returns the switch and live checks. A failed check has `ok: false`
-  and a `reason`. If Proxmox does not answer, the request still returns `200`. For example:
+- `GET` (`admin:service:read`) returns the saved switch (`enabled`), provider status (`providerDisabled`),
+  and live checks. A disabled provider does not accept new peerings even if its saved switch is on.
+  A failed Proxmox check has `ok: false` and a `reason`; failure to load the tunnel view returns an
+  HTTP error. For example:
 
   ```json
-  {"data":{"enabled":false,"gateway":null,"sameLocation":{"ok":true,"reason":""},
+  {"data":{"enabled":false,"providerDisabled":false,"gateway":null,"sameLocation":{"ok":true,"reason":""},
            "enforced":{"ok":true,"reason":""},"livePeerings":0,"drained":true}}
   ```
 
 - `PUT` (`admin:service:manage`) takes `{"enabled":true}` or `{"enabled":false}`, the `gateway` of the
-  next section, or both, and returns the same view. Peering starts off. Turn it on only after all replicas run v0.20.0 or later. Both checks
-  must pass: `sameLocation` needs shared isolation, a tenant `cidrPool` and a default EVPN zone or a
-  simple zone without a dedicated VRF on a single node. `enforced` checks the Proxmox firewall.
-  Otherwise the server returns `409` with the reason. When enabled, `/api/v1/init/{projectId}` lists
-  `networkPeering` for this service. Turning it off with live peerings returns `409` with their count.
+  next section, or both, and returns the same view. Peering starts off. Turn it on only after all replicas run v0.20.0 or later.
+  Turning it on returns `409` if the provider is disabled or either check fails: `sameLocation` needs shared isolation,
+  a tenant `cidrPool` and a default EVPN zone or a simple zone without a dedicated VRF on a single node;
+  `enforced` checks the Proxmox firewall. When peering is enabled at a non-disabled provider, `/api/v1/init/{projectId}`
+  lists `networkPeering` for this service. Turning peering off with live peerings returns `409` with their count;
+  disabling the provider does not prevent switching peering off or draining it.
 - `POST /api/v1/admin/service/{id}/peering/drain` (`admin:service:manage`) with `{"scope":"all"}`
   switches peering off and starts ending every active peering here in one transaction. It returns
   `202` with the same view and can be repeated. Poll `GET`: `livePeerings` includes peerings being
@@ -4477,6 +4480,11 @@ template has no `nameserver`; without the setting they inherit their node's DNS 
   that count is zero, not that every established connection has closed. If a removal failed, the view
   includes `removalErrors`, a list of distinct reasons from the last attempts. A blocking datacenter
   firewall rule is identified by its position at the last check. See [troubleshooting peering removal](cloud-integration.md#network-peering-and-the-datacenter-firewall).
+
+A committed `PUT` or drain still returns `200` or `202`, respectively, if the subsequent tunnel refresh fails.
+The response keeps the saved switch, gateway, and peering count, sets `tunnelRefreshFailed: true`, and omits
+`gateways`, `publicKey`, `tunnelConnections`, and `peers`. Use a fresh `GET` to verify the drain or check tunnel
+status. An omitted `tunnelConnections` does not mean zero.
 
 **The tunnel between locations.** One node of each location, the gateway, ends an encrypted WireGuard
 tunnel, which Proxmox keeps. The same `GET` has for it, read live at all locations:

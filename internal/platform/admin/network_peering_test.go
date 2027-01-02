@@ -227,11 +227,36 @@ func TestProviderPeering(t *testing.T) {
 			t.Fatalf("init, east enabled %v: %d %s", enabled, w.Code, w.Body)
 		}
 	}
+	setStatus := func(status string) {
+		t.Helper()
+		if ok, err := db.C(externalServiceCollection).SetByID(ctx, "east", pgdoc.M{"status": status}, nil); err != nil || !ok {
+			t.Fatalf("set provider status: %v", err)
+		}
+	}
 	feature(false)
+	setStatus(externalservice.StatusDisabled)
+	call("PUT", peeringPath, peeringOn, 409, "provider is disabled")
+	if v := call("GET", peeringPath, "", 200, `"providerDisabled":true`); v.Enabled || !v.Drained {
+		t.Fatalf("refused enable changed the saved switch: %+v", v)
+	}
+	setStatus("ACTIVE")
+	h.SetProxmox(func(es *externalservice.ExternalService) (*pve.Service, error) {
+		setStatus(externalservice.StatusDisabled)
+		return factory(es)
+	})
+	call("PUT", peeringPath, peeringOn, 409, "changed")
+	h.SetProxmox(factory)
+	setStatus("ACTIVE")
 	call("PUT", peeringPath, peeringOn, 200, `"drained":false`)
 	wantChange("config.network.peering.enabled", "true")
 	feature(true)
+	setStatus(externalservice.StatusDisabled)
+	if v := call("GET", peeringPath, "", 200, `"providerDisabled":true`); !v.Enabled || v.Drained {
+		t.Fatalf("disabling provider did not preserve the saved switch: %+v", v)
+	}
 	call("PUT", peeringPath, peeringOff, 200, `"drained":true`)
+	call("POST", peeringPath+"/drain", peeringDrain, 202, `"drained":true`)
+	setStatus("ACTIVE")
 	feature(false)
 	call("PUT", peeringPath, peeringOn, 200, `"enabled":true`)
 	p, b := peeringRequest(t, db)
@@ -291,6 +316,60 @@ func TestProviderPeering(t *testing.T) {
 	call("PUT", "/service/east", asJSON(pgdoc.M{"config": pgdoc.M{"network": peeringNetwork()}}), 200, "gateway")
 	call("PUT", "/service/east", `{"config":{"network":null}}`, 409, "gateway")
 	call("DELETE", "/service/east", "", 409, "gateway")
+}
+
+func TestProviderPeeringWriteSurvivesTunnelRefreshFailure(t *testing.T) {
+	ctx, db := t.Context(), templateUpdatesDB(t)
+	h := peeringTestHandler(t, db)
+	h.SetProxmox(nil)
+	// Fail the provider listing used only by the live tunnel refresh, not the save transaction.
+	pool, err := pgxpool.NewWithConfig(ctx, db.Pool.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.Close()
+	providers := externalservice.NewService(externalservice.NewRepo(&pgdoc.DB{Pool: pool}), nil)
+	repo := peering.NewRepo(db)
+	h.SetPeerTunnels(peertunnel.New(providers, repo, nil, nil))
+	r := chi.NewRouter()
+	h.routeExternalServiceMut(r)
+	operator := &httpx.RequestContext{SigV4KeyID: "operator"}
+	seed := func() {
+		t.Helper()
+		n := peeringNetwork()
+		n["peering"] = pgdoc.M{"enabled": true}
+		if err := db.C(externalServiceCollection).Upsert(ctx, "east", pgdoc.M{"type": "CLOUD", "config": pgdoc.M{"provider": "proxmox", "network": n}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(method, path, body string, code, count int, drained bool) {
+		t.Helper()
+		w := tuDo(r, method, path, body, operator)
+		var got httpx.Response[peeringView]
+		text := w.Body.String()
+		if err := json.Unmarshal(w.Body.Bytes(), &got); w.Code != code || err != nil || got.Errors != nil || got.Data == nil ||
+			got.Data.Enabled || got.Data.LivePeerings != count || got.Data.Drained != drained || got.Data.View != nil ||
+			!strings.Contains(text, `"tunnelRefreshFailed":true`) || strings.Contains(text, "closed pool") {
+			t.Fatalf("%s: %d %s, want %d with saved switch and count and no tunnel data", method, w.Code, text, code)
+		}
+		if es, err := h.esSvc.Get(ctx, "east"); err != nil || es.PVENetworkConfig().Peering.Enabled {
+			t.Fatalf("%s did not commit switch-off: %v", method, err)
+		}
+	}
+	seed()
+	check("PUT", peeringPath, peeringOff, 200, 0, true)
+	seed()
+	p, b := peeringRequest(t, db)
+	if _, err := repo.Activate(ctx, p.ID, p.Requester, b, "actor", func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	check("POST", peeringPath+"/drain", peeringDrain, 202, 1, false)
+	if row, err := repo.Get(ctx, p.ID); err != nil || row.State != peering.Removing {
+		t.Fatalf("drain did not commit withdrawal: %s, %v", row.State, err)
+	}
+	if w := tuDo(r, "GET", peeringPath, "", operator); w.Code != 500 {
+		t.Fatalf("GET hid tunnel refresh failure: %d %s", w.Code, w.Body)
+	}
 }
 
 func TestProviderPeeringGateway(t *testing.T) {
