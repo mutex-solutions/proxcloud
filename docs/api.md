@@ -6037,8 +6037,9 @@ that do not change anything are not audited.
 
 The normal states are `checking`, `checked`, `installing`, `installed`, `joining`,
 `testing`, `tested`, and `open`. A server can also be `stopped` or `cancelled`.
-Invalid bodies, including unknown fields, return `400`. Unknown hosts and routes
-that are disabled return `404`. If live data cannot be read from Proxmox or the
+Invalid bodies, including unknown fields, return `400`. Enrolment also returns `400` for the reserved inventory names
+`all`, `ungrouped`, `localhost`, `pve` and `mgmt`; choose a name not used by any host or group in the site's installer
+inventory. Unknown hosts and routes that are disabled return `404`. If live data cannot be read from Proxmox or the
 install engine, the API returns `502` without upstream diagnostics.
 
 `409` explains why the request cannot proceed:

@@ -108,6 +108,11 @@
           no_log: false
           ansible.builtin.fail:
             msg: "{{ pc_failure[:500] }}"
+    - name: Report an inventory conflict before joining
+      when: pc_server_step == 'next' and selected.inventory_error is defined
+      ansible.builtin.assert:
+        that: not selected.inventory_error
+        fail_msg: "{{ selected.inventory_error }}"
     - name: Stage the selected server
       when: pc_server_step == 'next' and pc_list.status == 200
       block:
@@ -227,6 +232,18 @@
     - name: Finish an open server, also after an interrupted run
       when: pc_server_step == 'finish'
       block:
+        # A node removed after Open but before this step must not be put back in the inventory.
+        - name: Read live members before publishing the node
+          delegate_to: "{{ pc_join_member }}"
+          ansible.builtin.command: pvesh get /cluster/status --output-format json
+          register: pc_live_members
+          changed_when: false
+        - name: Require the same member before publishing
+          ansible.builtin.assert:
+            that: >-
+              pc_live_members.stdout | from_json | selectattr('type', 'eq', 'node')
+              | selectattr('name', 'eq', pc_node) | selectattr('ip', 'eq', server.address) | length == 1
+            fail_msg: "{{ pc_node }} is no longer a member at the enrolled address. Check the cluster before publishing it."
         - name: Let HA use the open node
           delegate_to: "{{ pc_join_member }}"
           ansible.builtin.command: ha-manager crm-command node-maintenance disable {{ pc_node }}
@@ -251,7 +268,7 @@
     - name: Check the new machine before making any changes
       when: pc_server_step == 'prepare'
       block:
-        - name: Wait for root SSH
+        - name: "Wait for root SSH (if the host key changed, verify the new key before running ssh-keygen -R ADDRESS on the installer host)"
           ansible.builtin.wait_for_connection: {timeout: 600}
         - name: Wait for the join of an interrupted run
           ansible.builtin.command: flock -w 120 /run/lock/proxcloud-join true
@@ -378,7 +395,7 @@
             executable: /bin/bash
             stdin: "{{ pc_sources.stdout }}"
           no_log: true
-        - name: Upgrade packages with pve-manager pinned to the member version
+        - name: "Upgrade packages with pve-manager pinned to the member version (output hidden; check apt-get update and apt-cache policy pve-manager on the new node)"
           ansible.builtin.shell: |
             set -eo pipefail
             export DEBIAN_FRONTEND=noninteractive

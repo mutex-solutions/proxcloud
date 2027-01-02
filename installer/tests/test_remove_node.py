@@ -7,6 +7,7 @@ Run with the installer venv: python installer/tests/test_remove_node.py
 """
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -15,9 +16,12 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import yaml
+
 INSTALLER = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(INSTALLER / "filter_plugins"))
 from proxcloud import node_stock  # noqa: E402
+from servers import next_server  # noqa: E402
 
 IMPORTED = "proxcloud;pc-public;pc-img-debian-13;pc-v-202612010000;pc-src-0123456789ab;pc-tu-import"
 STORES = [{"storage": "tank", "type": "zfspool"}, {"storage": "nas", "type": "nfs"}]
@@ -33,17 +37,19 @@ def guest(node, vmid, name="pc-ghcr-debian-13-os-20261201", tags=IMPORTED, pool=
 HERE, THERE = guest("pve3", 9301), guest("pve1", 9101)
 
 
-def run(guests, off=False, state="offline", seen=None, member=True, node="pve3"):
+def run(guests, off=False, state="offline", seen=None, member=True, node="pve3", added=None, present=True, worker_sees=None):
     """Runs the playbook; returns its exit code, its output, every change it asked for, and the files left in /etc/pve.
-    state is what the API says of pve3, seen what the member that does the work sees of it."""
+    state is what the API says of pve3, seen whether the member that does the work sees it online."""
     changes = []
     seen = state != "offline" if seen is None else seen
     dead = not seen
+    members = ["pve1", "pve2"] + (["pve3"] if present else [])
+    worker_members = ["pve1", "pve2"] + (["pve3"] if (present if worker_sees is None else worker_sees) else [])
     # a node that is down: Proxmox knows neither the name nor the template flag of its guests
     rows = [{k: g[k] for k in ("node", "vmid", "pool")} | ({} if dead and g["node"] == "pve3" else
             {"name": g["name"], "tags": g["tags"], "template": int(g["template"])}) for g in guests]
     answers = {"/storage": STORES, "/cluster/resources?type=vm": rows,
-               "/nodes": [{"node": n, "status": state if n == "pve3" else "online"} for n in ("pve1", "pve2", "pve3")]}
+               "/nodes": [{"node": n, "status": state if n == "pve3" else "online"} for n in members]}
 
     class Proxmox(BaseHTTPRequestHandler):
         def reply(self):
@@ -72,26 +78,34 @@ def run(guests, off=False, state="offline", seen=None, member=True, node="pve3")
             (tmp / "pve/nodes" / g["node"] / g["kind"] / f"{g['vmid']}.conf").write_text(g["conf"])
         (tmp / "pve/nodes/pve1/qemu-server/100-old.conf").write_text("name: old\n")  # Proxmox ignores it too
         (tmp / "pve/.members").write_text(json.dumps({"nodename": "pve1", "nodelist": {
-            n: {"id": i, "online": int(n != "pve3" or seen)} for i, n in enumerate(("pve1", "pve2", "pve3"), 1)}}))
+            n: {"id": i, "online": int(n != "pve3" or seen)} for i, n in enumerate(worker_members, 1)}}))
         (tmp / "bin").mkdir()
+        (tmp / "generated").mkdir()
+        lock = tmp / "generated/servers.lock"
+        published = tmp / "servers.yml"
+        if added is not None:
+            published.write_text(yaml.safe_dump(added))
         for tool in ("pvecm", "pvesh"):
-            (tmp / "bin" / tool).write_text(f'#!/bin/sh\necho {tool} "$@" >> {tmp}/calls\n')
+            (tmp / "bin" / tool).write_text(f'#!/bin/sh\nif flock -n {lock} true; then exit 1; fi\necho {tool} "$@" >> {tmp}/calls\n')
             (tmp / "bin" / tool).chmod(0o755)
         # The first host does not answer and is no online member: the work goes to the next one.
         hosts = {"pve0": {"ansible_host": "127.0.0.1", "ansible_port": 1}} | {
             n: {"ansible_connection": "local", "ansible_python_interpreter": sys.executable} for n in (["pve3", "pve1"] if member else ["pve3"])}
-        (tmp / "hosts.json").write_text(json.dumps({"all": {"children": {"pve": {"hosts": hosts}}}}))
+        (tmp / "hosts.yml").write_text(json.dumps({"all": {"children": {"pve": {"hosts": hosts}}}}))
         extra = {"pc_node": node, "pc_site_dir": str(tmp), "pc_etc_pve": str(tmp / "pve"), "pc_node_is_off": off,
                  "pc_api": f"http://127.0.0.1:{server.server_port}/api2/json", "pc_vault": {"pve_token_id": "t", "pve_token_secret": "s"}}
-        done = subprocess.run([str(Path(sys.executable).parent / "ansible-playbook"), "-i", str(tmp / "hosts.json"),
-                               "-e", json.dumps(extra), str(INSTALLER / "playbooks/71-remove-node.yml")], capture_output=True, text=True, cwd=INSTALLER,
+        venv = Path(sys.executable).parent.parent
+        done = subprocess.run(["make", "-o", str(venv / "bin/ansible-playbook"), "remove-node", f"VENV={venv}",
+                               f"INVENTORY={tmp}", f"NODE={node}", "ARGS=-e " + shlex.quote(json.dumps(extra))],
+                              capture_output=True, text=True, cwd=INSTALLER,
                               env={**os.environ, "ANSIBLE_CONFIG": str(INSTALLER / "ansible.cfg"), "PATH": f"{tmp}/bin:{os.environ['PATH']}"})
         if (tmp / "calls").exists():
             changes += (tmp / "calls").read_text().splitlines()
         left = sorted(int(f.stem) for f in (tmp / "pve").rglob("*.conf") if f.stem.isdigit())
+        remaining = yaml.safe_load(published.read_text()) if published.exists() else None
     server.shutdown()
     server.server_close()
-    return done.returncode, " ".join((done.stdout + done.stderr).split()), changes, left
+    return done.returncode, " ".join((done.stdout + done.stderr).split()), changes, left, remaining
 
 
 PIPELINE = "proxcloud;pc-public;pc-img-debian-13;pc-v-2026120"
@@ -125,7 +139,7 @@ def search(guests):
 
 class RemoveNode(unittest.TestCase):
     def stops(self, guests, *says, **how):
-        code, out, changes, left = run(guests, **how)
+        code, out, changes, left, _ = run(guests, **how)
         self.assertNotEqual(code, 0, out)
         self.assertEqual(changes, [], out)
         self.assertEqual(left, sorted(g["vmid"] for g in guests))
@@ -161,12 +175,29 @@ class RemoveNode(unittest.TestCase):
                 self.stops([HERE, THERE], "The cluster still sees pve3", off=True, state=state, seen=True)
 
     def test_a_node_that_is_off_is_removed(self):
-        code, out, changes, left = run([HERE, THERE], off=True)
+        code, out, changes, left, _ = run([HERE, THERE], off=True)
         self.assertEqual(code, 0, out)
         self.assertEqual(changes, ["pvesh set /pools/pc-templates --vms 9301 --delete 1", "pvecm delnode pve3"])
         self.assertEqual(left, [9101])
-        code, out, changes, left = run([THERE], off=True)
+        code, out, changes, left, _ = run([THERE], off=True)
         self.assertEqual((code, changes, left), (0, ["pvecm delnode pve3"], [9101]), out)
+
+    def test_published_node_is_removed_only_after_confirmed_cluster_removal(self):
+        neighbor = {"ansible_host": "192.0.2.4"}
+        added = {"all": {"children": {"pve": {"hosts": {"pve3": {"ansible_host": "192.0.2.3"}, "pve4": neighbor}}}}}
+        for how in ({"off": True}, {"present": False}):
+            code, out, changes, _, remaining = run([THERE], added=added, **how)
+            self.assertEqual(code, 0, out)
+            self.assertEqual(changes, ["pvecm delnode pve3"] if how.get("off") else [])
+            self.assertEqual(remaining["all"]["children"]["pve"]["hosts"], {"pve4": neighbor})
+            replacement = dict(id="host-2", node="pve3", address="192.0.2.9", serial="s", data_mac="m",
+                               root_disk="d", state="installed")
+            self.assertEqual(next_server([replacement], {}, {"pve": ["pve1"], "all": []}, {}, {}, remaining),
+                             dict(replacement, member="pve1"))
+        for how in ({}, {"present": False, "worker_sees": True}):
+            code, out, changes, _, remaining = run([THERE], added=added, **how)
+            self.assertNotEqual(code, 0, out)
+            self.assertEqual((changes, remaining), ([], added))
 
     def test_wrong_calls_stop_first(self):
         self.stops([THERE], "not a member", off=True, node="pve9")

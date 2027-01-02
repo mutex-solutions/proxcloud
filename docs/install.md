@@ -575,8 +575,10 @@ Cancellation skips cleanup if the installer already confirmed it. If cleanup was
 can use a different inventory member only if that member has quorum and confirms the original member has left the cluster.
 The installer removes the old temporary key through the remaining member before resuming the join or finishing cleanup.
 To abandon a half join, follow [Remove a node](#remove-a-node) with
-`make remove-node NODE=pve4 INVENTORY=inventory/mysite`, then cancel in the console. The timer never removes a member,
-reinstalls a server or controls its power.
+`make remove-node NODE=pve4 INVENTORY=inventory/mysite`, then cancel in the console. If you reinstall at the same address,
+verify the new SSH host key at the server console. Then run `ssh-keygen -R ADDRESS` as the installer account on the installer
+host. If the join already stopped at SSH, choose **Try again**; another installation is not needed. The timer never removes
+a member, reinstalls a server or controls its power.
 
 ### The certificates the installer checks
 
@@ -650,6 +652,13 @@ It needs root SSH to another member that is online, in the inventory group `pve`
 The list has no ISO files, backups, snippets or disks without an owner on the node's own storage. Copy what you need before
 you power the node off. If the last step fails half way, a copy can be left with pool `none` and the next run stops at it: put
 it back with `pvesh set /pools/pc-templates --vms ID` on another member and run the command again.
+
+Once the member is removed, `make remove-node` removes its entry from the generated `servers.yml` under the same site
+lock as `make servers`. If only the inventory update failed, or an older removal left a stale `servers.yml` entry, run
+`make remove-node` again with the same site and node name. The command checks that the node is absent from both the
+Proxmox API and the surviving member before cleaning up an earlier removal. If the node is listed by hand in `hosts.yml`,
+remove that entry from the `pve` group yourself before running other installer commands. On an older installer without
+this cleanup, remove the stale `servers.yml` entry by hand while no `make servers` is running, after confirming the member is gone.
 
 **A dead node** goes the same way: nothing is asked of it. What HA protects moves to another node by itself. For the rest the
 command says how to move a guest's configuration file to another member. The guest works again there if its disks are on

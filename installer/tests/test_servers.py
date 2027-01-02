@@ -101,6 +101,7 @@ class Servers(Site):
         self.assertEqual(self.tick(), 'No server to join.\n')
         self.assertTrue(self.entry.exists() and self.pending.exists())
         self.host['state'] = 'open'
+        self.cluster.write_text((self.site / 'joined').read_text())
         self.tick()
         self.assertEqual(self.calls.read_text().splitlines(), ['hosts', 'hosts', 'ha crm-command node-maintenance disable pve2'])
         self.assertFalse(self.entry.exists() or self.pending.exists())
@@ -166,8 +167,31 @@ class Servers(Site):
     def test_conflicts_even_when_other_inventory_overrides_address(self):
         conflict = inventory(dict(self.host, address='192.0.2.9'))
         for inventories in (({}, conflict), (conflict, inventory(self.host))):
-            with self.assertRaisesRegex(ValueError, 'Another address'):
-                next_server([self.host], {}, {'pve': ['pve1'], 'all': []}, {}, *inventories)
+            self.assertEqual(next_server([self.host], {}, {'pve': ['pve1'], 'all': []}, {}, *inventories),
+                             {'inventory_error': 'Another address in the inventory for pve2'})
+        self.added.write_text(yaml.safe_dump(conflict))
+        self.assertIn('next failed: Another address in the inventory for pve2', self.tick(1))
+        self.assertEqual(self.calls.read_text().splitlines(), ['hosts'])
+
+    def test_removed_open_node_is_not_published_again(self):
+        self.host['state'] = 'open'
+        self.pending.write_text(json.dumps(dict(self.host, member='pve1')))
+        self.assertIn('pve2 is no longer a member at the enrolled address', self.tick(1))
+        self.assertFalse(self.added.exists())
+        self.assertNotIn('ha ', self.calls.read_text())
+
+    def test_prepare_failure_guidance_does_not_show_package_credentials(self):
+        self.tool('apt-get', 'printf "%s\\n" "E: Could not fetch https://user:hidden-password@example.invalid/repo" >&2; exit 1')
+        self.tick(1)
+        self.assertIn('output hidden; check apt-get update and apt-cache policy pve-manager', self.reason)
+        self.assertNotIn('example.invalid', self.reason)
+
+        self.host['state'] = 'joining'
+        book = self.books / '72-servers.yml'
+        book.write_text(book.read_text().replace('ansible.builtin.wait_for_connection: {timeout: 600}',
+                                                'ansible.builtin.fail: {msg: REMOTE HOST IDENTIFICATION HAS CHANGED!}'))
+        self.tick(1)
+        self.assertIn('verify the new key before running ssh-keygen -R ADDRESS', self.reason)
 
     def test_differences_and_version(self):
         # Run just prepare, changing a single field each time.
@@ -306,7 +330,7 @@ class Servers(Site):
         rows = [dict(vmid=9200, node='pve2', type='qemu', template=1, pool='pc-templates'), dict(vmid=104, node='pve1', type='qemu')]
         hidden = [dict(vmid=101, node='pve2', type='lxc', pool='pc-templates'), dict(vmid=102, node='pve2', type='qemu', template=0),
                   dict(vmid=103, node='pve2', type='qemu', template=1, pool='proxcloud-system')]
-        self.tool('pvesh', 'test "$2" = /cluster/resources; cat "$SITE/guests"')
+        self.tool('pvesh', 'case "$2" in /cluster/resources) cat "$SITE/guests";; /cluster/status) cat "$SITE/joined";; *) exit 1;; esac')
         # Both are resumed runs: the host is past the join.
         for state in ('testing', 'tested'):
             self.host['state'] = state

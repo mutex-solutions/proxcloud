@@ -343,6 +343,18 @@ type fleetFunc func() []metal.Member
 
 func (f fleetFunc) Read(context.Context) ([]metal.Member, error) { return f(), nil }
 
+func TestHostEnrollmentRejectsReservedInventoryNames(t *testing.T) {
+	b, in, _ := hostBench(t)
+	for _, name := range []string{"all", "ungrouped", "localhost", "pve", "mgmt"} {
+		reserved := in
+		reserved.Node = name
+		if _, err := b.runner.EnrollHost(b.ctx, reserved, "operator", b.es); !errors.Is(err, metal.ErrInvalid) || !strings.Contains(err.Error(), "reserved by the installer inventory") {
+			t.Fatalf("enrolled with reserved name %q: %v", name, err)
+		}
+	}
+	submitHost(t, b, in)
+}
+
 func TestHostEnrollmentRequiresProbeNetwork(t *testing.T) {
 	b, in, _ := hostBench(t)
 	// A shared EVPN zone cannot run the per-project probe. Once a host is enrolled, the provider's network is held.
