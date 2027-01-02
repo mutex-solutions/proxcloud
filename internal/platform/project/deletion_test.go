@@ -676,6 +676,31 @@ func (teardownDatabases) GetNamespace(context.Context, string) (map[string]any, 
 	return nil, nil
 }
 
+// An image that the registry does not delete yet can hold the deletion for days: the sweeps do not try it each minute.
+func TestDeletionPausesForAHeldImage(t *testing.T) {
+	ctx, repo := t.Context(), NewRepo(kamajiGroupsLeaseDB(t))
+	insertDueProject(t, repo, "p")
+	tries := 0
+	job := NewDeletionJob(repo, resourceDeleterFunc(func(context.Context, string) error {
+		tries++
+		return fmt.Errorf("teardown: %w", errors.Join(fmt.Errorf("p/app: %w", errInsideIndex)))
+	}), nil)
+	now := time.Now().UTC().Truncate(time.Second)
+	job.now = func() time.Time { return now }
+	for range 2 {
+		if n, err := job.ExecuteAll(ctx); err != nil || n != 0 {
+			t.Fatalf("sweep removed %d: %v", n, err)
+		}
+	}
+	if p, err := repo.FindByID(ctx, "p"); err != nil || tries != 1 || p.Status != StatusDeleteInProgress || p.DeletionRetry == nil || !p.DeletionRetry.NextAt.Equal(now.Add(10*time.Minute)) {
+		t.Errorf("%d tries, the project is %+v, %v", tries, p, err)
+	}
+	now = now.Add(10 * time.Minute)
+	if _, err := job.ExecuteAll(ctx); err != nil || tries != 2 {
+		t.Errorf("%d tries after the pause, want 2: %v", tries, err)
+	}
+}
+
 type teardownKube struct {
 	kamaji.K8sAPI
 	ready, foreign bool

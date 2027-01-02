@@ -12,15 +12,20 @@ package project
 // host, with a pass that it signs itself. The tokens and the token service are registry_tokens.go.
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"math"
 	"net/http"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -48,8 +53,14 @@ const (
 	registryAtOnce         = 8   // requests of one call that are open to the registry
 	registryMaxParts       = 100 // images below one index that are read, at any depth
 	// registryDrain is how long after a project left ENABLED a push can still end: a pass from just before holds that long,
-	// and the minute is for the clocks and for a manifest on its way.
-	registryDrain = registry.PassLifetime + time.Minute
+	// the front takes its time for both phases of a manifest that came with it, and the minute is for the clocks.
+	registryDrain = registry.PassLifetime + 2*registry.WritePhaseTimeout + time.Minute
+	// registryHeldLimit ends the wait for an image without a tag that has a signature inside it. The registry's clean-up
+	// takes such an image after 7 days, but never one that names a subject itself, and nothing tells where that one is. It
+	// also ends the wait for a manifest that the registry fails on.
+	registryHeldLimit = 8 * 24 * time.Hour
+	// registryFailuresMax is how many failures the deletion of a project passes over before the registry itself is at fault.
+	registryFailuresMax = 8
 )
 
 // registryHTTP reaches the registries. A pass is not carried along a redirect: the registry has none.
@@ -67,19 +78,23 @@ func registryAccess(repository string, actions ...string) registry.Access {
 	return registry.Access{Type: "repository", Name: repository, Actions: actions}
 }
 
-// registryClient is the registry of es, with a pass of the portal's own for access. It holds for registry.PassLifetime.
+// registryClient is the registry of es. Each request has a new pass of the portal's own for access, so the client serves a
+// walk of any length while no pass holds longer than registry.PassLifetime.
 func (h *Handler) registryClient(es *externalservice.ExternalService, access ...registry.Access) (*ociRegistry, externalservice.RegistryConfig, error) {
 	cfg, err := es.RegistryConfig()
 	if err != nil {
 		return nil, cfg, fmt.Errorf("provider %s: %w", es.ID, err)
 	}
-	pass, _, err := registry.Sign(cfg.SigningKey, registry.Claims{Subject: registry.KindPortal, Audience: cfg.Host, Access: access,
-		Portal: registry.PortalClaim{Kind: registry.KindPortal}}, time.Now(), nil)
+	pass := func() (string, error) {
+		pass, _, err := registry.Sign(cfg.SigningKey, registry.Claims{Subject: registry.KindPortal, Audience: cfg.Host, Access: access,
+			Portal: registry.PortalClaim{Kind: registry.KindPortal}}, time.Now(), nil)
+		return pass, err
+	}
 	c := registryHTTP
 	if h.regHTTP != nil {
 		c = h.regHTTP
 	}
-	return &ociRegistry{base: "https://" + cfg.Host, pass: pass, http: c}, cfg, err
+	return &ociRegistry{base: "https://" + cfg.Host, pass: pass, http: c}, cfg, nil
 }
 
 // registryOf is the container registry the project is attached to, one that is not disabled first. nil: it has none.
@@ -631,20 +646,29 @@ type ociManifest struct {
 }
 
 // registryImage reads an image, with everything below an index. Its date is that of the first platform. A part that is
-// missing (an index may name images that were never pushed) leaves the size out.
+// missing (an index may name images that were never pushed) leaves the size out. With a part that the registry fails
+// on, or a manifest with a field of another type than an image has it, the answer is that failure and the digests all the same.
 func (h *Handler) registryImage(ctx context.Context, reg *ociRegistry, repo, digest string) (registryImage, error) {
 	if im, ok := h.regImages.get(digest); ok {
 		return im, nil
 	}
 	var im registryImage
 	var images []ociManifest
+	var broken error
 	whole, seen := true, map[string]bool{digest: true}
 	var read func(string) error
 	read = func(d string) error {
 		var m ociManifest
 		_, err := reg.getJSON(ctx, "/v2/"+repo+"/manifests/"+d, manifestAccept, &m)
-		if d != digest && isOCIStatus(err, http.StatusNotFound) {
+		switch {
+		case d != digest && isOCIStatus(err, http.StatusNotFound):
 			whole, err = false, nil
+		case d != digest && isOCIStatus(err, http.StatusInternalServerError):
+			broken, err = err, nil
+		default: // the registry passes over a field that means nothing in this kind of manifest, and the rest of it is read
+			if _, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
+				broken, err = err, nil
+			}
 		}
 		if err != nil {
 			return err
@@ -671,6 +695,9 @@ func (h *Handler) registryImage(ctx context.Context, reg *ociRegistry, repo, dig
 		return registryImage{}, err
 	}
 	slices.Reverse(im.digests)
+	if broken != nil {
+		return registryImage{digests: im.digests}, broken
+	}
 	blobs, size := map[string]bool{}, int64(0)
 	for _, m := range images {
 		for _, d := range append(m.Layers, m.Config) {
@@ -924,6 +951,11 @@ func (h *Handler) registryTagDelete(w http.ResponseWriter, r *http.Request) {
 // deleteRegistryTag runs under the registry lock. An image that a function needs keeps its tags: another tag that names it
 // too would not hold it, as the next push can move that one.
 func (h *Handler) deleteRegistryTag(ctx context.Context, es *externalservice.ExternalService, projectID, repo, name string) (digest string, imageDeleted, pending bool, err error) {
+	if deleting, err := h.deletionRuns(ctx, projectID); err != nil {
+		return "", false, false, err
+	} else if deleting {
+		return "", false, false, conflict("This project is being deleted, with its images")
+	}
 	reg, cfg, err := h.registryClient(es, registryAccess(repo, "pull", "delete"))
 	if err != nil {
 		return "", false, false, err
@@ -1006,16 +1038,25 @@ func (h *Handler) deleteRegistryTag(ctx context.Context, es *externalservice.Ext
 // registryCleanup is an image to delete because its last tag went. It is written before the tag goes: without a tag nothing
 // in the registry tells which image that was.
 type registryCleanup struct {
-	ID                   string    `json:"id"` // <provider>/<repository>@<digest>
+	ID                   string    `json:"id"` // <provider>/<repository>@<digest>, or :<tag>
 	ProjectID            string    `json:"projectId"`
 	ServiceID            string    `json:"serviceId"`
 	Repository           string    `json:"repository"`
-	Digests              []string  `json:"digests"` // registryImage.digests
+	Digests              []string  `json:"digests"`       // registryImage.digests
+	Tag                  string    `json:"tag,omitempty"` // of a manifest that the registry fails on: no digest is known
 	CreatedAt            time.Time `json:"createdAt"`
 	FunctionRegistryHost string    `json:"functionRegistryHost,omitempty"` // set only for build-owned images
 }
 
 func (h *Handler) registryCleanups() *pgdoc.Store { return h.cloud.DB().C("registry_cleanups") }
+
+func (h *Handler) registryTeardowns() *pgdoc.Store { return h.cloud.DB().C(registry.TeardownCleanups) }
+
+// deletionRuns is asked under the registry lock before a registryCleanup is written or forgotten: teardownRegistry takes
+// that lock once when it begins, and from then on the project's rows are its own.
+func (h *Handler) deletionRuns(ctx context.Context, projectID string) (bool, error) {
+	return h.cloud.DB().C("project").Exists(ctx, pgdoc.M{"_id": projectID, "status": StatusDeleteInProgress})
+}
 
 // cleanRegistryImage runs under the registry lock. It deletes the image with its parts, unless a tag names it again or a
 // function has come to need it, and forgets c. The parts go too: once the index is gone nothing names them, and their layers
@@ -1096,6 +1137,8 @@ func (o *ociRegistry) removeImage(ctx context.Context, repo, digest string) (gon
 // the subject exists or not. Its own switch for them (deleteReferrers) stays off: it would also take the tags of cosign's
 // older form (sha256-<digest>.sig) from a repository kept for signatures alone, whose images live in another one.
 // One that has a tag is an image of its own and stays. The deepest go first, so that a run that fails can be repeated.
+// Without tags the repository goes as a whole: then one that cannot go stays with all that leads to it, for another try, and
+// the answer is a heldError.
 func (o *ociRegistry) removeReferrers(ctx context.Context, repo, digest string, tags func() ([]registryTag, error)) error {
 	var list ociManifest
 	_, err := o.getJSONLimit(ctx, "/v2/"+repo+"/referrers/"+digest, "application/vnd.oci.image.index.v1+json", &list, 64<<20)
@@ -1105,32 +1148,82 @@ func (o *ociRegistry) removeReferrers(ctx context.Context, repo, digest string, 
 	if err != nil {
 		return err
 	}
-	tagged, err := tags()
-	if err != nil {
-		return err
+	var tagged []registryTag
+	if tags != nil {
+		if tagged, err = tags(); err != nil {
+			return err
+		}
 	}
+	var held error
 	for _, r := range list.Manifests {
 		if !registryDigestRe.MatchString(r.Digest) || slices.ContainsFunc(tagged, func(t registryTag) bool { return t.digest == r.Digest }) {
 			continue
 		}
-		if err := o.removeReferrers(ctx, repo, r.Digest, tags); err != nil {
-			return err
+		err := o.removeReferrers(ctx, repo, r.Digest, tags)
+		if err == nil {
+			var gone bool
+			if gone, err = o.removeImage(ctx, repo, r.Digest); err == nil && !gone && tags == nil {
+				err = errInsideIndex
+			}
 		}
-		if _, err := o.removeImage(ctx, repo, r.Digest); err != nil {
+		if tags == nil {
+			err = orHeld(err)
+		}
+		if isHeld(err) {
+			held = err
+		} else if err != nil {
 			return err
 		}
 	}
-	return nil
+	return held
 }
 
-// noTags is for a repository that goes as a whole.
-func noTags() ([]registryTag, error) { return nil, nil }
+// heldError is why one image waits while the deletion of a project goes on with the others, for registryHeldLimit at most.
+type heldError string
+
+func (e heldError) Error() string { return string(e) }
+
+func isHeld(err error) bool {
+	var held heldError
+	return errors.As(err, &held)
+}
+
+const errInsideIndex = heldError("a signature or another attachment is inside an index without a tag: the deletion goes on when the registry's clean-up has taken that index")
+
+// orHeld tells a failure on one manifest from one of the registry. Zot answers 500, each time, for a manifest that it took
+// and cannot read. Without a 500 it is the registry that is away or refuses the login, and no wait may end that.
+func orHeld(err error) error {
+	if isOCIStatus(err, http.StatusInternalServerError) {
+		return heldError("the registry fails on a manifest, which is tried again for 8 days: " + err.Error())
+	}
+	return err
+}
 
 // Give both queues a share of the sweep. Older replicas only read the
 // ordinary queue and cannot discard build candidates when they see a pin.
 func (h *Handler) finishRegistryCleanups(ctx context.Context, es *externalservice.ExternalService) error {
 	return errors.Join(h.sweepRegistryCleanups(ctx, es, h.registryCleanups()),
-		h.sweepRegistryCleanups(ctx, es, h.functionBuildCleanups()))
+		h.sweepRegistryCleanups(ctx, es, h.functionBuildCleanups()), h.finishRegistryTeardowns(ctx, es))
+}
+
+// finishRegistryTeardowns goes on with what a deletion left that an older replica ended: that one does not know these rows.
+func (h *Handler) finishRegistryTeardowns(ctx context.Context, es *externalservice.ExternalService) error {
+	ctx, cancel := context.WithTimeout(ctx, registryDeleteTimeout/2)
+	defer cancel()
+	projects, err := h.registryTeardowns().Distinct(ctx, "projectId", pgdoc.M{"serviceId": es.ID})
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, id := range projects {
+		deleting, err := h.deletionRuns(ctx, id)
+		if err == nil && !deleting {
+			var failed registryFailures
+			err = failed.orElse(h.emptyQueues(ctx, es, pgdoc.M{"projectId": id, "serviceId": es.ID}, []*pgdoc.Store{h.registryTeardowns()}, false, &failed))
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }
 
 func (h *Handler) sweepRegistryCleanups(ctx context.Context, es *externalservice.ExternalService, queue *pgdoc.Store) error {
@@ -1161,6 +1254,9 @@ func (h *Handler) sweepRegistryCleanups(ctx context.Context, es *externalservice
 		}
 		item, stop := context.WithTimeout(ctx, registryCleanupTimeout)
 		err = h.withRegistryLock(item, left[i].ProjectID, func() error {
+			if deleting, err := h.deletionRuns(item, left[i].ProjectID); err != nil || deleting {
+				return err
+			}
 			var c registryCleanup // the delete that wrote it may have ended meanwhile
 			found, err := queue.Get(item, left[i].ID, &c)
 			if err != nil || !found {
@@ -1198,8 +1294,9 @@ func (h *Handler) teardownRegistry(ctx context.Context, p *Project, rows []cloud
 			return fmt.Errorf("tokens: %w", err)
 		}
 	}
-	queues := []*pgdoc.Store{h.registryCleanups(), h.functionBuildCleanups()}
+	queues := []*pgdoc.Store{h.registryTeardowns(), h.functionBuildCleanups()}
 	attached := false
+	var errs []error
 	for _, id := range p.ServiceIDs() {
 		es, err := h.esSvc.Get(ctx, id)
 		if errors.Is(err, externalservice.ErrNotFound) {
@@ -1211,44 +1308,23 @@ func (h *Handler) teardownRegistry(ctx context.Context, p *Project, rows []cloud
 		if !es.IsRegistry() {
 			continue
 		}
+		if !attached { // whoever began before the deletion ends first; the next ones see its status (deletionRuns)
+			if err := h.withRegistryLock(ctx, p.ID, func() error { return nil }); err != nil {
+				return err
+			}
+		}
 		attached = true
-		repos, err := h.projectRepositories(ctx, es, p.ID)
-		if err != nil {
-			return err
-		}
-		for _, repo := range repos {
-			if err := h.emptyRepository(ctx, es, repo); err != nil {
-				return err
-			}
-		}
-		for _, queue := range queues {
-			var left []registryCleanup // images that lost their tag already, so the lists above do not name them
-			if err := queue.Find(ctx, pgdoc.M{"projectId": p.ID, "serviceId": es.ID}, &left); err != nil {
-				return err
-			}
-			for _, c := range left {
-				reg, cfg, err := h.registryClient(es, registryAccess(c.Repository, "pull", "delete"))
-				if err != nil {
-					return err
-				}
-				if queue.Name() == registry.FunctionBuildCleanups && c.functionBuildScope(es, cfg.Host) == "" {
-					continue // not a candidate for this registry
-				}
-				for _, digest := range c.Digests {
-					if _, err := reg.removeImage(ctx, c.Repository, digest); err != nil {
-						return err
-					}
-					if err := reg.removeReferrers(ctx, c.Repository, digest, noTags); err != nil {
-						return err
-					}
-				}
-			}
-		}
+		err = h.emptyRegistry(ctx, es, p, queues, draining)
+		h.noteNotDeleted(ctx, p, es.ID, err)
+		errs = append(errs, err)
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
 	}
 	if attached && draining {
 		return errRegistryDraining
 	}
-	for _, queue := range queues {
+	for _, queue := range append(queues, h.registryCleanups()) {
 		if _, err := queue.DeleteMany(ctx, pgdoc.M{"projectId": p.ID}); err != nil {
 			return err
 		}
@@ -1262,56 +1338,366 @@ func (h *Handler) teardownRegistry(ctx context.Context, p *Project, rows []cloud
 	return nil
 }
 
-// emptyRepository deletes what is attached to the images, then every tag, and then the images with their parts: without the
-// last step their space comes back days later. What is attached goes first, as nothing finds it once the tags are gone. The
-// images that lost their tag to a later push are known from their pulls; to sign one is to read it, which counts as a pull.
-func (h *Handler) emptyRepository(ctx context.Context, es *externalservice.ExternalService, repo string) error {
+// registryFailures are those of one sweep that did not stop it: one image or repository must not keep the others.
+type registryFailures struct {
+	mu   sync.Mutex
+	errs []error
+}
+
+// add answers the first failure once there are so many that the registry itself is at fault, and the sweep stops.
+func (f *registryFailures) add(err error) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.errs = append(f.errs, err)
+	if len(f.errs) < registryFailuresMax {
+		return nil
+	}
+	return f.errs[0]
+}
+
+// orElse is what the sweep failed on, else err.
+func (f *registryFailures) orElse(err error) error {
+	return cmp.Or(errors.Join(f.errs...), err)
+}
+
+// emptyRegistry deletes every image of the project in one registry, one repository after the other: first its images with a
+// tag, then what is left of those that have none any more. A large registry takes several sweeps, and none begins again:
+// what is left of a repository is known from its tags and from queues, and Project.RegistryEmptied names the last one that
+// was done. The registry goes on listing a repository that is empty, so without that each sweep would ask for all of them.
+func (h *Handler) emptyRegistry(ctx context.Context, es *externalservice.ExternalService, p *Project, queues []*pgdoc.Store, draining bool) error {
+	repos, err := h.projectRepositories(ctx, es, p.ID)
+	if err != nil {
+		return err
+	}
+	// The rows of tag deletes from before: the cleanup job forgets one whose image is a part of another.
+	takeRows := func() error {
+		return h.queueTeardown(ctx, "registry_cleanups", `doc->>'projectId' = $2`, `doc->'digests'`, p.ID, es.ID, p.ID)
+	}
+	if err := takeRows(); err != nil {
+		return err
+	}
+	// A tag that the registry failed on is tried again, also in a repository that is done.
+	again, err := h.registryTeardowns().Distinct(ctx, "repository", pgdoc.M{"projectId": p.ID, "serviceId": es.ID, "tag": pgdoc.M{"$exists": true}})
+	if err != nil {
+		return err
+	}
+	slices.Sort(repos)
+	var failed registryFailures
+	for _, repo := range repos {
+		done := repo <= p.RegistryEmptied[es.ID]
+		if done && !slices.Contains(again, repo) {
+			continue
+		}
+		if err := h.emptyRepository(ctx, es, p.ID, repo, &failed); err != nil {
+			return err
+		}
+		if err := h.emptyQueues(ctx, es, pgdoc.M{"projectId": p.ID, "serviceId": es.ID, "repository": repo}, queues, draining, &failed); err != nil && !isHeld(err) {
+			return err
+		}
+		// draining: a push from before can still come, and a sweep after that looks into every repository again.
+		if done || draining || len(failed.errs) > 0 {
+			continue
+		}
+		emptied := maps.Clone(p.RegistryEmptied)
+		if emptied == nil {
+			emptied = map[string]string{}
+		}
+		emptied[es.ID] = repo
+		if _, err := h.cloud.DB().C("project").SetByID(ctx, p.ID, pgdoc.M{"registryEmptied": emptied}, nil); err != nil {
+			return err
+		}
+		p.RegistryEmptied = emptied
+	}
+	// Rows of repositories that the registry does not list, or that have some left after their turn.
+	if err := takeRows(); err != nil {
+		return err
+	}
+	return failed.orElse(h.emptyQueues(ctx, es, pgdoc.M{"projectId": p.ID, "serviceId": es.ID}, queues, draining, &failed))
+}
+
+// queueTeardown moves what table knows of images into registryTeardowns: the rows of a provider that match where ($1 is the
+// provider, $2 is arg). Both tables name an image <provider>/<repository>@<digest>.
+func (h *Handler) queueTeardown(ctx context.Context, table, where, digests, projectID, serviceID, arg string) error {
+	for _, s := range []*pgdoc.Store{h.cloud.DB().C(table), h.registryTeardowns()} {
+		if err := s.Ensure(ctx); err != nil {
+			return err
+		}
+	}
+	_, err := h.cloud.DB().Pool.Exec(ctx, `WITH moved AS (DELETE FROM `+table+` WHERE doc->>'serviceId' = $1 AND `+where+` RETURNING id, doc)
+		INSERT INTO `+registry.TeardownCleanups+` AS t (id, doc)
+		SELECT id, jsonb_build_object('projectId',$3::text,'serviceId',$1::text,'repository',doc->'repository',
+			'digests',`+digests+`,'createdAt',now()) FROM moved `+keepMoreDigests, serviceID, arg, projectID)
+	return err
+}
+
+// putTeardown writes a row, unless there is one that names as much.
+func (h *Handler) putTeardown(ctx context.Context, c registryCleanup) error {
+	c.CreatedAt = time.Now().UTC()
+	row, _, err := pgdoc.Marshal(c)
+	if err != nil {
+		return err
+	}
+	_, err = h.cloud.DB().Pool.Exec(ctx, `INSERT INTO `+registry.TeardownCleanups+` AS t (id, doc) VALUES ($1, $2) `+keepMoreDigests, c.ID, row)
+	return err
+}
+
+// An image that another tag's worker is deleting reads with parts missing: the row that names more of them stays.
+const keepMoreDigests = `ON CONFLICT (id) DO UPDATE SET doc = excluded.doc
+	WHERE jsonb_array_length(excluded.doc->'digests') > jsonb_array_length(t.doc->'digests')`
+
+// emptyQueues deletes what the registryCleanups that match filter name, with what is attached to it, and forgets them. An
+// image inside another one goes after that one, which can be anywhere in the list: rounds over what is left go on while
+// they help. A row stays, with a heldError, while something with a subject is left, which the registry keeps for ever, or a
+// manifest that the registry fails on. One that waited too long goes at its first try: a sweep can end before the last round.
+func (h *Handler) emptyQueues(ctx context.Context, es *externalservice.ExternalService, filter pgdoc.M, queues []*pgdoc.Store, draining bool, failed *registryFailures) error {
+	var held error
+	for _, queue := range queues {
+		var left []registryCleanup
+		if err := queue.Find(ctx, filter, &left); err != nil {
+			return err
+		}
+		for before := math.MaxInt; len(left) > 0; {
+			last := len(left) >= before
+			before = len(left)
+			var mu sync.Mutex
+			var inside []registryCleanup
+			var why error
+			g, gctx := errgroup.WithContext(ctx)
+			g.SetLimit(registryAtOnce)
+			for _, c := range left {
+				if gctx.Err() != nil {
+					break
+				}
+				g.Go(func() error {
+					err := h.emptyRow(gctx, es, queue, &c, last, draining)
+					if isHeld(err) {
+						mu.Lock()
+						defer mu.Unlock()
+						inside = append(inside, c)
+						why = fmt.Errorf("%s: %w", strings.TrimPrefix(c.ID, es.ID+"/"), err)
+						return nil
+					}
+					if err != nil {
+						return failed.add(err)
+					}
+					return nil
+				})
+			}
+			if err := cmp.Or(g.Wait(), ctx.Err()); err != nil {
+				return err
+			}
+			if last && why != nil {
+				held = why
+			}
+			if last {
+				break
+			}
+			left = inside
+		}
+	}
+	return held
+}
+
+// emptyRow is emptyQueues for one row. last: no other row is left that could free an image inside another one, so one
+// without a subject is left to the registry's clean-up. So is that of an overdue row: the row of an index names all that is
+// inside it (readParts), so what this row leaves there goes with that one.
+func (h *Handler) emptyRow(ctx context.Context, es *externalservice.ExternalService, queue *pgdoc.Store, c *registryCleanup, last, draining bool) error {
+	reg, cfg, err := h.registryClient(es, registryAccess(c.Repository, "pull", "delete"))
+	if err != nil {
+		return err
+	}
+	if queue.Name() == registry.FunctionBuildCleanups && c.functionBuildScope(es, cfg.Host) == "" {
+		return nil // not a candidate for this registry
+	}
+	overdue := time.Since(c.CreatedAt) > registryHeldLimit
+	last = last || overdue
+	var held error
+	wait := func(err error) error {
+		if err = orHeld(err); isHeld(err) {
+			held, err = err, nil
+		}
+		return err
+	}
+	if c.Tag != "" { // emptyRepository has tried to delete it
+		_, err := reg.head(ctx, http.MethodHead, "/v2/"+c.Repository+"/manifests/"+c.Tag)
+		if err == nil {
+			err = heldError("the registry failed on this tag: the next sweep tries it again")
+		}
+		if err := wait(err); err != nil && !isOCIStatus(err, http.StatusNotFound) {
+			return err
+		}
+	}
+	var unread map[string]error
+	if queue.Name() == registry.TeardownCleanups {
+		if unread, err = h.readParts(ctx, reg, queue, c); err != nil {
+			return err
+		}
+	}
+	for _, digest := range c.Digests {
+		err := unread[digest]
+		if err == nil || overdue {
+			var gone bool
+			gone, err = reg.removeImage(ctx, c.Repository, digest)
+			if (err != nil || !gone && last) && reg.reclaims(ctx, c.Repository, digest) {
+				slog.Warn("teardown: an image without a tag is left to the registry's clean-up", "repository", c.Repository, "digest", digest, "err", err)
+				gone, err = true, nil
+			}
+			if err == nil && !gone {
+				err = errInsideIndex
+			}
+		}
+		if err := wait(err); err != nil {
+			return err // the row stays: nothing else knows of it
+		}
+		if err := wait(reg.removeReferrers(ctx, c.Repository, digest, nil)); err != nil {
+			return err
+		}
+	}
+	if held != nil && overdue {
+		slog.Warn("teardown: something that the registry does not delete stays in it", "image", c.ID, "err", held)
+		held = nil
+	}
+	if held != nil || draining { // a push from before can still attach something to it
+		return held
+	}
+	_, err = queue.DeleteByID(ctx, c.ID)
+	return err
+}
+
+// readParts adds to a row what is inside its images, before the first of them goes: nothing names a part after that, and one
+// that is signed stays for ever. A pull names an index alone, and a part that the registry failed on hid its own parts.
+// unread holds the images that the registry fails on.
+func (h *Handler) readParts(ctx context.Context, reg *ociRegistry, queue *pgdoc.Store, c *registryCleanup) (unread map[string]error, err error) {
+	unread = map[string]error{}
+	digests := slices.Clone(c.Digests)
+	for i := 0; i < len(digests); i++ {
+		im, err := h.registryImage(ctx, reg, c.Repository, digests[i])
+		switch {
+		case len(im.digests) > 0, isOCIStatus(err, http.StatusNotFound):
+		case isHeld(orHeld(err)):
+			unread[digests[i]] = err
+		default:
+			return nil, err
+		}
+		for _, part := range im.digests {
+			if len(digests) <= registryMaxParts && !slices.Contains(digests, part) {
+				digests = append(digests, part)
+			}
+		}
+	}
+	if len(digests) > len(c.Digests) {
+		if _, err := queue.SetByID(ctx, c.ID, pgdoc.M{"digests": digests}, nil); err != nil {
+			return nil, err
+		}
+		c.Digests = digests
+	}
+	return unread, nil
+}
+
+// reclaims reports that an image without a tag needs no delete: it is gone, or the registry's own clean-up takes it. Zot
+// keeps one that names a subject for ever.
+func (o *ociRegistry) reclaims(ctx context.Context, repo, digest string) bool {
+	var m struct {
+		Subject *ociDescriptor `json:"subject"`
+	}
+	_, err := o.getJSON(ctx, "/v2/"+repo+"/manifests/"+digest, manifestAccept, &m)
+	return isOCIStatus(err, http.StatusNotFound) || err == nil && m.Subject == nil
+}
+
+// emptyRepository deletes the images that have a tag, each with what is inside it: else their space comes back days later.
+// Each gets its registryCleanup before its tag goes, as nothing in the registry names it then. What is attached to an image
+// is not looked for here: to answer that, the registry reads every manifest that the repository still has, so emptyQueues
+// asks when the tagged ones are gone. The images that lost their tag to a later push are known from their pulls; to sign
+// one is to read it, which counts as a pull. A tag that the registry fails on gets a row that says since when.
+func (h *Handler) emptyRepository(ctx context.Context, es *externalservice.ExternalService, projectID, repo string, failed *registryFailures) error {
 	reg, _, err := h.registryClient(es, registryAccess(repo, "pull", "delete"))
 	if err != nil {
 		return err
 	}
-	tags, err := reg.tagged(ctx, repo)
+	names, err := reg.tagNames(ctx, repo)
 	if isOCIStatus(err, http.StatusNotFound) {
 		return nil
 	}
 	if err != nil {
+		return failed.add(err)
+	}
+	if err := h.queueTeardown(ctx, "registry_pulls", `doc->>'repository' = $2`, `jsonb_build_array(doc->'digest')`, projectID, es.ID, repo); err != nil {
 		return err
 	}
-	var digests []string
-	for _, t := range tags {
-		im, err := h.registryImage(ctx, reg, repo, t.digest)
-		if err != nil {
-			slog.Warn("teardown: what is inside an image is left to the registry's clean-up", "repository", repo, "digest", t.digest, "err", err)
-			im.digests = []string{t.digest}
+	var gone atomic.Int64
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(registryAtOnce)
+	for _, tag := range names {
+		if gctx.Err() != nil {
+			break
 		}
-		digests = append(digests, im.digests...)
+		g.Go(func() error {
+			err := h.removeTagged(gctx, reg, es.ID, projectID, repo, tag)
+			if err == nil {
+				gone.Add(1)
+				return nil
+			}
+			if isOCIStatus(err, http.StatusInternalServerError) {
+				slog.Warn("teardown: the registry fails on a tag", "repository", repo, "tag", tag, "err", err)
+				err = h.putTeardown(gctx, registryCleanup{ID: es.ID + "/" + repo + ":" + tag, ProjectID: projectID, ServiceID: es.ID, Repository: repo, Digests: []string{}, Tag: tag})
+			}
+			if err != nil {
+				return failed.add(err)
+			}
+			return nil
+		})
 	}
-	pulled, err := h.cloud.DB().C("registry_pulls").Distinct(ctx, "digest", pgdoc.M{"serviceId": es.ID, "repository": repo})
+	if err := cmp.Or(g.Wait(), ctx.Err()); err != nil {
+		return fmt.Errorf("%d of %d tags of %s are deleted, the next sweep goes on with the others: %w", gone.Load(), len(names), repo, err)
+	}
+	return nil
+}
+
+// removeTagged deletes the image that a tag names, with all its tags and what is inside it, in a repository that goes as a
+// whole. An image inside another one loses this tag alone: it goes with the other one.
+func (h *Handler) removeTagged(ctx context.Context, reg *ociRegistry, serviceID, projectID, repo, tag string) error {
+	hdr, err := reg.head(ctx, http.MethodHead, "/v2/"+repo+"/manifests/"+tag)
+	if isOCIStatus(err, http.StatusNotFound) {
+		return nil // another tag named the same image
+	}
 	if err != nil {
 		return err
 	}
-	for _, digest := range pulled {
-		if !slices.Contains(digests, digest) {
-			digests = append(digests, digest)
-		}
+	digest := hdr.Get("Docker-Content-Digest")
+	if !registryDigestRe.MatchString(digest) {
+		return fmt.Errorf("registry: no digest for %s:%s", repo, tag)
 	}
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(registryAtOnce)
-	for _, digest := range digests {
-		g.Go(func() error { return reg.removeReferrers(gctx, repo, digest, noTags) })
-	}
-	if err := g.Wait(); err != nil {
-		return err
-	}
-	for _, t := range tags {
-		if err := reg.remove(ctx, repo, t.name); err != nil {
+	digests, whole := []string{digest}, true
+	switch mediaType, _, _ := strings.Cut(hdr.Get("Content-Type"), ";"); mediaType {
+	case "application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json": // one image
+	default:
+		// 404: another tag named the same image, and its row is written. A part that cannot be read waits in the row of this
+		// image. Any other failure is tried again with the image still there, as nothing else names its parts.
+		im, err := h.registryImage(ctx, reg, repo, digest)
+		whole = err == nil
+		if len(im.digests) > 0 {
+			digests = im.digests
+		} else if err != nil && !isOCIStatus(err, http.StatusNotFound) {
 			return err
 		}
 	}
-	for _, digest := range digests {
-		if _, err := reg.removeImage(ctx, repo, digest); err != nil {
-			slog.Warn("teardown: an image without a tag is left to the registry's clean-up", "repository", repo, "digest", digest, "err", err)
+	if err := h.putTeardown(ctx, registryCleanup{ID: serviceID + "/" + repo + "@" + digest, ProjectID: projectID, ServiceID: serviceID, Repository: repo, Digests: digests}); err != nil {
+		return err
+	}
+	if gone, err := reg.removeImage(ctx, repo, digest); !gone {
+		if err := reg.remove(ctx, repo, tag); err != nil {
+			return err
 		}
+		if err != nil {
+			slog.Warn("teardown: an image is left to the registry's clean-up", "repository", repo, "digest", digest, "err", err)
+		}
+		return nil
+	}
+	for _, part := range digests[1:] {
+		if !whole {
+			break // emptyRow reads the parts once more before one of them goes
+		}
+		_, _ = reg.removeImage(ctx, repo, part) // the row names it: emptyRow tries again and says why it stays
 	}
 	return nil
 }

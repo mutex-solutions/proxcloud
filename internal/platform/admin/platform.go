@@ -1752,7 +1752,7 @@ func (h *Handler) PlatformDataGone(ctx context.Context, installationID string, a
 }
 
 func (h *Handler) endPlatformRows(ctx context.Context, installationID, id string, at time.Time) error {
-	for _, collection := range []string{"registry_cleanups", registry.FunctionBuildCleanups} {
+	for _, collection := range []string{"registry_cleanups", registry.FunctionBuildCleanups, registry.TeardownCleanups} {
 		if err := h.forgetOf(ctx, collection, id); err != nil {
 			return err
 		}

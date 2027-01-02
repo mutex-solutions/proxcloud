@@ -1,0 +1,7 @@
+### Fixed
+
+- A project with a large container registry can be deleted. The deletion never ended when reading all images took longer than the five minutes that the platform's login at the registry holds, and each try began again. It now goes on with the repository and the tags where the last try stopped, and looks for signatures and other attachments only after the tagged images of a repository are gone. Some thousand images in one repository take minutes, 50,000 take many hours, over several runs of the deletion job.
+- The deletion of a project no longer leaves an image that a push finished late, or a signature that is inside an index. A project that was enabled until just before its deletion stays in deletion for 26 minutes instead of 6, and the removal of a registry mirror takes as long.
+- An image index that the registry took but cannot read no longer keeps a project in deletion. Everything else is deleted at once. The index is tried again for 8 days, then it stays in the registry and a warning is logged.
+- Every request of the platform to the registry has a login of its own, so the daily inventory, the clean-up rules, the removal of a mirror and the list of tags no longer fail on a large repository for that reason.
+- When the registry refuses the platform's login for another reason, the error names what to compare (key, host name, clocks), and the operator console shows at the project why its images are still there.

@@ -245,7 +245,7 @@ func pruneCandidates(arts []registryArtifact, live map[string]bool, now time.Tim
 type ociRegistry struct {
 	base string // https://<host>
 	cred sandbox.RegistryCredential
-	pass string // when set, sent in place of cred
+	pass func() (string, error) // when set, makes the pass of each request, sent in place of cred
 	http *http.Client
 }
 
@@ -255,8 +255,13 @@ type ociStatus struct {
 	code int
 }
 
+// Every request has a login of its own that was made for it, so a 401 is never one that ran out on the way.
 func (e ociStatus) Error() string {
-	return fmt.Sprintf("registry %s: %d %s", e.what, e.code, http.StatusText(e.code))
+	s := fmt.Sprintf("registry %s: %d %s", e.what, e.code, http.StatusText(e.code))
+	if e.code == http.StatusUnauthorized {
+		s += ": the registry does not accept the platform's login; compare its key and host name with those of the provider, and the clocks of both"
+	}
+	return s
 }
 
 // isOCIStatus reports that the registry answered err with this status.
@@ -290,15 +295,26 @@ func (o *ociRegistry) send(ctx context.Context, method, path, accept, contentTyp
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	if o.pass != "" {
-		req.Header.Set("Authorization", "Bearer "+o.pass)
-	} else {
-		req.SetBasicAuth(o.cred.User, o.cred.Password)
+	if err := o.authorize(req); err != nil {
+		return nil, err
 	}
 	if accept != "" {
 		req.Header.Set("Accept", accept)
 	}
 	return o.http.Do(req)
+}
+
+// authorize signs in one request. A walk over a large repository takes longer than a pass holds.
+func (o *ociRegistry) authorize(req *http.Request) error {
+	if o.pass == nil {
+		req.SetBasicAuth(o.cred.User, o.cred.Password)
+		return nil
+	}
+	pass, err := o.pass()
+	if err == nil {
+		req.Header.Set("Authorization", "Bearer "+pass)
+	}
+	return err
 }
 
 func (o *ociRegistry) getJSON(ctx context.Context, path, accept string, out any) (http.Header, error) {

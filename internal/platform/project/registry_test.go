@@ -7,14 +7,17 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
@@ -107,4 +110,46 @@ func TestRegistryListingSharesCatalogByRegistry(t *testing.T) {
 	if got, err := h.projectRepositories(t.Context(), es, "p"); err != nil || !slices.Equal(got, []string{"p/image", "p/second"}) || pages.Load() != 4 {
 		t.Errorf("fresh read: %v, %v, %d upstream pages", got, err, pages.Load())
 	}
+}
+
+// A walk that takes longer than a pass holds ends: the digests of many tags (the console's list, the daily inventory, the
+// removal of a mirror) and the parts of one image (the life cycle rules). The clock is the bubble's.
+func TestRegistryWalksOutliveAPass(t *testing.T) {
+	es := lifecyclePreviewService(t)
+	digest := func(i int) string { return fmt.Sprintf("sha256:%064x", i) }
+	synctest.Test(t, func(t *testing.T) {
+		h := &Handler{regHTTP: &http.Client{Transport: reportRoundTrip(func(r *http.Request) (*http.Response, error) {
+			time.Sleep(5 * time.Second)
+			var pass registry.Claims
+			raw, err := base64.RawURLEncoding.DecodeString(strings.Split(r.Header.Get("Authorization"), ".")[1])
+			if err != nil || json.Unmarshal(raw, &pass) != nil {
+				t.Error("no pass")
+			}
+			res := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Docker-Content-Digest": {digest(1)}}, Body: http.NoBody}
+			switch {
+			case time.Now().Unix() >= pass.Expires:
+				res.StatusCode = http.StatusUnauthorized
+			case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, digest(0)):
+				var parts []string
+				for i := range registryMaxParts {
+					parts = append(parts, fmt.Sprintf(`{"digest":%q}`, digest(i+1)))
+				}
+				res.Body = io.NopCloser(strings.NewReader(`{"manifests":[` + strings.Join(parts, ",") + `]}`))
+			case r.Method == http.MethodGet:
+				res.Body = io.NopCloser(strings.NewReader(`{}`))
+			}
+			return res, nil
+		})}}
+		reg, _, err := h.registryClient(es, registryAccess("p/app", "pull"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := reg.manifestDigests(t.Context(), "p/app", make([]string, 1000)); err != nil {
+			t.Errorf("many tags: %v", err)
+		}
+		repo := lifecycleRepository{images: map[string]registryImage{}}
+		if err := h.readLifecycleImages(t.Context(), es, "p/app", repo, []string{digest(0)}); err != nil || len(repo.images[digest(0)].digests) != registryMaxParts+1 {
+			t.Errorf("an image of many parts: %v", err)
+		}
+	})
 }

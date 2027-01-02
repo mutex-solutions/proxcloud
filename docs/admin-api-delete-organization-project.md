@@ -216,9 +216,9 @@ unchanged repeat. The customer API and console keep calling `DeleteNow`, which
 still refuses `DELETE_IN_PROGRESS` with a schedule and `DELETED` with `400`
 ("Project is deleting/deleted. Cannot delete it").
 
-If teardown leaves resources with a retryable deletion path, the sweep tries again
-in 10 minutes, then 30 minutes, then every hour. The project document stores the
-next attempt time and backoff step so restarts and replica changes do not reset
+If teardown leaves resources with a retryable deletion path, or an image that the
+container registry does not delete yet, the sweep tries again in 10 minutes,
+then 30 minutes, then every hour. The project document stores the next attempt time and backoff step so restarts and replica changes do not reset
 them. `project_deletion_incomplete` logs once per incomplete attempt, with the
 reason and `nextAttemptAt` when scheduled. An expected wait is no failed attempt: while
 a managed Kubernetes or database release, another change of a cluster, the container registry,
@@ -282,13 +282,37 @@ existing routes.
    failure joins the retry decision, so the project stays `DELETE_IN_PROGRESS`.
    The container registry in the same way (`teardownRegistry`): the project's
    tokens (those of its members, its clusters and its builds), then every tag and
-   image, then the row that bills them. A pass from just before the deletion lets a
-   push end for up to 5 minutes more, and nothing would ever remove its image, so a
-   project that was `ENABLED` less than 6 minutes ago stays `DELETE_IN_PROGRESS`
-   until a sweep after that has looked again. When the registry fails on an image
+   image, then the row that bills them. A pass from just before the deletion holds
+   for 5 minutes, and the registry front may take up to 20 more to hand on a manifest
+   that came with it. Nothing would ever remove such an image, so a
+   project that was `ENABLED` less than 26 minutes ago stays `DELETE_IN_PROGRESS`
+   until a sweep after that has looked again. A large registry takes several sweeps,
+   which empty one repository after the other. Each goes on with the tags that are
+   left, and the images whose tag is gone wait in `registry_teardown_cleanups` until what is
+   attached to them (signatures, SBOMs) is deleted too. Once no such push can come any
+   more, a sweep begins behind the last repository that is done (`registryEmptied` in
+   the project's row). Zot writes the whole index of a repository for each image it deletes, so the
+   time grows faster than the number of images: some minutes for 5,000 in one
+   repository, many hours for 50,000. Why a sweep failed is shown at the project in
+   the operator console. A `401` there says that the registry does not accept the
+   platform's login: its key or host name is not the provider's, or a clock is wrong.
+   When the registry fails on an image
    whose tags are gone already, the deletion does not wait for it: a warning is
    logged, nobody pays for it, and the registry's clean-up takes it once its push is
-   more than 7 days old;
+   more than 7 days old. That clean-up keeps an artifact that names a subject, such as
+   a signature, so the deletion does wait for one of those and tries it again. The registry refuses
+   to delete one that is inside an index. When nothing names that index, the deletion
+   waits until the clean-up has taken it, 8 days at most: an index that names a subject
+   itself is never taken. Then the attachment stays too, and a warning is logged.
+   Zot takes some indexes that it cannot read and answers `500` for them from then on,
+   also to a delete. The deletion goes on with everything else and tries such an index,
+   or a tag that names one, again for 8 days. Then it logs a warning and ends without
+   it. The 8 days count for each row, so a sweep that is cut keeps what it gave up. An
+   index is read before it is deleted, as nothing else names the images inside it. Any
+   other failure, such as a `503` or a `401`, has no such limit. It does not keep the
+   other tags and repositories, but after eight failures the sweep stops, as the
+   registry itself is at fault. While only such an index or attachment holds the
+   project, the next try comes after 10 minutes, then 30, then every hour;
 9. after the pass is marked `DELETED`: sandbox API keys, load-balancer
    certificates, and the four other rows this design adds (`server_egress_policies`,
    the `sandbox_safety` abuse rows, `dns_ownership`, `cloudIdempotency`), best-effort

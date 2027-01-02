@@ -30,6 +30,10 @@ const WritePhaseTimeout = 10 * time.Minute
 // older API replicas cannot consume candidates that require build checks.
 const FunctionBuildCleanups = "registry_function_build_cleanups"
 
+// TeardownCleanups holds what the deletion of a project still has to remove, apart from the ordinary queue for the same
+// reason: the cleanup job of an older replica forgets a row whose image has a tag.
+const TeardownCleanups = "registry_teardown_cleanups"
+
 // clockSkew is how far a pass is dated back: the registry refuses one issued in its future, and its clock is not the
 // portal's.
 const clockSkew = time.Minute
