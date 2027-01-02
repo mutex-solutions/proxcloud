@@ -567,6 +567,30 @@ func (r *Repo) FindArchived(ctx context.Context, rowID, projectID, serviceID, ki
 		Type: h.Type, Region: h.Region, Data: h.Data, CreatedAt: h.CreatedAt}, nil
 }
 
+// RetiredServers are those of the row ids whose server of this project and provider is gone: archived, with no live row.
+func (r *Repo) RetiredServers(ctx context.Context, projectID, serviceID string, ids []string) ([]string, error) {
+	if err := r.ensure(ctx); err != nil {
+		return nil, err
+	}
+	var live []CloudResource
+	if err := r.resources.Find(ctx, pgdoc.M{"_id": pgdoc.M{"$in": ids}}, &live); err != nil {
+		return nil, err
+	}
+	ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool {
+		return slices.ContainsFunc(live, func(cr CloudResource) bool { return cr.ID == id })
+	})
+	if len(ids) == 0 {
+		return nil, nil // the history has no index for this: it is read only for a row that is missing
+	}
+	var gone []History
+	err := r.history.Find(ctx, pgdoc.M{"cloudResourceId": pgdoc.M{"$in": ids}, "projectId": projectID, "serviceId": serviceID, "type": TypeServer}, &gone)
+	out := make([]string, 0, len(gone))
+	for _, h := range gone {
+		out = append(out, h.CloudResourceID)
+	}
+	return out, err
+}
+
 // BackupRestoreProof is internal state on the server row, not part of the CloudResource response.
 func (r *Repo) BackupRestoreProof(ctx context.Context, res *CloudResource) (string, error) {
 	var stored struct {

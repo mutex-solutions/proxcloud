@@ -61,7 +61,9 @@ func functionBuildUsage(bc billingapi.BillingContext, cr *cloud.CloudResource) [
 	// As with a sandbox, a confirmed start and finish in the same second
 	// still consume the first minute. Round duration once, not clock spans.
 	end := billedEnd(start, through.Format(time.RFC3339Nano))
-	if !end.After(bc.CycleStart) {
+	// One that still runs is reported past its cycle too: the bill leaves it out, but a pass over a stopped project writes
+	// its time off in the new cycle (pricing.SaveChargingToBill, billingjob.held).
+	if !end.After(bc.CycleStart) && d["status"] != "RUNNING" {
 		return nil
 	}
 	minute := start.UTC().Truncate(time.Minute)

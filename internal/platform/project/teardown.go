@@ -686,7 +686,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 				continue
 			}
 			h.noteNotDeleted(ctx, p, svcID, nil)
-			if err := h.releaseProjectDiscs(ctx, svcID, p.ID); err != nil {
+			if err := h.releaseProjectDiscs(ctx, ps, svcID, p.ID); err != nil {
 				slog.Error("teardown: release ISO claims", "project", p.ID, "serviceId", svcID, "err", err)
 				pveTeardownFailed = true
 				continue

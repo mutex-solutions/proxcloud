@@ -131,7 +131,7 @@ func (s *clusterSite) checkWrite(t *testing.T, code int, answer, service, vm str
 			t.Fatalf("answer = %d %s, want 202", code, answer)
 		}
 		s.wrote(t)
-		if did, err := s.runner.RunOnce(t.Context()); !did || err != nil {
+		if did, err := s.runner.RunImageOnce(t.Context()); !did || err != nil {
 			t.Fatalf("image worker: %t %v", did, err)
 		}
 		if writes := s.fake[service].writes; !slices.Contains(writes, "POST /nodes/pve1/qemu/"+vm+"/clone") {

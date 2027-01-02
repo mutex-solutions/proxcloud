@@ -70,6 +70,27 @@ func TestFunctionBuildMinuteCharge(t *testing.T) {
 	}
 }
 
+// What an open build is known to have run before the month is not on the month's bill, nor missing from it.
+func TestFunctionBuildSeenOnlyBeforeTheCycle(t *testing.T) {
+	cycle := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	row := buildUsageRow(cycle.Add(-55*time.Second), 15*time.Second)
+	bill := &pricing.Bill{BillingCycle: &pricing.BillBillingCycle{StartDate: &cycle}, InvoiceCurrency: "USD"}
+	at := cycle.Add(time.Minute)
+	chargeBuild(t, bill, row, at, false)
+	if len(bill.Items) != 0 {
+		t.Fatalf("billed in the month after it: %+v", bill.Items)
+	}
+	bc := billingapi.BillingContext{At: at, CycleStart: cycle}
+	brs, err := NewSandboxProvider().GetBillingInformation(t.Context(), bc, row)
+	if err != nil || !pricing.ChargedUpTo(bill, pricing.FromAPIResources(brs), pricing.TimeUnitMinute, at) {
+		t.Fatalf("something is left to charge: %v %v", brs, err)
+	}
+	row.Data["status"], row.Data["endedAt"] = "DELETED", row.Data["verifiedThrough"]
+	if brs, err = NewSandboxProvider().GetBillingInformation(t.Context(), bc, row); err != nil || len(brs) != 0 {
+		t.Fatalf("an ended build of the month before: %v %v", brs, err)
+	}
+}
+
 func TestFunctionBuildFreeAndDelayedEvidence(t *testing.T) {
 	start := time.Date(2026, 10, 1, 12, 3, 40, 0, time.UTC)
 	cycle := start.Truncate(24 * time.Hour)

@@ -50,6 +50,8 @@ type MediaLibrary interface {
 	BuildDiscs(context.Context, string, string) ([]media.Row, error)
 	ReleaseExcept(context.Context, string, string, string, []string) error
 	Ejected(context.Context, string, string, string) error
+	RetiredClaims(context.Context, string, string) (map[string][]media.Row, error)
+	ServerGone(context.Context, string, string, string, ...string) error
 }
 
 func (s *Service) mediaRow(ctx context.Context, project, id string) (media.Row, error) {

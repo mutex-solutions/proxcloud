@@ -857,8 +857,12 @@ func (h *Handler) DeleteProjectSandboxes(ctx context.Context, p *Project) (int, 
 			continue
 		}
 		// Every row ends, also one whose sandbox is already gone: a DISABLED project is not synced, so nothing else
-		// would end it before a resume, and its end must not become the resume.
+		// would end it before a resume, and its end must not become the resume. Not the row of a function build: its pod
+		// runs on, and only its worker knows how far (sandbox.SyncProvider.KeepUnread).
 		for i := range rows {
+			if rows[i].Data["kind"] == "function-build" {
+				continue
+			}
 			id := rows[i].ExternalID
 			if err := h.sandboxDelete(ctx, es, p, &rows[i]); err != nil {
 				keep(fmt.Errorf("sandbox %s: %w", id, err))

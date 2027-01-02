@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -349,9 +350,33 @@ func (r *Repo) Ejected(ctx context.Context, service, project, server string) err
 	return r.releaseClaims(ctx, service, project, server, nil, true)
 }
 
-// A confirmed destroy invalidates the old digest, even for a delayed POST.
-func (r *Repo) ServerGone(ctx context.Context, service, project, server string) error {
-	return r.releaseClaims(ctx, service, project, server, nil, true)
+// A confirmed destroy invalidates the old digest, even for a delayed POST. keep are the ids of discs that stay claimed.
+func (r *Repo) ServerGone(ctx context.Context, service, project, server string, keep ...string) error {
+	return r.releaseClaims(ctx, service, project, server, keep, true)
+}
+
+// RetiredClaims are the discs that servers of the project still hold although their rows were archived, by server: the sync
+// retires a server that is gone from the provider, and an API can stop between the destroy of a server and ServerGone.
+func (r *Repo) RetiredClaims(ctx context.Context, service, project string) (map[string][]Row, error) {
+	if service == "" || project == "" {
+		return nil, ErrState
+	}
+	rows, err := r.List(ctx, pgdoc.M{"serviceId": service, "projectId": pgdoc.M{"$in": []string{project, ""}}, "usedBy": pgdoc.M{"$exists": true}})
+	if err != nil {
+		return nil, err
+	}
+	held := map[string][]Row{}
+	for _, row := range rows {
+		for _, server := range row.UsedBy {
+			held[server] = append(held[server], row)
+		}
+	}
+	if len(held) == 0 {
+		return nil, nil
+	}
+	gone, err := cloud.NewRepo(r.col.DB()).RetiredServers(ctx, project, service, slices.Collect(maps.Keys(held)))
+	maps.DeleteFunc(held, func(server string, _ []Row) bool { return !slices.Contains(gone, server) })
+	return held, err
 }
 
 // ServerHasClaim includes catalog claims even when the provider's offer is closed.

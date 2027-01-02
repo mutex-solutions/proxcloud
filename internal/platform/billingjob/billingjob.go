@@ -501,7 +501,7 @@ func (s *Service) billingResources(ctx context.Context, bc pricing.BillingContex
 			if over && p.BillingStoppedPayer == "" {
 				stop = nil
 			}
-			brs = held(brs, stop, timeUnit, cycleStart)
+			brs = held(brs, stop, timeUnit, cycleStart, cycleTimestamp)
 			at = earlier(stop, at)
 		}
 		wrote, err := s.writeOffStale(ctx, es, brs, *at)

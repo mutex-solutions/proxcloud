@@ -78,11 +78,14 @@ func paidBy(profile *billing.BillingProfile, p project.Project) project.Project 
 //     again on later passes it counts nothing (the end is behind the watermark).
 //  2. Each resource as not eligible with its interval skipped: nothing accrues and the watermark
 //     moves to the pass, so the time the project is down is written off instead of being billed back
-//     on the first pass after it comes up.
+//     on the first pass after it comes up. The end of a function build that still runs is only how far
+//     it was seen to run: the watermark goes past it to the pass, or the time the project was down
+//     would be billed once the build is seen to have run on. What it ran before the stop and was
+//     not seen by this pass is not billed.
 //
 // The stop is rounded up, not used as is, because the resource may come back (an enable, a cancelled
 // deletion): a watermark left inside a unit would count that unit a second time on the next pass.
-func held(brs []*billingapi.BillingResource, stoppedAt *time.Time, timeUnit string, cycleStart time.Time) []*billingapi.BillingResource {
+func held(brs []*billingapi.BillingResource, stoppedAt *time.Time, timeUnit string, cycleStart, at time.Time) []*billingapi.BillingResource {
 	out := make([]*billingapi.BillingResource, 0, 2*len(brs))
 	if stoppedAt != nil && stoppedAt.After(cycleStart) {
 		end := ceilForTimeUnit(*stoppedAt, timeUnit)
@@ -100,6 +103,9 @@ func held(brs []*billingapi.BillingResource, stoppedAt *time.Time, timeUnit stri
 			continue
 		}
 		b.NotEligibleForBilling, b.SkipInterval = true, true
+		if b.EarlierInterval && b.ResourceType == "sandbox" && b.Values["status"] == "RUNNING" { // billingresource.functionBuildUsage
+			b.DeletedAt = &at
+		}
 		out = append(out, b)
 	}
 	return out

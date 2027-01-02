@@ -1324,7 +1324,7 @@ func (h *Handler) syncBuildPod(ctx context.Context, c *e2bCaller, t *sandboxTemp
 		if markGone {
 			ft, _, _ := h.finishBuild(ctx, t.ProjectID, t.ID, bl.BuildID, func(_ *sandboxTemplateDoc, b *templateBuild) {
 				b.Status, b.Reason = sandbox.BuildError, "the build disappeared before its outcome could be confirmed"
-			})
+			}, nil)
 			adoptBuild(t, bl, ft)
 		}
 		return bl.Logs
@@ -1349,7 +1349,7 @@ func (h *Handler) syncBuildPod(ctx context.Context, c *e2bCaller, t *sandboxTemp
 					ft.Tags[tg] = b.BuildID
 				}
 			}
-		})
+		}, nil)
 		if err != nil {
 			slog.Error("e2b: save build result", "build", bl.BuildID, "err", err)
 		}
@@ -1372,8 +1372,9 @@ func adoptBuild(t *sandboxTemplateDoc, bl *templateBuild, saved *sandboxTemplate
 
 // finishBuild records a build's result on the template as it is now, under a row lock: other requests may have added
 // builds or moved tags since the caller read it, and two finishers (the status endpoint, the background job) may race.
-// changed=false: the build was already finished or is gone. FinishedAt is set here.
-func (h *Handler) finishBuild(ctx context.Context, projectID, templateID, buildID string, apply func(t *sandboxTemplateDoc, b *templateBuild)) (*sandboxTemplateDoc, bool, error) {
+// changed=false: the build was already finished or is gone. FinishedAt is set here. with (may be nil) writes what belongs to
+// the result in the same transaction: when it fails the build stays as it was, for the next finisher.
+func (h *Handler) finishBuild(ctx context.Context, projectID, templateID, buildID string, apply func(t *sandboxTemplateDoc, b *templateBuild), with func(ctx context.Context, t *sandboxTemplateDoc) error) (*sandboxTemplateDoc, bool, error) {
 	var out *sandboxTemplateDoc
 	changed := false
 	err := h.sbTemplates.DB().WithTx(ctx, func(tc context.Context) error {
@@ -1398,8 +1399,10 @@ func (h *Handler) finishBuild(ctx context.Context, projectID, templateID, buildI
 		// would overwrite this finisher's legitimate BUILDING->READY transition.
 		t.UpdatedAt = &fin
 		trimBuilds(&t)
-		_, err = h.sbTemplates.Replace(tc, t.ID, &t)
-		return err
+		if _, err = h.sbTemplates.Replace(tc, t.ID, &t); err != nil || with == nil {
+			return err
+		}
+		return with(tc, &t)
 	})
 	return out, changed, err
 }

@@ -73,7 +73,11 @@ func TestCreateAttemptTraces(t *testing.T) {
 	ctx, parent := observability.Start(ctx, "test caller", trace.WithNewRoot())
 	parent.End()
 	for _, wantError := range []bool{false, false, true, true} {
-		if did, err := runner.RunOnce(ctx); !did || (err != nil) != wantError {
+		run := runner.RunOnce
+		if wantError { // the image
+			run = runner.RunImageOnce
+		}
+		if did, err := run(ctx); !did || (err != nil) != wantError {
 			t.Fatalf("claimed=%v error=%v; want claimed, error=%v", did, err != nil, wantError)
 		}
 		if wantError {
@@ -82,8 +86,10 @@ func TestCreateAttemptTraces(t *testing.T) {
 			}
 		}
 	}
-	if did, err := runner.RunOnce(ctx); did || err != nil {
-		t.Fatal("expected an empty poll")
+	for _, run := range []func(context.Context) (bool, error){runner.RunOnce, runner.RunImageOnce} {
+		if did, err := run(ctx); did || err != nil {
+			t.Fatal("expected an empty poll")
+		}
 	}
 	flush, stop := context.WithTimeout(ctx, 3*time.Second)
 	defer stop()

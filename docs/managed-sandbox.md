@@ -933,7 +933,8 @@ Create, `EXEC` and `SET_TIMEOUT` pass `refuseNewUsage` (`cloudAction`'s allow-li
 `SET_TIMEOUT` and `REFRESH` for a DISABLED project) and then the billing profile check, which covers the moment between a
 profile's suspension and the walk that disables its projects. List, `GET_LOGS` and delete stay open. On a suspension
 (and an operator's disable through the same walk) `billingCloudSuspender` deletes every running sandbox of the
-project and ends every row (also one whose sandbox was already gone, since a DISABLED project is not synced);
+project and ends every row (also one whose sandbox was already gone, since a DISABLED project is not synced), except the
+row of a function build: its pod runs on, and its worker ends the row;
 paused sandboxes and snapshots are kept and keep billing, but none can be resumed, forked or woken (section 8.5); a
 resume of the profile brings none back by itself. An operator's disable deletes them once, with
 no retry pass. A create already past the gate when the profile is suspended can survive until the next dunning pass;
@@ -2068,6 +2069,9 @@ A stored snapshot is a `SANDBOX_SNAPSHOT` row (`kind` `pause` or `snapshot`, `si
 moment its image is ready until a resume, a kill of the paused sandbox, `DELETE /templates/{id}` or the project's
 teardown ends it. The charge rates `size_gb` per GB-hour (`sandbox_snapshot`, `hour` rules), each hour once across
 charges. A named snapshot taken again keeps its row and start; its size counts each retained image digest once.
+The row is saved in the same write that makes the snapshot ready: if that fails, the snapshot stays in progress and
+`sandboxBuildSync` tries again a minute later. The same job adds the row of a ready snapshot that has none (an older
+version could lose it at a restart) and corrects a size that is too small. Time before a missing row was added is not billed.
 The time a resumed or forked sandbox runs bills as `sandbox`, on a new row from the resume.
 
 ### 8.5 Suspension and teardown (D9)

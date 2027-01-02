@@ -121,7 +121,7 @@ address or guest attempt rather than starting a duplicate. A periodic pass marks
 request queues it in the transaction that writes the server's row in `BUILD` and the
 job's record (collection `pveServerBuild`: the checked plan, user data encrypted, the
 password only as its hash), key = the row's first `externalId`. Its runner
-(`project.ServerJobRunner`, always on, 8 builds at a time per process) renews a lease of
+(`project.ServerJobRunner`, always on, 8 server and load balancer builds at a time per process) renews a lease of
 `PROXCLOUD_JOBS_LEASE_DURATION` every third of it while the build runs, and stops the
 build when the lease is lost. Before each run it records the clone's build name, then
 the vmid once PVE accepted the clone, and the VM's SMBIOS uuid once the clone's task is
@@ -153,7 +153,9 @@ row in `ERROR`, the reservation, record and `Idempotency-Key` released, last res
 
 #### Private images from servers
 
-`pve.image.create/v1` runs on the server worker. Admission saves a `pveImageBuild` record, the pending image,
+`pve.image.create/v1` runs on two workers of its own per process, beside the 8 for servers and load balancers. An image
+holds its worker for a full copy of the server's disks, so more images than workers wait for each other and not in front of
+new servers. Admission saves a `pveImageBuild` record, the pending image,
 its disk reservation, job and optional create key in one transaction. The worker records each intended write and
 returned task ID under its lease. It checks the pool, unique `pc-img-build-job-` name and clone UUID, removes
 the inherited identity, seed, cloud-init password, SSH keys and addresses, verifies the cloud-init drive and converts

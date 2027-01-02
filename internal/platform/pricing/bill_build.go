@@ -33,10 +33,10 @@ func min64(a, b int64) int64 {
 // when it is closed. Its end is on a minute boundary, not an hour boundary: on an hour charge it
 // would leave the hour watermark inside the hour, and the running interval fed after it would count
 // that hour a second time. A month charge counts one unit per item, which the resource's own
-// interval already is. This is the one place every charge passes, so the rule holds for the crons,
+// interval already is. One that ended before the bill's cycle is not the bill's. This is the one place every charge passes, so the rule holds for the crons,
 // the debug triggers and the queue workers alike.
 func SaveChargingToBill(rc RatingContext, bc BillingContext, bill *Bill, res *BillingResource, results []PricePlanRuleResult, clockNow time.Time) {
-	if res.EarlierInterval && (rc.TimeUnit != TimeUnitMinute || res.ChargeFrom == nil || res.DeletedAt == nil) {
+	if res.EarlierInterval && (rc.TimeUnit != TimeUnitMinute || res.ChargeFrom == nil || res.DeletedAt == nil || endedBefore(bill, res)) {
 		return
 	}
 	if bill.Items == nil {
@@ -78,6 +78,11 @@ func SaveChargingToBill(rc RatingContext, bc BillingContext, bill *Bill, res *Bi
 	}
 	now := clockNow
 	item.UpdatedAt = &now
+}
+
+// endedBefore reports whether the resource ended by the start of the bill's cycle.
+func endedBefore(bill *Bill, res *BillingResource) bool {
+	return res.DeletedAt != nil && bill.BillingCycle != nil && bill.BillingCycle.StartDate != nil && !res.DeletedAt.After(*bill.BillingCycle.StartDate)
 }
 
 // getLastRateTime returns nil when the resource has no
@@ -418,10 +423,10 @@ func getTimeUnitsDiff(bc BillingContext, rc RatingContext, item *BillItem, res *
 // resources on this bill: each has its item, with that cadence's watermark at or past the end of
 // what it ran (the cutoff, or its deletion when earlier), so getTimeUnitsDiff is 0 for it. A resource
 // created after the cutoff is not rated (ChargeBillingResources), nor an earlier interval on an hour
-// charge (SaveChargingToBill). Anything else, an item missing included, is something left to charge.
+// charge or from before the bill's cycle (SaveChargingToBill). Anything else, an item missing included, is something left to charge.
 func ChargedUpTo(bill *Bill, resources []*BillingResource, timeUnit string, cutoff time.Time) bool {
 	for _, res := range resources {
-		if (res.CreatedAt != nil && res.CreatedAt.After(cutoff)) || (res.EarlierInterval && timeUnit != TimeUnitMinute) {
+		if (res.CreatedAt != nil && res.CreatedAt.After(cutoff)) || (res.EarlierInterval && (timeUnit != TimeUnitMinute || endedBefore(bill, res))) {
 			continue
 		}
 		end := cutoff

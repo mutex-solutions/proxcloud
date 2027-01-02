@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/registrypins"
@@ -45,6 +46,16 @@ func (h *Handler) SyncSandboxBuilds(ctx context.Context) {
 	if err := h.sbTemplates.Find(ctx, pgdoc.M{}, &all); err != nil {
 		slog.Warn("build sync: list templates", "err", err)
 		return
+	}
+	// What is billed of each snapshot, by provider and template.
+	rows, rowsErr := h.cloud.FindByType(ctx, cloud.TypeSandboxSnapshot)
+	if rowsErr != nil {
+		slog.Warn("build sync: list snapshot storage rows", "err", rowsErr)
+	}
+	billed := map[[2]string]float64{}
+	for i := range rows {
+		gb, _ := rows[i].Data["sizeGB"].(float64)
+		billed[[2]string{rows[i].ServiceID, rows[i].ExternalID}] = gb
 	}
 	callers := map[[2]string]*e2bCaller{}
 	callerOf := func(t *sandboxTemplateDoc) *e2bCaller {
@@ -93,6 +104,15 @@ func (h *Handler) SyncSandboxBuilds(ctx context.Context) {
 				}
 			}
 			continue
+		}
+		// An older version saved the row after the result, and a stop in between lost it. Only a live project: a deletion ends
+		// the rows first and the snapshots after them. The size only grows here: older records can lack a build's size.
+		if rowsErr == nil && t.Kind == "snapshot" && !t.Deleting && t.ServiceID != "" && snapshotSizeGB(t) > billed[[2]string{t.ServiceID, t.ID}] {
+			if c := callerOf(t); c != nil && !c.proj.Deleting() {
+				if err := h.snapshotStorageRow(ctx, c, t); err != nil {
+					slog.Error("build sync: snapshot storage row", "template", t.ID, "err", err)
+				}
+			}
 		}
 		for j := range t.Builds {
 			bl := &t.Builds[j]

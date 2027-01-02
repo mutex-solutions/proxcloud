@@ -603,6 +603,10 @@ Limits, on the side of billing less unless one says otherwise:
 - A `month` rule is paid up front, once per profile per month, at the first month pass that rates
   the resource. A project disabled over the 1st is charged it in full when it comes back, and a
   project moved between profiles is charged it by both. The seed has no month rule.
+- A function build is billed as far as it was seen to run, which is its last finished step while the next one pulls its
+  image. What it ran between that and the stop of its project is not billed when a pass runs before it was seen.
+  On the side of billing more: a build that could not be read even once before its project came back has nothing on the
+  bill to hold its time, and is billed from its start, the time its project was down included.
 - A pass is a queued job that resolves the state it finds when it runs (`docs/durable-jobs.md`). A
   pass delayed past a resume sees the project up and bills its unit as running.
 - With the scheduler off no pass moves anything. The first pass after it is switched on bills a
@@ -1870,7 +1874,9 @@ mark clears once a resume has read the VM as running or stopped on its node. A f
 marked or not, since `/cluster/resources` reads running for a paused VM. The resume walk runs on `context.WithoutCancel`, like the
 suspend, and a resume that fails or stops halfway is retried: every `autoSuspensionJob` pass goes through the marked rows, resumes
 those in an `ENABLED` project, and first enables a project a dead resume left `DISABLED`, if billing allows it and no operator
-disabled it. A VM paused by a build older than the mark has none: its resume is **Start**, which a tenant or operator can press.
+disabled it. A project without a marked VM, such as one that only has functions, is enabled by the same pass when the profile it
+stopped under (`billingStoppedPayer`) still pays for it. A project that stopped before v0.20.0 has no such record: it comes up
+when a member opens it. A VM paused by a build older than the mark has none: its resume is **Start**, which a tenant or operator can press.
 
 **A billing profile cannot be deleted by its owner** while it is `SUSPENDED`, has a negative balance, or still pays for a project
 (409). Deleting it would free the project from the suspension, or leave it `ENABLED` with nothing to rate it. An operator's delete
