@@ -585,6 +585,41 @@ func TestOperatorEnableBringsTheVMsBack(t *testing.T) {
 	}
 }
 
+// The portal ends right after an operator's enable, before it resumed a server. The next pass brings the servers back, and leaves
+// those of a disabled project alone, and those of a project at which another walk is at work.
+func TestEnabledProjectGetsItsServersBackAfterAStop(t *testing.T) {
+	ctx := t.Context()
+	e := newWalkEnv(t)
+	e.project("p1", project.StatusEnabled, 101, 102)
+	e.project("p2", project.StatusEnabled, 103)
+	for _, id := range []string{"p1", "p2"} {
+		if err := e.sus.pauseForOperator(ctx, id, true, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.db.C("project").SetByID(ctx, "p2", pgdoc.M{"status": project.StatusDisabled, "disabledByOperator": true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	release, ok, err := e.db.TryAdvisoryLock(ctx, billingCloudKey("p1"))
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	e.sus.ResumeEnabled(ctx)
+	if e.pve.st(101) != "paused" || !e.marked(101) {
+		t.Errorf("a server was resumed beside a walk at work")
+	}
+	release()
+	e.sus.ResumeEnabled(ctx)
+	for _, vm := range []int{101, 102} {
+		if e.pve.st(vm) != "running" || e.marked(vm) {
+			t.Errorf("vm %d: %s, marked %v", vm, e.pve.st(vm), e.marked(vm))
+		}
+	}
+	if e.pve.st(103) != "paused" || !e.marked(103) {
+		t.Errorf("a server of a disabled project: %s, marked %v", e.pve.st(103), e.marked(103))
+	}
+}
+
 // An operator disables the project just after a resume asked for the last time whether the VM may run, and before it asks PVE.
 // The disable waits for the resume and pauses the VM again: no later pass does that for a profile that pays.
 func TestOperatorDisableWaitsForTheResumeAtWork(t *testing.T) {

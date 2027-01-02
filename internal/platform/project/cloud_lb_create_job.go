@@ -491,6 +491,9 @@ func (h *Handler) endLBCreate(ctx context.Context, jobs *durablejobs.Store, j *d
 	}
 	return h.lbWriteCreate(ctx, b, tx, func(tc context.Context, row *cloud.CloudResource, lb *loadBalancer) error {
 		lb.CreateJob = ""
+		if !failed {
+			lbUnsettle(lb) // the first configuration is still to come (lbConverge)
+		}
 		if failed {
 			lb.Status, lb.StatusMessage = lbStatusError, b.Failure
 			if lb.StatusMessage == "" {

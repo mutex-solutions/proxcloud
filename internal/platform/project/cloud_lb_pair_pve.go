@@ -1464,8 +1464,8 @@ func lbRetrySays() string {
 // lbRetry queues the platform's own retries of a balancer's apply, by key one loop at a time: pass runs the apply
 // and says whether another one is due: a change still waits, an update or a role is to be looked at again
 // (loadBalancer.recheck), or a tenant's balancer is not in order yet (lbApplyAgain).
-// It ends with the first pass that says no, after lbRetryTries of them, or with the process; the services sync stays the
-// backstop, as for everything else a pass leaves. A new change of a tenant's balancer renews the tries: its loop takes over
+// It ends with the first pass that says no, after lbRetryTries of them, or with the process, and then ResumeLoadBalancers
+// begins it again in another one; the services sync stays the backstop, as for everything else a pass leaves. A new change of a tenant's balancer renews the tries: its loop takes over
 // from the one that runs (lbApplyAgain). A cluster's pass asks for retries from inside its own loop, which goes on. Until
 // v0.18 nothing looked again at an appliance whose stopped VM a pass had started: the pair read DEGRADED until the services
 // sync after that one. An end with something still open is one WARN line: from there nothing tries again before that sync or
@@ -1941,6 +1941,7 @@ func (h *Handler) pveLBReplace(ctx context.Context, u *user.User, es *externalse
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "An appliance of this load balancer is being built. Try again in a few minutes")
 	}
 	lb.Replacing, lb.ReplaceFault = time.Now().UTC().Format(time.RFC3339), ""
+	lbUnsettle(lb)
 	if err := h.lbSave(ctx, fresh, lb); err != nil {
 		built()
 		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Load balancers cannot be changed right now")
@@ -1985,6 +1986,7 @@ func (h *Handler) lbEdit(ctx context.Context, es *externalservice.ExternalServic
 	if edit != nil {
 		edit(lb)
 		lb.Converged = false // a changed appliance set needs its own apply
+		lbUnsettle(lb)
 		if err := h.lbSave(ctx, cr, lb); err != nil {
 			return nil, err
 		}

@@ -116,6 +116,10 @@ const (
 	CertificatesSpec = "20 * * * * *"
 	// CertificatePlacesSpec: every minute at :35, a maintenance job: places that do not run the certificate of now yet.
 	CertificatePlacesSpec = "35 * * * * *"
+	// LoadBalancerResumeSpec: every 30 seconds, a maintenance job: load balancers that a stopped portal was bringing in line.
+	LoadBalancerResumeSpec = "25,55 * * * * *"
+	// PausedServersSpec: every minute at :40, a maintenance job: servers that an interrupted enable of a project left paused.
+	PausedServersSpec = "40 * * * * *"
 	// FunctionDomainsSpec refreshes DNS proof and the public edge snapshot once a minute.
 	FunctionDomainsSpec = "42 * * * * *"
 

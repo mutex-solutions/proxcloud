@@ -763,7 +763,7 @@ func (h *Handler) projectUpdateStatus(w http.ResponseWriter, r *http.Request) {
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 				defer cancel()
-				if err := ops.PauseServers(ctx, id, true, false); err != nil { // the next pass of the suspension job resumes what is left
+				if err := ops.PauseServers(ctx, id, true, false); err != nil { // the maintenance job pausedServers resumes what is left, also when this process ends
 					slog.Error("admin project enable: resume servers", "project", id, "err", err)
 				}
 				if ops.Sync != nil {
