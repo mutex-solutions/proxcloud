@@ -99,6 +99,9 @@ func (g *nodeGone) tooLong(unreachable bool) bool {
 // ErrStayedBusy is the answer of a build whose time ended while it waited, or whose node stayed out of reach.
 var ErrStayedBusy = &ConflictError{Msg: "Other operations kept the host busy for too long. Create it again; if it fails again, contact support."}
 
+// ErrNodeGone is in the chain of an ErrStayedBusy whose node stayed out of reach.
+var ErrNodeGone = errors.New("the node does not answer")
+
 // busyReason is what the log and ErrStayedBusy say of such a refusal. Proxmox's own answer stays out of both: it can hold
 // other fields of the VM's config.
 func busyReason(err error) string {
@@ -113,7 +116,7 @@ func busyReason(err error) string {
 	case errors.Is(err, errNoStartTask):
 		reason = errNoStartTask.Error()
 	case IsNodeUnreachable(err):
-		reason = "the node does not answer"
+		reason = ErrNodeGone.Error()
 	case Busy(err):
 		reason = "the firewall is locked"
 	}
@@ -128,7 +131,12 @@ func busyReason(err error) string {
 	return reason
 }
 
-func stayedBusy(err error) error { return fmt.Errorf("%w (%s)", ErrStayedBusy, busyReason(err)) }
+func stayedBusy(err error) error {
+	if IsNodeUnreachable(err) {
+		return fmt.Errorf("%w (%w)", ErrStayedBusy, ErrNodeGone)
+	}
+	return fmt.Errorf("%w (%s)", ErrStayedBusy, busyReason(err))
+}
 
 // WhenFree makes one step of a build on the VM of uuid, and makes it again for as long as the VM, its storage or its node is
 // busy and ctx lasts, a node that does not answer for nodeGoneFor at most (ErrStayedBusy then). step has to bear a repeat: a

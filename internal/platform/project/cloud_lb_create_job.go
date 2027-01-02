@@ -134,9 +134,11 @@ func (h *Handler) runLBCreate(ctx context.Context, jobs *durablejobs.Store, j *d
 		if errors.Is(err, pve.ErrBuildBusy) && time.Since(j.CreatedAt) < serverJobGiveUp {
 			return jobs.Defer(work, j, serverJobBusyWait, "build_busy")
 		}
-		slog.Warn("load balancer: tenant create did not finish", "job", j.ID, "lb", b.ID, "err", err)
+		cause := backendCause(err)
+		slog.Warn("load balancer: tenant create did not finish", "job", j.ID, "lb", b.ID, "err", err, "cause", cause)
 		var he *httpx.HTTPError
-		if !errors.As(err, &he) || he.Status < 400 || he.Status >= 500 {
+		// A host that does not answer refuses nothing: the next run places the VM again, on a host that is up.
+		if !errors.As(err, &he) || he.Status < 400 || he.Status >= 500 || lbHostGone(cause) {
 			return jobs.Fail(work, j, serverJobRetry, errors.Is(err, errLBProjectOff), "build_failed")
 		}
 		// Save only the tenant-facing message, never the provider's cause.
@@ -153,6 +155,11 @@ func (h *Handler) runLBCreate(ctx context.Context, jobs *durablejobs.Store, j *d
 		return errors.Join(err, jobs.Fail(work, j, 0, true, "build_refused"))
 	}
 	return nil
+}
+
+// lbHostGone says that a build ended because a host did not answer.
+func lbHostGone(cause error) bool {
+	return pve.IsNodeUnreachable(cause) || errors.Is(cause, pve.ErrNodeGone)
 }
 
 func (h *Handler) buildTenantLB(ctx context.Context, jobs *durablejobs.Store, j *durablejobs.Job, b *lbCreateBuild) error {

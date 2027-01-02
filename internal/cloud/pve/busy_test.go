@@ -180,8 +180,8 @@ func TestCreateServerGivesUpOnANodeThatIsGone(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
 			_, err := f.s.CreateServer(ctx, buildReq)
-			if !errors.Is(err, ErrStayedBusy) || ctx.Err() != nil {
-				t.Fatalf("err = %v, the create's time is over: %v; want ErrStayedBusy before its end", err, ctx.Err())
+			if !errors.Is(err, ErrStayedBusy) || !errors.Is(err, ErrNodeGone) || ctx.Err() != nil {
+				t.Fatalf("err = %v, the create's time is over: %v; want ErrStayedBusy for a node that is gone, before its end", err, ctx.Err())
 			}
 			if hits, named, started, deleted := f.counts(); hits < 2 || named != 0 || started != 0 || deleted != tc.deleted {
 				t.Fatalf("asked %d times, named %d, started %d, deleted %d", hits, named, started, deleted)

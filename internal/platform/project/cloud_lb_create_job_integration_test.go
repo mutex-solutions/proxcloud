@@ -370,6 +370,77 @@ func TestTenantLBCreateEndsACloneThatWasCutOff(t *testing.T) {
 	}
 }
 
+// The node goes down with the clone request and stays down: nothing reads its tasks, and the VM is hidden. The create goes on
+// on the other node. With its tries over it ends, and the balancer can be deleted while the node is still down.
+func TestTenantLBCreateLeavesAHostThatIsDown(t *testing.T) {
+	for _, over := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tries over %v", over), func(t *testing.T) {
+			ctx := t.Context()
+			s := newLBBuildSite(t, 2, "net-1")
+			worker := tenantLBRunner(t, s)
+			if !over { // the template has a copy on each node
+				s.f.copies = true
+				if _, err := s.db.C("externalService").SetByID(ctx, "svc", pgdoc.M{"config.templates": pgdoc.M{}}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			row, lb := tenantLBAccepted(t, s, true)
+			es, proj := s.site()
+			s.f.before = func(req *http.Request) bool {
+				s.f.vm.Lock()
+				defer s.f.vm.Unlock()
+				if p := strings.Split(req.URL.Path, "/"); s.f.dead == "" && p[len(p)-1] == "clone" {
+					s.f.dead, s.f.hidden = p[len(p)-4], req.PostForm.Get("newid")
+					s.f.vms[s.f.hidden] = &lbBuiltVM{node: s.f.dead, sets: map[string][]string{}, cfg: map[string]string{"name": req.PostForm.Get("name"), "lock": "clone"}}
+				}
+				return true
+			}
+			if over {
+				if _, err := s.db.Pool.Exec(ctx, `UPDATE durable_job SET attempts=max_attempts-1 WHERE id=$1`, lb.CreateJob); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if did, err := worker.RunOnce(ctx); err != nil || !did || s.f.dead == "" {
+				t.Fatalf("the run whose node goes down: did=%v (%v)", did, err)
+			}
+			if over {
+				if did, err := worker.CleanupDead(ctx); err != nil || !did {
+					t.Fatalf("cleanup: did=%v (%v)", did, err)
+				}
+			} else {
+				if _, err := s.db.Pool.Exec(ctx, `UPDATE durable_job SET next_at=clock_timestamp() WHERE id=$1`, lb.CreateJob); err != nil {
+					t.Fatal(err)
+				}
+				if did, err := worker.RunOnce(ctx); err != nil || !did {
+					t.Fatalf("the next run: did=%v (%v)", did, err)
+				}
+			}
+			saved, err := s.h.cloud.FindByID(ctx, row.ID)
+			if err != nil || saved == nil {
+				t.Fatalf("find the load balancer: %v", err)
+			}
+			got, err := lbOfRow(saved)
+			if err != nil || got.CreateJob != "" || (got.Status == lbStatusError) != over || (len(got.Appliances) == 2) == over || s.reservations() != 0 {
+				t.Fatalf("with the node down: %+v, %d reservations (%v)", got, s.reservations(), err)
+			}
+			for _, a := range got.Appliances {
+				if a.Node == s.f.dead {
+					t.Errorf("appliance %s is on the node that is down", a.ServerID)
+				}
+			}
+			if !over {
+				return
+			}
+			if err := s.h.pveDeleteLoadBalancer(ctx, es, proj, saved); err != nil {
+				t.Fatalf("delete: %v", err)
+			}
+			if held, err := s.h.publicIPs.ForServer(ctx, es.ID, LBAddressOwner(lb.ID)); err != nil || len(held) != 0 {
+				t.Fatalf("the address after the delete: %+v (%v)", held, err)
+			}
+		})
+	}
+}
+
 func TestTenantLBCreateQuotaRefusal(t *testing.T) {
 	ctx := t.Context()
 	s := newLBBuildSite(t, 1, "net-1")

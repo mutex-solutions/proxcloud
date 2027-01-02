@@ -310,13 +310,15 @@ func TestRemoveLBCreateSlot(t *testing.T) {
 }
 
 // A node that goes down during an appliance's clone leaves a VM with the lock of a clone, in no pool, that no wait removes.
-// Nothing was allocated for it, so the slot ends, and the operator gets the number.
+// Nothing was allocated for it, so the slot ends, also while the node is still down, and the operator gets the number. A
+// clone that is in the pool is the sweep's (RemoveStaleBuilds).
 func TestRemoveLBCreateSlotEndsACloneThatWasCutOff(t *testing.T) {
 	const (
 		buildName = "pc-build-1700000000-0123456789ab"
 		cut       = `{"data":{"name":"` + buildName + `","lock":"clone"}}`
 		none      = `{"data":[]}`
 		listed    = `{"data":[{"id":"qemu/500","type":"qemu","vmid":500,"node":"pve1","name":"` + buildName + `","lock":"clone"}]}`
+		pooled    = `{"data":[{"id":"qemu/500","type":"qemu","vmid":500,"node":"pve1","pool":"tp-p1","name":"` + buildName + `"}]}`
 	)
 	status := func(code int) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
@@ -329,21 +331,33 @@ func TestRemoveLBCreateSlotEndsACloneThatWasCutOff(t *testing.T) {
 	for _, tc := range []struct {
 		name, uuid, list string
 		config, tasks    http.HandlerFunc
-		busy             bool
+		busy, quiet      bool
+		down             bool // the cluster calls the node offline
 	}{
 		{name: "hidden", list: none, config: status(http.StatusForbidden), tasks: say(none)},
 		{name: "seen in no pool", list: listed, config: say(cut), tasks: say(none)},
 		{name: "still cloned", list: none, config: status(http.StatusForbidden), tasks: say(`{"data":[{"type":"qmclone","id":"9000"}]}`), busy: true},
 		{name: "whole", list: none, config: say(`{"data":{"name":"` + buildName + `"}}`), tasks: say(none), busy: true},
-		{name: "the node is down", list: none, config: status(595), tasks: status(595), busy: true},
-		{name: "the tasks cannot be read", list: none, config: status(http.StatusForbidden), tasks: status(595), busy: true},
+		{name: "the node is down", list: none, config: status(595), tasks: status(595)},
+		{name: "the node is down and the VM is hidden", list: none, config: status(http.StatusForbidden), tasks: status(595)},
+		{name: "whole, the node does not answer", list: pooled, config: status(595), tasks: status(595)},
+		{name: "whole, the node is down", list: pooled, config: status(595), tasks: status(595), down: true, quiet: true},
+		{name: "whole and recorded, the node does not answer", uuid: "ours", list: none, config: status(595), tasks: status(595), busy: true},
+		{name: "whole and recorded, the node is down", uuid: "ours", list: pooled, config: status(595), tasks: status(595), down: true, busy: true},
+		{name: "the tasks cannot be read", list: none, config: status(http.StatusForbidden), tasks: status(http.StatusInternalServerError), busy: true},
 		{name: "its clone had ended", uuid: "ours", list: none, config: status(http.StatusForbidden), tasks: say(none), busy: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logged := captureLog(t)
 			b := &buildCluster{}
 			s := b.service(t, fakeRoutes{
-				"GET /api2/json/cluster/resources": say(tc.list),
+				"GET /api2/json/cluster/resources": func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Query().Get("type") == "node" {
+						fmt.Fprintf(w, `{"data":[{"type":"node","node":"pve1","status":%q}]}`, map[bool]string{true: "offline", false: "online"}[tc.down])
+						return
+					}
+					fmt.Fprint(w, tc.list)
+				},
 				"GET /api2/json/cluster/nextid": func(w http.ResponseWriter, _ *http.Request) {
 					w.WriteHeader(http.StatusBadRequest)
 					fmt.Fprint(w, `{"errors":{"vmid":"VM 500 already exists"}}`)
@@ -356,7 +370,7 @@ func TestRemoveLBCreateSlotEndsACloneThatWasCutOff(t *testing.T) {
 					t.Fatalf("dead %v: %v, want busy %v", dead, err, tc.busy)
 				}
 			}
-			if out := logged.String(); strings.Contains(out, "pve_clone_left") == tc.busy || !tc.busy && !strings.Contains(out, "vmid=500") || b.stopped+b.deleted != 0 {
+			if out := logged.String(); strings.Contains(out, "pve_clone_left") == (tc.busy || tc.quiet) || !tc.busy && !tc.quiet && !strings.Contains(out, "vmid=500") || b.stopped+b.deleted != 0 {
 				t.Fatalf("%d stops, %d destroys, the log says:\n%s", b.stopped, b.deleted, out)
 			}
 		})

@@ -1,11 +1,14 @@
 package project
 
 import (
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pveflavor"
 )
 
@@ -58,6 +61,7 @@ func TestLBPairStatus(t *testing.T) {
 		{"HAProxy stopped", []lbAppliance{up("1", true), down("2", "HAProxy is not running")}, false, "appliance 2: HAProxy is not running). The platform puts", "missing"},
 		{"HAProxy runs another config", []lbAppliance{up("1", true), down("2", "HAProxy does not serve its configuration")}, false, "does not serve its configuration", "missing"},
 		{"node down", []lbAppliance{up("1", true), down("2", lbReasonNodeDown)}, false, "appliance 2: its node is down). The other one is the standby again when its host is back", "Replace appliances"},
+		{"a health read did not reach it", []lbAppliance{up("1", true), down("2", lbReasonUnreachable)}, false, "appliance 2: it cannot be reached). The platform looks at the other one again at its next pass.", "Replace appliances"},
 		{"VM stopped", []lbAppliance{up("1", true), down("2", "its VM is stopped; starting it")}, false, "starting it). The platform puts", "missing"},
 		{"the second still installs", []lbAppliance{up("1", true), building}, false, "still being prepared", "Replace appliances"},
 		{"one gone", []lbAppliance{up("1", true), {ServerID: "2", State: lbAppGone, Reason: "its VM is gone"}}, false, "builds the missing one again", "next pass"},
@@ -69,6 +73,25 @@ func TestLBPairStatus(t *testing.T) {
 		status, msg := lbPairStatus(c.apps, false, c.replacing)
 		if status != lbStatusDegraded || !strings.Contains(msg, c.says) || strings.Contains(msg, c.not) {
 			t.Errorf("%s: %s %q", c.name, status, msg)
+		}
+	}
+}
+
+// A build that a silent host ended is made again, and one that other operations held up is not.
+func TestLBHostGone(t *testing.T) {
+	silent := &pve.APIError{Status: 595}
+	for _, c := range []struct {
+		err  error
+		want bool
+	}{
+		{fmt.Errorf("clone: %w", silent), true},
+		{&pve.VMLeftError{VMID: 301, Err: silent, CloneOnly: true}, true},
+		{fmt.Errorf("%w (%w)", pve.ErrStayedBusy, pve.ErrNodeGone), true},
+		{fmt.Errorf("%w (the VM is locked)", pve.ErrStayedBusy), false},
+		{&pve.APIError{Status: http.StatusForbidden}, false},
+	} {
+		if got := lbHostGone(backendCause(pveVolumeErr(c.err).WithCause(c.err))); got != c.want {
+			t.Errorf("%v: %v, want %v", c.err, got, c.want)
 		}
 	}
 }
