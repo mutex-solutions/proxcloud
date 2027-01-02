@@ -218,11 +218,27 @@ func (h *Handler) requestPeering(r *http.Request, u *user.User, project *Project
 		return row, false, err
 	}
 
-	ctx, unlock, err := h.lockSDN(ctx, ctx, SDNRequestWait)
-	if err != nil {
-		return row, false, err
+	// standing judges a row that was there before.
+	standing := func(row peering.Peering) error {
+		// Pair keys contain network IDs only. A mistyped project must not reveal somebody else's row.
+		if row.Requester.ProjectID != project.ID && row.Accepter.ProjectID != project.ID {
+			return errNoPeering
+		}
+		if row.State == peering.Removing {
+			return peeringConflict("The former connection is still being closed. Try again in a few minutes")
+		}
+		return nil
 	}
-	defer unlock()
+	// A request that changes nothing is answered here: all locations share the lock below, and it is held through live checks.
+	known := ask
+	known.Requester = peeringSide(network)
+	if old, found, err := h.peerings.Standing(ctx, known); err != nil || found {
+		if err == nil {
+			err = standing(old)
+		}
+		return old, false, err
+	}
+
 	// Never resolve the typed network, or even the project for a token, just to send a request.
 	var target peering.Side
 	other := project
@@ -235,6 +251,24 @@ func (h *Handler) requestPeering(r *http.Request, u *user.User, project *Project
 		}
 	}
 	immediate := target.ProjectID != ""
+	if immediate {
+		// The limit of a network that is not the target project's stays unknown to the caller.
+		peer, err := h.peeringNetwork(ctx, target)
+		if err != nil {
+			return row, false, err
+		}
+		if peer != nil {
+			if err := h.peerings.CheckLiveLimit(ctx, peer.ID); err != nil {
+				return row, false, err
+			}
+		}
+	}
+
+	ctx, unlock, err := h.lockSDN(ctx, ctx, SDNRequestWait)
+	if err != nil {
+		return row, false, err
+	}
+	defer unlock()
 	plan, pathErr := h.peeringPath(ctx, ask.Requester, target)
 	if pathErr != nil && len(plan.requester.CIDRs) == 0 {
 		return row, false, pathErr
@@ -248,15 +282,8 @@ func (h *Handler) requestPeering(r *http.Request, u *user.User, project *Project
 		if err != nil {
 			return err
 		}
-		// Pair keys contain network IDs only. A mistyped project must not reveal somebody else's row.
-		if row.Requester.ProjectID != project.ID && row.Accepter.ProjectID != project.ID {
-			return errNoPeering
-		}
-		if row.State == peering.Removing {
-			return peeringConflict("The former connection is still being closed. Try again in a few minutes")
-		}
 		if !created {
-			return nil // an incoming request always needs explicit consent
+			return standing(row) // an incoming request always needs explicit consent
 		}
 		if pathErr != nil {
 			return pathErr // roll back any insert or replacement, but allow repeats while a site is down
@@ -282,6 +309,10 @@ type peeringConsent struct {
 
 func (h *Handler) acceptPeering(ctx context.Context, u *user.User, project *Project, row peering.Peering, in peeringConsent) (peering.Peering, error) {
 	if err := refuseNewUsage(project); err != nil {
+		return row, err
+	}
+	// Before the lock that all locations share, as in requestPeering.
+	if err := h.peerings.CheckLiveLimit(ctx, row.Requester.NetworkID, row.Accepter.NetworkID); err != nil {
 		return row, err
 	}
 	ctx, unlock, err := h.lockSDN(ctx, ctx, SDNRequestWait)

@@ -66,7 +66,9 @@ func New(url, serverID, apiKey string, nameservers []string) (*Service, error) {
 		ns = append(ns, strings.TrimRight(n, ".")+".")
 	}
 	return &Service{URL: strings.TrimRight(url, "/"), ServerID: serverID, APIKey: apiKey, Nameservers: ns,
-		HTTP: &http.Client{Timeout: 30 * time.Second}}, nil
+		// A redirect would carry X-API-Key to a server that nobody entered, and turn a PATCH or DELETE into a GET.
+		HTTP: &http.Client{Timeout: 30 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
 // Server names the server behind the client: two providers with the same one show the same zones.
@@ -540,7 +542,7 @@ func (s *Service) patch(ctx context.Context, zone string, sets ...RRSet) error {
 		}
 		return zonef("the DNS server refused the change of %s; check the record values and any conflicting records", strings.Join(names, ", "))
 	}
-	if status/100 == 4 {
+	if status/100 == 3 || status/100 == 4 {
 		return fmt.Errorf("%w: %w", ErrNotSent, err)
 	}
 	return err

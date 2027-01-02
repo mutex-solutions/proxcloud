@@ -350,6 +350,42 @@ func TestNetworkPeeringExistingPair(t *testing.T) {
 	}
 }
 
+// holdNetworks stands for a long network change elsewhere, and reports every look at Proxmox.
+func (f *peerAPI) holdNetworks() {
+	f.t.Helper()
+	_, release, ok, err := lock.New(f.db).HoldWork(f.t.Context(), project.SDNApplyLockName, project.SDNApplyMaxFor, 0)
+	if err != nil || !ok {
+		f.t.Fatal(ok, err)
+	}
+	f.t.Cleanup(release)
+	f.projH.SetProxmox(func(*externalservice.ExternalService) (*pve.Service, error) {
+		f.t.Error("asked Proxmox")
+		return f.ps, nil
+	})
+}
+
+// A request that changes nothing takes no lock that other customers wait for, and asks Proxmox nothing.
+func TestNetworkPeeringRepeatTakesNoLock(t *testing.T) {
+	f := newPeerAPI(t)
+	id := f.ask()
+	f.holdNetworks()
+	for _, tc := range []struct{ sub, path, body, direction string }{{"ann", peerA, peerAsk, "outgoing"}, {"both", peerA, peerAsk, "outgoing"}, {"bob", peerB, peerAskBack, "incoming"}} {
+		if v := f.call(browserPeer(tc.sub), "POST", tc.path, tc.body, 200); v["id"] != id || v["status"] != "waiting" || v["direction"] != tc.direction {
+			t.Fatal(tc, v)
+		}
+	}
+	// A typed project that is wrong still learns nothing of the row.
+	f.set("networkPeering", id, pgdoc.M{"requester.projectId": "gamma"})
+	f.want("bob", "POST", peerB, peerAskBack, 200)
+	f.want("ann", "POST", peerA, peerAsk, 404)
+	f.set("networkPeering", id, pgdoc.M{"requester.projectId": "alpha", "state": peering.Active})
+	f.call(browserPeer("ann"), "POST", peerA, peerAsk, 200)
+	f.set("networkPeering", id, pgdoc.M{"state": peering.Removing})
+	if code, body := f.do("ann", "POST", peerA, peerAsk); code != 409 || !strings.Contains(body, "still being closed") {
+		t.Fatal(code, body)
+	}
+}
+
 func TestNetworkPeeringConsent(t *testing.T) {
 	f := newPeerAPI(t)
 	id := f.ask()
@@ -474,7 +510,14 @@ func TestNetworkPeeringLimits(t *testing.T) {
 	if len(items) != 20 || items[0].(map[string]any)["id"] != first || items[19].(map[string]any)["peer"].(map[string]any)["networkId"] != "sender-19" {
 		t.Fatal("expected oldest 20 incoming requests")
 	}
-	f.want("ann", "POST", peerA, peerAsk, 409)
+	f.holdNetworks()
+	refused := func(why string) {
+		t.Helper()
+		if code, body := f.do("ann", "POST", peerA, peerAsk); code != 409 || !strings.Contains(body, why) {
+			t.Fatal(code, body)
+		}
+	}
+	refused("20 open requests")
 	outgoing, err := f.rows.ForProject(ctx, "alpha")
 	if err != nil || len(outgoing) != 20 {
 		t.Fatal(len(outgoing), err)
@@ -482,7 +525,35 @@ func TestNetworkPeeringLimits(t *testing.T) {
 	for _, row := range outgoing[:10] {
 		f.set("networkPeering", row.ID, pgdoc.M{"state": peering.Active})
 	}
-	f.want("ann", "POST", peerA, peerAsk, 409)
+	refused("10 live connections")
+}
+
+// The limit of the receiving network counts before the lock too, but only for a caller who may accept there.
+func TestNetworkPeeringLimitsOfReceiver(t *testing.T) {
+	f := newPeerAPI(t)
+	for i := range 10 {
+		remote := peering.Side{ProjectID: "gamma", NetworkID: fmt.Sprintf("sender-%d", i), ServiceID: "site", VNet: "c", CIDRs: []string{"192.0.2.128/26"}}
+		row, _, err := f.rows.Request(t.Context(), peering.Peering{Requester: remote, Accepter: peering.Side{ProjectID: "beta", NetworkID: "net-b"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.set("networkPeering", row.ID, pgdoc.M{"state": peering.Active})
+	}
+	refused := func(sub, path, body, why string) {
+		t.Helper()
+		if code, got := f.doRC(browserPeer(sub), "POST", path, body); code != 409 || !strings.Contains(got, why) {
+			t.Fatal(code, got)
+		}
+	}
+	refused("both", peerA, strings.Replace(peerAsk, "beta", "gamma", 1), "no longer available") // not gamma's network
+	id := f.ask()                                                                               // a blind request does not tell
+	f.holdNetworks()
+	refused("bob", peerB+"/"+id+"/accept", peerConsent, "10 live connections")
+	f.call(browserPeer("ann"), "DELETE", peerA+"/"+id, "", 204)
+	refused("both", peerA, peerAsk, "10 live connections")
+	if rows, err := f.rows.ForProject(t.Context(), "alpha"); err != nil || len(rows) != 0 {
+		t.Fatal(rows, err)
+	}
 }
 
 func TestNetworkPeeringRaces(t *testing.T) {

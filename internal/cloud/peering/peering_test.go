@@ -149,9 +149,16 @@ func TestRequest(t *testing.T) {
 	first := r.mustRequest(t, a, b)
 	ask := func(req, acc Side, wantNew bool, what string) Peering {
 		t.Helper()
+		before, found, err := other.Standing(ctx, Peering{Requester: req, Accepter: typed(acc)})
+		if err != nil || found == wantNew {
+			t.Fatalf("%s: standing %v, %v", what, found, err)
+		}
 		row, created, err := r.Request(ctx, Peering{Requester: req, Accepter: typed(acc)})
 		if err != nil || created != wantNew {
 			t.Fatalf("%s: created %v, %v", what, created, err)
+		}
+		if found && before.ID != row.ID {
+			t.Fatalf("%s: standing %s, kept %s", what, before.ID, row.ID)
 		}
 		return row
 	}

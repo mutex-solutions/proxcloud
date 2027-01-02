@@ -567,7 +567,7 @@ level of the account), `issued_token_type`, `token_type` (`Bearer`) and `expires
 | Status and `error` | Meaning |
 |---|---|
 | `400` `invalid_request` | The token was not accepted, or there is no such rule. Both have the same text: read `lastRefusal` of the rule for the reason (recorded at most once a minute). Only a malformed form says what is wrong with it. |
-| `429` `temporarily_unavailable` | More than 60 requests a minute from one address, or 30 for one rule. Each API replica counts for itself. |
+| `429` `temporarily_unavailable` | More than 60 requests a minute from one address, or 30 for one rule from one address. Each API replica counts for itself. |
 | `503` `temporarily_unavailable` | The token could not be checked, for example because the cluster did not answer or the API cannot fetch a needed signing key from GitHub. Try again. |
 
 An account can have 200 valid tokens from workloads. They do not count toward its 50 project tokens and are not in that
@@ -779,7 +779,7 @@ Two networks of one project at one location already reach each other, except a n
   network and ranges. A new request returns `202 waiting` for seven days. Only the two supplied IDs appear in
   `data.peer`; the response does not confirm the target exists. The API accepts immediately (`200`) within one
   project or when a signed-in browser user can manage both projects. Across projects, personal and project tokens
-  always require a separate acceptance. An existing pair returns `200` without accepting an incoming request.
+  always require a separate acceptance. An existing pair returns `200` without accepting an incoming request, also while another network change is being applied.
   A closing pair or a limit of 10 live connections or 20 outstanding requests per network returns `409`.
   Both immediate acceptance and `POST /{peeringId}/accept` return `409` if either location cannot verify
   that no existing firewall rule connects the two networks. Ask the operator to check the datacenter firewall.

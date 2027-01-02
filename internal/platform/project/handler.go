@@ -233,8 +233,8 @@ type Handler struct {
 	accessTokens *pgdoc.Store
 	tokenMaxDays int
 	metrics      *projectMetrics
-	// exchangesByAddress and exchangesByRule limit POST /iam/token; workloadReviews holds a chan struct{} per cluster, its
-	// places for the questions asked at once (workload_exchange.go).
+	// exchangesByAddress and exchangesByRule (one rule from one address) limit POST /iam/token; workloadReviews holds a
+	// chan struct{} per cluster, its places for the questions asked at once (workload_exchange.go).
 	exchangesByAddress, exchangesByRule *httpx.Limiter
 	workloadReviews                     sync.Map
 	githubKeys                          githubKeyCache

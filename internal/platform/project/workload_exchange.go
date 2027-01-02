@@ -83,7 +83,8 @@ func (h *Handler) workloadExchange(w http.ResponseWriter, r *http.Request) {
 	ruleID, ok := strings.CutPrefix(r.PostForm.Get("audience"), workloadAudiencePrefix)
 	if !ok || !workloadRuleIDRe.MatchString(ruleID) {
 		ruleID = "" // no rule has it
-	} else if !h.exchangesByRule.Allow(ruleID) {
+	} else if !h.exchangesByRule.Allow(ruleID + "|" + address) {
+		// Per address: the audience is no secret, so a limit of the rule alone could be used up by anybody.
 		exchangeError(w, http.StatusTooManyRequests, "temporarily_unavailable", "Too many requests. Try again in a minute.")
 		return
 	}
