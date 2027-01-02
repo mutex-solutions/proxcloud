@@ -53,9 +53,27 @@ func (h *Handler) publicEdgeChange(ctx context.Context, in *platformlife.Install
 		return nil
 	}
 	if in.Status.Providers == nil || in.Status.Providers.Sandbox == "" {
-		return platformlife.ErrProviderConflict
+		return h.functionEdgeGone(ctx, in)
 	}
 	return h.repo.db.WithTx(ctx, func(tc context.Context) error { return h.FunctionEdgeFree(tc, in.Status.Providers.Sandbox) })
+}
+
+// functionEdgeGone confirms that a built edge went with its provider: the installation names no sandbox provider, and no
+// row of its own holds an edge. An operator can delete the provider only when no custom domain is left on it.
+func (h *Handler) functionEdgeGone(ctx context.Context, in *platformlife.Installation) error {
+	if in.Status.Providers != nil && in.Status.Providers.Sandbox != "" {
+		return platformlife.ErrProviderConflict
+	}
+	rows, err := h.repo.ListRaw(ctx, externalServiceCollection)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if cfg, _ := row["config"].(map[string]any); cfg[platformlife.ProviderMarker] == in.ID && functionEdge(cfg) != nil {
+			return platformlife.ErrProviderConflict
+		}
+	}
+	return nil
 }
 
 func publicEdgeConflict(err error) string {

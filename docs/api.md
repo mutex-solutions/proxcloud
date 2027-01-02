@@ -2274,8 +2274,8 @@ Requires API level 13 on every replica. Project tokens can list at `read`, `mana
 | empty | No pending change or desired name. |
 | `CHECKING` | The portal is checking DNS or waiting for prior removal before writing a new name. |
 | `WAITING_FORWARD` | The A record does not yet point at this address. `todo` describes what to add. |
-| `ASKED` | The operator must send a request to the address provider. |
-| `WRITTEN` | The portal wrote the PTR, but has not confirmed it in public DNS. |
+| `ASKED` | The operator must send a request to the address provider. Also when public DNS finds this address at the provider while the rest of its block is in the portal's zone. |
+| `WRITTEN` | The portal wrote the PTR into its own reverse zone, but has not confirmed it in public DNS. Also while a name server of the zone has not taken over the change yet, or public resolvers do not agree. |
 | `ACTIVE` | Public DNS confirmed the desired name. |
 | `REMOVING` | The portal is checking that the old name is gone. |
 | `FAILED` | The change failed or the portal found a conflicting record. Read `message`; an unexpected PTR is not overwritten. |
@@ -4688,7 +4688,9 @@ to; an id that is no Proxmox provider is a `400`.
 
 `config.platformInstallationId` is set by managed-services runs: a create with it is a `400`, an update ignores it.
 `DELETE /api/v1/admin/service/{id}` of a Proxmox provider that another provider names is a `400`, and so is one that
-still has [ISO files](customer-iso.md#operator-site-catalog), the official catalog included.
+still has [ISO files](customer-iso.md#operator-site-catalog), the official catalog included. While a reverse zone is being
+checked or changed, a delete of a Proxmox or PowerDNS provider, a save of a PowerDNS provider and a save that changes the
+network settings of a Proxmox provider answer `409` at once: try again in a minute. A delete also answers `409` when a save changed `config.provider` at the same time.
 
 ### Managed Vault preparation
 

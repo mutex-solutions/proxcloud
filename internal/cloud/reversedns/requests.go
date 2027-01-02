@@ -92,8 +92,7 @@ func (s *Service) answeredHere(ctx context.Context, n *Name, ip netip.Addr) (boo
 	}
 	r := dnsnames.Reverse{Name: n.At, Zone: n.Zone, NameServers: n.NameServers, Pointers: n.Listed, Confirmed: n.ObservedAt != nil}
 	if zones, ok := s.Writer.(*Zones); ok {
-		// Zones.Here also probes authoritative servers. Only the delegation
-		// comparison is needed here; the next pass checks the records.
+		// Zones.Here without its silence about a provider that cannot be read.
 		ds, _, err := zones.Server(ctx, z.DNSServiceID)
 		if err != nil {
 			return false, powerdns.Failure{Op: "read reverse zone provider", ProviderID: z.DNSServiceID}

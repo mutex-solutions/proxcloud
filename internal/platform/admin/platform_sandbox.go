@@ -52,6 +52,9 @@ func (h *Handler) PlatformSandboxSite(ctx context.Context, in *platformlife.Inst
 		if site.FunctionProviderID != "" {
 			return h.setBuiltPublicEdge(ctx, in, site)
 		}
+		if site.FunctionProviderGone {
+			return h.functionEdgeGone(ctx, in)
+		}
 		// Locked: an operator's save of the provider in between would be taken back.
 		var doc pgdoc.M
 		found, err := h.repo.c(externalServiceCollection).GetForUpdate(ctx, in.ServiceID, &doc)

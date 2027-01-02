@@ -127,21 +127,33 @@ func (h *Handler) markFunction(ctx context.Context, fs *function.Service, fn *fu
 func (h *Handler) syncMarks(ctx context.Context, es *externalservice.ExternalService, fs *function.Service, byID map[string]*functionDoc, live map[string]function.Deployed) {
 	offered := h.functionsOffered(es, fs)
 	billable := map[string]bool{}
+	var unread error // of the last want: whether its project can be billed is not known, so its mark stays as it is
 	want := func(fn *functionDoc) *function.Exposure {
-		return functionMark(fn, fs.Config(), offered, func() bool { return h.projectBillable(ctx, fn.ProjectID, billable) })
+		unread = nil
+		return functionMark(fn, fs.Config(), offered, func() (ok bool) {
+			ok, unread = h.readProjectBillable(ctx, fn.ProjectID, billable)
+			return ok
+		})
 	}
 	for id, d := range live {
 		fn := byID[id]
-		if fn == nil || d.Marked(want(fn)) {
+		if fn == nil {
 			continue
 		}
 		mark := want(fn)
+		if unread != nil {
+			slog.Warn("function: read the project for the public mark", "function", id, "project", fn.ProjectID, "err", unread)
+			continue
+		}
+		if d.Marked(mark) {
+			continue
+		}
 		if mark != nil {
 			var cur functionDoc
 			if found, err := h.fns.Get(ctx, id, &cur); err != nil || !found {
 				continue
 			}
-			if mark = want(&cur); d.Marked(mark) {
+			if mark = want(&cur); unread != nil || d.Marked(mark) {
 				continue
 			}
 		}

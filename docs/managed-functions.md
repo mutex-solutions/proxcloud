@@ -343,7 +343,8 @@ suspended and its project can be billed, and takes it away when one of them stop
 | The project cannot be billed | at the next run of the deploy sync (every minute) |
 
 The deploy sync also repeats a strip the cluster did not take, and writes the mark back once everything holds
-again. Anything but `public`, exactly, in a record is private: such a function is never marked.
+again. While the portal's database does not answer for a project, its marks stay as they are. Anything but `public`,
+exactly, in a record is private: such a function is never marked.
 
 **A flip is one rolling update of the function, and nothing else.** The marks on the Deployment are written by
 one merge patch, which decides serving at once. The label on the pod template rolls the function's instances one
@@ -485,8 +486,9 @@ the mark, a host nobody has and a sandbox host are not routed or woken.
   A custom domain ends with its DNS proof, its certificate or the snapshot (15 minutes after it was built at most),
   whichever is first, and its open streams within about 5 s of that or of its removal; a renewed certificate ends
   none. While the Secret is missing, malformed or cannot be read, the last good list is served to its end and the log
-  says why. The hosts of the public zone, the readiness check and the private proxy do not depend on any of this. The
-  clocks of the portal and the sandbox cluster must agree within 5 s.
+  says why. The portal publishes a whole list or none: when its database does not answer during the minute's pass, the
+  list before stays and is served to its end. The hosts of the public zone, the readiness check and the private proxy do
+  not depend on any of this. The clocks of the portal and the sandbox cluster must agree within 5 s.
 - **Its bearer to the portal** is `PROXCLOUD_FUNCTION_PUBLIC_WAKE_TOKEN`, on the same two routes as the private
   proxy's ([below](#the-two-routes-sandbox-proxy-calls)). The portal refuses a whole report that names a function
   that lost its mark under a request; the proxy then sends the report again in halves until only the refused

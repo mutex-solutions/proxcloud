@@ -212,6 +212,8 @@ func (s *Service) work(ctx context.Context, n *Name, limit time.Duration) (gone 
 					*n.Before = n.Listed[0]
 				}
 			}
+		} else if seen.Zone != "" { // the resolvers differ in the pointers alone
+			n.stands(seen)
 		}
 	}
 	// Out of our zone a name can come back for as long as a write without an answer is under way, and out of the caches of others for its
@@ -283,10 +285,6 @@ func (s *Service) work(ctx context.Context, n *Name, limit time.Duration) (gone 
 		}
 		err := s.write(ctx, ask, n, zone, ip, n.Name, from)
 		switch {
-		case err == nil:
-			// Here checks the authoritative servers after the write. Only the
-			// original public answer (shown, Listed) can confirm Active.
-			seen.Pointers = []string{n.Name}
 		case errors.Is(err, errServer):
 			failed = true
 		case errors.Is(err, ErrOther):
@@ -322,7 +320,14 @@ func (s *Service) work(ctx context.Context, n *Name, limit time.Duration) (gone 
 		n.State, n.Message = Checking, msgOld
 	case !clear:
 		n.Message = msgUnclear
-		if n.State == WaitingForward || n.State == Failed {
+		switch {
+		case n.State == Active:
+		// A live zone says nothing about one address that the resolvers find at the provider: its alias may have moved back.
+		case zone != nil && (seen.Zone == "" && zone.State == Live || s.Writer.Here(zone, ip, seen)):
+			n.State = Written // the zone has the name, and the address provider has nothing to do
+		case seen.Zone != "":
+			n.State = Asked
+		case n.State == WaitingForward || n.State == Failed:
 			n.State = Checking
 		}
 	case shown:
@@ -347,9 +352,14 @@ func (n *Name) saw(r dnsnames.Reverse) {
 	for _, p := range r.Pointers {
 		n.Listed = append(n.Listed, strings.TrimSuffix(strings.ToLower(p), "."))
 	}
-	now := time.Now().UTC()
-	n.ObservedAt, n.At, n.Zone, n.Contact, n.NameServers = &now, r.Name, r.Zone, r.Contact, r.NameServers
+	n.ObservedAt = new(time.Now().UTC())
+	n.stands(r)
 	n.Observed = slices.DeleteFunc(n.Observed, func(name string) bool { return !slices.Contains(n.Listed, name) })
+}
+
+// stands notes where the records are, which says who has to change them.
+func (n *Name) stands(r dnsnames.Reverse) {
+	n.At, n.Zone, n.Contact, n.NameServers = r.Name, r.Zone, r.Contact, r.NameServers
 }
 
 // write changes the zone. The intent is stored right before that, so that a lost answer leaves a trace. From then until the answer is

@@ -359,5 +359,31 @@ func TestProviderPublicEdge(t *testing.T) {
 		if cfg := h.sandboxOf(doc).SandboxConfig(); cfg.Functions.PublicEdge != nil || cfg.FunctionPublicWakeToken == "" {
 			t.Fatal("withdrawal must keep credentials until cluster cleanup")
 		}
+
+		// An earlier release could leave a built edge without the provider's id. It is free once no provider of the
+		// installation holds an edge, and only then.
+		in.Status.Providers.Sandbox = ""
+		gone := &platformlife.SandboxSite{FunctionProviderGone: true}
+		edgeOn := func(id string, edge any) {
+			t.Helper()
+			if _, err := db.C(externalServiceCollection).SetByID(ctx, id, m{"config.sandbox.functions.publicEdge": edge}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		edgeOn("run", built)
+		if h.publicEdgeChange(ctx, in, true) == nil || h.PlatformSandboxSite(ctx, in, gone) == nil {
+			t.Fatal("an edge that a provider of the installation holds was given up")
+		}
+		edgeOn("run", nil)
+		edgeOn("plain", built) // not the installation's
+		if err := errors.Join(h.publicEdgeChange(ctx, in, true), h.PlatformSandboxSite(ctx, in, gone)); err != nil {
+			t.Fatalf("the edge went with its provider: %v", err)
+		}
+		if _, err := db.Pool.Exec(ctx, `ALTER TABLE "externalService" RENAME COLUMN doc TO away`); err != nil {
+			t.Fatal(err)
+		}
+		if h.publicEdgeChange(ctx, in, true) == nil || h.PlatformSandboxSite(ctx, in, gone) == nil {
+			t.Fatal("the providers could not be read, and the edge was given up")
+		}
 	})
 }

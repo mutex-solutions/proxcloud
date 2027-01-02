@@ -173,6 +173,16 @@ func (h *Handler) reverseZoneDelete(w http.ResponseWriter, r *http.Request) {
 	httpx.Empty(w)
 }
 
+// lockReverseZones keeps reverse zones from changing until the transaction ends. It does not wait: a check of a zone may
+// hold the lock for more than a minute, and what the caller has locked before would be held as long.
+func (h *Handler) lockReverseZones(ctx context.Context) error {
+	free, err := h.repo.db.TryLockXact(ctx, reversedns.ZonesLock)
+	if err == nil && !free {
+		err = httpx.NewError(409, 409, "A reverse zone is being checked or changed. Try again in a minute")
+	}
+	return err
+}
+
 // reverseProviderFree and checkReverseRepoint run under the same database lock
 // as reverse zone creation and network switch changes.
 func (h *Handler) reverseProviderFree(ctx context.Context, id string) error {

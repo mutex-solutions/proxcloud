@@ -274,8 +274,12 @@ func TestFunctionPublicMarkStripped(t *testing.T) {
 			t.Errorf("%s, then back: the deploy sync wrote %+v", c.name, m)
 		}
 	}
-	// A save that strips nothing writes nothing.
+	// A save that strips nothing writes nothing, and a project that cannot be read at the moment strips nothing.
 	calls := e.cluster.calls["MergePatchCR"]
+	e.unreadable("project", save)
+	if m := e.mark(id); m != marked {
+		t.Errorf("the project could not be read: %+v", m)
+	}
 	save()
 	e.sync()
 	if got := e.cluster.calls["MergePatchCR"]; got != calls {

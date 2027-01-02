@@ -183,7 +183,7 @@ func (s *Zones) copyInventory(ctx context.Context, z *Zone, ips []netip.Addr, in
 	block, _ := netip.ParsePrefix(z.Block)
 	seen := sourcesOf(inv)
 	own := func(ip netip.Addr, src ZoneSource) bool {
-		return here(*z, ip, dnsnames.Reverse{Confirmed: true, Name: src.Name, Zone: src.Zone, NameServers: src.NameServers}, ours)
+		return here(*z, ip, dnsnames.Reverse{Name: src.Name, Zone: src.Zone, NameServers: src.NameServers}, ours)
 	}
 	if final {
 		// The resolver may still see the old provider on one address, even if the

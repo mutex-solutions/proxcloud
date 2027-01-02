@@ -54,7 +54,6 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/metrics"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
-	"github.com/mutex-solutions/proxcloud/internal/cloud/reversedns"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
@@ -798,9 +797,16 @@ func (h *Handler) externalServiceDelete(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	err := h.compared(r.Context(), func(ctx context.Context) error {
-		if h.reverseDNS != nil {
-			if err := h.repo.db.LockXact(ctx, reversedns.ZonesLock); err != nil {
-				return err
+		seen, err := h.repo.FindDoc(ctx, externalServiceCollection, id)
+		if err != nil {
+			return err
+		}
+		seenConfig, _ := seen["config"].(map[string]any)
+		if kind := seenConfig["provider"]; h.reverseDNS != nil {
+			if kind == "powerdns" || kind == "proxmox" { // the kinds that reverse zones name
+				if err := h.lockReverseZones(ctx); err != nil {
+					return err
+				}
 			}
 			if err := h.reverseProviderFree(ctx, id); err != nil {
 				return err
@@ -812,6 +818,10 @@ func (h *Handler) externalServiceDelete(w http.ResponseWriter, r *http.Request) 
 			return err
 		}
 		stored, _ := existing["config"].(map[string]any)
+		// The kind was read without a lock and decided whether the zones are locked. A save may have made it a PowerDNS provider since.
+		if existing != nil && str(stored["provider"]) != str(seenConfig["provider"]) {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, "The provider was changed at the same time. Try again")
+		}
 		if err := h.checkPeeringProvider(ctx, id, &externalservice.ExternalService{Config: stored}, nil); err != nil {
 			return err
 		}
@@ -863,7 +873,7 @@ func (h *Handler) externalServiceDelete(w http.ResponseWriter, r *http.Request) 
 				return err
 			}
 		}
-		_, err := h.repo.DeleteDoc(ctx, externalServiceCollection, id)
+		_, err = h.repo.DeleteDoc(ctx, externalServiceCollection, id)
 		return err
 	})
 	if httpx.WriteError(w, err) {
@@ -1811,7 +1821,7 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 		guardReverse := h.reverseDNS != nil && (was.provider == "powerdns" || cfg["provider"] == "powerdns")
 		guardRanges := h.reverseDNS != nil && cfg["provider"] == "proxmox" && networkSettings(cfg) != was.network
 		if guardReverse || guardRanges {
-			if err := h.repo.db.LockXact(ctx, reversedns.ZonesLock); err != nil {
+			if err := h.lockReverseZones(ctx); err != nil {
 				return err
 			}
 		}
