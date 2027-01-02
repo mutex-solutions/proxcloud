@@ -270,7 +270,7 @@ No reading calls a provider, looks at finished jobs, or changes a charge.
 | What you see | What it means | What to do |
 |---|---|---|
 | The last run of `minutelyCharge` is more than five minutes old or `0` | No replica finishes the charge job. | Check that the scheduler is on (`PROXCLOUD_JOBS_SCHEDULER_ENABLED`) and look for `scheduled job` lines in the logs of every replica. |
-| `panic` or `timeout` increases | A job crashed or was cut off. Its next run goes on with what is left. | Find the job's name in the log. Repeated timeouts mean that its work does not fit its limit, or that something it calls does not answer. |
+| `panic` or `timeout` increases | A job crashed or was cut off. Its next run goes on with what is left. | Find the job's name in the log. Repeated timeouts mean that its work does not fit its limit, or that something it calls does not answer. `servicesSync` keeps time for its last steps, so look for its error `services sync job` in the log instead ([Job scheduling](jobs-scheduling.md)). |
 | Charge dispatch failures increase | A minute, hour or month was not charged for all billing profiles. | Read the `charge job` error in the log. With native billing the queue is in PostgreSQL, so check the database first; with an external rating service, check that service. |
 | The oldest due job gets steadily older | No worker takes this kind of job, or all workers are busy. | Compare `pending` with `running` and check the API's logs and the connection pool. |
 | `proxcloud_billing_jobs_dead` is above `0` | Charges were given up. They hold back the customer's invoice. | Repair the cause, then replay each job ([Status, selftest and replay](durable-jobs.md#status-selftest-and-replay)). Never delete one. |

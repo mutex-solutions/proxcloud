@@ -3,10 +3,13 @@ package pve
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -392,11 +395,14 @@ type vmRules struct {
 }
 
 // vmFirewallRules reads the rule list of every VM of vms, in their order, a few at a time against the cluster API. One
-// that cannot be read does not stop the others. The row of one that moved since the list becomes the new one (ReadListed).
+// that cannot be read does not stop the others, but a node that did not answer once is not asked again: a node has many
+// VMs, each read would wait for it, and Proxmox lists a dead node as online for up to a minute. The row of one that
+// moved since the list becomes the new one (ReadListed).
 func (c *Client) vmFirewallRules(ctx context.Context, vms []ClusterResource) []vmRules {
 	reads := make([]vmRules, len(vms))
 	var scan errgroup.Group
 	scan.SetLimit(8)
+	var silent sync.Map // node to the error of its read
 	for i, vm := range vms {
 		if reads[i].err = ctx.Err(); reads[i].err != nil {
 			continue
@@ -404,7 +410,14 @@ func (c *Client) vmFirewallRules(ctx context.Context, vms []ClusterResource) []v
 		scan.Go(func() error {
 			reads[i].gone, reads[i].err = c.ReadListed(ctx, vm, func(vm ClusterResource) (err error) {
 				vms[i] = vm
+				if err, ok := silent.Load(vm.Node); ok {
+					return err.(error)
+				}
 				reads[i].rules, err = c.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
+				var late net.Error
+				if IsNodeUnreachable(err) || errors.As(err, &late) && late.Timeout() {
+					silent.Store(vm.Node, err)
+				}
 				return err
 			})
 			return nil

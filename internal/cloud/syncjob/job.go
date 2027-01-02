@@ -295,38 +295,69 @@ func (j *Job) RunWithResult(ctx context.Context, serviceID string) (int, bool, e
 	esCache := map[string]*externalservice.ExternalService{}
 	total := 0
 	// A run has a time limit (the scheduler's), so it may not get to every project. The walk starts one project
-	// further at every run: the projects a short run leaves out are the first of the next, never always the same.
-	start := 0
+	// further at every run: the projects a short run leaves out are the first of the next, never always the same. It gets
+	// a part of the time only: the passes after it are the provider's, and a site too large for one run needs them too.
+	walk, endWalk := shareOfTime(ctx, 0.7)
+	defer endWalk()
+	start, synced := 0, 0
 	if n := len(projects); n > 0 {
 		start = int(j.runs.Add(1)-1) % n
 	}
-	for k := range projects {
-		if ctx.Err() != nil {
-			j.log.Warn("syncjob: the run ended before every project was synced; the rest come first at the next run",
-				"synced", k, "projects", len(projects), "err", ctx.Err())
-			return total, false, ctx.Err()
-		}
-		p := &projects[(start+k)%len(projects)]
-		j.askProviders(ctx, p, esCache)
+	for ; synced < len(projects); synced++ {
+		p := &projects[(start+synced)%len(projects)]
+		j.askProviders(walk, p, esCache)
 		// One project whose provider hangs must not use up the run for the projects after it.
-		pctx, cancel := ctx, context.CancelFunc(func() {})
+		pctx, cancel := walk, context.CancelFunc(func() {})
 		if j.projectTimeout > 0 {
-			pctx, cancel = context.WithTimeout(ctx, j.projectTimeout)
+			pctx, cancel = context.WithTimeout(walk, j.projectTimeout)
 		}
 		total += j.syncProject(pctx, p, esCache)
-		if pctx.Err() != nil && ctx.Err() == nil {
+		if pctx.Err() != nil && walk.Err() == nil {
 			j.log.Warn("syncjob: a project's sync hit its time limit; what it did not get to waits for the next run", "project", p.ID, "limit", j.projectTimeout)
 		}
 		cancel()
+		if walk.Err() != nil {
+			break // this project may be cut too
+		}
+	}
+	var cut error
+	if synced < len(projects) {
+		cut = fmt.Errorf("the time for the projects ended after %d of %d: %w", synced, len(projects), walk.Err())
+		j.log.Warn("syncjob: the run ended before every project was synced; the rest come first at the next run",
+			"synced", synced, "projects", len(projects), "err", walk.Err())
+		if ctx.Err() != nil {
+			return total, false, ctx.Err()
+		}
+		// Nothing proved the inventory of the others in this run: what deletes on the word of a list waits.
+		for k := synced; k < len(projects); k++ {
+			p := &projects[(start+k)%len(projects)]
+			for _, id := range p.ServiceIDs() {
+				markInventoryFailure(ctx, id, p.ID)
+			}
+		}
 	}
 	if disabled, derr := j.projects.AllDisabled(ctx); derr != nil {
 		j.log.Error("syncjob: list disabled projects for Kubernetes reconciliation", "err", derr)
 	} else {
-		total += j.syncDisabledKamajiProjects(ctx, disabled, esCache, true)
+		dctx, cancel := shareOfTime(ctx, 0.5)
+		total += j.syncDisabledKamajiProjects(dctx, disabled, esCache, true)
+		cancel()
 	}
 	j.sweepKamajiOrphans(ctx)
-	j.checkBucketSizes(ctx, projects)
-	return total, j.detectProxmoxCapabilities(ctx, serviceID), nil
+	if cut == nil { // it takes a walk over every project to say that nothing is missing any more
+		j.checkBucketSizes(ctx, projects)
+	}
+	return total, j.detectProxmoxCapabilities(ctx, serviceID), cut
+}
+
+// shareOfTime is ctx with a part of the time it has left, so that what comes after has the rest. A ctx without a deadline
+// (a run that an operator started) gets none.
+func shareOfTime(ctx context.Context, part float64) (context.Context, context.CancelFunc) {
+	end, limited := ctx.Deadline()
+	if !limited {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, time.Duration(part*float64(time.Until(end))))
 }
 
 // checkBucketSizes stores, once per sync cycle and after its projects, what the RustFS stores did not say of their buckets'
@@ -832,7 +863,7 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 	// Before the lists: what a create that never finished left is destroyed on the word of its own mark, not of an
 	// absence, so it needs no proved inventory, and the lists below no longer see it.
 	j.removeStaleBuilds(ctx, ps, p, es)
-	if err := ps.RemoveImportFiles(ctx, p.ID, es.PVEImportStorage(), false); err != nil {
+	if err := ps.RemoveOldImportFiles(ctx, p.ID, es.PVEImportStorage(), j.importsOf(ctx, ps, es)); err != nil {
 		j.log.Warn("syncjob: remove the files of image imports that were cut, retrying on the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
 	}
 	j.restoreNetworkOwners(ctx, ps, p, es)

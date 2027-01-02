@@ -599,7 +599,15 @@ func TestRemoveImportFiles(t *testing.T) {
 				}
 				defer release()
 			}
-			err := s.RemoveImportFiles(t.Context(), "p1", "imp", c.ended)
+			var err error
+			if c.ended {
+				err = s.RemoveImportFiles(t.Context(), "p1", "imp")
+			} else {
+				var files []ImportFile
+				if files, err = s.ImportFiles(t.Context(), "imp"); err == nil {
+					err = s.RemoveOldImportFiles(t.Context(), "p1", "imp", files)
+				}
+			}
 			if deletes != c.deletes || (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) {
 				t.Fatalf("deleted %d, want %d: %v, want %q", deletes, c.deletes, err, c.err)
 			}

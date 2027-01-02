@@ -51,6 +51,7 @@ type runAnswersKey struct{}
 func withRunAnswers(ctx context.Context) context.Context {
 	ctx = providers.WithBucketSync(ctx)
 	ctx = context.WithValue(ctx, runZonesKey{}, map[string]*zoneList{})
+	ctx = context.WithValue(ctx, runImportsKey{}, map[string][]pve.ImportFile{})
 	return context.WithValue(ctx, runAnswersKey{}, map[string]bool{})
 }
 
@@ -84,6 +85,28 @@ func (j *Job) zonesOf(ctx context.Context, ds *powerdns.Service, es *externalser
 		lists[es.ID] = l
 	}
 	return l, l.err
+}
+
+// runImportsKey holds, for one run of the services sync, the files on each Proxmox provider's import store as the first
+// project read them: a store on the nodes' own disks costs a request for each node. The same rules as for runAnswers.
+type runImportsKey struct{}
+
+// importsOf lists the provider's import store once in a run. What could not be read, or not within the limit of the project
+// that came first, waits for the next run: its files are old and nobody uses them.
+func (j *Job) importsOf(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) []pve.ImportFile {
+	lists, _ := ctx.Value(runImportsKey{}).(map[string][]pve.ImportFile)
+	files, known := lists[es.ID]
+	if known {
+		return files
+	}
+	files, err := ps.ImportFiles(ctx, es.PVEImportStorage())
+	if err != nil {
+		j.log.Warn("syncjob: look for the files of image imports that were cut, retrying on the next sync", "serviceId", es.ID, "err", err)
+	}
+	if lists != nil {
+		lists[es.ID] = files
+	}
+	return files
 }
 
 // askProviders asks the Proxmox providers of p that this run has not used yet whether they answer, and the PowerDNS

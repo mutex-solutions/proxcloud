@@ -1292,7 +1292,8 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   down) is not resumed. It can leave the uploaded file `pc-import-<project>-<random>.<format>` on the import store and the VM or template
   `pc-img-build-import-<unix>-<random>` in the project's pool. The project can import again within about a minute, when the lock of the
   dead process ends. The services sync removes the VM after 1 hour 10 minutes and the file when it is 2 hours 15 minutes old, with a WARN
-  line for each. The deletion of a project removes both at once. It waits while an import of the project or an upload by the portal's token
+  line for each. It lists the store once in a run for all projects: one request, or one for each node when the store is on the nodes' own
+  disks. The deletion of a project removes both at once. It waits while an import of the project or an upload by the portal's token
   runs, while a node's local import store cannot be read, and while the token may not delete the file. The project then shows the reason,
   and its networks and addresses are released all the same. Only the store in `config.importStorage` is searched: before you change that
   setting, look for `pc-import-*` files on the old store. A template on local storage clones on its own node
@@ -2068,7 +2069,8 @@ a VM naming a missing group: every reference a VM of the pool still holds to
 one of them, then their rules, then the groups. Before that the portal looks at every VM it can see, in any pool or
 none (`Service.vmsNaming`). A VM outside the project that names one of the groups stops the teardown, and the reason has
 its VM ID: take the group off that VM in Proxmox, and the next run goes on. So does a copy of one of the project's
-servers or images that still runs, until it is done.
+servers or images that still runs, until it is done. While a node with VMs on it is down, the teardown stops here too. It does not wait
+for the node: no VM on a node that Proxmox lists as offline is asked, and a node that stays silent once is not asked again in that look.
 
 ---
 
