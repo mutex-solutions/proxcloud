@@ -436,6 +436,11 @@ the mark, a host nobody has and a sandbox host are not routed or woken.
   being sent; over HTTP/1.1 that answer closes the connection. One whose client does not read the answer ends within
   about 10 s, and its connection is closed, with the other requests on it. While the cluster cannot be read, an open
   request goes on.
+- **A request that waited is checked again** right before an instance gets it, against the same list: the mark, the
+  custom domain, the token and the suspension. One that may no longer pass gets the answer a new request would
+  (`404`, `401` or `503`, and `502` while the list cannot be read) and reaches no instance. The answer does not wait for
+  the rest of an upload; over HTTP/1.1 it then closes the connection. The private proxy does the same for a function
+  that was deleted or suspended.
 - **A client that closes its sending side** before an instance has its request counts as gone, on the private proxy too:
   the connection is closed without an answer.
 - **Only instances with the mark get requests.** While a function that was made public is updated, requests wait for

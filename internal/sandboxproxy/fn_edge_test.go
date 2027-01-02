@@ -137,7 +137,7 @@ func TestNonFunctionHostsTakeTheSandboxPathUnchanged(t *testing.T) {
 	if got := answer(sandboxOnly, fnHostA+"."+dom, nil); !strings.HasPrefix(got, "400 ") || !strings.Contains(got, "invalid sandbox port") {
 		t.Fatalf("a function host with the mode off: %q", got)
 	}
-	if got := answer(both, strings.ToUpper(fnHostA)+"."+dom+":443", nil); !strings.HasPrefix(got, "502 ") || lookups.Load() != 1 {
+	if got := answer(both, strings.ToUpper(fnHostA)+"."+dom+":443", nil); !strings.HasPrefix(got, "502 ") || lookups.Load() == 0 {
 		t.Fatalf("a function host with the mode on went to %q (%d lookups), want its instance (port 1: 502 after the wait)", got, lookups.Load())
 	}
 }

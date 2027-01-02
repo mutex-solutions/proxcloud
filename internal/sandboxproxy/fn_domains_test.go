@@ -365,6 +365,29 @@ func TestFnDomainEndsWhatIsOpen(t *testing.T) {
 	}
 }
 
+// A request that waited for an instance does not reach it when its custom domain ended meanwhile: here right before the
+// list names the instance, so the periodic look has not seen it.
+func TestFnDomainWaitingRequestIsCheckedAgain(t *testing.T) {
+	var reached, lookups, lists atomic.Int32
+	_, port := upstream(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached.Add(1) }))
+	api, _, _ := wakeAPI(t, 200, 0, nil)
+	var d *FnDomains
+	e := fnDomainEntry(t, fnCustom)
+	e.BindingID = "b2" // the name was given up and bound again
+	pods := func(_ context.Context, f Fn) ([]string, error) {
+		if lists.Add(1) == 1 {
+			return nil, ErrNotReady
+		}
+		publish(t, d, e)
+		return fnAddr(f), nil
+	}
+	addr, d, _ := domainServer(t, fnPublicLookup(port, 0, 0, &lookups), pods, NewWaker(api.URL, "tok"))
+	publish(t, d, fnDomainEntry(t, fnCustom))
+	if code, _, _ := callHost(t, sniClient(addr, fnCustom, false), fnCustom, "/", nil); code != 404 || reached.Load() != 0 {
+		t.Fatalf("%d, %d requests reached the instance; want 404 and none", code, reached.Load())
+	}
+}
+
 // slowLister is a cluster whose Deployment list, or whose pod list from the second on, hangs until over.
 type slowLister struct {
 	fnPublicLister

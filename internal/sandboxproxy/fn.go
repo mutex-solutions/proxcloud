@@ -424,7 +424,7 @@ func fnHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, act *A
 				return
 			}
 			if b, found := pub.Domains.find(name); found { // from here on it is the function's own host
-				host, ok, lookup = b.label, true, b.only(lookup)
+				host, ok, lookup = b.label, true, pub.Domains.only(lookup, name, b.fnBinding)
 				var stop context.CancelFunc
 				watched, stop = pub.Domains.watch(ctx, name, b.fnBinding)
 				defer stop()
@@ -459,19 +459,38 @@ func fnHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, act *A
 			fail(w, http.StatusNotFound, "", "The function was not found")
 			return true
 		}
-		f, err := lookup(watched, host)
-		if over(watched) {
+		// refuse is fail for a request that is counted as activity: it does not wait for the rest of an HTTP/1 upload, which
+		// the client may never send and without which neither the answer goes out nor the request ends.
+		refuse := func(w http.ResponseWriter, code int, retryAfter, msg string) {
+			if r.ProtoMajor == 1 && r.ContentLength != 0 {
+				cut()
+				w.Header().Set("Connection", "close")
+			}
+			fail(w, code, retryAfter, msg)
+		}
+		// named returns the function the host names now: false (answered, with fail) when there is none to serve, or c has
+		// ended.
+		named := func(c context.Context, fail func(http.ResponseWriter, int, string, string)) (Fn, bool) {
+			f, err := lookup(c, host)
+			if over(c) {
+				return Fn{}, false
+			}
+			if errors.Is(err, ErrNotFound) {
+				fail(w, http.StatusNotFound, "", "The function was not found")
+				return Fn{}, false
+			}
+			if err != nil {
+				log.Error("function lookup failed", "host", host, "err", err)
+				fail(w, http.StatusBadGateway, "", "Function lookup failed")
+				return Fn{}, false
+			}
+			return f, true
+		}
+		f, ok := named(watched, fail)
+		if !ok {
 			return
 		}
-		if errors.Is(err, ErrNotFound) {
-			fail(w, http.StatusNotFound, "", "The function was not found")
-			return
-		}
-		if err != nil {
-			log.Error("function lookup failed", "host", host, "err", err)
-			fail(w, http.StatusBadGateway, "", "Function lookup failed")
-			return
-		}
+		token := r.Header.Get(fnTokenHeader) // admit takes the header off the request
 		// The public proxy's checks come before anything is woken or counted: a request they refuse costs the cluster
 		// and the function's owner nothing.
 		if pub != nil {
@@ -548,6 +567,7 @@ func fnHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, act *A
 		for refused := 0; ; {
 			var addrs []string
 			for {
+				var err error
 				addrs, err = ready.get(served, f.ID, func(ctx context.Context) ([]string, error) { return pods(ctx, f) })
 				if over(served) {
 					return
@@ -629,6 +649,22 @@ func fnHandler(domain string, lookup FnLookup, pods FnPods, waker *Waker, act *A
 				if len(others) > 0 {
 					addrs = others
 				}
+			}
+			// The function may have changed while the request waited, and watchMark looks only every fnMarkEvery: what let the
+			// request in must hold now, or no instance gets it.
+			now, ok := named(served, refuse)
+			switch {
+			case !ok:
+				return
+			case now.ID != f.ID || (pub != nil && !now.Public):
+				refuse(w, http.StatusNotFound, "", "The function was not found")
+				return
+			case pub != nil && !authorized(now, token):
+				refuse(w, http.StatusUnauthorized, "", fnNeedsToken)
+				return
+			case now.Suspended:
+				refuse(w, http.StatusServiceUnavailable, "", "The function is suspended")
+				return
 			}
 			release()
 

@@ -91,6 +91,7 @@ func raw(t *testing.T, s *httptest.Server, req string) (int, string) {
 		t.Fatal(err)
 	}
 	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 	_, _ = io.WriteString(c, req)
 	res, err := http.ReadResponse(bufio.NewReader(c), nil)
 	if err != nil {
@@ -612,8 +613,11 @@ func TestFnPublicEndsWhatIsOpenWhenTheMarkGoes(t *testing.T) {
 	marked := []map[string]any{fnPublicDeployment(fnA, fnHostA, port), fnPublicDeployment(fnB, fnHostB, port)}
 	c := &fnPublicLister{deployments: marked}
 	var up atomic.Bool
+	waits := make(chan struct{})
+	var once sync.Once
 	pods := func(_ context.Context, f Fn) ([]string, error) { // fnB is starting until up
 		if f.ID == fnB && !up.Load() {
+			once.Do(func() { close(waits) })
 			return nil, ErrNotReady
 		}
 		return fnAddr(f), nil
@@ -638,8 +642,8 @@ func TestFnPublicEndsWhatIsOpenWhenTheMarkGoes(t *testing.T) {
 		held <- code
 	}()
 
-	time.Sleep(100 * time.Millisecond) // the held request is in
-	c.set(nil, nil)                    // the selector matches nothing any more
+	<-waits         // the held request is in
+	c.set(nil, nil) // the selector matches nothing any more
 	start := time.Now()
 	select {
 	case <-gone:
@@ -653,6 +657,80 @@ func TestFnPublicEndsWhatIsOpenWhenTheMarkGoes(t *testing.T) {
 	up.Store(true) // the instance the held request waited for is ready, too late
 	if code := <-held; code != 404 || reached.Load() != 0 {
 		t.Fatalf("a request held while the function lost the mark: %d, %d requests reached the instance; want 404 and none", code, reached.Load())
+	}
+}
+
+// A request that waited is checked again before an instance gets it. What the cluster says of the function changes here
+// right before the list names an instance, so the request would reach it if only the periodic look (watchMark) ended it.
+func TestFnWaitingRequestIsCheckedAgain(t *testing.T) {
+	const token = "t1"
+	for name, tc := range map[string]struct {
+		private bool
+		change  func(*Fn) error // what the lookup answers from then on
+		want    int
+	}{
+		"nothing changed":                {false, func(*Fn) error { return nil }, 200},
+		"the mark is gone":               {false, func(f *Fn) error { f.Public = false; return nil }, 404},
+		"the host is another function's": {false, func(f *Fn) error { f.ID = fnB; return nil }, 404},
+		"the token was replaced":         {false, func(f *Fn) error { f.Auth = hashOf("t2"); return nil }, 401},
+		"suspended":                      {false, func(f *Fn) error { f.Suspended = true; return nil }, 503},
+		"the list cannot be read":        {false, func(*Fn) error { return errors.New("no answer") }, 502},
+		"private, nothing changed":       {true, func(*Fn) error { return nil }, 200},
+		"private, deleted":               {true, func(*Fn) error { return ErrNotFound }, 404},
+		"private, another function's":    {true, func(f *Fn) error { f.ID = fnB; return nil }, 404},
+		"private, suspended":             {true, func(f *Fn) error { f.Suspended = true; return nil }, 503},
+	} {
+		for wait, first := range map[string]FnPods{
+			"a cold start": func(context.Context, Fn) ([]string, error) { return nil, ErrNotReady },
+			"a refused dial": func(context.Context, Fn) ([]string, error) {
+				return []string{fmt.Sprintf("127.0.0.1:%d", closedPort)}, nil
+			},
+		} {
+			for kind, rest := range map[string]string{
+				"no body":        "\r\n",
+				"half an upload": "Content-Length: 8\r\n\r\nhalf", // the client never sends the other half
+			} {
+				if kind == "half an upload" && tc.want == 200 {
+					continue // the instance has it, and waits for the other half
+				}
+				t.Run(name+" during "+wait+", "+kind, func(t *testing.T) {
+					t.Parallel()
+					var reached, lists atomic.Int32
+					_, port := upstream(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached.Add(1) }))
+					var changed atomic.Bool
+					lookup := func(context.Context, string) (Fn, error) {
+						f := Fn{ID: fnA, Namespace: "fn-p1", Port: port, Public: !tc.private, Auth: hashOf(token)}
+						if changed.Load() {
+							err := tc.change(&f)
+							return f, err
+						}
+						return f, nil
+					}
+					pods := func(ctx context.Context, f Fn) ([]string, error) {
+						if lists.Add(1) == 1 {
+							return first(ctx, f)
+						}
+						changed.Store(true)
+						return fnAddr(f), nil
+					}
+					api, _, _ := wakeAPI(t, 200, 0, nil)
+					wk, zone := NewWaker(api.URL, "tok"), fnPub
+					var s *httptest.Server
+					var act *Activity
+					if tc.private {
+						zone = fnDom
+						s, act = fnServer(t, lookup, pods, wk)
+					} else {
+						s, act = fnPublicServer(t, lookup, pods, wk, NewFnPublic())
+					}
+					code, body := raw(t, s, fmt.Sprintf("POST / HTTP/1.1\r\nHost: %s.%s\r\n%s: %s\r\n%s", fnHostA, zone, fnTokenHeader, token, rest))
+					if code != tc.want || (reached.Load() != 0) != (tc.want == 200) {
+						t.Fatalf("%d %s, %d requests reached the instance; want %d", code, body, reached.Load(), tc.want)
+					}
+					waitIdle(t, act) // a report of the replica no longer names it
+				})
+			}
+		}
 	}
 }
 
