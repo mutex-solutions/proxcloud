@@ -4,6 +4,13 @@ import "time"
 
 const FunctionBuildpacksMethod = "buildpacks"
 
+// FunctionBuildLostAfter is when an attempt without a result counts as lost: its
+// pod waited at most four minutes for a machine and its own deadline ended it.
+const FunctionBuildLostAfter = BuildTimeout + 5*time.Minute
+
+// FunctionBuildOverDisk is the public reason of a build that was over its own disk limit.
+const FunctionBuildOverDisk = "the build needed more disk space than a build may use"
+
 // FunctionBuildJob identifies one create-only pod. It carries no user
 // environment, archive URL, pull secret or push credential.
 type FunctionBuildJob struct {
@@ -24,4 +31,6 @@ type FunctionBuildObservation struct {
 	VerifiedThrough            time.Time
 	Digest                     string
 	Missing, Failed, Retryable bool
+	// Reason is a fixed public text, never one of the cluster's messages.
+	Reason string
 }

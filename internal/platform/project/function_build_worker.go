@@ -19,9 +19,6 @@ const (
 	// buildClusterTimeout bounds one call to a location's cluster, so that one
 	// that does not answer leaves time in the pass for the others.
 	buildClusterTimeout = 12 * time.Second
-	// buildLostAfter: the pod waited at most four minutes for a machine and its
-	// own deadline ended it. Nothing is left to watch where no read works.
-	buildLostAfter = sandbox.BuildTimeout + 5*time.Minute
 	// buildCleanupLimit ends the wait for a cluster that never comes back.
 	buildCleanupLimit = 24 * time.Hour
 )
@@ -40,6 +37,7 @@ const (
 	buildWaitsLocation = "waiting: this location does not offer builds to this project; ask the operator"
 	buildWaitsSite     = "waiting: the location cannot start a build now; it is tried again"
 	buildWaitsRetry    = "waiting: the last attempt did not finish; the next one follows"
+	buildStoppedOff    = "stopped: this way to build is no longer offered here; once it is again, build the latest commit"
 	buildWaitsTurn     = "waiting for other builds: a location runs one at a time, and a project can run 2 and start 20 an hour"
 )
 
@@ -285,22 +283,17 @@ func (h *Handler) watchAttempt(ctx context.Context, b *buildRecord) error {
 	if b.activeAttempt() == nil {
 		return errBuildDeferred
 	}
+	lost := time.Since(job.DispatchedAt) >= sandbox.FunctionBuildLostAfter
 	read, cancel := context.WithTimeout(ctx, buildClusterTimeout)
-	o, err := h.buildExecutor.Observe(read, job)
+	o, readErr := h.buildExecutor.Observe(read, job)
 	cancel()
-	if err != nil {
-		if ctx.Err() != nil || time.Since(job.DispatchedAt) < buildLostAfter {
-			return err
-		}
-		// Close it as a pod that is gone: it is billed up to the last read that
-		// saw it run, and no longer holds the location, its project or a Remove.
-		slog.Warn("function builds: attempt lost, its cluster cannot be read", "build", b.ID, "service", b.ServiceID, "err", err)
-		o = FunctionBuildObservation{AttemptID: job.AttemptID, PodUID: job.PodUID, Destination: job.Destination, Missing: true}
+	if readErr != nil && (ctx.Err() != nil || !lost) {
+		return readErr
 	}
 	_, disabled := h.buildOffer(ctx, job)
 	now := time.Now().UTC()
 	stop := false
-	err = h.fns.DB().WithTx(ctx, func(tc context.Context) error {
+	err := h.fns.DB().WithTx(ctx, func(tc context.Context) error {
 		var fn functionDoc
 		exists, err := h.fns.GetForUpdate(tc, b.FunctionID, &fn)
 		if err != nil {
@@ -311,6 +304,7 @@ func (h *Handler) watchAttempt(ctx context.Context, b *buildRecord) error {
 		if err != nil || !found || current.OpenAttempt != job.AttemptID {
 			return err
 		}
+		off := exists && disabled && current.State == functionBuildBuilding
 		if !exists || disabled {
 			current.State, current.EndedAt = functionBuildSuperseded, &now
 		}
@@ -319,14 +313,28 @@ func (h *Handler) watchAttempt(ctx context.Context, b *buildRecord) error {
 		if o.Missing && current.job().PodUID != job.PodUID {
 			return nil
 		}
-		if !current.observe(o, now) {
+		seen := readErr == nil && current.observe(o, now)
+		if a := current.activeAttempt(); a != nil && lost {
+			// The pod of a lost machine stays "running" in a cluster that answers. Close
+			// it as a pod that is gone: it is billed up to the last proof, also one of
+			// this read, and no longer holds the location, its project or a Remove.
+			slog.Warn("function builds: attempt lost, its cluster or machine does not answer", "build", b.ID, "service", b.ServiceID, "err", readErr)
+			if a.PodUID == "" {
+				a.PodUID = o.PodUID // cleaned up by it, also when the rest of the read is refused
+			}
+			seen = current.observe(FunctionBuildObservation{AttemptID: job.AttemptID, Destination: job.Destination, Missing: true}, now)
+		}
+		if !seen {
 			return nil
 		}
 		if a := current.activeAttempt(); a != nil {
 			stop = current.State == functionBuildSuperseded || now.Sub(a.DispatchedAt) > sandbox.BuildTimeout || (a.RunningSince == nil && now.Sub(a.DispatchedAt) > 4*time.Minute)
 			job = current.job()
 		}
-		if current.State == functionBuildFailed && current.matches(&fn) && fn.Image == "" {
+		if off {
+			current.Reason = buildStoppedOff
+		}
+		if (off || current.State == functionBuildFailed) && current.matches(&fn) && fn.Image == "" {
 			if _, err := h.fns.SetByID(tc, fn.ID, pgdoc.M{"lastError": current.Reason}, nil); err != nil {
 				return err
 			}

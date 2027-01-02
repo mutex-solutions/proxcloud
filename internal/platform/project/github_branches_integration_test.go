@@ -168,3 +168,34 @@ func TestGitHubBranchPicker(t *testing.T) {
 		proj.Memberships = proj.Memberships[:len(proj.Memberships)-1]
 	}
 }
+
+// Projects share the site's App registration. One that waits for its cluster while it holds it must not hold up the
+// others, and a rotation still waits for both.
+func TestGitHubRegistrationIsShared(t *testing.T) {
+	h, ctx, _ := consoleSessionFixture(t)
+	db := h.sbTemplates.DB()
+	installBuildGrant(t, h, ctx, "p,foreign")
+	rotate := func(ctx context.Context) error {
+		_, err := db.C(ghApps).SetByID(ctx, "github-app-builds", pgdoc.M{"generation": "g2"}, nil)
+		return err
+	}
+	err := h.withBuildApp(ctx, "p", "", func(context.Context, ghStep) error {
+		short, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if err := h.withBuildApp(short, "foreign", "", func(context.Context, ghStep) error { return nil }); err != nil {
+			t.Error("another project waits for this one:", err)
+		}
+		blocked, stop := context.WithTimeout(ctx, time.Second)
+		defer stop()
+		if rotate(blocked) == nil {
+			t.Error("the registration changed under a caller that holds it")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rotate(ctx); err != nil {
+		t.Fatal(err)
+	}
+}

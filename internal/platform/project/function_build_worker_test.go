@@ -245,3 +245,22 @@ func TestFunctionBuildLogsBounded(t *testing.T) {
 		t.Fatal(w.Code)
 	}
 }
+
+// A build over its own disk limit fails the same way each time: it is not run, and charged, again.
+func TestFunctionBuildOverDiskEndsTheBuild(t *testing.T) {
+	now := time.Unix(10000, 0).UTC()
+	for _, reason := range []string{sandbox.FunctionBuildOverDisk, ""} {
+		fn, b := queuedFixture(t, now)
+		if !b.admit(fn, nil, 1, now) {
+			t.Fatal("admission")
+		}
+		j := b.job()
+		o := FunctionBuildObservation{AttemptID: j.AttemptID, Destination: j.Destination, PodUID: "pod", RunningSince: now, EndedAt: now.Add(time.Minute), Failed: true, Retryable: reason == "", Reason: reason}
+		if !b.observe(o, now.Add(time.Minute)) {
+			t.Fatal("not observed")
+		}
+		if reason == "" && b.State != functionBuildQueued || reason != "" && (b.State != functionBuildFailed || b.Reason != reason || b.Attempts[0].Reason != reason) {
+			t.Fatal(b.State, b.Reason)
+		}
+	}
+}

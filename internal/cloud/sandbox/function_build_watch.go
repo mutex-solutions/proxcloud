@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -34,6 +35,37 @@ func (s *Service) functionPod(ctx context.Context, j FunctionBuildJob) (map[stri
 	}
 	return p, nil
 }
+
+// machineAnswers: only the pod's own machine ends its containers' "running". Once that machine is lost, or the
+// cluster has given the pod up, the status says "running" for ever and proves nothing. The pod's own word comes
+// first: its machine may be back when the nodes are read.
+func (s *Service) machineAnswers(ctx context.Context, p map[string]any) bool {
+	conds, _ := dig(p, "status", "conditions").([]any)
+	if digStr(p, "metadata", "deletionTimestamp") != "" || digStr(p, "status", "reason") == "NodeLost" || slices.ContainsFunc(conds, func(c any) bool {
+		m, _ := c.(map[string]any)
+		return str(m["type"]) == "Ready" && (str(m["status"]) == "Unknown" || str(m["reason"]) == "NodeLost")
+	}) {
+		return false
+	}
+	nodes, err := s.api.ListNodes(ctx)
+	return err == nil && slices.ContainsFunc(nodes, func(n map[string]any) bool {
+		return digStr(n, "metadata", "name") == digStr(p, "spec", "nodeName") && conditionTrue(n, "Ready")
+	})
+}
+
+// functionBuildLost: no build can still run in the attempt's pod, whatever its status says.
+func (s *Service) functionBuildLost(j FunctionBuildJob) bool {
+	return !j.DispatchedAt.IsZero() && s.now().Sub(j.DispatchedAt) >= FunctionBuildLostAfter
+}
+
+// overDiskLimit tells an eviction for a limit of the pod itself, which the same build reaches again, from one because
+// its machine ran short. These are the kubelet's three messages: an emptyDir, the whole pod, one container.
+func overDiskLimit(p map[string]any) bool {
+	msg := digStr(p, "status", "message")
+	return digStr(p, "status", "reason") == "Evicted" && (strings.Contains(msg, "Usage of EmptyDir volume") && strings.Contains(msg, "exceeds the limit") ||
+		strings.Contains(msg, "ephemeral local storage usage exceeds the total limit") || strings.Contains(msg, "exceeded its local ephemeral storage limit"))
+}
+
 func (s *Service) ObserveFunctionBuild(ctx context.Context, j FunctionBuildJob) (FunctionBuildObservation, error) {
 	o := FunctionBuildObservation{AttemptID: j.AttemptID, Destination: j.Destination}
 	readAt := s.now().UTC()
@@ -74,7 +106,7 @@ func (s *Service) ObserveFunctionBuild(ctx context.Context, j FunctionBuildJob) 
 		// image pull after it, on the other hand, proves only its finish.
 		if phase == "Running" || phase == "Pending" {
 			o.VerifiedThrough = end
-			if running {
+			if running && !s.functionBuildLost(j) && s.machineAnswers(ctx, p) {
 				o.VerifiedThrough = readAt
 			}
 		}
@@ -106,7 +138,11 @@ func (s *Service) ObserveFunctionBuild(ctx context.Context, j FunctionBuildJob) 
 		}
 	}
 	o.Failed = o.Digest == ""
-	o.Retryable = phase == "Failed" && digStr(p, "status", "reason") == "Evicted"
+	if overDiskLimit(p) {
+		o.Reason = FunctionBuildOverDisk
+	} else {
+		o.Retryable = phase == "Failed" && digStr(p, "status", "reason") == "Evicted"
+	}
 	return o, nil
 }
 func (s *Service) StopFunctionBuild(ctx context.Context, j FunctionBuildJob) error {
@@ -134,6 +170,9 @@ func (s *Service) StopFunctionBuild(ctx context.Context, j FunctionBuildJob) err
 	}
 	return api.MergePatchCore(ctx, "pods", BuildNamespace, buildName(j.AttemptID), map[string]any{"metadata": map[string]any{"uid": j.PodUID, "resourceVersion": rv}, "spec": map[string]any{"activeDeadlineSeconds": int64(1)}})
 }
+
+// CleanupFunctionBuild deletes the pod of an attempt that is closed on record. One that has not ended is left alone
+// until no build can still run in it: then its machine is lost, and the deletion ends it if that machine comes back.
 func (s *Service) CleanupFunctionBuild(ctx context.Context, j FunctionBuildJob) error {
 	if j.PodUID == "" {
 		return errFunctionBuildIdentity
@@ -143,7 +182,7 @@ func (s *Service) CleanupFunctionBuild(ctx context.Context, j FunctionBuildJob) 
 		return err
 	}
 	phase := digStr(p, "status", "phase")
-	if phase != "Succeeded" && phase != "Failed" {
+	if phase != "Succeeded" && phase != "Failed" && !s.functionBuildLost(j) {
 		return errors.New("function build is not terminal")
 	}
 	api, ok := s.api.(coreUIDDeleter)

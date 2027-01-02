@@ -22,6 +22,9 @@ func TestGetWithAMalformedIDFindsNothing(t *testing.T) {
 		if found, err := s.GetForUpdate(t.Context(), id, &out); found || err != nil {
 			t.Errorf("GetForUpdate(%q) = %v, %v, want false without an error", id, found, err)
 		}
+		if found, err := s.GetForShare(t.Context(), id, &out); found || err != nil {
+			t.Errorf("GetForShare(%q) = %v, %v, want false without an error", id, found, err)
+		}
 	}
 	if _, err := s.Get(t.Context(), "abc", &M{}); err == nil {
 		t.Error("a well-formed id must reach the database")
