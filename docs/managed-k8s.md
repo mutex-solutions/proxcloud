@@ -524,6 +524,16 @@ same certificate authority, and Kubernetes cannot revoke a client certificate. A
 certificate in it expires. If a file has leaked, limit **Allowed API CIDRs** to addresses you trust (include the one your nodes
 connect from) and contact the operator, or move the workloads to a new cluster and delete this one.
 
+**Controllers after a renewal.** From cluster chart 0.3.7, the services-side storage controller (plugin, attacher,
+provisioner and resizer) and the cluster autoscaler pick up the new client certificate automatically. Once the kubelet
+updates the mounted Secret, `kubeconfig-reload` notices the new certificate within 30 seconds and the kubelet restarts
+those containers in their existing pods. New volume operations and scaling can pause briefly. Mounted volumes stay in
+use. The load balancer controller reloads its client and watches in place.
+
+For an existing cluster, move it to the new chart with **Apply platform update** once the provider offers it. Updating the
+portal alone does not change the cluster's chart. On older charts, restart the affected controller Deployments on the
+services cluster after renewal if they are still using the old certificate.
+
 ### The Secret of the container registry
 
 A customer can give a namespace of a cluster a pull login of the project's container registry (console: **Container
@@ -1197,8 +1207,8 @@ when it has as many ready nodes as its MachineDeployments ask for.
   API, and the autoscaler would add more for the add-ons that wait for them.
 - **One node more than needed after a restart of the autoscaler.** From Kubernetes 1.36 on, an autoscaler that restarts
   while a node is still booting and pods wait does not count that node and may add one more, never above the maximum.
-  It restarts when autoscaling is turned on or off for another group, at a new Kubernetes minor and after a suspension.
-  The node leaves when it is idle.
+  It restarts when autoscaling is turned on or off for another group, at a new Kubernetes minor, after a suspension
+  and, from chart 0.3.7, on [client certificate renewal](#downloading-the-kubeconfig). The node leaves when it is idle.
 - **Switched off, the autoscaler stays** (`autoscaler.enabled` in the values is never set back): a node it was removing
   when it stopped is only freed again at its next start. A fixed group then has its count as minimum and maximum, and
   is never scaled.

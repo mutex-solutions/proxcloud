@@ -15,8 +15,8 @@ import (
 var kubeVipDigest = regexp.MustCompile(`(kube-vip:v0\.8\.9)@sha256:[0-9a-f]{64}`)
 
 // A cluster without a GPU group gets from this chart what 0.3.2 gave it, byte for byte but for the chart's own version on
-// the Deployment of the control plane, which restarts nothing. So moving a cluster to it replaces no machine and changes no
-// add-on. The sums are of `helm template pc-c-1 -n pc-p1 --api-versions cilium.io/v2` (Helm goldenHelm) of the chart 0.3.2 as
+// the Deployment of the control plane, the kube-vip digest and the autoscaler's kubeconfig watcher. No worker changes.
+// The sums are of `helm template pc-c-1 -n pc-p1 --api-versions cilium.io/v2` (Helm goldenHelm) of the chart 0.3.2 as
 // published (the digest that the 0.18.0-rc.1 platform BOM pins).
 func TestChartWithoutGPUsIsThePublishedChart(t *testing.T) {
 	// Counts that are no whole number: 0 for one that is missing, and a fraction is cut. Only a group with GPUs refuses them.
@@ -38,10 +38,14 @@ func TestChartWithoutGPUsIsThePublishedChart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if n := strings.Count(out, stamp("0.3.6")); n > 1 || (n == 0) != (name == "platform") {
+		if n := strings.Count(out, stamp("0.3.7")); n > 1 || (n == 0) != (name == "platform") {
 			t.Fatalf("%s: %d version stamps", name, n)
 		}
-		old := kubeVipDigest.ReplaceAllString(strings.Replace(out, stamp("0.3.6"), stamp("0.3.2"), 1), "$1")
+		old := kubeVipDigest.ReplaceAllString(strings.Replace(out, stamp("0.3.7"), stamp("0.3.2"), 1), "$1")
+		if name == "autoscaled" {
+			watch := regexp.MustCompile(`      shareProcessNamespace: true\n      initContainers:\n        - name: kubeconfig-reload\n(          [^\n]*\n)+`)
+			old = without(t, old, watch.FindString(old), "        - {name: reload, emptyDir: {medium: Memory}}\n")
+		}
 		if sum := fmt.Sprintf("%x", sha256.Sum256([]byte(old))); sum != tc.sum {
 			t.Errorf("%s: the render is sha256 %s, the published chart 0.3.2 rendered %s\n%s", name, sum, tc.sum, out)
 		}
