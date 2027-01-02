@@ -395,8 +395,8 @@ type notSentError struct{ error }
 
 func (e notSentError) Unwrap() error { return e.error }
 
-// neverSent: the change that failed with err did not reach the node that was to do it.
-func neverSent(err error) bool {
+// NeverSent: the change that failed with err did not reach the node that was to do it.
+func NeverSent(err error) bool {
 	var own notSentError
 	return errors.As(err, &own) || dialFailed(err) || notSent(err)
 }

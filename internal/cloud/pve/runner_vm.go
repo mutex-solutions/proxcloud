@@ -159,31 +159,47 @@ func runnerReplaced(cfg VMConfig, want RunnerVMIdentity) bool {
 	return want.UUID != "" && cfg.Str("lock") == "" && name != "" && name != want.Name && uuid != "" && uuid != want.UUID
 }
 
-// runnerNumberTaken looks at the guest that has the number outside the slot's pool or node. held is the answer while that
-// guest is not proven to be another one; a guest the token cannot see is not.
-func (c *Client) runnerNumberTaken(ctx context.Context, want RunnerVMIdentity, held error) (RunnerObservation, VMConfig, error) {
-	if want.UUID == "" {
-		return RunnerObservation{}, nil, held
-	}
+// ErrRunnerNumberHidden: the slot's number belongs to a guest that the portal's token may not see. Only the end of the
+// task that destroyed the slot's own VM proves then that this VM is gone.
+var ErrRunnerNumberHidden error = &RunnerCheckError{"its number belongs to a guest that the portal's token cannot see"}
+
+// numberTaken looks at the guest that has want's number now. other: it is proven not to be want. hidden: the token may
+// not see it, which proves nothing.
+func (c *Client) numberTaken(ctx context.Context, want RunnerVMIdentity) (other, hidden bool, err error) {
 	rows, err := c.ClusterResources(ctx, "vm")
 	if err != nil {
-		return RunnerObservation{}, nil, errors.Join(held, err)
+		return false, false, err
 	}
 	for _, r := range rows {
 		if r.VMID != want.VMID {
 			continue
 		}
 		if r.Type == "lxc" {
-			return RunnerObservation{Absent: true}, nil, nil
+			return true, false, nil
 		}
 		cfg, err := c.GetVMConfig(ctx, r.Node, r.VMID)
-		if err != nil {
-			return RunnerObservation{}, nil, errors.Join(held, err)
+		if IsForbidden(err) {
+			return false, true, nil
 		}
-		if runnerReplaced(cfg, want) {
-			return RunnerObservation{Absent: true}, nil, nil
-		}
-		break
+		return err == nil && runnerReplaced(cfg, want), false, err
+	}
+	return false, true, nil
+}
+
+// runnerNumberTaken is the observation of a slot whose number a guest outside its pool or node has. held is the answer
+// while that guest is not proven to be another one.
+func (c *Client) runnerNumberTaken(ctx context.Context, want RunnerVMIdentity, held error) (RunnerObservation, VMConfig, error) {
+	if want.UUID == "" {
+		return RunnerObservation{}, nil, held
+	}
+	other, hidden, err := c.numberTaken(ctx, want)
+	switch {
+	case err != nil:
+		return RunnerObservation{}, nil, errors.Join(held, err)
+	case other:
+		return RunnerObservation{Absent: true}, nil, nil
+	case hidden:
+		return RunnerObservation{}, nil, ErrRunnerNumberHidden
 	}
 	return RunnerObservation{}, nil, held
 }

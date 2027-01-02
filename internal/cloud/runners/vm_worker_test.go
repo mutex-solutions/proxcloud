@@ -252,3 +252,32 @@ func TestRunnerVMBlocksUnadmittedAndForeignIdentity(t *testing.T) {
 		t.Fatalf("unknown state released %+v err=%v", *v, err)
 	}
 }
+
+// The token cannot see every guest that takes a freed number. The end of the VM's own destroy task is then the proof.
+func TestRunnerVMWhoseNumberAHiddenGuestHas(t *testing.T) {
+	ok := pve.TaskStatus{Status: "stopped", ExitStatus: "OK"}
+	for _, tc := range []struct {
+		name   string
+		err    error
+		task   pve.UPID
+		status pve.TaskStatus
+		gone   bool
+	}{
+		{"destroyed", pve.ErrRunnerNumberHidden, runnerDeleteTask, ok, true},
+		{"destroy runs", pve.ErrRunnerNumberHidden, runnerDeleteTask, pve.TaskStatus{Status: "running"}, false},
+		{"destroy failed", pve.ErrRunnerNumberHidden, runnerDeleteTask, pve.TaskStatus{Status: "stopped", ExitStatus: "error"}, false},
+		{"no destroy", pve.ErrRunnerNumberHidden, "", ok, false},
+		{"destroy on another node", pve.ErrRunnerNumberHidden, "UPID:other:delete", ok, false},
+		{"another reason", pve.ErrRunnerVMIdentity, runnerDeleteTask, ok, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, v, checkpoint := runnerWorkerFixture(t)
+			v.State, v.VMID, v.Cluster, v.UUID, v.DeleteTask = Removing, 150, "cluster", "owned", tc.task
+			f := fakeRunnerEffects{observeErr: tc.err, status: tc.status}
+			err := ReconcileVM(t.Context(), p, *v, &f, checkpoint, func(context.Context) error { return ErrBlocked }, now)
+			if (v.State == Gone) != tc.gone || (err == nil) != tc.gone {
+				t.Fatalf("%+v %v", *v, err)
+			}
+		})
+	}
+}

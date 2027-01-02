@@ -235,6 +235,12 @@ func (m *Migration) repairGuest(ctx context.Context, s *pve.Staging) error {
 		}
 	}
 	if r.Status == "pending" || r.Status == "inspected" {
+		status, deadline := r.Status, r.Deadline
+		// The command did not run. With the old status the next turn sends it.
+		unsent := func(err error) error {
+			r.Status, r.Deadline = status, deadline
+			return errors.Join(err, s.Save(ctx, s.VM))
+		}
 		input := map[string]any{"version": 1, "disks": len(m.Disks)}
 		if r.Status == "inspected" {
 			r.Status = "repair"
@@ -250,10 +256,15 @@ func (m *Migration) repairGuest(ctx context.Context, s *pve.Staging) error {
 		if err := s.Save(ctx, s.VM); err != nil {
 			return err
 		}
-		if err := s.CheckTools(ctx, r.ISO); err != nil {
+		if err := s.CheckTools(ctx, r.ISO); pve.Unanswered(err) {
+			return unsent(err)
+		} else if err != nil {
 			return err
 		}
 		pid, err := c.GuestStart(ctx, v.Node, v.VMID, "/usr/local/bin/pc-migrate", r.Status, string(args))
+		if pve.Unanswered(err) && pve.NeverSent(err) {
+			return unsent(err)
+		}
 		if err != nil || pid <= 0 {
 			return fail("The repair command did not return a process ID")
 		}
@@ -270,7 +281,8 @@ func (m *Migration) repairGuest(ctx context.Context, s *pve.Staging) error {
 		return err
 	}
 	exit, out, err := s.ToolResult(ctx, r.PID)
-	if errors.Is(err, pve.ErrStagingRunning) {
+	// Reading again repeats no command. A result that was lost on its way is an error then.
+	if errors.Is(err, pve.ErrStagingRunning) || pve.Unanswered(err) {
 		return err
 	}
 	if err != nil {

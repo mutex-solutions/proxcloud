@@ -38,7 +38,7 @@ func (m *Staging) CheckTarget(ctx context.Context, projectID, bridge string) err
 func (m *Staging) ConfigureServer(ctx context.Context, req CreateServerReq, ipconfig, mac string, stamp int64) error {
 	v := m.VM
 	req.createdUnix = stamp
-	if (v.Task.Action == "copy" || v.Task.Action == "tool-remove") && v.Task.Result == "ok" {
+	if (v.Task.Action == "copy" || v.Task.Action == "tool-remove") && v.Task.Result == "ok" || v.Task.Action == "configure" && v.Task.Result == "not-sent" {
 		cfg, err := m.CheckStopped(ctx)
 		if err != nil {
 			return err
@@ -105,6 +105,24 @@ func (m *Staging) ConfigureServer(ctx context.Context, req CreateServerReq, ipco
 		return err
 	}
 	return m.Service.newServerFirewall(ctx, req, v.Node, v.VMID, ipconfigAddr(ipconfig), v.UUID)
+}
+
+// SettleConfigure ends an interrupted ConfigureServer before the VM is removed. The task also gives the VM its name.
+func (m *Staging) SettleConfigure(ctx context.Context, name string) error {
+	if t := m.VM.Task; t.Action != "configure" || t.Result != "" {
+		return nil
+	}
+	if err := m.wait(ctx); err != nil {
+		if m.VM.Task.Result == "failed" {
+			return nil
+		}
+		return err
+	}
+	m.VM.Name = name
+	if _, err := m.config(ctx); err != nil {
+		return err
+	}
+	return m.finish(ctx, "ok", nil)
 }
 
 // Replaces checks the cache under the external-id lock. The request may

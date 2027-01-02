@@ -435,7 +435,7 @@ const (
 	AnnotationMetadata     = "proxcloud.io/metadata"
 	AnnotationNetwork      = "proxcloud.io/network"
 	// AnnotationRunningSince pins the first time proxcloud saw the sandbox Ready. Billing starts
-	// there; a later container restart (Ready flapping) must not move it.
+	// there; a later change of Ready must not move it.
 	AnnotationRunningSince = "proxcloud.io/running-since"
 	// AnnotationPodUID is the pod that was Ready then: another pod under the same name has none of the sandbox's files.
 	AnnotationPodUID = "proxcloud.io/pod-uid"

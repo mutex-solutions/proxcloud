@@ -551,6 +551,7 @@ func (h *Handler) cancelUnprovisionedBuild(ctx context.Context, store *registryp
 		})
 	})
 	if err != nil {
+		slog.WarnContext(ctx, "a build that never started could not be ended", "template", t.ID, "build", b.BuildID, "err", err)
 		return
 	}
 	// The template's JSON copy is not a live pin receipt.

@@ -433,8 +433,17 @@ why with `runner VM held`, and `unproven` in `GET /api/v1/admin/runners/fleet` l
 A slot whose VM is known is refused with `409`: the portal releases it after it has seen the VM go. The number of a
 deleted VM is free at once, and the next server, cluster node or runner can have it before the portal looks again. That is
 no obstacle: when the guest under the number has another name **and** another SMBIOS UUID, or is a container, the slot's VM
-is gone and the slot is free. The slot waits while that guest is locked by its clone, cannot be read with the portal's
-Proxmox token, or shares the name or the UUID. The log then says `runner VM held`.
+is gone and the slot is free. The slot waits while that guest is locked by its clone, or shares the name or the UUID. The
+log then says `runner VM held`.
+
+The portal's Proxmox token cannot see every guest, for example a platform VM in `proxcloud-system` or a VM outside the
+`pc-*` pools. When such a guest has the number, the finished task that deleted the runner VM is the proof, and the slot is
+free. Without that task, or after Proxmox deleted its log, the slot stays held and the log says `its number belongs to a
+guest that the portal's token cannot see`. Look at the guest in Proxmox. If its name and UUID are not those of the runner
+VM, let the token read it until the slot is free. For a guest outside all pools, grant `PVEAuditor` on `/vms/<number>` to
+the portal's user and token, and take the grant back afterwards. For a guest in `proxcloud-system`, where the token has
+`NoAccess`, do not weaken that rule: the slot is free once the guest is gone, for example after the next replacement of
+that platform node.
 
 ### Approve the image and the site
 

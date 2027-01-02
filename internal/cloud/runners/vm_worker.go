@@ -44,6 +44,16 @@ func heldVM(check string, err error) error {
 	return Held(check, err)
 }
 
+// Destroyed: err of Observe says that a guest the token cannot see has the VM's number, and the recorded task that
+// destroyed this VM ended well. A VM keeps its number for life, so it is gone.
+func Destroyed(ctx context.Context, v VM, err error, status func(context.Context, pve.UPID) (*pve.TaskStatus, error)) bool {
+	if !errors.Is(err, pve.ErrRunnerNumberHidden) || v.UUID == "" || v.DeleteTask == "" || v.DeleteTask.Node() != v.Placement.Node {
+		return false
+	}
+	s, err := status(ctx, v.DeleteTask)
+	return err == nil && s != nil && s.Status == "stopped" && pve.TaskOK(s.ExitStatus)
+}
+
 // ReconcileVM advances one reserved slot while the caller holds its VM work
 // lock. write commits a compare-and-swap of the step independently of provider
 // work; admit rechecks project quota, provider and private group before writes
@@ -161,6 +171,9 @@ func ReconcileVM(ctx context.Context, p Pool, v VM, pv VMEffects, write func(VM,
 		lost = err == nil && !running
 	}
 	ob, err := pv.Observe(ctx, v)
+	if Destroyed(ctx, v, err, pv.TaskStatus) {
+		ob, err = pve.RunnerObservation{Absent: true}, nil
+	}
 	if err != nil {
 		return heldVM("check of the VM", err)
 	}
