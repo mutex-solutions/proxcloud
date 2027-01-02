@@ -1381,10 +1381,17 @@ func (h *Handler) lbDestroy(ctx context.Context, ps *pve.Service, es *externalse
 		slog.Warn("load balancer: the token does not see an appliance in the project's pool, and it is not known to be gone; the delete waits", "project", proj.ID, "lb", lb.ID, "vm", id)
 		return errLBUnseen
 	}
+	var ids []string // the clones that stopped builds left come first: a refusal to remove one leaves the pair serving
 	for id, vm := range vms {
-		if vm.Pool != pool || vm.Template == 1 || pve.LBOfTags(vm.Tags) != lb.ID {
-			continue
+		switch {
+		case vm.Pool != pool || vm.Template == 1 || pve.LBOfTags(vm.Tags) != lb.ID:
+		case pve.IsBuildName(vm.Name):
+			ids = slices.Insert(ids, 0, id)
+		default:
+			ids = append(ids, id)
 		}
+	}
+	for _, id := range ids {
 		if err := h.lbDestroyVM(ctx, es, proj, id, lb.ID); err != nil {
 			return err
 		}

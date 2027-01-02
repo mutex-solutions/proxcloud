@@ -2227,7 +2227,8 @@ func lbAwaitListed(ctx context.Context, ps *pve.Service, vmid string) (map[strin
 	}
 }
 
-// lbDestroyVM destroys one appliance VM and its rows, as a server delete does.
+// lbDestroyVM destroys one appliance VM and its rows, as a server delete does. The caller holds lbBuildLock, so a VM
+// that still has its build name is the clone of a build that stopped: it is nobody's server yet, and goes as one.
 func (h *Handler) lbDestroyVM(ctx context.Context, es *externalservice.ExternalService, proj *Project, vmid, lbID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -2246,6 +2247,26 @@ func (h *Handler) lbDestroyVM(ctx context.Context, es *externalservice.ExternalS
 	}
 	if lbID == "" || vm.Pool != ps.PoolFor(proj.ID) || vm.Template != 0 || pve.LBOfTags(vm.Tags) != lbID {
 		return fmt.Errorf("VM %s is not a verified appliance of this load balancer", vmid)
+	}
+	if pve.IsBuildName(vm.Name) {
+		began := time.Now().UTC()
+		removed, err := ps.RemoveBuild(ctx, proj.ID, vm.Name, vm.VMID)
+		if errors.Is(err, pve.ErrBuildBusy) {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, "An unfinished VM of this load balancer is locked or its host is down. Try again in a few minutes")
+		}
+		if err != nil {
+			return err
+		}
+		if removed != 0 {
+			h.forgetStaleEgress(ctx, es.ID, vmid, began)
+			err := h.publicIPs.ReleaseServerBefore(ctx, es.ID, proj.ID, vmid, began)
+			if errors.Is(err, errReleaseLater) {
+				slog.Warn("load balancer: the addresses of an unfinished appliance, trying again with the next sample", "project", proj.ID, "lb", lbID, "vm", vmid, "err", err)
+				return nil
+			}
+			return err
+		}
+		// Its build had named it, and the list is behind.
 	}
 	ctx = pve.WithApplianceIdentity(ctx, vm)
 	row, err := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, vmid)
