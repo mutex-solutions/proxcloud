@@ -1548,7 +1548,8 @@ from the `pvePublicIp` table, not the cache.
 | Server create | `servers 1`, flavor vCPUs and RAM, root disk (the user's root size when given) |
 | Server resize | `pveResizeDemand` (shrinks count as 0) |
 | Runner pool preview / create / edit | `runnerDemand` reserves `max × flavor` once, including while paused. Preview checks only. A positive edit delta goes through the same project/provider quota lock. |
-| Volume create / extend | size, or the growth |
+| Volume create / extend | Size or growth, plus the same amount for each customer snapshot of the server. |
+| Volume attach | Volume size per customer snapshot of the target server. `holdPVEQuotaIncrease` reserves this even on a disabled provider; the volume itself already counts. |
 | Network create | `networks 1` |
 | Public IP attach (new address) | `floatingIps 1` |
 

@@ -3462,7 +3462,8 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 			h.fail(w, herr)
 			return true
 		}
-		held, herr := h.holdPVEGrowth(ctx, proj, es, pveQuotaDemand{DiskGb: intAny(vol["size"]) * snapshots})
+		// Only the quota charge for existing snapshots grows, even on a disabled provider.
+		held, herr := h.holdPVEQuotaIncrease(ctx, proj, es, pveQuotaDemand{DiskGb: intAny(vol["size"]) * snapshots})
 		if herr != nil {
 			h.fail(w, herr)
 			return true

@@ -212,6 +212,19 @@ func (s *Service) Keep(ctx context.Context, a Address, name string) error {
 	return err
 }
 
+// Redate moves a matching name with a legacy allocation in the same transaction. The new revision keeps a pass
+// that read the old date from treating the change as a release (endReleased).
+func (s *Service) Redate(ctx context.Context, a Address, at time.Time) error {
+	_, err := s.changeHeld(ctx, a, func(n *Name) bool {
+		if !n.HeldBy(a) {
+			return false
+		}
+		n.AllocatedAt = at
+		return true
+	})
+	return err
+}
+
 // Release holds an address that is being released (Holds) while one of its names may stand in a zone of the portal, and says whether it
 // does, or may still be answered out of one. Names that only the provider of the address can take out hold nothing. It runs in the
 // transaction of the release, which has locked the allocation: no write for the old holder can begin then (write), and one that has begun

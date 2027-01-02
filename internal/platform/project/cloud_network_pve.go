@@ -865,9 +865,9 @@ func (h *Handler) pvePlugPublic(ctx context.Context, ps *pve.Service, es *extern
 			}
 			return nil, false, httpx.NewError(409, 409, "The server is already attached to this public network, with address "+ip.IP)
 		}
-		// An app has its allocation on record with its date (appClaimAddress), which also keeps a late mark off it (appHolds).
-		if !resume {
-			if err := h.publicIPs.resume(ctx, ip); err != nil {
+		// Only an allocation without a server row could be left from an earlier VM of this number.
+		if ip.RowID == "" {
+			if err := h.publicIPs.resume(ctx, ip, h.reverseDNS); err != nil {
 				return nil, false, err
 			}
 		}

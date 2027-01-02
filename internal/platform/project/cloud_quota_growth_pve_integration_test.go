@@ -556,6 +556,20 @@ func (s *growthSite) counts(rows, held int) {
 	}
 }
 
+func TestPVEAttachOnDisabledProvider(t *testing.T) {
+	const disk = "local:vm-101-disk-1"
+	s := newGrowthSite(t, 300, map[string]any{"scsi0": "local:vm-101-disk-0,size=100G", "scsi1": disk + ",size=50G"})
+	s.do(http.StatusOK, "101", "CREATE_SNAPSHOT", map[string]any{"name": "test"})
+	s.es.Status = externalservice.StatusDisabled
+	s.do(http.StatusOK, disk, "DETACH", nil)
+	s.counts(250, 0)
+	s.proj.Quota["diskGb"] = 299
+	s.do(http.StatusConflict, disk, "ATTACH", nil)
+	s.proj.Quota["diskGb"] = 300
+	s.do(http.StatusOK, disk, "ATTACH", nil)
+	s.counts(300, 0)
+}
+
 // What a change added to the disk of a project stays counted whatever fails after Proxmox has made it: a read back, or a
 // later step of the change.
 func TestPVEGrowthStaysCountedAfterAFailure(t *testing.T) {

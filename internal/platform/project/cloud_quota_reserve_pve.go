@@ -274,6 +274,11 @@ func (h *Handler) holdPVEGrowth(ctx context.Context, proj *Project, es *external
 	if es.IsDisabled() && d != (pveQuotaDemand{}) {
 		return nil, errLocationOff
 	}
+	return h.holdPVEQuotaIncrease(ctx, proj, es, d)
+}
+
+// holdPVEQuotaIncrease also covers increases in counted usage that allocate nothing on the provider.
+func (h *Handler) holdPVEQuotaIncrease(ctx context.Context, proj *Project, es *externalservice.ExternalService, d pveQuotaDemand) (release func(), herr *httpx.HTTPError) {
 	if !pveQuotaAsks(pveQuotaLimits(proj, es), d) {
 		return func() {}, nil
 	}
