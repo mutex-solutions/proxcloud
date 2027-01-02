@@ -111,8 +111,12 @@ All five roles require the `ironic` profile. The package publishes no host ports
 three distinct, non-bridged Docker networks bound/routed to the corresponding site sides:
 `IRONIC_COMPOSE_PORTAL_NETWORK`, `IRONIC_COMPOSE_INSTALL_NETWORK` and `IRONIC_COMPOSE_BMC_NETWORK`.
 Give each its own IPAM subnet. Set `IRONIC_COMPOSE_PORTAL_IP`, `IRONIC_COMPOSE_AGENT_IP`,
-`IRONIC_COMPOSE_INSTALL_MEDIA_IP` and `IRONIC_COMPOSE_BMC_MEDIA_IP` to addresses on those networks;
-pick a non-overlapping private `IRONIC_COMPOSE_RPC_SUBNET` and `IRONIC_COMPOSE_RPC_IP`.
+`IRONIC_COMPOSE_INSTALL_MEDIA_IP` and `IRONIC_COMPOSE_BMC_MEDIA_IP` to addresses on those networks
+outside their dynamic address pools. If the default RPC subnet overlaps another network, set
+`IRONIC_COMPOSE_RPC_SUBNET`, `IRONIC_COMPOSE_RPC_IP` (the conductor's fixed address) and
+`IRONIC_COMPOSE_RPC_IP_RANGE` (Docker's dynamic allocation CIDR) together. Both the fixed address
+and the dynamic range must be inside the RPC subnet, and the range must exclude the fixed address.
+
 Supply `IRONIC_PORTAL_URL`, `IRONIC_AGENT_URL`, `IRONIC_INSTALL_MEDIA_URL`, `IRONIC_BMC_MEDIA_URL`
 as HTTPS origins with no path; supply `IRONIC_IPA_KERNEL_SHA256`, `IRONIC_IPA_RAMDISK_SHA256`.
 The media working bind is `media/`, data bind `database/`, and immutable sources bind `artifacts/`
@@ -178,8 +182,28 @@ Before any live use, verify negative connectivity tests from tenant/peer network
 API paths, BMC media and IPA action TLS, per-device cleaning evidence, powered-off hand-over
 with interrupted deploys, and backups/restore in isolation. For an upgrade, freeze new work,
 drain and reconcile all leases, take and verify a backup, stop the old engine, and have exactly
-one schema runner upgrade the DB before starting the new engine. Do not use rolling or
-concurrent conductors. A Helm rollback or older digest does not undo a DB migration; rehearse
+one schema runner upgrade the DB before starting the new engine. Do not use rolling or concurrent
+conductors.
+
+When upgrading a Compose site whose RPC network predates the dynamic address range, use the same
+standalone project name and site settings. If you use a custom `IRONIC_COMPOSE_RPC_SUBNET`, first
+set `IRONIC_COMPOSE_RPC_IP_RANGE` to a CIDR inside that subnet that excludes the conductor's fixed
+address. After draining the site and verifying the backup, run from the repository root:
+
+```sh
+docker compose --profile ironic -f deploy/compose/compose.ironic.yaml down
+```
+
+Do not pass `--volumes`. Leave the site directory and external networks in place. This `down`
+is required before the first `up` with the updated file: `up` alone can reconnect the existing
+conductor without its fixed RPC address or DNS alias. After `down` succeeds, start with the updated
+file:
+
+```sh
+docker compose --profile ironic -f deploy/compose/compose.ironic.yaml up -d
+```
+
+A Helm rollback or older digest does not undo a DB migration; rehearse
 restore with the proper matching versions while hardware traffic is fenced, then reconcile live
 state before releasing the fence. Turning the package off or removing its release must not
 remove the externally managed data. If the database is lost, see

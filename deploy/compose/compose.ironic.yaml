@@ -182,6 +182,9 @@ networks:
     name: ${IRONIC_COMPOSE_BMC_NETWORK:-ironic-bmc-required}
   rpc:
     internal: true
-    ipam: {config: [{subnet: '${IRONIC_COMPOSE_RPC_SUBNET:-172.31.253.0/24}'}]}
+    ipam:
+      config:
+        - subnet: ${IRONIC_COMPOSE_RPC_SUBNET:-172.31.253.0/24}
+          ip_range: ${IRONIC_COMPOSE_RPC_IP_RANGE:-172.31.253.128/25}
   database:
     internal: true
