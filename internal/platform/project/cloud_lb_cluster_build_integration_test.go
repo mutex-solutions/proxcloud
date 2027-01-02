@@ -48,7 +48,7 @@ type lbBuildWire struct {
 	booting bool   // while set, a VM that is made has no guest agent yet
 	clones  int
 	lags    bool   // while set, the list does not show a VM that was made
-	hidden  string // a VM the token does not see: not listed, and its number is held
+	hidden  string // a VM the token does not see: not listed, refused, and its number is held
 	late    string // a VM the list still calls stopped, whatever its node says
 	mute    string // a VM whose status its node does not answer
 	imageGb int    // the disk of the template
@@ -248,6 +248,11 @@ func (f *lbBuildWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(p) < 3 || p[1] != "qemu" || f.vms[p[2]] == nil {
 		f.pairWire.ServeHTTP(w, r)
+		return
+	}
+	if p[2] == f.hidden {
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": nil, "message": "Permission check failed (/vms/" + p[2] + ")"})
 		return
 	}
 	id, vm, rest := p[2], f.vms[p[2]], strings.Join(p[3:], "/")

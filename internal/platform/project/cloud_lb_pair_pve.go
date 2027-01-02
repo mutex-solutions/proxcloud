@@ -1360,6 +1360,11 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			lb.StatusMessage += " Until then " + lbRetrySays() + "."
 		}
 	}
+	if away := slices.DeleteFunc(lbLeft(vms, pool, lb), func(id string) bool { return !vms[id].NodeDown }); ok && len(away) != 0 {
+		slices.Sort(away)
+		lb.StatusMessage = strings.TrimSpace(lb.StatusMessage + " VM " + strings.Join(away, ", ") + ", which this load balancer no longer uses, is on a host that is down. " +
+			"It may still run there and answer for the address. The platform removes it when the host is back. If the host stays down, ask your operator.")
+	}
 	// The row's hash says that an appliance serves this config (a cluster's Services are ready by it). The status
 	// alone does not: both appliances holding the address is DEGRADED whatever they run, and an appliance that is up
 	// may still wait for a change.
@@ -1376,8 +1381,9 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			lb.Cluster.DrainReadAt = time.Time{}
 		}
 	}
-	// An appliance that the row no longer names and that cannot be asked may still hold an address the row gave up.
-	lb.settled = lb.settled && lb.Left == "" && lbHostDown(vms, pool, lb) == ""
+	// An appliance that the row no longer names may still hold an address the row gave up, whether its host is up or down.
+	// vms is from before this pass removed any, so the address goes back with the pass after it is gone.
+	lb.settled = lb.settled && lb.Left == "" && len(lbLeft(vms, pool, lb)) == 0
 	return lb.applianceErr(fault)
 }
 
@@ -2098,10 +2104,18 @@ func (h *Handler) lbReplaceStep(ctx context.Context, u *user.User, es *externals
 				time.Sleep(2 * time.Second)
 			}
 		}
+		vm, ok := vms[old]
+		ours := ok && pve.LBOfTags(vm.Tags) == lb.ID && vm.Pool == ps.PoolFor(proj.ID)
+		if ours { // Proxmox calls a host that was just cut off online for a while
+			if _, err := ps.C.GetVMStatus(ctx, vm.Node, vm.VMID); err != nil {
+				slog.Warn("load balancer: an appliance's host does not answer for it; no replace", "project", proj.ID, "lb", lb.ID, "vm", old, "node", vm.Node, "err", err)
+				return "the host of appliance " + old + " does not answer, and the appliance may still run there. Try again when the host is back. If this stays, ask your operator"
+			}
+		}
 		if _, err := h.lbEdit(ctx, es, externalID, func(lb *loadBalancer) { lbTakeOut(lb, old) }); err != nil {
 			return lbReplaceWhy(externalID, err, lbNoRecord)
 		}
-		if vm, ok := vms[old]; ok && pve.LBOfTags(vm.Tags) == lb.ID && vm.Pool == ps.PoolFor(proj.ID) {
+		if ours {
 			if err := h.lbDestroyVM(ctx, es, proj, old, lb.ID); err != nil {
 				// It may have gone out of sight since the check: a delete waits for it as for the VM of a failed build.
 				if _, serr := h.lbEdit(context.WithoutCancel(ctx), es, externalID, func(lb *loadBalancer) { lb.Left = old }); serr != nil {
@@ -2264,6 +2278,7 @@ func (h *Handler) lbDestroyVM(ctx context.Context, es *externalservice.ExternalS
 	}
 	if pve.IsBuildName(vm.Name) {
 		began := time.Now().UTC()
+		// Its undo can go on for minutes after lbBuildLock is lost. It takes only the VM with this build's own name.
 		removed, err := ps.RemoveBuild(ctx, proj.ID, vm.Name, vm.VMID)
 		if errors.Is(err, pve.ErrBuildBusy) {
 			return httpx.NewError(http.StatusConflict, http.StatusConflict, "An unfinished VM of this load balancer is locked or its host is down. Try again in a few minutes")
