@@ -60,6 +60,8 @@ type SeedArtifact struct {
 	ISOSize   int64  `json:"isoSize,omitempty"`
 	ISOCTime  int64  `json:"isoCTime,omitempty"`
 	ISOSHA256 string `json:"isoSHA256,omitempty"`
+	// What the files of the CD hash to, until it is attached: a later try of the same write takes this CD and no second one.
+	Content string `json:"content,omitempty"`
 }
 
 // SeedArtifactRepo is services-side only. DB ownership plus an exact 128-bit
@@ -488,8 +490,25 @@ func (r *SeedArtifactRepo) uploaded(ctx context.Context, c *Client, a *SeedArtif
 }
 
 func (r *SeedArtifactRepo) Attached(ctx context.Context, a *SeedArtifact) error {
-	_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"mutationPending": false, "state": "attached", "vmUuid": a.VMUUID, "lastReason": "", "noRefsAt": nil}, []string{"configTask", "claim"})
+	_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"mutationPending": false, "state": "attached", "vmUuid": a.VMUUID, "lastReason": "", "noRefsAt": nil}, []string{"configTask", "claim", "content"})
 	return err
+}
+
+// unattached is the CD that an earlier try of the same write left: these files, for this VM on this storage, never attached,
+// and no write to it without a known end. nil = none.
+func (r *SeedArtifactRepo) unattached(ctx context.Context, a SeedArtifact, storage string) (*SeedArtifact, error) {
+	rows, err := r.ForSeed(ctx, a.ServiceID, a.SeedID)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if store, _, _, _, _ := ownedSeedVolume(row.Volume); store == storage && row.Content == a.Content && !row.MutationPending &&
+			row.State != "deleted" && row.State != "emptied" && row.Node == a.Node && row.ServerID == a.ServerID &&
+			(a.VMUUID == "" || row.VMUUID == a.VMUUID) {
+			return r.artifact(ctx, a.ServiceID, row.Volume)
+		}
+	}
+	return nil, nil
 }
 
 // Pending also returns the exact CDs still named by active sources. A previous
@@ -556,7 +575,7 @@ func (r *SeedArtifactRepo) Report(ctx context.Context, service string) (map[stri
 			emptied++
 		default:
 			// Internal evidence, not part of the operator response.
-			a.VMUUID, a.UploadTask, a.ConfigTask, a.RemoveTask, a.Claim, a.ISOSize, a.ISOCTime, a.ISOSHA256 = "", "", "", "", "", 0, 0, ""
+			a.VMUUID, a.UploadTask, a.ConfigTask, a.RemoveTask, a.Claim, a.ISOSize, a.ISOCTime, a.ISOSHA256, a.Content = "", "", "", "", "", 0, 0, "", ""
 			pending = append(pending, a)
 		}
 	}

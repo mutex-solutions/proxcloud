@@ -4,6 +4,7 @@ package pve
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -202,5 +203,73 @@ func TestAddressReleaseWaitsForTheVMsOwnSeedWrite(t *testing.T) {
 		if err := s.ProveVMAndAddressUnused(t.Context(), "p1", old, "198.51.100.3"); (err == nil) != free {
 			t.Errorf("open write of VM %q: %v", uuid, err)
 		}
+	}
+}
+
+// Proxmox took the attach on, and then its node stopped answering. That write can still land: the journal keeps it with its
+// task until the task is seen to end, and the next try puts the same CD on the VM.
+func TestSeedAttachWhoseTaskIsOutOfSight(t *testing.T) {
+	ctx := t.Context()
+	was := taskPollTolerance
+	taskPollTolerance = 0
+	t.Cleanup(func() { taskPollTolerance = was })
+	const uploadTask, configTask = "UPID:pve1:0:0:0:imgcopy::t:", "UPID:pve1:0:0:0:qmconfig:500:t:"
+	lost, uploads, cd := true, 0, ""
+	_, c := fakePVE(t, fakeRoutes{
+		"POST /api2/json/nodes/pve1/storage/iso/upload": func(w http.ResponseWriter, _ *http.Request) {
+			uploads++
+			fmt.Fprintf(w, `{"data":%q}`, uploadTask)
+		},
+		"GET /api2/json/nodes/pve1/tasks/" + uploadTask + "/status": say(`{"data":{"status":"stopped","exitstatus":"OK"}}`),
+		"GET /api2/json/nodes/pve1/tasks/" + configTask + "/status": func(w http.ResponseWriter, r *http.Request) {
+			if lost {
+				w.WriteHeader(595)
+				return
+			}
+			say(`{"data":{"status":"stopped","exitstatus":"OK"}}`)(w, r)
+		},
+		"GET /api2/json/nodes/pve1/qemu/500/config": func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprintf(w, `{"data":{"smbios1":"uuid=ours","digest":"d","ide2":%q}}`, cd)
+		},
+		"POST /api2/json/nodes/pve1/qemu/500/config": func(w http.ResponseWriter, r *http.Request) {
+			_ = r.ParseForm()
+			cd = r.PostForm.Get("ide2")
+			fmt.Fprintf(w, `{"data":%q}`, configTask)
+		},
+	})
+	repo := NewSeedArtifactRepo(holderPG(t))
+	if err := repo.col.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{C: c, ServiceID: "svc", PoolPrefix: "pc-", SeedArtifacts: repo}
+	attach := func() error {
+		_, err := s.AttachSeedISO(ctx, "pve1", 500, "iso", Seed{UserData: "#cloud-config"}, SeedArtifact{SeedID: "s1", ProjectID: "p1", InstanceID: "i1", VMUUID: "ours"})
+		return err
+	}
+	row := func() SeedArtifact {
+		t.Helper()
+		rows, err := repo.ForSeed(ctx, "svc", "s1")
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("%d CDs, %v; want one", len(rows), err)
+		}
+		return rows[0]
+	}
+	for i, try := range []func() error{attach, func() error { return s.EndSeedWrites(ctx, "s1") }} {
+		if err := try(); !IsNodeUnreachable(err) && !Busy(err) {
+			t.Fatalf("look %d: %v", i, err)
+		}
+		if a := row(); !a.MutationPending || a.ConfigTask != configTask {
+			t.Fatalf("look %d: %+v; want the write open, with its task", i, a)
+		}
+	}
+	lost = false
+	if err := s.EndSeedWrites(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := attach(); err != nil {
+		t.Fatal(err)
+	}
+	if a := row(); uploads != 1 || a.State != "attached" || a.MutationPending || a.Content != "" || !strings.HasPrefix(cd, a.Volume+",") {
+		t.Fatalf("%d uploads, %+v, CD %q; want the one CD attached", uploads, a, cd)
 	}
 }

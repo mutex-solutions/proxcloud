@@ -2332,8 +2332,12 @@ server behind (`internal/cloud/pve/building.go`):
   create and the VM is destroyed (before, the server came up with the template's disk and was reported as created).
   A disk that is already as large, as with a project image larger than the flavor's disk, is not touched; the sizes
   are compared in bytes, so a `3584M` disk is grown to a 4 GiB request. A server
-  that does not start is still created: it stays, stopped, its row says `SHUTOFF`, and the answer carries
-  `data.createWarning`.
+  that does not start is still created: it stays, stopped, its row says `SHUTOFF`, and
+  `data.server.fault.message` says that it could not be started. The server's page shows that text until the next
+  power action that Proxmox accepts. `data.createWarning` has the same text until the next sync. A start that a busy
+  node answers with `got no worker upid - start worker failed` is sent again, after a look whether the server runs: for
+  3 minutes at a create, and up to five times after a restore, a rollback or a resize. After that the next sync
+  starts the server again (`startAgain`).
 - **A vmid another create took.** Proxmox hands out the lowest free vmid of the whole cluster and reserves nothing. The
   portal's creates take theirs in turn (`takeVMID`), but Cluster API's provider or a person in Proxmox can ask for the same
   one, and so can the portal's own while that lock cannot be had. The one that comes second is refused at once, or

@@ -151,6 +151,7 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 	if req.LoadBalancerID != "" {
 		ctx = context.WithValue(ctx, applianceBuildKey{}, true)
 	}
+	caller := ctx
 	ctx, cancel := context.WithTimeout(ctx, createTimeout)
 	defer cancel()
 	pool := cmp.Or(req.Pool, s.PoolFor(req.ProjectID))
@@ -223,10 +224,15 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 
 	uuid := "" // the VM's, once its config is read
 	undo := func(cause error) error { return s.undoBuild(ctx, node, vmid, buildName, uuid, cause) }
+	again := func(step func() error) error { return s.WhenFree(ctx, node, vmid, uuid, step) }
 
 	// Every NIC the platform leaves on the VM carries firewall=1 — the cloned
 	// template's NICs included — or no group / ipfilter applies to it.
-	cloned, err := s.C.GetVMConfig(ctx, node, vmid)
+	var cloned VMConfig
+	err = whenFree(ctx, node, vmid, nil, func() (err error) { cloned, err = s.C.GetVMConfig(ctx, node, vmid); return err })
+	if err == nil && req.Install == nil && cloned.Str("name") != buildName { // the clone went, and its number is another VM's
+		err = ErrOtherVM
+	}
 	if err != nil {
 		return nil, undo(fmt.Errorf("pve create: read config: %w", err))
 	}
@@ -335,17 +341,20 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 			drop = append(drop, login...)
 		}
 	}
-	cfgUPID, err := s.C.SetVMConfig(ctx, node, vmid, params, drop...)
-	if err == nil {
-		err = s.C.WaitTask(ctx, cfgUPID)
-	}
+	err = again(func() error {
+		up, err := s.C.SetVMConfig(ctx, node, vmid, params, drop...)
+		if err == nil {
+			err = s.C.WaitTask(ctx, up)
+		}
+		return err
+	})
 	if err != nil {
 		// The clone exists but is misconfigured — destroy it rather than leak a
 		// half-built VM into the pool (billing would meter it).
 		return nil, undo(fmt.Errorf("pve create: configure: %w", err))
 	}
 	if req.Install != nil {
-		if err := s.setInstallBoot(ctx, req.Install, node, vmid, uuid); err != nil {
+		if err := again(func() error { return s.setInstallBoot(ctx, req.Install, node, vmid, uuid) }); err != nil {
 			return nil, undo(fmt.Errorf("pve create: boot order: %w", err))
 		}
 	}
@@ -358,7 +367,7 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 		rootGiB = req.Spec.DiskGb
 	}
 	if rootGiB > 0 && req.Install == nil {
-		if err := s.growRootDisk(ctx, node, vmid, rootGiB); err != nil {
+		if err := again(func() error { return s.growRootDisk(ctx, node, vmid, rootGiB) }); err != nil {
 			return nil, undo(fmt.Errorf("pve create: grow root disk to %d GiB: %w", rootGiB, err))
 		}
 	}
@@ -367,7 +376,7 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 	// it rather than start it open. A clone inherits the source's firewall config, so a
 	// server made from a project image starts from its groups: only the chosen ones stay. A chosen group deleted
 	// while the clone ran refuses the create (attachNewServer).
-	err = s.newServerFirewall(ctx, req, node, vmid, fixedIP, uuid)
+	err = again(func() error { return s.newServerFirewall(ctx, req, node, vmid, fixedIP, uuid) })
 	if err != nil {
 		return nil, undo(fmt.Errorf("pve create: firewall: %w", err))
 	}
@@ -402,10 +411,20 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 		}
 		undo = func(cause error) error { return &VMLeftError{VMID: vmid, Err: cause} }
 	}
-	up, err := s.C.SetVMConfig(ctx, node, vmid, rename)
-	if err == nil {
-		err = s.C.WaitTask(ctx, up)
-	}
+	waited := false
+	err = again(func() error {
+		if waited && req.StillWanted != nil { // the wait can be long
+			if err := req.StillWanted(ctx); err != nil {
+				return err
+			}
+		}
+		waited = true
+		up, err := s.C.SetVMConfig(ctx, node, vmid, rename)
+		if err == nil {
+			err = s.C.WaitTask(ctx, up)
+		}
+		return err
+	})
 	if err != nil {
 		return nil, undo(fmt.Errorf("pve create: finish: %w", err))
 	}
@@ -416,23 +435,23 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 		startErr = s.installBootOK(ctx, req, node, vmid, uuid)
 	}
 	if startErr == nil {
-		up, startErr = s.C.StartVM(ctx, node, vmid)
-		if startErr == nil {
-			startErr = s.C.WaitTask(ctx, up)
-		}
+		startErr = s.startBuilt(ctx, node, vmid, uuid, req.StillWanted)
+	}
+	if errors.Is(startErr, ErrOtherVM) {
+		return nil, undo(fmt.Errorf("pve create: start: %w", startErr))
 	}
 
-	cr, err := s.readBackServer(ctx, node, vmid, req)
+	// The server is made. A start that took the rest of the create's time does not take the server with it.
+	read, done := context.WithTimeout(caller, opTimeout)
+	defer done()
+	var cr *cloud.CloudResource
+	err = s.WhenFree(read, node, vmid, uuid, func() (err error) {
+		cr, err = s.readBackServer(read, node, vmid, uuid, req, startErr)
+		return err
+	})
 	if err != nil {
 		// A VM with no row that keeps running would hold addresses the caller is about to give back.
 		return nil, undo(err)
-	}
-	if uuid != "" { // who the row stands for: the GPU hold, the guarded delete and the attachments are checked against it
-		cr.Data[vmUUIDKey] = uuid
-	}
-	if startErr != nil {
-		slog.Warn("pve create: the server was created but did not start", "project", req.ProjectID, "vmid", vmid, "node", node, "err", startErr)
-		cr.Data[DataCreateWarning] = createNotStarted
 	}
 	return cr, nil
 }
@@ -453,7 +472,8 @@ func (s *Service) ownImage(ctx context.Context, req CreateServerReq) (bool, erro
 }
 
 // DataCreateWarning is the key, on the row a create answers with, of what the create could not do on a server it
-// still made (it did not start). The next sync writes the row without it.
+// still made (it did not start). The next sync writes the row without it; the server's fault says the same and stays until
+// the next power action (CarryServerFault).
 const DataCreateWarning = "createWarning"
 
 const createNotStarted = "The server was created but could not be started. Start it from its page; if it does not start, contact support."
@@ -510,22 +530,13 @@ func (s *Service) ResumedServer(ctx context.Context, req CreateServerReq, vmid i
 				startErr = s.beforeGatewayStart(ctx, &r, cfg, false)
 			}
 			if startErr == nil {
-				up, err := s.C.StartVM(ctx, r.Node, vmid)
-				startErr = err
-				if err == nil {
-					startErr = s.C.WaitTask(ctx, up)
-				}
+				startErr = s.startBuilt(ctx, r.Node, vmid, uuid, req.StillWanted)
 			}
 		}
-		cr, err := s.readBackServer(ctx, r.Node, vmid, req)
-		if err == nil {
-			cr.Data[vmUUIDKey] = uuid
+		if errors.Is(startErr, ErrOtherVM) {
+			return nil, startErr
 		}
-		if err == nil && startErr != nil {
-			slog.Warn("pve create: the resumed server did not start", "project", req.ProjectID, "vmid", vmid, "err", startErr)
-			cr.Data[DataCreateWarning] = createNotStarted
-		}
-		return cr, err
+		return s.readBackServer(ctx, r.Node, vmid, uuid, req, startErr)
 	}
 	return nil, nil
 }
@@ -660,7 +671,7 @@ func (s *Service) destroyBestEffort(ctx context.Context, node string, vmid int) 
 }
 
 // readBackServer builds the cache row from node-scoped live state.
-func (s *Service) readBackServer(ctx context.Context, node string, vmid int, req CreateServerReq) (*cloud.CloudResource, error) {
+func (s *Service) readBackServer(ctx context.Context, node string, vmid int, uuid string, req CreateServerReq, startErr error) (*cloud.CloudResource, error) {
 	st, err := s.C.GetVMStatus(ctx, node, vmid)
 	if err != nil {
 		return nil, fmt.Errorf("pve create: read back vm %d: %w", vmid, err)
@@ -682,8 +693,22 @@ func (s *Service) readBackServer(ctx context.Context, node string, vmid int, req
 	data := s.ReadServerData(ctx, r)
 	s.StampMedia(ctx, r, data)
 	s.StampNetworkSpeed(ctx, r, nil, data)
+	if _, err := s.VMConfigOf(ctx, node, vmid, uuid); err != nil { // what was read is of the VM that holds the number now
+		return nil, fmt.Errorf("pve create: read back vm %d: %w", vmid, err)
+	}
+	srv := data["server"].(map[string]any)
 	if req.GPU != nil {
-		data["server"].(map[string]any)["gpu"] = req.GPU
+		srv["gpu"] = req.GPU
+	}
+	if uuid != "" { // who the row stands for: the GPU hold, the guarded delete and the attachments are checked against it
+		data[vmUUIDKey] = uuid
+	}
+	if startErr != nil {
+		slog.Warn("pve create: the server was created but its start failed", "project", req.ProjectID, "vmid", vmid, "node", node, "status", st.Status, "err", startErr)
+		if st.Status != "running" { // else the start came through after all
+			data[DataCreateWarning] = createNotStarted
+			srv["fault"] = map[string]any{"message": createNotStarted}
+		}
 	}
 	return &cloud.CloudResource{
 		ExternalID: strconv.Itoa(vmid),
@@ -1716,11 +1741,11 @@ func (s *Service) takeVMIDRetry(ctx context.Context, o CloneOpts, lost map[int]b
 		if err == nil {
 			err = s.C.WaitTask(ctx, up)
 		}
-		if !refused && !vmidTaken(err, id) {
+		if !refused && !vmidTaken(err, id) && !(up != "" && s.gaveWay(ctx, id, o, err)) {
 			return id, up, err
 		}
 		lost[id] = true
-		slog.Warn("pve: VM ID taken; retrying", "vmid", id, "name", o.Name, "pool", o.Pool, "attempt", attempt+1, "err", err)
+		slog.Warn("pve: VM ID taken or storage busy; retrying", "vmid", id, "name", o.Name, "pool", o.Pool, "attempt", attempt+1, "reason", busyReason(err))
 		if !sleepCtx(ctx, cloneBackoff(attempt)) {
 			return id, up, err
 		}
@@ -1729,7 +1754,8 @@ func (s *Service) takeVMIDRetry(ctx context.Context, o CloneOpts, lost map[int]b
 
 // cloneRetry clones under a fresh vmid and waits for the clone. takeVMID keeps only the portal's creates apart, so it
 // asks for another vmid when the clone is refused for a taken one or a lock (cloneRefused), and when its task finds the
-// vmid taken (vmidTaken) or a volume under its name (PassOver, MaxLeftVolumes times). sourceOK (nil = not asked) says right
+// vmid taken (vmidTaken), the source locked (vmLocked), the storage busy (gaveWay) or a volume under its name (PassOver,
+// MaxLeftVolumes times). sourceOK (nil = not asked) says right
 // before each clone whether vmid is still what is to be cloned: the lock and the retries can take minutes. accepted (nil =
 // none) hears each vmid PVE accepted a clone under, before the wait. An error with a task is the caller's to clean up
 // after (undoClone): that task's clone may be there, under the vmid answered. An error without one left nothing.
@@ -1752,8 +1778,11 @@ func (s *Service) cloneRetry(ctx context.Context, node string, vmid int, o Clone
 			return s.C.CloneVM(ctx, node, vmid, o)
 		})
 		if err != nil {
-			if gone == nil && cloneRefused(err) && cloneAgain(ctx, attempt, o, err) {
-				continue
+			if gone == nil && (cloneRefused(err) || notSent(err)) {
+				if cloneAgain(ctx, attempt, o, err) {
+					continue
+				}
+				err = stayedBusy(err)
 			}
 			return 0, "", err
 		}
@@ -1762,11 +1791,11 @@ func (s *Service) cloneRetry(ctx context.Context, node string, vmid int, o Clone
 				return id, up, fmt.Errorf("record its vmid: %w", err)
 			}
 		}
-		if err = s.C.WaitTask(ctx, up); vmidTaken(err, id) {
+		if err = s.C.WaitTask(ctx, up); vmidTaken(err, id) || vmLocked(err) || s.gaveWay(ctx, id, o, err) {
 			if cloneAgain(ctx, attempt, o, err) {
 				continue
 			}
-			return 0, "", err // the VM under id is another's: nothing to clean up
+			return 0, "", stayedBusy(err) // no VM of its own under id: nothing to clean up
 		}
 		if err == nil {
 			return id, up, nil
@@ -1789,7 +1818,13 @@ var cloneBackoffBase, cloneBackoffMax = 500 * time.Millisecond, 15 * time.Second
 // template's clone lock. A burst of clones can hit this lock until earlier work finishes.
 func cloneRefused(err error) bool {
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "already exist") || strings.Contains(msg, "can't lock")
+	return strings.Contains(msg, "already exist") || strings.Contains(msg, "can't lock") || vmLocked(err)
+}
+
+// notSent: the API node got no connection to the node that was to do the work (HTTP 595), so that one never heard of it.
+func notSent(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.Status == 595
 }
 
 // cloneAgain waits before the next clone attempt, and says why it is made: the server stays in BUILD meanwhile. The wait
@@ -1797,7 +1832,7 @@ func cloneRefused(err error) bool {
 // Only ctx ends the retries: false when it ended.
 func cloneAgain(ctx context.Context, attempt int, o CloneOpts, cause error) bool {
 	slog.Warn("pve: a clone did not get its vmid or its template; it is made again under the next free vmid",
-		"vmid", o.NewID, "name", o.Name, "pool", o.Pool, "attempt", attempt+1, "err", cause)
+		"vmid", o.NewID, "name", o.Name, "pool", o.Pool, "attempt", attempt+1, "reason", busyReason(cause))
 	return sleepCtx(ctx, cloneBackoff(attempt))
 }
 

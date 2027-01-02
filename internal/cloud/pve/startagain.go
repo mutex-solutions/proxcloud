@@ -4,6 +4,7 @@ package pve
 // in between, so the server's row keeps from before the stop that the start is still to come, and the sync makes up for it.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -46,8 +47,48 @@ func (s *Service) startAgain(ctx context.Context, vm *ClusterResource) error {
 	return err
 }
 
+// startTries bounds the starts sent in one go while the node is too busy to begin one. The record stays after the last,
+// and the sync goes on from there.
+const startTries = 5
+
 func (s *Service) startAndWait(ctx context.Context, vm *ClusterResource) (answered bool, err error) {
 	up, err := s.C.StartVM(ctx, vm.Node, vm.VMID)
+	uuid := ""
+	look := func() (runs bool, err error) {
+		cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
+		if err == nil {
+			err = sameVM(ctx, vm, cfg)
+		}
+		if err != nil {
+			return false, err
+		}
+		now := vmConfigUUID(cfg)
+		uuid = cmp.Or(uuid, now)
+		if now == "" || now != uuid {
+			return false, ErrOtherVM
+		}
+		if s.MayStart != nil {
+			if err := s.MayStart(ctx); err != nil {
+				return false, err
+			}
+		}
+		st, err := s.C.GetVMStatus(ctx, vm.Node, vm.VMID)
+		return err == nil && st.Status == "running", err
+	}
+	for try := 1; errors.Is(err, errNoStartTask) && try < startTries; try++ {
+		if try == 1 { // which VM it is, before the wait
+			if runs, err := look(); runs || err != nil {
+				return runs, err
+			}
+		}
+		if !sleepCtx(ctx, cloneBackoff(try)) {
+			break
+		}
+		if runs, err := look(); runs || err != nil {
+			return runs, err
+		}
+		up, err = s.C.StartVM(ctx, vm.Node, vm.VMID)
+	}
 	if err != nil {
 		return startAnswered(ctx, err), err
 	}

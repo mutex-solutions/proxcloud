@@ -1525,7 +1525,7 @@ func TestServerCreateSeedStaysOffTheNextServerOfItsVMID(t *testing.T) {
 			_, err = h.pveRunPlan(build, ps, es, proj, &pveServerPlan{By: "alice", Pool: &pool, Seed: &pveSeedInput{Name: "web-1", UserData: "#cloud-config"},
 				Req: pve.CreateServerReq{ProjectID: "p1", Region: "r1", Name: "web-1", TemplateVMID: 9000, TemplateNode: "pve1", TargetNode: "pve1",
 					ImageSlug: "debian", EgressDeny: true, Spec: pve.ServerSpec{Slug: "s1", VCPUs: 1, RAMMb: 512, DiskGb: 10}}},
-				&pveAppliance{beforeBoot: func(context.Context, *pve.Service, string, int) error { // the step right before the seed
+				&pveAppliance{beforeBoot: func(context.Context, *pve.Service, string, int, string) error { // the step right before the seed
 					if c.when == "before" {
 						change()
 					}

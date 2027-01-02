@@ -218,8 +218,7 @@ func TestCreateServerCloneWaitFails(t *testing.T) {
 // retrying until its own clock ends, not for a fixed three tries.
 func TestCreateServerWaitsForTheCloneLock(t *testing.T) {
 	shortCloneBackoff(t)
-	locked := func(n int) (fakeRoutes, *int) {
-		b := &buildCluster{}
+	locked := func(b *buildCluster, n int) (fakeRoutes, *int) {
 		clone := b.routes()["POST /api2/json/nodes/pve1/qemu/9000/clone"]
 		calls := 0
 		return fakeRoutes{"POST /api2/json/nodes/pve1/qemu/9000/clone": func(w http.ResponseWriter, r *http.Request) {
@@ -233,7 +232,7 @@ func TestCreateServerWaitsForTheCloneLock(t *testing.T) {
 	}
 	t.Run("free after five refusals", func(t *testing.T) {
 		b := &buildCluster{disk: "local-zfs:vm-500-disk-0,size=20G"}
-		routes, calls := locked(5)
+		routes, calls := locked(b, 5)
 		cr, err := b.service(t, routes).CreateServer(context.Background(), buildReq)
 		if err != nil || cr == nil {
 			t.Fatalf("create = %v after %d clone calls, want it made once the lock frees", err, *calls)
@@ -244,7 +243,7 @@ func TestCreateServerWaitsForTheCloneLock(t *testing.T) {
 	})
 	t.Run("never free: ends with the create's clock", func(t *testing.T) {
 		b := &buildCluster{disk: "local-zfs:vm-500-disk-0,size=20G"}
-		routes, calls := locked(1 << 30)
+		routes, calls := locked(b, 1<<30)
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer cancel()
 		_, err := b.service(t, routes).CreateServer(ctx, buildReq)
@@ -358,7 +357,8 @@ func TestCreateServerTakesAFreshVMIDWhenItsCloneTaskLostIt(t *testing.T) {
 	}
 }
 
-// A clone task that ends for any other reason ends the create, one that names a lock or something that exists too.
+// A clone task that ends for any other reason ends the create, one that names a lock or something that exists too. Those
+// that end by themselves are in TestCreateServerClonesAgainWhenItsSourceIsBusy.
 func TestCreateServerCloneTaskFailuresThatStayFinal(t *testing.T) {
 	shortCloneBackoff(t)
 	for name, exit := range map[string]string{
@@ -366,11 +366,8 @@ func TestCreateServerCloneTaskFailuresThatStayFinal(t *testing.T) {
 		"a disk image file that exists":        "clone failed: close (rename) atomic file '/mnt/pve/nfs/images/499/vm-499-disk-0.raw' failed: File exists",
 		"another VM's cloud-init volume":       `clone failed: lvcreate 'pve/vm-4990-cloudinit' error:   Logical Volume "vm-4990-cloudinit" already exists in volume group "pve"`,
 		"a seed ISO that exists":               "clone failed: '/var/lib/vz/template/iso/user-data-499.iso' failed: File exists",
-		"a storage lock, while it copied":      "clone failed: can't lock file '/var/lock/pve-manager/pve-storage-local-lvm' - got timeout",
 		"the vmid's own lock, while it copied": "clone failed: can't lock file '/var/lock/qemu-server/lock-499.conf' - got timeout",
 		"the vmid's own config, at its end":    "clone failed: close (rename) atomic file '/etc/pve/nodes/pve1/qemu-server/499.conf' failed: File exists",
-		"the template's lock":                  "can't lock file '/var/lock/qemu-server/lock-9000.conf' - got timeout",
-		"a backup of the template":             "VM is locked (backup)",
 		"the vmid's lock, not a timeout":       "can't lock file '/var/lock/qemu-server/lock-499.conf' - Permission denied",
 		"the vmid's firewall file":             "close (rename) atomic file '/etc/pve/firewall/499.fw' failed: File exists",
 		"its config, no quorum":                "close (rename) atomic file '/etc/pve/nodes/pve1/qemu-server/499.conf' failed: Permission denied",
@@ -495,7 +492,7 @@ func TestCreateServerUndoesOnlyItsOwnVM(t *testing.T) {
 					fmt.Fprintf(w, `{"message":%q}`, c.noRead)
 					return
 				}
-				fmt.Fprintf(w, `{"data":{"name":"x","smbios1":"uuid=%s"}}`, uuid)
+				fmt.Fprintf(w, `{"data":{"name":%q,"smbios1":"uuid=%s"}}`, b.clone.Get("name"), uuid)
 			}, "GET /api2/json/cluster/resources": func(w http.ResponseWriter, r *http.Request) {
 				if failed && c.gone {
 					fmt.Fprint(w, `{"data":[]}`)
@@ -768,7 +765,7 @@ func TestCreateServerGrowAndStart(t *testing.T) {
 	})
 	t.Run("start refused", func(t *testing.T) {
 		b := &buildCluster{disk: "local-zfs:vm-500-disk-0,size=20G"}
-		cr, err := b.service(t, fakeRoutes{"POST " + vm + "/status/start": refuse}).CreateServer(context.Background(), buildReq)
+		cr, err := b.service(t, fakeRoutes{"POST " + vm + "/status/start": refuse, "GET " + vm + "/status/current": say(`{"data":{"status":"stopped","name":"web-1"}}`)}).CreateServer(context.Background(), buildReq)
 		if err != nil {
 			t.Fatalf("a server that did not start is still created: %v", err)
 		}

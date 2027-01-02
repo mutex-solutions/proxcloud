@@ -234,7 +234,7 @@ var clientComputeTools = []toolDef{
 	},
 	{
 		name:   "create_server",
-		desc:   "Create a server (virtual machine). Billed from creation; the project's quota and GPU quota apply. On Proxmox it answers before the server exists, with its row in BUILD: poll get_cloud_resource with the row's id until data.server.status leaves BUILD, for ACTIVE, or ERROR with the reason in data.server.fault.message (then delete the row and create again). A tool that acts on a server answers HTTP 409 \"The server is still being created. Try again in a moment\" while the server is still being built: the server is not missing, so wait about 10 seconds and call the tool again.",
+		desc:   "Create a server (virtual machine). Billed from creation; the project's quota and GPU quota apply. On Proxmox it answers before the server exists, with its row in BUILD: poll get_cloud_resource with the row's id until data.server.status leaves BUILD, for ACTIVE, or ERROR with the reason in data.server.fault.message (then delete the row and create again). SHUTOFF with a fault message is a server that was made but did not start: run START, do not create it again. A tool that acts on a server answers HTTP 409 \"The server is still being created. Try again in a moment\" while the server is still being built: the server is not missing, so wait about 10 seconds and call the tool again.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/cloud",
 		params: []param{

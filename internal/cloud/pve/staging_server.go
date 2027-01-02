@@ -136,11 +136,10 @@ func (m *Staging) ServerRows(ctx context.Context, req CreateServerReq, profile V
 	if err != nil {
 		return nil, err
 	}
-	server, err := s.readBackServer(ctx, v.Node, v.VMID, req)
+	server, err := s.readBackServer(ctx, v.Node, v.VMID, v.UUID, req, nil)
 	if err != nil {
 		return nil, err
 	}
-	server.Data[vmUUIDKey] = v.UUID
 	r := ClusterResource{VMID: v.VMID, Node: v.Node, Name: v.Name, Tags: cfg.Str("tags")}
 	vols := s.VolumeSyncProvider(req.Region, req.ProjectID, profile).volumeRows(r, cfg, ParseDisks(cfg), *server.CreatedAt)
 	for i := range vols {

@@ -223,12 +223,13 @@ func (c *Client) vmPower(ctx context.Context, node string, vmid int, verb string
 // StartVM is the one start of the portal: every server, load balancer, smoke, probe and seed VM it starts goes
 // through it. A VM that still has the serial display of a template from before v0.10.0 gets vga std first, while it
 // is stopped, so the start boots it with the graphical display (ShowGraphicalIfStopped). That write never holds a
-// start back: a failure is logged and the VM starts as it is.
+// start back: a failure is logged and the VM starts as it is. errNoStartTask: the node began no task.
 func (c *Client) StartVM(ctx context.Context, node string, vmid int) (UPID, error) {
 	if err := c.ShowGraphicalIfStopped(ctx, node, vmid); err != nil {
 		slog.Warn("pve: graphical display not set before the start", "node", node, "vmid", vmid, "err", err)
 	}
-	return c.vmPower(ctx, node, vmid, "start", nil)
+	up, err := c.vmPower(ctx, node, vmid, "start", nil)
+	return up, noStartTask(err)
 }
 
 // SerialDisplay reports a VM whose display is a serial port (vga serial0): what every template had before v0.10.0,

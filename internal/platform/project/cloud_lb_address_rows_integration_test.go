@@ -145,7 +145,7 @@ func TestLBTenantAddressRows(t *testing.T) {
 	// It stops after that here (this Proxmox has no VM 401), which is what a build that fails there does; the
 	// build then gives the address back (releaseBuild) and the create archives the row.
 	single := &loadBalancer{ID: "s1", Name: "one", PublicNetworkID: "vmbr1"}
-	if err := h.lbPlugPublic(ctx, ps, es, proj, pn, single, "n1", 401); err == nil {
+	if err := h.lbPlugPublic(ctx, ps, es, proj, pn, single, "n1", 401, ""); err == nil {
 		t.Fatal("a public NIC was plugged into a VM that does not exist")
 	}
 	if a, rows := held("401"), live(); len(a) != 1 || len(rows) != 1 || !same(rows[0], a[0]) {

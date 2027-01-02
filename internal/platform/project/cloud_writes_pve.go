@@ -152,7 +152,7 @@ type pveAppliance struct {
 	loadBalancerID string
 	// node pins the VM to one node ("" = the scheduler's pick): a pair on a simple zone.
 	node       string
-	beforeBoot func(ctx context.Context, ps *pve.Service, node string, vmid int) error
+	beforeBoot func(ctx context.Context, ps *pve.Service, node string, vmid int, uuid string) error
 	// A durable appliance holds its addresses in a fenced job checkpoint, before VM configuration.
 	assignIP func(context.Context, int, externalservice.PVEPublicNetwork) (*PublicIP, error)
 	// left is set when the build failed and its VM may still exist: the answer to the tenant cannot say so.
@@ -848,7 +848,7 @@ func (h *Handler) pveRunPlan(ctx context.Context, ps *pve.Service, es *externals
 		req.Seed = func(ctx context.Context, node string, vmid int, uuid string) error {
 			holder = vmid
 			if ap != nil {
-				err := ap.beforeBoot(ctx, ps, node, vmid)
+				err := ap.beforeBoot(ctx, ps, node, vmid, uuid)
 				held()
 				if err != nil {
 					return err
@@ -860,9 +860,9 @@ func (h *Handler) pveRunPlan(ctx context.Context, ps *pve.Service, es *externals
 			return write(ctx, node, vmid, uuid)
 		}
 	} else if ap != nil {
-		req.Seed = func(ctx context.Context, node string, vmid int, _ string) error {
+		req.Seed = func(ctx context.Context, node string, vmid int, uuid string) error {
 			defer held()
-			return ap.beforeBoot(ctx, ps, node, vmid)
+			return ap.beforeBoot(ctx, ps, node, vmid, uuid)
 		}
 	}
 	cr, cerr := ps.CreateServer(ctx, req)
@@ -2194,7 +2194,7 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 			return true
 		}
 		defer release()
-		ps.StartAgain = h.keepStartAgain(cr)
+		ps.StartAgain, ps.MayStart = h.keepStartAgain(cr), h.stillWanted(proj.ID)
 		if err := ps.ResizeServer(ctx, proj.ID, cr.ExternalID, pve.ServerSpec{
 			Slug: fl.Slug, VCPUs: fl.VCPUs, RAMMb: fl.RAMMb, DiskGb: fl.DiskGb,
 			StorageProfile: fl.StorageProfile, GPUModel: fl.GPUModel, GPUCount: fl.GPUCount,
@@ -2713,6 +2713,7 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 			volID, err = ps.CreateDetachedVolume(ctx, proj.ID, node, storage, sizeGiB, es.PVEStorageHeadroomPct())
 		}
 		if err != nil {
+			volumeCreateRefusal(ctx, err)
 			h.fail(w, pveVolumeErr(err))
 			return
 		}
@@ -2749,6 +2750,7 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 			h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("Not enough free space for a %d GB volume on the server's storage", sizeGiB)))
 			return
 		}
+		volumeCreateRefusal(ctx, err)
 		h.pveSyncVolumes(ctx, es, proj) // a running server that did not take the disk has it as a detached volume
 		h.fail(w, pveVolumeErr(err))
 		return
@@ -3226,6 +3228,9 @@ func pveVolumeErr(err error) *httpx.HTTPError {
 	if pve.IsNodeUnreachable(err) {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "The host of this server does not answer. Try again when it is back")
 	}
+	if pve.StorageBusy(err) {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, "The storage is busy with other operations. Try again in a moment")
+	}
 	if msg := err.Error(); strings.Contains(msg, "can't lock file") || strings.Contains(msg, "VM is locked") {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "The server is busy with another operation. Try again in a moment")
 	}
@@ -3240,6 +3245,13 @@ func pveVolumeErr(err error) *httpx.HTTPError {
 func securityGroupCreateRefusal(ctx context.Context, err error) {
 	a, _ := ctx.Value(createAttemptKey{}).(*createAttempt)
 	if a != nil && a.kind == cloud.TypeSecurityGroup && (errors.Is(err, pve.ErrFirewallLockBusy) || errors.Is(err, pve.ErrFirewallBusy)) {
+		a.dispatched = false
+	}
+}
+
+// volumeCreateRefusal frees the create's Idempotency-Key when its disk is known not to be made: the same request may come again.
+func volumeCreateRefusal(ctx context.Context, err error) {
+	if a, _ := ctx.Value(createAttemptKey{}).(*createAttempt); a != nil && a.kind == cloud.TypeVolume && errors.Is(err, pve.ErrVolumeNotMade) {
 		a.dispatched = false
 	}
 }

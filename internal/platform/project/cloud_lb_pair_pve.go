@@ -234,9 +234,9 @@ func (h *Handler) lbBuildAppliance(ctx context.Context, u *user.User, proj *Proj
 	ap := &pveAppliance{
 		loadBalancerID: lb.ID,
 		node:           pin,
-		beforeBoot: func(ctx context.Context, ps *pve.Service, node string, vmid int) error {
+		beforeBoot: func(ctx context.Context, ps *pve.Service, node string, vmid int, uuid string) error {
 			app.ServerID, app.Node = strconv.Itoa(vmid), node
-			return h.lbPlugPairPublic(ctx, ps, es, proj, pn, lb, app, node, vmid)
+			return h.lbPlugPairPublic(ctx, ps, es, proj, pn, lb, app, node, vmid, uuid)
 		},
 	}
 	if _, err := h.pveBuildServer(ctx, u, proj, es, lbApplianceInput(es, lb), ap); err != nil {
@@ -464,7 +464,7 @@ func (h *Handler) lbDropHold(ctx context.Context, es *externalservice.ExternalSe
 // lbPlugPairPublic gives an appliance of a pair its public NIC before first boot: no address and no cloud-init
 // config of its own (keepalived adds the VIPs), the VIPs in its ip filter set, and net0 keeps the tenant network's
 // gateway for the appliance's own traffic.
-func (h *Handler) lbPlugPairPublic(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, pn *externalservice.PVEPublicNetwork, lb *loadBalancer, app *lbAppliance, node string, vmid int) error {
+func (h *Handler) lbPlugPairPublic(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, pn *externalservice.PVEPublicNetwork, lb *loadBalancer, app *lbAppliance, node string, vmid int, uuid string) error {
 	nic, err := lbPublicNIC(ctx, ps, proj.ID, pn, node, vmid)
 	if err != nil {
 		return err
@@ -481,14 +481,16 @@ func (h *Handler) lbPlugPairPublic(ctx context.Context, ps *pve.Service, es *ext
 	if app.PrivateIP == "" {
 		return fmt.Errorf("load balancer: vm %d has no address on its network", vmid)
 	}
-	if err := ps.SetIPFilterEntries(ctx, node, vmid, publicNIC, lb.VIPs); err != nil {
+	return ps.WhenFree(ctx, node, vmid, uuid, func() error {
+		if err := ps.SetIPFilterEntries(ctx, node, vmid, publicNIC, lb.VIPs); err != nil {
+			return err
+		}
+		up, err := ps.C.SetVMConfig(ctx, node, vmid, map[string]string{publicNIC: nic})
+		if err == nil {
+			err = ps.C.WaitTask(ctx, up)
+		}
 		return err
-	}
-	up, err := ps.C.SetVMConfig(ctx, node, vmid, map[string]string{publicNIC: nic})
-	if err == nil {
-		err = ps.C.WaitTask(ctx, up)
-	}
-	return err
+	})
 }
 
 // lbAbandon takes back a pair whose create failed: its VMs and its address. If that fails too, the row stays in

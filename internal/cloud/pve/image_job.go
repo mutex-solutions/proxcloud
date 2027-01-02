@@ -351,6 +351,10 @@ func (s *Service) ResumeImage(ctx context.Context, project string, st *ImageCrea
 			}
 			continue
 		}
+		if st.Step == "clone" && (vmLocked(err) || s.gaveWay(ctx, st.VMID, CloneOpts{Name: st.BuildName}, err)) {
+			// The source or the storage was busy, and no clone is there: as when Proxmox refuses it at once.
+			return errors.Join(ErrBuildBusy, err, resetTarget())
+		}
 		if st.Step == "clone" && err != nil {
 			return failure(err)
 		}

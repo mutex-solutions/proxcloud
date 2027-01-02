@@ -1022,9 +1022,7 @@ func (s *Service) waitStopped(ctx context.Context, vm *ClusterResource) error {
 			if cfg, err := s.C.GetVMConfig(rctx, vm.Node, vm.VMID); err != nil || s.mediaMayFailOver(rctx, vm, cfg) != nil || s.beforeGatewayStart(rctx, vm, cfg, false) != nil {
 				return conflictf("Could not safely restart this protected server")
 			}
-			if up, err := s.C.StartVM(rctx, vm.Node, vm.VMID); err == nil {
-				_ = s.C.WaitTask(rctx, up)
-			}
+			_, _ = s.startAndWait(rctx, vm)
 			return conflictf("Server %s did not stop in time, so nothing was changed. Try again", vm.Name)
 		case <-time.After(vmStopPoll):
 		}

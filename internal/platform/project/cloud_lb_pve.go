@@ -356,8 +356,8 @@ func (h *Handler) pveCreateLoadBalancer(w http.ResponseWriter, r *http.Request, 
 	}
 	appliance := &pveAppliance{
 		loadBalancerID: id,
-		beforeBoot: func(ctx context.Context, ps *pve.Service, node string, vmid int) error {
-			return h.lbPlugPublic(ctx, ps, es, proj, pn, lb, node, vmid)
+		beforeBoot: func(ctx context.Context, ps *pve.Service, node string, vmid int, uuid string) error {
+			return h.lbPlugPublic(ctx, ps, es, proj, pn, lb, node, vmid, uuid)
 		},
 	}
 	saved, berr := h.pveBuildServer(work, u, proj, es, map[string]any{
@@ -408,7 +408,7 @@ func (h *Handler) pveCreateLoadBalancer(w http.ResponseWriter, r *http.Request, 
 // lbPlugPublic gives the appliance its public NIC before first boot, so it needs no reboot, which a
 // server's public NIC does. Same rules as pvePublicNetworkAction: pinned before it is plugged, and the
 // public side takes the default route.
-func (h *Handler) lbPlugPublic(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, pn *externalservice.PVEPublicNetwork, lb *loadBalancer, node string, vmid int) error {
+func (h *Handler) lbPlugPublic(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, pn *externalservice.PVEPublicNetwork, lb *loadBalancer, node string, vmid int, uuid string) error {
 	nic, err := lbPublicNIC(ctx, ps, proj.ID, pn, node, vmid)
 	if err != nil {
 		return err
@@ -432,7 +432,7 @@ func (h *Handler) lbPlugPublic(ctx context.Context, ps *pve.Service, es *externa
 	if lb.PrivateIP == "" {
 		return fmt.Errorf("load balancer: vm %d has no address on its network", vmid)
 	}
-	return lbConfigurePublic(ctx, ps, pn, lb, node, vmid, ip, nic)
+	return lbConfigurePublic(ctx, ps, pn, lb, node, vmid, uuid, ip, nic)
 }
 
 func lbPublicNIC(ctx context.Context, ps *pve.Service, projectID string, pn *externalservice.PVEPublicNetwork, node string, vmid int) (string, error) {
@@ -446,18 +446,21 @@ func lbPublicNIC(ctx context.Context, ps *pve.Service, projectID string, pn *ext
 	return ps.NewNIC(ctx, projectID, node, vmid, "virtio,bridge="+pn.ID+",firewall=1")
 }
 
-func lbConfigurePublic(ctx context.Context, ps *pve.Service, pn *externalservice.PVEPublicNetwork, lb *loadBalancer, node string, vmid int, ip *PublicIP, nic string) error {
-	if err := ps.SetIPFilter(ctx, node, vmid, "net1", []string{ip.IP + "/32"}); err != nil {
+func lbConfigurePublic(ctx context.Context, ps *pve.Service, pn *externalservice.PVEPublicNetwork, lb *loadBalancer, node string, vmid int, uuid string, ip *PublicIP, nic string) error {
+	err := ps.WhenFree(ctx, node, vmid, uuid, func() error {
+		if err := ps.SetIPFilter(ctx, node, vmid, "net1", []string{ip.IP + "/32"}); err != nil {
+			return err
+		}
+		up, err := ps.C.SetVMConfig(ctx, node, vmid, map[string]string{
+			"net1":      nic,
+			"ipconfig1": "ip=" + ip.IP + "/" + strconv.Itoa(ip.Prefix) + ",gw=" + pn.Gateway,
+			"ipconfig0": "ip=" + lb.PrivateIP + "/" + strconv.Itoa(lb.PrivatePrefix),
+		})
+		if err == nil {
+			err = ps.C.WaitTask(ctx, up)
+		}
 		return err
-	}
-	up, err := ps.C.SetVMConfig(ctx, node, vmid, map[string]string{
-		"net1":      nic,
-		"ipconfig1": "ip=" + ip.IP + "/" + strconv.Itoa(ip.Prefix) + ",gw=" + pn.Gateway,
-		"ipconfig0": "ip=" + lb.PrivateIP + "/" + strconv.Itoa(lb.PrivatePrefix),
 	})
-	if err == nil {
-		err = ps.C.WaitTask(ctx, up)
-	}
 	if err != nil {
 		return err
 	}

@@ -236,7 +236,7 @@ func (s *Service) holderCurrentConfig(ctx context.Context, node string, id int) 
 		return nil, err
 	}
 	if current.Str("lock") != "" || merged.Str("lock") != "" {
-		return nil, errors.New("VM config still locked")
+		return nil, errConfigLocked
 	}
 	var pending []struct {
 		Key     string          `json:"key"`
@@ -403,6 +403,7 @@ var syncRefusal = regexp.MustCompile(`^(?:` + strings.Join([]string{
 	`node '[^']+' runs Proxmox VE .*, keeping the guest identity requires .*`,
 	// any of them
 	digestTexts,
+	`can't lock file '/var/lock/qemu-server/lock-\d+\.conf' - got timeout`,
 	`Configuration file '[^']+' does not exist`,
 	`storage '[^']+' (?:does not exist|is disabled|is not available on node '[^']+')`,
 	`cluster not ready - no quorum\?`,

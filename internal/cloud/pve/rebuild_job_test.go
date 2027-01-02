@@ -1,6 +1,7 @@
 package pve
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -59,6 +60,10 @@ type rebuildSite struct {
 	imageDisk    string
 	storageDefs  []StorageDef
 	cloneRefusal string
+	busy         map[string]int // so many times the VM's lock is not had for a change: at once, or in its task (busyInTask)
+	busyInTask   bool
+	busyText     string // what is said then ("" = busyLockFile, "595" = no connection to the node)
+	pollLost     int    // so many looks at a resize's task get no answer
 }
 
 const (
@@ -134,6 +139,20 @@ func (f *rebuildSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// change serves a write: its task ends at once, unless it is held or fails.
 	change := func(effect func()) {
 		name := f.name(r, p)
+		if f.busy[name] > 0 {
+			f.busy[name]--
+			text := cmp.Or(f.busyText, busyLockFile)
+			switch {
+			case f.busyInTask:
+				f.exits["busy"] = text
+				say("UPID:pve1:1:2:3:busy:101:u:")
+			case text == "595":
+				w.WriteHeader(595)
+			default:
+				dies(text)(w, r)
+			}
+			return
+		}
 		f.did = append(f.did, name)
 		switch {
 		case f.hold == name && f.release == nil:
@@ -194,6 +213,11 @@ func (f *rebuildSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		say(rows)
 	case strings.Contains(p, "/tasks/UPID"):
 		name := strings.ReplaceAll(strings.Split(p, ":")[5], "=", ":")
+		if name == "resize" && f.pollLost > 0 {
+			f.pollLost--
+			w.WriteHeader(595)
+			return
+		}
 		st := map[string]string{"status": "stopped", "exitstatus": "OK"}
 		if f.release != nil && name == f.hold {
 			st = map[string]string{"status": "running"}
@@ -1263,6 +1287,87 @@ func TestRebuildWaitsForTheCloneLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.settled(false)
+}
+
+// A rebuild sends a change again that did not get the lock of its VM: each is made once, in the same order.
+func TestRebuildWaitsForABusyVM(t *testing.T) {
+	quiet := newRebuildSite(t)
+	if _, err := runRebuild(t.Context(), quiet.service(), quiet.request()); err != nil {
+		t.Fatal(err)
+	}
+	type refusal struct {
+		text   string
+		inTask bool
+	}
+	for _, change := range quiet.did {
+		if strings.HasPrefix(change, "seed ") {
+			continue // the platform's own write
+		}
+		refusals := []refusal{{busyLockFile, false}, {busyLockFile, true}, {"595", false}}
+		if change == "resize" {
+			const storage = "can't lock file '/var/lock/pve-manager/pve-storage-store' - got timeout"
+			refusals = append(refusals, refusal{storage, false}, refusal{storage, true})
+		}
+		if change == "start" {
+			refusals = append(refusals, refusal{busyNoTask, false})
+		}
+		for _, no := range refusals {
+			t.Run(fmt.Sprintf("%s/%s/task=%t", change, no.text, no.inTask), func(t *testing.T) {
+				f := newRebuildSite(t)
+				f.busy, f.busyText, f.busyInTask = map[string]int{change: 2}, no.text, no.inTask
+				if _, err := runRebuild(t.Context(), f.service(), f.request()); err != nil {
+					t.Fatal(err, f.did)
+				}
+				if f.busy[change] != 0 || !slices.Equal(f.did, quiet.did) {
+					t.Fatalf("busy %d more times, did %v; want %v", f.busy[change], f.did, quiet.did)
+				}
+				f.settled(false)
+			})
+		}
+	}
+	// That task was taken on: it is looked at until it can be seen, and nothing is sent a second time meanwhile.
+	t.Run("the resize's task cannot be seen", func(t *testing.T) {
+		f := newRebuildSite(t)
+		f.pollLost = 3
+		if _, err := runRebuild(t.Context(), f.service(), f.request()); err != nil || f.pollLost != 0 || !slices.Equal(f.did, quiet.did) {
+			t.Fatalf("%v, %d looks left, did %v; want %v", err, f.pollLost, f.did, quiet.did)
+		}
+	})
+	// The node said that it began no task, and began it: the server runs, and is neither stopped nor started again.
+	t.Run("the refused start took place", func(t *testing.T) {
+		f := newRebuildSite(t)
+		f.busy, f.busyText = map[string]int{"start": 1}, busyNoTask
+		f.before = func(change string) {
+			if change == "start" {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				f.status, f.boots = "running", append(f.boots, siteNew+" new")
+			}
+		}
+		want := slices.DeleteFunc(slices.Clone(quiet.did), func(s string) bool { return s == "start" })
+		if _, err := runRebuild(t.Context(), f.service(), f.request()); err != nil || f.busy["start"] != 0 || !slices.Equal(f.did, want) {
+			t.Fatalf("%v, did %v; want %v", err, f.did, want)
+		}
+		f.settled(false)
+	})
+	t.Run("no start is ever begun", func(t *testing.T) {
+		const many = 1000
+		f := newRebuildSite(t)
+		f.busy, f.busyText = map[string]int{"start": many}, busyNoTask
+		st, err := runRebuild(t.Context(), f.service(), f.request())
+		if sent := many - f.busy["start"]; err == nil || st.Step != "done" || !strings.Contains(st.Fault, "did not start again") || sent != 2*(maxRebuildStarts+1) {
+			t.Fatalf("%+v, %v after %d starts", st, err, sent)
+		}
+		f.status = "running" // settled looks at the disks, the boot order and the seed
+		f.settled(true)
+	})
+	t.Run("for as long as it lasts", func(t *testing.T) {
+		f := newRebuildSite(t)
+		f.busy, f.busyInTask = map[string]int{"stop": 1 << 30}, true
+		if st, err := runRebuild(t.Context(), f.service(), f.request()); err == nil || st.Step == "done" || f.status != "running" || f.cfg.Str("scsi0") != siteOld+",size=8G" {
+			t.Fatalf("%+v, %v; want the job waiting and the server as it was", st, err)
+		}
+	})
 }
 
 // A rebuild's donor is cloned as a server is: a vmid another create took, or one a volume stands under, costs it a second
