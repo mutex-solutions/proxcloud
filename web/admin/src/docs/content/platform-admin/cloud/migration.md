@@ -33,7 +33,7 @@ Open a `ready` copy and choose **Go live**, or select up to 32 ready copies in t
 
 The picker checks for a static pool on the subnet that matches the repaired guest's address, prefix and gateway. The address must still be free. Without repair, the default subnet needs a static pool. Configure the assigned address in the guest yourself. A zone with DHCP does not qualify, even if the subnet has no DHCP range. After an upgrade, sync the network inventory if a network is missing.
 
-Clear **Start server** to hand over stopped. Choose **Go live**. Each copy has its own result. A conflict reloads the list: review the latest state and reason before trying again. After a refused start, or if Proxmox does not answer before the start, the copy returns to `ready` with the name, flavor and network fixed. Nothing is started later on its own. Choose **Go live** again or **Cancel**.
+Clear **Start server** to hand over stopped. Choose **Go live**. Each copy has its own result. A conflict reloads the list: review the latest state and reason before trying again. After a refused start, or if Proxmox does not answer before the start or the start request never reached the node, the copy returns to `ready` with the name, flavor and network fixed. Nothing is started later on its own. Choose **Go live** again or **Cancel**.
 
 The VM may already be running in `going-live`. Keep the original off. Server and disk charges start when the portal confirms handover, not while the VM waits in staging. Once `live`, manage the server in its project. To go back, first stop the new server and verify it is off. The original does not contain any writes made on the new server.
 

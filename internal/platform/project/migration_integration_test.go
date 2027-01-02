@@ -83,7 +83,7 @@ func (f *migrationFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return m
 	}
 	key := r.Method + " " + p
-	if key == "POST /nodes/n/qemu/101/config" {
+	if p == "/nodes/n/qemu/101/config" {
 		if m, err := f.h.Migration(r.Context(), f.id); err == nil {
 			key += " " + m.VM.Task.Action
 		}
@@ -1541,6 +1541,8 @@ func TestMigrationJob(t *testing.T) {
 		"GET /cluster/firewall/options",
 		"POST /nodes/n/qemu/101/config configure",
 		"GET /nodes/n/tasks/UPID:n:b:2:3:qmconfig:101:u:/status",
+		"GET /nodes/n/qemu/101/config start", // the start is recorded, not sent
+		"POST /nodes/n/qemu/101/status/start",
 	} {
 		t.Run("go live without an answer to "+key, func(t *testing.T) {
 			for _, cancel := range []bool{false, true} {
@@ -2632,7 +2634,7 @@ func TestMigrationJob(t *testing.T) {
 			bills(t, 0)
 		})
 	}
-	for _, scenario := range []string{"default start", "stopped", "dirty", "huge disk", "short upload", "timeout", "newer payload timeout", "internal link", "mixed sources", "slow link", "refused move", "refused start", "failed start", "compute disabled", "delayed start", "lost copy reply", "silent copy", "silent for too long", "silent cleanup", "silent after a short upload", "silent after cancel", "silent once at each step", "disk quota"} {
+	for _, scenario := range []string{"default start", "stopped", "dirty", "huge disk", "short upload", "timeout", "newer payload timeout", "internal link", "mixed sources", "slow link", "refused move", "refused start", "failed start", "compute disabled", "delayed start", "lost copy reply", "silent copy", "silent for too long", "silent cleanup", "silent after a short upload", "silent after cancel", "silent once at each step", "start not sent for too long", "disk quota"} {
 		t.Run("customer files "+scenario, func(t *testing.T) {
 			sql(t, `TRUNCATE "pvePublicIp", "pveMigration",durable_job,stop_after; DELETE FROM "cloudResource" WHERE doc->>'type'!='NETWORK'`)
 			h = newHandler(t)
@@ -2974,6 +2976,18 @@ func TestMigrationJob(t *testing.T) {
 				advance(t, "going-live")
 				f.silent["GET /cluster/firewall/options"]++
 				f.silent["GET /cluster/sdn/vnets"]++
+				f.silent["GET /nodes/n/qemu/101/config start"]++
+				f.silent["POST /nodes/n/qemu/101/status/start"]++
+			case "start not sent for too long":
+				advance(t, "going-live")
+				f.silent = map[string]int{"POST /nodes/n/qemu/101/status/start": 1}
+				for f.silent["POST /nodes/n/qemu/101/status/start"] != 0 {
+					if err := step(t); err != nil || m.State != "going-live" {
+						t.Fatal(m, err)
+					}
+				}
+				m.CreatedAt = time.Now().Add(-20 * time.Hour)
+				age(t)
 			case "refused start":
 				f.refuseStart = true
 			case "failed start":
