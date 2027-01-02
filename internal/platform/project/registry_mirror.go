@@ -424,8 +424,8 @@ func (h *Handler) dropCachedTag(ctx context.Context, es *externalservice.Externa
 	return h.removeMirrorTag(ctx, es.ID, repo, tag, reg, time.Now().UTC())
 }
 
-// Stop issuing passes first. A previously issued pass may still publish a
-// tag for five minutes, so keep the name reserved until the final sweep.
+// Stop issuing passes first. A push that began with an earlier pass may still
+// publish a tag within registryDrain, so keep the name reserved until the final sweep.
 func (h *Handler) registryMirrorDelete(w http.ResponseWriter, r *http.Request) {
 	u, p, es, ok := h.projectRegistry(w, r, rbac.ProjectCloudResourceManage)
 	if !ok {

@@ -66,6 +66,9 @@ type Project struct {
 	// that is being deleted why its data there is not gone yet. It stays on the stored doc; MarshalJSON leaves it out of
 	// API answers to members.
 	ProvisionFailures map[string]ProvisionFailure `json:"provisionFailures,omitempty"`
+	// RegistryEmptied holds, per container registry, the last repository that the running deletion is done with: the next
+	// sweep goes on behind it. Internal.
+	RegistryEmptied map[string]string `json:"registryEmptied,omitempty"`
 	// Quota is the admin-managed per-project quota config (stored JSON; enforced at the
 	// ProxCloud cloud gate, never pushed to the provider). Shape: {"gpu": {"<model>": n, "*": n}}.
 	Quota map[string]any `json:"quota,omitempty"`

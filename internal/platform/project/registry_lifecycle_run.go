@@ -417,7 +417,9 @@ func (o *ociRegistry) removeLifecycleTag(ctx context.Context, repo string, line 
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+o.pass)
+	if err := o.authorize(req); err != nil {
+		return "", err
+	}
 	req.Header.Set("Accept", manifestAccept)
 	req.Header.Set("If-Match", line.Digest)
 	req.Header.Set("Seen", seen)

@@ -227,7 +227,7 @@ func (j *DeletionJob) deleteProject(ctx context.Context, p *Project) bool {
 		switch {
 		case deletionWaits(err): // also after an incomplete attempt: its step stays for the next one that fails
 			j.log.Info("project deletion: waits for the next sweep", "id", p.ID, "reason", err)
-		case errors.As(err, &incomplete), p.DeletionRetry != nil:
+		case errors.As(err, &incomplete), isHeld(err), p.DeletionRetry != nil:
 			j.recordIncomplete(ctx, p, incomplete, err)
 		default:
 			j.log.Error("project deletion: cascade cloud delete failed, retrying on the next sweep", "id", p.ID, "err", err)

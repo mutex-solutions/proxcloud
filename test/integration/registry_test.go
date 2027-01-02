@@ -56,9 +56,10 @@ type siteRegistry struct {
 
 	mu       sync.Mutex
 	down     bool
-	usage    string                    // the answer of /usage; "" = 503, nothing measured yet
-	before   func(method, path string) // runs ahead of a request of the portal
-	activity string                    // empty: the front before activity reporting
+	usage    string                         // the answer of /usage; "" = 503, nothing measured yet
+	before   func(method, path string)      // runs ahead of a request of the portal
+	refuse   func(method, path string) bool // the registry answers 503 to such a request
+	activity string                         // empty: the front before activity reporting
 	ack      string
 	front    http.Handler // the real front when set
 }
@@ -78,7 +79,7 @@ func newSiteRegistryOn(t *testing.T, storage string) *siteRegistry {
 
 func (s *siteRegistry) RoundTrip(r *http.Request) (*http.Response, error) {
 	s.mu.Lock()
-	down, usage, before := s.down, s.usage, s.before
+	down, usage, before, refuse := s.down, s.usage, s.before, s.refuse
 	s.mu.Unlock()
 	if down {
 		return nil, errors.New("connection refused")
@@ -132,6 +133,9 @@ func (s *siteRegistry) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	if before != nil {
 		before(r.Method, r.URL.Path)
+	}
+	if refuse != nil && refuse(r.Method, r.URL.Path) {
+		return answer(http.StatusServiceUnavailable, "")
 	}
 	r = r.Clone(r.Context())
 	if action == "delete" && (r.Header.Get("Seen") != "" || r.Header.Get("If-Match") != "" || r.Header.Get("If-Untagged") != "") {
@@ -1138,10 +1142,14 @@ func TestTeardownRemovesTheRegistrysImages(t *testing.T) {
 		t.Errorf("a failure beside the wait: %d, %v, %s", n, err, logged.String())
 	}
 	attach(attached.Services)
-	late, _, _ := s.image("pa/late", "v1", "late")
-	if _, err := s.db.C("project").SetByID(ctx, "pa", pgdoc.M{"billingStoppedAt": time.Now().Add(-registry.PassLifetime - 2*time.Minute)}, nil); err != nil {
-		t.Fatal(err)
+	// The last pass is over, but the front may still hand on a manifest that came with it.
+	s.deleting(registry.PassLifetime + 2*registry.WritePhaseTimeout)
+	if err := s.h.TeardownProject(ctx, "pa"); err == nil || !strings.Contains(err.Error(), "a push from before") {
+		t.Fatalf("a deletion while a manifest may still be on its way: %v", err)
 	}
+	status(project.StatusDeleteInProgress)
+	late, _, _ := s.image("pa/late", "v1", "late")
+	s.deleting(time.Hour)
 	if err := s.h.TeardownProject(ctx, "pa"); err != nil {
 		t.Fatal(err)
 	}

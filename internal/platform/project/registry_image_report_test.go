@@ -44,7 +44,7 @@ func TestRegistryImageReportLookup(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			o := &ociRegistry{base: "https://registry.invalid", pass: "fixture", http: &http.Client{Transport: reportRoundTrip(func(r *http.Request) (*http.Response, error) {
+			o := &ociRegistry{base: "https://registry.invalid", pass: func() (string, error) { return "fixture", nil }, http: &http.Client{Transport: reportRoundTrip(func(r *http.Request) (*http.Response, error) {
 				calls++
 				q := r.URL.Query()
 				if r.Method != http.MethodGet || r.URL.Host != "registry.invalid" || r.URL.Path != registry.ImageReportPath || r.Body != nil ||

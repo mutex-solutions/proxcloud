@@ -27,6 +27,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaascred"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/syncjob"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -366,10 +367,11 @@ func TestBillsEndWithWhatWasRemoved(t *testing.T) {
 			}
 			// What waits for the registry: the rest of a tag's delete, and the tag that kept a forgotten deployment's image.
 			mustInsert(t, s.db, "registry_cleanups", pgdoc.M{"_id": "reg/pa/app@sha256:1", "projectId": "pa", "serviceId": "reg", "repository": "pa/app", "digests": []string{"sha256:1"}})
+			mustInsert(t, s.db, registry.TeardownCleanups, pgdoc.M{"_id": "reg/pa/app@sha256:2", "projectId": "pa", "serviceId": "reg", "repository": "pa/app", "digests": []string{"sha256:2"}})
 			mustInsert(t, s.db, "function_deployments", pgdoc.M{"_id": "dep-1", "projectId": "pa", "functionId": "fn-1", "registryId": "reg", "unpin": true, "image": regHost + "/pa/app@sha256:1"})
 			waits := func(what string, want int64) {
 				t.Helper()
-				for _, col := range []string{"registry_cleanups", "function_deployments"} {
+				for _, col := range []string{"registry_cleanups", registry.TeardownCleanups, "function_deployments"} {
 					if n, err := s.db.C(col).Count(ctx, pgdoc.M{}); err != nil || n != want {
 						t.Errorf("%s: %d in %s (%v), want %d", what, n, col, err, want)
 					}
