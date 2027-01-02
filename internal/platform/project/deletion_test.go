@@ -504,7 +504,21 @@ func TestTeardownTellsAPendingReleaseFromAFailedOne(t *testing.T) {
 	if err := h.TeardownProject(ctx, "p"); err == nil || deletionWaits(err) || !strings.Contains(err.Error(), "failed or could not be read") {
 		t.Fatalf("a management cluster that does not answer: %v", err)
 	}
+	// The operator reads the reason at the project, until a pass has none.
+	shown := func() string {
+		p, err := h.svc.repo.FindByID(ctx, "p")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.ProvisionFailures["k8s"].Message
+	}
+	if why := shown(); !strings.Contains(why, "unreachable") {
+		t.Fatalf("the project shows %q", why)
+	}
 	kube.listErr = nil
+	if err := h.TeardownProject(ctx, "p"); !deletionWaits(err) || shown() != "" {
+		t.Fatalf("it answers again: %v, the project shows %q", err, shown())
+	}
 	if _, err := db.C("cloudResource").InsertOne(ctx, pgdoc.M{"_id": "row", "projectId": "p", "serviceId": "k8s", "externalId": "cluster", "type": cloud.TypeKubernetesCluster}); err != nil {
 		t.Fatal(err)
 	}

@@ -1096,7 +1096,7 @@ func run() error {
 		WithLoadBalancers(projectH.ReconcileLoadBalancers).
 		WithWorkerFirewalls(projectH.ReconcileWorkerFirewalls).
 		WithCSIVolumes(func(region, projectID string, es *externalservice.ExternalService) providers.Provider {
-			return &csigw.VolumeRows{Reg: csiStore, ServiceID: es.ID, Project: projectID, Region: region, GW: gwPVE,
+			return &csigw.VolumeRows{Reg: csiStore, ServiceID: es.ID, Project: projectID, Region: region, GW: gwPVE, Portal: gwPortal,
 				ProfileOf: es.PVEVolumeProfileFunc()}
 		}).
 		WithSandboxFactory(sandboxServiceFor).

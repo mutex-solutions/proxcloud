@@ -628,6 +628,8 @@ It needs root SSH to another member that is online, in the inventory group `pve`
    it refuses a machine that has a disk `vm-9999-pvc-…` on the node's own storage, because that is the volume of a cluster and
    not the machine's own. These are workers with volumes, and machines of the [managed platform](managed-services.md) with databases,
    etcd or object storage. Such volumes stay behind and are lost with the node:
+   - Once the node is no member any more, the next sync ends the bill of the customers' volumes among them
+     ([more](managed-k8s.md#9-how-a-cluster-lands-on-proxmox), "A node or a store that was removed").
    - Make sure first that nothing has its only copy there. A database of three instances goes on with the other two, but the
      lost one does not come back by itself: its volume was on that node. A database of one instance comes back from its backup only, so
      take a new backup and check it. The same holds for any other service with one copy.

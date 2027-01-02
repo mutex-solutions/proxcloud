@@ -413,6 +413,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 			continue
 		}
 		pending, ferr := ks.FinalizeOrphans(ctx, p.ID)
+		h.noteNotDeleted(ctx, p, svcID, ferr)
 		pending = max(pending, kamajiBusy[svcID])
 		kamajiPending += pending
 		if ferr != nil {

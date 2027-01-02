@@ -144,6 +144,11 @@ func registeredInfrastructure(ks *kamaji.Service, repo *cloud.Repo, ips *PublicI
 			}
 			return ps.VerifyClusterWorkersGone(ctx, a.ProjectID, a.ClusterID, a.Pool)
 		}
+		// The caller has listed the cluster's Machines and found none (kamaji's clusterGone).
+		if err := guard(); err != nil {
+			return err
+		}
+		ps.RemoveLostClones(ctx, a.ProjectID, a.ClusterID)
 		if err := verifyWorkers(); err != nil {
 			return err
 		}

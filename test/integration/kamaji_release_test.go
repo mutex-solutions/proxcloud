@@ -196,6 +196,8 @@ func TestKubernetesDeleteReleasesTheTokenWithoutASync(t *testing.T) {
 	var mu sync.Mutex
 	var revoked []string
 	workerLeft := false
+	// A clone of a worker whose answer was lost: no Machine has it, and it goes with the release, not before.
+	lostClone, clonesDestroyed := `,{"type":"qemu","vmid":126,"node":"pve1","name":"pc-c-a-workers-pve1-lost1","pool":"pc-p1","status":"stopped"}`, 0
 	acl := clusterACL("pc-c-a", "pc-c-ab") // pc-c-ab: another cluster's token, whose name starts with this one's
 	rowsBefore := len(acl.rows)
 	proxmox := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -212,7 +214,17 @@ func TestKubernetesDeleteReleasesTheTokenWithoutASync(t *testing.T) {
 		case r.Method == http.MethodGet && path == "/cluster/resources" && workerLeft:
 			fmt.Fprint(w, `{"data":[{"type":"qemu","vmid":124,"node":"pve1","name":"pc-c-a-workers-pve1-x7k2p","pool":"pc-p1","status":"running"}]}`)
 		case r.Method == http.MethodGet && path == "/cluster/resources":
-			fmt.Fprint(w, `{"data":[{"type":"qemu","vmid":125,"node":"pve1","name":"web","pool":"pc-p1","status":"running"}]}`)
+			fmt.Fprint(w, `{"data":[{"type":"qemu","vmid":125,"node":"pve1","name":"web","pool":"pc-p1","status":"running"}`+lostClone+`]}`)
+		case r.Method == http.MethodGet && path == "/nodes/pve1/qemu/126/config":
+			fmt.Fprint(w, `{"data":{"name":"pc-c-a-workers-pve1-lost1","tags":"proxcloud;pc-k8s;pc-k8s-1-33","boot":"order=scsi0","scsi0":"local-zfs:vm-126-disk-0,size=20G"}}`)
+		case r.Method == http.MethodGet && path == "/nodes/pve1/tasks":
+			fmt.Fprint(w, `{"data":[]}`)
+		case r.Method == http.MethodDelete && path == "/nodes/pve1/qemu/126":
+			lostClone = ""
+			clonesDestroyed++
+			fmt.Fprint(w, `{"data":"UPID:pve1:0:0:0:qmdestroy:126:u:"}`)
+		case r.Method == http.MethodGet && strings.HasPrefix(path, "/nodes/pve1/tasks/UPID:"):
+			fmt.Fprint(w, `{"data":{"status":"stopped","exitstatus":"OK"}}`)
 		case r.Method == http.MethodGet && path == "/cluster/firewall/groups": // the release looks for the workers' security group
 			fmt.Fprint(w, `{"data":[]}`)
 		case r.Method == http.MethodGet && path == "/access/users/csi@pve/token": // no token of this cluster: no delete for one
@@ -357,6 +369,11 @@ func TestKubernetesDeleteReleasesTheTokenWithoutASync(t *testing.T) {
 	kube.down = false
 	kube.mu.Unlock()
 
+	mu.Lock()
+	if clonesDestroyed != 0 {
+		t.Fatal("the lost clone went before the cluster was known to be gone")
+	}
+	mu.Unlock()
 	// The cascade is over: the token goes, with no provider sync and inside the marker's 30 minutes.
 	if state, code := look("pc-c-a"); state != "succeeded" || code != "" {
 		t.Fatalf("cascade finished: %s %s", state, code)
@@ -364,6 +381,9 @@ func TestKubernetesDeleteReleasesTheTokenWithoutASync(t *testing.T) {
 	mu.Lock()
 	if len(revoked) != 1 || !strings.HasSuffix(revoked[0], "/access/users/capmox@pve/token/pc-c-a") {
 		t.Fatalf("revoked = %v, want the cluster's token alone: csi@pve lists no token of this cluster, so no delete is sent for one", revoked)
+	}
+	if clonesDestroyed != 1 {
+		t.Fatalf("the lost clone was destroyed %d times", clonesDestroyed)
 	}
 	// The token's six rows went before the token did: none is left as a dead line of user.cfg, and no other row went.
 	if acl.of("capmox@pve!pc-c-a") != 0 || acl.of("capmox@pve!pc-c-ab") != 6 || len(acl.rows) != rowsBefore-6 {

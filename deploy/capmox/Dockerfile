@@ -2,7 +2,8 @@
 # the upstream source of its release tag with go-proxmox v0.12.0 (upstream pull request #978, two commits), a check
 # of the VM's identity before it is deleted, another try for a clone that found its storage locked, a disk that an earlier clone
 # left there or its VM number taken, an end for the deletion of a machine whose VM number went to a VM that the cluster's
-# token cannot read, and cards of a Proxmox PCI mapping for a machine that asks for them.
+# token cannot read, cards of a Proxmox PCI mapping for a machine that asks for them, and the delete of a VM that moved to
+# another Proxmox node.
 # Built, scanned, published and attested only by .github/workflows/capmox.yml, on a proxcloud-capmox-v* tag.
 #
 # Why: the v0.9.2 release links go-proxmox v0.8.2, whose Cluster.CheckID reads a taken VM ID only from the message
@@ -69,6 +70,11 @@
 #   capmox-v0.9.2-local-control-plane.patch source for pc.6: a kubeadm control plane may name three local templates.
 #                                           The provider reserves a distinct host per machine of the same template
 #                                           generation and clones only on that host. No cross-node clone or migration.
+#   capmox-v0.9.2-delete-moved.patch        ours, from v0.9.2-pc.7: vmservice.DeleteVM and its tests. A VM that changed its
+#                                           Proxmox node while its Machine was being deleted counted as gone, because the old
+#                                           node answers "does not exist", and kept running without a Machine. The patch asks
+#                                           the cluster which node has the VM ID and deletes the machine's own VM there. The
+#                                           cases are in the head of the patch.
 # -mod=readonly makes the build fail instead of editing go.mod or go.sum, so every module download is verified against
 # the go.sum lines of upstream and of the patches. GitHub generates the source archive on request (the release has no
 # source asset): if its bytes ever change, the build fails on the sha256 and the pin is recomputed from the tag's
@@ -85,7 +91,7 @@ ENV CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local GOWORK=off GOFLAGS="
 
 ADD --checksum=sha256:2cd6493a1f5c4eb17c50b203546bde60e72e3ecc6790697a1cbfeec4dccab006 \
     https://github.com/ionos-cloud/cluster-api-provider-proxmox/archive/refs/tags/v0.9.2.tar.gz /src/capmox.tar.gz
-COPY patches/capmox-v0.9.2-go-proxmox-v0.12.0.patch patches/capmox-v0.9.2-modules.patch patches/capmox-v0.9.2-delete-identity.patch patches/capmox-v0.9.2-clone-retry.patch patches/capmox-v0.9.2-delete-outside-pool.patch patches/capmox-v0.9.2-clone-left-disk.patch patches/capmox-v0.9.2-hostpci.patch patches/capmox-v0.9.2-local-control-plane.patch /src/
+COPY patches/capmox-v0.9.2-go-proxmox-v0.12.0.patch patches/capmox-v0.9.2-modules.patch patches/capmox-v0.9.2-delete-identity.patch patches/capmox-v0.9.2-clone-retry.patch patches/capmox-v0.9.2-delete-outside-pool.patch patches/capmox-v0.9.2-clone-left-disk.patch patches/capmox-v0.9.2-hostpci.patch patches/capmox-v0.9.2-local-control-plane.patch patches/capmox-v0.9.2-delete-moved.patch /src/
 # The package and the flags are upstream's (Dockerfile of the tag: go build -o manager cmd/main.go, no -X); the tests
 # are those of the packages the patches touch, the upstream regression test for both messages among them. Of the controller's
 # only ours run: upstream's need an API server.
@@ -98,12 +104,13 @@ RUN set -eu; cd /src; \
     echo "814f3658bf42267e3fb4e5a4f200283cb0dea91876beaf4da92765ef5a3ec166  capmox-v0.9.2-clone-left-disk.patch" | sha256sum -c -; \
     echo "278b7a27d6728a8b80f3377e467ab4f719b687751f5c93f10273218322f26988  capmox-v0.9.2-hostpci.patch" | sha256sum -c -; \
     echo "ec350b331263abbbfac6ca846d6a92209c3c3b76fe623079446e80909edc15c8  capmox-v0.9.2-local-control-plane.patch" | sha256sum -c -; \
+    echo "2cf9fba9d4d293bef1592faea49aef5a16108460028a9bb214968bcac7e6807c  capmox-v0.9.2-delete-moved.patch" | sha256sum -c -; \
     mkdir capmox; cd capmox; tar -xzf ../capmox.tar.gz --strip-components=1; \
     git apply ../capmox-v0.9.2-go-proxmox-v0.12.0.patch; git apply ../capmox-v0.9.2-modules.patch; \
     git apply ../capmox-v0.9.2-delete-identity.patch; git apply ../capmox-v0.9.2-clone-retry.patch; \
     git apply ../capmox-v0.9.2-delete-outside-pool.patch; git apply ../capmox-v0.9.2-clone-left-disk.patch; \
     git apply ../capmox-v0.9.2-hostpci.patch; \
-    git apply ../capmox-v0.9.2-local-control-plane.patch; \
+    git apply ../capmox-v0.9.2-local-control-plane.patch; git apply ../capmox-v0.9.2-delete-moved.patch; \
     go test ./pkg/cloudinit/...; \
     go test ./internal/inject/... ./internal/service/... ./pkg/proxmox/... ./pkg/scope/...; \
     go test -run '^(TestRefusedClone_IsAskedForLessAndLess|TestMoreThanClonesChanged)$' ./internal/controller; \
@@ -124,6 +131,6 @@ ENTRYPOINT ["/manager"]
 
 ARG REVISION=unknown
 LABEL org.opencontainers.image.source="https://github.com/mutex-solutions/proxcloud" \
-      org.opencontainers.image.description="ProxCloud CAPMOX: cluster-api-provider-proxmox v0.9.2 built from source with go-proxmox v0.12.0 (upstream pull request 978), deletes only the machine's own VM, clones again when the storage was locked or has a disk that an earlier clone left or the VM number was taken, ends a deletion whose VM is no longer in the machine's pool, attaches cards of a PCI mapping" \
-      org.opencontainers.image.version="v0.9.2-pc.6" \
+      org.opencontainers.image.description="ProxCloud CAPMOX: cluster-api-provider-proxmox v0.9.2 built from source with go-proxmox v0.12.0 (upstream pull request 978), deletes only the machine's own VM, clones again when the storage was locked or has a disk that an earlier clone left or the VM number was taken, ends a deletion whose VM is no longer in the machine's pool, attaches cards of a PCI mapping, deletes a VM that moved on its new node" \
+      org.opencontainers.image.version="v0.9.2-pc.7" \
       org.opencontainers.image.revision="$REVISION"
