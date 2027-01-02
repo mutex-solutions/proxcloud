@@ -216,8 +216,10 @@ The shape is documented in the header of `proxmox.go`:
 ```
 
 `blockedCidrs`, `sandboxCidrs` and `peerBlockedCidrs` must be arrays of IP addresses or CIDR strings,
-even for a single entry. Sandbox entries must be IPv4. A bare address blocks just that host. Use `[]` for
-an empty list. **Platform setup → Network** and the provider's `configNotes` report malformed stored lists.
+even for a single entry. Sandbox entries must be IPv4. A bare address blocks just that host. Tenant isolation
+rules and the internet sets for apps and sandbox workers use only IPv4 entries. URL imports still check
+both address families. Use `[]` for an empty list. **Platform setup → Network** and the provider's `configNotes`
+report malformed stored lists.
 Correct local entries under **Networks tenants must not reach** and save, then sync the provider.
 Only the [peer fence](#several-proxmox-clusters) operation can change `peerBlockedCidrs`.
 
@@ -1592,6 +1594,11 @@ the setting is on.
 can make no new networks of this kind. Those that exist go on and can be used and deleted, so leave the node rules in place.
 Only the box changes the setting: the network JSON further down the page does not show it, and a save there keeps it. A save
 from a page that was opened before somebody else changed the setting is refused: reload the page.
+
+**Before you go back to v0.19.1**, leave the node rules in place and tell customers not to attach or detach
+public addresses on their gateways. Existing gateways can keep running, but v0.19.1 treats them as ordinary
+servers. Attaching a public address can restrict the private card's filter and block forwarded traffic.
+After returning to v0.20, stop and start each changed gateway through the portal to restore the `net0` filter.
 
 **Remove the rules** only when no such network is left on the cluster. First switch the box off and save, and wait until
 networks that are being created or deleted are finished. Then run this as root on one node. It also counts a network whose

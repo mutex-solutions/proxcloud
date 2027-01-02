@@ -659,8 +659,33 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 		case cr != nil:
 			cr.ServiceID = es.ID
 			return h.finishServerJob(ctx, jobs, j, &b, row, cr, es, proj)
-		case b.Plan.Req.Install != nil && b.VMID != 0:
-			return retry("media_build_unsettled", media.ErrState)
+		case b.VMID != 0:
+			// The destroy may have finished after the previous run stopped waiting. A replacement
+			// clone could get both the same number and the same row, so settle the old address first.
+			if h.publicIPs != nil && b.Plan.Pool != nil {
+				allocs, readErr := h.publicIPs.ForRow(ctx, b.ProjectID, b.RowID)
+				if readErr != nil {
+					return retry("store_unavailable", readErr)
+				}
+				// Check the lease after reading: a new worker may have allocated for its clone by now.
+				if err := jobs.Checkpoint(ctx, j, nil); err != nil {
+					return err
+				}
+				for _, a := range allocs {
+					if a.ServiceID != b.ServiceID {
+						continue
+					}
+					if err = h.publicIPs.releaseLostBuildIP(ctx, ps, a, b.VMID, b.vmUUID()); err != nil {
+						break
+					}
+				}
+			}
+			if b.Plan.Req.Install != nil {
+				return retry("media_build_unsettled", cmp.Or(err, media.ErrState))
+			}
+			if err != nil {
+				return retry("resume_failed", err)
+			}
 		}
 		b.VMID = 0
 	}

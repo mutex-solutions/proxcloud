@@ -29,7 +29,7 @@ import (
 func TestCustomerGatewayServerCreate(t *testing.T) {
 	ctx := t.Context()
 	const vnet, guestDNS = "xfw12345", "203.0.113.53"
-	db, jobs, fake, h, url := newServerJobISO(t, 2)
+	db, jobs, fake, h, url := newServerJobISO(t, 4)
 	config := pgdoc.M{
 		"config.media":    pgdoc.M{"storage": "media", "offered": true},
 		"config.network":  pgdoc.M{"customerGateway": true, "publicNetworks": []any{pgdoc.M{"id": "vmbr1", "cidr": "198.51.100.0/24", "gateway": "198.51.100.1", "ranges": []string{"198.51.100.10-198.51.100.10"}}}},
@@ -364,9 +364,7 @@ func TestCustomerGatewayServerCreate(t *testing.T) {
 	})
 
 	// The number of the gateway went to another server: the row of the old one changes no group of it.
-	uuid := ""
 	fake.set(func(f *buildFake) {
-		uuid, _ = f.vms[id].config["smbios1"].(string)
 		f.vms[id].config["smbios1"] = "uuid=00000000-0000-4000-8000-00000000dead"
 		clear(writeSteps)
 	})
@@ -381,10 +379,12 @@ func TestCustomerGatewayServerCreate(t *testing.T) {
 		if len(writeSteps[id]) != 0 {
 			t.Errorf("group writes on a reused number: %v", writeSteps[id])
 		}
-		f.vms[id].config["smbios1"] = uuid
+		f.vms[id].config["smbios1"] = "uuid=" + f.vms[id].uuid
+		// Proxmox fills in the MACs on create and attach. Inventory checks both cards.
+		f.vms[id].config["net0"] = "virtio=BC:24:11:00:00:01,bridge=" + vnet + ",firewall=1"
+		f.vms[id].config["net1"] = "virtio=BC:24:11:00:00:02,bridge=vmbr1,firewall=1"
 	})
 
-	// A queued create must still honor suspension before it can create a VM.
 	const pausedNet = "xfw24680"
 	if _, err := h.cloud.Insert(ctx, &cloud.CloudResource{ServiceID: es.ID, Type: cloud.TypeNetwork, ProjectID: proj.ID, ExternalID: pausedNet,
 		Data: map[string]any{"network": map[string]any{"vnet": pausedNet}}}); err != nil {
@@ -394,6 +394,41 @@ func TestCustomerGatewayServerCreate(t *testing.T) {
 		f.reads["/api2/json/cluster/sdn/vnets/"+pausedNet+"/subnets"] = []pve.SDNSubnet{{CIDR: "192.0.2.128/25"}}
 	})
 	data["networkIds"] = []any{pausedNet}
+	// The first process stopped after the destroy but before returning the gateway address.
+	// The number is either free or already taken by the gateway on the first network.
+	for _, vmid := range []int{699, id} {
+		row := queue(h)
+		name := pve.NewBuildName()
+		if ok, err := h.serverBuilds.SetByID(ctx, row.ExternalID, pgdoc.M{"buildName": name, "vmid": vmid, "uuidBuild": name,
+			"uuid": "00000000-0000-4000-8000-000000000699", "started": time.Now().UTC()}, nil); err != nil || !ok {
+			t.Fatalf("record build: %v %v", ok, err)
+		}
+		pool := GatewayPool(pausedNet, "192.0.2.128/25")
+		if _, err := h.publicIPs.Allocate(allocateFor(ctx, row.ID), es.ID, proj.ID, strconv.Itoa(vmid), privateNIC, *pool); err != nil {
+			t.Fatal(err)
+		}
+		job := claim(jobs2)
+		stale := *job
+		stale.Epoch--
+		if err := h.runServerJob(ctx, jobs, &stale); !errors.Is(err, durablejobs.ErrLeaseLost) {
+			t.Fatalf("stale job: %v", err)
+		}
+		if left, err := h.publicIPs.ForRow(ctx, proj.ID, row.ID); err != nil || len(left) != 1 {
+			t.Fatalf("stale job changed the address: %v %v", left, err)
+		}
+		job.Attempts = job.MaxAttempts
+		if err := h2.runServerJob(ctx, jobs2, job); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := h.cloud.FindByID(ctx, row.ID); err != nil || got == nil || got.Data["createFailure"] != "media_build_unsettled" {
+			t.Fatalf("unsettled build: %v %v", got, err)
+		}
+		if left, err := h.publicIPs.ForRow(ctx, proj.ID, row.ID); err != nil || len(left) != 0 || len(leases()) != 1 {
+			t.Fatalf("after build %d: held %v, other gateway %v, err %v", vmid, left, leases(), err)
+		}
+	}
+
+	// A new gateway can be ordered, but must still honor suspension before it can create a VM.
 	row := queue(h)
 	if _, err := db.C("project").SetByID(ctx, proj.ID, pgdoc.M{"status": StatusDisabled}, nil); err != nil {
 		t.Fatal(err)

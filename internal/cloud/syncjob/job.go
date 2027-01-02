@@ -982,6 +982,9 @@ func (j *Job) removeStaleBuilds(ctx context.Context, ps *pve.Service, p *project
 			j.audit.LogAsync(ev)
 		}
 	})
+	if j.ipInventory != nil && j.cloud != nil {
+		err = errors.Join(err, j.ipInventory.ReleaseLostBuildIPs(ctx, ps, j.cloud, es.ID, p.ID))
+	}
 	if err != nil {
 		j.log.Warn("syncjob: remove unfinished servers, retrying on the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
 	}

@@ -298,8 +298,12 @@ func (w *appWork) stepError(ctx context.Context, err error, phase appPhase) erro
 		return w.end(ctx, conflict.Error())
 	}
 	code := "app_step_retry"
-	if errors.Is(err, errAppFirewall) {
+	// Provider and guest errors can contain secrets. Log a fixed reason, not their text.
+	switch {
+	case errors.Is(err, errAppFirewall):
 		code = "app_firewall_wait"
+	case errors.Is(err, pve.ErrAppNetworks):
+		code = "app_invalid_blocked_networks"
 	}
 	slog.Warn("app step will retry", "app", w.app.ID, "phase", w.app.Step, "reason", code)
 	return w.pause(ctx, 30*time.Second, code)

@@ -65,15 +65,18 @@ func (s *Service) AppDeny(ctx context.Context, blocked []string, pool string) ([
 	return slices.Concat(mgmt, hosts, blocked, []string{pool}), nil
 }
 
+// ErrAppNetworks identifies a bad deny list without logging the provider's input.
+var ErrAppNetworks = errors.New("pve app: invalid blocked networks")
+
 // appInternet is the IP set of the internet without deny: its name, which carries a hash of its content, and its
 // entries, the exceptions first.
 func appInternet(deny []string) (name string, entries []IPSet, err error) {
 	if len(deny) == 0 {
 		return "", nil, errors.New("pve app: the networks an app's server may not reach are not given")
 	}
-	nets, err := toCIDRs(slices.Concat(sandboxPrivate, deny))
+	nets, err := toCIDRs(IsolationBlocked(sandboxPrivate, deny))
 	if err != nil {
-		return "", nil, fmt.Errorf("pve app: the networks an app's server may not reach: %w", err)
+		return "", nil, fmt.Errorf("%w: %w", ErrAppNetworks, err)
 	}
 	for _, n := range nets {
 		entries = append(entries, IPSet{CIDR: pveCIDR(n), NoMatch: 1})

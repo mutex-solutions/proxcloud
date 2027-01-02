@@ -4,11 +4,71 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strconv"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
+
+// releaseLostBuildIP is for a build whose destroy we did not see finish. A different VM can already
+// hold the number, so release only the private allocation read before the absence check, never by VMID alone.
+func (r *PublicIPRepo) releaseLostBuildIP(ctx context.Context, ps *pve.Service, a PublicIP, vmid int, uuid string) error {
+	if a.NIC != privateNIC || a.RowID == "" || a.CreatedAt == nil || vmid <= 0 || a.ServerID != strconv.Itoa(vmid) {
+		return nil
+	}
+	vms, err := ps.C.ClusterResources(ctx, "vm")
+	if err != nil {
+		return err
+	}
+	if err := ps.VMGone(ctx, vms, vmid, uuid); err != nil {
+		return err
+	}
+	return r.release(ctx, pgdoc.M{"_id": a.ID, "projectId": a.ProjectID, "serviceId": a.ServiceID, "rowId": a.RowID,
+		"serverId": a.ServerID, "nic": privateNIC, "createdAt": a.CreatedAt.Format(time.RFC3339Nano)})
+}
+
+// ReleaseLostBuildIPs catches destroys that finished after the last job attempt. A failed create keeps
+// its build identity even when the project has deleted the error row. Missing evidence leaves the address held.
+func (r *PublicIPRepo) ReleaseLostBuildIPs(ctx context.Context, ps *pve.Service, repo *cloud.Repo, serviceID, projectID string) error {
+	allocs, err := r.find(ctx, pgdoc.M{"serviceId": serviceID, "projectId": projectID, "nic": privateNIC,
+		"rowId": pgdoc.M{"$ne": nil}, "createdAt": pgdoc.M{"$lt": time.Now().UTC().Add(-pve.BuildingGrace())}})
+	if err != nil || len(allocs) == 0 {
+		return err
+	}
+	servers, err := repo.FindByServiceProjectAndType(ctx, serviceID, projectID, cloud.TypeServer)
+	if err != nil {
+		return err
+	}
+	byID := make(map[string]*cloud.CloudResource, len(servers))
+	for i := range servers {
+		byID[servers[i].ID] = &servers[i]
+	}
+	var problems []error
+	for _, a := range allocs {
+		row := byID[a.RowID]
+		if row == nil {
+			row, err = repo.FindArchived(ctx, a.RowID, projectID, serviceID, cloud.TypeServer)
+			if err != nil {
+				return err
+			}
+		}
+		if row == nil || !row.PendingCreate() || !serverCreateFailedRow(row) {
+			continue
+		}
+		b, err := createBuildOf(row)
+		if err != nil {
+			return err
+		}
+		if pve.IsBuildName(b.Name) {
+			problems = append(problems, r.releaseLostBuildIP(ctx, ps, a, b.VMID, b.UUID))
+		}
+	}
+	return errors.Join(problems...)
+}
 
 // ReleaseIfUnchanged is ONLY the orphan reconciler's exact-generation release.
 // The caller has just proved VM absence with the configured provider credential

@@ -339,7 +339,7 @@ func (f SandboxFirewall) generation() (sandboxGen, error) {
 	if err != nil {
 		return g, err
 	}
-	denyIn := append(append(append(slices.Clone(sandboxPrivate), f.Deny...), f.Peers...), subnet.String(), cp.String()+"/32")
+	denyIn := append(append(IsolationBlocked(sandboxPrivate, f.Deny), f.Peers...), subnet.String(), cp.String()+"/32")
 	deny, err := toCIDRs(denyIn)
 	if err != nil {
 		return g, err

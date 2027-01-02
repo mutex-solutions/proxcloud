@@ -113,7 +113,9 @@ func TestSandboxGenerationRegistry(t *testing.T) {
 }
 
 func TestSandboxGeneration(t *testing.T) {
-	g, err := testSandbox().generation()
+	mixed := testSandbox()
+	mixed.Deny = append(mixed.Deny, "2001:db8::/64")
+	g, err := mixed.generation()
 	if err != nil {
 		t.Fatal(err)
 	}

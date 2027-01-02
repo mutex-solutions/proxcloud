@@ -153,7 +153,7 @@ before relying on it, even if the first response already says so.
 | 10 | `data.gatewayMode` on a Proxmox network create and `data.gateway` on a server create from an ISO ([Networks with your own gateway server](#networks-with-your-own-gateway-server)). The provider must also offer it. |
 | 11 | [Project metrics](#project-metrics) and the `metrics` token level. Check `data.projectMetrics` on `GET /api/v1/init/{projectId}` for site availability. |
 | 12 | [HTTP rules and cookie sessions](#http-rules-and-cookie-sessions-on-a-load-balancer) in a load balancer's `UPDATE_CONFIG` and row. `lbHttpRouting` on the [project location](#project-locations) says whether the site offers them. |
-| 13 | [Reverse names](#reverse-names) of public addresses: `GET /api/v1/project/{id}/public-addresses` for `read`, `manage` or `full` project tokens, `PUT` and `DELETE .../{serviceId}/{ip}/reverse` for `manage` or `full` |
+| 13 | [Project apps](#project-apps-proxmox) (`/apps` routes and `APP` orders), `data.createFailure` on failed server creates, [network peerings](#network-peerings), [access grants](#access-grants), custom domains and Buildpacks for functions, [coding tasks](#coding-tasks) and [reverse names](#reverse-names) of public addresses (`GET /api/v1/project/{id}/public-addresses` for `read`, `manage` or `full` project tokens, `PUT` and `DELETE .../{serviceId}/{ip}/reverse` for `manage` or `full`). |
 | 13 | `GET` and `PUT /organizations/{id}/sso` support `guestAccess` for [Microsoft Entra B2B guests](auth.md#per-organization-sso-guard). |
 
 The [customer ISO media routes](customer-iso.md#project-api) and [server installation actions](customer-iso.md#install-a-server) are provider-gated. API level 6 alone does not indicate that a provider can import or boot media. `SERVER` accepts `data.source.type: "media"` instead of `imageId` only with qualified media and a bootable storage profile. The stopped-server actions are `ATTACH_MEDIA`, `BOOT_FROM_MEDIA`, `EJECT_MEDIA` and `SET_GUEST_AGENT`.
@@ -1147,7 +1147,8 @@ metadata.
 
 ### Project apps (Proxmox)
 
-Paths below start at `/api/v1/project/{id}`. Apps are off by default. `GET /apps` requires
+Wait for [API level](#api-level) 13 or higher on every replica before using apps. The level does not mean
+that a location offers an app. Paths below start at `/api/v1/project/{id}`. Apps are off by default. `GET /apps` requires
 `project:cloud_resource:read`. It returns `data.apps` (enabled manifests without scripts, each with
 `locations: [{serviceId, ready, why}]` and `cloudNameField`) and `data.cloudEnding`. An empty list means
 no app is offered. A nonempty ending and field let you request a name of this cloud.
@@ -1232,6 +1233,10 @@ or another run returns `409`, except that you can replace a run `WAITING` for a 
 - `UPDATE` takes `data.version` equal to the newer release version in `update`. Make a backup first.
   If the stored form no longer fits, `409` includes `errors.details.problems`. Send the corrections in
   `data.values` with the same update. Adding or removing a role requires a new installation (`409`).
+
+After a failed server create, the app can stay `INSTALLING` while the portal checks whether the first
+request left a VM. If no VM number came back, it can wait about 25 minutes from that attempt before ordering
+a replacement. No second `RETRY` is needed.
 
 A failed change keeps the requested settings and version for `RETRY`. The old links remain available, but the
 app may still be using its old settings. Certificate renewals continue for unchanged names. If a host name
