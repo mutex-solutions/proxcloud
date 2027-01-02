@@ -126,6 +126,31 @@ restart of the server, puts both in line. A server's public network card is take
 
 Tests only: not run on a lab.
 
+## A server that is on another node now
+
+The node of a protected server can die during a volume change. HA then starts the server on another node, and it stays
+there when the first node returns. An operation can also outlive its API process while somebody moves the server in
+Proxmox.
+
+Recovery (the sync, the next volume action, the administrator's poll) therefore reads the server on the node where the
+project's pool lists it, once the recorded task has ended, or, without a UPID, once the recorded node lists no running task
+for the VM. The same holds for the target server of a move. What has to match stays the same: the recorded SMBIOS UUID and
+the recorded disks. A type change whose node died before the new disk was in the config settles as `FAILED`, and the volume
+is where it was. If the config has the new disk already, it settles as `SUCCEEDED` for a volume with a stored identity, and
+the volume's row follows. The request that started an operation still accepts only the node that it wrote to.
+
+Three cases stay held:
+
+- **The recorded node is still off.** Nobody can say that its task has ended. Start the node and let it join the cluster
+  again; the next sync then settles the operation. If the node never comes back, only the journal review by an operator
+  ends it ([below](#administrator-status-and-poll-only-recovery)).
+- **The operation is a delete or a migration.** Its proof is about the recorded nodes. After a look at the task in Proxmox,
+  migrate the VM back to the node in the operation's `source` (`qm migrate <vmid> <node>`, for a VM under HA
+  `ha-manager migrate vm:<vmid> <node>`), then poll the operation.
+- **The disks are not the recorded ones.** Compare the VM's config with the operation's `source.disks`.
+
+Tests only: not run on a lab.
+
 ## Operations without a UPID
 
 A row without a UPID is a lost answer, or a refusal that an older version did not
@@ -134,8 +159,8 @@ it as `REFUSED` when all of this is true:
 
 - the row is at least 15 minutes old, so no request can still be on its way;
 - the node lists no running task for the VM (an unreadable list is not an empty one);
-- the VM, and the target VM of a move, read back on their nodes and in the project's
-  pool, unlocked, with the same SMBIOS UUID and exactly the disks the row recorded. For a
+- the VM, and the target VM of a move, read back on the nodes where the project's
+  pool lists them, unlocked, with the same SMBIOS UUID and exactly the disks the row recorded. For a
   create, the pool has no VM of that number, or another VM has it.
 
 The action that finds the row still answers 409 and asks for a refresh; nothing is sent
@@ -194,7 +219,7 @@ has removed is read back, see [above](#observation-budgets-and-outcomes)).
 A row without a UPID settles only by the proof in
 [Operations without a UPID](#operations-without-a-upid). There is **no force-clear API**.
 
-For a hold without a UPID that this proof does not settle, retire the original API worker (all replicas that could
+For a hold without a UPID that this proof does not settle, or one whose node never comes back, retire the original API worker (all replicas that could
 still dispatch that acquisition), inspect PVE task history on the exact nodes and
 verify UUIDs/disk ownership/effects. Preserve the journal and database backup. An
 operator with direct database authority may resolve only after documenting positive

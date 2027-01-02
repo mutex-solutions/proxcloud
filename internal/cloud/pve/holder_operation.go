@@ -525,6 +525,10 @@ func (s *Service) observeHolder(ctx context.Context, op *HolderOperation, recove
 	}
 	settle, c := context.WithTimeout(ctx, h.budgets.Settlement)
 	defer c()
+	proof := op.Proof
+	if recovery {
+		proof = s.holderWhereNow(settle, proof)
+	}
 	took := false // the change was found pending, and its revert was sent
 	for {
 		landed := false
@@ -532,9 +536,9 @@ func (s *Service) observeHolder(ctx context.Context, op *HolderOperation, recove
 		ok := op.Proof.Kind == "create" && vmidTaken(r.Err, op.Proof.Source.VMID)
 		var err error
 		if op.Proof.Volume != nil {
-			op.volumeResult, ok, err = s.observeVolumeMove(settle, op.Proof, r.Outcome == TaskFailed)
+			op.volumeResult, ok, err = s.observeVolumeMove(settle, proof, r.Outcome == TaskFailed)
 		} else if !ok {
-			ok, err = s.holderEffect(settle, op.Proof, r.Outcome == TaskFailed)
+			ok, err = s.holderEffect(settle, proof, r.Outcome == TaskFailed)
 		}
 		if !ok && r.Outcome == TaskSucceeded && op.Proof.Kind == "delete" {
 			ok, err = s.holderDeleteEffect(settle, op)
@@ -542,16 +546,16 @@ func (s *Service) observeHolder(ctx context.Context, op *HolderOperation, recove
 		if !ok && !took {
 			// The task has ended, so its change does not come any more: what is still pending waits for the VM's next stop.
 			var e error
-			if took, e = s.takeBackHolder(settle, op.Proof); took {
+			if took, e = s.takeBackHolder(settle, proof); took {
 				slog.Warn("pve: a running server did not take a volume change", "operation", op.ID, "vmid", op.Proof.Source.VMID, "task", r.Err, "revert", e)
 				r.Outcome, r.Err = TaskFailed, notTaken(op.Proof)
 				continue
 			}
 		}
 		if !ok && (recovery || r.Outcome == TaskFailed) {
-			// A move whose disk did leave: proved as every move is, for the slot where the disk is now.
+			// A change that was made although its task failed: proved as every one is, a move for the slot where the disk is now.
 			var p holderProof
-			if p, landed = s.holderLanded(settle, op.Proof); landed {
+			if p, landed = s.holderLanded(settle, proof); landed {
 				if p.Volume != nil {
 					op.volumeResult, ok, err = s.observeVolumeMove(settle, p, false)
 				} else {
@@ -561,7 +565,7 @@ func (s *Service) observeHolder(ctx context.Context, op *HolderOperation, recove
 		}
 		if !ok && recovery && r.Outcome == TaskSucceeded && op.Proof.Kind == "config" {
 			// Taken back by a process that ended before it could settle.
-			if same, e := s.holderEffect(settle, op.Proof, true); e == nil && same {
+			if same, e := s.holderEffect(settle, proof, true); e == nil && same {
 				r.Outcome, r.Err = TaskFailed, notTaken(op.Proof)
 				continue
 			}
@@ -622,6 +626,7 @@ func (s *Service) settleUnstarted(ctx context.Context, h *holderSession, op *Hol
 	if busy, err := s.rebuildTaskActive(ctx, p.Source.Node, p.Source.VMID); err != nil || busy {
 		return holderPending(op)
 	}
+	p = s.holderWhereNow(ctx, p)
 	var same bool
 	var err error
 	switch {
@@ -641,6 +646,33 @@ func (s *Service) settleUnstarted(ctx context.Context, h *holderSession, op *Hol
 		return holderPending(op)
 	}
 	return nil
+}
+
+// holderWhereNow is p with the nodes on which the project's pool lists its VMs now: after a failover, or a move made in
+// Proxmox, a VM is no longer where its operation ran. Only for a recovery, once the operation's task has ended. It proves
+// nothing: the readers still compare the SMBIOS UUID and the disks there, and an unread pool leaves p as it is. The proof
+// of a delete and of a migration is about the node itself.
+func (s *Service) holderWhereNow(ctx context.Context, p holderProof) holderProof {
+	if p.Kind == "delete" || p.Kind == "migrate" {
+		return p
+	}
+	pool, err := s.holderPool(ctx, p.Pool)
+	if err != nil {
+		return p
+	}
+	if p.Target != nil {
+		target := *p.Target // the journal row keeps its own
+		p.Target = &target
+	}
+	for _, m := range pool.Members {
+		if m.Type == "qemu" && m.VMID == p.Source.VMID {
+			p.Source.Node = m.Node
+		}
+		if m.Type == "qemu" && p.Target != nil && m.VMID == p.Target.VMID {
+			p.Target.Node = m.Node
+		}
+	}
+	return p
 }
 
 // holderNotCreated: a create puts its VM in the pool, so a pool without the number has no VM of this operation, and

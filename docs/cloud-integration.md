@@ -2652,7 +2652,9 @@ Actions on a server: `GET_PROTECTION`, `ENABLE_PROTECTION`, `DISABLE_PROTECTION`
   tag back. On shared storage it is not, but Remove protection and a delete still find the HA resource.
 - **Failover on ZFS.** The dead node's watchdog fences it and the VM starts on the replica with its data as of the last sync.
   RPO = schedule + sync time. What was written after the last sync is lost.
-- **Node returns.** The VM stays where it is: equal priority in the rule, so no second interruption.
+- **Node returns.** The VM stays where it is: equal priority in the rule, so no second interruption. A volume change that the
+  node's failure cut off holds the project's volume changes and server deletes until the node is back; the next sync then
+  settles it ([holder-operation-fencing.md](holder-operation-fencing.md#a-server-that-is-on-another-node-now)).
 - **Capacity.** The scheduler keeps each node's replicated VMs' memory free for them (`SchedReq.ReserveMem`).
 - **Billing.** `server_protection` with `size_gb` (replicated disks), from the first successful sync until disabled.
   The server's row gets its start when a read first sees that sync done, also if the VM has no tag yet, and not from
