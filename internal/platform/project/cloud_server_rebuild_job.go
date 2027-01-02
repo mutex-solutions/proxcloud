@@ -98,7 +98,7 @@ func (h *Handler) queueServerRebuild(ctx context.Context, ps *pve.Service, es *e
 		if _, err = h.serverRebuilds.InsertOne(tc, b); err != nil {
 			return err
 		}
-		return h.cloud.SetPowerTask(tc, cr.ID, rebuildFaultKey(id)) // supersede a previous power task's fault
+		return h.cloud.SetPowerTask(tc, cr.ID, rebuildFaultKey(id), false) // supersede a previous power task's fault
 	})
 	var pe *pgconn.PgError
 	if errors.As(err, &pe) && pe.Code == "23505" {

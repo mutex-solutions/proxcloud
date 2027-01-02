@@ -166,6 +166,38 @@ func TestCreateServerBusyUntilItsTimeEnds(t *testing.T) {
 	}
 }
 
+// A node that has died does not come back in the time of a create, whose worker other locations need.
+func TestCreateServerGivesUpOnANodeThatIsGone(t *testing.T) {
+	was := nodeGoneFor
+	nodeGoneFor = 100 * time.Millisecond
+	t.Cleanup(func() { nodeGoneFor = was })
+	for name, tc := range map[string]struct {
+		route   string
+		deleted int
+	}{"clone": {"POST /api2/json/nodes/pve1/qemu/9000/clone", 0}, "configure": {"POST " + busyVM + "/config", 1}} {
+		t.Run(name, func(t *testing.T) {
+			f := newBusySite(t, tc.route, nil, 1<<30, "595", false)
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			_, err := f.s.CreateServer(ctx, buildReq)
+			if !errors.Is(err, ErrStayedBusy) || ctx.Err() != nil {
+				t.Fatalf("err = %v, the create's time is over: %v; want ErrStayedBusy before its end", err, ctx.Err())
+			}
+			if hits, named, started, deleted := f.counts(); hits < 2 || named != 0 || started != 0 || deleted != tc.deleted {
+				t.Fatalf("asked %d times, named %d, started %d, deleted %d", hits, named, started, deleted)
+			}
+		})
+	}
+	var gone nodeGone // only an absence without a break counts
+	if gone.tooLong(true) {
+		t.Fatal("the first missing answer is too long")
+	}
+	time.Sleep(nodeGoneFor)
+	if gone.tooLong(false) || gone.tooLong(true) {
+		t.Fatal("an answer in between does not count")
+	}
+}
+
 // The server exists when it is started: a start that stays busy leaves it stopped, and says so.
 func TestCreateServerWhoseStartStaysBusy(t *testing.T) {
 	was := startBusyFor
@@ -557,7 +589,7 @@ func TestBusyIsOnlyALockThatWasNotHad(t *testing.T) {
 			}
 		}
 	}
-	if Busy(context.DeadlineExceeded) || Busy(nil) || !Busy(ErrFirewallLockBusy) || !Busy(ErrSeedOperationPending) {
+	if Busy(context.DeadlineExceeded) || Busy(nil) || !Busy(ErrFirewallLockBusy) || !Busy(ErrSeedOperationPending) || Busy(fmt.Errorf("seed: %w", errSeedClaimLeft)) {
 		t.Error("Busy is wrong about an error of our own")
 	}
 }

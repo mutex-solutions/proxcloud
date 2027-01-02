@@ -1761,6 +1761,7 @@ func (s *Service) takeVMIDRetry(ctx context.Context, o CloneOpts, lost map[int]b
 // after (undoClone): that task's clone may be there, under the vmid answered. An error without one left nothing.
 func (s *Service) cloneRetry(ctx context.Context, node string, vmid int, o CloneOpts, sourceOK func(context.Context) error, accepted func(vmid int) error) (int, UPID, error) {
 	left := 0
+	var away nodeGone
 	for attempt := 0; ; attempt++ {
 		var gone error
 		id, up, err := s.takeVMID(ctx, func(ctx context.Context, id int) (UPID, error) {
@@ -1777,9 +1778,10 @@ func (s *Service) cloneRetry(ctx context.Context, node string, vmid int, o Clone
 			o.NewID = id
 			return s.C.CloneVM(ctx, node, vmid, o)
 		})
+		tooLong := away.tooLong(notSent(err))
 		if err != nil {
 			if gone == nil && (cloneRefused(err) || notSent(err)) {
-				if cloneAgain(ctx, attempt, o, err) {
+				if !tooLong && cloneAgain(ctx, attempt, o, err) {
 					continue
 				}
 				err = stayedBusy(err)
@@ -1829,7 +1831,7 @@ func notSent(err error) bool {
 
 // cloneAgain waits before the next clone attempt, and says why it is made: the server stays in BUILD meanwhile. The wait
 // doubles per attempt up to cloneBackoffMax and is drawn between half and all of it, so a burst does not retry in step.
-// Only ctx ends the retries: false when it ended.
+// Only ctx ends the retries (false then), and a node that stays out of reach (nodeGoneFor).
 func cloneAgain(ctx context.Context, attempt int, o CloneOpts, cause error) bool {
 	slog.Warn("pve: a clone did not get its vmid or its template; it is made again under the next free vmid",
 		"vmid", o.NewID, "name", o.Name, "pool", o.Pool, "attempt", attempt+1, "reason", busyReason(cause))

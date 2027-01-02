@@ -994,3 +994,82 @@ func TestInterruptedRollbackLeavesALaterDetach(t *testing.T) {
 	s.attach("p1", 101)
 	left("after the attach")
 }
+
+// A rollback was interrupted before it had put the network back. The customer starts or stops the server before the sync
+// comes: the server never runs with the snapshot's address, and one that was stopped stays off.
+func TestInterruptedRollbackThenAPowerAction(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		actions []string
+		sync    bool
+		runs    bool
+	}{
+		{"start", []string{"START"}, false, true},
+		{"stop, then start", []string{"STOP", "START"}, false, true},
+		{"stop, then the sync", []string{"STOP"}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newRestoredSite(t)
+			ctx := t.Context()
+			repo := cloud.NewRepo(s.db)
+			row, err := repo.FindByServiceIDAndExternalID(ctx, "s", "101")
+			if err != nil || row == nil {
+				t.Fatal(row, err)
+			}
+			jobs := durablejobs.New(s.db)
+			if err := jobs.Ensure(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.h.SetServerJobs(ctx, jobs, s.db); err != nil {
+				t.Fatal(err)
+			}
+			s.job.WithStoppedServers(s.h.StartStoppedServers)
+			s.attach("p1", 101)
+			now := map[string]string{"net1": s.f.config(101, "net1"), "ipconfig1": s.f.config(101, "ipconfig1")}
+			old := map[string]string{"net1": "virtio=BC:24:11:00:00:77,bridge=vmbr1,firewall=1", "ipconfig1": "ip=" + pubPrefix + "19/24,gw=" + pubPrefix + "1"}
+			if err := repo.SetStartAgain(ctx, row, &cloud.StartAgain{VMUUID: "11111111-1111-4111-8111-000000000101", Cards: now, SnapshotCards: old}); err != nil {
+				t.Fatal(err)
+			}
+			s.f.mu.Lock()
+			s.f.vms[101].power = "stopped"
+			for k, v := range old {
+				s.f.cfg[101][k] = v
+			}
+			s.f.mu.Unlock()
+			power := func() string {
+				s.f.mu.Lock()
+				defer s.f.mu.Unlock()
+				return s.f.vms[101].power
+			}
+			act := func(action string) (int, string) {
+				return s.do(http.MethodPost, "p1", "/cloud/"+row.ID+"/action", `{"action":"`+action+`"}`)
+			}
+			if tc.name == "start" { // Proxmox refuses the write: no start with the old address, and the record stays
+				s.f.onConfig = func(url.Values) bool { return true }
+				if code, body := act("START"); code != http.StatusConflict || !strings.Contains(body, "could not be set back yet") || power() != "stopped" {
+					t.Fatalf("start with a refused write: %d %s, power %q", code, body, power())
+				}
+				s.f.onConfig = nil
+			}
+			for _, action := range tc.actions {
+				if code, body := act(action); code != http.StatusOK {
+					t.Fatalf("%s: %d %s", action, code, body)
+				}
+			}
+			if tc.sync {
+				s.sync()
+			}
+			if got := power(); (got == "") != tc.runs {
+				t.Fatalf("power %q, want the server to run: %v", got, tc.runs)
+			}
+			for k, v := range now {
+				if got := s.f.config(101, k); got != v {
+					t.Errorf("%s is %q, want %q", k, got, v)
+				}
+			}
+			if rec, err := repo.StartAgainOf(ctx, row); err != nil || rec != nil {
+				t.Errorf("the record stays: %+v, %v", rec, err)
+			}
+		})
+	}
+}

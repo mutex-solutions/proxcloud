@@ -78,7 +78,8 @@ The scheduled pass writes a non-expiring `pveSeedOperation` claim only while it 
 CDs and records the results, not while it scans or records evidence before removal. If the lock
 connection dies before the claim commits, the pass stops. After commit, the claim prevents a second
 holder entering, and cleanup can still record completed removals and remove their source rows.
-A crashed writer or a failed claim release blocks later seed operations of the provider until the claim ends. Sync ends it
+A crashed writer or a failed claim release blocks later seed operations of the provider until the claim ends. Until then a
+server create there that needs a seed fails at once and can be ordered again later. Sync ends the claim
 in two cases, and a holder that still runs then starts no further write:
 
 - The journal names the claim of each write. When sync ends the fence of a recorded task (gate 2), it removes the claim that

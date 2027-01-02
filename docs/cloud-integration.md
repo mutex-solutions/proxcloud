@@ -1116,7 +1116,9 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   CD back to what they were right before the rollback: the public address in the snapshot can be another customer's by
   now. If Proxmox refuses that write, the answer is 409 and the server stays stopped. A server that ran is put right and started
   by the next sync, unless its public network was attached or detached since: that change stays, and the server is only
-  started. Another VM under the same number is left alone. For one that was off, attach its public network again before the start, or detach it if it had none. The
+  started. If the customer starts, reboots or rebuilds the server before that sync, the portal sets the network back first. It
+  answers 409 when Proxmox refuses the write or the rollback still runs. After a stop by the customer the sync sets the
+  network back and leaves the server off. Another VM under the same number is left alone. For one that was off, attach its public network again before the start, or detach it if it had none. The
   same helps if the API stopped while it rolled back a server that was off.
   A volume that a snapshot names cannot leave its server, attached or detached. You can reattach it to that server even
   when the provider is `DISABLED`. Each customer snapshot needs room in the disk quota for the volume again. Attaching it to another server,
@@ -2382,7 +2384,10 @@ server behind (`internal/cloud/pve/building.go`):
 - **A seed waits for its turn.** The seeds of a provider are written one at a time, and a started write is not cut
   short. A build whose time or lease is over when its turn comes starts none. A write that has its turn compares the VM's
   SMBIOS uuid with the one the create read, before it stores the seed and before each write to the VM, which also carries
-  the config's digest (`VMConfigOf`): a vmid that went to another server meanwhile is left alone (`ErrOtherVM`).
+  the config's digest (`VMConfigOf`): a vmid that went to another server meanwhile is left alone (`ErrOtherVM`). A
+  [claim that a dead process left](server-seed-safety.md) is not waited for: the create fails at once.
+- **A node that does not answer.** A create waits for it for 3 minutes without a break (`nodeGoneFor`), not for its whole
+  15 minutes, and then fails. The creates of all locations share the workers, so a node that has died does not hold them.
 - **The template's clone lock.** A clone Proxmox refuses with `can't lock file` is asked for again in the same way,
   until the create's 15 minutes run out (`cloneRefused`). Up to v0.13.0 it was asked for three times within about 3
   seconds, so the fourth create of a burst on one template failed while the first clone still copied its disk.

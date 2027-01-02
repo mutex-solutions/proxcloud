@@ -2108,9 +2108,10 @@ free. A count, quota or space refusal returns `409`. Platform snapshots do not c
 listed or deleted above the limit. Proxmox reserves `current` and `pending` (including `Pending`); these names return `400`.
 
 `ROLLBACK_SNAPSHOT` keeps the server's current network cards and addresses. If they cannot be set back, it returns `409`
-and the server stays stopped. `ATTACH_PUBLIC_NETWORK` keeps the reverse name when it reconnects an address still
-allocated to the server. `DETACH_PUBLIC_NETWORK` also frees that address when an earlier rollback left a different
-address on the card.
+and the server stays stopped. After a rollback that was interrupted, `START`, `REBOOT` and `REBUILD` set the network back
+before anything else, and return `409` while that is not possible. `ATTACH_PUBLIC_NETWORK` keeps the reverse name when it
+reconnects an address still allocated to the server. `DETACH_PUBLIC_NETWORK` also frees a public address allocated to the
+current server when an earlier rollback left a different address on the card.
 
 **Naming a server, with one Proxmox location or several.** Every Proxmox cluster numbers its VMs from 100, so
 one project can have a server 101 in each of its locations. Where a request names a server in `serverId` (a volume

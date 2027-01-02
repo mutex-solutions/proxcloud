@@ -121,8 +121,58 @@ func noteUnanswered(ctx context.Context, err error) {
 	}
 }
 
-// StartStopped starts the server of a record that no action is left to serve. The caller has the server's admission. done =
-// the record has served: the server runs, or the start was asked for (up, its task) or refused. Not done = ask again later.
+// finishRollback sets the network back after a rollback that ended before it did. Another card or address than the
+// snapshot's is from a later attach or detach, and stays. cfg is the config of the VM that the record is of.
+func (s *Service) finishRollback(ctx context.Context, vm *ClusterResource, cfg VMConfig, rec cloud.StartAgain) error {
+	for key, value := range rec.SnapshotCards {
+		has, _, _ := strings.Cut(cfg.Str(key), ",")
+		was, _, _ := strings.Cut(value, ",")
+		if has != was {
+			return nil
+		}
+	}
+	return s.setNetworkBack(ctx, vm, rec.Cards)
+}
+
+// FinishRollback sets the network of an interrupted rollback back before an action of the customer that starts the server
+// and ends the record. The caller has the server's admission. Another VM under the number is left as it is.
+func (s *Service) FinishRollback(ctx context.Context, projectID, externalID string, rec cloud.StartAgain) error {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	vm, err := s.ResolveVM(ctx, projectID, externalID)
+	if err != nil || vm == nil { // the action says that there is none
+		return err
+	}
+	if vm.NodeDown {
+		return conflictf("The host of this server is down. Try again when it is back")
+	}
+	// The rollback can still run: what it writes comes after what is read now.
+	if busy, err := s.C.TaskRunning(ctx, vm.Node, vm.VMID, ""); err != nil {
+		return err
+	} else if busy {
+		return conflictf("The server is busy with another operation. Try again in a moment")
+	}
+	cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
+	switch {
+	case err != nil:
+		return err
+	case len(cfg) == 0:
+		return errors.New("pve: the server's config came back empty")
+	case cfg.Str("lock") != "":
+		return errConfigLocked
+	case !strings.EqualFold(rec.VMUUID, vmConfigUUID(cfg)):
+		return nil
+	}
+	if err := s.finishRollback(ctx, vm, cfg, rec); err != nil {
+		slog.Error("pve rollback: the network of the server is still the snapshot's", "project", projectID, "vmid", vm.VMID, "err", err)
+		return conflictf("The network of this server could not be set back yet after its rollback. Try again in a few minutes")
+	}
+	return nil
+}
+
+// StartStopped starts the server of a record that no action is left to serve, or only sets its network back when the
+// customer stopped it since (rec.Off). The caller has the server's admission. done = the record has served: the server runs,
+// or the start was asked for (up, its task) or refused. Not done = ask again later.
 func (s *Service) StartStopped(ctx context.Context, projectID, externalID string, rec cloud.StartAgain) (up UPID, done bool, err error) {
 	vm, err := s.ResolveVM(ctx, projectID, externalID)
 	if err != nil || vm == nil || vm.NodeDown || vm.StatusErr != nil {
@@ -151,18 +201,11 @@ func (s *Service) StartStopped(ctx context.Context, projectID, externalID string
 			return "", false, err
 		}
 	}
-	// A rollback that ended before it set the network back. Another card or address than the snapshot's is from a later
-	// attach or detach, and stays.
-	rolledBack := len(rec.SnapshotCards) != 0
-	for key, value := range rec.SnapshotCards {
-		has, _, _ := strings.Cut(cfg.Str(key), ",")
-		was, _, _ := strings.Cut(value, ",")
-		rolledBack = rolledBack && has == was
+	if err := s.finishRollback(ctx, vm, cfg, rec); err != nil {
+		return "", false, err
 	}
-	if rolledBack {
-		if err := s.setNetworkBack(ctx, vm, rec.Cards); err != nil {
-			return "", false, err
-		}
+	if rec.Off {
+		return "", true, nil
 	}
 	if rec.Groups != "" {
 		rules, err := s.C.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
