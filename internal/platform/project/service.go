@@ -144,7 +144,7 @@ func (s *Service) projectsQuota(ctx context.Context, billingProfileID string) (l
 	case bpQuota != nil && bpQuota.Enabled && platformOn:
 		return bpQuota.Limit, true, nil
 	case platformOn:
-		return platformQuota.Limit, true, nil
+		return int(platformQuota.Limit), true, nil // at most 2.5 are two
 	}
 	return 0, false, nil
 }

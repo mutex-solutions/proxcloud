@@ -142,6 +142,21 @@ func (s *Zones) prepare(ctx context.Context, in ZoneInput) (Zone, []netip.Addr, 
 	return z, ips, ds, nil
 }
 
+// ZoneOver is the zone that serves another public network of the provider and covers addresses pn hands out, nil when there is none.
+// Addresses that was, the same network before a change, handed out already do not count. The writer goes by the network of a zone, so the
+// names of these addresses would stay requests.
+func ZoneOver(zones []Zone, serviceID string, pn, was externalservice.PVEPublicNetwork) *Zone {
+	for i, z := range zones {
+		block, err := netip.ParsePrefix(z.Block)
+		if err == nil && z.ServiceID == serviceID && z.NetworkID != pn.ID && slices.ContainsFunc(blockIPs(block), func(ip netip.Addr) bool {
+			return pn.Offers(ip.String()) && !was.Offers(ip.String())
+		}) {
+			return &zones[i]
+		}
+	}
+	return nil
+}
+
 func (s *Zones) scope(ctx context.Context, z Zone, ips []netip.Addr) error {
 	es, err := s.Load(ctx, z.ServiceID)
 	if err != nil || !es.IsProxmox() {

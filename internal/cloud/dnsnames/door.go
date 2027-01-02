@@ -457,6 +457,17 @@ func Proving(ctx context.Context, names *pgdoc.Store, zone string) (bool, error)
 	return false, nil
 }
 
+// AppName is a name that the site gave an app in a zone of its own, "" when there is none. One that is being taken out counts: its record
+// may stand until the row is gone. The caller has SiteNames alone.
+func AppName(ctx context.Context, names *pgdoc.Store, zone string) (string, error) {
+	if err := names.Ensure(ctx); err != nil { // in a transaction a missing table is an error, not an empty one
+		return "", err
+	}
+	var n Name
+	_, err := names.FindOne(ctx, pgdoc.M{"zone": zone, "projectId": Site, "owner": pgdoc.M{"$regex": "^app/"}}, &n)
+	return n.FQDN, err
+}
+
 // says whether err is one of these answers of the engine.
 func says(err error, answers ...string) bool {
 	he := (*httpx.HTTPError)(nil)

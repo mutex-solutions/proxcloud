@@ -2882,6 +2882,57 @@ writes the proofs at `<label>.acme.<site zone>`. From then on:
 - **The zone cannot be given up while proofs stand in it.** A save that clears the site zone, or names one in another domain, and the
   deletion of its provider are a `409` for the minutes of an order: nobody could take the proof out afterwards. One that could not be taken
   out for an hour holds up nothing any more and is named in the log.
+- **Nor while an app has a name in it.** The same save or deletion is a `409` that shows the name, until the app is deleted and its record
+  is out of the zone. Otherwise the name would go on leading to an address that another customer can get. A new token for the same domain
+  is always taken, and so is the save when a second provider has a site zone in this domain. That one counts only when it is of the type
+  `CLOUD` and its token has proved that it may write this zone. A token that was replaced since has to prove it again:
+  `POST /api/v1/admin/dns-credentials/{id}/check` with the site zone as `name`.
+- **If the domain is gone from Cloudflare for good,** the portal cannot take these records out, and they may have moved to the new DNS host
+  with the domain. Take them out there first, then make the portal forget them, one name at a time. An app that is not deleted loses its
+  name with this. `ZONE` is the provider's `config.siteDomain.zoneId`, and the SQL is for `psql` on the primary of the portal's database.
+
+  1. List the names and their addresses:
+
+     ```sql
+     SELECT id, doc->>'fqdn' AS name, doc->'want' AS want, doc->'values' AS written, doc->'writing' AS sent FROM "dns_name"
+      WHERE doc->>'zone' = 'cloudflare/ZONE' AND doc->>'projectId' = 'site' AND doc->>'owner' LIKE 'app/%' AND doc->>'type' = 'A';
+     ```
+
+     The addresses of a name are those in all three columns. One with `"found": true` is none of them: its record stood there before the
+     portal came, and stays.
+  2. At the new DNS host, delete the A record of a name only when it has one of these addresses. With another address it is not the record
+     of the portal: leave it. Where a name has several addresses, take out only the one from the list.
+  3. Find the name servers of the domain: `dig +trace example.net NS`. Take all that the last two answers name, those of the registry and
+     those of the domain itself.
+  4. Stop the DNS work of the portal and read the row again. `ID` is its `id` from the list. Leave this session open: until it ends, all DNS
+     changes and certificate proofs of the portal wait.
+
+     ```sql
+     BEGIN;
+     SELECT pg_advisory_xact_lock(hashtext('dns-site-names'));
+     SELECT id, doc->>'fqdn' AS name, doc->'want' AS want, doc->'values' AS written, doc->'writing' AS sent FROM "dns_name" WHERE id = 'ID';
+     ```
+
+     A row that is gone needs nothing more: enter `ROLLBACK;`. If it shows other addresses than before, enter `ROLLBACK;` and go back to
+     the second step with them.
+  5. In another terminal, ask each of the name servers: `dig +norecurse @SERVER NAME A`. The record is gone only when **every** one answers
+     with the flag `aa`, the status `NOERROR` or `NXDOMAIN`, and none of the addresses. If the answer is a CNAME record, ask for the
+     name it leads to in the same way.
+
+     No answer, `SERVFAIL`, `REFUSED` and an answer without `aa` prove nothing. An answer without `aa` that names other servers under
+     `AUTHORITY` is a referral: ask all of those too, in place of the one that sent you there. If the domain does not exist any more, the
+     servers of the registry say so with `aa` and `NXDOMAIN` for the domain itself, and that is proof for all names in it.
+
+     Without this proof enter `ROLLBACK;`, put it right, and begin again with the third step.
+  6. With it, forget this one row, in the session of the fourth step. If that session was lost in between, begin again with the fourth step.
+
+     ```sql
+     DELETE FROM "dns_name" WHERE id = 'ID' AND doc->>'zone' = 'cloudflare/ZONE' AND doc->>'projectId' = 'site' AND doc->>'owner' LIKE 'app/%';
+     COMMIT;
+     ```
+
+  Do not skip the proof: after the last step the portal gives the address of a deleted app to the next customer, whatever the DNS says.
+
 - The API asks the public DNS whether the customer's record is there, over TCP port 53
   ([which resolvers](configuration.md#certificates-the-portal-gets)). Where none of them answers, these orders wait.
 - When your domain has CAA records, let the authority in with a line that names no account: every project has an account of its own. That is
@@ -3020,7 +3071,7 @@ options on the shared EVPN zone, and ProxCloud does not create IPAM records for 
 
 ### Ask the address provider to change a PTR
 
-Reverse names are off by default. Under **System > Reverse DNS > Networks**, switch them on for a public network. You do not need a DNS server of your own. Choose a PowerDNS provider to use its `ownershipResolvers` for checks, or leave it blank to use public resolvers. Private and shared address pools cannot be enabled. If two pools on the same Proxmox provider overlap, narrow their ranges or exclude the shared addresses before enabling both.
+Reverse names are off by default. Under **System > Reverse DNS > Networks**, switch them on for a public network. You do not need a DNS server of your own. Choose a PowerDNS provider to use its `ownershipResolvers` for checks, or leave it blank to use public resolvers. Private and shared address pools cannot be enabled. If two pools on the same Proxmox provider overlap, narrow their ranges or exclude the shared addresses before enabling both. A [reverse zone](#serve-a-reverse-zone) serves one network: while it covers addresses of another network of the provider, that network cannot be switched on, and the ranges of one that is on cannot be moved into the zone. Put these addresses into the network of the zone, or delete the zone first.
 
 Under **Requests**, use **Copy text** and send the text to the provider of the address block. Contact details and name servers are shown separately. If there is no delegation, ask the block holder listed at the address registry. When an address changes hands, send the removal even if the new name still lacks an A record. If both changes appear, send both lines. **Mark as sent** records the time; it does not send mail or change DNS. If a request changed in the meantime, copy the new text. The portal drops each request once DNS confirms the change.
 

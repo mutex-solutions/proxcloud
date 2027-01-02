@@ -68,3 +68,33 @@ func TestProvisioningQuotaHoldsForCreatesTogether(t *testing.T) {
 		})
 	}
 }
+
+// A fraction that an older version stored still holds: at most 2.5 are two.
+func TestAStoredFractionOfAQuotaHolds(t *testing.T) {
+	f := newAuthzFixture(t)
+	ctx := t.Context()
+	limit := pgdoc.M{"enabled": true, "limit": 2.5}
+	mustInsert(t, f.db, "platformConfiguration", pgdoc.M{"defaultConfiguration": true,
+		"organizationProvisioningQuota": limit, "projectProvisioningQuota": limit})
+	mustInsert(t, f.db, "billingConfiguration", pgdoc.M{"baseCurrency": "USD", "defaultConfiguration": true})
+	orgs := org.NewService(f.orgs, f.billing, platformconfig.NewRepo(f.db))
+	f.person("ada")
+	id := f.org("o1", map[string]string{"owner": rbac.RoleOwner})
+	for what, create := range map[string]func() error{
+		"organizations": func() error {
+			_, err := orgs.CreateOrganization(ctx, &user.User{Sub: "ada"}, "acme", "")
+			return err
+		},
+		"projects": func() error {
+			_, err := f.projSvc.CreateProject(ctx, "owner", "p", id, nil)
+			return err
+		},
+	} {
+		for n := range 3 {
+			err := create()
+			if n < 2 && err != nil || n == 2 && (err == nil || !strings.Contains(err.Error(), "limit has been reached")) {
+				t.Errorf("%s, number %d: %v", what, n+1, err)
+			}
+		}
+	}
+}

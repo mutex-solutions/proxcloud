@@ -92,6 +92,60 @@ func TestAccessSwitches(t *testing.T) {
 		}
 	}
 	put(`null`, 400)
+	// What the typed readers could not read back would take the page and the switches away.
+	for _, body := range []string{
+		`{"projectProvisioningQuota":{"enabled":true,"limit":2.5}}`, `{"organizationProvisioningQuota":{"enabled":true,"limit":2.5}}`,
+		`{"projectProvisioningQuota":{"enabled":true,"limit":-1}}`, `{"organizationProvisioningQuota":{"enabled":true,"limit":-1}}`,
+		// As a float64 it is 2, and null would count as 0.
+		`{"projectProvisioningQuota":{"enabled":true,"limit":2.0000000000000001}}`, `{"organizationProvisioningQuota":{"enabled":true,"limit":2.0000000000000001}}`,
+		`{"projectProvisioningQuota":{"enabled":true,"limit":null}}`, `{"organizationProvisioningQuota":{"enabled":true,"limit":null}}`,
+		`{"projectProvisioningQuota":{"limit":9007199254740993}}`,
+		`{"projectProvisioningQuota":{"limit":"5"}}`, `{"organizationProvisioningQuota":5}`, `{"hiddenServices":"database"}`,
+	} {
+		put(body, 400)
+		if status, out := f.doRC(operator, http.MethodPost, "/admin/platform-configuration", body); status != 400 {
+			t.Fatalf("POST %s: %d %s, want 400", body, status, out)
+		}
+		if strings.Contains(body, "\"limit\":") {
+			if _, out := f.doRC(operator, http.MethodPut, "/admin/platform-configuration/z-current", body); !strings.Contains(out, "ProvisioningQuota.limit must be a whole number, 0 or more") {
+				t.Fatalf("PUT %s: %s", body, out)
+			}
+		}
+	}
+	for _, regions := range []string{`[{"serviceId":"s","region":"r","order":1.5}]`, `{}`} {
+		if status, out := f.doRC(operator, http.MethodPut, "/admin/platform-configuration/z-current/regions", regions); status != 400 {
+			t.Fatalf("PUT regions %s: %d %s, want 400", regions, status, out)
+		}
+	}
+	if status, out := f.doRC(operator, http.MethodGet, current, ""); status != 200 || !strings.Contains(out, `"name":"legacy client"`) || strings.Contains(out, "ProvisioningQuota") {
+		t.Fatalf("after the refused saves: %d %s", status, out)
+	}
+	check(true, true)
+	put(`{"defaultConfiguration":true,"projectProvisioningQuota":{"enabled":true,"limit":9007199254740991}}`, 200)
+	if _, out := f.doRC(operator, http.MethodGet, current, ""); !strings.Contains(out, `"limit":9007199254740991`) {
+		t.Fatalf("the largest limit: %s", out)
+	}
+	// An older version stored fractions: the operator sees them and corrects them, and the switches stay.
+	half := pgdoc.M{"enabled": true, "limit": 2.5}
+	if _, err := f.db.C("platformConfiguration").SetByID(ctx, "z-current", pgdoc.M{"projectProvisioningQuota": half, "organizationProvisioningQuota": half}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{current, "/admin/platform-configuration/z-current", "/admin/platform-configuration"} {
+		if status, out := f.doRC(operator, http.MethodGet, path, ""); status != 200 || strings.Count(out, `"limit":2.5`) != 2 {
+			t.Fatalf("GET %s: %d %s", path, status, out)
+		}
+	}
+	check(true, true)
+	if _, err := f.db.C("platformConfiguration").SetByID(ctx, "z-current", pgdoc.M{"projectProvisioningQuota": "broken"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if access, err := cfgs.AccessSwitches(ctx); err != nil || !access.WorkloadIdentity {
+		t.Fatalf("the switches beside a quota that cannot be read: %+v %v", access, err)
+	}
+	put(`{"defaultConfiguration":true,"projectProvisioningQuota":{"enabled":true,"limit":2},"organizationProvisioningQuota":{"enabled":false,"limit":0}}`, 200)
+	if status, out := f.doRC(operator, http.MethodPut, "/admin/platform-configuration/z-current/regions", `[{"serviceId":"s","region":"r","order":1}]`); status != 200 {
+		t.Fatalf("PUT regions: %d %s", status, out)
+	}
 	check(true, true)
 	put(`{"defaultConfiguration":true,"access":{"grants":false}}`, 200)
 	check(false, true)

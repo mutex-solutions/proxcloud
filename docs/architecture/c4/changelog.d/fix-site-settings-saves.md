@@ -1,0 +1,5 @@
+## 2026-12-31: Saves of site settings keep what depends on them
+
+- `admin.holdSiteZone` asks `dnsnames.AppName`, under the lock `dns-site-names`, whether an app has a name in the zone that is given up. When the next provider that the names engine would use for this zone has a token that proved it may write it (`Credentials.Hold`, which also keeps the token until the save ends), that one can still take the name out, and the save passes. The deletion of a provider locks its row first, as a save does.
+- The platform configuration is decoded into its typed form before it is stored, since `/init` and the console read it that way. Quota limits are checked as they were sent. They are read as numbers, so that a fraction from an older version stays readable, and the access switches are read without the rest of the document.
+- `reversedns.ZoneOver` compares the addresses that a public network gets with the reverse zones of the other networks of its provider. The network switch and a change of a Proxmox provider's network settings use it, both under the lock `dns-reverse-zones`.

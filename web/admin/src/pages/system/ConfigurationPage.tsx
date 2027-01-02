@@ -92,6 +92,11 @@ function platformConfigToForm(cfg: PlatformConfig): PlatformForm {
   }
 }
 
+function quotaLimitError(value: string): string | null {
+  const n = Number(value)
+  return value.trim() && Number.isSafeInteger(n) && n >= 0 ? null : "Enter a whole number, 0 or more."
+}
+
 function brandAssetUrlError(value: string): string | null {
   const candidate = value.trim()
   if (!candidate) return null
@@ -187,15 +192,24 @@ export default function ConfigurationPage() {
   const cfg = platformQ.data
 
   const [form, setForm] = useState<PlatformForm | null>(null)
+  const [loaded, setLoaded] = useState<PlatformForm | null>(null) // the form before the operator's edits
+  const load = (c: PlatformConfig) => {
+    setForm(platformConfigToForm(c))
+    setLoaded(platformConfigToForm(c))
+  }
   // cfg.id guard: an empty envelope ({} — nothing stored yet) unwraps to a truthy object.
-  if (cfg?.id && !form) setForm(platformConfigToForm(cfg))
+  if (cfg?.id && !form) load(cfg)
 
   const save = useMutation({
     mutationFn: () => {
-      if (!cfg || !form) throw new Error("Configuration not loaded")
+      if (!cfg || !form || !loaded) throw new Error("Configuration not loaded")
       const brandingUrlError = brandAssetUrlError(form.brandingLogo)
         ?? brandAssetUrlError(form.brandingFaviconUrl)
       if (brandingUrlError) throw new Error(brandingUrlError)
+      const limitError = quotaLimitError(form.quotaLimit) ?? quotaLimitError(form.orgQuotaLimit)
+      if (limitError) throw new Error(limitError)
+      // The API keeps a switch that is left out. One not touched here may have been changed by somebody else since.
+      const edited = (now: boolean, was: boolean) => (now === was ? undefined : now)
       // PUT /{id} REPLACES the stored document — send back every field the read returned, merged
       // with the edits, or unedited fields would be lost.
       const id = typeof cfg.id === "string" ? cfg.id : String(cfg.id)
@@ -208,13 +222,16 @@ export default function ConfigurationPage() {
           color: form.brandingColor,
           logo: form.brandingLogo.trim(),
           faviconUrl: form.brandingFaviconUrl.trim(),
-          showVersion: form.showVersion,
+          showVersion: edited(form.showVersion, loaded.showVersion),
         },
         dateConfiguration: { ...(cfg.dateConfiguration ?? {}), dateFormat: form.dateFormat },
-        projectProvisioningQuota: { enabled: form.quotaEnabled, limit: Number(form.quotaLimit) || 0 },
-        organizationProvisioningQuota: { enabled: form.orgQuotaEnabled, limit: Number(form.orgQuotaLimit) || 0 },
+        projectProvisioningQuota: { enabled: form.quotaEnabled, limit: Number(form.quotaLimit) },
+        organizationProvisioningQuota: { enabled: form.orgQuotaEnabled, limit: Number(form.orgQuotaLimit) },
         hiddenServices: form.hiddenServices,
-        access: form.access,
+        access: {
+          grants: edited(form.access.grants, loaded.access.grants),
+          workloadIdentity: edited(form.access.workloadIdentity, loaded.access.workloadIdentity),
+        },
       }
       return apiFetch<PlatformConfig>(`/admin/platform-configuration/${id}`, { method: "PUT", body })
     },
@@ -222,7 +239,7 @@ export default function ConfigurationPage() {
       // Hydrate from the PUT response before the background refetch. Resetting to null first can
       // race with stale cached data and make a successful branding change appear reverted.
       qc.setQueryData<PlatformConfig>(["admin-get", PLATFORM_PATH], saved)
-      setForm(platformConfigToForm(saved))
+      load(saved)
       void qc.invalidateQueries({ queryKey: ["admin-get", PLATFORM_PATH] })
       toast.success("Platform configuration saved")
     },
@@ -277,6 +294,9 @@ export default function ConfigurationPage() {
   const hasBrandAssetError = form
     ? Boolean(brandAssetUrlError(form.brandingLogo) || brandAssetUrlError(form.brandingFaviconUrl))
     : false
+
+  const quotaError = form && quotaLimitError(form.quotaLimit)
+  const orgQuotaError = form && quotaLimitError(form.orgQuotaLimit)
 
   return (
     <>
@@ -370,11 +390,15 @@ export default function ConfigurationPage() {
                         min={0}
                         className="w-24"
                         value={form.quotaLimit}
-                        disabled={!form.quotaEnabled}
+                        disabled={!form.quotaEnabled && !quotaError}
+                        aria-invalid={quotaError ? true : undefined}
+                        aria-describedby="pc-limit-hint"
                         onChange={(e) => setForm({ ...form, quotaLimit: e.target.value })}
                       />
                     </div>
-                    <p className="text-xs text-muted-foreground">Max projects per organization. 0 = only operators create projects.</p>
+                    <p id="pc-limit-hint" aria-live="polite" className={`text-xs ${quotaError ? "text-destructive" : "text-muted-foreground"}`}>
+                      {quotaError ?? "Max projects per organization. 0 = only operators create projects."}
+                    </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border p-4">
                     <div className="flex items-center gap-2">
@@ -393,11 +417,15 @@ export default function ConfigurationPage() {
                         min={0}
                         className="w-24"
                         value={form.orgQuotaLimit}
-                        disabled={!form.orgQuotaEnabled}
+                        disabled={!form.orgQuotaEnabled && !orgQuotaError}
+                        aria-invalid={orgQuotaError ? true : undefined}
+                        aria-describedby="pc-org-limit-hint"
                         onChange={(e) => setForm({ ...form, orgQuotaLimit: e.target.value })}
                       />
                     </div>
-                    <p className="text-xs text-muted-foreground">Max organizations a user can own. 0 = only operators create organizations and assign members.</p>
+                    <p id="pc-org-limit-hint" aria-live="polite" className={`text-xs ${orgQuotaError ? "text-destructive" : "text-muted-foreground"}`}>
+                      {orgQuotaError ?? "Max organizations a user can own. 0 = only operators create organizations and assign members."}
+                    </p>
                   </div>
                 </div>
 
@@ -530,7 +558,7 @@ export default function ConfigurationPage() {
                   </div>
                 </div>
 
-                <Button onClick={() => save.mutate()} disabled={save.isPending || hasBrandAssetError}>
+                <Button onClick={() => save.mutate()} disabled={save.isPending || hasBrandAssetError || Boolean(quotaError || orgQuotaError)}>
                   {save.isPending ? "Saving…" : "Save platform configuration"}
                 </Button>
               </div>

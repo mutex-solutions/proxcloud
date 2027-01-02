@@ -919,7 +919,7 @@ The single per-deployment config the UI bootstraps from. The active doc has
 | `branding` | object | logos, colors, favicon, theme, scripts; `showVersion` (boolean, unset = on): `/init` tells customers the portal's version. An update that leaves `showVersion` out keeps it |
 | `regions` | array | `{serviceId → externalService, region, order}` display config |
 | `dateConfiguration` | object | `{dateFormat}` |
-| `projectProvisioningQuota` | object | `{enabled, limit}` platform-default project cap |
+| `projectProvisioningQuota`, `organizationProvisioningQuota` | object | `{enabled, limit}` platform-default project cap per organization, and organization cap per user; `limit` is a whole number, 0 or more (older rows can hold a fraction) |
 | `loginConfiguration` | object | login/IdP UI config |
 | `mailGatewayId`, `contactIntegrationId`, `segmentIntegrationId` | string FK → `thirdPartyIntegration` | wired integrations |
 | `hiddenServices` | string[] | service slugs (e.g. `kubernetes`, `database`, `object-store`, `registry`) dropped from every tenant's `/init` menu; providers keep syncing |

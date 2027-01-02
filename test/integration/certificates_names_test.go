@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/letsencrypt/pebble/v2/ca"
 	pebbledb "github.com/letsencrypt/pebble/v2/db"
 	"github.com/letsencrypt/pebble/v2/va"
@@ -1208,6 +1210,226 @@ func TestTheSiteZoneIsKeptWhileAProofStandsInIt(t *testing.T) {
 	}
 	if code, out := f.admin(http.MethodDelete, "/admin/service/names", ""); code != http.StatusOK {
 		t.Errorf("the provider: %d %s", code, out)
+	}
+}
+
+// An app keeps the site's zone for as long as its name is there, also while the name is being taken out: nobody could do that afterwards, and
+// the name would go on leading to an address that somebody else gets.
+func TestTheSiteZoneIsKeptWhileAnAppHasANameInIt(t *testing.T) {
+	f := newCertNamesFixture(t)
+	ctx := t.Context()
+	before := f.cf.Dump("z2")
+	code, out := f.admin(http.MethodGet, "/admin/dns-credentials", "")
+	cred := hostedData[[]dnsCredView](t, code, out)[0].ID
+	mustInsert(t, f.db, "externalService", pgdoc.M{"_id": "names", "name": "names", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
+		"config": pgdoc.M{"provider": "dns-hosted"}})
+	set := func(id, config string) (int, string) {
+		return f.admin(http.MethodPut, "/admin/service/"+id, `{"config":`+config+`}`)
+	}
+	const none = `{"siteZone":"","credentialId":""}`
+	same := `{"siteZone":"apps.example.net","credentialId":"` + cred + `"}`
+	const name = "blog.apps.example.net"
+	names := f.h.DNSNames()
+	if items, err := names.Ensure(ctx, dnsnames.Site, "app/row", []dnsnames.Want{{FQDN: name, Type: "A", Values: []string{"192.0.2.9"}}}); err != nil || items[0].State != dnsnames.Ready {
+		t.Fatalf("%+v %v", items, err)
+	}
+	refused := func(what string) {
+		t.Helper()
+		if code, out := set("hosted", none); code != http.StatusConflict || !strings.Contains(out, name) {
+			t.Errorf("%s: the zone is cleared: %d %s", what, code, out)
+		}
+	}
+	refused("installed")
+	// Another provider opens the zone too: then it can be left here, and not there.
+	if code, out := set("names", same); code != http.StatusOK {
+		t.Fatalf("%d %s", code, out)
+	}
+	// It does not count when the names engine has no use for it.
+	providers := f.db.C("externalService")
+	for field, v := range map[string][2]any{"type": {"OTHER", externalservice.TypeCloud}, "config.siteZone": {"", "apps.example.net"}, "config.credentialId": {"gone", cred}} {
+		if _, err := providers.SetByID(ctx, "names", pgdoc.M{field: v[0]}, nil); err != nil {
+			t.Fatal(err)
+		}
+		refused("beside one without its " + field)
+		if _, err := providers.SetByID(ctx, "names", pgdoc.M{field: v[1]}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var token dnsnames.Credential
+	if _, err := f.creds.Store.Get(ctx, cred, &token); err != nil {
+		t.Fatal(err)
+	}
+	readOnly := token
+	readOnly.Zones = slices.Clone(token.Zones)
+	for i := range readOnly.Zones {
+		readOnly.Zones[i].Editable = false
+	}
+	if _, err := f.creds.Store.Replace(ctx, cred, &readOnly); err != nil {
+		t.Fatal(err)
+	}
+	refused("beside one that may not write")
+	if _, err := f.creds.Store.Replace(ctx, cred, &token); err != nil {
+		t.Fatal(err)
+	}
+	// Its token is replaced: the new one counts once it has proved that it writes this zone, not one that sees another domain alone.
+	const other = "othr0123456789othr0123456789othr01234567"
+	f.cf.Set(func(s *cftest.Server) { s.Tokens[other] = cftest.Token{Zones: []string{"z1", "z2"}} })
+	code, out = f.admin(http.MethodPost, "/admin/dns-credentials", `{"name":"second","provider":"cloudflare","token":"`+other+`"}`)
+	secondID := hostedData[dnsCredView](t, code, out).ID
+	if code, out := set("names", `{"siteZone":"apps.example.net","credentialId":"`+secondID+`"}`); code != http.StatusOK {
+		t.Fatalf("%d %s", code, out)
+	}
+	for _, zones := range [][]string{{"z1"}, {"z1", "z2"}} {
+		f.cf.Set(func(s *cftest.Server) { s.Tokens[other] = cftest.Token{Zones: zones} })
+		if code, out := f.admin(http.MethodPut, "/admin/dns-credentials/"+secondID, `{"token":"`+other+`"}`); code != http.StatusOK {
+			t.Fatalf("%d %s", code, out)
+		}
+		refused(fmt.Sprintf("beside one with a new token for %v", zones))
+	}
+	if code, out := f.admin(http.MethodPost, "/admin/dns-credentials/"+secondID+"/check", `{"name":"apps.example.net"}`); code != http.StatusOK || !strings.Contains(out, `"ok":true`) {
+		t.Fatalf("%d %s", code, out)
+	}
+	if code, out := set("hosted", none); code != http.StatusOK {
+		t.Errorf("beside one that proved it: %d %s", code, out)
+	}
+	if code, out := set("hosted", same); code != http.StatusOK {
+		t.Fatalf("%d %s", code, out)
+	}
+	if code, out := set("names", none); code != http.StatusOK {
+		t.Errorf("one of two providers: %d %s", code, out)
+	}
+	// The app is deleted while Cloudflare does not answer.
+	f.cf.Set(func(s *cftest.Server) { s.Down = true })
+	_ = names.Release(ctx, dnsnames.Site, "app/row")
+	f.cf.Set(func(s *cftest.Server) { s.Down = false })
+	if held, err := names.Held(ctx, dnsnames.Site, "app/row"); err != nil || len(held) != 1 {
+		t.Fatalf("%+v %v", held, err)
+	}
+	refused("being taken out")
+	if err := names.Release(ctx, dnsnames.Site, "app/row"); err != nil || f.cf.Dump("z2") != before {
+		t.Fatalf("%v, the zone has %s", err, f.cf.Dump("z2"))
+	}
+	// The domain has left Cloudflare for good: the documented way, for each name by itself and once its record is gone.
+	const second = "shop.apps.example.net"
+	for owner, n := range map[string]string{"app/row": name, "app/row2": second} {
+		if _, err := names.Ensure(ctx, dnsnames.Site, owner, []dnsnames.Want{{FQDN: n, Type: "A", Values: []string{"192.0.2.9"}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	docs, err := os.ReadFile("../../docs/cloud-integration.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, steps, _ := strings.Cut(string(docs), "**If the domain is gone from Cloudflare for good,**")
+	var sql []string // list, stop the DNS work, forget
+	for range 3 {
+		var block string
+		_, steps, _ = strings.Cut(steps, "```sql\n")
+		block, steps, _ = strings.Cut(steps, "```")
+		sql = append(sql, strings.ReplaceAll(block, "ZONE", "z2"))
+	}
+	left := func() map[string]string { // name → id
+		t.Helper()
+		rows, err := f.db.Pool.Query(ctx, sql[0])
+		if err != nil {
+			t.Fatalf("%s: %v", sql[0], err)
+		}
+		found, err := pgx.CollectRows(rows, pgx.RowToMap)
+		if err != nil {
+			t.Fatalf("%s: %v", sql[0], err)
+		}
+		out := map[string]string{}
+		for _, r := range found {
+			if !strings.Contains(fmt.Sprint(r["written"]), "192.0.2.9") {
+				t.Errorf("without its address: %v", r)
+			}
+			out[r["name"].(string)] = r["id"].(string)
+		}
+		return out
+	}
+	if got := left(); len(got) != 2 || got[name] == "" || got[second] == "" {
+		t.Fatalf("listed: %v", got)
+	}
+	session, err := f.db.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Release()
+	free := func() (ok bool) { // for the DNS work of the portal
+		t.Helper()
+		if err := f.db.Pool.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock_shared(hashtext($1))`, dnsnames.SiteNames).Scan(&ok); err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	for i, n := range []string{name, second} {
+		if code, out := set("hosted", none); code != http.StatusConflict {
+			t.Errorf("%d names forgotten: %d %s", i, code, out)
+		}
+		f.cf.Set(func(s *cftest.Server) { // the operator, where the domain is served now
+			s.Records["z2"] = slices.DeleteFunc(s.Records["z2"], func(r cftest.Record) bool { return r.Name == n })
+		})
+		if strings.Contains(f.cf.Dump("z2"), n) {
+			t.Fatalf("%s still stands: %s", n, f.cf.Dump("z2"))
+		}
+		id := left()[n]
+		for step, block := range sql[1:] {
+			if _, err := session.Exec(ctx, strings.ReplaceAll(block, "'ID'", "'"+id+"'"), pgx.QueryExecModeSimpleProtocol); err != nil {
+				t.Fatalf("%s: %v", block, err)
+			}
+			if free() != (step == 1) {
+				t.Errorf("%s: step %d, the DNS work can run: %t", n, step, step == 0)
+			}
+		}
+		if got := left(); len(got) != 1-i || got[n] != "" {
+			t.Fatalf("after %s: %v", n, got)
+		}
+	}
+	if f.cf.Dump("z2") != before {
+		t.Errorf("the zone has %s", f.cf.Dump("z2"))
+	}
+	if code, out := set("hosted", none); code != http.StatusOK {
+		t.Errorf("after the apps: %d %s", code, out)
+	}
+}
+
+// A save moves the site zone while the provider is being deleted: the delete goes by the zone that the save stored.
+func TestTheDeleteOfAProviderSeesASiteZoneThatIsBeingSaved(t *testing.T) {
+	f := newCertNamesFixture(t)
+	ctx := t.Context()
+	providers := f.db.C("externalService")
+	// No project has this one.
+	mustInsert(t, f.db, "externalService", pgdoc.M{"_id": "names", "name": "names", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
+		"config": pgdoc.M{"provider": "dns-hosted", "siteZone": "apps.example.com", "credentialId": "c", "siteDomain": pgdoc.M{"zoneId": "z8", "name": "example.com"}}})
+	type answer struct {
+		code int
+		out  string
+	}
+	done := make(chan answer, 1)
+	if err := f.db.WithTx(ctx, func(tx context.Context) error {
+		if found, err := providers.GetForUpdate(tx, "names", new(pgdoc.M)); err != nil || !found {
+			return fmt.Errorf("%t %w", found, err)
+		}
+		go func() {
+			code, out := f.admin(http.MethodDelete, "/admin/service/names", "")
+			done <- answer{code, out}
+		}()
+		waitFor(t, "the delete to wait for the row", func() bool {
+			var n int
+			err := f.db.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%externalService%'`).Scan(&n)
+			return err == nil && n > 0
+		})
+		if _, err := providers.SetByID(tx, "names", pgdoc.M{"config.siteDomain": pgdoc.M{"zoneId": "z9", "name": "example.com"}}, nil); err != nil {
+			return err
+		}
+		_, err := f.db.C("dns_name").InsertOne(tx, dnsnames.Name{ID: "blog", Zone: dnsnames.HostedKey("z9"), ProjectID: dnsnames.Site, Owner: "app/row",
+			FQDN: "blog.example.com", Type: "A", Want: []string{"192.0.2.9"}, State: dnsnames.Ready})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-done; got.code != http.StatusConflict || !strings.Contains(got.out, "blog.example.com") {
+		t.Errorf("the delete: %d %s", got.code, got.out)
 	}
 }
 

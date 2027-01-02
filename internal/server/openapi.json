@@ -21911,7 +21911,7 @@
   "/api/v1/admin/platform-configuration/{id}": {
    "put": {
     "summary": "Replace the platform configuration (admin:platform_config:update)",
-    "description": "Each omitted access switch keeps its stored value.",
+    "description": "Each omitted access switch keeps its stored value. A value of the wrong type, or a quota limit that is not a whole number of 0 or more, is refused and nothing is stored.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"access": {"$ref": "#/components/schemas/AccessSwitches"}}}}}},
     "responses": {"200": {"description": "Saved platform configuration."}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}}
