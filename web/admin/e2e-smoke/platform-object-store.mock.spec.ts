@@ -110,8 +110,8 @@ test("a platform with object storage is applied, upgraded and removed", async ({
   await headerState(page, "removed")
   const sent = await runs(page)
   expect(sent.map(({ targetBom, ...b }) => ({ ...b, upgrade: !!targetBom }))).toEqual([
-    { kind: "apply", upgrade: false },
-    { kind: "apply", confirm: "upgrade lab to 0.7.0", upgrade: true },
+    { kind: "apply", rev: 2, upgrade: false },
+    { kind: "apply", rev: 3, confirm: "upgrade lab to 0.7.0", upgrade: true },
     { kind: "remove", deleteData: "delete the data", upgrade: false },
   ])
 })
@@ -138,7 +138,7 @@ test("a platform on a release without object storage is upgraded before the stor
   await expect(box(page)).toHaveAccessibleDescription(/runs release 0\.6\.0, which has no object storage\. Upgrade the platform in step 4 first/)
   await upgrade(page)
   await enable(page)
-  await button(page, "Apply this release").click()
+  await button(page, "Apply this release").click() // at once: it runs with what was just saved
   await headerState(page, "applying")
   await headerState(page, "ready")
   await expect(page.getByRole("cell", { name: "objectstore-internal", exact: true })).toBeVisible()

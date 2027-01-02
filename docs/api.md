@@ -5758,11 +5758,13 @@ are several, `errors.details.problems`.
   went down shows only here. `live.groups` (from v0.17.0) is how many machines
   each node group has now, by group, on a platform with an autoscaler; it is
   absent on any other and when it could not be read.
-- `POST /installations/{id}/runs` `{kind: apply|remove, confirm, targetBom, seedBackupTaken, part, rotateFunctionWakeToken, deleteData}`: `202 {runId}`. A run
+- `POST /installations/{id}/runs` `{kind: apply|remove, rev, confirm, targetBom, seedBackupTaken, part, rotateFunctionWakeToken, deleteData}`: `202 {runId}`. A run
   and its durable job (`platform.run/v1`, key `platform-run-<runId>`) are
-  written in one transaction; `409 run_active` while another run of the
-  installation is not finished, `409 bom_unsupported` when the installed BOM is
-  not one this release carries. Without a GitHub integration, an apply checks the `images` row
+  written in one transaction. Send the installation's `rev` from the settings you reviewed, including when retrying or upgrading.
+  A stale `rev` returns `409 rev_conflict` without starting a run: read the settings and plan again.
+  Clients that omit `rev` on an apply use the settings read at the start of that request.
+  The API returns `409 run_active` while another run of the installation is not finished, and `409 bom_unsupported`
+  when the installed BOM is not one this release carries. Without a GitHub integration, an apply checks the `images` row
   against the requested BOM before it queues a run. A blocked image or a missing template whose
   pinned image cannot be verified and read anonymously returns `409 preflight_failed`. The run
   checks again in stage 1. An apply on an installed platform runs with

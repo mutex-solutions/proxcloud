@@ -407,7 +407,38 @@ func TestAdminPlatformInstallations(t *testing.T) {
 		!strings.Contains(strings.Join(anyStrings(a.Errors.Details["problems"]), ","), "spec.network") {
 		t.Fatalf("network after install: %+v", a)
 	}
-	call("admin-sub", http.MethodPut, one, platformBody("10.200.200.1", 6, 2), http.StatusOK)
+	call("admin-sub", http.MethodGet, one+"/plan", "", http.StatusOK)
+	// Another operator saves a control plane resize after the review at rev 2.
+	const reviewedRev int64 = 2
+	resize := strings.Replace(platformBody("10.200.200.1", 6, reviewedRev), `"controlPlane":{"cores":2`, `"controlPlane":{"cores":4`, 1)
+	saved := call("admin-sub", http.MethodPut, one, resize, http.StatusOK)
+	var resized platformlife.Installation
+	if err := json.Unmarshal(saved.Data, &resized); err != nil || resized.Rev != reviewedRev+1 || resized.Spec.Clusters[0].ControlPlane.Cores != 4 {
+		t.Fatalf("control plane resize not saved: %s", saved.Data)
+	}
+	jobs := durablejobs.New(db)
+	if err := jobs.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h.SetPlatformRuns(jobs)
+	for _, suffix := range []string{"", `,"targetBom":"` + strings.Repeat("a", 64) + `","part":"seed"`} {
+		body := fmt.Sprintf(`{"kind":"apply","rev":%d%s}`, reviewedRev, suffix)
+		if a := call("admin-sub", http.MethodPost, one+"/runs", body, http.StatusConflict); code(a) != "rev_conflict" {
+			t.Fatalf("stale Apply: %+v", a)
+		}
+	}
+	// The store must also catch a save that lands after the handler read the settings.
+	rev := reviewedRev
+	if _, err := store.StartRun(ctx, jobs, in.ID, platformlife.RunApply, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, false, &rev); !errors.Is(err, platformlife.ErrRevConflict) {
+		t.Fatalf("stale revision at enqueue: %v", err)
+	}
+	if runs, err := store.Runs(ctx, in.ID, 10); err != nil || len(runs) != 0 {
+		t.Fatalf("stale Apply recorded a run: %v %v", runs, err)
+	}
+	var queued int
+	if err := db.Pool.QueryRow(ctx, `SELECT count(*) FROM durable_job WHERE kind=$1`, durablejobs.PlatformRun).Scan(&queued); err != nil || queued != 0 {
+		t.Fatalf("stale Apply queued %d jobs: %v", queued, err)
+	}
 	// The control plane count of an installed platform. Where the platform's release builds one machine, 3 is refused
 	// at the save: stored, it would fail every apply and upgrade.
 	replicas := func(n int, rev int64) string {
@@ -638,7 +669,7 @@ func TestPlatformRunStartCancelAndReplay(t *testing.T) {
 
 	call(http.MethodPost, runs, `{"kind":"upgrade"}`, http.StatusBadRequest)
 	call(http.MethodPost, runs, `{"kind":"apply","extra":1}`, http.StatusBadRequest)
-	data := call(http.MethodPost, runs, `{"kind":"apply"}`, http.StatusAccepted)["data"].(map[string]any)
+	data := call(http.MethodPost, runs, fmt.Sprintf(`{"kind":"apply","rev":%d}`, in.Rev), http.StatusAccepted)["data"].(map[string]any)
 	runID, _ := data["runId"].(string)
 	run, err := store.Run(ctx, runID)
 	if err != nil || run == nil || run.State != platformlife.RunQueued || len(run.Stages) != 12 || run.RequestedBy != "admin-sub" {
@@ -983,7 +1014,7 @@ func TestPlatformProbeEndsWithThePlatform(t *testing.T) {
 	// run starts a run of kind and ends it; wipe is what the Remove's last stage does to the status.
 	run := func(kind string, wipe bool) {
 		t.Helper()
-		r, err := store.StartRun(ctx, jobs, in.ID, kind, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, false)
+		r, err := store.StartRun(ctx, jobs, in.ID, kind, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, false, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1030,7 +1061,7 @@ func TestPlatformRunMutate(t *testing.T) {
 	if err := store.Create(ctx, in); err != nil {
 		t.Fatal(err)
 	}
-	run, err := store.StartRun(ctx, jobs, in.ID, platformlife.RunApply, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, false)
+	run, err := store.StartRun(ctx, jobs, in.ID, platformlife.RunApply, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1090,13 +1121,13 @@ func TestPlatformRunMutate(t *testing.T) {
 		t.Fatalf("stored %+v, raw %v", got.Status.Seed, raw)
 	}
 	// The typed confirmation belongs to a remove and must name the installation.
-	if _, err := store.StartRun(ctx, jobs, in.ID, platformlife.RunApply, "admin-sub", "remove lab", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, false); !errors.Is(err, platformlife.ErrBadConfirm) {
+	if _, err := store.StartRun(ctx, jobs, in.ID, platformlife.RunApply, "admin-sub", "remove lab", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, false, nil); !errors.Is(err, platformlife.ErrBadConfirm) {
 		t.Fatalf("confirm on an apply: %v", err)
 	}
-	if _, err := store.StartRun(ctx, jobs, in.ID, platformlife.RunRemove, "admin-sub", "remove other", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, false); !errors.Is(err, platformlife.ErrBadConfirm) {
+	if _, err := store.StartRun(ctx, jobs, in.ID, platformlife.RunRemove, "admin-sub", "remove other", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, false, nil); !errors.Is(err, platformlife.ErrBadConfirm) {
 		t.Fatalf("a wrong confirmation: %v", err)
 	}
-	if r, err := store.StartRun(ctx, jobs, in.ID, platformlife.RunRemove, "admin-sub", "remove lab", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, false); err != nil || !r.Confirmed {
+	if r, err := store.StartRun(ctx, jobs, in.ID, platformlife.RunRemove, "admin-sub", "remove lab", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, false, nil); err != nil || !r.Confirmed {
 		t.Fatalf("confirmed remove: %+v %v", r, err)
 	}
 }
@@ -1585,7 +1616,7 @@ func TestPlatformClusterKubeconfig(t *testing.T) {
 	if err := store.Create(ctx, in); err != nil {
 		t.Fatal(err)
 	}
-	run, err := store.StartRun(ctx, jobs, in.ID, platformlife.RunApply, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, false)
+	run, err := store.StartRun(ctx, jobs, in.ID, platformlife.RunApply, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

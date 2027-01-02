@@ -2,6 +2,7 @@ package platformlife
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -270,7 +271,7 @@ func (x *acq) registerSandboxImports(ctx context.Context, wl *kamajik8s.Client) 
 	}
 	var buildWait error
 	if x.in.Spec.SandboxBuilds() {
-		if err := checkBuildCapacity(ctx, wl); err != nil {
+		if _, err := checkBuildCapacity(ctx, wl); err != nil {
 			buildWait = waiting(CodeComponentUnhealthy, "Sandbox build capacity: %s", clip(err.Error()))
 			if !x.in.Spec.SandboxImports() {
 				return buildWait
@@ -386,16 +387,31 @@ func (in *Installation) SandboxImportPairProblem(ctx context.Context, provider f
 	return ""
 }
 
-func checkBuildCapacity(ctx context.Context, wl *kamajik8s.Client) error {
+func checkBuildCapacity(ctx context.Context, wl *kamajik8s.Client) ([]map[string]any, error) {
 	nodes, err := wl.ListNodes(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	pods, err := wl.ListPodsAllNamespaces(ctx, "")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return sandbox.ManagedBuildCapacity(nodes, pods)
+	return nodes, sandbox.ManagedBuildCapacity(nodes, pods)
+}
+
+func (in *Installation) sandboxWorkersPending(nodes []map[string]any) bool {
+	if in.Spec.sandboxMode() == "" {
+		return false
+	}
+	// Stage cluster records the requested count before the machines exist.
+	sb := in.Spec.Sandbox
+	remaining := sb.Autoscale.floor(sb.Count)
+	for _, node := range nodes {
+		if securedSandboxNodeReady(node) {
+			remaining--
+		}
+	}
+	return remaining > 0
 }
 
 func (in *Installation) sandboxImportCheck(ctx context.Context, wl *kamajik8s.Client, provider func(context.Context, string) (*externalservice.ExternalService, error)) *Check {
@@ -413,11 +429,14 @@ func (in *Installation) sandboxImportCheck(ctx context.Context, wl *kamajik8s.Cl
 		return row
 	}
 	if in.Spec.SandboxBuilds() {
-		if err := checkBuildCapacity(ctx, wl); err != nil {
+		if nodes, err := checkBuildCapacity(ctx, wl); err != nil {
 			row.Message = "RUN builds need a secured sandbox node with 1 free CPU, 2 GiB memory and 10 GiB disk."
-			if in.Spec.SandboxImports() {
+			switch {
+			case in.Spec.SandboxImports():
 				row.Message += " Apply can still prepare digest imports."
-			} else {
+			case errors.Is(err, sandbox.ErrNoCapacity) && in.sandboxWorkersPending(nodes):
+				row.Message += " Some requested workers are not ready and secured yet. Apply rechecks capacity before enabling RUN builds."
+			default:
 				row.Status = CheckFail
 			}
 			return row
@@ -432,7 +451,9 @@ func (in *Installation) sandboxImportCheck(ctx context.Context, wl *kamajik8s.Cl
 	}
 	if wl != nil && !in.Spec.SandboxBuilds() {
 		nodes, err := wl.ListNodes(ctx)
-		if err != nil || !slices.ContainsFunc(nodes, importNodeReady) {
+		if err != nil || !slices.ContainsFunc(nodes, func(node map[string]any) bool {
+			return dig(node, "spec", "unschedulable") != true && securedSandboxNodeReady(node)
+		}) {
 			row.Message = "No ready, fenced sandbox worker could be confirmed; Apply will not admit imports without one."
 			return row
 		}
@@ -445,16 +466,12 @@ func (in *Installation) sandboxImportCheck(ctx context.Context, wl *kamajik8s.Cl
 	return row
 }
 
-func importNodeReady(node map[string]any) bool {
-	if str(node, "metadata", "labels", GroupLabel) != SandboxGroup || dig(node, "spec", "unschedulable") == true {
+func securedSandboxNodeReady(node map[string]any) bool {
+	if str(node, "metadata", "labels", GroupLabel) != SandboxGroup || condition(node, "Ready") != "True" {
 		return false
 	}
 	taints, _ := dig(node, "spec", "taints").([]any)
-	if slices.ContainsFunc(taints, func(t any) bool { return dig(t, "key") == UnsecuredTaintKey }) {
-		return false
-	}
-	conditions, _ := dig(node, "status", "conditions").([]any)
-	return slices.ContainsFunc(conditions, func(c any) bool { return dig(c, "type") == "Ready" && dig(c, "status") == "True" })
+	return !slices.ContainsFunc(taints, func(t any) bool { return dig(t, "key") == UnsecuredTaintKey })
 }
 
 func (in *Installation) sandboxImportChanges(b *BOM) []PlanChange {

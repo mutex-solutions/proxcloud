@@ -1194,6 +1194,7 @@ func (h *Handler) platformRunStart(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Kind    string `json:"kind"`
+		Rev     *int64 `json:"rev"`     // installation revision reviewed by the caller
 		Confirm string `json:"confirm"` // "remove <name>": lets a remove go on with the seed gone or the workload silent; "upgrade <name> to <release>" with targetBom
 		// TargetBOM makes an apply an upgrade: the sha256 of this build's BOM, which the platform is moved to (GET …/plan
 		// says whether it is allowed and what to type). Without it an apply stays on the installed BOM.
@@ -1232,6 +1233,12 @@ func (h *Handler) platformRunStart(w http.ResponseWriter, r *http.Request) {
 		if platformStoreErr(w, err) {
 			return
 		}
+		if req.Rev != nil && *req.Rev != in.Rev {
+			platformStoreErr(w, platformlife.ErrRevConflict)
+			return
+		}
+		// Even a client that omitted rev must not queue settings changed during the checks below.
+		req.Rev = &in.Rev
 		// A direct apply can skip Check, and only the apply names an upgrade
 		// target. Do not queue it if a required public image is unavailable.
 		pf := platformlife.Preflight{Installation: in}
@@ -1276,7 +1283,7 @@ func (h *Handler) platformRunStart(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	run, err := h.platform.StartRun(r.Context(), h.platformJobs, chi.URLParam(r, "id"), req.Kind, adminActor(r), req.Confirm, req.TargetBOM, req.Part, backup, roll, req.RotateFunctionWakeToken, deleteData)
+	run, err := h.platform.StartRun(r.Context(), h.platformJobs, chi.URLParam(r, "id"), req.Kind, adminActor(r), req.Confirm, req.TargetBOM, req.Part, backup, roll, req.RotateFunctionWakeToken, deleteData, req.Rev)
 	if platformStoreErr(w, h.namesRegistryFunctions(r.Context(), chi.URLParam(r, "id"), err)) {
 		return
 	}

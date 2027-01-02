@@ -1020,17 +1020,18 @@ function PlatformLocation({ provider, stored, locations, providers, stale, onSel
   const liveState = phase === "ready" ? live.data?.live : undefined
 
   const start = useMutation({
-    mutationFn: (body: { kind: "apply" | "remove"; confirm?: string; deleteData?: string; targetBom?: string; seedBackupTaken?: boolean; part?: "seed" }) => apiFetch<{ runId: string }>(`${base(stored!.id)}/runs`, { method: "POST", body }),
+    mutationFn: (body: { kind: "apply"; rev: number; confirm?: string; targetBom?: string; seedBackupTaken?: boolean; part?: "seed" }
+      | { kind: "remove"; confirm?: string; deleteData?: string }) => apiFetch<{ runId: string }>(`${base(stored!.id)}/runs`, { method: "POST", body }),
     onSuccess: (r) => {
       setRemoving(false)
       setStarted(r.runId)
       return qc.invalidateQueries({ queryKey: PLATFORM_KEY })
     },
     onError: (e) => {
-      if (isConflict(e)) void qc.invalidateQueries({ queryKey: PLATFORM_KEY }) // another session's run: show it
+      if (isConflict(e)) return qc.invalidateQueries({ queryKey: PLATFORM_KEY }) // refresh Review and any concurrent run
     },
   })
-  const apply = () => start.mutate({ kind: "apply" })
+  const apply = () => start.mutate({ kind: "apply", rev: stored!.rev })
   const startError = start.variables?.kind === "apply" ? start.error : null
 
   const multiple = locations.length > 1
@@ -1117,7 +1118,7 @@ function PlatformLocation({ provider, stored, locations, providers, stale, onSel
               <>
                 <IdentitiesStep installation={stored} tokenId={provider?.config?.tokenId} canManage={canManage} />
                 <CheckStep installation={stored} multiple={multiple} canManage={canManage} dirty={dirty} />
-                <ReviewStep installation={stored} plan={plan} storageReason={storageReason} canManage={canManage} dirty={dirty} onInstall={apply} onUpgrade={(targetBom, confirm, seedBackupTaken, part) => start.mutate({ kind: "apply", ...(targetBom ? { targetBom } : {}), ...(confirm ? { confirm } : {}), ...(seedBackupTaken ? { seedBackupTaken } : {}), ...(part ? { part } : {}) })} installing={start.isPending} error={showRun ? null : startError} />
+                <ReviewStep installation={stored} plan={plan} storageReason={storageReason} canManage={canManage} dirty={dirty} onInstall={apply} onUpgrade={(targetBom, confirm, seedBackupTaken, part) => start.mutate({ kind: "apply", rev: stored.rev, ...(targetBom ? { targetBom } : {}), ...(confirm ? { confirm } : {}), ...(seedBackupTaken ? { seedBackupTaken } : {}), ...(part ? { part } : {}) })} installing={start.isPending} error={showRun ? null : startError} />
               </>
             ) : (
               <p className="text-sm text-muted-foreground">Steps 2 to 4 (Proxmox identities, Check, Review and install) open once the settings are saved.</p>

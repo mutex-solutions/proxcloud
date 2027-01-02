@@ -1771,7 +1771,12 @@ tenant's client must trust (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`) until an ope
 certificate can be stored. A first start of a template the machines did not pull ahead waits for
 its pull (measured in the spike: about two minutes for `base` on a new machine, three seconds
 after). Digest imports and RUN builds are two switches of their own
-([managed-sandbox.md](managed-sandbox.md#7-custom-templates-sb6b)). Not there: COPY and named snapshots, the desktop and GPU templates,
+([managed-sandbox.md](managed-sandbox.md#7-custom-templates-sb6b)). If fewer sandbox workers are
+ready and secured than the saved minimum, a shortage of RUN capacity warns in Check instead of
+blocking Apply or Retry. Registration still requires free capacity on a secured worker before enabling
+RUN builds, even with digest imports off. If registration times out while new workers are being secured,
+retry when they are ready and secured.
+Not there: COPY and named snapshots, the desktop and GPU templates,
 waking a paused sandbox through the proxy (pause and resume are held on every path,
 [managed-sandbox.md](managed-sandbox.md#current-saved-lifecycle-admission-boundary)), and an
 egress address of the sandboxes' own. On `shared` the provider reads "reduced isolation" on the
@@ -2431,8 +2436,7 @@ runs as a non-root user and requires a separate opt-in and paired images in the 
 Both methods have limited internet access. Mirror operators can see requested image names. Register the read-only
 [builds App](github-app-registration.md) from the panel, accept the risk, save
 the settings, then check and review Apply. An App registration does not enable
-builds or start Apply. Retry a failed Apply with the same App. Disabling builds
-does not disable ordinary functions or template RUN builds.
+builds or start Apply. Retry a failed Apply with the same App. Routine provider sync does not expire a successful qualification when the connection, firewall settings and enforcement result are unchanged. If those inputs change, review and Apply again before starting new builds. Disabling builds does not disable ordinary functions or template RUN builds.
 
 **The portal's certificate.** The proxy verifies the certificate the portal serves at `portalURL`
 for the URL's host, with its image's roots and `portalCA`. The save and the Check's row
@@ -3101,7 +3105,7 @@ Shows the release and its components (`GET /platform/bom`; for a platform that s
 release that installed it, that release's: `GET /platform/bom?sha256=<installed>`), what is created (one seed VM, one
 control plane and the worker machines, the two providers), the cores and memory per node, and for an
 installed platform the plan (`GET …/plan`). **Install** (later **Apply this release**) starts a run
-(`POST …/runs {kind: apply}`). You can leave the page; the run goes on.
+(`POST …/runs {kind: apply, rev}`). Apply, Retry and upgrade starts from the console send the revision shown on the page. If another operator saves first, no run starts and the console refreshes the settings and plan. Review the changes before trying again. You can leave the page once the run starts.
 
 A saved change of the cores, memory or disk of the platform's machines has a row of its own, with both
 sizes and what the replacement stops: `controlPlane.size`, and `size/<group>` for a node group. The

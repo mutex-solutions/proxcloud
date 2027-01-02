@@ -262,7 +262,7 @@ test("from an empty form to a failed run, then Retry and Cancel", async ({ page 
   await page.getByRole("button", { name: "Cancel the run" }).click()
   await expect(page.getByText("The run was cancelled. Nothing was deleted.")).toBeVisible({ timeout: 15_000 })
   await expect(page.getByRole("button", { name: "Retry" })).toBeVisible()
-  expect((await calls(page, "POST", /\/runs$/)).map((c) => c.body)).toEqual([{ kind: "apply" }, { kind: "apply" }])
+  expect((await calls(page, "POST", /\/runs$/)).map((c) => c.body)).toEqual([{ kind: "apply", rev: 3 }, { kind: "apply", rev: 4 }])
   expect(await calls(page, "POST", /\/runs\/[^/]+\/cancel$/)).toHaveLength(1)
 })
 
@@ -548,7 +548,7 @@ test("an upgrade the plan allows: the changes, the typed confirmation, the run a
   await expectAccessible(page)
   await go.click()
   await expect(page.getByText(/This run upgrades the platform from release 0\.6\.0 to release 0\.7\.0/)).toBeVisible()
-  expect(await posted()).toEqual([{ kind: "apply", targetBom: expect.stringMatching(/^[0-9a-f]{64}$/), confirm: "upgrade lab to 0.7.0" }])
+  expect(await posted()).toEqual([{ kind: "apply", rev: 1, targetBom: expect.stringMatching(/^[0-9a-f]{64}$/), confirm: "upgrade lab to 0.7.0" }])
   // The run fails: the record keeps the release it left, the review says the upgrade has not finished, and Retry
   // goes on without a target or a confirmation.
   await expect(headerState(page)).toHaveAttribute("data-platform-state", "failed", { timeout: 20_000 })
@@ -557,7 +557,7 @@ test("an upgrade the plan allows: the changes, the typed confirmation, the run a
   await shot(page, "upgrade-failed")
   await page.getByRole("button", { name: "Retry" }).click()
   await expect.poll(async () => (await posted()).length).toBe(2)
-  expect((await posted())[1]).toEqual({ kind: "apply" })
+  expect((await posted())[1]).toEqual({ kind: "apply", rev: 1 })
   await expect(headerState(page)).toHaveAttribute("data-platform-state", "ready", { timeout: 40_000 })
   await expect(page.getByRole("heading", { name: /Upgrade to release|has not finished|stays on release/ })).toHaveCount(0)
 })
@@ -596,7 +596,7 @@ test("an upgrade that replaces the seed's k3s: the plan says what is away and wr
   await expect(page.getByText(/This run upgrades the platform from release 0\.6\.0 to release 0\.7\.0/)).toBeVisible()
   await expect(page.locator('[data-stage="seed-k3s"]')).toContainText("5a. Upgrade the seed's k3s")
   await expect(page.locator('[data-stage="seed-platform"]')).toContainText("6. Install the seed's components")
-  expect((await calls(page, "POST", /\/runs$/)).map((c) => c.body)).toEqual([{ kind: "apply", targetBom: expect.stringMatching(/^[0-9a-f]{64}$/), confirm: "upgrade lab to 0.7.0", seedBackupTaken: true }])
+  expect((await calls(page, "POST", /\/runs$/)).map((c) => c.body)).toEqual([{ kind: "apply", rev: 1, targetBom: expect.stringMatching(/^[0-9a-f]{64}$/), confirm: "upgrade lab to 0.7.0", seedBackupTaken: true }])
 })
 
 test("an upgrade that replaces the platform cluster's machines: two actions, what stops per unit, and the longer phrase", async ({ page }) => {
@@ -633,8 +633,8 @@ test("an upgrade that replaces the platform cluster's machines: two actions, wha
   await go.click()
   await expect(page.locator('[data-stage="cluster"]')).toBeVisible()
   expect((await calls(page, "POST", /\/runs$/)).map((c) => c.body)).toEqual([
-    { kind: "apply", targetBom: expect.stringMatching(/^[0-9a-f]{64}$/), confirm: "upgrade lab to 0.7.0", part: "seed" },
-    { kind: "apply", confirm: "upgrade lab to 0.7.0 and replace its machines" },
+    { kind: "apply", rev: 1, targetBom: expect.stringMatching(/^[0-9a-f]{64}$/), confirm: "upgrade lab to 0.7.0", part: "seed" },
+    { kind: "apply", rev: 1, confirm: "upgrade lab to 0.7.0 and replace its machines" },
   ])
 })
 
@@ -662,7 +662,7 @@ test("an unfinished upgrade toward an earlier ProxCloud's release: the review of
   await dialog.getByLabel(/to confirm/).fill("upgrade lab to 0.7.0")
   await dialog.getByRole("button", { name: "Upgrade", exact: true }).click()
   await expect(page.getByText(/This run upgrades the platform from release 0\.6\.0 to release 0\.7\.0/)).toBeVisible()
-  expect((await calls(page, "POST", /\/runs$/)).map((c) => c.body)).toEqual([{ kind: "apply", targetBom: expect.stringMatching(/^[0-9a-f]{64}$/), confirm: "upgrade lab to 0.7.0" }])
+  expect((await calls(page, "POST", /\/runs$/)).map((c) => c.body)).toEqual([{ kind: "apply", rev: 1, targetBom: expect.stringMatching(/^[0-9a-f]{64}$/), confirm: "upgrade lab to 0.7.0" }])
 })
 
 test("a re-apply from ready that fails shows Failed in the header", async ({ page }) => {
@@ -706,7 +706,7 @@ test("a run whose job died offers Retry and Remove, and the page stops asking", 
 
   await page.getByRole("button", { name: "Retry" }).click()
   await expect(page.getByRole("list", { name: "Stages" }).getByText("Running")).toBeVisible()
-  expect((await calls(page, "POST", /\/runs$/)).map((c) => c.body)).toEqual([{ kind: "apply" }])
+  expect((await calls(page, "POST", /\/runs$/)).map((c) => c.body)).toEqual([{ kind: "apply", rev: 1 }])
 })
 
 test("a stage that is trying again shows why and what to do", async ({ page }) => {

@@ -1154,7 +1154,8 @@ on("POST /admin/platform/installations/:id/runs", ({ params, opts }) => {
   const in_ = find(params.id)
   if (preset === "norunner") throw fail(409, "platform_disabled", "Runs need the platform runner: set PROXCLOUD_PLATFORM_ENABLED=true and PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true")
   const b = (opts.body ?? {}) as Doc
-  strict(b, { kind: true, confirm: true, targetBom: true, seedBackupTaken: true, part: true, deleteData: true })
+  strict(b, { kind: true, rev: true, confirm: true, targetBom: true, seedBackupTaken: true, part: true, deleteData: true })
+  if (b.rev != null && b.rev !== in_.rev) throw fail(409, "rev_conflict", "the installation changed since it was read: read it again")
   if (b.part !== undefined && b.part !== "seed") throw fail(400, "bad_part", 'bad_part: part must be "seed" or empty')
   if (b.kind !== "apply" && b.kind !== "remove") throw fail(400, "invalid_kind", "kind is apply or remove")
   if (b.deleteData && b.deleteData !== DELETE_DATA) throw fail(400, "invalid_delete_data", 'deleteData must be "delete the data": the operator\'s confirmation that the data of a removed or switched-off stateful feature may be deleted, after a backup of their own')

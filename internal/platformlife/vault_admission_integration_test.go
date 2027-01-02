@@ -621,7 +621,7 @@ func TestVaultSettledSettingsAndRuns(t *testing.T) {
 		return after, err
 	}
 	start := func(deleteData bool) (*Run, error) {
-		return s.StartRun(ctx, jobs, in.ID, RunApply, "admin", "", "", "", SeedBackup{}, RollRead{}, false, deleteData)
+		return s.StartRun(ctx, jobs, in.ID, RunApply, "admin", "", "", "", SeedBackup{}, RollRead{}, false, deleteData, nil)
 	}
 	grow := func(next *Installation) { next.Spec.Clusters[0].NodeGroups[2].Count++ }
 

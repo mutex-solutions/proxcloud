@@ -85,7 +85,8 @@ func stageIDs(kind, part string) []string {
 //
 // rotateWake is rotateFunctionWakeToken: the apply mints a new wake token of functions in place of the one every apply
 // keeps (functionWake). ErrNoFunctionWake on a remove, on part seed, or for an installation without functions a run built.
-func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installationID, kind, actor, confirm, targetBOM, part string, backup SeedBackup, roll RollRead, rotateWake, deleteData bool) (*Run, error) {
+// A supplied revision binds the start to the settings the caller read.
+func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installationID, kind, actor, confirm, targetBOM, part string, backup SeedBackup, roll RollRead, rotateWake, deleteData bool, rev *int64) (*Run, error) {
 	if kind != RunApply && kind != RunRemove {
 		return nil, ErrBadKind
 	}
@@ -126,6 +127,9 @@ func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installat
 			return err
 		} else if !found {
 			return ErrNotFound
+		}
+		if rev != nil && in.Rev != *rev {
+			return ErrRevConflict
 		}
 		// Even an explicitly confirmed Remove must not discard a partial
 		// installation. Check under the same lock as PUT, before any write.
