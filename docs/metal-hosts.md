@@ -124,12 +124,14 @@ Then start the API. If it runs already with these jobs, restart it without them 
 
 ## Before you go back to an older version
 
-An older version does not know that a node is closed, and it refuses a site file with `hosts`. Open or cancel the server that is on its way first, and stop the timer. Then change the site file, and start the older version:
+An older version does not know that a node is closed, and it refuses a site file with `hosts`. Open or cancel the server that is on its way first, and stop the timer. Then change the site file:
 
 - **The file has a valid `wire` section:** remove the `hosts` section.
 - **The file has no `wire`:** do not only remove `hosts`. Every version refuses a file that has neither (`wire.bridge must be a bridge name`). Put back the site file that you had before. If you had none, take `PROXCLOUD_METAL_SITE_FILE` out of the portal settings.
 
-Do the same to switch the feature off without changing the version. Nodes that are open stay as they are.
+These steps alone switch the feature off without changing the version. Nodes that are open stay as they are.
+
+To go back to a release before 0.20, also stop all API replicas and restore the pre-upgrade portal database backup before starting the older version. Follow the [Helm or installer](../deploy/charts/proxcloud/README.md#going-back-from-0200) or [Compose](../deploy/compose/README.md#upgrade) procedure.
 
 ## Limits
 

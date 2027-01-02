@@ -596,8 +596,13 @@ release was already forced and the API does not start, run `upgrade` to v0.20.0 
 To go back to the previous release, first verify that it is compatible with every recorded Vault
 installation. A portal database backup alone cannot roll back Vault; follow the
 [Vault recovery procedure](../../docs/vault-continuity.md#starting-a-recovery-case) if Vault data or
-access state needs to be recovered. For a portal without Vault, restore the backup the upgrade took,
-with its own `.env`:
+access state needs to be recovered.
+
+Before stopping the API, stop each server with a customer ISO attached and use **Eject ISO**, including for rescue.
+This works with the offer closed. If a server still boots from ISO after the restore, [check its boot disk and CD
+slots in Proxmox](../../docs/customer-iso.md#going-back-to-019). Do not use **Rebuild**: it replaces the disk.
+
+For a portal without Vault, restore the backup the upgrade took, with its own `.env`:
 
 1. Check out the previous release (`git checkout <previous version>`): `compose.yaml` belongs to it.
 2. Copy `backups/env-<UTC time>` of that backup over `.env`. It still names the previous release;

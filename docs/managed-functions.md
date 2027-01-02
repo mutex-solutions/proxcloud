@@ -405,6 +405,10 @@ proved goes without one:
 A domain that is added again gets a new `target`. The certificate of each proved domain is one of the 50 a project may
 hold; the list of certificates does not show it.
 
+Deleting a project starts the same wait for its claimed names. The portal can remove servers, clusters, databases and
+networks during that time. It keeps the project in `DELETE_IN_PROGRESS` and defers cleanup of DNS zones, DNS credentials,
+certificate places and orders until the functions have released their domains. The deletion job checks again every minute.
+
 The service a project reads (`GET /project/{id}/service`) has `functions.publicDomain`, the zone of the public hosts,
 where the location offers this project public endpoints, and `functions.customDomains: true` where it can also add a
 custom domain. The function's own `url` never changes. Adding and removing are the event `CLOUD_RESOURCE_ACTION` with

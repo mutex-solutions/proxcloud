@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/mutex-solutions/proxcloud/internal/acme"
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
@@ -388,13 +390,51 @@ func TestFunctionDomainReconciliation(t *testing.T) {
 	e.h.sandboxFor = func(*externalservice.ExternalService) (*sandbox.Service, error) {
 		return sandbox.NewWithAPI(noSandboxes{}, sandbox.Config{}, "svc"), nil
 	}
-	e.project(pgdoc.M{"organizationId": "removing", "status": StatusDeleteInProgress})
+	// The claim still needs its DNS and certificate, not the project's running VM.
+	compute := &buildFake{vms: map[int]*buildFakeVM{500: {pool: "pc-p", status: "running"}}, tasks: map[string]int{},
+		reads: map[string]any{"/api2/json/pools/pc-p": pgdoc.M{"poolid": "pc-p", "members": []pgdoc.M{{"type": "qemu", "node": "pve1", "vmid": 500}}}}}
+	srv := httptest.NewServer(compute)
+	defer srv.Close()
+	h.SetProxmox(func(es *externalservice.ExternalService) (*pve.Service, error) {
+		return pve.NewService(pve.Config{APIURL: srv.URL, TokenID: "test", Secret: "test"}, es.ID, "pc-")
+	})
+	dns := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(`[]`)) }))
+	defer dns.Close()
+	providers := e.db.C("externalService")
+	if err := providers.Upsert(ctx, "compute", pgdoc.M{"type": "CLOUD", "config": pgdoc.M{"provider": "proxmox"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := providers.Upsert(ctx, "dns", pgdoc.M{"type": "CLOUD", "config": pgdoc.M{"provider": "powerdns", "apiUrl": dns.URL,
+		"nameservers": []string{"ns.example.org"}}, "secret": h.esSvc.EncryptSecret(map[string]any{"apiKey": "test"})}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.cloud.Insert(ctx, &cloud.CloudResource{ProjectID: "p", ServiceID: "compute", ExternalID: "500", Type: cloud.TypeServer}); err != nil {
+		t.Fatal(err)
+	}
+	zone, err := h.cloud.Insert(ctx, &cloud.CloudResource{ProjectID: "p", ServiceID: "dns", ExternalID: "example.org.", Type: cloud.TypeDNSZone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.project(pgdoc.M{"organizationId": "removing", "status": StatusDeleteInProgress, "services": []pgdoc.M{{"serviceId": "svc"}, {"serviceId": "compute"}, {"serviceId": "dns"}}})
 	orgs := org.NewRepo(e.db)
 	if _, err := orgs.Insert(ctx, &org.Organization{ID: "removing"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.TeardownProject(ctx, "p"); err == nil || !strings.Contains(err.Error(), "release their domains") {
+	if err := h.TeardownProject(ctx, "p"); !deletionWaits(err) || !strings.Contains(err.Error(), "release their domains") {
 		t.Fatalf("teardown did not respect retirement fence: %v", err)
+	}
+	if _, deletes := compute.counts(); deletes != 1 {
+		t.Fatal("the running VM waited for domain retirement")
+	}
+	compute.set(func(f *buildFake) { f.reads["/api2/json/pools/pc-p"] = pgdoc.M{"poolid": "pc-p", "members": []any{}} })
+	if project, err := h.svc.GetProjectByID(ctx, "p"); err != nil || project.Status != StatusDeleteInProgress {
+		t.Fatalf("project left deletion too early: %v", err)
+	}
+	if rows, err := h.cloud.FindAllByProjectID(ctx, "p"); err != nil || len(rows) != 1 || rows[0].ID != zone.ID {
+		t.Fatalf("only the DNS zone should remain during retirement: %v", err)
+	}
+	if found, err := h.certPlaces().Get(ctx, place.ID, &place); err != nil || !found || place.DeletingAt != nil {
+		t.Fatalf("certificate place closed before retirement: %v", err)
 	}
 	set(h.functionDomains(), d.ID, pgdoc.M{"deletingAt": e.domainNow().Add(-functionDomainFence)})
 	// Independent replicas race while the provider's cluster credentials cannot be used.

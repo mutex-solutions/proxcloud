@@ -571,6 +571,10 @@ helm template proxcloud "$previous_chart" -n proxcloud --is-upgrade \
   --set api.jobs.schedulerEnabled=false --set api.jobs.maintenanceEnabled=false >/dev/null
 ```
 
+Before stopping the API, stop each server with a customer ISO attached and use **Eject ISO**, including for rescue.
+This works with the offer closed. If a server still boots from ISO after the restore, [check its boot disk and CD
+slots in Proxmox](../../../docs/customer-iso.md#going-back-to-019). Do not use **Rebuild**: it replaces the disk.
+
 To go back, stop the API, replace the database with the dump, then deploy the old version. **This deletes the
 database of now**: what was made or changed after the dump is missing from the restored portal, while servers,
 volumes and other resources stay on Proxmox. Dump it first under another name if you may need it. Start the API with

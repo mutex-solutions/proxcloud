@@ -261,6 +261,12 @@ In the console, stop the server and use **Installation media** on its page: **At
 
 Template rebuild is unavailable on ISO-installed servers. While media is attached, template rebuild and image capture are refused. Snapshots and backups retain their normal storage restrictions. On rollback or restore, the server stays stopped until customer CDs have been checked and reclaimed or dead references removed. The cleaner never removes the seed drive. Eject releases claims only after verifying the configuration; deleting a server releases claims but does not delete the media files.
 
+### Going back to 0.19
+
+Before stopping the 0.20 API, stop each server with a customer ISO attached and choose **Installation media → Eject ISO**. This also ends rescue and works with the offer closed. Attaching a disc alone does not change the boot order, but an ISO install or **Boot from ISO** puts the disc first until you eject it. Restoring the portal database does not change that order, and 0.19 has no eject action.
+
+If a server still boots the ISO after you go back, **do not use Rebuild**: it replaces the disk. Stop the VM and inspect `qm config <vmid>` in Proxmox. Verify the VM, identify its boot disk (the disk after `sata4` in `boot`) and check the volume names and `media=cdrom` on `sata4` and `sata5`. Remove only slots that contain this server's customer ISOs. For example, **only if the boot disk is `scsi0` and the only customer ISO is on `sata4`**, run `qm set <vmid> --boot order=scsi0 --delete sata4`. Include `sata5` in the comma-separated list only for a verified driver ISO. Never remove a data disk or seed drive. If the devices are unclear, stop and verify them before making any change. Check `qm config <vmid>` again before starting the VM.
+
 ### Moves and protection with an ISO attached
 
 An ISO on a node-local store keeps its server on that node: eject it before you move or protect the server. An ISO on a shared store (NFS or CephFS) can stay attached. Right before the change, the API reads the exact file from each host concerned and checks that the host is online and qualified for the server's hardware:

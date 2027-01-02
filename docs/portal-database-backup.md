@@ -182,7 +182,7 @@ A portal that starts on an older copy of its database does not know what was mad
 
 | Made after the backup | After the first sync |
 |---|---|
-| Servers, their volumes, networks, security groups and images of a project the copy knows | Listed again, from Proxmox |
+| Servers, their volumes, networks, security groups and images of a project the copy knows | Listed again, from Proxmox. Restoring the portal does not eject ISOs or change boot order. [Check servers that still boot from ISO on 0.19](customer-iso.md#going-back-to-019) |
 | Public and private addresses of these servers, and the public address of a load balancer pair | Allocated to the server or balancer that has them again. An address outside the ranges of the public network is not |
 | Kubernetes clusters | Listed again with the addresses they reserved, from their Argo CD Applications. Not one that was created on a provider with `lifecycle` set: it runs on, and the portal does not list it |
 | Managed databases | Listed again, from their Argo CD Applications |

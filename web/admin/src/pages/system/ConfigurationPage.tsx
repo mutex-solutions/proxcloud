@@ -412,7 +412,7 @@ export default function ConfigurationPage() {
                       Turn on only after every API replica runs 0.20; turning it off stops new grants and keeps existing ones.
                     </p>
                     <p className="text-xs text-muted-foreground">
-                      To go back to 0.19, stop every API replica, run <code>deploy/scripts/before-0.19-remove-basic.sql</code>, then start the old version.
+                      To go back to 0.19, stop every API replica and restore the pre-upgrade database backup. If grants were ever enabled, run <code>deploy/scripts/before-0.19-remove-basic.sql</code> on the restored database before starting 0.19.
                     </p>
                     <div className="flex items-center gap-2">
                       <Switch id="pc-workload-identity" checked={form.access.workloadIdentity} onCheckedChange={(workloadIdentity) => setForm({ ...form, access: { ...form.access, workloadIdentity } })} />

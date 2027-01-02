@@ -232,7 +232,7 @@ subnets change after review, review the new ranges before accepting.
 | [Load balancer](/docs/guides/load-balancers#let-the-traffic-in) | Use its public address only. A server on the peer network cannot be a backend target. |
 | [Managed database](/docs/guides/databases#allowed-cidrs) | At the same location, add the peer's range to **Allowed CIDRs**. From another location, use the public endpoint. |
 | DNS | No DNS is shared across the connection. Use IP addresses or your own DNS. |
-| Suspended project | Its servers are paused, but its Kubernetes clusters keep running and remain reachable over the connection. A suspended project cannot request or accept a connection; either side can still end it. |
+| Suspended project | The connection stays in place and the Kubernetes control plane keeps running. The project's servers, including dedicated Kubernetes worker VMs, are paused. Node ports on paused workers do not answer. A suspended project cannot request or accept a connection; either side can still end it. |
 
 There is no transit: connecting A to B and B to C does not connect A to C. You can't add or remove
 subnets or delete a connected network until the platform confirms that its rules are gone.
