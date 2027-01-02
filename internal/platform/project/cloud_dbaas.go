@@ -111,7 +111,9 @@ func (h *Handler) dbaasCreate(w http.ResponseWriter, r *http.Request, u *user.Us
 		httpx.OK(w, *row)
 		return
 	}
-	data, err := ds.CreateDatabase(r.Context(), spec)
+	// Detached like the create of a cluster: a caller that hangs up must not leave a database without its row.
+	ctx := context.WithoutCancel(r.Context())
+	data, err := ds.CreateDatabase(ctx, spec)
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -124,8 +126,12 @@ func (h *Handler) dbaasCreate(w http.ResponseWriter, r *http.Request, u *user.Us
 	}
 	// Respond with the STORED resource, not the struct we built: the id is generated on insert,
 	// and callers navigate to it.
-	saved, err := h.cloud.Insert(r.Context(), cr)
+	saved, err := h.cloud.Insert(ctx, cr)
 	if err != nil {
+		// The answer says that nothing was made, and without a row nobody is billed for it or sees it: it goes again.
+		if derr := ds.DeleteDatabase(ctx, proj.ID, spec.ID); derr != nil {
+			slog.ErrorContext(ctx, "dbaas: a database without its row was not deleted, the next sync lists it", "database", spec.ID, "project", proj.ID, "err", derr)
+		}
 		h.fail(w, err)
 		return
 	}

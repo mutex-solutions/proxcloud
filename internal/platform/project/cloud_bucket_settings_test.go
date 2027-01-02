@@ -1,6 +1,7 @@
 package project
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -90,7 +91,9 @@ func TestFailBucketFeature(t *testing.T) {
 		{404, "NoSuchBucket", "", 404, "NoSuchBucket"},
 		{403, "AccessDenied", "", 403, "AccessDenied"},
 		{412, "PreconditionFailed", "", 400, "PreconditionFailed"},
-		{403, "InvalidAccessKeyId", "", 500, "internal.error"},
+		{403, "InvalidAccessKeyId", "", 409, "Rotate the project's S3 key"},
+		{403, "SignatureDoesNotMatch", "", 409, "Rotate the project's S3 key"},
+		{403, "RequestTimeTooSkewed", "", 500, "internal.error"},
 		{501, "NotImplemented", "", 500, "internal.error"},
 	} {
 		status, code, message = tc.status, tc.code, tc.message
@@ -100,6 +103,9 @@ func TestFailBucketFeature(t *testing.T) {
 				t.Errorf("%s, store %d %s: %d %s, want %d with %q", name, tc.status, tc.code, got, body, tc.want, tc.text)
 			}
 		}
+	}
+	if got, body := answer(fmt.Errorf("%w: cut", client.ErrKeyUnsure)); got != http.StatusServiceUnavailable || !strings.Contains(body, "Rotate the key once more") {
+		t.Errorf("a rotation that was cut: %d %s", got, body)
 	}
 	status, code = 500, "MustNotBeAsked"
 	for name, cc := range map[string]*client.Client{"ceph": ceph, "rustfs": rustfs} {

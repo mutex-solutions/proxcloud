@@ -1021,6 +1021,15 @@ func TestRemoveProjectNamespace(t *testing.T) {
 	if _, has := api.namespaces["pc-db-p1"]; !has {
 		t.Fatal("an Application still there keeps the namespace")
 	}
+	// A database of this provider: the project must not end before it.
+	api.apps[key(testConfig().ArgoNamespace, "pc-d-1")] = map[string]any{"metadata": map[string]any{
+		"name": "pc-d-1", "labels": map[string]any{LabelProject: "p1", LabelService: "svc-dbaas", LabelManagedBy: ManagedByValue}}}
+	if err := s.RemoveProjectNamespace(ctx, "p1"); err == nil || !strings.Contains(err.Error(), "pc-d-1") {
+		t.Fatalf("a database that runs on: %v", err)
+	}
+	if _, has := api.namespaces["pc-db-p1"]; !has {
+		t.Fatal("the namespace of a database that runs on is gone")
+	}
 }
 
 func TestFinalizeOrphans(t *testing.T) {

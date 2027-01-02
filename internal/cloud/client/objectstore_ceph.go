@@ -428,9 +428,14 @@ func (b *cephBackend) setUserQuota(ctx context.Context, maxBytes int64) error {
 	return b.adminDo(ctx, "PUT", "/user", q, nil, nil)
 }
 
-// purgeUser removes the tenant-user and all its data (deprovision).
+// purgeUser removes the tenant-user and all its data (deprovision). One that is gone is done: a deletion that still waits
+// for something else of the project purges again on every pass.
 func (b *cephBackend) purgeUser(ctx context.Context) error {
-	return b.adminDo(ctx, "DELETE", "/user", url.Values{"uid": {b.uid}, "purge-data": {"true"}}, nil, nil)
+	err := b.adminDo(ctx, "DELETE", "/user", url.Values{"uid": {b.uid}, "purge-data": {"true"}}, nil, nil)
+	if isAdminNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 // --- bucket surface (behind objectstore.go's Client methods) ---
@@ -1109,13 +1114,13 @@ func (b *cephBackend) DeleteChildKey(ctx context.Context, uid string) error {
 // RotateKey issues a FRESH access/secret pair for an RGW user and removes every other key of it, returning
 // the new pair. Admin Ops `PUT /admin/user?key` (generate-key) then `DELETE /admin/user?key&access-key=…`.
 //
-// The old key stops working the moment it is removed — that IS the point of a rotation — so callers must
-// persist the new pair before anything else can read it. Order matters: create first, then delete, so a
-// failure mid-way leaves the user with a WORKING key rather than none. A user has one key here, so any other
+// The old key stops working the moment it is removed — that IS the point of a rotation. Order matters: create
+// first, then save, then delete, so a failure mid-way leaves the caller with a stored key that WORKS and at most
+// one spare at the store, which the next rotation removes. A user has one key here, so any other
 // is left over from a rotation that did not end. The caller runs one rotation of a user at a time.
 //
 // uid must be this project's own user or one of its child keys.
-func (b *cephBackend) RotateKey(ctx context.Context, uid string) (access, secret string, err error) {
+func (b *cephBackend) RotateKey(ctx context.Context, uid string, save func(access, secret string) error) (access, secret string, err error) {
 	if uid != b.uid {
 		if err := b.assertOwnedUID(uid); err != nil {
 			return "", "", err
@@ -1140,6 +1145,9 @@ func (b *cephBackend) RotateKey(ctx context.Context, uid string) (access, secret
 	}
 	if access == "" {
 		return "", "", fmt.Errorf("ceph-s3: rotation for %s produced no new key", uid)
+	}
+	if err := save(access, secret); err != nil {
+		return "", "", fmt.Errorf("ceph-s3: keep the new key of %s: %w", uid, err) // the old one goes on working
 	}
 	for _, k := range before.Keys {
 		if e := b.adminDo(ctx, "DELETE", "/user",

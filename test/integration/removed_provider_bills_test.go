@@ -48,6 +48,10 @@ var errPlatformAway = errors.New("connection refused")
 
 type awayKamaji struct{ kamaji.K8sAPI }
 
+func (awayKamaji) ListApplications(context.Context, string, string) ([]map[string]any, error) {
+	return nil, errPlatformAway
+}
+
 func (awayKamaji) ListSecrets(context.Context, string, string) ([]map[string]any, error) {
 	return nil, errPlatformAway
 }
@@ -57,6 +61,10 @@ func (awayKamaji) GetApplication(context.Context, string, string) (map[string]an
 }
 
 type awayDatabases struct{ dbaas.K8sAPI }
+
+func (awayDatabases) ListApplications(context.Context, string, string) ([]map[string]any, error) {
+	return nil, errPlatformAway
+}
 
 func (awayDatabases) GetApplication(context.Context, string, string) (map[string]any, error) {
 	return nil, errPlatformAway

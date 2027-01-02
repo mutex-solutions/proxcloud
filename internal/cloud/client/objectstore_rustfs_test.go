@@ -1396,6 +1396,35 @@ func TestRustFSPurgeOfAUserTheStoreDoesNotKnow(t *testing.T) {
 	}
 }
 
+// RustFS never gives a secret back: after a cut nobody can say which one counts, and the caller is told so. A refusal
+// changed nothing.
+func TestRustFSRotationThatWasCut(t *testing.T) {
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+	defer srv.Close()
+	cc, err := NewRustFS(t.Context(), ObjectStoreConfig{S3Endpoint: srv.URL, Region: "us-east-1", AdminAccessKey: "AK", AdminSecretKey: "SK", RGWUID: "pc-p1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name   string
+		status int
+		save   error
+		unsure bool
+	}{
+		{"done", http.StatusOK, nil, false},
+		{"refused", http.StatusForbidden, nil, false},
+		{"no clear answer", http.StatusBadGateway, nil, true},
+		{"not kept", http.StatusOK, errors.New("database away"), true},
+	} {
+		status = c.status
+		access, _, err := cc.RotateKey(t.Context(), "pc-p1", func(string, string) error { return c.save })
+		if done := c.status == http.StatusOK && c.save == nil; (err == nil) != done || (access != "") != done || errors.Is(err, ErrKeyUnsure) != c.unsure {
+			t.Errorf("%s: %q, %v", c.name, access, err)
+		}
+	}
+}
+
 func TestRustFSBucketObjectLockReadback(t *testing.T) {
 	for _, tt := range []struct {
 		name   string

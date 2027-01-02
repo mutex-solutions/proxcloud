@@ -3560,7 +3560,7 @@ all funnel through it. Cached `ProjectID` is **not** proof of live ownership.
   so a transient purge failure never orphans a live key with no inventory left
   to revoke. The user comes from the stored credential, else from the binding. If the
   credential or the provider cannot be read, the project stays in deletion and the next
-  pass tries again: RustFS answers the purge of a user it does not know as done.
+  pass tries again: the purge of a user that the store does not know counts as done, on RustFS and on Ceph RGW.
 
 ### Customer surface
 
@@ -3578,7 +3578,11 @@ Beyond bucket + object CRUD, buckets expose an S3 feature surface:
   policy). A create with a name that exists is a `409`; only a rotation replaces
   a secret. One change of a key runs at a time: a rotation or a delete beside
   another one of the same key is a `409` and changes nothing. A rotation on Ceph
-  RGW leaves the new key as the only one of its RGW user. A project's deletion
+  RGW leaves the new key as the only one of its RGW user, and the portal has
+  stored it before the old one goes. A rotation goes on when its caller hangs up.
+  One on RustFS that was cut, where the old secret may have ended and the new one
+  is lost, answers `503` and asks for another rotation; so does a `409` of the
+  object pages when the store does not accept the stored key. A project's deletion
   begins with its keys: the extra ones are deleted and its own is replaced, and
   from then on `/s3-credentials` answers `409`. These endpoints require `project:cloud_resource:api_access`, not
   `manage` — they hand out live credentials. A list of the extra keys with their

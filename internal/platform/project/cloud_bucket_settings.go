@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -107,6 +108,11 @@ func (h *Handler) failBucketFeature(w http.ResponseWriter, err error) {
 	}
 	if errors.Is(err, client.ErrBucketStillPublic) {
 		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, err.Error()))
+		return
+	}
+	if errors.Is(err, client.ErrKeyUnsure) {
+		h.fail(w, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable,
+			"The rotation did not finish, and the old S3 key may have stopped working. Rotate the key once more").WithCause(err))
 		return
 	}
 	if status, msg := client.StoreRefusal(err); status != 0 {
@@ -568,7 +574,9 @@ func (h *Handler) s3KeyCreate(w http.ResponseWriter, r *http.Request) {
 	uid := cc.ChildUID(req.Name)
 	key := &cephcred.S3Key{ProjectID: proj.ID, ServiceID: svcID, Name: req.Name, RGWUID: uid}
 	var storeErr error
-	err := h.cephKeys.Create(r.Context(), key, func(ctx context.Context) (access, secret string, err error) {
+	ctx, cancel := keyChange(r)
+	defer cancel()
+	err := h.cephKeys.Create(ctx, key, func(ctx context.Context) (access, secret string, err error) {
 		access, secret, storeErr = cc.CreateChildKey(ctx, uid, "proxcloud-"+proj.ID+"-"+req.Name)
 		return access, secret, storeErr
 	})
@@ -590,6 +598,12 @@ func (h *Handler) s3KeyCreate(w http.ResponseWriter, r *http.Request) {
 	h.s3KeyAudit(u, proj, "CLOUD_RESOURCE_CREATE", key)
 	httpx.OK(w, s3KeyDTO{ID: key.ID, Name: key.Name, RGWUID: key.RGWUID,
 		AccessKey: key.AccessKey, SecretKey: key.SecretKey, CreatedAt: key.CreatedAt})
+}
+
+// keyChange is the context for a change of an S3 key. A caller that hangs up must not cut it between the object store and
+// the row, which would leave a key at the store that the portal does not know.
+func keyChange(r *http.Request) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(r.Context()), time.Minute)
 }
 
 // s3StoreError marks an error of the object store among those of a key change.
@@ -637,19 +651,22 @@ func (h *Handler) s3CredentialsRotate(w http.ResponseWriter, r *http.Request) {
 	var cred *cephcred.Credential
 	var access, secret string
 	var rotErr error
-	err := h.cephCreds.Exclusive(r.Context(), proj.ID, svcID, func(ctx context.Context) (err error) {
+	ctx, cancel := keyChange(r)
+	defer cancel()
+	err := h.cephCreds.Exclusive(ctx, proj.ID, svcID, func(ctx context.Context) (err error) {
 		if cred, err = h.cephCreds.Get(ctx, proj.ID, svcID); err != nil {
 			return err
 		}
 		if cred == nil {
 			return httpx.NotFound("Project is not provisioned on the object storage service")
 		}
-		if access, secret, rotErr = cc.RotateKey(ctx, cred.RGWUID); access == "" {
+		if access, secret, rotErr = cc.RotateKey(ctx, cred.RGWUID, func(access, secret string) error {
+			cred.AccessKey, cred.SecretKey = access, secret
+			return h.cephCreds.Save(ctx, cred)
+		}); access == "" {
 			return s3StoreError{rotErr}
 		}
-		// Persist the NEW key even when retiring the old one failed — otherwise we would lose the working key.
-		cred.AccessKey, cred.SecretKey = access, secret
-		return h.cephCreds.Save(ctx, cred)
+		return nil
 	})
 	if err != nil {
 		h.failS3Key(w, err)
@@ -701,19 +718,23 @@ func (h *Handler) s3KeyRotate(w http.ResponseWriter, r *http.Request) {
 	var key *cephcred.S3Key
 	var rotErr error
 	keyID := chi.URLParam(r, "keyId")
-	err := h.cephKeys.Exclusive(r.Context(), keyID, func(ctx context.Context) (err error) {
+	ctx, cancel := keyChange(r)
+	defer cancel()
+	err := h.cephKeys.Exclusive(ctx, keyID, func(ctx context.Context) (err error) {
 		if key, err = h.cephKeys.GetOwned(ctx, keyID, proj.ID, svcID); err != nil {
 			return err
 		}
 		if key == nil {
 			return httpx.NotFound("S3 key not found")
 		}
-		var access, secret string
-		if access, secret, rotErr = cc.RotateKey(ctx, key.RGWUID); access == "" {
+		var access string
+		if access, _, rotErr = cc.RotateKey(ctx, key.RGWUID, func(access, secret string) error {
+			key.AccessKey, key.SecretKey = access, secret
+			return h.cephKeys.Save(ctx, key)
+		}); access == "" {
 			return s3StoreError{rotErr}
 		}
-		key.AccessKey, key.SecretKey = access, secret
-		return h.cephKeys.Save(ctx, key)
+		return nil
 	})
 	if err != nil {
 		h.failS3Key(w, err)

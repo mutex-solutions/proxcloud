@@ -455,6 +455,20 @@ func TestCephCreateBucketNameTaken(t *testing.T) {
 	}
 }
 
+// The purge of a project's user that an earlier pass of the deletion removed is done. Any other refusal is not.
+func TestCephPurgeOfAUserThatIsGone(t *testing.T) {
+	status := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+	defer srv.Close()
+	cc := newTestCeph(t, srv.URL, false)
+	for code, done := range map[int]bool{http.StatusOK: true, http.StatusNotFound: true, http.StatusForbidden: false, http.StatusServiceUnavailable: false} {
+		status = code
+		if err := cc.PurgeProjectUser(t.Context()); (err == nil) != done {
+			t.Errorf("the store answers %d: %v", code, err)
+		}
+	}
+}
+
 // A rotation returns the key it made, also when the user has a key left over from an earlier rotation, and leaves only
 // that one.
 func TestCephRotateKeyLeavesOnlyTheNewKey(t *testing.T) {
@@ -476,9 +490,23 @@ func TestCephRotateKeyLeavesOnlyTheNewKey(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	access, secret, err := newTestCeph(t, srv.URL, false).RotateKey(context.Background(), "proj1")
-	if err != nil || access != "FRESH" || secret != "sf" {
-		t.Fatalf("rotated to %s/%s: %v", access, secret, err)
+	cc := newTestCeph(t, srv.URL, false)
+	// A new key that could not be kept retires nothing: the caller still has the old one.
+	lost := errors.New("database away")
+	if access, _, err := cc.RotateKey(t.Context(), "proj1", func(string, string) error { return lost }); access != "" || !errors.Is(err, lost) || errors.Is(err, ErrKeyUnsure) || len(keys) != 3 {
+		t.Fatalf("the new key was not kept: %q, %v, %+v at the store", access, err, keys)
+	}
+	keys = keys[1:]
+	kept := ""
+	access, secret, err := cc.RotateKey(t.Context(), "proj1", func(access, secret string) error {
+		if len(keys) != 3 {
+			t.Errorf("an old key went before the new one was kept: %+v", keys)
+		}
+		kept = access + "/" + secret
+		return nil
+	})
+	if err != nil || access != "FRESH" || secret != "sf" || kept != "FRESH/sf" {
+		t.Fatalf("rotated to %s/%s, kept %s: %v", access, secret, kept, err)
 	}
 	if len(keys) != 1 || keys[0].AccessKey != "FRESH" {
 		t.Fatalf("keys left at the store: %+v", keys)

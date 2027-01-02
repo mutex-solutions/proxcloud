@@ -1047,8 +1047,11 @@ func TestRemoveProjectNamespace(t *testing.T) {
 	if _, err := svc.CreateCluster(ctx, testSpec(), ClusterSecrets{Cloud: map[string]string{"token": "t"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.RemoveProjectNamespace(ctx, "p1"); err != nil {
-		t.Fatal(err)
+	if err := NewWithAPI(api, testCfg(), "svc-2").RemoveProjectNamespace(ctx, "p1"); err != nil {
+		t.Fatalf("a cluster of another provider: %v", err)
+	}
+	if err := svc.RemoveProjectNamespace(ctx, "p1"); err == nil || !strings.Contains(err.Error(), testSpec().ID) {
+		t.Fatalf("a cluster that runs on: %v", err)
 	}
 	if _, ok := api.namespaces["pc-p1"]; !ok {
 		t.Fatal("an Application still there keeps the namespace")

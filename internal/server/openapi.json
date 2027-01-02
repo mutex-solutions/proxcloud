@@ -18392,7 +18392,7 @@
      "403": {"$ref": "#/components/responses/Error", "description": "Missing project:cloud_resource:api_access."},
      "404": {"$ref": "#/components/responses/Error", "description": "Project not found, or the project is not provisioned on the object storage service."},
      "409": {"$ref": "#/components/responses/Error", "description": "Project is deleting or suspended, another request is changing this key, or the object store reported a quota conflict."},
-     "503": {"$ref": "#/components/responses/Error", "description": "Cloud client or credentials not ready, or the object store is busy."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Cloud client or credentials not ready, the object store is busy, or the rotation was cut: the old key may have stopped working, rotate once more."},
      "default": {"$ref": "#/components/responses/Error"}
     }
    }
@@ -18588,7 +18588,7 @@
      "403": {"$ref": "#/components/responses/Error", "description": "Missing project:cloud_resource:api_access."},
      "404": {"$ref": "#/components/responses/Error", "description": "S3 key not found, or project not found."},
      "409": {"$ref": "#/components/responses/Error", "description": "Project is deleting or suspended, another request is changing this key, or the object store reported a quota conflict."},
-     "503": {"$ref": "#/components/responses/Error", "description": "Cloud client or S3 keys not ready, or the object store is busy."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Cloud client or S3 keys not ready, the object store is busy, or the rotation was cut: the old key may have stopped working, rotate once more."},
      "default": {"$ref": "#/components/responses/Error"}
     }
    }
