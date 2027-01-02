@@ -1306,7 +1306,7 @@ func TestLBLeftIsForgotten(t *testing.T) {
 		{"its id is free", "302", nil, false},
 	} {
 		lb := &loadBalancer{Left: c.id}
-		if got := lbLeftUnseen(ctx, ps, c.vms, lb); got != c.unseen || (lb.Left != "") != c.unseen {
+		if got := new(Handler).lbLeftUnseen(ctx, "svc", ps, c.vms, lb); got != c.unseen || (lb.Left != "") != c.unseen {
 			t.Errorf("%s: %v, Left %q", c.name, got, lb.Left)
 		}
 	}

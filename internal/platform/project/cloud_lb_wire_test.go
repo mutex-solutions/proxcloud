@@ -685,6 +685,10 @@ func (f *pairWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := strings.Split(strings.TrimPrefix(r.URL.Path, "/api2/json/nodes/"), "/") // n, qemu, vmid, ...
+	if len(p) == 2 && p[1] == "tasks" {                                          // the node's list: none runs
+		write([]any{})
+		return
+	}
 	if len(p) >= 2 && p[1] == "tasks" {
 		write(map[string]any{"status": "stopped", "exitstatus": "OK"})
 		return

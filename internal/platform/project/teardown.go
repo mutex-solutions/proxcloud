@@ -662,7 +662,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 			// neither the pool nor the list says anything of a VM that was moved away or hidden from the token.
 			left, gerr := h.appLeftVMs(ctx, p, svcID, remaining)
 			if gerr == nil {
-				gerr = pveRowsGone(ctx, ps, svcID, pool, slices.Concat(remaining, left))
+				gerr = h.pveRowsGone(ctx, ps, svcID, pool, slices.Concat(remaining, left))
 			}
 			if gerr != nil {
 				slog.Error("teardown: a VM of the project is not known to be gone", "project", p.ID, "serviceId", svcID, "err", gerr)
@@ -1094,7 +1094,7 @@ func (h *Handler) pveServersSeen(ctx context.Context, ps *pve.Service, serviceID
 
 // pveRowsGone is nil once every VM that the provider's rows name is one the token lists in the project's pool, which the
 // teardown destroys, or is proved gone.
-func pveRowsGone(ctx context.Context, ps *pve.Service, serviceID, pool string, rows []cloud.CloudResource) error {
+func (h *Handler) pveRowsGone(ctx context.Context, ps *pve.Service, serviceID, pool string, rows []cloud.CloudResource) error {
 	rows = slices.DeleteFunc(slices.Clone(rows), func(r cloud.CloudResource) bool { return r.ServiceID != serviceID })
 	errs := []error{ps.RowsGone(ctx, pool, rows)}
 	for i := range rows {
@@ -1105,7 +1105,7 @@ func pveRowsGone(ctx context.Context, ps *pve.Service, serviceID, pool string, r
 		if err != nil {
 			return err
 		}
-		id, err := lbUnreached(ctx, ps, pool, lb, lb.ServerID, lb.Left)
+		id, err := h.lbUnreached(ctx, serviceID, ps, pool, lb, lb.ServerID, lb.Left)
 		if err == nil && id != "" {
 			err = fmt.Errorf("VM %s of load balancer %s is not in the project's pool as the portal's token sees it, and it is not known to be gone", id, lb.Name)
 		}

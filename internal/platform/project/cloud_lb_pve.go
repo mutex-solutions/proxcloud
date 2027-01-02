@@ -553,12 +553,43 @@ func lbVMUnseen(ctx context.Context, ps *pve.Service, serverID string) bool {
 }
 
 // lbLeftUnseen says that the VM of a failed build (loadBalancer.Left) is still neither listed nor known to be gone, and
-// forgets it once it is one of the two.
-func lbLeftUnseen(ctx context.Context, ps *pve.Service, vms map[string]pve.ClusterResource, lb *loadBalancer) bool {
+// forgets it once it is one of the two, or when it never was more than a clone.
+func (h *Handler) lbLeftUnseen(ctx context.Context, serviceID string, ps *pve.Service, vms map[string]pve.ClusterResource, lb *loadBalancer) bool {
 	if _, listed := vms[lb.Left]; listed || !lbVMUnseen(ctx, ps, lb.Left) {
+		lb.Left = ""
+	} else if h.lbOnlyCloned(ctx, serviceID, lb, lb.Left) {
+		slog.Error("load balancer: the VM of a failed build is not in the project's pool and never got an address, as a clone that was cut off. "+
+			`The load balancer waits for it no more. Look at it in Proxmox (docs/cloud-integration.md, "A clone that was cut off")`,
+			"alert", "pve_clone_left", "vmid", lb.Left, "lb", lb.ID)
+		if lb.ServerID == lb.Left {
+			lb.ServerID = ""
+		}
 		lb.Left = ""
 	}
 	return lb.Left != ""
+}
+
+// lbOnlyCloned says that id is the VM of a failed build (loadBalancer.Left) and that the build ended at its clone: an
+// appliance holds an address under its number from before it gets its networks, its tag and the balancer's addresses, and
+// until it is known to be gone. Before v0.20 such a clone was recorded as Left, and one that a crash of its node cut off
+// stays hidden in no pool for ever.
+func (h *Handler) lbOnlyCloned(ctx context.Context, serviceID string, lb *loadBalancer, id string) bool {
+	if id == "" || id != lb.Left || h.publicIPs == nil {
+		return false
+	}
+	held, err := h.publicIPs.ForServer(ctx, serviceID, id)
+	return err == nil && len(held) == 0
+}
+
+// lbHostDown names a VM with the balancer's tag in the project's pool whose host is down, "" when there is none. The row
+// need not name it: a replace of an earlier release took it out. It may still run there, with the balancer's addresses.
+func lbHostDown(vms map[string]pve.ClusterResource, pool string, lb *loadBalancer) string {
+	for id, vm := range vms {
+		if vm.NodeDown && vm.Pool == pool && vm.Template != 1 && pve.LBOfTags(vm.Tags) == lb.ID {
+			return id
+		}
+	}
+	return ""
 }
 
 var errLBUnseen = httpx.NewError(http.StatusConflict, http.StatusConflict, "The platform cannot see a VM of this load balancer yet, so it cannot remove it. Try again in a moment. If this stays, ask your operator to check the permissions of the platform's Proxmox token")
@@ -566,7 +597,7 @@ var errLBUnseen = httpx.NewError(http.StatusConflict, http.StatusConflict, "The 
 // lbUnreached names a VM of the balancer that a delete does not reach and that is not known to be gone: one of more or of
 // the appliances that is not listed while its number is held, or that is listed with the balancer's tag in another pool.
 // "" when there is none.
-func lbUnreached(ctx context.Context, ps *pve.Service, pool string, lb *loadBalancer, more ...string) (string, error) {
+func (h *Handler) lbUnreached(ctx context.Context, serviceID string, ps *pve.Service, pool string, lb *loadBalancer, more ...string) (string, error) {
 	rows, err := ps.C.ClusterResources(ctx, "vm")
 	if err != nil {
 		return "", err
@@ -576,7 +607,7 @@ func lbUnreached(ctx context.Context, ps *pve.Service, pool string, lb *loadBala
 	}
 	for _, id := range more {
 		i := slices.IndexFunc(rows, func(r pve.ClusterResource) bool { return strconv.Itoa(r.VMID) == id })
-		if i < 0 && lbVMUnseen(ctx, ps, id) || i >= 0 && rows[i].Pool != pool && pve.LBOfTags(rows[i].Tags) == lb.ID {
+		if i < 0 && lbVMUnseen(ctx, ps, id) && !h.lbOnlyCloned(ctx, serviceID, lb, id) || i >= 0 && rows[i].Pool != pool && pve.LBOfTags(rows[i].Tags) == lb.ID {
 			return id, nil
 		}
 	}
@@ -813,7 +844,7 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 	if err != nil {
 		return lb.applianceErr(err) // nothing is known, so nothing changes
 	}
-	lbLeftUnseen(ctx, ps, vms, lb)
+	h.lbLeftUnseen(ctx, es.ID, ps, vms, lb)
 	if lb.ServerID == "" {
 		if !lbStuck(cr) { // a create can be on it, also one of a replica of an earlier release, which takes no build lock
 			return nil
@@ -1370,12 +1401,11 @@ func (h *Handler) lbDestroy(ctx context.Context, ps *pve.Service, es *externalse
 	if vm, ok := vms[lb.ServerID]; ok && vm.Pool == pool && vm.NodeDown {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "The host of this load balancer is down. Try again when it is back")
 	}
-	for _, a := range lb.Appliances {
-		if vm, ok := vms[a.ServerID]; ok && vm.Pool == pool && vm.NodeDown && pve.LBOfTags(vm.Tags) == lb.ID {
-			return httpx.NewError(http.StatusConflict, http.StatusConflict, "The host of an appliance of this load balancer is down. Try again when it is back")
-		}
+	if id := lbHostDown(vms, pool, lb); id != "" { // before anything goes: the appliances that serve would be gone, and this one not
+		slog.Warn("load balancer: the host of an appliance is down; the delete waits", "project", proj.ID, "lb", lb.ID, "vm", id, "node", vms[id].Node)
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, "The host of an appliance of this load balancer is down. Try again when it is back")
 	}
-	if id, err := lbUnreached(ctx, ps, pool, lb, lb.ServerID, lb.Left); err != nil {
+	if id, err := h.lbUnreached(ctx, es.ID, ps, pool, lb, lb.ServerID, lb.Left); err != nil {
 		return err
 	} else if id != "" { // before anything goes: its addresses would be given to another customer while it runs
 		slog.Warn("load balancer: the token does not see an appliance in the project's pool, and it is not known to be gone; the delete waits", "project", proj.ID, "lb", lb.ID, "vm", id)
@@ -1396,7 +1426,7 @@ func (h *Handler) lbDestroy(ctx context.Context, ps *pve.Service, es *externalse
 			return err
 		}
 	}
-	if lbLeftUnseen(ctx, ps, vms, lb) { // its address and its quota stay held, and the row stays to delete it by
+	if h.lbLeftUnseen(ctx, es.ID, ps, vms, lb) { // its address and its quota stay held, and the row stays to delete it by
 		slog.Warn("load balancer: Proxmox does not list the VM of a failed build and does not say that its id is free; the delete waits", "project", proj.ID, "lb", lb.ID, "vm", lb.Left)
 		return errLBUnseen
 	}

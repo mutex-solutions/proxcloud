@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -576,7 +577,8 @@ func (h *Handler) finishLBCreate(ctx context.Context, jobs *durablejobs.Store, j
 			return err
 		}
 		if err := h.discardLBSlot(ctx, ps, a, true); err != nil {
-			return err // keep the attempt and its address identities for another cleanup
+			// Keep the attempt and its address identities for another cleanup. The operator reads what it waits for.
+			return fmt.Errorf("load balancer %s of project %s, unfinished VM %d (%s): %w", b.ID, b.ProjectID, a.VMID, a.BuildName, err)
 		}
 	}
 	if gone {

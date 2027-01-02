@@ -74,12 +74,12 @@ func TestLBDeleteWaitsForAnApplianceOutOfSight(t *testing.T) {
 	}
 	for _, want := range []bool{true, false} { // out of sight, then gone
 		f.unseen, f.gone = want, !want
-		if id, err := lbUnreached(t.Context(), ps, "pc-p1", lb); err != nil || (id != "") != want {
+		if id, err := h.lbUnreached(t.Context(), es.ID, ps, "pc-p1", lb); err != nil || (id != "") != want {
 			t.Fatalf("out of sight %v: %q, %v", want, id, err)
 		}
 	}
 	f.gone = false
-	if id, err := lbUnreached(t.Context(), ps, "pc-elsewhere", lb); err != nil || id != "301" {
+	if id, err := h.lbUnreached(t.Context(), es.ID, ps, "pc-elsewhere", lb); err != nil || id != "301" {
 		t.Fatalf("appliances in another pool: %q, %v", id, err)
 	}
 }

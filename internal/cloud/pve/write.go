@@ -215,7 +215,11 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 			return nil, err
 		}
 		// A task was accepted: whatever its wait says, a clone may exist or still be written.
-		return nil, s.undoClone(ctx, vmid, upid, buildName, err)
+		err = s.undoClone(ctx, vmid, upid, buildName, err)
+		if left := (*VMLeftError)(nil); errors.As(err, &left) {
+			left.CloneOnly = true
+		}
+		return nil, err
 	}
 	node := req.TargetNode
 	if node == "" {
@@ -573,6 +577,9 @@ func (s *Service) growRootDisk(ctx context.Context, node string, vmid, gib int) 
 type VMLeftError struct {
 	VMID int
 	Err  error
+	// CloneOnly: the create ended at its clone. The VM has no address, no network and no tag of the create, and nothing
+	// has to wait for it: one that Proxmox finishes later comes into the pool under its build name.
+	CloneOnly bool
 }
 
 func (e *VMLeftError) Error() string {
