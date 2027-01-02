@@ -92,7 +92,8 @@ func quotaAddresses(rows []cloud.CloudResource, svcID string, allocs []PublicIP)
 		ext string
 	}
 	var lbs []balancer
-	servers, clusters := map[string]string{}, map[string]string{}
+	type server struct{ id, name string }
+	servers, clusters := map[string]server{}, map[string]string{}
 	apps := map[string]quotaAddress{} // by the owner of an address that waits for its server
 	for i := range rows {
 		cr := &rows[i]
@@ -107,7 +108,7 @@ func quotaAddresses(rows []cloud.CloudResource, svcID string, allocs []PublicIP)
 			}
 		case cr.Type == cloud.TypeServer:
 			srv, _ := cr.Data["server"].(map[string]any)
-			servers[cr.ExternalID] = strAny(srv["name"])
+			servers[cr.ExternalID] = server{cr.ID, strAny(srv["name"])}
 		case cr.Type == cloud.TypeApp:
 			if a, err := appOfRow(cr); err == nil {
 				for _, role := range a.Roles {
@@ -118,12 +119,16 @@ func quotaAddresses(rows []cloud.CloudResource, svcID string, allocs []PublicIP)
 	}
 	out := make([]quotaAddress, 0, len(allocs))
 	for _, a := range allocs {
-		q := quotaAddress{IP: a.IP, NetworkID: a.NetworkID, Kind: "server", Name: servers[a.ServerID], ResourceID: a.ServerID, Since: a.CreatedAt}
+		srv := servers[a.ServerID]
+		q := quotaAddress{IP: a.IP, NetworkID: a.NetworkID, Kind: "server", Name: srv.name, ResourceID: a.ServerID, Since: a.CreatedAt}
 		if a.OwnedByMailHold() {
 			q.Kind, q.Name, q.ResourceID = "held", "", ""
 		} else if a.OwnedByApp() {
 			app := apps[a.ServerID]
 			q.Kind, q.Name, q.ResourceID = "app", app.Name, app.ResourceID
+		} else if a.RowID != "" && a.RowID != srv.id {
+			// A retained address still counts, but the VM number can belong to another server now.
+			q.Name, q.ResourceID = "", ""
 		} else if i := slices.IndexFunc(lbs, func(b balancer) bool { return b.lb.owns(a.ServerID) }); i >= 0 {
 			lb := lbs[i].lb
 			q.Kind, q.Name, q.ResourceID = "loadBalancer", lb.Name, lbs[i].ext

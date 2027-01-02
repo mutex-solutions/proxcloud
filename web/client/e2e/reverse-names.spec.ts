@@ -40,6 +40,15 @@ const asked = async (page: Page) => (await calls(page)).filter((c) => c.startsWi
 const poll = (page: Page) => page.clock.runFor(16_000)
 const networkTabIsThere = (page: Page) => expect(page.getByRole("button", { name: "Detach" })).toBeVisible()
 
+test("an app server allows a reverse name but not a change of public network", async ({ page }) => {
+  const wiki = "res-server-005", ip = "203.0.113.51"
+  await open(page, [row({}, ip, wiki)], `servers/${wiki}`)
+  await expect(page.getByText("Change or delete the app on its page.")).toBeVisible()
+  await expect(button(page, "Set", ip)).toBeVisible()
+  await expect(page.getByRole("button", { name: /Detach|Attach public IP/ })).toHaveCount(0)
+  await expect(page.getByRole("combobox", { name: "Public network" })).toHaveCount(0)
+})
+
 test("a name goes from a missing record to active without a reload, and the page stops asking then", async ({ page }) => {
   await page.clock.install()
   await open(page, [row({})])

@@ -22,6 +22,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/reversedns"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -756,6 +757,16 @@ func TestAppDeleteLeavesAnotherAppsAddresses(t *testing.T) {
 		second := x.install("second", noted)
 		if second.vmid != first.vmid || second.uuid == first.uuid {
 			t.Fatalf("the second app has VM %s, want the number %s", second.vmid, first.vmid)
+		}
+		x.h.SetReverseDNS(reversedns.New(x.db))
+		x.must(x.h.reverseDNS.EnsureTables(x.ctx))
+		project, err := x.h.svc.repo.FindByID(x.ctx, "p1")
+		x.must(err)
+		addresses, err := x.h.publicAddressViews(x.ctx, project)
+		x.must(err)
+		if len(addresses) != 2 || addresses[0].IP != first.public.IP || addresses[0].Resource.ID != "" ||
+			addresses[0].Resource.Name != "" || addresses[1].Resource.ID != second.vmid {
+			t.Fatalf("a retained address followed the VM number: %+v", addresses)
 		}
 		x.wantDel(second, 202, "")
 		x.gone(second)

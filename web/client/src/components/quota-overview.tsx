@@ -177,7 +177,7 @@ function addressHolder(a: QuotaAddress): string {
     case "held":
       return "Held until no DNS record leads to it"
     default:
-      return `Server ${a.name || a.resourceId || ""}`.trim()
+      return a.name || a.resourceId ? `Server ${a.name || a.resourceId}` : "Retained address"
   }
 }
 

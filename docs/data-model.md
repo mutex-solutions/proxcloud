@@ -759,6 +759,8 @@ price or quota of its own. Its servers, disks and public addresses count as usua
   base64 archive. Installs of the same content share one immutable copy across releases.
 - `app_instance`, keyed by the app ID, links `projectId`, `serviceId`, `rowId` and `bundle`. It keeps the
   caller, run and certificate renewal progress, DNS replacement choices and consumed one-time keys.
+  `run.heldAt` marks a suspension through server resume. For server locks, `run.busyAt` starts the current
+  wait and `run.busyFor` counts the time already excluded from step deadlines, in nanoseconds.
   `form` (secret fields), `generated` and `log` are sealed separately with `keyId` and authenticated
   against the project, app and field. They never enter the cloud row or its history. The runner sets
   `opened` after writing the public and project firewall rules for every role, before publishing DNS.

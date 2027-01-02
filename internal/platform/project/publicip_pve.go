@@ -348,6 +348,7 @@ func FloatingIPRow(a PublicIP, region string) cloud.CloudResource {
 			"floating_network_id": a.NetworkID,
 			"status":              "ACTIVE",
 			"server_id":           a.ServerID,
+			"server_row_id":       a.RowID,
 			"nic":                 a.NIC,
 			"platform_derived":    true,
 		}},
@@ -840,6 +841,18 @@ const staleAddress = time.Hour
 // is from before the restore and goes.
 func (r *PublicIPRepo) Claim(ctx context.Context, a PublicIP, still func(context.Context) (bool, error)) (claimed bool, holder *PublicIP, err error) {
 	a.ID = a.ServiceID + "/" + a.NetworkID + "/" + a.IP
+	// Reserve first, but let an app use the allocation only after the second live UUID and NIC check.
+	// The same check can complete an interrupted claim or one made before the sync recorded row IDs.
+	rowID := a.RowID
+	a.RowID = ""
+	bind := func(cur PublicIP) error {
+		if rowID == "" || cur.CreatedAt == nil {
+			return nil
+		}
+		_, err := r.col.SetFieldsOne(ctx, pgdoc.M{"_id": a.ID, "projectId": a.ProjectID, "serverId": a.ServerID, "nic": a.NIC,
+			"createdAt": cur.CreatedAt.Format(time.RFC3339Nano), "$or": []pgdoc.M{{"rowId": nil}, {"rowId": ""}}}, pgdoc.M{"rowId": rowID}, nil)
+		return err
+	}
 	held := func() (bool, *PublicIP, error) {
 		var cur PublicIP
 		found, err := r.col.Get(ctx, a.ID, &cur)
@@ -848,10 +861,19 @@ func (r *PublicIPRepo) Claim(ctx context.Context, a PublicIP, still func(context
 			found, err = r.col.FindOne(ctx, pgdoc.M{"$and": []pgdoc.M{elsewhere(a.ServiceID, a.NetworkID, a.IP),
 				{"$or": []pgdoc.M{{"serverId": pgdoc.M{"$ne": a.ServerID}}, {"projectId": pgdoc.M{"$ne": a.ProjectID}}}}}}, &cur)
 		}
-		if err != nil || !found || cur.ServerID == a.ServerID && cur.ProjectID == a.ProjectID {
+		if err != nil || !found {
 			return found, nil, err
 		}
-		return true, &cur, nil
+		if cur.ServerID != a.ServerID || cur.ProjectID != a.ProjectID {
+			return true, &cur, nil
+		}
+		if rowID != "" && cur.RowID == "" && cur.NIC == a.NIC && cur.NetworkID == a.NetworkID && cur.IP == a.IP && cur.Prefix == a.Prefix {
+			if ok, err := still(ctx); err != nil || !ok {
+				return true, nil, err
+			}
+			return true, nil, bind(cur)
+		}
+		return true, nil, nil
 	}
 	if found, holder, err := held(); err != nil || found {
 		return false, holder, err
@@ -867,6 +889,9 @@ func (r *PublicIPRepo) Claim(ctx context.Context, a PublicIP, still func(context
 	if ok, err := still(ctx); err != nil || !ok {
 		return false, nil, errors.Join(err, r.release(context.WithoutCancel(ctx), pgdoc.M{"_id": a.ID, "projectId": a.ProjectID,
 			"serverId": a.ServerID, "createdAt": now.Format(time.RFC3339Nano)}))
+	}
+	if err := bind(a); err != nil {
+		return false, nil, err
 	}
 	if _, err := strconv.Atoi(a.ServerID); err != nil {
 		return true, nil, nil // a balancer or a cluster: it has several

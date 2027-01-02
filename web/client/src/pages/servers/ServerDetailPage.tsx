@@ -505,7 +505,7 @@ export function ServerDetailPage() {
       {ofApp ? (
         <p className="mb-4 border border-border bg-muted p-3 text-sm">
           App: <Link className="underline underline-offset-4" to={`/p/${pid}/apps/${ofApp.id}`}>{ofApp.name}</Link>. Change or delete the app on
-          its page. {vpn ? "Here you can start, stop or reboot the server." : "Here you can start, stop and back up the server, and add security groups."}
+          its page. {vpn ? "Here you can start, stop or reboot the server and set a reverse name if offered." : "Here you can start, stop and back up the server, add security groups and set a reverse name if offered."}
         </p>
       ) : null}
       {status === "BUILD" ? (
@@ -622,8 +622,8 @@ export function ServerDetailPage() {
           ) : (
             <div className="grid gap-4">
               <AddressesTab server={server} />
-              {features.has("publicIp") && !ofApp && (
-                <PublicIpCard pid={pid} resourceId={resourceId} server={server} scope={scope} />
+              {features.has("publicIp") && (
+                <PublicIpCard pid={pid} resourceId={resourceId} server={server} scope={scope} fixed={!!ofApp} />
               )}
             </div>
           )}
@@ -1555,10 +1555,10 @@ function ServerAccess({
 
 // ── Public IP: a second NIC with an address from an operator-designated public network. ──
 function PublicIpCard({
-  pid, resourceId, server, scope,
-}: { pid: string; resourceId: string; server: CloudResource; scope?: CloudScope }) {
+  pid, resourceId, server, scope, fixed,
+}: { pid: string; resourceId: string; server: CloudResource; scope?: CloudScope; fixed: boolean }) {
   const qc = useQueryClient()
-  const networks = usePublicNetworks(pid, scope)
+  const networks = usePublicNetworks(pid, fixed ? undefined : scope)
   const [networkId, setNetworkId] = useState("")
   useLocationForm(!!networkId)
   const [rebootRequired, setRebootRequired] = useState<boolean>()
@@ -1586,6 +1586,7 @@ function PublicIpCard({
     },
     onError: (e: Error) => toast.error(e.message),
   })
+  if (fixed && !publicIps.length) return null
   const rows = networks.data ?? []
   return (
     <Panel title="Public IP">
@@ -1601,14 +1602,16 @@ function PublicIpCard({
                 </span>
               ))}
             </span>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={change.isPending}
-              onClick={() => change.mutate({ action: "DETACH_PUBLIC_NETWORK" })}
-            >
-              <X className="size-4" /> Detach
-            </Button>
+            {!fixed && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={change.isPending}
+                onClick={() => change.mutate({ action: "DETACH_PUBLIC_NETWORK" })}
+              >
+                <X className="size-4" /> Detach
+              </Button>
+            )}
           </div>
         ) : networks.isLoading ? (
           <Skeleton className="h-9 w-72" />
@@ -1645,7 +1648,7 @@ function PublicIpCard({
         )}
         {reverse.addresses.length > 0 && <ReverseNames pid={pid} reverse={reverse} />}
       </div>
-      <Dialog open={confirmDetach} onOpenChange={setConfirmDetach}>
+      <Dialog open={!fixed && confirmDetach} onOpenChange={setConfirmDetach}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Detach public IP</DialogTitle>

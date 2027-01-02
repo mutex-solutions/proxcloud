@@ -646,6 +646,8 @@ func (x *appRunFixture) age(app *testApp, d time.Duration) {
 		WHERE id=$1`, app.id, int(d.Seconds()))
 	x.exec(`UPDATE app_instance SET doc=jsonb_set(doc::jsonb, '{run,heldAt}', to_jsonb((doc->'run'->>'heldAt')::timestamptz - $2*interval '1 second'))
 		WHERE id=$1 AND doc->'run' ? 'heldAt'`, app.id, int(d.Seconds()))
+	x.exec(`UPDATE app_instance SET doc=jsonb_set(doc::jsonb, '{run,busyAt}', to_jsonb((doc->'run'->>'busyAt')::timestamptz - $2*interval '1 second'))
+		WHERE id=$1 AND doc->'run' ? 'busyAt'`, app.id, int(d.Seconds()))
 }
 
 func (x *appRunFixture) guests() (out []*runGuest) {
@@ -1028,6 +1030,97 @@ func TestAppRunHeld(t *testing.T) {
 	}
 }
 
+func TestAppRunWaitsForBackup(t *testing.T) {
+	x := newAppRunFixture(t, true, runManifest(t, "cache", false, "server"))
+	app := x.order(pgdoc.M{"setup": runSetupMarker}, false)
+	x.until(app, "the first script start", false, func(*appRow) bool { return x.starts() == 1 })
+	r := x.app(app).Roles[0]
+	id, err := strconv.Atoi(r.ServerID)
+	x.must(err)
+	x.fake.set(func(f *buildFake) { f.vms[id].lock = "backup" })
+	x.age(app, 16*time.Minute)
+	x.step(app)
+	if x.instance(app).Run.ApplyExit != nil {
+		t.Fatal("recorded a timeout instead of waiting to read the guest result")
+	}
+	x.fake.set(func(f *buildFake) { f.vms[id].lock = "" })
+	x.phase(app, "health")
+	_, release, err := x.h.admitRebuildWait(x.ctx, 0, "p1", "svc", r.ServerID)
+	x.must(err)
+	x.age(app, 11*time.Minute) // the first blocked health check is already past its deadline
+	x.step(app)
+	x.age(app, 16*time.Minute)
+	x.step(app)
+	release()
+	x.running(app)
+	if x.starts() != 1 {
+		t.Fatal("the successful script ran again after the backup")
+	}
+}
+
+// A firewall step writes the rules of every role, so it waits for the server of each, not only of the first.
+func TestAppRunRulesWaitForEveryServer(t *testing.T) {
+	x := newAppRunFixture(t, false, runManifest(t, "pair", true, "store", "web:public"))
+	app := x.order(runSiteValues, false)
+	x.phase(app, "open")
+	r := x.app(app).Roles[1]
+	id, err := strconv.Atoi(r.ServerID)
+	x.must(err)
+	x.fake.set(func(f *buildFake) { f.vms[id].lock = "backup" })
+	x.age(app, 11*time.Minute)
+	x.step(app)
+	if run := x.instance(app).Run; run.Phase != "open" || run.BusyAt.IsZero() {
+		t.Fatalf("the run did not wait for the second server: %+v", run)
+	}
+	x.fake.set(func(f *buildFake) { f.vms[id].lock = "" })
+	x.set("cloudResource", r.ServerRowID, pgdoc.M{"pausedBySuspension": true})
+	x.step(app)
+	if x.instance(app).Run.HeldAt.IsZero() {
+		t.Fatal("the run did not wait for the second server to resume")
+	}
+	x.set("cloudResource", r.ServerRowID, pgdoc.M{"pausedBySuspension": false})
+	x.running(app)
+}
+
+func TestAppRunBusyWaitIsBounded(t *testing.T) {
+	x := newAppRunFixture(t, true, runManifest(t, "cache", false, "server"))
+	app := x.order(pgdoc.M{"setup": runSetupMarker}, false)
+	x.phase(app, "health")
+	id, err := strconv.Atoi(x.app(app).Roles[0].ServerID)
+	x.must(err)
+	x.fake.set(func(f *buildFake) { f.vms[id].lock = "backup" })
+	x.step(app)
+	x.age(app, 3*time.Hour)
+	x.failed(app)
+}
+
+func TestAppRunWaitsForServerResume(t *testing.T) {
+	x := newAppRunFixture(t, true, runManifest(t, "cache", false, "server"))
+	app := x.order(pgdoc.M{"setup": runSetupMarker}, false)
+	x.until(app, "the first script start", false, func(*appRow) bool { return x.starts() == 1 })
+	r := x.app(app).Roles[0]
+	id, err := strconv.Atoi(r.ServerID)
+	x.must(err)
+	x.set("project", "p1", pgdoc.M{"status": StatusDisabled})
+	x.fake.set(func(f *buildFake) { f.vms[id].status = "paused" })
+	x.set("cloudResource", r.ServerRowID, pgdoc.M{"pausedBySuspension": true})
+	x.step(app)
+	// The project is enabled again but the first resume was refused.
+	x.set("project", "p1", pgdoc.M{"status": StatusEnabled})
+	x.step(app)
+	x.age(app, 16*time.Minute)
+	x.step(app)
+	if run := x.instance(app).Run; run.HeldAt.IsZero() || run.ApplyExit != nil {
+		t.Fatal("the run resumed before its server")
+	}
+	x.fake.set(func(f *buildFake) { f.vms[id].status = "running" })
+	x.set("cloudResource", r.ServerRowID, pgdoc.M{"pausedBySuspension": false})
+	x.running(app)
+	if x.starts() != 1 {
+		t.Fatal("the script ran twice")
+	}
+}
+
 func TestAppRunScriptTimesOutWhileHeld(t *testing.T) {
 	x := newAppRunFixture(t, true, runManifest(t, "cache", false, "server"))
 	app := x.order(pgdoc.M{"setup": runSetupMarker}, false)
@@ -1154,6 +1247,7 @@ func TestAppRunOtherVM(t *testing.T) {
 			id, err := strconv.Atoi(x.app(app).Roles[0].ServerID)
 			x.must(err)
 			x.fake.set(func(f *buildFake) { f.vms[id].uuid = "00000000-0000-4000-a000-000000000001" })
+			x.set("cloudResource", x.app(app).Roles[0].ServerRowID, pgdoc.M{"pausedBySuspension": true})
 			starts := x.starts()
 			addresses := x.count("pvePublicIp", pgdoc.M{"nic": publicNIC})
 			before := x.px.count()
@@ -1167,9 +1261,66 @@ func TestAppRunOtherVM(t *testing.T) {
 				}
 			}
 			x.px.mu.Unlock()
-			if x.starts() != starts || x.count("pvePublicIp", pgdoc.M{"nic": publicNIC}) != addresses || x.app(app).Status == "RUNNING" {
+			if x.starts() != starts || x.count("pvePublicIp", pgdoc.M{"nic": publicNIC}) != addresses || x.app(app).Status != "FAILED" {
 				t.Fatalf("another VM got the app: %+v", x.app(app))
 			}
+		})
+	}
+}
+
+func TestAppRunRecoveredAddress(t *testing.T) {
+	for name, older := range map[string]bool{"taken by the create": false, "taken by the attach of an older app": true} {
+		t.Run(name, func(t *testing.T) {
+			x := newAppRunFixture(t, false, runManifest(t, "site", true, "web:public"))
+			app := x.order(runSiteValues, false)
+			recovered := 1
+			if older { // its public address is not on record
+				recovered = 2
+				a := x.app(app)
+				a.Roles[0].Addresses = nil
+				x.must(x.h.appSave(x.ctx, app.row, a))
+				x.exec(`DELETE FROM "pvePublicIp"`)
+				x.exec(`DELETE FROM "cloudResource" WHERE doc->>'type'='FLOATING_IP'`)
+			}
+			x.phase(app, "address")
+			a := x.app(app)
+			r := a.Roles[0]
+			server, err := x.h.cloud.FindByID(x.ctx, r.ServerRowID)
+			x.must(err)
+			ps, err := x.h.pveFor(x.es)
+			x.must(err)
+			x.must(x.h.appClaimAddress(x.ctx, x.es, a, r.Name))
+			ip, err := x.h.appAttachPublic(x.ctx, ps, x.es, &Project{ID: "p1"}, server, r, "internet")
+			x.must(err)
+			// The restored database predates the public attach, and its private allocation has no server row ID.
+			if older {
+				_, err = x.db.C("pvePublicIp").DeleteByID(x.ctx, ip.ID)
+			} else {
+				_, err = x.db.C("pvePublicIp").SetByID(x.ctx, ip.ID, pgdoc.M{"serverId": appAddressOwner(a.ID, r.Name)}, []string{"rowId"})
+			}
+			x.must(err)
+			_, err = x.db.C("pvePublicIp").SetByID(x.ctx, r.Addresses[len(r.Addresses)-1].ID, nil, []string{"rowId"})
+			x.must(err)
+			x.age(app, time.Hour)
+			x.failed(app)
+			id, err := strconv.Atoi(r.ServerID)
+			x.must(err)
+			shown, err := ps.CurrentGuestAddresses(x.ctx, "pve1", id)
+			x.must(err)
+			for _, a := range shown {
+				if a.UUID != r.UUID {
+					t.Fatal("the app's VM changed")
+				}
+				_, _, err := x.h.publicIPs.Claim(x.ctx, PublicIP{ProjectID: "p1", ServiceID: "svc", ServerID: r.ServerID, RowID: server.ID,
+					NetworkID: a.Network, NIC: a.NIC, IP: a.IP, Prefix: a.Prefix}, func(ctx context.Context) (bool, error) { return ps.HasGuestAddress(ctx, a) })
+				x.must(err)
+			}
+			x.wantCount("recovered addresses", "pvePublicIp", pgdoc.M{"rowId": server.ID}, recovered)
+			x.change(app, "RETRY", nil, 202)
+			if got := x.running(app).Roles[0].PublicIP; got != ip.IP {
+				t.Fatalf("recovered address %q, want %q", got, ip.IP)
+			}
+			x.wantCount("no second public allocation", "pvePublicIp", pgdoc.M{"nic": publicNIC}, 1)
 		})
 	}
 }

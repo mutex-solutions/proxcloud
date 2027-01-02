@@ -723,7 +723,7 @@ func (h *Handler) appAttachPublic(ctx context.Context, ps *pve.Service, es *exte
 	if !role.matchesServer(row, proj.ID, es.ID) {
 		return nil, pve.ErrOtherVM
 	}
-	ctx, release, err := h.admitRebuild(ctx, proj.ID, es.ID, role.ServerID)
+	ctx, release, err := h.admitRebuildWait(ctx, 0, proj.ID, es.ID, role.ServerID)
 	if err != nil {
 		return nil, err
 	}
@@ -752,6 +752,9 @@ func (h *Handler) pvePlugPublic(ctx context.Context, ps *pve.Service, es *extern
 			return nil, false, err
 		}
 		return nil, false, serverLookupErr(err)
+	}
+	if resume && vm.Lock != "" {
+		return nil, false, pve.ErrAppGuestLocked
 	}
 	if pve.HasTag(vm.Tags, pve.TagMoved) {
 		return nil, false, httpx.NewError(409, 409, "An imported server has no cloud-init drive for a public network. Use a load balancer instead")

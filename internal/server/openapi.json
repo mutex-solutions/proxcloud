@@ -1626,7 +1626,7 @@
     "properties": {
      "id": {
       "type": "string",
-      "description": "Id of the server or load balancer in the lists of the project."
+      "description": "Id of the server or load balancer in the lists of the project. Empty for a retained address whose server is gone."
      },
      "kind": {
       "type": "string",
@@ -1931,7 +1931,7 @@
       "networks": {"$ref": "#/components/schemas/ProjectUsageMetric"}, "floatingIps": {"$ref": "#/components/schemas/ProjectUsageMetric"},
       "addresses": {"type": "array", "items": {"type": "object", "required": ["ip", "networkId", "kind"], "properties": {
        "ip": {"type": "string"}, "networkId": {"type": "string"}, "kind": {"type": "string", "enum": ["server", "loadBalancer", "service", "app", "kept", "releasing", "held"], "description": "app: taken by the create of an app whose server is not built yet. A held mail address still counts toward quota while waiting for DNS to clear."},
-       "name": {"type": "string"}, "resourceId": {"type": "string"}, "cluster": {"type": "string"}, "clusterName": {"type": "string"},
+       "name": {"type": "string"}, "resourceId": {"type": "string", "description": "Omitted with name for a retained address whose server is gone."}, "cluster": {"type": "string"}, "clusterName": {"type": "string"},
        "since": {"type": "string", "format": "date-time"}
       }}}
      }},
@@ -2971,6 +2971,9 @@
          "ejectMedia": {"type": "object", "description": "Present on Proxmox server detail when a disc is attached or is still reserved by this server.", "required": ["available"], "properties": {"available": {"type": "boolean"}, "reason": {"type": "string"}}}
         }},
         "addresses": {"type": "object", "description": "Addresses grouped by network. On ISO servers, each entry's source is reserved (VM configuration fallback) or guest (reported by the guest agent). A guest report replaces a reservation only when both the address and adapter MAC match."}
+       }},
+       "floatingIp": {"type": "object", "additionalProperties": true, "properties": {
+        "server_row_id": {"type": "string", "readOnly": true, "description": "Original server row ID for a Proxmox address, when known. The VM number in server_id can be reused."}
        }},
        "loadbalancer": {"$ref": "#/components/schemas/LoadBalancer"}
       }},

@@ -78,6 +78,8 @@ func TestQuotaAddressesNameTheirHolder(t *testing.T) {
 		{IP: "10.91.0.9", NetworkID: "vmbr1", ServerID: LBAddressOwner("pair"), NIC: publicNIC},
 		{IP: "10.91.0.100", NetworkID: "vmbr1", ServerID: "130", NIC: publicNIC},
 		{IP: "10.91.0.101", NetworkID: "vmbr1", ServerID: "999", NIC: publicNIC}, // a server whose row is not there yet
+		{IP: "10.91.0.103", NetworkID: "vmbr1", ServerID: "130", RowID: "old", NIC: publicNIC},
+		{IP: "10.91.0.104", NetworkID: "vmbr1", ServerID: "127", RowID: "old", NIC: publicNIC},
 	}
 	want := []quotaAddress{
 		{IP: "10.91.0.9", NetworkID: "vmbr1", Kind: "loadBalancer", Name: "web", ResourceID: "lb-pair"},
@@ -89,6 +91,8 @@ func TestQuotaAddressesNameTheirHolder(t *testing.T) {
 		{IP: "10.91.0.100", NetworkID: "vmbr1", Kind: "server", Name: "bastion", ResourceID: "130"},
 		{IP: "10.91.0.101", NetworkID: "vmbr1", Kind: "server", ResourceID: "999"},
 		{IP: "10.91.0.102", NetworkID: "vmbr1", Kind: "app", Name: "Mail", ResourceID: "row"},
+		{IP: "10.91.0.103", NetworkID: "vmbr1", Kind: "server"},
+		{IP: "10.91.0.104", NetworkID: "vmbr1", Kind: "server"},
 	}
 	got := quotaAddresses(rows, "pve", allocs)
 	if len(got) != len(allocs) {

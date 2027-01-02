@@ -351,8 +351,11 @@ func (w *appWork) boot(ctx context.Context) error {
 		if vm == nil {
 			return pve.ErrOtherVM
 		}
-		if vm.NodeDown || vm.StatusErr != nil || vm.Lock != "" {
+		if vm.NodeDown || vm.StatusErr != nil {
 			return pve.ErrAppGuestAway
+		}
+		if vm.Lock != "" {
+			return pve.ErrAppGuestLocked
 		}
 		if vm.Status == "stopped" || vm.Status == "paused" {
 			if w.in.Run.Action == vpnNetworksAction {

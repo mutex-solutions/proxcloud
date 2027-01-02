@@ -60,7 +60,7 @@ func TestFloatingIPProvider(t *testing.T) {
 	first := time.Date(2026, 11, 7, 10, 0, 0, 0, time.UTC)
 	second := first.Add(time.Hour)
 	alloc := func(at time.Time) project.PublicIP {
-		return project.PublicIP{NetworkID: "vmbr1", IP: "203.0.113.7", ServerID: "105", NIC: "net1", CreatedAt: &at}
+		return project.PublicIP{NetworkID: "vmbr1", IP: "203.0.113.7", ServerID: "105", RowID: "server-row", NIC: "net1", CreatedAt: &at}
 	}
 	list := func(allocs ...project.PublicIP) *floatingIPProvider {
 		return &floatingIPProvider{region: "r", projectID: "p", serviceID: "s", list: func(context.Context, string, string) ([]project.PublicIP, error) {
@@ -84,7 +84,7 @@ func TestFloatingIPProvider(t *testing.T) {
 		t.Fatalf("createdAt = %v", a[0].CreatedAt)
 	}
 	fip := a[0].Data["floatingIp"].(map[string]any)
-	if fip["server_id"] != "105" || fip["nic"] != "net1" || fip["floating_ip_address"] != "203.0.113.7" || fip["platform_derived"] != true {
+	if fip["server_id"] != "105" || fip["server_row_id"] != "server-row" || fip["nic"] != "net1" || fip["floating_ip_address"] != "203.0.113.7" || fip["platform_derived"] != true {
 		t.Fatalf("data = %+v", fip)
 	}
 	if rows, err := (&floatingIPProvider{}).List(context.Background()); err != nil || rows != nil {

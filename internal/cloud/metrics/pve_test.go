@@ -1,7 +1,6 @@
 package metrics
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -68,11 +67,39 @@ func TestTrafficTaps(t *testing.T) {
 	fips := []cloud.CloudResource{fip("a", "lb:abc", "net1"), fip("b", "lb:abc", "net1"), fip("c", "lb:other", "net1"), fip("d", "201", "net2"), fip("e", "202", "net1")}
 	row := &cloud.CloudResource{ExternalID: "201", Data: map[string]any{"server": map[string]any{"loadBalancerId": "abc"}}}
 	got := trafficTaps(row, fips)
-	want := []trafficTap{{key: "lb:abc", nic: "net1"}, {key: "d", nic: "net2"}}
-	if !slices.Equal(got, want) {
-		t.Fatalf("taps = %+v, want %+v", got, want)
+	if len(got) != 2 || got[0].key != "lb:abc" || got[0].nic != "net1" || got[1].key != "d" || got[1].nic != "net2" {
+		t.Fatalf("taps = %+v, want the balancer on net1 and d on net2", got)
 	}
 	if got := trafficTaps(&cloud.CloudResource{ExternalID: "203"}, fips); len(got) != 0 {
 		t.Fatalf("a server with no address of its own and no balancer: %+v", got)
+	}
+}
+
+func TestTrafficTapOfReusedServerNumber(t *testing.T) {
+	row := &cloud.CloudResource{ID: "new", ExternalID: "201"}
+	ip := func(owner, addr string) cloud.CloudResource {
+		return cloud.CloudResource{ExternalID: addr, Data: map[string]any{"floatingIp": map[string]any{
+			"server_id": "201", "server_row_id": owner, "nic": "net1", "floating_network_id": "wan", "floating_ip_address": addr}}}
+	}
+	old, current := ip("old", "203.0.113.1"), ip("new", "203.0.113.2")
+	if got := trafficTaps(row, []cloud.CloudResource{old}); len(got) != 0 {
+		t.Fatal("the old address is not on this server")
+	}
+	var c NICCounter
+	for _, rows := range [][]cloud.CloudResource{{old, current}, {current}} {
+		taps := trafficTaps(row, rows)
+		if len(taps) != 1 || taps[0].key != current.ExternalID {
+			t.Fatalf("wrong taps: %+v", taps)
+		}
+		c.apply("2026-11", 100<<20, 0)
+		if c.InBytes != 100<<20 {
+			t.Fatalf("traffic: %d", c.InBytes)
+		}
+	}
+	legacy := []cloud.CloudResource{ip("", old.ExternalID), ip("", current.ExternalID)}
+	taps := trafficTaps(row, legacy)
+	live := []pve.GuestAddress{{UUID: "current", Network: "wan", NIC: "net1", IP: current.ExternalID}}
+	if len(taps) != 1 || taps[0].liveKey(live, "current") != current.ExternalID || taps[0].liveKey(live, "other") != "" {
+		t.Fatalf("legacy allocation on net1: %+v", taps)
 	}
 }

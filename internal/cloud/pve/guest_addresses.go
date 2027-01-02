@@ -16,6 +16,7 @@ import (
 type GuestAddress struct {
 	Node    string
 	VMID    int
+	UUID    string // SMBIOS UUID from the same configuration as the NIC
 	NIC     string // net0, net1, ...
 	Network string // the vnet or bridge of the NIC
 	IP      string
@@ -81,16 +82,21 @@ func (s *Service) GuestAddresses(ctx context.Context, network string) ([]GuestAd
 	return all, nil
 }
 
-// HasGuestAddress reads the VM again and reports whether it still has the address.
-func (s *Service) HasGuestAddress(ctx context.Context, a GuestAddress) (bool, error) {
-	cfg, err := s.C.GetVMConfig(ctx, a.Node, a.VMID)
+// CurrentGuestAddresses reads the NICs and identity in effect, not pending changes.
+func (s *Service) CurrentGuestAddresses(ctx context.Context, node string, vmid int) ([]GuestAddress, error) {
+	cfg, err := s.C.GetVMConfigCurrent(ctx, node, vmid)
 	if IsNotFound(err) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	now, err := s.vmAddresses(ctx, ClusterResource{Node: a.Node, VMID: a.VMID, Tags: cfg.Str("tags")}, cfg)
+	return s.vmAddresses(ctx, ClusterResource{Node: node, VMID: vmid, Tags: cfg.Str("tags")}, cfg)
+}
+
+// HasGuestAddress reads the VM again and reports whether the same VM still has the address.
+func (s *Service) HasGuestAddress(ctx context.Context, a GuestAddress) (bool, error) {
+	now, err := s.CurrentGuestAddresses(ctx, a.Node, a.VMID)
 	return slices.Contains(now, a), err
 }
 
@@ -101,10 +107,11 @@ func (s *Service) vmAddresses(ctx context.Context, r ClusterResource, cfg VMConf
 	var sets []IPSet
 	listed := false
 	lb := LBOfTags(r.Tags)
+	uuid := vmConfigUUID(cfg)
 	keys := nicKeys(cfg)
 	slices.Sort(keys)
 	for _, nic := range keys {
-		a := GuestAddress{Node: r.Node, VMID: r.VMID, NIC: nic, Network: nicBridge(cfg.Str(nic))}
+		a := GuestAddress{Node: r.Node, VMID: r.VMID, UUID: uuid, NIC: nic, Network: nicBridge(cfg.Str(nic))}
 		ipcfg := cfg.Str("ipconfig" + nic[3:])
 		if static, _ := ipconfigStatic(ipcfg); static != "" {
 			if p, err := netip.ParsePrefix(static); err == nil && p.Addr().Is4() {
