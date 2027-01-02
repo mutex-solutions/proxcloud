@@ -438,7 +438,8 @@ func lbSourceRanges(in []string) ([]string, string) {
 //   - server-state-file with load-server-state-from-file: a reload starts every member UP unless it is told what the
 //     member was; the apply saves "show servers state" there just before it reloads (haproxyReload), and HAProxy
 //     finds a member again by its backend's and its own name (src/server_state.c, "be_name srv_name"). A member new
-//     to the config still starts UP: "init-state down" needs HAProxy 3.1, and Debian 13 ships 3.0.
+//     to the config starts UP: "init-state down" needs HAProxy 3.1, and Debian 13 ships 3.0. A cluster's new worker
+//     starts DOWN all the same, by a line the apply adds to that file (haproxyNewDown).
 //   - option redispatch 1 with retries: a connection a member does not take is tried on another member at once, so
 //     a member that just went away costs a request the connect timeout, not its answer. Only the connect is tried
 //     again, never a request that was sent.
@@ -490,11 +491,15 @@ const haproxyKeepalive = `  option clitcpka
 
 // lbClusterChecks makes the balancer of a Kubernetes cluster look at its workers every second. HAProxy takes a member
 // new to its config for healthy until a check of it fails, and a check waits for its connection as long as the interval,
-// 2 s at most: a worker whose node port does not answer yet got connections for about 4.5 s after the reload, and now
-// gets them for 1.5 to 2 s (measured on 3.0 and 3.2). Three failures in a row, so that one slow answer takes nobody out,
-// and 3 s for the answer of an HTTP check, as before: without the line it would be the interval. HAProxy adds this to
-// the default-server line above it, which stays for the image's boot mark. A pool with figures of its own writes them.
-const lbClusterChecks = "  default-server inter 1s fall 3\n  timeout check 3s\n"
+// 2 s at most: a worker whose node port does not answer yet got connections for about 4.5 s after the reload, and with
+// this for 1.5 to 2 s (measured on 3.0 and 3.2), now only where no other worker is up (haproxyNewDown). Three failures
+// in a row, so that one slow answer takes nobody out, and 3 s for the answer of an HTTP check, as before: without the
+// line it would be the interval. HAProxy adds this to the default-server line above it, which stays for the image's boot
+// mark. A pool with figures of its own writes them.
+const (
+	lbClusterServer = "  default-server inter 1s fall 3"
+	lbClusterChecks = lbClusterServer + "\n  timeout check 3s\n"
+)
 
 // LBConfigsBefore is config as earlier releases rendered it: v0.18 and v0.19 without the line of the clusters' checks,
 // v0.17 and earlier also without the keepalive lines. A site without the services sync
@@ -832,6 +837,58 @@ const (
 	// apply and needrestart's reload (lbRestartHAProxy) may run at once, so each has its own temporary file.
 	haproxySaveState = `if echo "show servers state" | socat -t5 - /run/haproxy/admin.sock > $S.$$ 2>/dev/null && [ "$(head -n1 $S.$$)" = 1 ]; then mv $S.$$ $S; else rm -f $S $S.$$; fi
 `
+	// haproxyNewDown runs after it and does two things to $S. If awk fails, the saved state goes in as it is.
+	//
+	// On every balancer it takes the port of the checks (srv_check_port) out: HAProxy prefers a saved one to that of
+	// the config, so a member whose check moved to another port was asked on the old one for good. A worker went
+	// DOWN when its Service left policy Local, whose healthCheckNodePort closes then.
+	//
+	// On the balancer of a Kubernetes cluster (lbClusterServer) a worker new to the config $F.new gets a line that
+	// says DOWN, so it takes connections only after its good checks. A new worker's node ports can stay silent for
+	// seconds after its Node is Ready, and a request sent there is lost to a client that waits less than the connect
+	// timeout. The line is that of a worker of the same backend that is UP and stays. Where there is none the new one
+	// starts UP as before. So does one held DOWN by such a line that has failed no check since, when the last worker
+	// that was UP leaves the config: the pool must not be empty then. Its mark is a time since the last change of
+	// 1000000000 s and more, which HAProxy counts on and starts again when the worker comes up. A worker that went
+	// DOWN by its checks has no mark and keeps its state.
+	//
+	// A failed check does not touch the mark, so an apply that sees one takes the mark away, and the worker then needs
+	// its good checks in a row like any other. It sees one in the last check, or in the time: a process checks a member
+	// first within one interval and counts its good checks (srv_check_health, from 0 at a reload), so more than one
+	// interval over those is a check that failed in between. A mark that stays starts again at 1000000000 with each
+	// apply, as that count does. One failure right at the start can hide in that one interval.
+	//
+	// The columns are those of version 1, which the save asks for. srv_check_status is 1 before the first check, as
+	// HAProxy writes it itself (with 0 it never checks the member, and dies at an HTTP check), and 6, 9 or 15 after a
+	// good one of TCP, TLS or HTTP. Seen on 3.0.11 and 3.2.25, but 9, which is by the order of HAProxy's list.
+	haproxyNewDown = `if [ -f $S ]; then
+if awk '
+NR==FNR { if (NF) { if (FNR>2) { $22=0; at[$2,$4]=n+1; if ($6==2) was[$2]=1 } l[++n]=$0 } next }
+$0=="` + lbClusterServer + `" { cluster=1 }
+$1=="default-server" { t=$3+0; if (b=="") d=t }
+$1=="backend" { b=$2; t=d }
+$1=="server" && $4=="check" {
+  i=at[b,$2]+0; split(l[i],f," "); c=f[11]
+  if (i && f[6]==2) up[b]=l[i]
+  else {
+    s=f[10]-1000000000; held=i && f[6]==0 && s>=0
+    if (!i || held && (c==1 || (c==6 || c==9 || c==15) && s<=(f[13]+1)*t)) { fresh[b,$2]=b " " $2 " " $3 " " i; s=1000000000 }
+    if (held) { $0=l[i]; $10=s; l[i]=$0 }
+  }
+}
+END {
+  if (cluster) for (k in fresh) {
+    split(fresh[k],f," "); i=f[4]
+    if (!(f[1] in up)) { if (i && (f[1] in was)) l[i]=""; continue }
+    if (i) continue
+    split(f[3],a,":"); $0=up[f[1]]
+    $3=0; $4=f[2]; $5=a[1]; $6=0; $7=0; $10=1000000000; $11=1; $12=0; $13=0; $14=6; $19=a[2]
+    l[++n]=$0
+  }
+  for (i=1; i<=n; i++) if (l[i]!="") print l[i]
+}' $S $F.new > $S.$$; then mv $S.$$ $S; else rm -f $S.$$; fi
+fi
+`
 	// lbServingFn defines serving(): HAProxy is active and listens on every TCP bind line of the config on disk; it
 	// prints what is missing otherwise. A master with a worker is not enough: the package's own first start runs
 	// the package's config, with no listener of the product's (drill N2-2: a pair refused connections for 458 s
@@ -868,7 +925,8 @@ const (
 	//
 	// Before the check, the members' state is saved for the reload (haproxyGlobal). A HAProxy that does not answer
 	// has no state to keep: the file goes, and HAProxy starts every member UP, as it does without one (a missing
-	// file is a notice to it, src/server_state.c). The save can never fail the apply. The file's time is set when
+	// file is a notice to it, src/server_state.c), a cluster's new worker beside one that is up excepted
+	// (haproxyNewDown). Neither can ever fail the apply. The file's time is set when
 	// it goes in: a pair's track script does not ask for its listeners while HAProxy loads it (lbpair.go).
 	//
 	// HAProxy is enabled as well as started. An image that carries the packages has the unit switched off
@@ -882,7 +940,7 @@ const (
 	haproxyReload = lbNoSSH + lbPkgGateHAProxy + `set -e
 F=` + haproxyConfig + `
 S=` + haproxyState + `
-` + haproxySaveState + `chown root:root $F.new
+` + haproxySaveState + haproxyNewDown + `chown root:root $F.new
 chmod 0644 $F.new
 haproxy -c -q -f $F.new
 cp $F $F.old

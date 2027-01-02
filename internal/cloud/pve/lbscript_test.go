@@ -788,3 +788,78 @@ func TestPushLVSFromTheCandidateBefore(t *testing.T) {
 		})
 	}
 }
+
+// A new worker's node ports can stay silent for seconds after its Node is Ready, and HAProxy starts a member new to
+// its config UP: a request sent there can be lost. The apply says DOWN for such a member in the state
+// the reload reads, but only beside one that is up and stays: a pool is never left without a member by it.
+func TestANewWorkerStartsDownBesideOneThatIsUp(t *testing.T) {
+	const head = "1\n# be_id be_name srv_id srv_name srv_addr srv_op_state srv_admin_state srv_uweight srv_iweight srv_time_since_last_change srv_check_status srv_check_result srv_check_health srv_check_state srv_agent_state bk_f_forced_id srv_f_forced_id srv_fqdn srv_port srvrecord srv_use_ssl srv_check_port srv_check_addr srv_agent_addr srv_agent_port\n"
+	// line is a member as HAProxy saves it: op 2 is UP and 0 DOWN, age the seconds since that changed, status what
+	// its last check said (1: none yet), port the one its checks go to (0: the member's own).
+	line := func(ip string, op, age, status, port int) string {
+		return fmt.Sprintf("3 p-web 1 n%sp30080 %s %d 0 1 1 %d %d 0 4 6 0 0 0 - 30080 - 0 %d - - 0\n", ip, ip, op, age, status, port)
+	}
+	row := func(ip string, op, status int) string { return line(ip, op, 7, status, 0) }
+	// held is a worker DOWN since an apply said so, age seconds ago, with so many good checks in a row.
+	held := func(ip string, age, status, good int) string {
+		return fmt.Sprintf("3 p-web 1 n%sp30080 %s 0 0 1 1 %d %d 0 %d 6 0 0 0 - 30080 - 0 0 - - 0\n", ip, ip, age, status, good)
+	}
+	const mark = 1000000000
+	const old, other, fresh = "10.0.0.11", "10.0.0.12", "10.0.0.13"
+	added := "3 p-web 0 n" + fresh + "p30080 " + fresh + " 0 0 1 1 1000000000 1 0 0 6 0 0 0 - 30080 - 0 0 - - 0\n"
+	cluster := func(s LBSpec, vips []string) string { return RenderClusterHAProxy(s, vips) }
+	slow := func(s LBSpec, vips []string) string {
+		s.Pools[0].HealthCheck = &LBHealthCheck{Type: "http", Interval: 10, Rise: 5}
+		return RenderClusterHAProxy(s, vips)
+	}
+	for _, shell := range lbguesttest.Shells() {
+		for name, c := range map[string]struct {
+			saved   string
+			members []string
+			render  func(LBSpec, []string) string
+			want    string
+		}{
+			"beside one that is up":                     {row(old, 2, 6), []string{old, fresh}, cluster, row(old, 2, 6) + added},
+			"beside one that is up and one that is not": {row(old, 0, 7) + row(other, 2, 15), []string{old, other, fresh}, cluster, row(old, 0, 7) + row(other, 2, 15) + added},
+			"the one that is up leaves":                 {row(old, 2, 6), []string{fresh}, cluster, row(old, 2, 6)},
+			"no other is up":                            {row(old, 0, 7), []string{old, fresh}, cluster, row(old, 0, 7)},
+			"still unchecked, another is up":            {row(old, 2, 6) + held(fresh, mark+4, 1, 0), []string{old, fresh}, cluster, row(old, 2, 6) + held(fresh, mark, 1, 0)},
+			"still unchecked, the other leaves":         {row(old, 2, 6) + held(fresh, mark+4, 1, 0), []string{fresh}, cluster, row(old, 2, 6)},
+			"one good check, the other leaves":          {row(old, 2, 6) + held(fresh, mark+2, 6, 1), []string{fresh}, cluster, row(old, 2, 6)},
+			"one good check, nobody leaves":             {row(old, 0, 7) + held(fresh, mark+2, 6, 1), []string{old, fresh}, cluster, row(old, 0, 7) + held(fresh, mark, 6, 1)},
+			"failed its checks, the other leaves":       {row(old, 2, 6) + held(fresh, mark+4, 7, 0), []string{fresh}, cluster, row(old, 2, 6) + held(fresh, 4, 7, 0)},
+			"failed its checks, nobody leaves":          {row(old, 2, 6) + held(fresh, mark+4, 17, 0), []string{old, fresh}, cluster, row(old, 2, 6) + held(fresh, 4, 17, 0)},
+			"failed, a reload, one good check, leaves":  {row(old, 2, 6) + held(fresh, 9, 15, 1), []string{fresh}, cluster, row(old, 2, 6) + held(fresh, 9, 15, 1)},
+			"failed, one good check, the other leaves":  {row(old, 2, 6) + held(fresh, mark+7200, 15, 1), []string{fresh}, cluster, row(old, 2, 6) + held(fresh, 7200, 15, 1)},
+			"one good check at the pool's own interval": {row(old, 2, 6) + held(fresh, mark+19, 15, 1), []string{fresh}, slow, row(old, 2, 6)},
+			"failed at the pool's own interval":         {row(old, 2, 6) + held(fresh, mark+31, 15, 1), []string{fresh}, slow, row(old, 2, 6) + held(fresh, 31, 15, 1)},
+			"recovers, nobody leaves":                   {row(old, 0, 15), []string{old}, cluster, row(old, 0, 15)},
+			"recovers, the one that is up leaves":       {row(old, 0, 15) + row(other, 2, 15), []string{old}, cluster, row(old, 0, 15) + row(other, 2, 15)},
+			"the checks' port changed":                  {line(old, 2, 7, 15, 32001), []string{old, fresh}, cluster, row(old, 2, 15) + added},
+			"the checks' port changed, of servers":      {line(old, 2, 7, 15, 32001), []string{old}, RenderHAProxyOn, row(old, 2, 15)},
+			"a balancer of servers":                     {row(old, 2, 6), []string{old, fresh}, RenderHAProxyOn, row(old, 2, 6)},
+		} {
+			t.Run(shell+"/"+name, func(t *testing.T) {
+				ps, g, _ := scriptGuest(t, shell)
+				holder(g)
+				g.Stub("socat", "Success=1\n")
+				g.Write(haproxyState, "of the apply before\n")
+				g.Stub("servers", head+c.saved+"\n") // HAProxy ends its answer with an empty line
+				spec := LBSpec{Listeners: []LBListener{{Port: 80, Pool: "web"}}, Pools: []LBPool{{Name: "web", Protocol: "tcp", Algorithm: "roundrobin"}}}
+				for _, ip := range c.members {
+					spec.Pools[0].Members = append(spec.Pools[0].Members, LBMember{Node: true, Address: ip, Port: 30080, Weight: 1})
+				}
+				if _, err := ps.PushPairHAProxy(t.Context(), "n1", 100, c.render(spec, []string{"203.0.113.10"})); err != nil {
+					t.Fatal(err)
+				}
+				raw, err := os.ReadFile(g.Path(haproxyState))
+				if got := strings.TrimRight(string(raw), "\n") + "\n"; err != nil || got != head+c.want {
+					t.Errorf("the reload reads (%v)\n%s\nwant\n%s", err, got, head+c.want)
+				}
+				if left, _ := filepath.Glob(g.Path(haproxyState) + ".*"); len(left) != 0 {
+					t.Errorf("left beside the state: %v", left)
+				}
+			})
+		}
+	}
+}
