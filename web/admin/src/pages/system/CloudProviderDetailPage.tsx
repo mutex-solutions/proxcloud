@@ -53,6 +53,7 @@ import { ProxmoxProviderForm } from "./proxmoxProvider"
 import {
   proxmoxFormFromService,
   proxmoxConnectionEdits,
+  proxmoxSecret,
   proxmoxFormToBody,
   proxmoxFormValid,
   saveProvider,
@@ -262,6 +263,7 @@ function SandboxConnectionTab({ id, provider }: TabProps) {
   const save = useEsSave(id)
   const submit = () => {
     const config = sandboxConfigBlocks(form)
+    const secret = sandboxSecret(form)
     save.mutate({
       path: `/admin/service/${id}`,
       body: {
@@ -269,9 +271,17 @@ function SandboxConnectionTab({ id, provider }: TabProps) {
         status: form.status,
         expectedSandboxTemplates,
         config,
-        ...(Object.keys(sandboxSecret(form)).length ? { secret: sandboxSecret(form) } : {}),
+        ...(Object.keys(secret).length ? { secret } : {}),
       },
-    }, { onSuccess: () => setExpectedSandboxTemplates(config.sandbox.templates) })
+    }, {
+      onSuccess: () => {
+        setExpectedSandboxTemplates(config.sandbox.templates)
+        setForm((f) => ({
+          ...f, registryGcPassword: "", registryMirror: "",
+          storedSandbox: { ...f.storedSandbox, templateRegistry: config.sandbox.templateRegistry },
+        }))
+      },
+    })
   }
   return (
     <div className="grid gap-6">
@@ -431,6 +441,7 @@ function ProxmoxConnectionTab({ id, provider }: TabProps) {
     const connection = proxmoxConnectionEdits(form)
     const current = { ...form, storedConfig: asObj(provider.config) }
     const { regions, network, guestDns } = proxmoxFormToBody(current).config
+    const secret = proxmoxSecret(form)
     const savedDNS = form.storedConfig.guestDns
     const dnsChanged = form.guestDns !== (Array.isArray(savedDNS) ? savedDNS.join("\n") : "")
     const stored = form.storedConfig.regions?.[form.region]
@@ -447,13 +458,14 @@ function ProxmoxConnectionTab({ id, provider }: TabProps) {
           ...(locationChanged ? { regions } : {}),
           ...(newGatewayToken ? { csiGatewayTokenId: "" } : {}),
         },
-        ...(form.tokenSecret.trim() ? { secret: { tokenSecret: form.tokenSecret.trim() } } : {}),
+        ...(Object.keys(secret).length ? { secret } : {}),
       },
     }, {
       onSuccess: () => {
         setExpectedCustomerGateway(network.customerGateway === true)
         setForm((f) => ({
           ...f,
+          tokenSecret: "", mediaCAPITokenSecret: "", seedInventoryTokenSecret: "",
           ...(dnsChanged && f.guestDns === form.guestDns ? { guestDns: (guestDns ?? []).join("\n") } : {}),
           storedConfig: { ...f.storedConfig, ...connection, ...(newGatewayToken ? { csiGatewayTokenId: "" } : {}), ...(locationChanged ? { regions } : {}), ...(dnsChanged ? { guestDns: guestDns ?? [] } : {}) },
         }))

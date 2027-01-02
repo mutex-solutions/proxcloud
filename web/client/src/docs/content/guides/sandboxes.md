@@ -39,6 +39,10 @@ The **Templates** tab appears where the location offers the E2B-compatible API. 
 
 A named snapshot holds the files that changed since the sandbox started, up to **20 GiB** unpacked. A sparse file counts with its full size. A larger capture is refused, and the sandbox keeps running: delete files and take the snapshot again.
 
+When you take a named snapshot again, a new sandbox waits up to 60 seconds for the replacement. It can then start from the previous ready image. If no image is ready yet, retry the create after `503`, not the capture.
+
+**Tiếng Việt:** Khi bạn tạo lại bản chụp cùng tên, sandbox mới chờ tối đa 60 giây rồi có thể khởi động từ ảnh đã sẵn sàng trước đó. Nếu chưa có ảnh nào sẵn sàng và nhận được `503`, hãy thử tạo lại sandbox, không cần chụp lại.
+
 All template console operations use your signed-in session and require **project cloud-resource management permission**, including reads. You do **not** need to create or store a sandbox API key in the browser. Changing projects closes open template dialogs and clears unfinished forms and registry credentials.
 
 ### Import an image digest

@@ -285,7 +285,13 @@
         body: >-
           {{ {'name': pc.provider.name, 'config': provider_update | combine({'csiGatewayTokenId': ''} if provider_moves and gateway_token else {})}
              | combine({'secret': {'tokenSecret': lookup('ansible.builtin.file', pc_gen ~ '/token-platform') | trim}} if provider_moves else {}) }}
+        ok_status: [200, 400]
+      register: pc_provider_put
       no_log: true
+    - name: Report a refused provider update
+      when: pc_provider_put.status | default(0) == 400
+      ansible.builtin.fail:
+        msg: "{{ pc_provider_put.json.errors.message | default('The portal refused the provider update (400)') }}"
     # The CSI gateway calls PVE with csi@pve!gateway (stage 10), read from the compute provider. Written once, so a
     # rotation done in the console stays. The save above cleared it for a new address.
     - name: Give the provider the CSI gateway token

@@ -12753,7 +12753,7 @@
       "413": {"$ref": "#/components/responses/Error"},
       "422": {"$ref": "#/components/responses/Error"},
       "429": {"$ref": "#/components/responses/Error", "description": "The sandbox would exceed a concurrency, project or GPU limit or the cluster's quota, including when started from a template or snapshot."},
-      "503": {"$ref": "#/components/responses/Error", "description": "For SANDBOX, retry the create if a named snapshot is still assembling after 60 seconds or the start was cancelled before launch. If a replacement has no assembly pod after the wait, the previous ready default can start instead. A held runtime reference requires operator recovery."},
+      "503": {"$ref": "#/components/responses/Error", "description": "For SANDBOX, retry the create if a named snapshot is still assembling after 60 seconds with no ready image or the start was cancelled before launch. If a replacement is still pending after the wait, the previous ready default can start instead. A held runtime reference requires operator recovery."},
      "default": {
       "$ref": "#/components/responses/Error"
      }
@@ -12986,6 +12986,8 @@
       "allOf": [
        {"if": {"properties": {"action": {"const": "CREATE_SNAPSHOT"}}},
         "then": {"description": "Proxmox: 32 customer snapshots per server. Each counts against diskGb at the provisioned disk size. Returns 409 at the limit, over quota or without room for the attached disks plus headroom on each store. Existing snapshots remain readable and deletable."}},
+       {"if": {"properties": {"action": {"const": "ROLLBACK_SNAPSHOT"}}},
+        "then": {"description": "Proxmox: keeps the current network interfaces and addresses. Returns 409 if they cannot be set back; the server then stays stopped."}},
        {"if": {"properties": {"action": {"const": "RETRY"}}},
         "then": {"description": "APP: retry an install or repair an installed app. Supply only one-time secrets, including any keys in onceNeeded. Tailscale can retry after its key was consumed without sending a replacement.", "properties": {"data": {"additionalProperties": false, "properties": {"values": {"type": "object", "additionalProperties": {"type": "string", "writeOnly": true}}}}}}},
        {"if": {"properties": {"action": {"const": "SET_VALUES"}}},

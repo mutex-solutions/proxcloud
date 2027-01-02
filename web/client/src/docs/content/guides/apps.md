@@ -58,7 +58,9 @@ When the portal has a newer version of the app, its page shows **Update to** wit
 
 The page says at which step it stopped. **Show log** shows what the setup printed. Press **Try again**, or **Repair** if the app was installed before. Both go on from what is there and keep your data. If a one-time secret was used up by the first try, the portal asks you for it again.
 
-If the portal could not create a server, **Try again**, saving settings or updating the app can order a replacement. If the first request might still create a server, the app can stay **Installing** for about 25 minutes while the portal checks. You don't need to press **Try again** a second time. If the location no longer accepts new servers, ask your operator when it will reopen. You can still repair an app on its existing servers.
+If the portal could not create a server, **Try again**, saving settings or updating the app can order a replacement. If the first request might still create a server, the app can stay **Installing** for about 25 minutes while the portal checks. You don't need to press **Try again** a second time. If the location no longer accepts new servers, the installation stops, even when it resumes automatically after a project suspension. Ask your operator when it will reopen. You can still repair an app on its existing servers.
+
+**Tiếng Việt:** Nếu địa điểm không còn nhận đơn tạo máy chủ, quá trình cài đặt cần máy chủ thay thế sẽ dừng, kể cả khi tự động tiếp tục sau khi dự án được mở lại. Bạn vẫn có thể sửa ứng dụng trên các máy chủ hiện có.
 
 **Repair** also helps when somebody changed the app's files on the server: it writes the app's own files, secrets and certificate again.
 

@@ -79,7 +79,7 @@ var (
 	// it cancels that pause and answers with the sandbox, which still runs and holds every file.
 	PauseJoinWait = 45 * time.Second
 	// SnapshotRequestWait: how long after it arrived a fork or a create from a snapshot waits for the snapshot image;
-	// past it the call answers 503 (retry) and leaves e2bReadyTimeout for the start.
+	// past it a create can use the previous default, or answers 503 (retry) if no image is ready.
 	SnapshotRequestWait = 60 * time.Second
 	// ForkReuseWindow: how long after a fork arrived its snapshot serves a retry of that fork (the same sandbox in the
 	// same project) instead of a new capture, so a client retrying the 503 gets its forks once the image is ready on a
@@ -624,9 +624,17 @@ func (h *Handler) finishSnapshot(ctx context.Context, c *e2bCaller, t *sandboxTe
 		return false, nil // the cluster may answer next time
 	case st == nil && !started && !snapshotCaptureExpired(b):
 		return false, nil
-	case st == nil:
+	case st == nil || !t.Internal && st.Status == sandbox.BuildWaiting && snapshotCaptureExpired(b):
+		reason := "the snapshot assembly disappeared"
+		if st != nil {
+			// A pause's layer may be the only copy. Only expire named captures.
+			if deleted, err := c.ss.DeleteUnscheduledSnapshot(ctx, t.ProjectID, t.ID, b.BuildID, st.Pod.UID); err != nil || !deleted {
+				return false, err
+			}
+			reason = "the snapshot assembly could not be scheduled"
+		}
 		h.dropLayer(ctx, c.ss.Config(), t.ProjectID, t.ID, b.BuildID)
-		err := h.failSnapshot(ctx, t.ProjectID, t.ID, b.BuildID, e2bStatusErr{http.StatusInternalServerError, "the snapshot assembly disappeared"})
+		err := h.failSnapshot(ctx, t.ProjectID, t.ID, b.BuildID, e2bStatusErr{http.StatusInternalServerError, reason})
 		return err == nil, err
 	case st.Status != sandbox.BuildReady && st.Status != sandbox.BuildError:
 		return false, nil
@@ -1781,14 +1789,9 @@ func (h *Handler) awaitIfSnapshot(ctx context.Context, c *e2bCaller, ref string,
 	wctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	if last, err := h.awaitSnapshot(wctx, c, t.ID, ""); errors.Is(err, errSnapshotNotReady) {
-		// An API restart can leave a capture with no pod. At the deadline, confirm
-		// absence before using the previous default. Do not fail a young capture.
+		// A slow retake need not block a ready image. Launch rechecks the default before pinning it.
 		if last != nil && last.defaultBuild() != nil && ctx.Err() == nil {
-			probe, stop := context.WithTimeout(ctx, 2*time.Second)
-			defer stop()
-			if pod, e := c.ss.BuildPodState(probe, last.ProjectID, last.Builds[len(last.Builds)-1].BuildID); e == nil && pod == nil {
-				return nil
-			}
+			return nil
 		}
 		return err
 	}

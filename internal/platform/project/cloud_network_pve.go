@@ -569,7 +569,7 @@ func (h *Handler) pveDetachPublicNIC(ctx context.Context, ps *pve.Service, es *e
 		if row.ProjectID != proj.ID || row.NIC != privateNIC && (row.NIC != publicNIC || only != nil) {
 			continue
 		}
-		if ours, err := h.pveHasAddress(ctx, ps, vm, row); err != nil {
+		if ours, err := h.pveHasAddress(ctx, ps, vm, row, only == nil); err != nil {
 			return err
 		} else if !ours {
 			continue
@@ -649,7 +649,7 @@ func pveAllowedPublicNetwork(es *externalservice.ExternalService, proj *Project,
 // pveHasAddress says whether allocation a, which is under the number of vm, is this VM's and not that of an earlier VM of the
 // number. What the VM has on that NIC decides. Where that says nothing, as after an attach that was cut off, the SERVER row
 // does, if it is this VM's: until the next sync it can still be the one of the earlier VM.
-func (h *Handler) pveHasAddress(ctx context.Context, ps *pve.Service, vm *pve.ClusterResource, a PublicIP) (bool, error) {
+func (h *Handler) pveHasAddress(ctx context.Context, ps *pve.Service, vm *pve.ClusterResource, a PublicIP, detachAll bool) (bool, error) {
 	cfg, err := ps.C.GetVMConfig(ctx, vm.Node, vm.VMID)
 	if err != nil {
 		return false, err
@@ -658,11 +658,15 @@ func (h *Handler) pveHasAddress(ctx context.Context, ps *pve.Service, vm *pve.Cl
 	if strings.HasPrefix(has, "ip="+a.IP+"/") && (nic == "" || slices.Contains(strings.Split(nic, ","), "bridge="+a.NetworkID)) {
 		return true, nil
 	}
+	// An earlier rollback may have restored another static address. When removing the whole
+	// public card, also release allocations tied to this exact server, never on a single IP delete.
 	if nic != "" && strings.HasPrefix(has, "ip=") && !strings.HasPrefix(has, "ip=dhcp") {
-		return false, nil
+		if !detachAll || !a.IsPublic() || a.RowID == "" {
+			return false, nil
+		}
 	}
 	row, err := h.cloud.FindByServiceIDAndExternalID(ctx, a.ServiceID, a.ServerID)
-	if err != nil || row == nil || strAny(row.Data["pveUUID"]) == "" {
+	if err != nil || row == nil || row.Type != cloud.TypeServer || row.ProjectID != a.ProjectID || strAny(row.Data["pveUUID"]) == "" {
 		return false, err
 	}
 	if _, err := ps.VMConfigOf(ctx, vm.Node, vm.VMID, strAny(row.Data["pveUUID"])); err != nil {

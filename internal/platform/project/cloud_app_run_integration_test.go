@@ -1123,6 +1123,31 @@ func TestAppRunWaitsForServerResume(t *testing.T) {
 	}
 }
 
+func TestAppRunResumesAtClosedLocation(t *testing.T) {
+	for _, tc := range []struct {
+		status string
+		code   int
+	}{{"DISABLED", 503}, {"PUBLIC", 403}} {
+		t.Run(tc.status, func(t *testing.T) {
+			x := newAppRunFixture(t, false, runManifest(t, "site", true, "web:public"))
+			app := x.order(runSiteValues, false)
+			original := x.app(app).Roles[0].ServerRowID
+			x.set("project", "p1", pgdoc.M{"status": StatusDisabled})
+			x.build() // project_refused before the clone
+			_, err := x.claim()
+			x.must(err)
+			x.set("externalService", "svc", pgdoc.M{"status": tc.status, "config.notOffered": []string{"compute"}})
+			x.set("project", "p1", pgdoc.M{"status": StatusEnabled})
+			a := x.failed(app)
+			retry := x.change(app, "RETRY", nil, tc.code)
+			if a.Roles[0].ServerRowID != original || !strings.Contains(retry, a.Message) {
+				t.Fatalf("resumed install: %s %q, server %s", a.Status, a.Message, a.Roles[0].ServerRowID)
+			}
+			x.wantCount("failed server", "cloudResource", pgdoc.M{"_id": original, "data.createFailure": "project_refused"}, 1)
+		})
+	}
+}
+
 func TestAppRunScriptTimesOutWhileHeld(t *testing.T) {
 	x := newAppRunFixture(t, true, runManifest(t, "cache", false, "server"))
 	app := x.order(pgdoc.M{"setup": runSetupMarker}, false)

@@ -115,7 +115,7 @@ tags and aliases, and the delete of a template. Lists, logs and metrics are not 
 | `PUT /sandboxes/{id}/network` | partial | `allowOut` / `denyOut` / `dnsServers`. `egressProxy`, `rules`, `maskRequestHost`, `httpsPorts` → 400. `allowPublicTraffic` only at create |
 | `GET /sandboxes/{id}/logs`, `/v2/…/logs` | partial | The sandbox's stdout/stderr (envd and the template's start command), newest 1000 lines; no `start`/`limit` or cursor |
 | `GET /sandboxes/{id}/metrics`, `GET /sandboxes/metrics` | partial | Always empty |
-| `POST /sandboxes/{id}/pause`, `/resume`, `/snapshots`, `/fork`, `GET /snapshots` | partial | Named filesystem snapshots remain templates of the project, billed per GB-hour until deleted; changed files of more than 20 GiB unpacked → 400; named-snapshot CREATE may answer 503 while assembly is pending. Managed pause/resume/fork are currently held with 403; invalid memory/count/timeout checks still precede admission |
+| `POST /sandboxes/{id}/pause`, `/resume`, `/snapshots`, `/fork`, `GET /snapshots` | partial | Named filesystem snapshots remain templates of the project, billed per GB-hour until deleted; changed files of more than 20 GiB unpacked → 400; named-snapshot CREATE can use the previous ready image after 60 seconds or return 503 if assembly is pending with no ready image. Managed pause/resume/fork are currently held with 403; invalid memory/count/timeout checks still precede admission |
 
 ### Templates
 
@@ -186,9 +186,9 @@ dashboard APIs. They answer 404 with E2B's error body.
    processes, RAM, connections or whiteouts. A ready named image is started through
    the already-pinned ordinary CREATE protocol, not the held saved-runtime path.
 3. **Slow named-snapshot CREATE** waits up to 60 seconds for assembly, including a
-   replacement of the default build. If the replacement fails or no assembly pod exists
-   after the wait, CREATE can use the previous ready build. A `503` while assembly
-   continues asks you to retry CREATE, not the capture.
+   replacement of the default build. If the replacement fails or is still pending after
+   the wait, CREATE can use the previous ready build. If assembly is pending and no
+   build is ready, `503` asks you to retry CREATE, not the capture.
    Fork itself returns `403` and creates no retry snapshot or children.
 4. **Recovery prerequisites** are still incomplete: trusted source/capture/provider
    lineage and enforceable exclusion of old issued Apply/controller recreation. A

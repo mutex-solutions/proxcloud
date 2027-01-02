@@ -32,6 +32,7 @@ export type SandboxFormState = {
   registryPrune: string
   registryGcUser: string
   registryGcPassword: string
+  registryMirror: string
   buildEndpoint: string
   buildPodEndpoint: string
   buildBucket: string
@@ -91,6 +92,7 @@ export const emptySandboxForm: SandboxFormState = {
   registryPrune: "off",
   registryGcUser: "",
   registryGcPassword: "",
+  registryMirror: "",
   buildEndpoint: "",
   buildPodEndpoint: "",
   buildBucket: "",
@@ -300,6 +302,11 @@ export function sandboxConfigBlocks(f: SandboxFormState) {
   }
 }
 
+export function hasNewRegistryHost(f: SandboxFormState) {
+  const host = f.templateRegistry.trim().split("/")[0]
+  return !!host && host !== String(f.storedSandbox.templateRegistry ?? "").split("/")[0]
+}
+
 // sandboxSecret is what the form has for the secret: only filled fields, since the API merges non-blank values into the
 // stored secret and a blank field means "unchanged".
 export function sandboxSecret(f: SandboxFormState): Record<string, string> {
@@ -308,6 +315,7 @@ export function sandboxSecret(f: SandboxFormState): Record<string, string> {
     rotationKubeconfig: f.rotationKubeconfig.trim(),
     registryGcUser: f.registryGcUser.trim(),
     registryGcPassword: f.registryGcPassword,
+    registryMirror: hasNewRegistryHost(f) ? f.registryMirror : "",
     buildStorageAccessKey: f.buildAccessKey.trim(),
     buildStorageSecretKey: f.buildSecretKey,
   }

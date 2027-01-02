@@ -1975,11 +1975,12 @@ build status read, or job `sandboxBuildSync` after an API restart). The layer in
 billed counts each retained image digest once. Taking a named snapshot again changes the default image, CPU, memory
 and GPU together when assembly succeeds. A failed capture leaves the previous default usable.
 
-Native and E2B creates by name or ID (including `:default`) wait up to 60 seconds for a replacement. If assembly
-is still running, retry the create after `503`. If no assembly pod exists at the end of the wait, the previous ready
-default can start instead. A create, a build status read or `sandboxBuildSync` marks a capture with no pod as failed
-after 16 minutes (the capture deadline plus one minute). A template change between selection and launch can also
-ask for a retry. Quota refusals return `429` and release the unused image reference, also when the namespace's
+Native and E2B creates by name or ID (including `:default`) wait up to 60 seconds for a replacement. If it is
+still pending, the previous ready default can start instead. If no build is ready, retry the create after `503`.
+After 16 minutes from the start of a named capture, a create, a build status read or `sandboxBuildSync` fails the
+build if its assembly pod is missing or still unscheduled. In the latter case the portal first removes the pod,
+provided it still has no node. You can then take the snapshot again. A template change between selection and launch
+can also ask for a retry. Quota refusals return `429` and release the unused image reference, also when the namespace's
 ResourceQuota refuses the sandbox because it still counts one that is being deleted. Any other refusal of the sandbox
 by the cluster releases the reference too. A lost answer, a timeout or a server error of the cluster holds it, and
 only a held reference needs operator recovery.

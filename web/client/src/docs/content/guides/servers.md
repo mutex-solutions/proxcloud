@@ -126,6 +126,10 @@ snapshot only: delete newer ones first. A server with a disk on capacity storage
 Right after a rollback the server is busy for some seconds. Deleting a snapshot then waits for it, up to about half a
 minute, before it answers that the server is busy.
 
+A rollback keeps the network cards and addresses that the server has now, also when they changed since the snapshot. If they cannot be set back, the server stays stopped and the answer says what to do. If an earlier rollback left an old address on the public card, detaching the public network also releases the address reserved for this server.
+
+**Tiếng Việt:** Khi khôi phục bản chụp, máy chủ giữ nguyên các card mạng và địa chỉ hiện tại, kể cả khi chúng đã thay đổi sau lúc chụp. Nếu không thể đặt lại mạng, máy chủ sẽ ở trạng thái tắt và thông báo cho biết cần làm gì. Nếu lần khôi phục trước để lại địa chỉ cũ, việc ngắt mạng công cộng cũng trả lại địa chỉ đang giữ cho máy chủ này.
+
 On a protected server whose disks are copied to a second host, a snapshot may not be deletable until the next copy is
 done. The **Protection** tab shows its state.
 

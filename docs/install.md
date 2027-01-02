@@ -325,6 +325,11 @@ the console, enter the token's secret there, and run the stage again. The token 
 replaced in the same run: the installer's own (`csi@pve!gateway`) is entered again, and one that the portal made gets a
 successor. If that last step fails, press **Turn on block volumes** on the provider's page.
 
+Stage 60 does not have the Kubernetes token for customer ISOs or the seed inventory token. If the provider stores
+either, the portal refuses the address change and stage 60 shows the refusal. Save the new addresses under
+**Cloud providers → Connection** with the platform token secret and each of those stored token secrets in the
+same save, then run stage 60 again.
+
 ```yaml
 proxcloud:
   pve:
