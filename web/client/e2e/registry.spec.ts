@@ -248,7 +248,7 @@ test("what the platform keeps has no delete button", async ({ page }) => {
   await repository(page, "apps/api").click()
   const kept = page.getByRole("listitem").filter({ has: page.getByRole("heading", { name: "proxcloud-fnd-0001" }) }).last()
   await expect(kept).toContainText("Kept by the platform for function hello-api")
-  await expect(kept.getByRole("button")).toHaveCount(0)
+  await expect(kept.getByRole("button", { name: /^Delete tag/ })).toHaveCount(0)
   await repository(page, "functions/fn-00000000000000a1").click()
   await expect(page.getByRole("heading", { name: "build-7" })).toBeVisible()
   await expect(page.getByRole("button", { name: /^Delete tag/ })).toHaveCount(0)
@@ -466,6 +466,8 @@ for (const theme of ["light", "dark"]) {
     await check()
     await page.getByRole("button", { name: "New access token" }).click()
     await page.getByLabel("Name", { exact: true }).fill("deploy")
+    // The button fades in once there is a name; half way its contrast is too low.
+    await expect(page.getByRole("button", { name: "Create token" })).toHaveCSS("opacity", "1")
     await check()
     await page.getByRole("button", { name: "Create token" }).click()
     await expect(page.getByRole("dialog", { name: "Access token created" })).toBeVisible()

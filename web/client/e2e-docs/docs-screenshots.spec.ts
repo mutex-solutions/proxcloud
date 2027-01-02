@@ -55,6 +55,7 @@ async function demo(page: Page, extra: "default" | "billing" | "invites" | "apps
       const pathname = requestPath.split("?")[0]
       const method = (opts.method ?? (opts.body === undefined ? "GET" : "POST")).toUpperCase()
       if (method === "GET" && pathname === "/project-invites/documentation-invitation") return { data: { email: "dev@example.com", projectId: "prj-aurora", projectName: "docs-demo", expiresAt: "2026-11-17T10:00:00Z" } }
+      if (method === "GET" && /^\/project\/[^/]+\/media\/capabilities$/.test(pathname)) return { data: { serviceId: "svc-proxmox-1", importEnabled: false, installEnabled: false, uploadEnabled: false, canManage: false, maxGiB: 1, maxPerProject: 1, urlMaxHours: 1, projectCount: 0 } }
       if (method === "GET" && /^\/init\//.test(pathname)) return { data: { ...platform.uiMenu, features: { "svc-proxmox-1": ["serverSnapshots", "volumeRetype"] } } }
       if (method === "GET" && /^\/project\/[^/]+\/public-networks$/.test(pathname)) return { data: variant === "apps" ? [{ id: "demo-public", name: "demo-public" }] : [] }
       if (method === "POST" && /^\/project\/[^/]+\/cloud\/action$/.test(pathname)) {
@@ -132,8 +133,8 @@ test("render documentation consumers with all screenshot images loaded", async (
     await page.goto(`/docs/${slug}`)
     const illustrations = page.locator('img[src^="/docs-img/"]')
     await expect(illustrations.first()).toBeVisible()
+    for (const shot of await illustrations.all()) await shot.scrollIntoViewIfNeeded()
     await expect.poll(async () => illustrations.evaluateAll((images) => images.every((image) => image instanceof HTMLImageElement && image.complete && image.naturalWidth > 0))).toBe(true)
-    await expect(page.getByText(/synthetic (?:demo data|invitation)/).first()).toBeVisible()
   }
 })
 

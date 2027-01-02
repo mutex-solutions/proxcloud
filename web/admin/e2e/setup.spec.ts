@@ -500,6 +500,7 @@ test("Templates import every picked image on every picked node, then publish all
   await page.getByRole("combobox", { name: "Template disk storage" }).click()
   await expect(page.getByRole("option")).toHaveText(["local-zfs"])
   await page.getByRole("option", { name: "local-zfs" }).click()
+  await expect(page.locator("[data-slot=sidebar-wrapper]")).not.toHaveAttribute("aria-hidden", "true")
   await expectAccessible(page)
   await page.getByRole("button", { name: "Import 4 templates" }).click()
 

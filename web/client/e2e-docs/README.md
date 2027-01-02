@@ -26,5 +26,5 @@ Safety and reproducibility:
 - Production app code, general-purpose mock handlers, package manifest and lockfile are unchanged.
 
 The parent inventory in `web/docs-shots.md` and `web/docs-image-audit.json` records
-published filenames/routes/coverage. Keep user-facing captions explicit that these
-are mock/demo captures, not evidence that a cloud or financial operation succeeded.
+published filenames/routes/coverage. The guides carry no notice about how a picture was
+made; a picture is no evidence that a cloud or financial operation succeeded.

@@ -36,6 +36,7 @@ export const routes: RouteEntry[] = [
   { path: `${P}/physical-servers/bm-db-01`, name: "physical-server-detail", hasDialogs: true },
   { path: `${P}/keypairs`, name: "keypairs", hasTable: true, hasDialogs: true },
   { path: `${P}/images`, name: "images", hasTable: true, hasDialogs: true },
+  { path: `${P}/iso-media`, name: "iso-media" },
 
   // Storage
   { path: `${P}/volumes`, name: "volumes", hasTable: true, hasDialogs: true },
@@ -67,6 +68,8 @@ export const routes: RouteEntry[] = [
   { path: `${P}/sandboxes`, name: "sandboxes", hasTable: true, hasDialogs: true },
   { path: `${P}/coding`, name: "coding", hasTable: true, hasDialogs: true },
   { path: `${P}/coding/ct-1`, name: "coding-task", hasDialogs: true },
+  { path: `${P}/runners`, name: "runners" },
+  { path: `${P}/vault`, name: "vault" },
   { path: `${P}/functions`, name: "functions", hasTable: true, hasDialogs: true },
   { path: `${P}/registry`, name: "registry", hasTable: true, hasDialogs: true },
   { path: `${P}/apps`, name: "apps", hasTable: true },
@@ -106,6 +109,8 @@ export const routes: RouteEntry[] = [
   { path: "/join-organization", name: "join-organization" },
   // Any token but "missing" resolves to an invite in the mock (src/mocks/handlers/platform.ts).
   { path: "/join/tok-aurora", name: "join-token" },
+  // Opened with no authorization to finish: it says so and sends nothing.
+  { path: "/github/callback", name: "github-callback" },
   { path: "/docs", name: "docs", public: true },
   // Slug must match src/docs/manifest.ts — a bad slug renders the 404 state.
   { path: "/docs/getting-started/first-server", name: "docs-article", public: true },

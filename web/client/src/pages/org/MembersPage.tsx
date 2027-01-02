@@ -79,7 +79,7 @@ export default function MembersPage() {
   const sub = useAuth().user?.profile.sub
   const [search, setSearch] = useSearchParams()
   const accountId = search.get("serviceAccount")
-  // ?tab= opens a tab. The choice then lives here, so that it stays when the project is switched.
+  // ?tab= opens a tab. The choice then lives here, until another project is opened: the page then starts again.
   const [chosen, setTab] = useState(search.get("tab") ?? "members")
   const tab = accountId ? "accounts" : chosen
   const chooseTab = (value: string) => {

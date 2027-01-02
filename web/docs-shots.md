@@ -58,8 +58,8 @@ For every public image, verify:
 5. Every `/docs-img/` reference resolves in the correct app and loads in the real
    documentation renderer. Do not add a picture just because an old backlog asked
    for a control the current UI does not have.
-6. The captions clearly identify synthetic UI illustrations and do not suggest a
-   held feature or an untested deployment is enabled.
+6. The captions describe the controls. They do not suggest that a held feature or an
+   untested deployment is enabled, and carry no notice about how the picture was made.
 
 Keep intentional placeholders and externally owned UI (for example Keycloak's
 admin console) explicit. Do not fabricate those screenshots from ProxCloud mock
