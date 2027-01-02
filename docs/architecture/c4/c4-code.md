@@ -2023,7 +2023,8 @@ sequenceDiagram
 
 The guard runs in `pkg/auth.Enforce` before any handler, so a refused identity never gets a
 ProxCloud user, whichever route it calls first. Keycloak runs before ProxCloud sees anything, so
-an IdP asserting a foreign address does get a Keycloak account; `SweepForeignUsers` removes those.
+an IdP asserting a foreign address does get a Keycloak account; `SweepForeignUsers` removes those,
+and the removal of the provider takes the last ones along (`Service.removeBroker`).
 
 A guest of the organization's Microsoft Entra tenant goes the same way with two differences. The SPA finds the alias from the
 organization invitation or from the sign-in address `/sso/<alias>` (`DiscoverGuest`), never from an e-mail address. And where the

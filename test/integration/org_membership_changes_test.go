@@ -230,6 +230,134 @@ func TestRevokedWhileAcceptingAdmitsNobody(t *testing.T) {
 	}
 }
 
+// The same for a project invitation: a revoke that is answered while the accept is checked wins, and nobody joins the
+// project or its organization.
+func TestProjectInviteRevokedWhileAcceptingAdmitsNobody(t *testing.T) {
+	f := newAuthzFixture(t)
+	o := f.org("acme", map[string]string{"owner": rbac.RoleOwner})
+	p := f.newProject(o, map[string]string{"owner": project.RoleOwner})
+	f.person("kate")
+	token := f.sendInvite("owner", "/project-invites/invite", `{"email":"kate@example.invalid","projectId":"`+p+`"}`)
+	id := f.projectInviteID(token)
+	f.invites.SetSSORule(func(context.Context, string, string) (bool, error) { // asked after the accept has read the invitation
+		f.want("owner", http.MethodDelete, "/project-invites/project/"+p+"/"+id, "", http.StatusOK)
+		return false, nil
+	})
+	f.want("kate", http.MethodPost, "/project-invites/accept/"+token, "", http.StatusNotFound)
+	if role := f.role(o, "kate"); role != "" {
+		t.Errorf("joined the organization as %q on a revoked invitation", role)
+	}
+	if got, err := f.projects.FindByID(t.Context(), p); err != nil || got.IsMember("kate") {
+		t.Errorf("joined the project on a revoked invitation (%v)", err)
+	}
+}
+
+// A join that cannot be written leaves the project invitation pending.
+func TestProjectInviteStaysWhenTheJoinFails(t *testing.T) {
+	f := newAuthzFixture(t)
+	o := f.org("acme", map[string]string{"owner": rbac.RoleOwner})
+	p := f.newProject(o, map[string]string{"owner": project.RoleOwner})
+	f.person("kate")
+	token := f.sendInvite("owner", "/project-invites/invite", `{"email":"kate@example.invalid","projectId":"`+p+`"}`)
+	if _, err := f.db.C("project").SetByID(t.Context(), p, pgdoc.M{"status": project.StatusDisabled}, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.want("kate", http.MethodPost, "/project-invites/accept/"+token, "", http.StatusBadRequest)
+	if role := f.role(o, "kate"); role != "" {
+		t.Errorf("joined the organization alone as %q", role)
+	}
+	f.projectInviteID(token)
+}
+
+// A revoke that waited while the invitation was used up ended nothing and says so.
+func TestProjectInviteUsedUpMeanwhileIsNotRevoked(t *testing.T) {
+	f := newAuthzFixture(t)
+	o := f.org("acme", map[string]string{"owner": rbac.RoleOwner})
+	p := f.newProject(o, map[string]string{"owner": project.RoleOwner})
+	f.person("kate")
+	id := f.projectInviteID(f.sendInvite("owner", "/project-invites/invite", `{"email":"kate@example.invalid","projectId":"`+p+`"}`))
+	code := make(chan int, 1)
+	if err := f.db.WithTx(t.Context(), func(ctx context.Context) error {
+		if _, err := f.db.C("projectInvite").DeleteByID(ctx, id); err != nil { // as an accept that is not committed yet
+			return err
+		}
+		go func() {
+			c, _ := f.do("owner", http.MethodDelete, "/project-invites/project/"+p+"/"+id, "")
+			code <- c
+		}()
+		return f.waitForLock(ctx)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-code; got != http.StatusNotFound {
+		t.Errorf("revoke of a used invitation: %d, want 404", got)
+	}
+	orgEvents(t, f.db, o, audit.ActionDelete, audit.ResourceProjectInvite, 0)
+}
+
+// Declining a project invitation that was replaced while the decline waited keeps the new one, and nothing is logged.
+func TestDecliningAnOldProjectInvitationKeepsItsReplacement(t *testing.T) {
+	f := newAuthzFixture(t)
+	o := f.org("acme", map[string]string{"owner": rbac.RoleOwner})
+	p := f.newProject(o, map[string]string{"owner": project.RoleOwner})
+	f.person("kate")
+	token := f.sendInvite("owner", "/project-invites/invite", `{"email":"kate@example.invalid","projectId":"`+p+`"}`)
+	id, invites := f.projectInviteID(token), f.db.C("projectInvite")
+	const decisions = "project-invite-decisions-v1"
+	code, replaced := make(chan int, 1), make(chan error, 1)
+	// The decline takes the lock twice: to look the invitation up, and to decide. The replacement queues between the two.
+	if err := f.db.WithTx(t.Context(), func(ctx context.Context) error {
+		if err := f.db.LockXact(ctx, decisions); err != nil {
+			return err
+		}
+		go func() {
+			c, _ := f.do("kate", http.MethodPost, "/project-invites/decline/"+token, "")
+			code <- c
+		}()
+		lockWaits(t, f.db, "the lookup of the decline", 1)
+		go func() {
+			replaced <- f.db.WithTx(t.Context(), func(ctx context.Context) error {
+				if err := f.db.LockXact(ctx, decisions); err != nil {
+					return err
+				}
+				if err := f.waitForLock(ctx); err != nil { // the decline has read the old one
+					return err
+				}
+				if _, err := invites.DeleteByID(ctx, id); err != nil {
+					return err
+				}
+				_, err := invites.InsertOne(ctx, pgdoc.M{"email": "kate@example.invalid", "projectId": p, "token": "new",
+					"invitedBy": "owner", "expiresAt": time.Now().UTC().Add(time.Hour), "deliveryMode": "legacy"})
+				return err
+			})
+		}()
+		lockWaits(t, f.db, "the replacement", 2)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-replaced; err != nil {
+		t.Fatal(err)
+	}
+	if got := <-code; got != http.StatusAccepted {
+		t.Errorf("decline of a replaced invitation: %d, want 202", got)
+	}
+	f.projectInviteID("new")
+	f.want("kate", http.MethodPost, "/project-invites/decline/new", "", http.StatusAccepted)
+	orgEvents(t, f.db, o, audit.ActionDelete, audit.ResourceProjectInvite, 1) // the second decline alone
+}
+
+func (f *authzFixture) projectInviteID(token string) string {
+	f.t.Helper()
+	var inv struct {
+		ID string `json:"id"`
+	}
+	if found, err := f.db.C("projectInvite").FindOne(f.t.Context(), pgdoc.M{"token": token}, &inv); err != nil || !found || inv.ID == "" {
+		f.t.Fatalf("no pending project invitation: %v", err)
+	}
+	return inv.ID
+}
+
 // Declining an invitation ends that one only: one that replaced it while the decline waited stays, and nothing is logged.
 func TestDecliningAnOldInvitationKeepsItsReplacement(t *testing.T) {
 	f := newAuthzFixture(t)

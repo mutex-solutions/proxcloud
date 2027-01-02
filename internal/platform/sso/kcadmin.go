@@ -81,7 +81,8 @@ func (k *KCAdmin) accessToken(ctx context.Context) (string, error) {
 	return k.token, nil
 }
 
-// call performs one admin request. 404 comes back as found=false instead of an error.
+// call performs one admin request. 404 comes back as found=false instead of an error. A null where out is asked for is an
+// error: it would read as an empty list, and an account without credentials may be deleted.
 func (k *KCAdmin) call(ctx context.Context, method, path, contentType string, body io.Reader, out any) (found bool, err error) {
 	tok, err := k.accessToken(ctx)
 	if err != nil {
@@ -107,10 +108,17 @@ func (k *KCAdmin) call(ctx context.Context, method, path, contentType string, bo
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return false, fmt.Errorf("sso: keycloak %s %s: status %d: %s", method, path, resp.StatusCode, msg)
 	}
-	if out != nil {
-		return true, json.NewDecoder(resp.Body).Decode(out)
+	if out == nil {
+		return true, nil
 	}
-	return true, nil
+	var answer json.RawMessage
+	if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
+		return true, err
+	}
+	if string(answer) == "null" {
+		return true, fmt.Errorf("sso: keycloak %s %s: the answer is null", method, path)
+	}
+	return true, json.Unmarshal(answer, out)
 }
 
 func (k *KCAdmin) callJSON(ctx context.Context, method, path string, in, out any) (bool, error) {
@@ -122,6 +130,15 @@ func (k *KCAdmin) callJSON(ctx context.Context, method, path string, in, out any
 		return false, err
 	}
 	return k.call(ctx, method, path, "application/json", bytes.NewReader(buf), out)
+}
+
+// read is a GET of something that must be there: a 404 is an error, not an empty answer.
+func (k *KCAdmin) read(ctx context.Context, path string, out any) error {
+	found, err := k.callJSON(ctx, http.MethodGet, path, nil, out)
+	if err == nil && !found {
+		err = fmt.Errorf("sso: keycloak GET %s: not found", path)
+	}
+	return err
 }
 
 func idpPath(alias string) string { return "/identity-provider/instances/" + url.PathEscape(alias) }
@@ -234,9 +251,12 @@ func (k *KCAdmin) CreateIdP(ctx context.Context, rep map[string]any) error {
 	return err
 }
 
-// UpdateIdP replaces an instance.
+// UpdateIdP replaces an instance. A 404 is an error: nothing was written.
 func (k *KCAdmin) UpdateIdP(ctx context.Context, alias string, rep map[string]any) error {
-	_, err := k.callJSON(ctx, http.MethodPut, idpPath(alias), rep, nil)
+	found, err := k.callJSON(ctx, http.MethodPut, idpPath(alias), rep, nil)
+	if err == nil && !found {
+		err = fmt.Errorf("sso: keycloak PUT %s: not found", idpPath(alias))
+	}
 	return err
 }
 
@@ -351,17 +371,26 @@ type KCUser struct {
 // usersPage is the page size of UsersOfIdP.
 const usersPage = 1000
 
-// UsersOfIdP lists every Keycloak user linked to an IdP, page by page (Keycloak sorts them by username).
+// UsersOfIdP lists every Keycloak user linked to an IdP, page by page (Keycloak sorts them by username). A user deleted
+// meanwhile moves the next page up, which hides the one at its start. With whole that is an error: each page then starts
+// with the last user of the page before.
 // ponytail: holds them all in memory; a callback per page when a provider links millions.
-func (k *KCAdmin) UsersOfIdP(ctx context.Context, alias string) ([]KCUser, error) {
+func (k *KCAdmin) UsersOfIdP(ctx context.Context, alias string, whole bool) ([]KCUser, error) {
 	var out []KCUser
 	for {
+		again := 0 // users of the page before that this one repeats
+		if whole && len(out) > 0 {
+			again = 1
+		}
 		var page []KCUser
-		path := fmt.Sprintf("/users?idpAlias=%s&briefRepresentation=true&first=%d&max=%d", url.QueryEscape(alias), len(out), usersPage)
-		if _, err := k.callJSON(ctx, http.MethodGet, path, nil, &page); err != nil {
+		path := fmt.Sprintf("/users?idpAlias=%s&briefRepresentation=true&first=%d&max=%d", url.QueryEscape(alias), len(out)-again, usersPage)
+		if err := k.read(ctx, path, &page); err != nil {
 			return nil, err
 		}
-		out = append(out, page...)
+		if again == 1 && (len(page) == 0 || page[0].ID != out[len(out)-1].ID) {
+			return nil, fmt.Errorf("sso: the users of %s changed while they were read", alias)
+		}
+		out = append(out, page[again:]...)
 		if len(page) < usersPage {
 			return out, nil
 		}
@@ -384,17 +413,18 @@ func (k *KCAdmin) FederatedIdentities(ctx context.Context, userID string) ([]Fed
 }
 
 // IsDisposable reports whether a user has exactly this one IdP link and no credential, meaning the
-// account holds nothing but what that IdP asserted.
+// account holds nothing but what that IdP asserted. A user who is gone is an error, as any answer that is missing.
 func (k *KCAdmin) IsDisposable(ctx context.Context, userID, alias string) (bool, error) {
-	links, err := k.FederatedIdentities(ctx, userID)
-	if err != nil {
+	path := "/users/" + url.PathEscape(userID)
+	var links []FederatedIdentity
+	if err := k.read(ctx, path+"/federated-identity", &links); err != nil {
 		return false, err
 	}
 	if len(links) != 1 || links[0].IdentityProvider != alias {
 		return false, nil
 	}
 	var creds []json.RawMessage
-	if _, err := k.callJSON(ctx, http.MethodGet, "/users/"+url.PathEscape(userID)+"/credentials", nil, &creds); err != nil {
+	if err := k.read(ctx, path+"/credentials", &creds); err != nil {
 		return false, err
 	}
 	return len(creds) == 0, nil

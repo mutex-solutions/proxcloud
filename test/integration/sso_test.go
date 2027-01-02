@@ -48,16 +48,20 @@ type fakeKeycloak struct {
 	realmDeny   bool // a write of the realm's settings answers 403 (no manage-realm)
 	realmPuts   int  // writes of the realm's settings
 	users       map[string]*fakeKCUser
-	userPutDeny bool        // user writes answer 403
-	onUserPut   func()      // runs at each user write
-	noOrigin    bool        // the realm's user profile has no sso_origin: the realm job has not run
-	puts        int         // instance writes
-	issuer      string      // the issuer or entity ID the parsed metadata names; "" is https://customer.test
-	noCert      bool        // the parsed SAML metadata names no signing certificate
-	artifact    string      // the address for artifacts in imported SAML metadata
-	onImport    func()      // runs while a metadata document is read
-	onMapper    func() bool // runs once a save wrote the instance, before it writes the mapper; false refuses the mapper
-	mapperCode  int         // the status of that refusal; 0: 500
+	userPutDeny bool            // user writes answer 403
+	onUserPut   func()          // runs at each user write
+	noOrigin    bool            // the realm's user profile has no sso_origin: the realm job has not run
+	userReads   map[string]int  // the status of reads without an answer (the body is null), by kind: users (of a provider), federated-identity, credentials
+	onPage      func(first int) // runs before a page of a provider's users is read
+	onInstance  func()          // runs before an instance is read
+	puts        int             // instance writes
+	putCode     int             // the status of a refused instance write; 0: it is written
+	issuer      string          // the issuer or entity ID the parsed metadata names; "" is https://customer.test
+	noCert      bool            // the parsed SAML metadata names no signing certificate
+	artifact    string          // the address for artifacts in imported SAML metadata
+	onImport    func()          // runs while a metadata document is read
+	onMapper    func() bool     // runs once a save wrote the instance, before it writes the mapper; false refuses the mapper
+	mapperCode  int             // the status of that refusal; 0: 500
 
 	onUser    atomic.Pointer[func()] // runs before a user is read, without the lock
 	afterUser atomic.Pointer[func()] // runs once a user is read, before the answer, without the lock
@@ -146,6 +150,16 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 			}
 			_ = json.NewEncoder(w).Encode(out)
 		case r.URL.Path == realm+"/users" && r.Method == http.MethodGet && r.URL.Query().Get("idpAlias") != "":
+			first, _ := strconv.Atoi(r.URL.Query().Get("first"))
+			if f.onPage != nil {
+				f.mu.Unlock() // the hook may talk to this server
+				f.onPage(first)
+				f.mu.Lock()
+			}
+			if code := f.userReads["users"]; code != 0 {
+				http.Error(w, "null", code)
+				return
+			}
 			// Sorted (Keycloak sorts by username), the page first, max.
 			out := []map[string]any{}
 			for id, u := range f.users {
@@ -154,7 +168,6 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 				}
 			}
 			slices.SortFunc(out, func(a, b map[string]any) int { return strings.Compare(a["email"].(string), b["email"].(string)) })
-			first, _ := strconv.Atoi(r.URL.Query().Get("first"))
 			out = out[min(first, len(out)):]
 			if n, err := strconv.Atoi(r.URL.Query().Get("max")); err == nil && n < len(out) {
 				out = out[:n]
@@ -199,6 +212,8 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 					f.onUserPut()
 					f.mu.Lock()
 				}
+			case f.userReads[rest] != 0:
+				http.Error(w, "null", f.userReads[rest])
 			case rest == "federated-identity":
 				out := []map[string]any{}
 				for _, l := range u.links {
@@ -237,7 +252,7 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 		case strings.HasPrefix(r.URL.Path, prefix+"/") && strings.Contains(r.URL.Path, "/mappers"):
 			alias, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, prefix+"/"), "/mappers")
 			if r.Method == http.MethodGet {
-				_ = json.NewEncoder(w).Encode(slices.Collect(maps.Values(f.mappers[alias])))
+				_ = json.NewEncoder(w).Encode(slices.AppendSeq([]fakeIdPMapper{}, maps.Values(f.mappers[alias])))
 				return
 			}
 			var mapper fakeIdPMapper
@@ -269,12 +284,22 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 			alias := strings.TrimPrefix(r.URL.Path, prefix+"/")
 			switch r.Method {
 			case http.MethodGet:
+				if hook := f.onInstance; hook != nil {
+					f.onInstance = nil // once: the hook may talk to this server
+					f.mu.Unlock()
+					hook()
+					f.mu.Lock()
+				}
 				if rep, ok := f.instances[alias]; ok {
 					_ = json.NewEncoder(w).Encode(rep)
 				} else {
 					w.WriteHeader(http.StatusNotFound)
 				}
 			case http.MethodPut:
+				if f.putCode != 0 {
+					w.WriteHeader(f.putCode)
+					return
+				}
 				var rep map[string]any
 				_ = json.NewDecoder(r.Body).Decode(&rep)
 				if !f.hasFlow(rep) {

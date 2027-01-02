@@ -286,7 +286,7 @@ func (s *Service) PlatformList(ctx context.Context) (*PlatformView, error) {
 		}
 		p.Button = p.State == "on" && buttonKinds[kind] && rep["hideOnLogin"] != true
 		// ponytail: reads every linked account to count them; a count call when a site links a great many.
-		users, err := s.kc.UsersOfIdP(ctx, alias)
+		users, err := s.kc.UsersOfIdP(ctx, alias, false)
 		if err != nil {
 			return nil, keycloakError(err)
 		}

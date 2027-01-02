@@ -290,7 +290,7 @@ func (s *Service) Draft(ctx context.Context, orgID string) (*Provider, error) {
 		if gone, err := s.repo.aliasRetired(ctx, p.Alias); err != nil {
 			return nil, err
 		} else if gone {
-			return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, "SSO deletion has started; retry deleting it before configuring a new provider")
+			return nil, errRetired
 		}
 		return p, nil
 	}
@@ -530,6 +530,9 @@ var errSourceFixed = httpx.NewError(http.StatusConflict, http.StatusConflict,
 var errSaving = httpx.NewError(http.StatusConflict, http.StatusConflict,
 	"Another change of this identity provider was made at the same time. Try again")
 
+var errRetired = httpx.NewError(http.StatusConflict, http.StatusConflict,
+	"SSO deletion has started; retry deleting it before configuring a new provider")
+
 // issuerKey is the field of a Keycloak instance that names who signs: the OIDC issuer or the SAML entity ID.
 func issuerKey(protocol string) string {
 	if protocol == protoSAML {
@@ -747,17 +750,12 @@ func (s *Service) Delete(ctx context.Context, actor *user.User, orgID string) er
 	if err != nil {
 		return err
 	}
-	if err := s.repo.exclusive(ctx, orgID, p.Alias, false, func(stored *Provider) error {
+	if err := s.repo.locked(ctx, orgID, p.Alias, false, func(stored *Provider) error {
 		if stored == nil {
 			return nil // another removal finished it
 		}
 		if stored.Configured() {
-			if !stored.MarksAccounts { // the links that tell whose proof it is go with the instance
-				if err := s.unseenAccounts(ctx, stored.Alias, s.kc.MarkEmailUnverified); err != nil {
-					return keycloakError(err)
-				}
-			}
-			if err := s.kc.DeleteIdP(ctx, p.Alias); err != nil {
+			if err := s.removeBroker(ctx, stored); err != nil {
 				return keycloakError(err)
 			}
 		}
@@ -779,6 +777,35 @@ func (s *Service) Delete(ctx context.Context, actor *user.User, orgID string) er
 	s.invalidate()
 	s.auditOrg(actor, orgID, actionRemoved, map[string]any{"alias": p.Alias})
 	return nil
+}
+
+// removeBroker turns the instance off, so that no sign-in makes another account, removes the foreign accounts made
+// through it that hold nothing, of any age, and deletes it. Deleting it takes the links along, after which nothing tells
+// those accounts from others and each would hold its address for good: an account that cannot be checked ends the removal.
+func (s *Service) removeBroker(ctx context.Context, p *Provider) error {
+	rep, found, err := s.kc.GetIdP(ctx, p.Alias)
+	if err != nil || !found { // gone, and the links with it: an earlier try came this far
+		return err
+	}
+	if rep["enabled"] != false {
+		rep["enabled"] = false
+		if err := s.kc.UpdateIdP(ctx, p.Alias, rep); err != nil {
+			return err
+		}
+	}
+	snap, err := s.snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	if err := s.sweep(ctx, p.Alias, true, snap.foreignTo(p.OrganizationID)); err != nil {
+		return err
+	}
+	if !p.MarksAccounts { // the links that tell whose proof it is go with the instance
+		if err := s.unseenAccounts(ctx, p.Alias, s.kc.MarkEmailUnverified); err != nil {
+			return err
+		}
+	}
+	return s.kc.DeleteIdP(ctx, p.Alias)
 }
 
 var errGuestOnlyOwners = httpx.NewError(http.StatusConflict, http.StatusConflict, "Make somebody who is not a guest an owner first")
@@ -1313,7 +1340,7 @@ func (s *Service) OperatorSetDisabled(ctx context.Context, actorSub, orgID strin
 	if gone, err := s.repo.aliasRetired(ctx, p.Alias); err != nil {
 		return err
 	} else if gone {
-		return httpx.NewError(http.StatusConflict, http.StatusConflict, "SSO deletion has started; retry deleting it before configuring a new provider")
+		return errRetired
 	}
 	if err := s.repo.exclusive(ctx, orgID, p.Alias, false, func(stored *Provider) error {
 		if stored == nil {
@@ -1485,15 +1512,20 @@ func (s *Service) Reconcile(ctx context.Context) error {
 				// does not trust the addresses any more here (syncInstance).
 				return s.kc.EnsureOriginMapper(ctx, stored.Alias, false)
 			})
-			if errors.Is(err, errSaving) { // somebody changes it now: the next pass looks again
-				err = nil
-			}
 		}
-		keep(err)
+		keep(unlessBusy(err))
 	}
 	keep(s.SyncMail(ctx)) // after the organization providers moved off the stock flow, which links by mail
 	keep(s.SweepForeignUsers(ctx, platform))
 	return firstErr
+}
+
+// unlessBusy drops the error of a pass over a provider that somebody changes or removes now: the next pass looks again.
+func unlessBusy(err error) error {
+	if errors.Is(err, errSaving) || errors.Is(err, errRetired) {
+		return nil
+	}
+	return err
 }
 
 // recreate makes the lost instance of a configured provider again.
@@ -1522,9 +1554,13 @@ func (s *Service) SweepForeignUsers(ctx context.Context, platform []string) erro
 		return err
 	}
 	for _, p := range snap.byAlias {
-		if err := s.sweep(ctx, p.Alias, func(email string) (string, bool) {
-			return p.OrganizationID, snap.domainOrg[domainOf(email)] != p.OrganizationID
-		}); err != nil {
+		// Under the provider's lock: a removal reads the accounts page by page, and one deleted meanwhile would hide another.
+		if err := unlessBusy(s.repo.exclusive(ctx, p.OrganizationID, p.Alias, true, func(stored *Provider) error {
+			if stored == nil { // removed since the snapshot
+				return nil
+			}
+			return s.sweep(ctx, p.Alias, false, snap.foreignTo(p.OrganizationID))
+		})); err != nil {
 			return err
 		}
 	}
@@ -1536,7 +1572,7 @@ func (s *Service) SweepForeignUsers(ctx context.Context, platform []string) erro
 		return nil
 	}
 	for _, alias := range platform {
-		if err := s.sweep(ctx, alias, func(email string) (string, bool) {
+		if err := s.sweep(ctx, alias, false, func(email string) (string, bool) {
 			orgID := snap.domainOrg[domainOf(email)]
 			return orgID, enforcing[orgID]
 		}); err != nil {
@@ -1546,27 +1582,37 @@ func (s *Service) SweepForeignUsers(ctx context.Context, platform []string) erro
 	return nil
 }
 
+// foreignTo picks the addresses outside the organization's verified domains.
+func (snap *snapshot) foreignTo(orgID string) func(email string) (string, bool) {
+	return func(email string) (string, bool) { return orgID, snap.domainOrg[domainOf(email)] != orgID }
+}
+
 // sweep removes the accounts linked to alias whose address stray picks (with the organization to audit
-// under) when they hold nothing.
-func (s *Service) sweep(ctx context.Context, alias string, stray func(email string) (string, bool)) error {
-	users, err := s.kc.UsersOfIdP(ctx, alias)
+// under) when they hold nothing. It leaves young accounts and those it cannot check to the next pass. With last, the
+// provider is being removed and there is none: it takes young ones too and answers the error of a check, or of a list
+// that changed while it was read.
+func (s *Service) sweep(ctx context.Context, alias string, last bool, stray func(email string) (string, bool)) error {
+	users, err := s.kc.UsersOfIdP(ctx, alias, last)
 	if err != nil {
 		return err
 	}
 	cutoff := time.Now().Add(-10 * time.Minute).UnixMilli()
 	for _, ku := range users {
-		if ku.CreatedTimestamp > cutoff {
+		if !last && ku.CreatedTimestamp > cutoff {
 			continue // the user may still be completing their first sign-in
 		}
 		orgID, ok := stray(ku.Email)
 		if !ok {
 			continue
 		}
-		if existing, err := s.users.FindBySub(ctx, ku.ID); err != nil || existing != nil {
-			continue
+		existing, err := s.users.FindBySub(ctx, ku.ID)
+		if err == nil && existing == nil {
+			ok, err = s.kc.IsDisposable(ctx, ku.ID, alias)
 		}
-		ok, err := s.kc.IsDisposable(ctx, ku.ID, alias)
-		if err != nil || !ok {
+		if err != nil && last {
+			return err
+		}
+		if err != nil || existing != nil || !ok {
 			continue
 		}
 		if err := s.kc.DeleteUser(ctx, ku.ID); err != nil {

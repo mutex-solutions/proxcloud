@@ -1019,7 +1019,14 @@ because the realm job has not run, a link to the provider counts as the mark, an
 verification of these accounts.
 
 The foreign-user sweep skips Keycloak accounts created less than ten minutes ago so it does not
-remove a guest who is still completing their first sign-in.
+remove a guest who is still completing their first sign-in. Removing a provider does not wait: it
+turns the provider off in Keycloak, removes the accounts of any age that it made for addresses
+outside the organization's verified domains and that hold nothing (no ProxCloud user, no
+credential, no second link), clears the verification of the remaining ones if the provider is from
+before the mark (see above), and then deletes it. If the provider cannot be turned off, the removal
+fails before it looks at the accounts. If one of them cannot be checked, or a user deleted meanwhile
+changed the list, it fails and the provider stays off. Retry it in each case. The sweep passes over
+a provider that is being changed or removed.
 
 **Provisioning** (`Service.Provision` in `internal/platform/sso/service.go`). With
 `autoProvision` on, the first sign-in through an organization's IdP of someone not yet in
