@@ -5,6 +5,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
@@ -25,6 +27,19 @@ func (s *Store) MappedGroups(ctx context.Context, orgID string) ([]Group, error)
 	err := s.Groups.Find(ctx, pgdoc.M{"organizationId": orgID, "idpGroup": pgdoc.M{"$ne": nil, "$nin": []string{""}}},
 		&groups, pgdoc.Sort(pgdoc.Asc("name")))
 	return groups, err
+}
+
+// SyncVersion names the database row versions behind a sync of the membership: the groups mapped for alias and the last
+// sign-in applied. It is empty without a mapped group. A caller that learned the groups outside the organization lock
+// compares it under the lock: a mapping ended and set again, and two sign-ins in one second, leave equal values behind.
+func (s *Store) SyncVersion(ctx context.Context, orgID, alias, membershipID string) (string, error) {
+	rows, err := s.Groups.DB().QueryTables(ctx, []*pgdoc.Store{s.Groups, s.signins}, `SELECT coalesce(
+			string_agg(id || ':' || xmin::text, ',' ORDER BY id) || '/' || coalesce((SELECT xmin::text FROM "access_signins" WHERE id = $3), ''), '')
+		FROM "access_groups" WHERE doc->>'organizationId' = $1 AND doc->>'idpAlias' = $2`, orgID, alias, orgID+"/"+membershipID)
+	if err != nil {
+		return "", err
+	}
+	return pgx.CollectExactlyOneRow(rows, pgx.RowTo[string])
 }
 
 // SyncProvider replaces one membership's provider groups. The caller holds the organization lock.
@@ -86,10 +101,9 @@ func (s *Store) syncProvider(ctx context.Context, orgID, alias, sub, membershipI
 			return nil, nil, err
 		}
 	}
-	if !claimsAt.Equal(last.ClaimsAt) || !signedInAt.Equal(last.SignedInAt) {
-		if err := s.signins.Upsert(ctx, id, signIn{orgID, sub, claimsAt, signedInAt}); err != nil {
-			return nil, nil, err
-		}
+	// Also with unchanged times: SyncVersion has to see every sync.
+	if err := s.signins.Upsert(ctx, id, signIn{orgID, sub, claimsAt, signedInAt}); err != nil {
+		return nil, nil, err
 	}
 	return joined, left, nil
 }
