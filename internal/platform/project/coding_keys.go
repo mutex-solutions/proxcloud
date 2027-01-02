@@ -42,7 +42,7 @@ func (h *Handler) codingKeyCreate(w http.ResponseWriter, r *http.Request, u *use
 	}
 	value := strings.TrimSpace(in.Value)
 	if err := coding.ValidKey(in.Kind, value); err != nil {
-		return httpx.BadRequest("value: " + err.Error())
+		return httpx.BadRequest("The key was not accepted: " + err.Error())
 	}
 	var key coding.Key
 	if err := h.codingAdd(r.Context(), p.ID, func(ctx context.Context) error {

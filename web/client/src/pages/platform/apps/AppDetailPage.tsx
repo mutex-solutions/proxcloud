@@ -282,15 +282,16 @@ function DeleteDialog({ pid, read, onClose }: { pid: string; read: AppRead; onCl
     onSuccess: () => {
       toast.success(`${app.name} is deleted`)
       for (const type of ["APP", "SERVER"]) void qc.invalidateQueries({ queryKey: ["cloud", pid, type] })
-      navigate(`/p/${pid}/apps`)
     },
   })
+  // Given to this call, so it does not run once the customer has gone to another page.
+  const send = () => del.mutate(undefined, { onSuccess: () => navigate(`/p/${pid}/apps`) })
   const elsewhere = read.elsewhere ?? []
   const isMail = app.app === "mail" // by its name: the offer can be gone, and elsewhere leaves out what the portal wrote
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && !del.isPending && onClose()}>
       <DialogContent className="max-h-[90vh] overflow-y-auto">
-        <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); if (typed === app.name) del.mutate() }}>
+        <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); if (typed === app.name && !del.isPending) send() }}>
           <DialogHeader>
             <DialogTitle>Delete {app.name}</DialogTitle>
             <DialogDescription>This cannot be undone. These go with the app:</DialogDescription>
@@ -324,7 +325,7 @@ function DeleteDialog({ pid, read, onClose }: { pid: string; read: AppRead; onCl
           </div>
           {del.error && <p role="alert" className="text-sm text-destructive-text">{del.error.message}</p>}
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
+            <Button type="button" variant="outline" disabled={del.isPending} onClick={onClose}>Cancel</Button>
             <Button type="submit" variant="destructive" disabled={typed !== app.name || del.isPending}>{del.isPending ? "Deleting…" : "Delete"}</Button>
           </DialogFooter>
         </form>

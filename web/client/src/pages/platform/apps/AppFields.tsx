@@ -16,7 +16,7 @@ export function Field({ id, label, optional, help, problem, children }: {
 }) {
   const describedBy = [help && `${id}-help`, problem && `${id}-problem`].filter(Boolean).join(" ")
   return (
-    <div className="grid min-w-0 gap-2">
+    <div className="grid min-w-0 grid-cols-1 gap-2">
       <Label htmlFor={id}>{label}{optional && <span className="font-normal text-muted-foreground">(optional)</span>}</Label>
       {children({ id, "aria-invalid": problem ? true : undefined, "aria-describedby": describedBy || undefined })}
       {help && <p id={`${id}-help`} className="text-xs text-muted-foreground wrap-anywhere">{help}</p>}
@@ -90,7 +90,7 @@ function Fields({ fields, problems, installed, onChange, onChoice, tailscale, vp
     const secret = f.type === "secret"
     const help = [tailscale && f.key === "key"
       ? "Use a non-reusable auth key, or an OAuth client secret with Auth Keys: Write restricted to tag:proxcloud. That OAuth client can enroll more devices until revoked. Account API keys are not accepted."
-      : f.help, disabled ? "This cannot be changed after the install." : installed && secret ? "Leave it empty to keep the one that is stored." : ""]
+      : f.help, disabled ? "This cannot be changed after the install." : installed && secret && !f.once ? "Leave it empty to keep the one that is stored." : ""]
       .filter(Boolean).join(" ")
     const control = (
       <Field id={id} label={f.label} optional={!f.required} help={help} problem={problem}>
@@ -129,7 +129,7 @@ export function ProblemSummary({ title, problems, labels }: { title: string; pro
           }
           return (
             <li key={`${p.field} ${p.message}`}>
-              {labels[p.field] ? <button type="button" className="text-left underline underline-offset-4" onClick={focus}>{text}</button> : text}
+              {labels[p.field] ? <button type="button" className="min-h-6 text-left align-top underline underline-offset-4" onClick={focus}>{text}</button> : text}
             </li>
           )
         })}

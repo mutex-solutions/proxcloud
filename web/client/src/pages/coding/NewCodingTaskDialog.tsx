@@ -18,7 +18,7 @@ import { BranchField } from "@/pages/platform/BuildSourceFields"
 import { useGitHubGrant } from "@/pages/platform/useFunctionBuilds"
 import { HOURS_PER_MONTH, monthlyPrice, usePricePreview } from "@/pages/servers/serverFields"
 import { AddKeyForm } from "./CodingKeys"
-import { codingPath, codingTasksKey, MAX_CODING_TEXT as MAX_TEXT, sandboxShape, useCodingKeys, useReturnFocus, type CodingOptions, type CodingTask } from "./useCoding"
+import { codingPath, codingTasksKey, MAX_CODING_TEXT as MAX_TEXT, sandboxShape, useCodingKeys, type CodingOptions, type CodingTask } from "./useCoding"
 
 const PRICED = "coding-sandbox" // names the one row of the price preview
 
@@ -30,7 +30,6 @@ export function NewCodingTaskDialog({ pid, options, onClose, onStarted }: {
 }) {
   const id = useId()
   const qc = useQueryClient()
-  const focus = useReturnFocus()
   const keys = useCodingKeys(pid)
   const grant = useGitHubGrant(pid, "agents")
   const [repositoryId, setRepositoryId] = useState("")
@@ -65,6 +64,7 @@ export function NewCodingTaskDialog({ pid, options, onClose, onStarted }: {
   const limit = Number(minutes)
   const limitOk = Number.isInteger(limit) && limit >= options.minutes.min && limit <= options.minutes.max
   const modelOk = agent?.modelRequired ? /^[^\s/]+\/\S+$/.test(model.trim()) : !/\s/.test(model.trim())
+  const modelWrong = !!model.trim() && !modelOk
   const ready = !!place && !!repository && !!branch.trim() && !!agent && !!key && modelOk && limitOk && !!text.trim() && bytes <= MAX_TEXT && !addingKey
 
   const services = useProjectServices(pid)
@@ -111,8 +111,8 @@ export function NewCodingTaskDialog({ pid, options, onClose, onStarted }: {
   }
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent {...focus} className="max-h-[90dvh] grid-cols-1 overflow-y-auto sm:max-w-xl">
+    <Dialog open onOpenChange={(open) => !open && !start.isPending && onClose()}>
+      <DialogContent className="max-h-[90dvh] grid-cols-1 overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>New coding task</DialogTitle>
           <DialogDescription>The agent works on a copy of the repository. Nothing reaches GitHub until you have read the change.</DialogDescription>
@@ -176,10 +176,10 @@ export function NewCodingTaskDialog({ pid, options, onClose, onStarted }: {
                   <Input
                     id={`${id}-model`} value={model} maxLength={100} autoComplete="off" spellCheck={false} required={agent.modelRequired}
                     onChange={(e) => setModel(e.target.value)} placeholder={agent.modelRequired ? "provider/model" : "The agent's own choice"}
-                    aria-describedby={`${id}-model-hint`}
+                    aria-invalid={modelWrong} aria-describedby={`${id}-model-hint`}
                   />
-                  <p id={`${id}-model-hint`} className="text-xs text-muted-foreground">
-                    {agent.modelRequired ? "Written as provider/model, for example deepseek/deepseek-chat." : "Leave it empty for the agent's own choice."}
+                  <p id={`${id}-model-hint`} className={modelWrong ? "text-xs text-destructive-text" : "text-xs text-muted-foreground"}>
+                    {modelWrong && !agent.modelRequired ? "The name of a model has no spaces." : agent.modelRequired ? "Written as provider/model, for example deepseek/deepseek-chat." : "Leave it empty for the agent's own choice."}
                   </p>
                 </div>
               )}
@@ -216,7 +216,7 @@ export function NewCodingTaskDialog({ pid, options, onClose, onStarted }: {
           {start.error && <p role="alert" className="text-sm text-destructive-text wrap-anywhere">{start.error.message}</p>}
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button variant="outline" disabled={start.isPending} onClick={onClose}>Cancel</Button>
           <Button disabled={!ready || start.isPending} onClick={send}>
             {start.isPending ? "Starting…" : "Start"}
           </Button>

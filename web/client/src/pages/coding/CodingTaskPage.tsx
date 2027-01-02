@@ -15,7 +15,7 @@ import { visibleText } from "./diff"
 import { reasonText } from "./reasons"
 import {
   codingTaskKey, codingTaskPath, codingTasksKey, isPrivateReadRefusal, MAX_CODING_TEXT, pullUrl, taskState, useCodingChange, useCodingKeys,
-  useCodingOptions, useCodingTask, useReturnFocus, type CodingChange, type CodingTaskDetail,
+  useCodingOptions, useCodingTask, type CodingChange, type CodingTaskDetail,
 } from "./useCoding"
 
 export default function CodingTaskPage() {
@@ -74,7 +74,6 @@ function TaskDetail({ pid, task, back, updatedAt, readError, reload }: {
     return () => clearTimeout(timer)
   }, [retryAt])
   const busy = useRef(false)
-  const focus = useReturnFocus()
   const action = useMutation({
     gcTime: 0,
     networkMode: "always",
@@ -169,17 +168,17 @@ function TaskDetail({ pid, task, back, updatedAt, readError, reload }: {
             <p className="whitespace-pre-wrap break-words rounded-md border p-3 font-mono text-xs" dir="auto">{visibleText(task.error)}</p>
           </div>}
         </div>
-        <section className="grid min-w-0 gap-3" aria-label="Messages">
+        {!!task.messages?.length && <section className="grid min-w-0 gap-3" aria-label="Messages">
           <h2 className="font-semibold">Messages</h2>
           <ol className="grid gap-3">
-            {(task.messages ?? []).map((m, i) => (
+            {task.messages.map((m, i) => (
               <li key={i} className="min-w-0 rounded-md border p-3 text-sm">
                 <div className="mb-1 text-muted-foreground">{m.from === "person" ? "Person" : "Agent"} · Turn {m.turn}</div>
                 <p className="whitespace-pre-wrap break-words" dir="auto">{visibleText(m.text)}</p>
               </li>
             ))}
           </ol>
-        </section>
+        </section>}
         <section className="grid min-w-0 gap-3" aria-label="Change">
           <h2 className="font-semibold">Change</h2>
           {task.change && (change ? <ChangeView key={change.digest} change={change} unfinished={change.turn !== task.turn || task.state === "stopped" || task.state === "failed"} /> :
@@ -201,11 +200,11 @@ function TaskDetail({ pid, task, back, updatedAt, readError, reload }: {
           </div>}
         </section>
         {inlineError && <p role="alert" className="text-sm text-destructive-text">{inlineError}</p>}
-        {!published && !working && !task.publishing && <FollowUp key={task.turn} pid={pid} task={task} keyKinds={agent?.keyKinds ?? []} pending={pending} send={send} />}
+        {!published && !working && !task.publishing && <FollowUp key={task.turn} pid={pid} task={task} options={options} keyKinds={agent?.keyKinds ?? []} pending={pending} send={send} />}
       </div>
       {confirm && (
         <Dialog open onOpenChange={(open) => { if (!open && !pending) { setConfirm(undefined); setNotice("") } }}>
-          <DialogContent {...focus}>
+          <DialogContent>
             <DialogHeader>
               <DialogTitle>{confirm === "stop" ? "Stop this run?" : "Delete this task?"}</DialogTitle>
               <DialogDescription>{confirm === "stop" ? "The current run ends. Any saved change stays available to review." : "Messages and the saved change are deleted. The branch and pull request at GitHub stay."}</DialogDescription>
@@ -240,13 +239,12 @@ function DraftDialog({ task, change, retryTitle, pending, wait, error, readError
   task: CodingTaskDetail; change: CodingChange; retryTitle?: string; pending: boolean; wait: boolean; error: string; readError: ReactNode; close: () => void; send: (request: TaskAction) => void
 }) {
   const id = useId()
-  const focus = useReturnFocus()
   const [title, setTitle] = useState(retryTitle ?? task.title)
   const [checked, setChecked] = useState(false)
   const valid = !!title.trim() && [...title].length <= 200 && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(title)
   return (
     <Dialog open onOpenChange={(open) => !open && !pending && close()}>
-      <DialogContent {...focus}>
+      <DialogContent>
         <DialogHeader>
           <DialogTitle>Create draft pull request</DialogTitle>
           <DialogDescription className="break-words">The portal makes the branch <code>{visibleText(`proxcloud/${task.id}`)}</code> and a draft pull request in {visibleText(task.repository.fullName)}. Nothing is merged.</DialogDescription>
@@ -276,12 +274,13 @@ function DraftDialog({ task, change, retryTitle, pending, wait, error, readError
   )
 }
 
-function FollowUp({ pid, task, keyKinds, pending, send }: { pid: string; task: CodingTaskDetail; keyKinds: string[]; pending: boolean; send: (request: TaskAction) => void }) {
+function FollowUp({ pid, task, options, keyKinds, pending, send }: { pid: string; task: CodingTaskDetail; options: ReturnType<typeof useCodingOptions>; keyKinds: string[]; pending: boolean; send: (request: TaskAction) => void }) {
   const id = useId()
   const keys = useCodingKeys(pid)
   const [text, setText] = useState("")
   const [keyId, setKeyId] = useState(task.keyId)
   const fitting = keys.data?.filter((key) => keyKinds.includes(key.kind)) ?? []
+  const unread = [options, keys].filter((q) => !q.data)
   const savedKey = fitting.some((key) => key.id === keyId)
   const tooLong = new TextEncoder().encode(text).length > MAX_CODING_TEXT
   const disabled = pending || !!task.sandboxId || !savedKey || !text.trim() || tooLong
@@ -302,7 +301,13 @@ function FollowUp({ pid, task, keyKinds, pending, send }: { pid: string; task: C
       </div>
       {tooLong && <p className="text-sm">A message can be at most 32 KiB.</p>}
       {task.sandboxId && <p className="text-sm">The last sandbox is still being removed. Wait before sending a follow-up.</p>}
-      {!keys.isLoading && !fitting.length && <p className="text-sm">Add a compatible model key from Coding tasks to send a follow-up.</p>}
+      {options.data && keys.data ? !fitting.length && <p className="text-sm">Add a compatible model key from Coding tasks to send a follow-up.</p>
+        : unread.some((q) => q.isError) ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <p role="alert" className="text-sm text-destructive-text">The model keys could not be loaded.</p>
+            <Button type="button" variant="outline" size="sm" onClick={() => unread.forEach((q) => void q.refetch())}>Retry</Button>
+          </div>
+        ) : <p role="status" className="text-sm">Loading model keys…</p>}
       <Button type="submit" className="w-fit" disabled={disabled}>Send follow-up</Button>
     </form>
   )

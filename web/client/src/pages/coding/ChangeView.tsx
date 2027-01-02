@@ -31,14 +31,14 @@ export function ChangeView({ change, unfinished }: { change: CodingChange; unfin
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-muted-foreground">Change from turn {change.turn} · {change.files.length} files</p>
+        <p className="text-sm text-muted-foreground">Change from turn {change.turn} · {change.files.length} {change.files.length === 1 ? "file" : "files"}</p>
         <Button variant="outline" size="sm" onClick={() => downloadPatch(change.patch)}><Download aria-hidden="true" /> Download patch</Button>
       </div>
       {unfinished && <p className="text-sm">The agent did not finish. Read the change with care.</p>}
       {change.warnings.length > 0 && (
         <div className="grid gap-2 rounded-md border bg-muted/30 p-3 text-sm">
           <h3 className="font-semibold">Warnings</h3>
-          <ul className="grid list-disc gap-1 pl-5 break-all">
+          <ul className="grid list-disc gap-1 pl-5 wrap-anywhere">
             {change.warnings.map((w, i) => (
               <li key={i}>{w.path && <><code>{visibleText(w.path)}{w.line > 0 ? `:${w.line}` : ""}</code>{" — "}</>}{warningText(w.code)}</li>
             ))}

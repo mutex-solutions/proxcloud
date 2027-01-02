@@ -78,8 +78,13 @@ export default function NetworksPage() {
       setOwnGateway(false)
       invalidate()
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error) => { if (!createOpen) toast.error(e.message) }, // an open dialog says it itself
   })
+
+  const openCreate = () => {
+    if (!create.isPending) create.reset() // the refusal of the last time
+    setCreateOpen(true)
+  }
 
   const del = useMutation({
     mutationFn: (r: CloudResource) =>
@@ -194,7 +199,7 @@ export default function NetworksPage() {
             <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching} aria-label="Refresh">
               <RefreshCw className={isFetching ? "size-4 animate-spin" : "size-4"} />
             </Button>
-            {canManage && <Button size="sm" disabled={!canCreate} onClick={() => setCreateOpen(true)}>
+            {canManage && <Button size="sm" disabled={!canCreate} onClick={openCreate}>
               <Plus className="size-4" /> Create network
             </Button>}
           </>
@@ -208,7 +213,7 @@ export default function NetworksPage() {
           title="No networks yet"
           hint="Create a private network to connect your servers."
           action={canManage &&
-            <Button disabled={!canCreate} onClick={() => setCreateOpen(true)}>
+            <Button disabled={!canCreate} onClick={openCreate}>
               <Plus className="size-4" /> Create network
             </Button>
           }
@@ -240,7 +245,7 @@ export default function NetworksPage() {
             <DialogTitle>Create network</DialogTitle>
             <DialogDescription>A private network with one IPv4 subnet, isolated from other projects{hasPeering ? " unless you connect the networks" : ""}.</DialogDescription>
           </DialogHeader>
-          <div className="grid gap-4 py-2">
+          <form id="net-create" className="grid gap-4 py-2" onSubmit={(e) => { e.preventDefault(); if (canCreate && name && !create.isPending) create.mutate() }}>
             <div className="grid gap-2">
               <Label htmlFor="net-name">Name</Label>
               <Input id="net-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="my-network" />
@@ -280,18 +285,19 @@ export default function NetworksPage() {
                 </p>
               </>
             )}
-          </div>
+          </form>
           {create.isPending && (
             <p className="text-sm text-muted-foreground" role="status" data-testid="network-create-progress">
               Creating the network and applying it on every node of the site. This usually takes up to 20 seconds, and
               the network is usable as soon as it is done. Keep this dialog open.
             </p>
           )}
+          {create.error && <p role="alert" className="text-sm text-destructive-text wrap-anywhere">{create.error.message}</p>}
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateOpen(false)}>
               Cancel
             </Button>
-            <Button onClick={() => create.mutate()} disabled={!canCreate || !name || create.isPending}>
+            <Button type="submit" form="net-create" disabled={!canCreate || !name || create.isPending}>
               {create.isPending ? "Applying…" : "Create network"}
             </Button>
           </DialogFooter>

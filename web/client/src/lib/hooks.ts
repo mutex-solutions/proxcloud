@@ -11,6 +11,10 @@ import type {
 } from "./types"
 import { isObjectProvider } from "./types"
 
+// Pending for the first answer only. A query that failed is pending again when a page that reads it mounts: a gate that waits
+// for that takes the page away, and putting the page back asks once more, without end.
+export const unanswered = (query: { isPending: boolean; errorUpdateCount: number }) => query.isPending && !query.errorUpdateCount
+
 export function useProjects(options: { retryOnMount?: boolean } = {}) {
   return useQuery({
     ...options,

@@ -24,10 +24,10 @@ import type { SandboxApiKey } from "@/lib/types"
 
 export function Snippet({ label, text }: { label: string; text: string }) {
   return (
-    <div className="relative">
-      {/* A long line scrolls: the keyboard has to reach it. */}
-      <pre role="region" aria-label={label} tabIndex={0} className="overflow-auto bg-muted p-3 pr-12 font-mono text-xs">{text}</pre>
-      <Button variant="ghost" size="icon-sm" className="absolute top-1.5 right-1.5" onClick={() => void copy(label, text)} aria-label={`Copy ${label}`}>
+    <div className="flex items-start bg-muted">
+      {/* A long line scrolls: the keyboard has to reach it. The button is beside it and covers nothing. */}
+      <pre role="region" aria-label={label} tabIndex={0} className="min-w-0 flex-1 overflow-auto p-3 font-mono text-xs">{text}</pre>
+      <Button variant="ghost" size="icon-sm" className="m-1.5 ml-0 shrink-0" onClick={() => void copy(label, text)} aria-label={`Copy ${label}`}>
         <Copy className="size-4" aria-hidden="true" />
       </Button>
     </div>

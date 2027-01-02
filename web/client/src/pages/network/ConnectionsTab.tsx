@@ -13,6 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { ApiError, apiFetch } from "@/lib/api"
 import { locationName, useCloudList, useLocations, useUIMenu } from "@/lib/hooks"
 import type { CloudResource, NetworkPeering } from "@/lib/types"
+import { Field } from "@/pages/platform/apps/AppFields"
 import { isCustomerGatewayNetwork, isPrivateNetwork, networkName } from "./networkFields"
 
 const incoming = (row: NetworkPeering) => row.status === "waiting" && row.direction === "incoming"
@@ -90,6 +91,8 @@ export function ConnectionsTab({ pid, network }: { pid: string; network: CloudRe
   const net = network.data?.network
   const cidrs = [...new Set<string>([net?.cidr, ...(net?.subnets ?? [])].filter((cidr) => typeof cidr === "string" && cidr.includes("/")))].sort()
   const idPattern = /^[A-Za-z0-9_-]{1,64}$/
+  const idProblem = (id: string, own: string, isOwn: string) => !id ? undefined : id === own ? isOwn
+    : idPattern.test(id) ? undefined : "An ID has only letters, digits, hyphens and underscores."
   const targetId = peerNetworkId.trim()
   const targetProject = crossProject ? peerProjectId.trim() : pid
   const act = useMutation({
@@ -227,14 +230,12 @@ export function ConnectionsTab({ pid, network }: { pid: string; network: CloudRe
                 <label className="flex items-center gap-2"><input type="radio" name="target-project" checked={crossProject} onChange={() => { setCrossProject(true); setPeerNetworkId("") }} /> A network in another project</label>
               </fieldset>
               {crossProject ? <>
-                <div className="grid gap-2">
-                  <Label htmlFor="peer-project-id">Other project ID</Label>
-                  <Input id="peer-project-id" maxLength={64} value={peerProjectId} disabled={act.isPending} onChange={(e) => setPeerProjectId(e.target.value)} />
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="peer-network-id">Other network ID</Label>
-                  <Input id="peer-network-id" maxLength={64} value={peerNetworkId} disabled={act.isPending} onChange={(e) => setPeerNetworkId(e.target.value)} />
-                </div>
+                <Field id="peer-project-id" label="Other project ID" problem={idProblem(targetProject, pid, "This is the ID of this project. To connect one of its networks, choose “A network in this project”.")}>
+                  {(props) => <Input {...props} maxLength={64} value={peerProjectId} disabled={act.isPending} onChange={(e) => setPeerProjectId(e.target.value)} />}
+                </Field>
+                <Field id="peer-network-id" label="Other network ID" problem={idProblem(targetId, network.id, "This is the ID of this network. Enter the ID of the other network.")}>
+                  {(props) => <Input {...props} maxLength={64} value={peerNetworkId} disabled={act.isPending} onChange={(e) => setPeerNetworkId(e.target.value)} />}
+                </Field>
                 <p className="text-sm text-muted-foreground">If these IDs are right, the other side sees your request and this network’s address ranges. You see its ranges when it has accepted. If you change the subnets before that, you have to ask again. The request expires after 7 days.</p>
               </> : <div className="grid min-w-0 gap-2">
                 <Label htmlFor="peer-network">Other network</Label>

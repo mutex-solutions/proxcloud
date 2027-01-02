@@ -11,7 +11,7 @@ import { useBareMetalAccess } from "@/lib/baremetal"
 import { runnerAccess, useRunnerAccess } from "@/lib/runner-console"
 import { useAuth } from "@/lib/auth"
 import {
-  LocationContext, disabledSandboxProvider, locationName, useLocationSwitch, useCloudFeatures, useFeatures, useLocations,
+  LocationContext, disabledSandboxProvider, locationName, unanswered, useLocationSwitch, useCloudFeatures, useFeatures, useLocations,
   useCloudRight, useProjects, useProjectInit, useProjectServices, useSharedServers, useUIMenu, type CloudFeature,
 } from "@/lib/hooks"
 import { EmptyState } from "@/components/empty-state"
@@ -24,6 +24,7 @@ import {
   DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Kbd } from "@/components/ui/kbd"
+import { Skeleton } from "@/components/ui/skeleton"
 import {
   Sidebar, SidebarContent, SidebarGroup, SidebarGroupContent, SidebarGroupLabel,
   SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem,
@@ -202,8 +203,7 @@ function useNavGate(pid: string) {
     return true
   }
   // Until /init and the locations have answered, the provider's features are unknown: a route waits, the menu does not.
-  // Only for the first answer of /init: after a failure the page's own hooks ask again, which must not take the page away.
-  return { items, allows, pending: (init.isPending && !init.errorUpdateCount) || locations.isPending || counts.isLoading, servicesPending: services.isPending, runnerPending: runner.isLoading, bareMetalPending: bareMetal.pending, appsPending: apps.pending }
+  return { items, allows, pending: unanswered(init) || unanswered(locations) || counts.isLoading, servicesPending: unanswered(services), runnerPending: runner.isLoading, bareMetalPending: bareMetal.pending, apps }
 }
 
 function gatedNavGroups(pid: string, { items, allows }: ReturnType<typeof useNavGate>, at?: string): Group[] {
@@ -313,7 +313,7 @@ export function AppShell() {
   const detail = match?.params["*"]?.split("/")[0]
   const rowId = detail?.toLowerCase() === "new" ? undefined : detail
   // Wait for the project-wide gate before looking up a deep link. The row can then move us to its own location.
-  const waiting = item && (item.bareMetal ? gate.bareMetalPending : item.apps ? gate.appsPending : (item.service || item.feature || item.cloudFeature || item.isoMedia || item.vault || item.codingTasks) && (gate.pending || (item.cloudFeature === "runnerPreview" && gate.runnerPending) || ((item.functions || item.isoMedia || item.vault || item.resourceType === "SANDBOX") && gate.servicesPending)))
+  const waiting = item && (item.bareMetal ? gate.bareMetalPending : item.apps ? gate.apps.pending : (item.service || item.feature || item.cloudFeature || item.isoMedia || item.vault || item.codingTasks) && (gate.pending || (item.cloudFeature === "runnerPreview" && gate.runnerPending) || ((item.functions || item.isoMedia || item.vault || item.resourceType === "SANDBOX") && gate.servicesPending)))
   const base = !waiting && item?.resourceType && gate.allows(item) ? match?.pathnameBase : undefined
   const { pending, selection, searchPlaces } = useLocationSwitch(pid, base, rowId, item?.resourceType)
   const at = selection?.current.location
@@ -514,7 +514,13 @@ export function AppShell() {
         <main className="flex-1 px-4 py-6 md:px-6">
           <div className="mx-auto w-full max-w-6xl">
             <ProjectStatusNotice pid={pid} init={init} />
-            {pending || waiting ? null : hidden && menu.isLoadingError ? (
+            {pending || waiting ? <Skeleton className="h-64" /> : hidden?.apps && gate.apps.failed ? (
+              <EmptyState
+                title="Apps could not be loaded"
+                hint="Try again in a moment."
+                action={<Button variant="outline" onClick={gate.apps.retry}>Retry</Button>}
+              />
+            ) : hidden && menu.isLoadingError ? (
               // Not read is not the same as not offered: do not say that the operator left it out.
               <EmptyState
                 title="This project's menu could not be loaded"
