@@ -49,6 +49,7 @@ var (
 	ErrNotFound   = errors.New("coding task or key not found")
 	ErrStartKey   = errors.New("start key was used with a different request")
 	ErrPublishing = errors.New("coding task publication in progress")
+	ErrKeyInUse   = errors.New("model key is in use by a run")
 )
 
 // Task is a row of coding_tasks. The words of the person and of the agent are not in it: see PutText.
@@ -66,8 +67,9 @@ type Task struct {
 	RepositoryID int64       `json:"repositoryId"`
 	Repository   string      `json:"repository"`
 	Branch       string      `json:"branch"`
-	Base         string      `json:"base,omitempty"` // commit, read once in the first turn
-	Minutes      int         `json:"minutes"`
+	Base         string      `json:"base,omitempty"`       // commit, read once in the first turn
+	Minutes      int         `json:"minutes"`              // as asked for
+	RunMinutes   int         `json:"runMinutes,omitempty"` // what the provider's limit leaves of them in this turn
 	Turn         int         `json:"turn"`
 	State        string      `json:"state"`
 	Reason       string      `json:"reason,omitempty"`
@@ -111,6 +113,9 @@ func (t *Task) Publishing() bool { return t.DraftDigest != "" && t.Pull == nil }
 var unfinished = []string{Queued, Starting, Working, Saving}
 
 func (t *Task) Unfinished() bool { return slices.Contains(unfinished, t.State) }
+
+// TurnMinutes is the time limit of the present turn. Until its sandbox is ordered that is what was asked for.
+func (t *Task) TurnMinutes() int { return cmp.Or(t.RunMinutes, t.Minutes) }
 
 // AskStop says whether a turn or its sandbox is left to stop, and whether this is the first request for it. A turn that no
 // run has begun ends at once.
@@ -417,11 +422,20 @@ func (s *Store) OpenKey(ctx context.Context, project, key string) (kind, value s
 	return row.Kind, string(b), err
 }
 
-// RemoveKey gives the kind of the key it deleted.
+// RemoveKey gives the kind of the key it deleted. It is ErrKeyInUse while a turn with the key is unfinished: what the run
+// leaves is saved only after the key's value has been looked for in it. Call it with the project's row locked, as every start
+// of a turn does.
 func (s *Store) RemoveKey(ctx context.Context, project, key string) (kind string, err error) {
 	row, err := s.key(ctx, project, key)
 	if err != nil {
 		return "", err
+	}
+	running, err := s.tasks.Count(ctx, pgdoc.M{"projectId": project, "keyId": key, "state": pgdoc.M{"$in": unfinished}})
+	if err != nil {
+		return "", err
+	}
+	if running > 0 {
+		return "", ErrKeyInUse
 	}
 	ok, err := s.vals.DeleteOne(ctx, pgdoc.M{"_id": key, "projectId": project})
 	if err == nil && !ok {

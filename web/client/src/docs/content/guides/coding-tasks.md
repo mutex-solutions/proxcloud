@@ -36,7 +36,7 @@ Everybody who can manage the project can start tasks on these repositories. The 
 
 The key is stored encrypted and is never shown again. It belongs to the project, not to you: everybody who can manage the project can start tasks with it. Make a key for this purpose alone, with a spending limit.
 
-Deleting a key here does not end it at the vendor, and a run that has begun keeps it until it ends. The change of that run is not saved, because the portal can no longer check it for the key. Stop the run first, or wait for its end, and end the key at the vendor too.
+A key that a run uses cannot be deleted: wait for the run to end, or stop it first. Without the key the portal could not check the run's change for it, and the change would be lost. Deleting a key here does not end it at the vendor. End it there too, and do that first when somebody else may have the key.
 
 ## Starting a task
 
@@ -83,7 +83,7 @@ Select **Create draft pull request**, enter a title and confirm. The portal chec
 
 Write in **Follow-up message** what should be different, and send it. The next turn starts in a new sandbox from the same commit with the last saved change applied. The agent does not remember the conversation of earlier turns, so say again what it must know. You can choose another key of a kind that the agent takes.
 
-A follow-up is possible until the draft pull request is made. After that, start a new task.
+A follow-up has the time limit that you set at the start. A follow-up is possible until the draft pull request is made. After that, start a new task.
 
 ## Stopping and deleting
 
@@ -116,6 +116,7 @@ Your task, and the code that the agent reads, go to the model vendor under your 
 | Time of a run | 10 to 60 minutes |
 | Unfinished runs | 2 in a project |
 | Tasks | 50 in a project. Delete old ones to make room |
+| Turns of a task | 100, the first one included. Start a new task after that |
 | Model keys | 20 in a project |
 | A message | 32 KiB |
 | A change | 200 files and 4 MiB, text files only |
@@ -146,7 +147,7 @@ A run also counts towards the project's limits for sandboxes. When there is no r
 | The change contained a credential | The agent wrote the key into a file, and the change was not stored. Replace the key at the vendor and say in the task that no key may be written |
 | The person who started the run can no longer manage the project | Somebody else sends the next message |
 | Coding tasks were switched off for the project | Ask your operator |
-| The project was suspended or scheduled for deletion | Ask your operator, or cancel the deletion. Tasks of a suspended project can be read and deleted meanwhile |
+| The project was suspended | Ask your operator. Tasks of a suspended project can be read and deleted meanwhile |
 
 ## What is not offered
 

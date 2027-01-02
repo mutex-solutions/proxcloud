@@ -525,6 +525,51 @@ func TestCodingTasks(t *testing.T) {
 	}
 }
 
+// A key that is deleted while a start or a message waits for the project's row is gone for it too.
+func TestCodingKeyDeletedBeforeAdmission(t *testing.T) {
+	s := newCodingSite(t)
+	s.on()
+	db, store := s.h.cloud.DB(), s.h.coding.store
+	addKey := func() string {
+		key, err := store.AddKey(s.ctx, "p", "n", "anthropic", codingKeyMark, "owner-p")
+		s.must(err)
+		return key.ID
+	}
+	refused := func(key, path, body string) {
+		t.Helper()
+		code := make(chan int, 1)
+		s.must(db.WithTx(s.ctx, func(ctx context.Context) error {
+			var p Project
+			if _, err := db.C("project").GetForUpdate(ctx, "p", &p); err != nil {
+				return err
+			}
+			go func() {
+				got, _ := s.send(codingOwner, "POST", path, body, "Idempotency-Key", "late")
+				code <- got
+			}()
+			for end := time.Now().Add(10 * time.Second); s.count(`SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`) == 0; time.Sleep(5 * time.Millisecond) {
+				if time.Now().After(end) {
+					return errors.New("the request does not wait for the project's row")
+				}
+			}
+			_, err := store.RemoveKey(ctx, "p", key)
+			return err
+		}))
+		if got := <-code; got != 400 {
+			t.Fatalf("%s: %d with a key that was deleted", path, got)
+		}
+	}
+	key := addKey()
+	id := s.do(codingOwner, "POST", codingBase+"/tasks", codingStartBody(key, "x"), 200, "Idempotency-Key", "one")["id"].(string)
+	s.end("p", id, coding.Ready, "")
+	refused(key, codingBase+"/tasks/"+id+"/messages", `{"turn":1,"text":"x"}`)
+	key = addKey()
+	refused(key, codingBase+"/tasks", codingStartBody(key, "x"))
+	if n := s.count(`SELECT count(*) FROM durable_job`); n != 1 {
+		t.Fatalf("%d jobs, want that of the first turn alone", n)
+	}
+}
+
 // With several places the start names one, and it runs only where its agent is offered.
 func TestCodingTaskPlace(t *testing.T) {
 	s := newCodingSite(t)

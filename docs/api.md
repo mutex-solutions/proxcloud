@@ -3207,11 +3207,11 @@ field in a body is a `400`; the stop and the two deletes take no body. The lists
 |---|---|
 | `GET /options` | `agents` (`id`, `title`, `keyKinds`, `modelRequired`, and `modelFixed: true` for one that takes no `model`), `keyKinds` (`id`, `title`, `help`), `places` (live sandbox providers: `serviceId`, `name`, `agents`), `repositories` (the connected ones: `id`, `fullName`, `defaultBranch`, `private`), `cpu`, `memoryGiB`, `minutes` (`min`, `max`, `default`) |
 | `GET /keys`, `POST /keys` | `{name, kind, value}` saves an API key of a model vendor, at most 20 for a project. Answers have `id`, `name`, `kind` and `createdAt`, never the value. A sign-in token (`sk-ant-oat…`) is a `400`: make an API key at the vendor |
-| `DELETE /keys/{key}` | Deletes it here. A run that has begun keeps it until it ends, but its change is not saved, because the portal can no longer check it for the key. End the key at the vendor too |
+| `DELETE /keys/{key}` | Deletes it here; end the key at the vendor too. `409` while an unfinished turn uses it: wait for its end, or stop it |
 | `GET /tasks` | The tasks, newest first, without `base` and `messages` |
 | `POST /tasks` | `{serviceId?, repositoryId, branch, agent, model?, keyId, minutes?, text}` and a required `Idempotency-Key` header; answers the task |
 | `GET /tasks/{task}` | The task with `base` (absent until the first turn has read it) and `messages` (`turn`, `from`: `person` or `agent`, `text`, `at`), and after a failed turn `error`, the end of the agent's error output without the model key |
-| `POST /tasks/{task}/messages` | `{turn, text, keyId?}` starts the next turn. `409` when `turn` is not the present one, while the agent works, or while the last sandbox is still being removed |
+| `POST /tasks/{task}/messages` | `{turn, text, keyId?}` starts the next turn. `409` when `turn` is not the present one, while the agent works, while the last sandbox is still being removed, or after 100 turns |
 | `POST /tasks/{task}/stop` | Stops the turn, a queued one at once. Repeating it changes nothing |
 | `GET /tasks/{task}/change` | The saved `turn`, `digest`, `base` commit, complete `patch`, `files` (`path`, `status`, `added`, `deleted`), `warnings` (`code`, `path`, `line`), `canPublish` and `why`. `404` before a change is saved. Send `Accept-Encoding: gzip` for compression. |
 | `POST /tasks/{task}/draft` | `{digest, title}` publishes the reviewed change and returns the task with `pull` (`number`, `url`, `branch`). The title is also the commit message: one nonblank line of 1 to 200 characters, no control characters. |
@@ -3219,7 +3219,7 @@ field in a body is a `400`; the stop and the two deletes take no body. The lists
 
 A task is `queued`, `starting`, `working` or `saving`, and then `ready`, `failed`, `stopped` or `published`; `reason` is
 the code of why a turn failed or was stopped. A `published` task takes no message (`409`). `text` is 1 to 32768 bytes of
-UTF-8 and `minutes` 10 to 60 (30 when absent). `serviceId` is needed only when several places offer the agent. For
+UTF-8 and `minutes` 10 to 60 (30 when absent); a task shows fewer for a turn that the provider's sandbox timeout cut short. `serviceId` is needed only when several places offer the agent. For
 `opencode` the `model` is `provider/model`, and the provider must be the kind of the key. For `dsh`, omit `model`:
 it uses its default and rejects a nonempty value with `400`. A project has at most 50 tasks and 2 unfinished turns;
 one more is a `409`. A suspended project cannot start a turn or save a key, but its tasks and keys

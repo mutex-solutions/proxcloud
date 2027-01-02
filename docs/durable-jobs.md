@@ -322,7 +322,11 @@ errors before dispatch are retried for up to five minutes, not counting that wai
 Before creating a sandbox, the worker records its server-assigned ID. If the worker stops before dispatch, the next worker
 deletes that sandbox and starts with a fresh one. Once dispatch is recorded, it only polls for an outcome, even if the start
 command did not answer. Polling normally defers the job for 10 seconds without spending an attempt. A final result is saved
-before sandbox deletion, and a failed deletion is retried before the job completes. A minute sweep marks abandoned turns
+before sandbox deletion, and a failed deletion is retried before the job completes. While the deletion of the project is
+only scheduled, no agent is started: such a job waits with `project_scheduled` and goes on when the deletion is cancelled. The
+dispatch is recorded under the lock of the project's row, so no start slips in after the deletion was scheduled. A
+turn that was dispatched before is polled, saved and cleaned up as usual, because its sandbox does not outlive its timeout.
+Once the teardown has begun, the job ends and the teardown removes the sandbox. A minute sweep marks abandoned turns
 `interrupted` and removes their sandboxes when no job can still run them.
 
 ## Status, selftest and replay

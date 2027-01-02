@@ -190,6 +190,15 @@ func (h *Handler) priceResource(ctx context.Context, projectID, esID, region str
 	if _, said := values["is_bareMetal"]; !said && req.ResourceType == "instance" {
 		values["is_bareMetal"] = false
 	}
+	// The charge of a sandbox always has both, so an estimate without a GPU says so too.
+	if req.ResourceType == "sandbox" {
+		if values["gpu_count"] == nil {
+			values["gpu_count"] = 0
+		}
+		if values["gpu_model"] == nil {
+			values["gpu_model"] = ""
+		}
+	}
 	billingresource.StampLocation(br, region, esID)
 	res := pricing.FromAPIResource(br)
 

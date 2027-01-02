@@ -74,7 +74,7 @@ Take the projects out of the switch and restart the API. Their menu entry goes a
 |---|---|---|
 | Task: title, state, repository, branch, agent, IDs | `coding_tasks`, readable | The customer deletes the task, or the project goes |
 | Messages, the agent's last words, the change | `coding_texts`, encrypted with the portal's key | The same |
-| Model keys | `coding_keys`, the value encrypted | The customer deletes the key, or the project goes |
+| Model keys | `coding_keys`, the value encrypted | The customer deletes the key, which is refused while a run uses it, or the project goes |
 | Connection to GitHub | `github_agents_links` and, during a connection, `github_agents_flows` | The selection is emptied, or the project goes |
 | Queue | `durable_job`, kind [`coding.turn/v1`](durable-jobs.md): IDs only | The clean-up of finished jobs |
 | The repository, the agent's working files, the model key in use | In the sandbox | The end of the run |

@@ -921,7 +921,7 @@ template with the same name. Enable coding tasks for the project, install the re
 and allow room for up to 2 vCPUs and 4 GiB per turn. Lower provider limits reduce the size or run time. Each start uses
 the provider's [sandbox startup budget](sandbox-startup-build-budgets.md), separate from the runtime limit. After readiness,
 the sandbox needs five extra minutes for setup and cleanup; the requested run time is reduced if needed to fit the
-provider's timeout.
+provider's timeout, for that turn alone.
 A turn uses the normal sandbox quota and meter, with no separate platform charge. Model use requires an API key from the
 model vendor and is billed by that vendor. There is no public ingress. The sandbox is deleted after the turn; a follow-up
 starts from the same repository commit and the last saved change. How to offer them, and what to look at when one hangs, is in

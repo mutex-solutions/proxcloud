@@ -26,6 +26,7 @@ var (
 	errCodingDeletePending = errors.New("coding sandbox deletion pending")
 	errCodingStop          = errors.New("coding turn stopped before dispatch")
 	errCodingExec          = errors.New("coding sandbox command failed")
+	errCodingScheduled     = errors.New("deletion of the coding task's project is scheduled")
 )
 
 type codingRun struct {
@@ -59,6 +60,15 @@ func (r *codingRun) change(ctx context.Context, fn func(context.Context, *coding
 // access reads the project and the person anew, including for follow-up messages sent by another person.
 func (r *codingRun) access(ctx context.Context) (*user.User, string, error) {
 	p, err := r.h.svc.repo.FindByID(ctx, r.task.ProjectID)
+	if err == nil && p != nil && p.Status == StatusScheduledForDeletion {
+		if r.task.Unfinished() && !r.task.Dispatched && !r.task.StopAsked {
+			err = errCodingScheduled // no agent starts now, but the deletion can be cancelled: RunOnce keeps the job
+		} else {
+			// The sandbox of a started agent does not wait for a cancel: its result is saved meanwhile, under the checks of
+			// the status that a cancel brings back.
+			p.Status = StatusAfterCancel(p.StatusBeforeDeletion)
+		}
+	}
 	if err != nil || codingTornDown(p) {
 		r.project = nil
 		return nil, "", err
@@ -268,7 +278,7 @@ func (r *codingRun) start(ctx context.Context, person *user.User) error {
 				if t.StopAsked {
 					return errCodingStop
 				}
-				t.SandboxID, t.Minutes, t.Base = id, minutes, base
+				t.SandboxID, t.RunMinutes, t.Base = id, minutes, base
 				return nil
 			})
 		},
@@ -341,13 +351,22 @@ func (r *codingRun) start(ctx context.Context, person *user.User) error {
 	} else if err != nil {
 		return err
 	}
-	if err := r.change(setup, func(_ context.Context, t *coding.Task) error {
-		if t.StopAsked {
-			return errCodingStop
+	// The project's row decides between this start and a deletion that is being scheduled, as at the admission of a turn.
+	if err := r.h.codingLocked(setup, r.project.ID, func(ctx context.Context, p *Project) error {
+		if p.Status == StatusScheduledForDeletion {
+			return errCodingScheduled
 		}
-		deadline := time.Now().UTC().Add(time.Duration(t.Minutes) * time.Minute)
-		t.State, t.Dispatched, t.Deadline = coding.Working, true, &deadline
-		return nil
+		if err := refuseNewUsage(p); err != nil {
+			return err // the next step ends the turn
+		}
+		return r.change(ctx, func(_ context.Context, t *coding.Task) error {
+			if t.StopAsked {
+				return errCodingStop
+			}
+			deadline := time.Now().UTC().Add(time.Duration(t.TurnMinutes()) * time.Minute)
+			t.State, t.Dispatched, t.Deadline = coding.Working, true, &deadline
+			return nil
+		})
 	}); errors.Is(err, errCodingStop) {
 		return r.finish(ctx, coding.Stopped, "", nil)
 	} else if err != nil {
@@ -390,6 +409,13 @@ func (r *codingRun) sourceError(ctx context.Context, err error) error {
 	case errors.Is(err, githubapp.ErrBranchGone):
 		return r.finish(ctx, coding.Failed, "branch_gone", nil)
 	case errors.Is(err, errCodingNoGrant), errors.Is(err, githubapp.ErrRepository), errors.Is(err, githubapp.ErrInstallation), errors.Is(err, githubapp.ErrConfig):
+		// A project whose deletion was scheduled since the last look shows no connection either, but that can be cancelled.
+		if _, _, err := r.access(ctx); err != nil {
+			return err
+		}
+		if r.project == nil {
+			return r.jobs.Complete(ctx, r.job, nil)
+		}
 		return r.finish(ctx, coding.Failed, "repository_gone", nil)
 	default:
 		return r.startError(ctx, err)
@@ -476,7 +502,7 @@ func (r *codingRun) look(ctx context.Context, ss *sandbox.Service) error {
 	expired := deadline != nil && !time.Now().Before(*deadline)
 	if r.task.State != coding.Saving {
 		switch {
-		case !r.task.StopAsked && status == "none" && deadline != nil && time.Since(deadline.Add(-time.Duration(r.task.Minutes)*time.Minute)) >= time.Minute:
+		case !r.task.StopAsked && status == "none" && deadline != nil && time.Since(deadline.Add(-time.Duration(r.task.TurnMinutes())*time.Minute)) >= time.Minute:
 			return r.finish(ctx, coding.Failed, "start_lost", nil)
 		case r.task.StopAsked || expired || status == "exit":
 			if err := r.change(ctx, func(_ context.Context, t *coding.Task) error {

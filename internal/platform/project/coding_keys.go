@@ -68,14 +68,21 @@ func (h *Handler) codingKeyDelete(w http.ResponseWriter, r *http.Request, u *use
 		return err
 	}
 	id := chi.URLParam(r, "key")
-	kind, err := h.coding.store.RemoveKey(r.Context(), p.ID, id)
+	var kind string
+	err := h.codingLocked(r.Context(), p.ID, func(ctx context.Context, _ *Project) (err error) { // also of a suspended project
+		kind, err = h.coding.store.RemoveKey(ctx, p.ID, id)
+		return err
+	})
 	if errors.Is(err, coding.ErrNotFound) {
 		return httpx.NotFound("The key was not found")
+	}
+	if errors.Is(err, coding.ErrKeyInUse) {
+		return conflict("A run uses this key. Wait for it to end, or stop it, and delete the key then. To end the key at once, do it at your vendor")
 	}
 	if err != nil {
 		return err
 	}
 	h.codingAudit(u, p, "CODING_KEY_DELETE", map[string]any{"keyId": id, "keyKind": kind})
-	httpx.OK(w, map[string]string{"message": "The key is deleted here. A run that has begun keeps it until it ends, but its change is not saved. End the key at your vendor too."})
+	httpx.OK(w, map[string]string{"message": "The key is deleted here. End the key at your vendor too."})
 	return nil
 }
