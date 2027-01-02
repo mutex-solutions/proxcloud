@@ -210,6 +210,30 @@ func TestDraftReadRefusals(t *testing.T) {
 	}
 }
 
+func TestDraftBlobBudget(t *testing.T) {
+	c, _, _ := fixture(t)
+	g, d := draftFixture(t, c)
+	d.Files = nil
+	// Sixteen distinct 4 MiB blobs fit. Another copy is free, one more byte is not.
+	for i := range 17 {
+		data := []byte(strings.Repeat(string(rune('a'+i%16)), maxResponse))
+		d.Files = append(d.Files, DraftFile{Path: fmt.Sprint(i), NewMode: "100644", NewID: blobID(data),
+			Apply: func([]byte) ([]byte, error) { return data, nil }})
+	}
+	a, err := c.Open(t.Context(), githubapptest.Installation, draftRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tree, err := a.checkTree(t.Context(), d); err != nil || len(tree.blobs) != 16 {
+		t.Fatal("duplicate counted against the budget", err)
+	}
+	d.Files = append(d.Files, DraftFile{Path: "extra", NewMode: "100644", NewID: blobID([]byte("!")),
+		Apply: func([]byte) ([]byte, error) { return []byte("!"), nil }})
+	if _, err := publish(t, c, d); err != ErrIncomplete || g.Writes != 0 {
+		t.Fatal("over-budget change reached write access", err, g.Writes)
+	}
+}
+
 func TestDraftDirectoryLimit(t *testing.T) {
 	c, _, _ := fixture(t)
 	g, d := draftFixture(t, c)

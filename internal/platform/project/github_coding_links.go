@@ -25,6 +25,7 @@ type codingRepo struct {
 	client                 *githubapp.Client
 	installation, linkerID int64
 	repo                   githubapp.Repository
+	stamp                  string // of the grant: a reconnect gives a new one
 }
 
 func (h *Handler) codingGrant(ctx context.Context, projectID string) (ghStep, githubapp.Selection, error) {
@@ -51,7 +52,7 @@ func (h *Handler) codingSource(ctx context.Context, projectID string, repository
 	for _, inst := range sel.Installations {
 		for _, repo := range inst.Repositories {
 			if repo.ID == repositoryID {
-				return codingRepo{step.client, inst.ID, sel.UserID, repo}, nil
+				return codingRepo{step.client, inst.ID, sel.UserID, repo, step.grantStamp}, nil
 			}
 		}
 	}

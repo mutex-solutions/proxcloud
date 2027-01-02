@@ -36,6 +36,7 @@ type Draft struct {
 	AuthorName, AuthorEmail     string
 	At                          time.Time
 	Files                       []DraftFile
+	BeforeRef                   func() error // after preparing immutable objects, before attempting to create the branch
 }
 
 type DraftResult struct {
@@ -78,6 +79,11 @@ func (c *Client) OpenDraft(ctx context.Context, installation int64, repo Reposit
 	commit, err := write.createCommit(ctx, d, change)
 	if err != nil {
 		return DraftResult{}, err
+	}
+	if d.BeforeRef != nil {
+		if err := d.BeforeRef(); err != nil {
+			return DraftResult{}, err
+		}
 	}
 	var ref gitRef
 	name := "refs/heads/" + d.Branch

@@ -39,7 +39,7 @@ export function NewCodingTaskDialog({ pid, options, onClose, onStarted }: {
   const [agentId, setAgentId] = useState("")
   const [keyId, setKeyId] = useState("")
   const [addingKey, setAddingKey] = useState(false)
-  const [model, setModel] = useState("")
+  const [modelInput, setModel] = useState("")
   const [minutes, setMinutes] = useState(String(options.minutes.default))
   const [text, setText] = useState("")
 
@@ -55,6 +55,7 @@ export function NewCodingTaskDialog({ pid, options, onClose, onStarted }: {
   const place = places.find((p) => p.serviceId === chosenPlace?.serviceId)
   const agents = options.agents.filter((a) => place?.agents?.includes(a.id))
   const agent = pick(agents, agentId, (a) => a.id)
+  const model = agent?.modelFixed ? "" : modelInput
   const fitting = (keys.data ?? []).filter((k) => agent?.keyKinds.includes(k.kind))
   const key = pick(fitting, keyId, (k) => k.id)
   const kinds = options.keyKinds.filter((k) => agent?.keyKinds.includes(k.id))

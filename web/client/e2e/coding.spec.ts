@@ -168,6 +168,23 @@ test("a location without any agent offers no start", async ({ page }) => {
   await expect(button(page, "New coding task").first()).toBeDisabled()
 })
 
+test("dsh uses the default model even after switching locations", async ({ page }) => {
+  await page.addInitScript(() => {
+    (globalThis as Hooks).__mockCodingPlaces = [{ serviceId: "svc-a", name: "First", agents: ["opencode"] }, { serviceId: "svc-b", name: "Second", agents: ["dsh"] }]
+  })
+  const form = await openForm(page)
+  await choose(page, form, "Repository", "acme/api")
+  await field(form, "Model").fill("deepseek/deepseek-chat")
+  await choose(page, form, "Location", "Second")
+  await expect(field(form, "Model (optional)")).toHaveCount(0)
+  await field(form, "Task").fill("Do it")
+  await button(form, "Start").click()
+  await expect(form).toHaveCount(0)
+  const [request] = await starts(page)
+  expect(request.agent).toBe("dsh")
+  expect(request).not.toHaveProperty("model")
+})
+
 test("the branch can be changed, and another repository starts at its own default", async ({ page }) => {
   const form = await openForm(page)
   await fill(page, form)

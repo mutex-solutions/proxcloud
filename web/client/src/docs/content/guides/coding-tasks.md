@@ -14,9 +14,11 @@ Coding tasks are offered only where your operator has enabled them. If the menu 
 | Claude Code | Anthropic | Optional |
 | Codex | OpenAI | Optional |
 | OpenCode | Anthropic, OpenAI, OpenRouter or DeepSeek | Required, as `provider/model`. The provider must be the vendor of the key |
-| DeepSeek Harness | DeepSeek | Not selectable |
+| DeepSeek Harness | DeepSeek | Default only |
 
-The form offers the agents that your operator has installed at the location. Without a model, the agent uses its own default.
+The form offers the agents that your operator has installed at the location. Without a model, the agent uses its own default. For `dsh`, the form hides the model field and the API rejects a nonempty `model`.
+
+**Tiếng Việt:** Với `dsh`, chỉ có thể dùng mô hình mặc định. Biểu mẫu ẩn trường chọn mô hình và API từ chối giá trị `model` khác rỗng.
 
 ## Connecting a repository
 
@@ -72,7 +74,10 @@ Select **Create draft pull request**, enter a title and confirm. The portal chec
 - **Workflow files.** A change under `.github/workflows` cannot be published from here. Download the patch and apply it yourself.
 - **No drafts.** Where GitHub offers no draft pull requests for the repository, you get the branch and a link to compare it.
 - **The base branch moved.** The draft is made on the commit that the task began with, and the page says so. Update the branch at GitHub.
-- **No answer.** Confirm again with the same title. A repeated request finds the branch and the pull request of the first one.
+- **No answer or busy.** Wait if asked, then retry with the same title and change. If preparation times out before the first attempt to create a branch, you can still send a follow-up or delete the task.
+- **GitHub refused the draft.** Fix the permissions or repository rules and retry with the same title and change to reuse the branch. If GitHub still refuses on a retry after 15 minutes, you can send a follow-up or delete the task. The branch stays on GitHub. If the name is taken, check the branch and delete it only if you own it and no longer need it.
+
+**Tiếng Việt:** Nếu hệ thống đang bận hoặc không trả lời, hãy chờ theo hướng dẫn rồi thử lại với cùng tiêu đề và thay đổi. Nếu hết thời gian chuẩn bị trước lần đầu tạo nhánh, bạn vẫn có thể gửi tin nhắn tiếp hoặc xóa tác vụ. Nếu GitHub từ chối bản nháp, hãy sửa quyền hoặc quy tắc của kho rồi thử lại với cùng tiêu đề và thay đổi để dùng lại nhánh. Nếu sau 15 phút bạn thử lại và GitHub vẫn từ chối, bạn có thể gửi tin nhắn tiếp hoặc xóa tác vụ. Nhánh vẫn còn trên GitHub. Chỉ xóa nhánh trùng tên nếu nhánh đó thuộc về bạn và bạn không còn cần đến nó.
 
 ## Sending a follow-up
 
@@ -114,7 +119,13 @@ Your task, and the code that the agent reads, go to the model vendor under your 
 | Model keys | 20 in a project |
 | A message | 32 KiB |
 | A change | 200 files and 4 MiB, text files only |
-| A changed file in the draft | 4 MiB before the change |
+| A changed file in the draft | 4 MiB before and after the change |
+| Files to upload for a draft | 64 MiB in total, counting identical contents once |
+| Draft requests | Two at a time per API replica, up to five minutes each |
+
+Text files count as text even if `.gitattributes` marks them `-diff` or `binary`. If a change is too large to publish, select **Download patch**.
+
+**Tiếng Việt:** Tệp văn bản vẫn được xử lý dưới dạng văn bản dù `.gitattributes` đánh dấu `-diff` hoặc `binary`. Mỗi tệp trước và sau khi thay đổi không được vượt quá 4 MiB. Tổng dung lượng tải lên tối đa là 64 MiB cho mỗi bản nháp, chỉ tính một lần cho nội dung trùng nhau. Mỗi bản sao API xử lý đồng thời tối đa hai yêu cầu tạo bản nháp, mỗi yêu cầu tối đa năm phút. Nếu thay đổi quá lớn, hãy chọn **Download patch**.
 
 A run also counts towards the project's limits for sandboxes. When there is no room, the run fails with the reason; it does not wait.
 

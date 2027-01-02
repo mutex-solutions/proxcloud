@@ -329,6 +329,30 @@ func TestRunnerPatch(t *testing.T) {
 	}
 }
 
+func TestRunnerDiffAttributes(t *testing.T) {
+	b := newBox(t)
+	source := t.TempDir()
+	b.git(source, "init", "-q")
+	b.write(source+"/.gitattributes", "*.lock -diff\n*.snap binary\n", 0644)
+	for _, name := range []string{"a.lock", "b.snap"} {
+		b.write(source+"/"+name, "old\n", 0644)
+	}
+	b.git(source, "add", "-A")
+	b.git(source, "commit", "-qm", "base")
+	sha := b.git(source, "rev-parse", "HEAD")
+	b.clone(source, sha)
+	b.write(b.work+"/a.lock", "new\n", 0644)
+	b.write(b.work+"/b.snap", "new\n", 0644)
+	p, err := ParsePatch(b.patch(sha))
+	if err != nil || len(p.Files()) != 2 {
+		t.Fatal("missing text edits", err)
+	}
+	b.write(b.work+"/a.lock", "new\x00\n", 0644)
+	if _, err := ParsePatch(b.patch(sha)); err == nil || err.(*PatchError).Code != CodeBinary {
+		t.Fatal("expected a binary refusal", err)
+	}
+}
+
 func TestRunnerNestedRepositories(t *testing.T) {
 	b := newBox(t)
 	lib, source := t.TempDir(), t.TempDir()

@@ -104,7 +104,7 @@ test("publishes only the reviewed digest and retries a lost answer using the sam
   await failTaskCalls(page, 502, true)
   await submit.click()
   await expect(dialog.getByRole("alert").filter({ hasText: "Publication could not be confirmed" })).toBeVisible()
-  await expect(dialog.getByText("GitHub asked you to wait before retrying.")).toBeVisible()
+  await expect(dialog.getByText("Wait before retrying this draft.")).toBeVisible()
   await expect(submit).toBeDisabled()
   await expect(dialog.getByRole("alert").filter({ hasText: "Could not refresh task" })).toBeVisible()
   await expect(title).toHaveValue("A reviewed change")

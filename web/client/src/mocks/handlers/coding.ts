@@ -169,6 +169,7 @@ on("POST /project/:pid/coding/tasks", ({ params, opts }) => {
   if (!agent || !key || !agent.keyKinds.includes(key.kind)) return refuse(400, "keyId: this key does not fit the agent")
   if (!fields.serviceId && places().filter((p) => p.agents.includes(agent.id)).length > 1) refuse(400, `This project has ${agent.title} in several locations: name the service`)
   if (agent.modelRequired && !fields.model) refuse(400, "model is required for this agent")
+  if (agent.modelFixed && fields.model) refuse(400, `model: ${agent.title} chooses its model itself. Leave the model out`)
   if (list(tasks, params.pid).filter(unfinished).length >= 2) refuse(409, "Two coding tasks of this project are running. Wait for one to end, or stop it")
   const made = task({
     title: fields.text.split("\n")[0].trim().slice(0, 80) || "Coding task", agent: agent.id, model: fields.model, keyId: key.id, branch: fields.branch, minutes: fields.minutes,

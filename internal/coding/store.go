@@ -80,7 +80,8 @@ type Task struct {
 	PollFailedAt *time.Time  `json:"pollFailedAt,omitempty"` // start of consecutive unreadable looks
 	Change       *ChangeInfo `json:"change,omitempty"`
 	DraftTitle   string      `json:"draftTitle,omitempty"`
-	DraftAt      time.Time   `json:"draftAt,omitzero"`
+	DraftAt      time.Time   `json:"draftAt,omitzero"`  // start of the current publication attempt
+	CommitAt     time.Time   `json:"commitAt,omitzero"` // stable across a refusal and a new attempt
 	DraftDigest  string      `json:"draftDigest,omitempty"`
 	Pull         *PullInfo   `json:"pull,omitempty"`
 	CreatedAt    time.Time   `json:"createdAt"`

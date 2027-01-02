@@ -146,6 +146,7 @@ func (a *Access) checkTree(ctx context.Context, d Draft) (checkedTree, error) {
 	}
 
 	change := checkedTree{base: base.Tree.SHA, blobs: make(map[string][]byte)}
+	remaining := 64 << 20 // Full files, including unchanged bytes outside the reviewed hunks.
 	for _, f := range d.Files {
 		e, exists := entries[f.Path]
 		modeOnly := f.modeOnly()
@@ -171,7 +172,11 @@ func (a *Access) checkTree(ctx context.Context, d Draft) (checkedTree, error) {
 			if err != nil || len(data) > maxResponse || f.NewMode == "" && data != nil || f.NewMode != "" && blobID(data) != f.NewID {
 				return checkedTree{}, ErrBaseDiffers
 			}
-			if f.NewMode != "" && !modeOnly {
+			if _, seen := change.blobs[f.NewID]; !seen && f.NewMode != "" && !modeOnly {
+				remaining -= len(data)
+				if remaining < 0 {
+					return checkedTree{}, ErrIncomplete
+				}
 				change.blobs[f.NewID] = data
 			}
 		}

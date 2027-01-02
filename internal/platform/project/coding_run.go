@@ -579,7 +579,8 @@ func (r *codingRun) save(ctx context.Context, ss *sandbox.Service, exitCode int)
 			if err := store.PutText(ctx, t.ProjectID, t.ID, t.Turn, coding.TextPatch, packed); err != nil {
 				return err
 			}
-			t.Change, t.DraftTitle, t.DraftAt = change, "", time.Time{} // the kept title and date are of the old change
+			// The kept title and dates are of the old change.
+			t.Change, t.DraftTitle, t.DraftAt, t.CommitAt = change, "", time.Time{}, time.Time{}
 		}
 		for _, text := range []struct{ kind, value string }{{coding.TextAnswer, result.Text}, {coding.TextError, tail}} {
 			if text.value != "" {
