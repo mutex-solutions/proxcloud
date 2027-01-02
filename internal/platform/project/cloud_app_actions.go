@@ -70,10 +70,7 @@ func (h *Handler) pveAppAction(ctx context.Context, u *user.User, p *Project, cr
 	reason := "settings"
 	switch action {
 	case "RETRY":
-		reason = "install"
-		if a.Installed {
-			reason = "repair"
-		}
+		reason = "repair"
 		once := current.Manifest.OnceKeys("")
 		for key := range input.Values {
 			if !slices.Contains(once, key) {
@@ -104,6 +101,9 @@ func (h *Handler) pveAppAction(ctx context.Context, u *user.User, p *Project, cr
 		}
 	default:
 		return nil, httpx.BadRequest("Unknown app action.")
+	}
+	if !a.Installed {
+		reason = "install" // also with other settings or a newer version: no run has finished the install yet
 	}
 	in.captureApplied(a, current)
 	fields, err := h.appChangeValues(ctx, a, in, o, &current.Manifest, action, input)

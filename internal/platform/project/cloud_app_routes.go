@@ -228,14 +228,16 @@ func (h *Handler) appView(w http.ResponseWriter, r *http.Request, reveal bool) {
 		h.fail(w, err)
 		return
 	}
-	elsewhere := slices.DeleteFunc(held, func(n dnsnames.HeldName) bool { return !n.Elsewhere })
 	todo := a.Todo
-	if a.Status == "RUNNING" { // no run is left to note what the sweep of the names finds
+	if a.Status == "RUNNING" {
+		// The run is over, but the sweep goes on with its records. Other tasks are as the run left them.
 		if todo, err = h.DNSNames().Items(ctx, p.ID, "app/"+a.ID); err != nil {
 			h.fail(w, err)
 			return
 		}
+		todo = append(todo, slices.DeleteFunc(slices.Clone(a.Todo), func(i dnsnames.Item) bool { return i.Kind == "dns" })...)
 	}
+	elsewhere := slices.DeleteFunc(held, func(n dnsnames.HeldName) bool { return !n.Elsewhere })
 	links, logins, notes := b.Manifest.Finish(a.facts(nil))
 	view := h.appRunView(ctx, u, p, &b.Manifest, row, a, in)
 	once := []string{}

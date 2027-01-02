@@ -70,6 +70,17 @@ const (
 	tsOnce      = "/run/proxcloud-app/once/key"
 )
 
+// fakeNFT lists the networks of the rules it was given last, or the answer in stub/nft-live.
+const fakeNFT = `case "$1" in
+-f) cp "$2" "$R/stub/nft-loaded";;
+-j) [ "$*" = "-j list set inet proxcloud_vpn networks" ] && [ -e "$R/stub/nft-loaded" ] || exit 1
+    if [ -e "$R/stub/nft-live" ]; then exec cat "$R/stub/nft-live"; fi
+    sed -n 's/^ *elements = { \(.*\) }$/\1/p' "$R/stub/nft-loaded" | jq -Rn '
+        [inputs | split(",")[] | split("/") | {prefix: {addr: .[0], len: (.[1] | tonumber)}}]
+        | {nftables: [{metainfo: {}}, {set: ({name: "networks"} + if . == [] then {} else {elem: .} end)}]}';;
+*) exit 1;;
+esac`
+
 type tsRouter struct {
 	*lbguesttest.Guest
 	t *testing.T
@@ -104,7 +115,7 @@ func newTSRouter(t *testing.T, daemon string) *tsRouter {
 	}
 	for name, body := range map[string]string{
 		"tailscale": fakeTailscale,
-		"nft":       `if [ "$1" = list ]; then exec test -e "$R/stub/nft-loaded"; fi; [ "$1" = -f ] && cp "$2" "$R/stub/nft-loaded"`,
+		"nft":       fakeNFT,
 	} {
 		r.Write("bin/"+name, "#!/bin/sh\nR='"+r.Path("")+"'\n"+body+"\n")
 		if err := os.Chmod(r.Path("bin/"+name), 0o755); err != nil {
@@ -291,6 +302,40 @@ func TestVPNTailscaleSignInAfterInstall(t *testing.T) {
 	offline.Stub("ts/offline", "")
 	if exit, out := offline.apply("install", "10.1.0.0/24", nil); exit != 0 || !strings.Contains(out, "gave no sign-in link") {
 		t.Fatalf("without a way out: exit %d: %s", exit, out)
+	}
+}
+
+// The rules in force count, not the file they came from. nft answers networks that touch as one.
+func TestVPNTailscaleHealthOfTheRules(t *testing.T) {
+	t.Parallel()
+	r := newTSRouter(t, tsVirgin)
+	const first, second, both = `{"prefix":{"addr":"10.1.0.0","len":24}}`, `{"prefix":{"addr":"10.1.1.0","len":24}}`, `{"prefix":{"addr":"10.1.0.0","len":23}}`
+	for _, tc := range []struct {
+		name, networks, live string
+		healthy              bool
+	}{
+		{"as chosen", "10.1.0.0/24 10.9.0.0/16", first + `,{"prefix":{"addr":"10.9.0.0","len":16}}`, true},
+		{"another order", "10.9.0.0/16 10.1.0.0/24", first + `,{"prefix":{"addr":"10.9.0.0","len":16}}`, true},
+		{"joined to a prefix", "10.1.0.0/24 10.1.1.0/24", both, true},
+		{"joined to a range", "10.1.1.0/24 10.1.2.0/24", `{"range":["10.1.1.0","10.1.2.255"]}`, true},
+		{"an address", "10.1.0.7/32", `"10.1.0.7"`, true},
+		{"none left", "", "", true},
+		{"empty", "10.1.0.0/24", "", false},
+		{"one is missing", "10.1.0.0/24 10.1.1.0/24", first, false},
+		{"one too many", "10.1.0.0/24", first + "," + second, false},
+		{"wider", "10.1.0.0/24", both, false},
+		{"another", "10.1.0.0/24", second, false},
+		{"one that was taken out", "", first, false},
+	} {
+		r.applied("settings", tc.networks, nil)
+		r.Stub("nft-live", `{"nftables":[{"metainfo":{"json_schema_version":1}},{"set":{"family":"inet","name":"networks","elem":[`+tc.live+`]}}]}`)
+		if exit, _ := r.script("health"); (exit == 0) != tc.healthy {
+			t.Errorf("%s: exit %d, want healthy=%t", tc.name, exit, tc.healthy)
+		}
+	}
+	r.Remove("stub/nft-loaded")
+	if exit, _ := r.script("health"); exit == 0 {
+		t.Error("healthy without rules")
 	}
 }
 

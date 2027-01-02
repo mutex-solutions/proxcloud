@@ -24,7 +24,7 @@ const (
 // vpnExternalSignIn: people sign in at a provider where the customer registers the callback address.
 func vpnExternalSignIn(app string, values map[string]any) bool {
 	signIn := strAny(values["signIn"])
-	return app == "vpn-headscale" && signIn != "" && signIn != "none"
+	return app == headscaleApp && signIn != "" && signIn != "none"
 }
 
 // vpnSignInProblems checks what the form cannot say of one field alone. It asks nobody: vpnIssuerUnreachable asks the DNS,
@@ -71,7 +71,7 @@ func vpnIssuerHost(s, own string) string {
 // would keep the sign-in service from it. A name that only a company's own DNS knows is such a one too. Without any
 // answer nothing is refused: the firewall stands either way.
 func (h *Handler) vpnIssuerUnreachable(ctx context.Context, projectID, app string, values map[string]any) bool {
-	if app != "vpn-headscale" || strAny(values["signIn"]) != "oidc" {
+	if app != headscaleApp || strAny(values["signIn"]) != "oidc" {
 		return false
 	}
 	host := vpnIssuerHost(strAny(values["issuer"]), strAny(values["hostname"]))

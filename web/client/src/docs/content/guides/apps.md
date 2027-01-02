@@ -4,7 +4,7 @@ An app is ready-made software on a server of your own. You fill in one form and 
 
 Find them under **Platform → Apps**. The entry shows when your operator offers an app, and stays for as long as your project has one. If it is missing, ask your operator.
 
-See [Mail server](/docs/guides/mail) for setting up mailboxes or moving an existing mail domain.
+See [Mail server](/docs/guides/mail) for setting up mailboxes or moving an existing mail domain, and [VPN access to project networks](/docs/guides/vpn) for reaching your networks from outside.
 
 ## Install an app
 
@@ -70,7 +70,7 @@ You cannot restore such a backup yourself, because it would bring back old passw
 
 ## The server of an app
 
-The app's server is in your **Servers** list, marked with **App:** and the app's name. You can start, stop and reboot it, open its console, back it up and add a security group. You cannot resize, rename, rebuild or delete it there, or change its networks and disks: the app would stop working. Change or delete the app instead.
+The app's server is in your **Servers** list, marked with **App:** and the app's name. You can start, stop and reboot it, open its console, back it up and add a security group. You cannot resize, rename, rebuild or delete it there, or change its networks and disks: the app would stop working. Change or delete the app instead. Two apps allow less: the servers of a mail server take no security group, and the server of a VPN allows only the power actions.
 
 The server accepts only the connections that the app needs. SSH is not one of them: add a security group that allows it if you want to log in.
 

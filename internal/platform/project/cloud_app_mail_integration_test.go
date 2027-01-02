@@ -85,6 +85,21 @@ func (x *mailFixture) answer(w dns.ResponseWriter, q *dns.Msg) {
 		} else if question.Qtype == dns.TypeA && question.Name == "mail.example.org." {
 			add("A 203.0.113.9")
 		}
+	case "published": // the customer has added every record
+		names, err := x.h.DNSNames().List(x.ctx, "p1")
+		if err != nil {
+			x.t.Error(err)
+		}
+		for _, n := range names {
+			if n.Name+"." == question.Name && n.Type == dns.TypeToString[question.Qtype] {
+				for _, value := range n.Wanted {
+					if n.Type == "TXT" {
+						value = strconv.Quote(value) // a semicolon would begin a comment
+					}
+					add(n.Type + " " + value)
+				}
+			}
+		}
 	case "down":
 		m.Rcode = dns.RcodeServerFailure
 	case "right", "two", "wrong":
@@ -543,7 +558,7 @@ func TestMailAppNames(t *testing.T) {
 		app := x.order(values, false)
 		x.phase(app, phase)
 		x.dnsMode.Store("busy")
-		if a := x.failed(app); !strings.Contains(a.Message, "Mail for example.org goes to mail.example.org today") || len(a.Todo) != 0 || len(x.zone.sets) != 0 {
+		if a := x.failed(app); !strings.Contains(a.Message, "Mail for example.org goes to mail.example.org today") || !strings.Contains(a.Message, "delete it and install it again") || len(a.Todo) != 0 || len(x.zone.sets) != 0 {
 			t.Fatalf("conflict during %s: %s, %d items, %d sets", phase, a.Message, len(a.Todo), len(x.zone.sets))
 		}
 		if w := x.del(x.h, "p1", app, &httpx.RequestContext{Sub: "alice"}); w.Code >= 300 {
@@ -555,6 +570,60 @@ func TestMailAppNames(t *testing.T) {
 	x.running(app)
 	if !x.zone.has("inbox.example.org") || x.zone.has("mail.example.org") {
 		t.Fatal("new webmail name not used")
+	}
+}
+
+// The scripts make the first account only in an installation, so a change before its end is still part of it.
+func TestMailAppSettingsBeforeInstalled(t *testing.T) {
+	x := newMailFixture(t)
+	app := x.order(pgdoc.M{"domain": "example.org"}, false)
+	x.until(app, "first certificate", false, func(a *appRow) bool { return a.Status == "WAITING" })
+	x.change(app, "SET_VALUES", pgdoc.M{"values": pgdoc.M{"dmarc": "quarantine"}}, 202)
+	if in := x.instance(app); in.Run.Action != "SET_VALUES" || !slices.Equal(in.Run.Fields, []string{"dmarc"}) {
+		t.Fatalf("the change is not recorded: %+v", in.Run)
+	}
+	if a := x.applied(app, "install"); a.Values["dmarc"] != "quarantine" {
+		t.Fatal("the change was lost")
+	}
+	x.change(app, "SET_VALUES", pgdoc.M{"values": pgdoc.M{"dmarc": "reject"}}, 202)
+	x.applied(app, "settings")
+	x.change(app, "RETRY", nil, 202)
+	x.applied(app, "repair") // never an installation again
+}
+
+// The portal finds records that the customer adds elsewhere after the run, and the tasks go without another run.
+func TestMailAppTasksFollowDNS(t *testing.T) {
+	x := newMailFixture(t)
+	app := x.order(pgdoc.M{"domain": "example.net"}, false)
+	x.running(app)
+	run := x.instance(app).Run.ID
+	states := func() (names, others []string) {
+		var reply struct {
+			Data struct{ Todo []dnsnames.Item }
+		}
+		x.must(json.Unmarshal([]byte(x.detail(app)), &reply))
+		for _, item := range reply.Data.Todo {
+			if item.Kind == "dns" {
+				names = append(names, item.State)
+			} else {
+				others = append(others, item.Kind)
+			}
+		}
+		return names, others
+	}
+	waiting, others := states()
+	if len(waiting) != 6 || slices.Contains(waiting, dnsnames.Ready) || !slices.Equal(others, []string{"outbound-mail", "ptr"}) {
+		t.Fatalf("before: %v %v", waiting, others)
+	}
+	x.dnsMode.Store("published")
+	x.exec(`UPDATE dns_name SET doc=jsonb_set(doc, '{checkedAt}', to_jsonb(clock_timestamp() - interval '5 minutes'))`)
+	x.h2.DNSNames().Sweep(x.ctx, dnsnames.InInternet)
+	ready, others := states()
+	if len(ready) != 6 || slices.ContainsFunc(ready, func(s string) bool { return s != dnsnames.Ready }) || !slices.Equal(others, []string{"outbound-mail", "ptr"}) {
+		t.Fatalf("after the records were added: %v %v", ready, others)
+	}
+	if x.instance(app).Run.ID != run || x.app(app).Status != "RUNNING" {
+		t.Fatal("it took another run")
 	}
 }
 

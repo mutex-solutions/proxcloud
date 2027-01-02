@@ -53,7 +53,7 @@ func (h *Handler) vpnSnapshot(ctx context.Context, a *appRow, in *appInstance) (
 		return nil, errVPNInventory
 	}
 	for {
-		scope, err := h.vpnCheckMode(ctx, p, es, a.NetworkID, ids, a.App == "vpn-headscale")
+		scope, err := h.vpnCheckMode(ctx, p, es, a.NetworkID, ids, a.App == headscaleApp)
 		if err == nil {
 			return &vpnRun{NetworkIDs: scope.NetworkIDs, CIDRs: scope.CIDRs, Node: scope.Node}, nil
 		}
@@ -189,11 +189,11 @@ func (h *Handler) vpnAfterRun(ctx context.Context, row *cloud.CloudResource, a *
 func (h *Handler) vpnView(ctx context.Context, row *cloud.CloudResource, a *appRow, in *appInstance) (vpnViewData, error) {
 	v := vpnViewData{AppliedCIDRs: []string{}}
 	switch a.App {
-	case "vpn-tailscale":
+	case tailscaleApp:
 		v.Mode = "tailscale"
 		v.ExternalCleanup = "Remove the device from Tailscale and revoke any unused OAuth credentials."
 		v.CanSignIn = a.Installed && a.Status == "RUNNING" && in.Run.JobID == ""
-	case "vpn-headscale":
+	case headscaleApp:
 		v.Mode = "headscale"
 		v.ExternalCleanup = "Remove any external identity provider registration and DNS records you manage."
 	default:
@@ -263,7 +263,7 @@ func (h *Handler) vpnDrift(ctx context.Context, projectID, serviceID string, a *
 }
 
 func (h *Handler) vpnQueueDrift(ctx context.Context) {
-	if !h.appRuns || h.appShipped("vpn-tailscale") == nil && h.appShipped("vpn-headscale") == nil {
+	if !h.appRuns || h.appShipped(tailscaleApp) == nil && h.appShipped(headscaleApp) == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)

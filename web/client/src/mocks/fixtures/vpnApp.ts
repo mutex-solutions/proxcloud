@@ -61,4 +61,5 @@ export type VpnHooks = {
   __mockVpnState?: "needs_login" | "needs_device_approval" | "joined" | "stopped"
   __mockVpnPending?: boolean
   __mockVpnBadLink?: boolean
+  __mockVpnFirewallOff?: boolean
 }

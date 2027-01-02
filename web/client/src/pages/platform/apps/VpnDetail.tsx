@@ -58,7 +58,7 @@ export function VpnDetail({ pid, read, canManage }: { pid: string; read: AppRead
   return (
     <section aria-label="VPN" className="grid gap-3 border bg-card p-4 text-sm">
       <h2 className="font-semibold">{vpn.mode === "tailscale" ? "Tailscale" : "Headscale"}</h2>
-      {vpn.firewallWarning && <p role="alert">{vpn.firewallWarning} Stop the VPN and ask your operator to restore firewall enforcement.</p>}
+      {vpn.firewallWarning && <p role="alert">{vpn.firewallWarning}</p>}
       <DetailList>
         <DetailItem label="Applied routes" mono>{vpn.appliedCidrs?.join(", ") || "None"}</DetailItem>
         {vpn.appliedVersion && <DetailItem label="Applied version">{vpn.appliedVersion}</DetailItem>}
