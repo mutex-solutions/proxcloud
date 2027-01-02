@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -141,6 +142,7 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 			})
 		}
 		ps.RestoreEgress = RestoreServerEgress(h.cloud.DB(), ps)
+		ps.RestoreAddress = func(ctx context.Context, vm *pve.ClusterResource) error { return h.restoreServerAddress(ctx, ps, vm) }
 		guard := h.pveRestoreGuard(ps, proj, es, cr, request, &release)
 		archivedAt, err = ps.RestoreServerBackup(ctx, proj.ID, cr.ExternalID, store, id, func(ctx context.Context, cur, archive pve.VMConfig) (map[string]pve.RestoreVolume, error) {
 			archived = map[string]string{}
@@ -271,6 +273,7 @@ func (h *Handler) pveDateRestoredVolumes(ctx context.Context, es *externalservic
 func (h *Handler) settleVolumeRestore(ctx context.Context, ps *pve.Service, server *cloud.CloudResource) error {
 	scoped := *ps
 	scoped.RestoreEgress = RestoreServerEgress(h.cloud.DB(), ps)
+	scoped.RestoreAddress = func(ctx context.Context, vm *pve.ClusterResource) error { return h.restoreServerAddress(ctx, ps, vm) }
 	err := scoped.SettleVolumeRestore(ctx, h.cloud, server)
 	if err == nil {
 		if err := ps.PlaceVolumes(ctx, server.ProjectID, server.ExternalID); err != nil {
@@ -280,6 +283,124 @@ func (h *Handler) settleVolumeRestore(ctx context.Context, ps *pve.Service, serv
 	}
 	slog.Error("volume rows: a restore is not settled, see docs/vm-inventory-safety.md", "project", server.ProjectID, "server", server.ExternalID, "err", err)
 	return volumeRestoreHold(err)
+}
+
+// RestoreServerAddress is pve.Service.RestoreAddress for the sync, which has to take the server's admission.
+func (h *Handler) RestoreServerAddress(ctx context.Context, ps *pve.Service, vm *pve.ClusterResource) error {
+	row, err := h.restoredServer(ctx, ps, vm)
+	if err != nil {
+		return err
+	}
+	work, release, err := h.admitRebuildWait(ctx, 0, row.ProjectID, ps.ServiceID, row.ExternalID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return h.restoreServerAddress(work, ps, vm)
+}
+
+func (h *Handler) restoredServer(ctx context.Context, ps *pve.Service, vm *pve.ClusterResource) (*cloud.CloudResource, error) {
+	row, err := h.cloud.FindByServiceIDAndExternalID(ctx, ps.ServiceID, strconv.Itoa(vm.VMID))
+	if err == nil && (row == nil || row.Type != cloud.TypeServer) {
+		err = fmt.Errorf("restore: server %d has no row", vm.VMID)
+	}
+	return row, err
+}
+
+// restoreServerAddress holds the addresses that a restore gave a server against the allocations: another server can have them
+// since the backup. A private one that another server has is pve.ErrAddressTaken. A public one that is not the server's goes,
+// with its card. An allocation that the server has stays, and the next attach gives it that address. The caller holds the
+// server.
+func (h *Handler) restoreServerAddress(ctx context.Context, ps *pve.Service, vm *pve.ClusterResource) error {
+	if h.publicIPs == nil {
+		return nil
+	}
+	cfg, err := ps.C.GetVMConfig(ctx, vm.Node, vm.VMID)
+	if err != nil {
+		return err
+	}
+	private, public := pve.StaticAddress(cfg, privateNIC), pve.StaticAddress(cfg, publicNIC)
+	if private.IP == "" && public.IP == "" {
+		return nil
+	}
+	row, err := h.restoredServer(ctx, ps, vm)
+	if err != nil {
+		return err
+	}
+	route := map[string]string{} // net0 with the default route
+	if private.IP != "" {
+		gateway, err := h.restoredPrivateAddress(ctx, ps, row, private)
+		if err != nil {
+			return err
+		}
+		if gateway != "" && !pve.HasTag(vm.Tags, pve.TagGateway) {
+			route["ipconfig0"] = fmt.Sprintf("ip=%s/%d,gw=%s", private.IP, private.Prefix, gateway)
+		}
+	}
+	if public.IP == "" {
+		return nil
+	}
+	es, err := h.esSvc.Get(ctx, ps.ServiceID)
+	if err != nil {
+		return err
+	}
+	// ipconfig1 goes last: without its card it says that an earlier run did not get to the end.
+	if cfg.Str(publicNIC) != "" {
+		if keep, err := h.restoredPublicAddress(ctx, es, row, public); err != nil || keep {
+			return err
+		}
+		slog.Warn("restore: the backup names a public address that the server does not have any more, its public card is taken off", "project", row.ProjectID, "server", row.ExternalID)
+	}
+	if err := ps.SetIPFilter(ctx, vm.Node, vm.VMID, publicNIC, nil); err != nil {
+		return err
+	}
+	if err := ps.SetLiveConfig(ctx, vm.Node, vm.VMID, route, publicNIC); err != nil {
+		return err
+	}
+	if pve.MediaServerID(cfg.Str("tags")) == "" {
+		if _, err := h.pveSyncNetworkSeed(ctx, ps, es, row.ProjectID, row.ExternalID, vm.Node, ""); err != nil {
+			return err
+		}
+	}
+	return ps.SetLiveConfig(ctx, vm.Node, vm.VMID, nil, "ipconfig1")
+}
+
+// restoredPrivateAddress makes sure that the private address of a restored server is allocated to it, and answers the gateway
+// of its network. "" = the platform assigns no addresses there.
+func (h *Handler) restoredPrivateAddress(ctx context.Context, ps *pve.Service, row *cloud.CloudResource, a pve.GuestAddress) (string, error) {
+	networks, err := h.cloud.FindByServiceProjectAndType(ctx, ps.ServiceID, row.ProjectID, cloud.TypeNetwork)
+	if err != nil || !slices.ContainsFunc(networks, func(n cloud.CloudResource) bool { return n.ExternalID == a.Network }) {
+		return "", err
+	}
+	_, gateway, _, _, static, err := ps.VnetStaticPoolFor(ctx, a.Network, a.IP)
+	if err != nil || !static {
+		return "", err
+	}
+	_, holder, err := h.publicIPs.Claim(ctx, PublicIP{ServiceID: ps.ServiceID, NetworkID: a.Network, IP: a.IP, Prefix: a.Prefix,
+		ProjectID: row.ProjectID, ServerID: row.ExternalID, NIC: privateNIC}, func(context.Context) (bool, error) { return true, nil })
+	if err == nil && holder != nil {
+		err = pve.ErrAddressTaken
+	}
+	return gateway, err
+}
+
+// restoredPublicAddress reports whether a restored server may keep the public address a: it is allocated to it, or the
+// platform neither gives it out nor has it on record, as one that an operator set by hand.
+func (h *Handler) restoredPublicAddress(ctx context.Context, es *externalservice.ExternalService, row *cloud.CloudResource, a pve.GuestAddress) (bool, error) {
+	held, err := h.publicIPs.find(ctx, pgdoc.M{"serviceId": es.ID, "ip": a.IP})
+	if err != nil {
+		return false, err
+	}
+	taken := false
+	for _, p := range held {
+		if p.NetworkID == a.Network && p.ServerID == row.ExternalID && p.ProjectID == row.ProjectID && p.NIC == publicNIC && (p.RowID == "" || p.RowID == row.ID) {
+			return true, nil
+		}
+		taken = taken || p.NetworkID == a.Network || onTheInternet(a.IP)
+	}
+	return !taken && !slices.ContainsFunc(es.PVENetworkConfig().PublicNetworks, func(n externalservice.PVEPublicNetwork) bool {
+		return n.ID == a.Network && n.Offers(a.IP)
+	}), nil
 }
 
 func volumeRestoreHold(cause error) error {

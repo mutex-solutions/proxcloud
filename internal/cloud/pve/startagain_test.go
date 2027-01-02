@@ -2,6 +2,7 @@ package pve
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ type offOn struct {
 	calls       []string
 	status      string
 	cfg         string
+	snap        string // the config of snapshot s1, "" = as the server's
 	tasks       string
 	rules       string
 	refuse      string // the write that Proxmox refuses
@@ -81,6 +83,9 @@ func newOffOn(t *testing.T) (*offOn, context.Context) {
 				raw, _ := json.Marshal(cfg)
 				v.cfg = string(raw)
 			}
+			if what == "rollback" && v.snap != "" {
+				v.cfg = v.snap
+			}
 			if status != "" {
 				v.status = status
 			}
@@ -113,8 +118,10 @@ func newOffOn(t *testing.T) (*offOn, context.Context) {
 		},
 		"GET " + vm + "/pending": say(`{"data":[]}`),
 		"GET /api2/json/nodes/pve1/tasks/UPID:pve1:2:0:0:x:101:u:/status": say(`{"data":{"status":"running"}}`),
-		"GET " + vm + "/snapshot":                                         say(`{"data":[{"name":"s1","snaptime":1},{"name":"current","parent":"s1"}]}`),
-		"GET " + vm + "/snapshot/s1/config":                               get(`{"data":%}`, &v.cfg),
+		"GET " + vm + "/snapshot": say(`{"data":[{"name":"s1","snaptime":1},{"name":"current","parent":"s1"}]}`),
+		"GET " + vm + "/snapshot/s1/config": func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprintf(w, `{"data":%s}`, cmp.Or(v.snap, v.cfg))
+		},
 		"GET " + vm + "/firewall/rules":                                   get(`{"data":%}`, &v.rules),
 		"GET /api2/json/nodes/pve1/tasks":                                 get(`{"data":%}`, &v.tasks),
 		"GET /api2/json/nodes/pve1/tasks/UPID:pve1:0:0:0:x:101:u:/status": say(`{"data":{"status":"stopped","exitstatus":"OK"}}`),

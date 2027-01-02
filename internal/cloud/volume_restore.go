@@ -132,6 +132,13 @@ type StartAgain struct {
 	// Groups are the security group rules the server had before a restore, which brings back those of the backup: with
 	// other ones it is not started. "" = the action does not touch them.
 	Groups string `json:"groups,omitempty"`
+	// VMUUID is the VM that a rollback stopped: another one under the number gets neither its network nor a start.
+	VMUUID string `json:"vmUUID,omitempty"`
+	// Cards are the config keys of the server's network that a rollback has to set back, with their values from before it
+	// ("" = not there), and SnapshotCards what the snapshot has for them. A server whose config says something else by now
+	// was changed since, and is left as it is. An attach or a detach takes both out.
+	Cards         map[string]string `json:"cards,omitempty"`
+	SnapshotCards map[string]string `json:"snapshotCards,omitempty"`
 }
 
 // SetStartAgain writes the record, or removes it (nil).

@@ -76,6 +76,7 @@ type Job struct {
 	hostedZones   func(ctx context.Context, projectID, serviceID string) (int, error)
 	staleSeeds    func(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) error
 	stopped       func(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, projectID string) error
+	restoredIP    func(ctx context.Context, ps *pve.Service, vm *pve.ClusterResource) error
 	loadBalancers func(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) error
 	workerFW      func(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) error
 	nodeTemplates func(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) error
@@ -217,6 +218,12 @@ func (j *Job) WithStaleSeeds(f func(ctx context.Context, ps *pve.Service, es *ex
 // WithStoppedServers wires the start of a project's servers that an interrupted action left off (nil = none).
 func (j *Job) WithStoppedServers(f func(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, projectID string) error) *Job {
 	j.stopped = f
+	return j
+}
+
+// WithRestoredAddresses wires the check of a restored server's public address against the allocations (nil = none).
+func (j *Job) WithRestoredAddresses(f func(ctx context.Context, ps *pve.Service, vm *pve.ClusterResource) error) *Job {
+	j.restoredIP = f
 	return j
 }
 
@@ -824,6 +831,9 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 	}
 	settler := *ps
 	settler.RestoreEgress = project.RestoreServerEgress(j.cloud.DB(), ps)
+	if j.restoredIP != nil {
+		settler.RestoreAddress = func(ctx context.Context, vm *pve.ClusterResource) error { return j.restoredIP(ctx, ps, vm) }
+	}
 	for i := range restored {
 		if err := settler.SettleVolumeRestore(ctx, j.cloud, &restored[i]); err != nil {
 			j.log.Warn("syncjob: a restore is not settled (docs/vm-inventory-safety.md)", "project", p.ID, "serviceId", es.ID, "server", restored[i].ExternalID, "err", err)

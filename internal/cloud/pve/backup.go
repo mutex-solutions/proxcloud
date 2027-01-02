@@ -503,7 +503,8 @@ func archivedDisks(archive VMConfig) []VMDisk {
 // ponytail: this also refuses a disk that did leave and came back, or was retyped and back, though the archive has an older
 // copy. Moving it away or taking a new backup gets past that; a per-volume id in the archive would tell them apart.
 //
-// A server a failed restore left cut down has nothing to lose, so anything goes: another restore is the way back.
+// A server a failed restore left cut down has nothing to lose, so anything goes: another restore is the way back. The
+// addresses are held against the allocations after every restore (RestoreAddress): equal cards do not say whose they are.
 func restoreConflict(cur, archive VMConfig, archivedAt int64, vols map[string]RestoreVolume) string {
 	if reason := mediaRestoreConflict(cur, archive); reason != "" {
 		return reason
@@ -933,7 +934,7 @@ func (s *Service) RestoreServerBackup(ctx context.Context, projectID, externalID
 	if settleErr == nil {
 		settleErr = sameVM(after, vm, restored)
 	}
-	var tagErr, roleErr error
+	var tagErr, roleErr, addressErr error
 	if settleErr == nil {
 		if HasTag(vm.Tags, TagGateway) && !HasTag(restored.Str("tags"), TagGateway) {
 			var tagged VMConfig
@@ -944,7 +945,10 @@ func (s *Service) RestoreServerBackup(ctx context.Context, projectID, externalID
 		if roleErr == nil {
 			tagErr = s.putProtectionTags(after, vm, restored, before.Str("tags"))
 		}
-		settleErr = settle(cloud.RestoreDone, restored, unset != nil || tagErr != nil || roleErr != nil)
+		if addressErr = s.restoreAddress(after, vm); addressErr != nil {
+			slog.Error("pve restore: the addresses are not settled", "project", projectID, "vmid", vm.VMID, "err", addressErr)
+		}
+		settleErr = settle(cloud.RestoreDone, restored, unset != nil || tagErr != nil || roleErr != nil || addressErr != nil)
 	}
 	if roleErr != nil { // the record of the restore stays and holds every start until the sync has put the role back
 		return archivedAt, roleErr
@@ -957,6 +961,12 @@ func (s *Service) RestoreServerBackup(ctx context.Context, projectID, externalID
 	}
 	if unset != nil {
 		return archivedAt, conflictf("Server %s was restored, but %s", vm.Name, stays)
+	}
+	if errors.Is(addressErr, ErrAddressTaken) {
+		return archivedAt, conflictf("Server %s was restored, but another server has its private address now, so it is stopped and cannot be started. Delete one of the two servers, or ask your operator", vm.Name)
+	}
+	if addressErr != nil {
+		return archivedAt, conflictf("Server %s was restored, but the portal could not yet check its addresses, so it is stopped. It cannot be started until that is done. Try again in a few minutes", vm.Name)
 	}
 	if tagErr != nil {
 		return archivedAt, fmt.Errorf("pve restore: protection tags: %w", tagErr)
@@ -980,6 +990,19 @@ func (s *Service) restoreEgress(ctx context.Context, vm *ClusterResource) error 
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
 	return s.RestoreEgress(ctx, vm)
+}
+
+// ErrAddressTaken: a restored server has a private address that is allocated to another server.
+var ErrAddressTaken = errors.New("pve: the private address of the restored server is allocated to another server")
+
+// restoreAddress calls RestoreAddress, with a time of its own.
+func (s *Service) restoreAddress(ctx context.Context, vm *ClusterResource) error {
+	if s.RestoreAddress == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	return s.RestoreAddress(ctx, vm)
 }
 
 func restoreEndUnknown(vm *ClusterResource) error {
@@ -1094,6 +1117,9 @@ func (s *Service) SettleVolumeRestore(ctx context.Context, repo *cloud.Repo, ser
 		}
 		// The archive's firewall file is there from the start of the task, with the outbound policy of its time.
 		repairErr = errors.Join(s.repairRestoredVM(work, vm, cfg, expected, rec.Groups, end == cloud.RestoreDone), s.restoreEgress(work, vm))
+		if end == cloud.RestoreDone { // the address can have been given back while nobody knew how the restore ended
+			repairErr = errors.Join(repairErr, s.restoreAddress(work, vm))
+		}
 	}
 	return errors.Join(repairErr, repo.FinishVolumeRestore(work, server, end, RestoredDisks(cfg), repairErr != nil))
 }

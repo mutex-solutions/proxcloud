@@ -266,8 +266,11 @@ inventory is proved, writes an allocation for every address that a server's conf
 have: the private address in a network without DHCP, the public one if the provider's public network offers it, and
 for a load balancer pair the address in the ip filter of its public NIC. The reserved addresses of a Kubernetes
 cluster come from its Argo CD Application. The VM is read once more after the write, and an address that has left it
-meanwhile is given back. An allocation of the same server and NIC that names another address and is older than an
-hour goes. The quota is not asked.
+meanwhile is given back. So is a public address that the ip filter of its card does not allow: an attach writes both, so
+such a configuration is that of an old snapshot, and the server keeps the allocation it has. Nothing is claimed for a
+server whose restore is not settled: the backup brought its address and its filter, and the settlement checks them against
+the allocations. An allocation of the same
+server and NIC that names another address and is older than an hour goes. The quota is not asked.
 
 An allocation also asks Proxmox first: an address on a VM is skipped, whoever the VM belongs to. When the list of VMs
 or the configuration of a VM on an online node cannot be read, the request is refused and nothing is allocated.

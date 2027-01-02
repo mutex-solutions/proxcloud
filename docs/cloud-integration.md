@@ -1112,6 +1112,12 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   A rollback brings the snapshot's config back. Proxmox keeps a data volume that was attached after the snapshot in
   the server's config as an unused disk: the volume is detached, keeps its row and its name, and is still billed.
   The customer can attach it again or delete it, and the operator has nothing to do on the node.
+  The network is not rolled back. Before the server starts, the portal sets its network cards, their addresses and its seed
+  CD back to what they were right before the rollback: the public address in the snapshot can be another customer's by
+  now. If Proxmox refuses that write, the answer is 409 and the server stays stopped. A server that ran is put right and started
+  by the next sync, unless its public network was attached or detached since: that change stays, and the server is only
+  started. Another VM under the same number is left alone. For one that was off, attach its public network again before the start, or detach it if it had none. The
+  same helps if the API stopped while it rolled back a server that was off.
   A volume that a snapshot names cannot leave its server, attached or detached. Attaching it to another server,
   deleting it, and deleting the server while its volumes are kept all answer 409 with the request to delete the
   snapshots first; nothing is stopped or detached before that answer.
@@ -1233,7 +1239,15 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   With several Proxmox providers a restore after lost disks needs a backup that names its provider (made by v0.17.1 or later):
   the cut-down config has no UUID that could prove an older one, so the older ones are left out of the list, stay on the
   store when the server is deleted, and are named in the log. What a killed task had already written is freed right after, and by that retry or the server's delete if
-  that fails. Such a retry skips the volume and NIC checks, and its quota check counts the server by its rows. Backups go with their
+  that fails. Such a retry skips the volume and NIC checks, and its quota check counts the server by its rows. After every
+  restore, and before the server can start, its addresses are held against the allocations. If the backup names a public
+  address that is not allocated to this server now, the portal empties the card's address filter, takes the public card off,
+  gives the default route back to the private network and writes a new seed CD for a server that has one. An address the
+  server got since the backup stays allocated to it, and the next attach of the public network uses it. A card on a bridge
+  or with an address that the platform does not give out stays. In a network without DHCP the private address is checked too:
+  if another server has it now, as can be after the portal's database was recovered, the restored server stays stopped until
+  one of the two is deleted. If the check fails, the server stays stopped and the next sync tries again; a restore that nobody
+  saw end gets the same check when it is settled. Backups go with their
   server, on delete and on project teardown, and a failure stops either: PVE lets the token delete an archive only through
   `VM.Backup` on its VM, so on a server delete they go after protection is off, the volumes have moved and a hard stop has
   worked, just before the destroy. A running restore refuses the delete, and so does a store that cannot list them, before anything changes.

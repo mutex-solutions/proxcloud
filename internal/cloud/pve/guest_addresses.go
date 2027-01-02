@@ -94,10 +94,33 @@ func (s *Service) CurrentGuestAddresses(ctx context.Context, node string, vmid i
 	return s.vmAddresses(ctx, ClusterResource{Node: node, VMID: vmid, Tags: cfg.Str("tags")}, cfg)
 }
 
-// HasGuestAddress reads the VM again and reports whether the same VM still has the address.
+// HasGuestAddress reads the VM again and reports whether the same VM still has the address. A public one counts only while
+// the card's ip filter allows it: an attach writes both, and a config that names another address is that of an old snapshot.
 func (s *Service) HasGuestAddress(ctx context.Context, a GuestAddress) (bool, error) {
 	now, err := s.CurrentGuestAddresses(ctx, a.Node, a.VMID)
-	return slices.Contains(now, a), err
+	if err != nil || !slices.Contains(now, a) {
+		return false, err
+	}
+	if a.NIC == "net0" || a.LB != "" { // a balancer's was read off the filter
+		return true, nil
+	}
+	name := "ipfilter-" + a.NIC
+	sets, err := s.C.ListVMIPSets(ctx, a.Node, a.VMID)
+	if err != nil || !slices.ContainsFunc(sets, func(set IPSet) bool { return set.Name == name }) {
+		return err == nil, err
+	}
+	entries, err := s.C.ListVMIPSetEntries(ctx, a.Node, a.VMID, name)
+	return slices.ContainsFunc(entries, func(e IPSet) bool { return e.NoMatch == 0 && strings.TrimSuffix(e.CIDR, "/32") == a.IP }), err
+}
+
+// StaticAddress is the static IPv4 address that cfg gives a NIC. IP "" = it has none, and Network "" = there is no such NIC.
+func StaticAddress(cfg VMConfig, nic string) GuestAddress {
+	a := GuestAddress{NIC: nic, Network: nicBridge(cfg.Str(nic))}
+	static, _ := ipconfigStatic(cfg.Str("ipconfig" + strings.TrimPrefix(nic, "net")))
+	if p, err := netip.ParsePrefix(static); err == nil && p.Addr().Is4() {
+		a.IP, a.Prefix = p.Addr().String(), p.Bits()
+	}
+	return a
 }
 
 // vmAddresses reads them off a VM's config: the static address of each ipconfigN. The public NIC of a load balancer
@@ -111,15 +134,13 @@ func (s *Service) vmAddresses(ctx context.Context, r ClusterResource, cfg VMConf
 	keys := nicKeys(cfg)
 	slices.Sort(keys)
 	for _, nic := range keys {
-		a := GuestAddress{Node: r.Node, VMID: r.VMID, UUID: uuid, NIC: nic, Network: nicBridge(cfg.Str(nic))}
-		ipcfg := cfg.Str("ipconfig" + nic[3:])
-		if static, _ := ipconfigStatic(ipcfg); static != "" {
-			if p, err := netip.ParsePrefix(static); err == nil && p.Addr().Is4() {
-				a.IP, a.Prefix = p.Addr().String(), p.Bits()
-				out = append(out, a)
-			}
+		a := StaticAddress(cfg, nic)
+		a.Node, a.VMID, a.UUID = r.Node, r.VMID, uuid
+		if a.IP != "" {
+			out = append(out, a)
 			continue
 		}
+		ipcfg := cfg.Str("ipconfig" + nic[3:])
 		if ipcfg != "" || lb == "" && refuseMetalPort(r.Pool, r.Tags) == nil {
 			continue
 		}

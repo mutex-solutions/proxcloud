@@ -613,7 +613,26 @@ func (h *Handler) pveDetachPublicNIC(ctx context.Context, ps *pve.Service, es *e
 			return err
 		}
 	}
+	if err := h.dropSavedNetwork(ctx, es.ID, serverID); err != nil {
+		return err
+	}
 	return h.publicIPs.releaseRows(ctx, back)
+}
+
+// dropSavedNetwork takes the network out of the record of an interrupted rollback, once an attach or a detach has changed it:
+// the sync would write the old one back, with an address that the server may have no more (pve.StartStopped). The start
+// stays on record. The caller holds the server.
+func (h *Handler) dropSavedNetwork(ctx context.Context, serviceID, serverID string) error {
+	row, err := h.cloud.FindByServiceIDAndExternalID(ctx, serviceID, serverID)
+	if err != nil || row == nil {
+		return err
+	}
+	rec, err := h.cloud.StartAgainOf(ctx, row)
+	if err != nil || rec == nil || len(rec.Cards) == 0 {
+		return err
+	}
+	rec.Cards, rec.SnapshotCards = nil, nil
+	return h.cloud.SetStartAgain(ctx, row, rec)
 }
 
 // pveAllowedPublicNetwork finds a provider's public network, nil when it does not exist or the
@@ -921,6 +940,9 @@ func (h *Handler) pvePlugPublic(ctx context.Context, ps *pve.Service, es *extern
 			}
 		}
 		return nil, false, pveVolumeErr(err)
+	}
+	if err := h.dropSavedNetwork(ctx, es.ID, cr.ExternalID); err != nil {
+		return nil, false, err
 	}
 	return finish(true)
 }

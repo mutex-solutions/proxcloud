@@ -836,8 +836,8 @@ const staleAddress = time.Hour
 // quota is asked. One that somebody else holds is answered as holder, and nothing is written. For a public address that is
 // also whoever else has it on another network of the provider (takenOnInternet), a hold too.
 //
-// still reads the owner once more, after the row is written: a detach or delete that ended meanwhile has released its
-// rows already and will not come back for this one. A server has one address per NIC, so an old row that names another
+// still reads the owner, before the row is written, and once more after it: a detach or delete that ended meanwhile has
+// released its rows already and will not come back for this one. A server has one address per NIC, so an old row that names another
 // is from before the restore and goes.
 func (r *PublicIPRepo) Claim(ctx context.Context, a PublicIP, still func(context.Context) (bool, error)) (claimed bool, holder *PublicIP, err error) {
 	a.ID = a.ServiceID + "/" + a.NetworkID + "/" + a.IP
@@ -877,6 +877,9 @@ func (r *PublicIPRepo) Claim(ctx context.Context, a PublicIP, still func(context
 	}
 	if found, holder, err := held(); err != nil || found {
 		return false, holder, err
+	}
+	if ok, err := still(ctx); err != nil || !ok {
+		return false, nil, err
 	}
 	now := time.Now().UTC()
 	a.CreatedAt = &now

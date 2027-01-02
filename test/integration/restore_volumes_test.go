@@ -34,6 +34,8 @@ type restoreSite struct {
 	ps   *pve.Service
 	ids  map[string]string // label to row id, and "101" to the server's
 	post func(path, body string) (int, string)
+	// address is the sync's check of a restored server's public address (nil = none).
+	address func(context.Context, *pve.Service, *pve.ClusterResource) error
 }
 
 func newRestoreSite(t *testing.T, vm, labels map[string]string) *restoreSite {
@@ -66,7 +68,8 @@ func (s *restoreSite) sync() {
 	services := externalservice.NewService(externalservice.NewRepo(s.repo.DB()), textcrypt.New("k"))
 	job := syncjob.New(project.NewRepo(s.repo.DB()), services, s.repo, slog.Default()).
 		WithProxmoxFactory(func(*externalservice.ExternalService) (*pve.Service, error) { return s.ps, nil }).
-		WithStoppedServers(s.f.h.StartStoppedServers)
+		WithStoppedServers(s.f.h.StartStoppedServers).
+		WithRestoredAddresses(s.address)
 	if _, _, err := job.RunWithResult(context.Background(), "svc"); err != nil {
 		s.t.Fatal(err)
 	}
@@ -280,6 +283,37 @@ func TestLostRetryAfterAFailedRestoreIsSettled(t *testing.T) {
 			s.f.takeBackup(time.Now().Add(2 * time.Second))
 			s.restore(http.StatusOK, "")
 		})
+	}
+}
+
+// The sync that settles a retry nobody saw end checks the server's public address too, and until it has the record stays,
+// which refuses every start.
+func TestLostRetryWaitsForTheAddressCheck(t *testing.T) {
+	vm, labels := disksOf("scsi0", rootDisk, "root")
+	s := newRestoreSite(t, vm, labels)
+	s.f.mu.Lock()
+	s.f.vms[101], s.f.holds, s.f.restoreLost = map[string]string{"memory": "128"}, map[string]string{}, true
+	s.f.mu.Unlock()
+	s.restore(http.StatusConflict, "does not know how the restore")
+	s.f.mu.Lock()
+	s.f.restoreLost = false
+	s.f.mu.Unlock()
+	checked, answer := 0, errors.New("no answer")
+	s.address = func(_ context.Context, _ *pve.Service, vm *pve.ClusterResource) error {
+		if checked++; vm.VMID != 101 {
+			t.Errorf("checked VM %d", vm.VMID)
+		}
+		return answer
+	}
+	for i, left := range []int{1, 0} {
+		s.sync()
+		if held, err := s.repo.ServersWithVolumeRestore(t.Context(), "svc", "p1"); err != nil || len(held) != left || checked != i+1 {
+			t.Fatalf("sync %d: %d records, want %d, %d checks, %v", i, len(held), left, checked, err)
+		}
+		if code, body := s.post("/cloud/"+s.ids["101"]+"/action", `{"action":"START"}`); left == 1 && (code != http.StatusConflict || !strings.Contains(body, "not settled")) {
+			t.Fatalf("start before the check: %d %s", code, body)
+		}
+		answer = nil
 	}
 }
 

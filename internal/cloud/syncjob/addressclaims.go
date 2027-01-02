@@ -7,6 +7,7 @@ package syncjob
 import (
 	"cmp"
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -63,7 +64,15 @@ func (j *Job) claimAddresses(ctx context.Context, ps *pve.Service, p *project.Pr
 			ip.RowID = row.ID
 		}
 		j.claim(ctx, es, ip,
-			func(ctx context.Context) (bool, error) { return ps.HasGuestAddress(ctx, a) })
+			func(ctx context.Context) (bool, error) {
+				if has, err := ps.HasGuestAddress(ctx, a); err != nil || !has {
+					return false, err
+				}
+				// An unsettled restore brought the archive's address and filter, and its settlement goes by the allocations. Asked
+				// after the config is read: the record is there before the restore begins, and ends once the addresses are right.
+				restored, err := j.cloud.ServersWithVolumeRestore(ctx, es.ID, p.ID)
+				return !slices.ContainsFunc(restored, func(r cloud.CloudResource) bool { return r.ExternalID == strconv.Itoa(a.VMID) }), err
+			})
 	}
 }
 
