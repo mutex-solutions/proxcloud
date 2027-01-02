@@ -6,16 +6,24 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/lbgw"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
@@ -757,5 +765,260 @@ func TestLBReplaceFaultNamesNoProviderAddress(t *testing.T) {
 	defer mu.Unlock()
 	if i := strings.Index(logs.String(), "load balancer: replace stopped"); i < 0 || !strings.Contains(logs.String()[i:], "127.0.0.1") {
 		t.Fatalf("the log lacks the error:\n%s", logs.String())
+	}
+}
+
+// restoredScript runs a script of deploy/scripts as an operator does on a restored portal database, with psql's variables
+// filled in, and answers how many rows its last statement printed.
+func restoredScript(t *testing.T, db *pgdoc.DB, name string, vars ...string) int {
+	t.Helper()
+	return len(restoredColumn(t, db, name, 0, vars...))
+}
+
+// restoredColumn is restoredScript, and answers one column of these rows.
+func restoredColumn(t *testing.T, db *pgdoc.DB, name string, column int, vars ...string) (values []string) {
+	t.Helper()
+	raw, err := os.ReadFile("../../../deploy/scripts/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql := string(raw)
+	for i := 0; i < len(vars); i += 2 {
+		sql = strings.ReplaceAll(sql, ":'"+vars[i]+"'", "'"+vars[i+1]+"'")
+	}
+	conn, err := db.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	results, err := conn.Conn().PgConn().Exec(t.Context(), sql).ReadAll()
+	if err != nil {
+		t.Fatal(name, err)
+	}
+	for _, row := range results[len(results)-1].Rows {
+		values = append(values, string(row[column]))
+	}
+	return values
+}
+
+// releaseRestored ends the hold of one balancer with the statement of docs/portal-database-backup.md.
+func releaseRestored(t *testing.T, db *pgdoc.DB, lb string) {
+	t.Helper()
+	if _, err := db.Pool.Exec(t.Context(), `DELETE FROM "shedLock" WHERE doc->>'lockedBy' = 'restored-dump' AND doc->>'balancer' = $1`, lb); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A restored database has the two appliances of before a replace: one number is free now, and the other is the new VM's, which
+// has another address. On hold, the pass changes nothing. Once the record has the two that run, the pair serves with them, and
+// no VM was removed or built.
+func TestLBPairOfARestoredDump(t *testing.T) {
+	defer func(d time.Duration) { lbLockWait = d }(lbLockWait)
+	s := newLBBuildSite(t, 4, "net-1")
+	ext := s.personLB(true)
+	now := s.personLBUntil("the create", nil, pairActive).Appliances
+	old := slices.Clone(now)
+	old[0].ServerID, old[0].PrivateIP, old[1].PrivateIP = "901", "10.0.0.251", "10.0.0.250"
+	clones := s.f.clones
+	s.rewrite(func(lb *loadBalancer) { lb.Appliances = slices.Clone(old) })
+	same := func(what string) {
+		t.Helper()
+		vms := s.f.built()
+		if _, a := vms[now[0].ServerID]; !a || len(vms) != 2 || s.f.clones != clones {
+			t.Fatalf("%s: VMs %+v, %d clones, want %s and %s", what, vms, s.f.clones-clones, now[0].ServerID, now[1].ServerID)
+		}
+	}
+	name := func(old, new lbAppliance) int {
+		return restoredScript(t, s.db, "name-load-balancer-vm.sql", "lb", ext, "old", old.ServerID, "new", new.ServerID, "node", new.Node, "ip", new.PrivateIP)
+	}
+	if n := name(old[0], now[0]); n != 0 {
+		t.Fatal("the record was changed while its balancer is not on hold")
+	}
+	if n := restoredScript(t, s.db, "hold-load-balancers-of-restored-dump.sql"); n != 2 { // and the cluster without a balancer
+		t.Fatalf("%d balancers on hold, want 2", n)
+	}
+	lbLockWait = 10 * time.Millisecond
+	s.pass()
+	same("a pass over a balancer on hold")
+	if lb, err := lbOfRow(s.personRow()); err != nil || lb.Appliances[0].ServerID != "901" || lb.Appliances[0].State != lbAppUp {
+		t.Fatalf("the row of a balancer on hold changed: %+v %v", lb, err)
+	}
+	if n := name(lbAppliance{}, now[0]); n != 0 {
+		t.Fatal("the record names three VMs")
+	}
+	if name(old[0], now[0]) != 1 || name(now[1], now[1]) != 1 {
+		t.Fatal("the record was not changed")
+	}
+	releaseRestored(t, s.db, ext)
+	lbLockWait = 30 * time.Second
+	lb := s.personLBUntil("the pair that runs", s.pass, pairActive)
+	for i, a := range lb.Appliances {
+		if a.ServerID != now[i].ServerID || a.PrivateIP != now[i].PrivateIP || a.HAProxyHash == "" {
+			t.Fatalf("the pair %+v, want %+v", lb.Appliances, now)
+		}
+	}
+	same("the pass after the release")
+}
+
+// A pass never takes the pair that serves for what a build left when the record names appliances that are gone.
+func TestLBPairKeepsAppliancesWhileItsOwnAreGone(t *testing.T) {
+	s := newLBBuildSite(t, 4, "net-1")
+	s.personLB(true)
+	serves := s.personLBUntil("the create", nil, pairActive).Appliances
+	s.rewrite(func(lb *loadBalancer) { lb.Appliances[0].ServerID, lb.Appliances[1].ServerID = "901", "902" })
+	s.pass()
+	if lb, err := lbOfRow(s.personRow()); err != nil || len(s.f.built()) != 2 || lb.Appliances[0].State != lbAppGone {
+		t.Fatalf("VMs %+v, want %+v; the row has %+v, %v", s.f.built(), serves, lb, err)
+	}
+}
+
+// A dump of while a cluster's pair was built: on hold, neither the sync nor the cluster's controller builds an appliance,
+// removes one or takes an address. What the controller sends is stored, and is what the pair gets after the release.
+func TestLBClusterPairOfARestoredDump(t *testing.T) {
+	ctx := t.Context()
+	s := newLBBuildSite(t, 4, "net-1")
+	s.until("the pair", []string{"web"}, func(ans []lbgw.ServiceStatus) bool { return lbAllReady(ans) && len(s.row().Appliances) == 2 })
+	s.quiet()
+	es, _ := s.site()
+	second := s.row().Appliances[1]
+	if _, err := s.h.lbEdit(ctx, es, s.ext, func(lb *loadBalancer) { lbTakeOut(lb, second.ServerID) }); err != nil {
+		t.Fatal(err)
+	}
+	clones := s.f.clones
+	addresses := func() int {
+		t.Helper()
+		rows, err := s.h.publicIPs.find(ctx, pgdoc.M{"serviceId": "svc"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(rows)
+	}
+	held := addresses()
+	if n := restoredScript(t, s.db, "hold-load-balancers-of-restored-dump.sql"); n != 1 {
+		t.Fatalf("%d balancers on hold, want 1", n)
+	}
+	s.put("web", "new")
+	s.h.lbClusterConverge(ctx, "c1", true)
+	time.Sleep(time.Second) // the pass the controller's call may have started
+	if lb := s.row(); len(lb.Appliances) != 1 || len(lb.Cluster.Services) != 1 || len(s.f.built()) != 2 || s.f.clones != clones || addresses() != held {
+		t.Fatalf("on hold: %+v, Services %+v, VMs %+v, %d addresses of %d", lb.Appliances, lb.Cluster.Services, s.f.built(), addresses(), held)
+	}
+	if n := restoredScript(t, s.db, "name-load-balancer-vm.sql", "lb", s.ext, "old", "", "new", second.ServerID, "node", second.Node, "ip", second.PrivateIP); n != 1 {
+		t.Fatal("the record was not changed")
+	}
+	releaseRestored(t, s.db, s.ext)
+	s.h.lbClusterConverge(ctx, "c1", true)
+	s.until("the state of the controller", []string{"web", "new"}, lbAllReady)
+	if lb := s.row(); len(lb.Appliances) != 2 || len(s.f.built()) != 2 || s.f.clones != clones || addresses() != held+1 {
+		t.Fatalf("after the release: %+v, VMs %+v, %d addresses, want %d", lb.Appliances, s.f.built(), addresses(), held+1)
+	}
+}
+
+// On the chart's database an operator runs the script as the superuser, and a site that never had a managed cluster has no
+// table of their credentials yet. What the script creates has to be the portal's.
+func TestHoldScriptLeavesThePortalItsTables(t *testing.T) {
+	ctx := t.Context()
+	super, _ := serverJobDB(ctx, t, nil)
+	for _, q := range []string{`CREATE ROLE "the-portal" LOGIN PASSWORD 'p'`, `CREATE DATABASE portal OWNER "the-portal"`} {
+		if _, err := super.Pool.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	as := func(name string) *pgdoc.DB {
+		t.Helper()
+		u, err := url.Parse(super.Pool.Config().ConnString())
+		if err != nil {
+			t.Fatal(err)
+		}
+		u.User, u.Path = url.UserPassword(name, "p"), "/portal"
+		db, err := pgdoc.Connect(ctx, u.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close(context.Background()) })
+		return db
+	}
+	portal := as("the-portal")
+	if err := cloud.NewRepo(portal).Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	restoredScript(t, as("u"), "hold-load-balancers-of-restored-dump.sql")
+	if _, _, err := lbgw.NewStore(portal).MintCredential(ctx, lbgw.Credential{ID: "c1", ProjectID: "p1", ComputeServiceID: "svc", KubernetesServiceID: "k8s", NetworkID: "net-1", Vnet: "v1"}); err != nil {
+		t.Errorf("the credential of a cluster: %v", err)
+	}
+	if _, release, ok, err := lock.New(portal).HoldWork(ctx, "lb-x", time.Minute, 0); err != nil || !ok {
+		t.Errorf("a lock of the portal: %t %v", ok, err)
+	} else {
+		release()
+	}
+}
+
+// A create that was open in the backup is a job of its own. The script names it, and on hold the job builds nothing and takes
+// no address.
+func TestTenantLBCreateOfARestoredDumpOnHold(t *testing.T) {
+	ctx := t.Context()
+	s := newLBBuildSite(t, 4, "net-1")
+	worker := tenantLBRunner(t, s)
+	row, _ := tenantLBAccepted(t, s, true)
+	if kinds := restoredColumn(t, s.db, "hold-load-balancers-of-restored-dump.sql", 3); !slices.Contains(kinds, "being built") {
+		t.Fatalf("the script says %q about the balancer", kinds)
+	}
+	before, err := s.h.publicIPs.find(ctx, pgdoc.M{"serviceId": "svc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := worker.Jobs.ClaimKinds(ctx, time.Minute, []string{durablejobs.LoadBalancerCreate})
+	if err != nil || j == nil {
+		t.Fatalf("claim: %+v %v", j, err)
+	}
+	if err := s.h.runLBCreate(ctx, worker.Jobs, j); err != nil {
+		t.Fatal(err)
+	}
+	ips, err := s.h.publicIPs.find(ctx, pgdoc.M{"serviceId": "svc"})
+	if err != nil || len(ips) != len(before) || s.f.clones != 0 {
+		t.Fatalf("on hold: %d clones, %d addresses of %d, %v", s.f.clones, len(ips), len(before), err)
+	}
+	if lb, err := lbOfRow(s.personRow()); err != nil || s.personRow().ID != row.ID || lb.CreateJob == "" {
+		t.Fatalf("the row of a balancer on hold changed: %+v %v", lb, err)
+	}
+}
+
+// The query of the chart README goes through every provider, also past one whose list of public networks is null.
+func TestPublicNetworksQueryOfTheWayBack(t *testing.T) {
+	ctx := t.Context()
+	db, _ := serverJobDB(ctx, t, nil)
+	for id, networks := range map[string]any{
+		"a-null": nil,
+		"b": []any{
+			pgdoc.M{"id": "vmbr1", "cidr": "203.0.113.0/24", "exclude": []any{"203.0.113.7"}},
+			pgdoc.M{"id": "vmbr2", "cidr": "203.0.113.0/25", "exclude": nil},
+			pgdoc.M{"id": "vmbr3", "cidr": "198.51.100.0/24"}, pgdoc.M{"id": "vmbr4"},
+		},
+	} {
+		if _, err := db.C("externalService").InsertOne(ctx, pgdoc.M{"_id": id, "name": id, "config": pgdoc.M{"network": pgdoc.M{"publicNetworks": networks}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readme, err := os.ReadFile("../../../deploy/charts/proxcloud/README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, query, _ := strings.Cut(string(readme), "public_networks() {")
+	_, query, _ = strings.Cut(query, "<<'SQL'\n")
+	query, _, found := strings.Cut(query, "   SQL\n")
+	if !found {
+		t.Fatal("the README has no public_networks query")
+	}
+	rows, err := db.Pool.Query(ctx, strings.ReplaceAll(query, ":'ips'", "'203.0.113.7'"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (string, error) {
+		v, err := r.Values()
+		return fmt.Sprint(v), err
+	})
+	want := []string{"[203.0.113.7 b b vmbr1 203.0.113.0/24 true]", "[203.0.113.7 b b vmbr2 203.0.113.0/25 false]"}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("got %q, %v, want %q", got, err, want)
 	}
 }

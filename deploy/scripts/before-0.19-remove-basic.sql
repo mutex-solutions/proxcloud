@@ -1,4 +1,6 @@
--- Stop all API replicas before running this script on the portal database.
+-- Not a way back to 0.19.1 by itself: that version does not start on a database that 0.20 has used. First restore the dump
+-- from before the upgrade ("Going back from 0.20.0" in deploy/charts/proxcloud/README.md). If access grants were ever
+-- enabled, then run this on the restored database, while all API replicas are stopped.
 BEGIN;
 
 DO $cleanup$

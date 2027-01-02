@@ -333,6 +333,60 @@ func TestProofComparesItsForeignEvidence(t *testing.T) {
 	}
 }
 
+// A project that came back with an older database has no pool any more. Its rows go on the free VM number, never on the
+// missing pool alone, and only an answer that names this pool says that it is missing.
+func TestProofWithoutThePool(t *testing.T) {
+	const missing = `{"errors":{"poolid":"pool 'pc-p1' does not exist"}}`
+	old := cloud.CloudResource{ProjectID: "p1", Type: cloud.TypeServer, ExternalID: "101", Data: map[string]any{vmUUIDKey: "00000000-0000-4000-8000-000000000101"}}
+	listed := func(pool string) []ClusterResource {
+		return []ClusterResource{{Type: "qemu", VMID: 101, Node: "n1", Pool: pool, Name: "a", Status: "running"}}
+	}
+	same := map[int]VMConfig{101: {"name": "a", "smbios1": "uuid=00000000-0000-4000-8000-000000000101"}}
+	for name, tt := range map[string]struct {
+		status       int
+		answer       string
+		page         []ClusterResource
+		held         bool
+		read, proved bool
+	}{
+		"gone with its VMs":              {status: 500, answer: missing, read: true, proved: true},
+		"as a parameter error":           {status: 400, answer: missing, read: true, proved: true},
+		"a hidden guest has the number":  {status: 500, answer: missing, held: true, read: true},
+		"the VM is in another pool":      {status: 500, answer: missing, page: listed("pc-p2"), read: true},
+		"a VM still names the pool":      {status: 500, answer: missing, page: listed("pc-p1")},
+		"forbidden":                      {status: 403, answer: missing},
+		"a bare 404":                     {status: 404, answer: `{"data":null}`},
+		"another pool is missing":        {status: 500, answer: `{"errors":{"poolid":"pool 'pc-p11' does not exist"}}`},
+		"something else does not exist":  {status: 500, answer: `{"errors":{"poolid":"user 'x@pve' does not exist"}}`},
+		"the pool's list cannot be read": {status: 500, answer: `{"data":null}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			routes := maps.Clone(wholeClusterRoutes)
+			routes["GET /api2/json/pools/pc-p1"] = func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.answer))
+			}
+			if tt.held {
+				routes["GET /api2/json/cluster/nextid"] = func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = fmt.Fprintf(w, `{"data":null,"errors":{"vmid":"VM %s already exists"}}`, r.URL.Query().Get("vmid"))
+				}
+			}
+			s, _ := fakeVMInventoryService(t, append([]ClusterResource{}, tt.page...), maps.Clone(same), routes)
+			inv, err := s.readVMInventory(t.Context(), "p1", cloud.TypeServer, nil, false)
+			if (err == nil) != tt.read {
+				t.Fatalf("read: %v", err)
+			}
+			if err != nil {
+				return
+			}
+			if err := inv.verify(t.Context(), cloud.TypeServer, []cloud.CloudResource{old}, nil); (err == nil) != tt.proved {
+				t.Fatalf("retirement: %v", err)
+			}
+		})
+	}
+}
+
 // Under a backup's lock the sampler proves which disks went with their VM: the full sync, which retires them otherwise,
 // reads no project with a locked VM. A disk of a VM that is there, one whose VM is not known and one that is being moved
 // or belongs to a tenant cluster stay, and nothing goes when the VM's number is held by a guest the token cannot see.

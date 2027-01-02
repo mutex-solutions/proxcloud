@@ -154,6 +154,12 @@ ACTIVE in the project and counted against its quota (lab finding F60). That
 proof is kept for the address release below only, where another guest's NIC
 matters, and there it still never passes on the documented grants.
 
+A project pool that does not exist counts as a pool without members, if Proxmox names that very pool as missing. This is the
+case after a [restore of an older database](portal-database-backup.md#what-was-deleted-after-the-backup) for a project that was
+deleted since. The missing pool proves nothing by itself: each row still needs the free VMID or the other UUID. Any
+other failed read of the pool, such as a `403` or a bare `404`, keeps the rows. The same goes for a cluster that was built anew: its
+VMIDs are free and its pools are missing, so keep the portal's job scheduler off until the VMs are back.
+
 A held VMID keeps the row, and the warning says which:
 
 - `VM exists outside the expected pool`: the token sees the guest in another

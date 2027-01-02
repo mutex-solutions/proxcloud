@@ -1194,12 +1194,14 @@ func TestDeleteBackups(t *testing.T) {
 		status int
 		fails  bool
 	}{
-		"no data":     {`{"data":null}`, 200, true},
-		"no members":  {`{"data":{"poolid":"tp-p1"}}`, 200, true},
-		"null":        {`{"data":{"poolid":"tp-p1","members":null}}`, 200, true},
-		"empty":       {`{"data":{"poolid":"tp-p1","members":[]}}`, 200, false},
-		"no pool":     {`{"errors":{"poolid":"pool 'tp-p1' does not exist"}}`, 500, false},
-		"other error": {`{"errors":{"poolid":"got timeout"}}`, 500, true},
+		"no data":      {`{"data":null}`, 200, true},
+		"no members":   {`{"data":{"poolid":"tp-p1"}}`, 200, true},
+		"null":         {`{"data":{"poolid":"tp-p1","members":null}}`, 200, true},
+		"empty":        {`{"data":{"poolid":"tp-p1","members":[]}}`, 200, false},
+		"no pool":      {`{"errors":{"poolid":"pool 'tp-p1' does not exist"}}`, 500, false},
+		"no pool, 400": {`{"errors":{"poolid":"pool 'tp-p1' does not exist"}}`, 400, false},
+		"another pool": {`{"errors":{"poolid":"pool 'tp-p2' does not exist"}}`, 400, true},
+		"other error":  {`{"errors":{"poolid":"got timeout"}}`, 500, true},
 	} {
 		b = newBackupCluster(t)
 		b.requestHook = func(w http.ResponseWriter, r *http.Request) bool {

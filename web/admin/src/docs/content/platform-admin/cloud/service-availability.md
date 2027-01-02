@@ -29,7 +29,7 @@ This separate Proxmox offer is off by default. Use **New resources > HTTP routin
 
 Closing does not change live traffic or stop ordinary load balancer orders. Customers can remove individual rules without changing the remaining rules or their order, and can remove cookie sessions. New rules, edits, reordering and new or changed cookie sessions are refused. Public HTTP routing is not access control. For managed Kubernetes, use [Gateway API HTTPRoutes](https://github.com/mutex-solutions/proxcloud/blob/main/docs/managed-k8s-gateway-api.md#several-hosts-and-paths-on-one-public-port); this switch does not affect cluster load balancers.
 
-To roll back, close the offer, pause unrelated edits and move traffic or make the default pools safe. Remove rules and cookie sessions on the new version and verify that both appliances of each pair and every single have applied the reduced configuration. Drain writers before downgrading; never downgrade with active HTTP policy.
+To roll back, close the offer, pause unrelated edits and move traffic or make the default pools safe. Remove rules and cookie sessions on the new version and verify that both appliances of each pair and every single have applied the reduced configuration. Never go back with active HTTP policy. An older version starts only on the dump of the portal database from before the upgrade: see [Going back from 0.20.0](https://github.com/mutex-solutions/proxcloud/blob/main/deploy/charts/proxcloud/README.md#going-back-from-0200).
 
 ## Disable a provider
 

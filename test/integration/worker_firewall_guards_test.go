@@ -44,6 +44,7 @@ type wfwRig struct {
 	vms    string   // the qemu rows of /cluster/resources
 	hidden string   // qemu rows that are there and that the token does not see
 	writes []string // every call that is not a GET
+	noPool string   // the body of the 400 that the project's pool answers, "" = the pool is there
 	// answer, when set, is asked first about each GET (path and query), with mu held. An empty body is an error.
 	answer func(read string) (body string, ok bool)
 }
@@ -82,6 +83,9 @@ func newWFWRig(t *testing.T) *wfwRig {
 			fmt.Fprintf(w, `{"data":%q}`, id)
 		case path == "/cluster/resources":
 			fmt.Fprintf(w, `{"data":[%s]}`, g.vms)
+		case path == "/pools/pc-p1" && g.noPool != "":
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, g.noPool)
 		case path == "/pools/pc-p1":
 			fmt.Fprintf(w, `{"data":{"poolid":"pc-p1","members":[%s]}}`, g.vms)
 		case path == "/cluster/firewall/groups":

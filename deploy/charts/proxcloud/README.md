@@ -549,15 +549,41 @@ seed Jobs preserve existing records. Restart port-forwards after pod replacement
 ### Going back from 0.20.0
 
 These commands are for the chart's own CloudNativePG database, with the release `proxcloud` in the namespace
-`proxcloud`. With an external or bundled Bitnami database, use its own backup and restore. Before the upgrade,
-dump the database and read the whole file back. Keep it private and off the cluster: it holds what the portal
-holds.
+`proxcloud`. With an external or bundled Bitnami database, use its own backup and restore.
+
+**Before the upgrade**, close the portal's address to everybody but the operators, start no migration, and wait until no server create, import,
+migration or load balancer build is open (the consoles show such a load balancer as being built). One that is open in the dump would run a second time after the restore, as soon as the old API starts and also with the
+jobs off, and take an address that somebody else has by then. This has to show no row:
 
 ```sh
 pg=$(kubectl -n proxcloud get cluster.postgresql.cnpg.io proxcloud-pg -o jsonpath='{.status.currentPrimary}')
+open_creates() {
+  kubectl -n proxcloud exec -i "$pg" -c postgres -- psql -d proxcloud <<'SQL'
+SELECT kind, key, state, next_at FROM durable_job WHERE state IN ('pending', 'running')
+   AND kind IN ('pve.server.create/v1', 'pve.server.import/v1', 'pve.migration/v1');
+SQL
+}
+open_creates
+```
+
+Then dump the database and read the whole file back, and upgrade before you let customers in again. Keep the dump private and off the
+cluster: it holds what the portal holds.
+
+```sh
 (umask 077; kubectl -n proxcloud exec "$pg" -c postgres -- pg_dump -Fc -d proxcloud > portal-before-0.20.dump)
 kubectl -n proxcloud exec -i "$pg" -c postgres -- pg_restore -f /dev/null < portal-before-0.20.dump && echo readable
 ```
+
+**While 0.20.0 still runs**, keep customers out and finish what an older version cannot. Skip what your site never used:
+
+- drain [connected networks](../../../docs/cloud-integration.md#going-back-to-an-older-version) at every location;
+- let [coding tasks](../../../docs/coding-tasks.md#going-back-to-an-older-version) and
+  [Buildpacks builds](../../../docs/github-app-registration.md#before-you-go-back-to-a-portal-version-without-buildpacks) end;
+- prepare [mail apps](../../../docs/cloud-integration.md#going-back-to-an-older-portal),
+  [load balancer HTTP rules](../../../docs/cloud-integration.md#close-the-offer-or-roll-back) and
+  [new Proxmox servers](../../../docs/metal-hosts.md#before-you-go-back-to-an-older-version).
+
+None of these replaces the dump. Without a dump from before the upgrade there is no way back.
 
 Before stopping the API, render the previous chart in upgrade mode with the values saved before the upgrade,
 plus the reviewed `migration-values.yaml` from the forward upgrade. Use the same files and job switches when
@@ -581,21 +607,57 @@ volumes and other resources stay on Proxmox. Dump it first under another name if
 `api.jobs.schedulerEnabled: false` and `api.jobs.maintenanceEnabled: false`, keep customers out, and run the first
 services sync by hand before you turn the jobs on and let them in:
 [after a restore of an older database](../../../docs/portal-database-backup.md#after-a-restore-of-an-older-database)
-says what it brings back and what it cannot. A release before 0.20.0 does not claim the addresses of the servers it
-finds, and can give one of them to another customer: before you let customers in, compare the public addresses in
-Proxmox with those the portal lists.
+says what it brings back and what it cannot. That sync comes after the steps for
+[addresses](#addresses-after-going-back).
+
+The sync of 0.19.1 also keeps the servers of a project that was deleted after the dump, and the portal charges for them. Its
+log then says `pool 'pc-<project id>' does not exist`. Make sure that the project was deleted, create the empty pool as root on a
+Proxmox node with `pvesh create /pools --poolid pc-<project id>`, and run the sync again before you turn the jobs on. Then
+[delete the project again](../../../docs/portal-database-backup.md#what-was-deleted-after-the-backup).
 
 If customers have [gateway servers](../../../docs/cloud-integration.md#networks-with-the-customers-own-gateway),
 keep the node rules in place. Do not attach or detach their public addresses on v0.19.1. That version can
 restrict forwarding on the private card. After returning to v0.20, stop and start each affected gateway
 through the portal to restore its filter.
 
+Define `open_creates` from the top of this section again if this is another shell. Then stop the API, save the address table and restore:
+
 ```sh
+addresses() {
+  kubectl -n proxcloud exec -i "$pg" -c postgres -- psql -d proxcloud -At -F ' ' <<'SQL'
+SELECT doc->>'serviceId', doc->>'networkId', doc->>'ip', doc->>'projectId', doc->>'serverId', doc->>'nic'
+  FROM "pvePublicIp" ORDER BY 1, 2, 3;
+SQL
+}
 kubectl -n proxcloud scale deploy/proxcloud-api --replicas=0
 kubectl -n proxcloud wait --for=delete pod -l app.kubernetes.io/component=api --timeout=20m
 pg=$(kubectl -n proxcloud get cluster.postgresql.cnpg.io proxcloud-pg -o jsonpath='{.status.currentPrimary}')
+addresses > addresses-0.20.txt             # of 0.20.0: look that it is not empty before you go on
 kubectl -n proxcloud exec -i "$pg" -c postgres -- \
   pg_restore --clean --if-exists --create --exit-on-error -d postgres < portal-before-0.20.dump
+open_creates                               # of the dump: has to show no row
+addresses | diff addresses-0.20.txt -      # see "Addresses after going back"
+```
+
+**If `open_creates` shows a row, do not start the old API yet**, on any replica. Look in Proxmox
+whether the server was made after the dump, then stop these creates in the restored database:
+
+```sh
+kubectl -n proxcloud exec -i "$pg" -c postgres -- psql -d proxcloud -v ON_ERROR_STOP=1 < deploy/scripts/stop-creates-of-restored-dump.sql
+```
+
+The old API then ends their jobs and makes nothing. The sync lists the servers that were made. An entry that still says it is being built leaves the
+list after a day. A half-copied import can be left in the pool `proxcloud-migration`: remove it in Proxmox once you know that nobody needs it.
+
+**Still before the old API starts, put the load balancers on hold and compare their VMs**:
+[load balancers after a restore](../../../docs/portal-database-backup.md#load-balancers-after-a-restore). Both job switches
+off and a closed portal address do not stop them. The gateway for customers' clusters listens as soon as the API runs, their controllers
+call it every 30 seconds, and 0.19.1 would then give a Service an address that another VM has. Its first sync would remove the VMs of a pair that were
+replaced after the dump, and build a missing one with a private address that is in use. On hold, none of this happens.
+
+Start the old version:
+
+```sh
 helm upgrade proxcloud "$previous_chart" -n proxcloud \
   -f "$previous_values" -f migration-values.yaml \
   --set api.jobs.schedulerEnabled=false --set api.jobs.maintenanceEnabled=false
@@ -616,6 +678,53 @@ If portal backups are enabled, do not go back to the published chart 0.19.1, whi
 is recorded, do not go back to a release before 0.20.0: a database restore alone does not roll Vault back
 ([Vault recovery](../../../docs/vault-continuity.md#starting-a-recovery-case)). This procedure was not run
 against a live portal.
+
+#### Addresses after going back
+
+**A release before 0.20.0 gives addresses out twice after a restore**, private ones as well as public ones. It gives out the lowest
+address that its own table calls free, and does not look at Proxmox. The table of the dump is wrong in two ways: an address taken
+after the dump is missing, and one that changed hands since still belongs to its old project or VM. The second kind looks right until the
+old project is deleted again: that frees the address while another customer's VM has it.
+
+So no server, load balancer, cluster or public address may be made from the first start of the old version until the last comparison below
+is clean. The balancers of customers' clusters take addresses by themselves: they stay
+[on hold](../../../docs/portal-database-backup.md#clusters-on-hold) until then. Save the table of 0.20.0 once its API has stopped, and compare it with the restored one before the old API starts.
+
+`addresses` in the commands above does both. Its columns are provider, network, address, project, VM number and network card. In place of a number, `lb:` stands for the public address of a
+load balancer pair, `k8s:` for the addresses of a Kubernetes cluster, and the card `mail-hold` or `dns-hold` for an address that nobody may get yet.
+
+1. Check `addresses-0.20.txt` against Proxmox: the `ip=` of `ipconfig0` is the address of `net0`, that of `ipconfig1` of `net1` and so on, for
+   every VM, load balancer VMs included. The VM's pool has to be that of the project (`pc-<project id>`), and the card's bridge the network. The shared
+   public address of a load balancer pair is in the ip filter of its public card. Add what is missing. If you no longer have the database of 0.20.0, make the whole list from Proxmox.
+2. Every line with `<` is an address that the restored portal does not know, or gives to the wrong project, VM or card. An address with a `<` and a `>`
+   line is such a wrong owner: **do not take it for reserved.** Note all `<` addresses.
+3. Start the old API and, before the first sync, add each noted public address, held ones too, to `exclude` of **every** public network of every provider whose
+   range it is in, and not only of the network in its line. 0.19.1 looks at one network at a time: if the range was moved to another bridge or provider after the dump, the
+   restored settings still give the address out on the old one. Add each address by itself: `exclude` takes no ranges, and the portal ignores one there. This lists the networks, and has to show `t` in the last column of every row once you have saved them:
+
+   ```sh
+   public_networks() {  # the noted addresses, one on each line
+     kubectl -n proxcloud exec -i "$pg" -c postgres -- psql -d proxcloud -v ON_ERROR_STOP=1 -v ips="$(paste -sd, "$1")" <<'SQL'
+   SELECT ip, s.id AS provider, s.doc->>'name' AS name, n->>'id' AS network, n->>'cidr' AS cidr, coalesce(n->'exclude', '[]') ? ip AS excluded
+     FROM "externalService" s, string_to_table(:'ips', ',') ip,
+          jsonb_array_elements(CASE jsonb_typeof(s.doc#>'{config,network,publicNetworks}') WHEN 'array' THEN s.doc#>'{config,network,publicNetworks}' END) n
+    WHERE n->>'cidr' <> '' AND ip::inet <<= (n->>'cidr')::inet ORDER BY 1, 2, 4;
+   SQL
+   }
+   public_networks noted-public.txt
+   ```
+
+4. 0.19.1 has no such setting for a private address. Keep the customer of that network out until the VM is replaced or removed, or upgrade
+   to 0.20.0 again, whose sync reserves the addresses it finds.
+5. After the sync, and again after the last project from after the dump [is deleted](../../../docs/portal-database-backup.md#what-was-deleted-after-the-backup),
+   repeat the comparison. Each `<` line has to be excluded or dealt with as in step 4. Then end the
+   [hold of the clusters' load balancers](../../../docs/portal-database-backup.md#clusters-on-hold), sync, and compare a last time. Only then let customers in.
+
+If two VMs have the same address already, change one of them first. Take an address out of `exclude` only when its VM is gone or the portal
+lists it under the right project, VM and card. For a held address, see [mail apps](../../../docs/cloud-integration.md#going-back-to-an-older-portal) and
+[reverse names](../../../docs/cloud-integration.md#reverse-names-of-released-addresses).
+
+#### Databases after going back
 
 The restore does not change the databases on the database cluster. After going back to 0.19.1:
 

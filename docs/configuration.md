@@ -594,7 +594,7 @@ In the operator console, open **System → Configuration → Access management**
 
 #### Going back to 0.19
 
-Stop **every API replica** and restore the portal database backup from before the upgrade. The 0.19 API cannot start on the 0.20 database. Follow the [Helm or installer](../deploy/charts/proxcloud/README.md#going-back-from-0200) or [Compose](../deploy/compose/README.md#upgrade) procedure.
+Stop **every API replica** and restore the portal database backup from before the upgrade. The 0.19 API cannot start on the 0.20 database. Follow the [Helm or installer](../deploy/charts/proxcloud/README.md#going-back-from-0200) or [Compose](../deploy/compose/README.md#upgrade) procedure. Grants, groups, workload rules and memberships made since that backup are gone, and so are all other changes since.
 
 If access grants were ever enabled, keep a copy of [`deploy/scripts/before-0.19-remove-basic.sql`](../deploy/scripts/before-0.19-remove-basic.sql) from 0.20. Run it on the **restored** database with `psql -v ON_ERROR_STOP=1 -f deploy/scripts/before-0.19-remove-basic.sql` before starting any old API replica. Do not skip this check: 0.19 would show any remaining `Basic` members the billing profile and include them in new projects that do not name members.
 

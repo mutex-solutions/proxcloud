@@ -22,5 +22,7 @@
 
 - The upgrade changes nothing for your customers. Switch access grants or workload identity on only after every API replica
   runs 0.20.
-- Before going back to 0.19, run `deploy/scripts/before-0.19-remove-basic.sql` if access grants were ever on
-  ([steps](../configuration.md#access-management)).
+- Going back to 0.19 needs the dump of the portal database from before the upgrade
+  ([steps](https://github.com/mutex-solutions/proxcloud/blob/main/deploy/charts/proxcloud/README.md#going-back-from-0200)).
+  Grants, groups and `Basic` memberships made since are not in it.
+  If access grants were ever on, also run `deploy/scripts/before-0.19-remove-basic.sql` on the restored database.

@@ -44,7 +44,7 @@ func (c *Client) ListPools(ctx context.Context) ([]PoolInfo, error) {
 func (c *Client) GetPool(ctx context.Context, poolID string) (*PoolInfo, error) {
 	var out PoolInfo
 	if err := c.get(ctx, "/pools/"+url.PathEscape(poolID), nil, &out); err != nil {
-		if IsNotFound(err) {
+		if IsNotFound(err) || poolMissing(poolID, err) {
 			return nil, nil
 		}
 		return nil, err

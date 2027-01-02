@@ -639,7 +639,13 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 	lbLeftUnseen(ctx, ps, vms, lb)
 	pool := ps.PoolFor(proj.ID)
 	if lb.CreateJob == "" && slices.ContainsFunc(lbLeft(vms, pool, lb), func(id string) bool { return !vms[id].NodeDown }) {
-		if len(lb.Appliances) >= 2 {
+		if slices.ContainsFunc(lb.Appliances, func(a lbAppliance) bool {
+			vm, listed := vms[a.ServerID]
+			return !listed || vm.Pool != pool || (!vm.NodeDown && pve.LBOfTags(vm.Tags) != lb.ID)
+		}) && len(lb.Appliances) >= 2 {
+			// A portal database restored from before a replace names the old appliances, and the others are the pair that serves.
+			slog.Warn("load balancer: keep the appliances its balancer does not name, since one that it names is gone", "project", proj.ID, "lb", lb.ID)
+		} else if len(lb.Appliances) >= 2 {
 			defer func() { // after the appliances that serve
 				if err := h.lbSweepLeft(ctx, es, proj, ps, cr.ExternalID); err != nil {
 					slog.Warn("load balancer: remove what a build left", "project", proj.ID, "lb", lb.ID, "err", lb.applianceErr(err))

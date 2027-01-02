@@ -242,15 +242,24 @@ func TestCreatePoolIdempotent(t *testing.T) {
 }
 
 func TestGetPoolAbsentIsNil(t *testing.T) {
+	status, missing := 0, ""
 	_, c := fakePVE(t, map[string]func(http.ResponseWriter, *http.Request){
 		"GET /api2/json/pools/tp-gone": func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(500)
-			fmt.Fprint(w, `{"errors":{"poolid":"pool 'tp-gone' does not exist"}}`)
+			w.WriteHeader(status)
+			fmt.Fprintf(w, `{"errors":{"poolid":%q}}`, missing)
 		},
 	})
-	p, err := c.GetPool(context.Background(), "tp-gone")
-	if err != nil || p != nil {
-		t.Fatalf("p=%v err=%v", p, err)
+	for _, status = range []int{400, 500} {
+		missing = "pool 'tp-gone' does not exist"
+		if p, err := c.GetPool(context.Background(), "tp-gone"); err != nil || p != nil {
+			t.Fatalf("%d: p=%v err=%v", status, p, err)
+		}
+	}
+	status = 400
+	for _, missing = range []string{"pool 'tp-other' does not exist", "invalid format"} {
+		if p, err := c.GetPool(context.Background(), "tp-gone"); err == nil {
+			t.Fatalf("%s: p=%v, want the error", missing, p)
+		}
 	}
 }
 

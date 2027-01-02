@@ -306,9 +306,11 @@ the **new** version finish first, with its job scheduler on:
    ```
 
    If one is left, the portal gave up on it: see [below](#remove-a-build-pod-the-portal-gave-up-on).
-5. Stop every replica of the new version, then start the old one.
+5. Stop every replica of the new version and go back as in
+   [Going back from 0.20.0](../deploy/charts/proxcloud/README.md#going-back-from-0200): a version before 0.20 starts only on a
+   dump of the portal database from before the upgrade.
 
-There is no database change to undo, and images that are already deployed go on running. The old version cannot change
+Images that are already deployed go on running. The old version cannot change
 a platform whose release it does not know: for the next Check, Apply or upgrade of that site, use the newer version again.
 
 #### Remove a build pod the portal gave up on

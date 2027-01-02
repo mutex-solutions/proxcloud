@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -525,6 +526,48 @@ func processDB(ctx context.Context, t *testing.T, db *pgdoc.DB) (*pgdoc.DB, *dur
 		t.Fatal(err)
 	}
 	return pdb, durablejobs.New(pdb)
+}
+
+// stopRestoredCreates runs the script that an operator runs on a restored dump before the API starts on it.
+func stopRestoredCreates(t *testing.T, db *pgdoc.DB) {
+	t.Helper()
+	script, err := os.ReadFile("../../../deploy/scripts/stop-creates-of-restored-dump.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(t.Context(), string(script)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A create that was queued in a dump has ended since. After the script its job ends too, and makes no server and takes no
+// address.
+func TestServerCreateJobOfARestoredDump(t *testing.T) {
+	ctx := t.Context()
+	db, jobs := serverJobDB(ctx, t, map[string]int{"p1": 9})
+	fake := &buildFake{vms: map[int]*buildFakeVM{9000: {name: "debian", status: "stopped", template: true}}, tasks: map[string]int{}}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	h := serverJobHandler(ctx, t, db, jobs, srv.URL)
+	row, _ := queueServerJob(ctx, t, h, "p1", "web", func(p *pveServerPlan) {
+		p.Pool = &externalservice.PVEPublicNetwork{ID: "vnet1", CIDR: "10.9.0.0/24", Gateway: "10.9.0.1"}
+	})
+	stopRestoredCreates(t, db)
+	j, err := jobs.ClaimKinds(ctx, time.Minute, []string{durablejobs.ServerCreate})
+	if err != nil || j == nil || j.ID != row.Data["jobId"] {
+		t.Fatalf("claim: %+v %v", j, err)
+	}
+	if err := h.runServerJob(ctx, jobs, j); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	if err := db.Pool.QueryRow(ctx, `SELECT state FROM durable_job WHERE id::text=$1`, j.ID).Scan(&state); err != nil || state != "succeeded" {
+		t.Fatalf("the job is %s, %v", state, err)
+	}
+	held, err := h.publicIPs.InNetwork(ctx, "svc", "vnet1")
+	if err != nil || len(held) != 0 || len(fake.pool("pc-p1")) != 0 {
+		t.Fatalf("addresses %+v, servers %+v, %v", held, fake.pool("pc-p1"), err)
+	}
 }
 
 // A server create answers before its build and survives the process that builds it: killed in the clone, the next
