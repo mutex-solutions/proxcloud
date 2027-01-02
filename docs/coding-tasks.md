@@ -135,7 +135,10 @@ sends a new message instead.
 
 ## Going back to an older version
 
-An older version does not know the tables and the job kind and leaves both alone. Before the change, wait until no run is left:
-otherwise its sandbox works on until its own timeout and is billed until then, and its change is not saved.
-Customers have no page for coding tasks while the older version runs. After the next upgrade their tasks and keys are there again,
-and a run that was cut shows as failed.
+Wait until no run is left before stopping the API. Otherwise a sandbox can keep running and billing until its timeout,
+without saving the change.
+
+Going back to a release before 0.20 requires restoring the portal database backup from before the upgrade
+([Helm or installer](../deploy/charts/proxcloud/README.md#going-back-from-0200), [Compose](../deploy/compose/README.md#upgrade)).
+That backup has no coding tasks, saved changes or vendor keys. Upgrading again does not bring them back. If you need
+those records, keep a separate, protected backup of the 0.20 database and retain its encryption key before restoring.

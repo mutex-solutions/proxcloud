@@ -594,7 +594,9 @@ In the operator console, open **System → Configuration → Access management**
 
 #### Going back to 0.19
 
-If access grants were ever enabled, stop **every API replica**, run [`deploy/scripts/before-0.19-remove-basic.sql`](../deploy/scripts/before-0.19-remove-basic.sql) against the portal database with `psql -v ON_ERROR_STOP=1 -f deploy/scripts/before-0.19-remove-basic.sql`, then start the old version. Do not skip this step: 0.19 would otherwise show `Basic` members the billing profile and include them in new projects that do not name members.
+Stop **every API replica** and restore the portal database backup from before the upgrade. The 0.19 API cannot start on the 0.20 database. Follow the [Helm or installer](../deploy/charts/proxcloud/README.md#going-back-from-0200) or [Compose](../deploy/compose/README.md#upgrade) procedure.
+
+If access grants were ever enabled, keep a copy of [`deploy/scripts/before-0.19-remove-basic.sql`](../deploy/scripts/before-0.19-remove-basic.sql) from 0.20. Run it on the **restored** database with `psql -v ON_ERROR_STOP=1 -f deploy/scripts/before-0.19-remove-basic.sql` before starting any old API replica. Do not skip this check: 0.19 would show any remaining `Basic` members the billing profile and include them in new projects that do not name members.
 
 The script removes `Basic` memberships, their grants and group memberships, and `Basic` invitations in one transaction. It prints counts and is safe to rerun. It does not remove the custom role `BASIC` or its members. If you need SSO auto-provisioning on 0.19, replace any `Basic` mappings with suitable roles before downgrading; 0.19 does not recognize `Basic`. Invite removed members again when appropriate.
 

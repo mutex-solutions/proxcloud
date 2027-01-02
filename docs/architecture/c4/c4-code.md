@@ -1109,7 +1109,7 @@ sequenceDiagram
 | `Client.AddClusterFirewallRule`, `DeleteClusterFirewallRule` | `internal/cloud/pve/firewall.go` | Cluster firewall REST calls |
 | `Repo.Grants`, `Service.peerRules`, `Client.PeerMismatch` | `internal/cloud/peering/peering.go`, `internal/cloud/pve/peer_rules.go` | Active grants matching both network rows, checked against live owners, default zone, exact ranges, for a simple zone a cluster of one node without a dedicated VRF and, for tunnels, the selected gateway. A failed grant read aborts reconciliation rather than treating it as an empty set. |
 | `Service.MarkEnded`, `Joined`, `ClearEnded` | `peer_rules.go` | Write a disabled range marker, check whether an enabled cluster ACCEPT still joins the ranges, then remove the marker after cleanup grace. |
-| `SettlePeering`, `SweepPeerings`, `endProjectPeerings` | `internal/platform/project/network_peering_work.go` | Apply, read back and withdraw under the SDN lock, and between locations check the tunnel before a peering counts as connected; the minute job retries failures and checks health. Teardown confirms withdrawal locally before releasing ranges. |
+| `SettlePeering`, `SweepPeerings`, `endProjectPeerings` | `internal/platform/project/network_peering_work.go` | Apply, read back and withdraw under the SDN lock, and between locations check the tunnel before a peering counts as connected; the minute job yields the lock between connections and defers unreachable locations for the rest of the pass. Teardown confirms withdrawal locally before releasing ranges. |
 
 **Isolation modes** (`config.network.isolation` on the provider):
 
@@ -1952,6 +1952,10 @@ deletion job (`internal/platform/project/deletion.go`, through the
 `projectTeardownDeleter` adapter in `cmd/api/main.go`). Both run `TeardownProject`
 (`internal/platform/project/teardown.go:76`). Every Proxmox leg is idempotent, so a
 failed teardown reports incomplete and can be re-run.
+
+While a function still holds a custom domain, `TeardownProject` keeps the project in `DELETE_IN_PROGRESS`
+and defers DNS zones, certificate places and orders, and DNS credentials. Other resources can be removed
+without waiting for the claim to expire. The deletion job treats this as a normal wait, not a failure.
 
 Before removing a Proxmox location's networks, `pveTeardownNetworks` calls `endProjectPeerings`
 under the same SDN lock. It marks the rows removing, writes the local end marker and removes and

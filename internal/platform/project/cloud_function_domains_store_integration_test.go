@@ -420,11 +420,13 @@ func TestFunctionDomainProjectTeardown(t *testing.T) {
 	e.cluster.fail = map[string]error{"DeleteNamespace": errors.New("unavailable")}
 	var since *time.Time
 	for _, fail := range []bool{true, false} {
+		want := "functions or their namespace"
 		if !fail {
 			e.cluster.fail = nil
+			want = "release their domains"
 		}
-		if err := e.h.TeardownProject(ctx, "p"); err == nil || !strings.Contains(err.Error(), "domains") || deletionWaits(err) == fail {
-			t.Fatalf("teardown did not wait for domains: %v", err)
+		if err := e.h.TeardownProject(ctx, "p"); err == nil || !strings.Contains(err.Error(), want) || deletionWaits(err) == fail {
+			t.Fatalf("expected %q during domain retirement: %v", want, err)
 		}
 		if (e.row(fn.ID) != nil) != fail {
 			t.Fatalf("function row did not follow namespace deletion, failure=%t", fail)

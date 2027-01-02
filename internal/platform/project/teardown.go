@@ -142,12 +142,12 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 		slog.Error("teardown: delete functions", "project", p.ID, "err", err)
 		functionsLeft, functionsWait = true, errors.New("its functions or their namespace could not be removed, the deletion job retries")
 	}
+	var domainsLeft bool
 	if h.fns != nil {
-		// Keep DNS zones, certificate places and credentials until retirement finishes.
-		if left, err := h.functionDomains().Exists(ctx, pgdoc.M{"projectId": projectID}); err != nil {
+		// Retirement still needs the DNS zones, certificate places and credentials, not the project's compute.
+		domainsLeft, err = h.functionDomains().Exists(ctx, pgdoc.M{"projectId": projectID})
+		if err != nil {
 			return err
-		} else if left {
-			return fmt.Errorf("teardown is waiting for the project's functions to release their domains; %w", functionsWait)
 		}
 		open, err := h.buildStore().Exists(ctx, pgdoc.M{"projectId": projectID, "openAttempt": pgdoc.M{"$exists": true}})
 		if err != nil {
@@ -180,7 +180,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 		if res.Type == cloud.TypeRegistry {
 			registryRows = append(registryRows, res)
 		}
-		return res.Type == cloud.TypeFunction || res.Type == cloud.TypeRegistry || isHostedZone(&res)
+		return res.Type == cloud.TypeFunction || res.Type == cloud.TypeRegistry || isHostedZone(&res) || domainsLeft && res.Type == cloud.TypeDNSZone
 	})
 	SortCloudResourcesForDeletion(resources)
 
@@ -519,24 +519,27 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	}
 	// DNS zones: one left behind keeps answering for the tenant's domain and holds its name, so a failure asks for a re-run.
 	zonesLeft := false
-	zoneServices, zerr := h.powerDNSServices(ctx, p)
-	if zerr != nil {
-		slog.Error("teardown: list DNS providers", "project", p.ID, "err", zerr)
-		zonesLeft = true
-	}
-	for _, es := range zoneServices {
-		left, terr := h.teardownZones(ctx, p, es, remaining)
-		remaining = left
-		if terr != nil {
-			slog.Error("teardown: DNS zones", "project", p.ID, "serviceId", es.ID, "err", terr)
+	var hostedErr error
+	if !domainsLeft {
+		zoneServices, zerr := h.powerDNSServices(ctx, p)
+		if zerr != nil {
+			slog.Error("teardown: list DNS providers", "project", p.ID, "err", zerr)
 			zonesLeft = true
 		}
-	}
+		for _, es := range zoneServices {
+			left, terr := h.teardownZones(ctx, p, es, remaining)
+			remaining = left
+			if terr != nil {
+				slog.Error("teardown: DNS zones", "project", p.ID, "serviceId", es.ID, "err", terr)
+				zonesLeft = true
+			}
+		}
 
-	hostedErr := h.teardownHostedZones(ctx, p.ID)
-	if hostedErr != nil {
-		slog.Error("teardown: disconnect DNS zones", "project", p.ID, "err", hostedErr)
-		zonesLeft = true
+		hostedErr = h.teardownHostedZones(ctx, p.ID)
+		if hostedErr != nil {
+			slog.Error("teardown: disconnect DNS zones", "project", p.ID, "err", hostedErr)
+			zonesLeft = true
+		}
 	}
 
 	// A name of an app may still point at its address, which goes to somebody else with the Proxmox teardown below.
@@ -754,28 +757,29 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	}
 
 	// Before the DNS tokens and before DELETED: what a certificate left outside the portal goes first, then its row.
-	certsLeft, ordersWait := false, false
-	if err := h.teardownCertPlaces(ctx, p.ID); err != nil {
-		slog.Error("teardown: certificates in use", "project", p.ID, "err", err)
-		certsLeft = true
-	}
-	// Its orders end with it, and their TXT values go while a DNS token is still there to remove them.
-	if h.certOrders != nil && !certsLeft {
-		done, err := h.certOrders.Close(ctx, p.ID)
-		if err != nil {
-			slog.Error("teardown: certificate orders", "project", p.ID, "err", err)
+	var certsLeft, ordersWait, dnsTokensLeft bool
+	if !domainsLeft {
+		if err := h.teardownCertPlaces(ctx, p.ID); err != nil {
+			slog.Error("teardown: certificates in use", "project", p.ID, "err", err)
 			certsLeft = true
 		}
-		ordersWait = err == nil && !done // the certificate job takes their records out of the DNS
-	}
+		// Its orders end with it, and their TXT values go while a DNS token is still there to remove them.
+		if h.certOrders != nil && !certsLeft {
+			done, err := h.certOrders.Close(ctx, p.ID)
+			if err != nil {
+				slog.Error("teardown: certificate orders", "project", p.ID, "err", err)
+				certsLeft = true
+			}
+			ordersWait = err == nil && !done // the certificate job takes their records out of the DNS
+		}
 
-	// DNS tokens, after the test records they may have left at a provider: the row is all that names those. Not before the
-	// certificates: the records of their orders go with a token.
-	dnsTokensLeft := false
-	if h.dnsCreds != nil && !certsLeft && !ordersWait && hostedErr == nil { // a zone that is still connected needs its token
-		if err := h.dnsCreds.DeleteOwner(ctx, p.ID); err != nil {
-			slog.Error("teardown: DNS tokens", "project", p.ID, "err", err)
-			dnsTokensLeft = true
+		// DNS tokens, after the test records they may have left at a provider: the row is all that names those. Not before the
+		// certificates: the records of their orders go with a token.
+		if h.dnsCreds != nil && !certsLeft && !ordersWait && hostedErr == nil { // a zone that is still connected needs its token
+			if err := h.dnsCreds.DeleteOwner(ctx, p.ID); err != nil {
+				slog.Error("teardown: DNS tokens", "project", p.ID, "err", err)
+				dnsTokensLeft = true
+			}
 		}
 	}
 
@@ -810,7 +814,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	}
 	p = stored
 	expect := p.Status
-	teardownOutcome(p, retryRemaining || invitesLeft || registryErr != nil || certsLeft || ordersWait || dnsTokensLeft || cephRevokeFailed || dbaasCredFailed || pveTeardownFailed || len(networksWait) > 0 || zonesLeft || appsLeft || sandboxesLeft || functionsLeft || dbaasPending > 0)
+	teardownOutcome(p, retryRemaining || invitesLeft || registryErr != nil || certsLeft || ordersWait || dnsTokensLeft || cephRevokeFailed || dbaasCredFailed || pveTeardownFailed || len(networksWait) > 0 || zonesLeft || appsLeft || sandboxesLeft || functionsLeft || domainsLeft || dbaasPending > 0)
 	if _, err := h.svc.SaveIfStatus(ctx, p, expect); err != nil {
 		return err
 	}
@@ -860,6 +864,9 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	}
 	if len(networksWait) > 0 {
 		return fmt.Errorf("teardown has not removed the project's networks yet; the deletion job retries: %w", errNetworkBusy)
+	}
+	if domainsLeft {
+		return fmt.Errorf("teardown is waiting for the project's functions to release their domains; %w", errTeardownWaits)
 	}
 	if ordersWait {
 		return fmt.Errorf("teardown is waiting for the records of the project's certificate orders to leave the DNS; %w", errTeardownWaits)

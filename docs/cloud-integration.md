@@ -1525,6 +1525,12 @@ peering on. You can turn peering off or drain it while the provider stays disabl
 If the card says a change was saved but live tunnel status could not be refreshed, retry the read instead of resubmitting
 the change. Before rolling back to an older release, drain every location and wait for each card to confirm **Drained**
 from a fresh read. Before removing a gateway, confirm that no cross-location peering remains; an unavailable count is not zero.
+For a release before 0.20, [restore the pre-upgrade database backup](#going-back-to-an-older-version) after the drain.
+
+Even if the card shows enforcement, an offline node that cannot report its networks blocks new requests and acceptances
+at that location. Check the API log with the request ID and try again when every node answers. The peering job pauses
+between connections to let other network changes run. If a location is unreachable it retries there on the next pass
+and still removes rules on the reachable side.
 
 <details>
 <summary>Tiếng Việt: Vận hành kết nối ngang hàng</summary>
@@ -1538,6 +1544,12 @@ Nếu thẻ báo đã lưu thay đổi nhưng không thể làm mới trạng th
 Trước khi quay về phiên bản cũ hơn, hãy kết thúc các kết nối ở mọi địa điểm và đợi từng thẻ xác nhận **Drained** sau khi
 đọc lại thành công. Trước khi gỡ cổng kết nối, hãy xác nhận không còn kết nối ngang hàng liên địa điểm. Không đọc được số
 lượng không có nghĩa là số lượng bằng không.
+Nếu quay về phiên bản trước 0.20, sau khi kết thúc mọi kết nối, hãy [khôi phục cơ sở dữ liệu từ bản sao lưu trước khi nâng cấp](#going-back-to-an-older-version).
+
+Ngay cả khi thẻ báo tường lửa đang thực thi các quy tắc, nếu một nút ngoại tuyến không báo được thông tin mạng thì
+không thể yêu cầu hoặc chấp nhận kết nối mới tại địa điểm đó. Tra nhật ký API theo mã yêu cầu và thử lại khi mọi nút
+đều phản hồi. Tác vụ kiểm tra kết nối tạm dừng giữa các lần xử lý để các thay đổi mạng khác có thể tiếp tục. Nếu một
+địa điểm không phản hồi, tác vụ sẽ thử lại ở lượt sau và vẫn gỡ các quy tắc ở phía còn liên lạc được.
 
 </details>
 
@@ -1783,13 +1795,14 @@ If there have been no connections, no peering-specific rollback action is needed
    connections prevent that, choose **End all and switch off** (the API equivalent is the provider
    peering drain with `scope: all`). Wait until each location reports **Drained: no connection is left**.
    Repair firewall failures rather than proceeding without confirmed withdrawal.
-2. Stop **both** API replicas of the new version, then start the older version. The tunnel can stay:
-   the older version leaves its closing rules in place. Ended connections are not restored when you
-   return to the new version; customers must connect again.
+2. Stop **both** API replicas. Before starting a version earlier than 0.20, restore the portal database backup
+   from before the upgrade ([Helm or installer](../deploy/charts/proxcloud/README.md#going-back-from-0200),
+   [Compose](../deploy/compose/README.md#upgrade)). The tunnel can stay: the older version leaves its closing
+   rules in place. Ended connections are not restored when you return to the new version; customers must connect again.
 
 **Do not skip the drain.** An older version does not remove the peering rule for a suspended project
-before freeing or reassigning the other side's range. The suspended project's Kubernetes workloads
-can still be running and could reach the new owner's network through the stale rule.
+before freeing or reassigning the other side's range. Even if the project's dedicated Kubernetes worker VMs
+are paused, they could reach the new owner's network through the stale rule when they resume.
 
 ### Project provisioning
 

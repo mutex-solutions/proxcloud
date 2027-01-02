@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,7 +43,7 @@ type peeringCluster struct {
 	vmRuleDelay                                    time.Duration
 	away, legacy, frozen, failMarker, refuseDelete bool
 	exitNodes                                      string
-	simple, secondNode                             bool
+	simple, secondNode, offline                    bool
 }
 
 func (c *peeringCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -55,7 +57,12 @@ func (c *peeringCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var data any
 	if r.Method == http.MethodGet {
 		switch path {
-		case "/cluster/status", "/cluster/firewall/groups", "/cluster/firewall/ipset", "/nodes/node/firewall/rules", "/nodes/second/firewall/rules":
+		case "/cluster/status":
+			data = []any{}
+			if c.offline {
+				data = []any{map[string]any{"type": "node", "name": "node", "online": 1}, map[string]any{"type": "node", "name": "second", "online": 0}}
+			}
+		case "/nodes/node/network", "/cluster/firewall/groups", "/cluster/firewall/ipset", "/nodes/node/firewall/rules", "/nodes/second/firewall/rules":
 			data = []any{}
 		case "/cluster/resources":
 			data = []pve.ClusterResource{}
@@ -572,6 +579,75 @@ func TestPeeringTeardownClosesReachableLocation(t *testing.T) {
 	}
 }
 
+func TestPeeringSweepYieldsAndSkipsUnreachableLocation(t *testing.T) {
+	f := newPeeringFixture(t, true)
+	ctx := t.Context()
+	other := f.addNetwork("gamma", "site-a", "vc", "10.30.3.0/24")
+	rows := []peering.Peering{f.activate(f.a, f.b), f.activate(other, f.b)}
+	for _, p := range rows {
+		f.must(f.SettlePeering(ctx, p.ID))
+	}
+	for _, p := range rows {
+		_, err := f.peerings.End(ctx, p.ID)
+		f.must(err)
+	}
+	started := make(chan struct{})
+	var calls atomic.Int32
+	away := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			close(started)
+			time.Sleep(100 * time.Millisecond) // another request starts waiting under the first row's lock
+		}
+		http.Error(w, "private upstream detail", http.StatusServiceUnavailable)
+	}))
+	defer away.Close()
+	f.set("externalService", "site-b", pgdoc.M{"config.apiUrl": away.URL})
+	done := make(chan struct{})
+	go func() { defer close(done); f.SweepPeerings(ctx) }()
+	select {
+	case <-started:
+	case <-done:
+		t.Fatal("sweep did not try the remote location")
+	}
+	_, unlock, err := f.lockSDN(ctx, ctx, SDNRequestWait)
+	f.must(err)
+	if f.get(rows[0].ID).Problem == f.get(rows[1].ID).Problem {
+		t.Error("another network change did not get a turn between removals")
+	}
+	unlock()
+	<-done
+	if calls.Load() != 1 {
+		t.Errorf("unavailable location contacted %d times", calls.Load())
+	}
+	for _, p := range rows {
+		if row := f.get(p.ID); row.Problem != peering.Unconfirmed || row.WithdrawnAt != nil || f.joined(p, "site-a") {
+			t.Fatal("expected local removal but no confirmation of remote withdrawal")
+		}
+	}
+}
+
+func TestPeeringIsolationDiagnostic(t *testing.T) {
+	f := newPeeringFixture(t, false)
+	ctx := t.Context()
+	p := f.activate(f.a, f.b)
+	c := f.clusters[f.a.ServiceID]
+	c.mu.Lock()
+	c.offline = true
+	c.mu.Unlock()
+	const why = "did not report its networks"
+	_, err := f.peeringPath(ctx, f.a, f.b)
+	var conflict *httpx.HTTPError
+	if !errors.As(err, &conflict) || conflict.Status != 409 || conflict.Cause == nil || !strings.Contains(conflict.Cause.Error(), why) || strings.Contains(conflict.Msg, why) {
+		t.Errorf("isolation refusal must carry the reason only in its cause: %+v", conflict)
+	}
+	var logs strings.Builder
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	if err := f.SettlePeering(ctx, p.ID); err == nil || !strings.Contains(logs.String(), why) || strings.Contains(f.get(p.ID).LastError, why) {
+		t.Error("settlement must log the isolation failure without copying it to peering state")
+	}
+}
+
 func TestPeeringPathRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name, message string
@@ -647,6 +723,9 @@ func TestPeeringPathRefusals(t *testing.T) {
 			if !errors.As(err, &conflict) || conflict.Status != 409 || !strings.Contains(err.Error(), tc.message) {
 				t.Fatalf("want conflict about %q: %v", tc.message, err)
 			}
+			if tc.name == "legacy firewall" && (conflict.Cause == nil || !strings.Contains(conflict.Cause.Error(), "legacy iptables")) {
+				t.Error("firewall refusal lost its cause")
+			}
 		})
 	}
 }
@@ -721,7 +800,9 @@ func TestPeeringGuardAndCrashBeforeMarker(t *testing.T) {
 	defer unlock()
 	_, err = f.peerings.End(work, p.ID)
 	f.must(err)
-	if err := f.withPeeringLock(ctx, p.ID, 0, f.settlePeering); !errors.Is(err, errNetworkBusy) {
+	if err := f.withPeeringLock(ctx, p.ID, 0, func(ctx context.Context, row peering.Peering) error {
+		return f.settlePeering(ctx, row, nil)
+	}); !errors.Is(err, errNetworkBusy) {
 		t.Fatalf("settled without the SDN lock: %v", err)
 	}
 	c := f.clusters["site-a"]
