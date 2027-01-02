@@ -61,6 +61,9 @@ function AppDetail({ pid, read }: { pid: string; read: AppRead }) {
   const offer = useAppOffers(pid).data?.apps.find((o) => o.name === app.app)
   const canManage = useAppRight(pid, "manage")
   const canReveal = useAppRight(pid, "api_access")
+  const canChange = canManage && (!read.needsApiAccess || canReveal)
+  const canUpdate = canManage && (!read.updateNeedsApiAccess || canReveal)
+  const why = (can?: boolean) => (can === false ? "app-change-why" : undefined)
   const [dialog, setDialog] = useState<"settings" | "update" | "retry" | "delete">()
 
   const refresh = () => {
@@ -94,13 +97,14 @@ function AppDetail({ pid, read }: { pid: string; read: AppRead }) {
         description={`${app.title} ${app.version}`}
         actions={canManage && (
           <>
-            {hasSettings && <Button variant="outline" size="sm" disabled={appBusy(app)} onClick={() => setDialog("settings")}>Settings</Button>}
-            {app.status !== "DELETING" && <Button variant="outline" size="sm" disabled={!atRest || act.isPending} onClick={retry}>{again}</Button>}
+            {hasSettings && <Button variant="outline" size="sm" disabled={!canChange || appBusy(app)} aria-describedby={why(canChange)} onClick={() => setDialog("settings")}>Settings</Button>}
+            {app.status !== "DELETING" && <Button variant="outline" size="sm" disabled={!canChange || !atRest || act.isPending} aria-describedby={why(canChange)} onClick={retry}>{again}</Button>}
             <Button variant="outline" size="sm" onClick={() => setDialog("delete")}><Trash2 className="size-4" /> Delete</Button>
           </>
         )}
       />
       <div className="grid gap-5">
+        {canManage && (canChange === false || (!!read.update && canUpdate === false)) && <Missing id="app-change-why" to={canChange === false ? "change, repair or update this app" : "update this app"} />}
         <Progress app={app} offer={offer} unfinished={todo.length > 0} />
         {(app.status === "FAILED" || (vpn && app.installed)) && <Log pid={pid} id={resource.id} allowed={canReveal} />}
 
@@ -109,7 +113,7 @@ function AppDetail({ pid, read }: { pid: string; read: AppRead }) {
         {checklist.length > 0 && app.status !== "DELETING" && (
           <Section title={todo.length ? "Left for you to do" : "Done"}>
             <TodoItems items={checklist} extra={(i) => i.replace?.length && canManage ? (
-              <Button variant="outline" size="sm" className="w-fit" disabled={appBusy(app) || act.isPending}
+              <Button variant="outline" size="sm" className="w-fit" disabled={!canChange || appBusy(app) || act.isPending} aria-describedby={why(canChange)}
                 onClick={() => act.mutate({ action: "SET_VALUES", data: { values, replace: { [i.id]: i.replace } } })}>
                 Replace<span className="sr-only"> the {i.title}</span>
               </Button>
@@ -120,7 +124,7 @@ function AppDetail({ pid, read }: { pid: string; read: AppRead }) {
         {read.update && canManage && (
           <Section title={`Version ${read.update} is available`}>
             <p className="text-muted-foreground">{vpn ? "The VPN can be unavailable during the update. The portal cannot go back to the version before." : "Make a backup of the server first: the portal cannot go back to the version before."}</p>
-            <Button size="sm" className="w-fit" disabled={!atRest} onClick={() => setDialog("update")}>Update to {read.update}</Button>
+            <Button size="sm" className="w-fit" disabled={!canUpdate || !atRest} aria-describedby={why(canUpdate)} onClick={() => setDialog("update")}>Update to {read.update}</Button>
           </Section>
         )}
 
@@ -223,7 +227,7 @@ function Progress({ app, offer, unfinished }: { app: App; offer?: AppOffer; unfi
   )
 }
 
-const Missing = ({ id, what }: { id: string; what: string }) => <p id={id} className="text-muted-foreground">To see {what} you need the permission {API_ACCESS} in this project.</p>
+const Missing = ({ id, to }: { id: string; to: string }) => <p id={id} className="text-sm text-muted-foreground">To {to} you need the permission {API_ACCESS} in this project.</p>
 
 function Logins({ pid, id, logins, allowed }: { pid: string; id: string; logins: AppLogin[]; allowed?: boolean }) {
   const reveal = useReveal<AppLogin[]>(pid, id, "logins")
@@ -245,7 +249,7 @@ function Logins({ pid, id, logins, allowed }: { pid: string; id: string; logins:
           : <Button variant="outline" size="sm" disabled={!allowed || reveal.pending} aria-describedby={allowed === false ? "app-logins-why" : undefined} onClick={() => void reveal.show()}>Show</Button>}
         {shown && <p role="status" className="text-muted-foreground">Hidden again after a minute.</p>}
       </div>
-      {allowed === false && <Missing id="app-logins-why" what="the passwords" />}
+      {allowed === false && <Missing id="app-logins-why" to="see the passwords" />}
       {reveal.error && <p role="alert" className="text-destructive-text">{reveal.error}</p>}
     </Section>
   )
@@ -261,7 +265,7 @@ function Log({ pid, id, allowed }: { pid: string; id: string; allowed?: boolean 
           <pre role="region" aria-label="Log" tabIndex={0} className="max-h-96 overflow-auto bg-muted p-3 font-mono text-xs">{reveal.value || "The log is empty."}</pre>
           <Button variant="outline" size="sm" className="w-fit" onClick={reveal.hide}>Hide log</Button>
         </>}
-      {allowed === false && <Missing id="app-log-why" what="the log" />}
+      {allowed === false && <Missing id="app-log-why" to="see the log" />}
       {reveal.error && <p role="alert" className="text-destructive-text">{reveal.error}</p>}
     </Section>
   )

@@ -173,8 +173,23 @@ echo '[{"cidr":"10.1.1.0/24","state":"ready"},{"cidr":"10.1.2.0/24","state":"no_
 			release()
 		}
 	}
+	// A change of the customer waits for the answer too. The page that offers it asks every few seconds.
+	changed := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		changed <- x.action(x.h2, "p1", app, "SET_VALUES", pgdoc.M{"values": pgdoc.M{"networks": []string{x.netRow()}}}, nil)
+	}()
+	select {
+	case w := <-changed:
+		t.Errorf("the change did not wait for the read: %d %s", w.Code, w.Body)
+		changed <- w
+	case <-time.After(500 * time.Millisecond):
+	}
 	guest.Guest.Write("/answer", "")
 	<-done
+	if w := <-changed; w.Code != 202 {
+		t.Errorf("a change during the read: %d %s", w.Code, w.Body)
+	}
+	x.running(app)
 
 	stored(func(a *appRow) { a.Roles[0].UUID = "11111111-2222-4333-8444-555555555555" })
 	view("another server", false, "unknown", "unknown", "unknown")

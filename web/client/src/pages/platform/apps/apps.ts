@@ -68,6 +68,8 @@ export type AppRead = {
   updateForm: AppField[] // of the version in update
   cloudNameField: string
   cloudEnding: string
+  needsApiAccess?: boolean // settings, a repair and a replaced record need api_access beside manage
+  updateNeedsApiAccess?: boolean // the same of the update
   vpn?: VpnView
 }
 // What the API would order for a role. storage: what the disk is billed as, null while only the placement can decide it.

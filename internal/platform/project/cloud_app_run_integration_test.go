@@ -333,7 +333,9 @@ func (v *runVM) firewall(say func(any), r *http.Request, path []string) {
 	case path[0] == "ipset" && r.Method == http.MethodDelete && len(path) == 2:
 		delete(v.sets, path[1])
 	case path[0] == "ipset" && v.sets[path[1]] != nil && r.Method == http.MethodPost:
-		v.sets[path[1]].entries = append(v.sets[path[1]].entries, form())
+		entry := form()
+		entry["cidr"] = strings.TrimSuffix(strAny(entry["cidr"]), "/32") // as Proxmox stores a host
+		v.sets[path[1]].entries = append(v.sets[path[1]].entries, entry)
 	case path[0] == "ipset" && v.sets[path[1]] != nil && r.Method == http.MethodGet:
 		say(append([]map[string]any{}, v.sets[path[1]].entries...))
 		return

@@ -19,6 +19,8 @@ import (
 )
 
 const (
+	vpnMaxRanges = 64 // of one network, and of all that a VPN forwards
+
 	vpnCustomerGateway = "This network has its own gateway server. Choose another network for the VPN."
 	vpnStaticNetwork   = "Headscale needs a private network where the platform can assign a static IPv4 address."
 	vpnVLANRouting     = "The site router must route between the selected VLAN networks and enforce project isolation."
@@ -191,7 +193,7 @@ func (h *Handler) vpnNetworks(ctx context.Context, p *Project, es *externalservi
 		}
 		cidrs := networkCIDRs(row)
 		slices.Sort(cidrs)
-		if len(cidrs) == 0 || len(cidrs) > 64 || len(subs) != len(cidrs) {
+		if len(cidrs) == 0 || len(cidrs) > vpnMaxRanges || len(subs) != len(cidrs) {
 			return vpnNetwork{}, pve.SDNZone{}, nil, invalid
 		}
 		if v, ok := net["cidr"]; ok {
@@ -326,7 +328,7 @@ func (h *Handler) vpnNetworks(ctx context.Context, p *Project, es *externalservi
 	if problem != nil {
 		return scope, problem
 	}
-	if len(scope.CIDRs) > 64 {
+	if len(scope.CIDRs) > vpnMaxRanges {
 		return scope, &vpnNetworkError{field: "networks", message: "Choose no more than 64 IPv4 subnet ranges in total."}
 	}
 	if scope.kind == "simple" {
@@ -421,6 +423,67 @@ func (h *Handler) vpnAppCheck(ctx context.Context, c appHookCheck) (appHookCheck
 // vpnGuardNetwork is called with SDN held and never takes an app lock. Both
 // sets matter after a failed settings run has committed a new selection.
 func (h *Handler) vpnGuardNetwork(ctx context.Context, p *Project, serviceID, networkRowID string) error {
+	return h.vpnEach(ctx, p, serviceID, func(a *appRow, ids []string) error {
+		if slices.Contains(ids, networkRowID) || a.VPN != nil && slices.Contains(a.VPN.AppliedNetworkIDs, networkRowID) {
+			return appConflict("This network is selected by a VPN. Remove it from the VPN's settings and wait for the change to apply, or delete the VPN first.")
+		}
+		return nil
+	})
+}
+
+// vpnGuardSubnet refuses the subnet that a VPN could not take. A VPN cannot leave the network it is attached to, and
+// vpnGuardNetwork would keep the subnet there. Called with SDN held, as vpnGuardNetwork. It counts at Proxmox: a row lacks
+// the subnet whose change could not refresh it, until the next sync.
+func (h *Handler) vpnGuardSubnet(ctx context.Context, ps *pve.Service, p *Project, network *cloud.CloudResource) error {
+	count := func(vnet string) (int, error) {
+		subs, err := ps.C.ListSDNSubnets(ctx, vnet)
+		if err != nil || subs == nil { // no list at all is not a network without subnets
+			return 0, errVPNInventory
+		}
+		return len(slices.DeleteFunc(subs, func(s pve.SDNSubnet) bool { return s.State == "deleted" })), nil
+	}
+	return h.vpnEach(ctx, p, network.ServiceID, func(a *appRow, ids []string) error {
+		if a.NetworkID != network.ExternalID && !slices.Contains(ids, network.ID) {
+			return nil
+		}
+		own, err := count(network.ExternalID)
+		if err != nil {
+			return err
+		}
+		if a.NetworkID == network.ExternalID && own >= vpnMaxRanges {
+			return appConflict("A VPN is attached to this network, so it can have at most 64 subnets. Create another network for more.")
+		}
+		if !slices.Contains(ids, network.ID) {
+			return nil
+		}
+		n := own
+		for _, id := range ids {
+			if id == network.ID {
+				continue
+			}
+			row, err := h.cloud.FindByID(ctx, id)
+			if err != nil {
+				return errVPNInventory
+			}
+			if row == nil { // removed while an older version ran: the VPN skips it
+				continue
+			}
+			other, err := count(row.ExternalID)
+			if err != nil {
+				return err
+			}
+			n += other
+		}
+		if n >= vpnMaxRanges {
+			return appConflict("A VPN forwards this network, and a VPN can forward at most 64 subnets. Remove a network from the VPN's settings first, or create another network.")
+		}
+		return nil
+	})
+}
+
+// vpnEach calls check with each VPN of the project at a location and the networks it is to forward. A row that cannot be
+// read is an error: it may name any network.
+func (h *Handler) vpnEach(ctx context.Context, p *Project, serviceID string, check func(a *appRow, ids []string) error) error {
 	rows, err := h.cloud.FindByServiceProjectAndType(ctx, serviceID, p.ID, cloud.TypeApp)
 	if err != nil {
 		return errVPNInventory
@@ -437,8 +500,8 @@ func (h *Handler) vpnGuardNetwork(ctx context.Context, p *Project, serviceID, ne
 		if !ok {
 			return errVPNInventory
 		}
-		if slices.Contains(ids, networkRowID) || a.VPN != nil && slices.Contains(a.VPN.AppliedNetworkIDs, networkRowID) {
-			return appConflict("This network is selected by a VPN. Remove it from the VPN's settings and wait for the change to apply, or delete the VPN first.")
+		if err := check(a, ids); err != nil {
+			return err
 		}
 	}
 	return nil

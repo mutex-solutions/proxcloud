@@ -876,7 +876,12 @@ func (h *Handler) pvePlugPublic(ctx context.Context, ps *pve.Service, es *extern
 	if net0IP != nil && pn.Gateway != "" {
 		cfgParams["ipconfig0"] = "ip=" + net0IP.IP + "/" + strconv.Itoa(net0IP.Prefix)
 	}
-	if err = still(); err == nil {
+	// An app's server got both when it was made, and its net0 stays pinned: a set that is lost halfway through a rebuild
+	// would keep a VPN from ever passing the check of its firewall again.
+	pinned := resume && net0IP != nil
+	if err = still(); err == nil && pinned {
+		err = ps.PinAppNIC(ctx, vm.Node, vm.VMID, net0IP.NetworkID, net0IP.IP, still)
+	} else if err == nil {
 		err = ps.SecureVM(ctx, vm.Node, vm.VMID)
 	}
 	pin := func(nic, ip string) error {
@@ -888,7 +893,7 @@ func (h *Handler) pvePlugPublic(ctx context.Context, ps *pve.Service, es *extern
 		return ps.SetIPFilter(ctx, vm.Node, vm.VMID, nic, []string{ip + "/32"})
 	}
 	// SecureVM widened net0 to its subnet. Pin ordinary servers to their address; a gateway server keeps its network.
-	if err == nil && net0IP != nil && !pve.HasTag(vm.Tags, pve.TagGateway) {
+	if err == nil && !pinned && net0IP != nil && !pve.HasTag(vm.Tags, pve.TagGateway) {
 		err = pin("net0", net0IP.IP)
 	}
 	if err == nil {
@@ -1002,6 +1007,9 @@ func (h *Handler) pveSubnetAction(client context.Context, w http.ResponseWriter,
 		}
 		switch action {
 		case "ADD_SUBNET":
+			if err := h.vpnGuardSubnet(ctx, ps, proj, cr); err != nil {
+				return err
+			}
 			used, err := ps.SubnetCIDRsForCreate(ctx, proj.ID)
 			if err != nil {
 				return err

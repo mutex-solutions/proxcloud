@@ -321,6 +321,7 @@ on("GET /project/:pid/apps/:id", ({ params }) => {
   const read: AppRead = {
     resource: row, todo: k.todo, links: app.installed ? [{ label: "Your site", url: `https://${name}/` }] : [], logins: loginsOf(app),
     notes: app.app === "web-server" ? ["Put your pages in /var/www/site on the server."] : [], update, onceNeeded: k.once,
+    needsApiAccess: installed.roles.some((r) => r.certificate), updateNeedsApiAccess: !!update && [installed, offerOf(app.app)].some((o) => o.roles.some((r) => r.certificate)),
     form: installed.form ?? [], updateForm: update ? offerOf(app.app).form ?? [] : [], cloudNameField: installed.cloudNameField, cloudEnding: hooks().__mockCloudEnding ?? "",
     elsewhere: app.cloudName || name.endsWith(".example.org") ? [] : [{ name, type: "A", values: ["203.0.113.52"] }],
   }

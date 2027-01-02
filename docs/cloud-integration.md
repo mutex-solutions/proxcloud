@@ -1325,6 +1325,7 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   holds several subnets, from the same `cidrPool` with the same overlap check, and the project's isolation
   ACCEPT covers them all. Each project can add up to 128 subnets per Proxmox cluster, across all its networks.
   Creating a network or adding a subnet above the limit returns 409; existing networks are not changed.
+  A network that a VPN is attached to can have 64 subnets, and so can all networks together that a VPN forwards.
   Removal withdraws rules naming the subnet before staging the deletion, so a later
   apply can safely reuse its range. The subnet also leaves the file share exports and the network's row first.
   If the removal stops before anything is staged, the next sync puts it back. Sync waits for the verified inventory to match the live subnets before
@@ -3653,6 +3654,8 @@ Delete from the app, project or organization; do not delete appliance resources 
 Stop all new-version API writers before starting the previous release on the same database. Do not roll back the schema, drain VPNs or delete their VMs as a prerequisite. The appliances keep running as ordinary servers. The old API does not enforce the app's VM and target-network guards, serve VPN routes or deliver new appliance certificates. Leave the appliance configuration alone, keep tenant SDN firewall enforcement on, and finish the rollback window before the current certificate expires. Do not run mixed-version writers while VPNs are enabled.
 
 Removing a selected network while down-level ends reach to that network. After upgrading again, check that the VPN reconciles the surviving **network IDs**, not a reused range, and that the removed target is not reachable. This protection relies on enforced isolation of the configured tenant pool; it is not a promise for out-of-pool routes or an unenforced firewall.
+
+Do not remove a subnet from the network of a Tailscale router on a Simple zone with DHCP while down-level. The IP filter of such a router holds every subnet that its network had at the install, and after the upgrade the portal refuses a filter that names a subnet which is gone: the VPN ends as `FAILED` at the step for the firewall rules. Add the same subnet to the network again, then choose **Repair** on the app page. If another network took that range in the meantime, delete the VPN and install it again.
 
 ## Managed Kubernetes and databases (Kamaji and DBaaS providers)
 

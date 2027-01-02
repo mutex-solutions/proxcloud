@@ -230,7 +230,8 @@ test "$(cat stub/routes)" = "$FORM_NETWORKS" && test "$(cat stub/owner)" = ready
 	records.Store(&[]string{"A 203.0.113.250"})
 	detail(`"links":[]`, policy)
 	records.Store(&[]string{"A " + role.PublicIP})
-	detail("https://"+headscaleTestName+"/admin", "https://"+headscaleTestName+"/connect", policy, `"mode":"headscale"`)
+	detail("https://"+headscaleTestName+"/admin", "https://"+headscaleTestName+"/connect", policy, `"mode":"headscale"`,
+		`"needsApiAccess":true`, `"updateNeedsApiAccess":false`)
 
 	// Each route asks for its right and the app's own project. The sign-in of the other way does not serve this one.
 	x.set("project", "p2", pgdoc.M{"memberships": []Membership{{Sub: "alice", Role: RoleOwner}}})

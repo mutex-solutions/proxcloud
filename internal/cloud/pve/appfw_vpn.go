@@ -14,6 +14,7 @@ import (
 type AppVPNFirewall struct {
 	Bridge, PrivateIP, PublicIP string // no PrivateIP for a DHCP attachment
 	Attaching                   bool   // the public address is reserved but net1 may not be plugged yet
+	Repin                       bool   // an interrupted attach may have taken PrivateIP, a proven allocation, out of net0's filter
 	CIDRs                       []string
 }
 
@@ -24,6 +25,45 @@ func AppVPNRule(cidr string) FirewallRule {
 }
 
 var errVPNFirewall = errors.New("pve app: VPN firewall does not match the server and its networks")
+
+// PinAppNIC makes sure that the filter of net0 holds the address of an app's server and nothing else. An attach that stopped
+// while it rebuilt the filter leaves no set, or a set of the portal that is empty or holds subnets of the network: the pin is
+// narrower than each. A set with anything else, one that the portal did not make, and the set of a server that is not as
+// recorded stay as they are, with an error.
+func (s *Service) PinAppNIC(ctx context.Context, node string, vmid int, bridge, ip string, still func() error) error {
+	refused := conflictf("The address filter ipfilter-net0 of VM %d is not as the portal made it. It must hold only the server's own address.", vmid)
+	sets, err := s.C.ListVMIPSets(ctx, node, vmid)
+	if err != nil {
+		return err
+	}
+	if i := slices.IndexFunc(sets, func(set IPSet) bool { return set.Name == "ipfilter-net0" }); i >= 0 {
+		entries, err := s.C.ListVMIPSetEntries(ctx, node, vmid, "ipfilter-net0")
+		if err != nil || sameEntries(entries, []IPSet{{CIDR: ip}}) {
+			return err
+		}
+		subs, err := s.C.ListSDNSubnets(ctx, bridge)
+		if err != nil {
+			return err
+		}
+		// No list at all is not an empty one.
+		if entries == nil || sets[i].Comment != ipFilterComment || slices.ContainsFunc(entries, func(e IPSet) bool {
+			return e.NoMatch != 0 || !slices.ContainsFunc(subs, func(sub SDNSubnet) bool { return sub.CIDR == e.CIDR })
+		}) {
+			return refused
+		}
+	}
+	cfg, err := s.C.GetVMConfigCurrent(ctx, node, vmid)
+	if err != nil {
+		return err
+	}
+	if ip == "" || bridge == "" || nicBridge(cfg.Str("net0")) != bridge || ipconfigAddr(cfg.Str("ipconfig0")) != ip {
+		return refused
+	}
+	if err := still(); err != nil {
+		return err
+	}
+	return s.SetIPFilter(ctx, node, vmid, "net0", []string{ip + "/32"})
+}
 
 // Check the existing server protections. Never replace a site's rules or widen
 // the IP filter to accommodate routed (non-NAT) traffic.
@@ -144,6 +184,11 @@ func (s *Service) SetAppVPNRules(ctx context.Context, g AppGuest, deny []string,
 	vm, err := s.appVM(ctx, g)
 	if err != nil {
 		return err
+	}
+	if f.Repin {
+		if err := s.PinAppNIC(ctx, vm.Node, vm.VMID, f.Bridge, f.PrivateIP, s.appStill(ctx, g, vm.Node)); err != nil {
+			return err
+		}
 	}
 	live, err := s.vpnFirewall(ctx, vm, g, f)
 	if err != nil {

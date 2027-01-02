@@ -435,6 +435,17 @@ func TestAppDelete(t *testing.T) {
 	x.wantDel(app, 202, "")
 	x.gone(app)
 
+	// The app is gone with the one transaction that archives it: nothing after that may fail the delete and lose its audit event.
+	app = x.install("at-second-archive", true)
+	_, err = x.db.Pool.Exec(x.ctx, fmt.Sprintf(`CREATE FUNCTION refuse_again() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+		IF NOT EXISTS (SELECT FROM "cloudResource" WHERE id='%s') THEN RAISE EXCEPTION 'injected'; END IF; RETURN NULL; END $$;
+		CREATE TRIGGER refuse_again BEFORE DELETE ON "cloudResource" FOR EACH STATEMENT EXECUTE FUNCTION refuse_again()`, app.row.ID))
+	x.must(err)
+	x.wantDel(app, 202, "")
+	_, err = x.db.Pool.Exec(x.ctx, `DROP TRIGGER refuse_again ON "cloudResource"`)
+	x.must(err)
+	x.gone(app)
+
 	// While the DNS does not answer no address goes back, whichever of the two zones it is.
 	for name, zone := range map[string]*memZone{"customer": x.zone, "site": x.site} {
 		app := x.install("dns-"+name, true)

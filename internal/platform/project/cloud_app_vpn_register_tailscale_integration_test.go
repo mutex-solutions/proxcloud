@@ -170,7 +170,7 @@ echo 'Router installed'
 	if w := x.call("reader", "GET", base+"/vpn/status", nil); w.Code != 200 || !strings.Contains(w.Body.String(), `"state":"needs_login"`) || !strings.Contains(w.Body.String(), `"canSignIn":false`) || strings.Contains(w.Body.String(), link) {
 		t.Fatal("reader did not receive safe status")
 	}
-	if detail := x.detail(app); !strings.Contains(detail, `"canSignIn":true`) || strings.Contains(detail, link) {
+	if detail := x.detail(app); !strings.Contains(detail, `"canSignIn":true`) || !strings.Contains(detail, `"needsApiAccess":false`) || strings.Contains(detail, link) {
 		t.Fatal("sign-in not offered safely in app detail")
 	}
 	w = x.call("manager", "POST", base+"/vpn/sign-in", pgdoc.M{"mode": "open", "operationId": "61a9bcae-e02c-4189-a515-1234567890ac"})
@@ -222,6 +222,27 @@ echo 'Router installed'
 	}
 	if w := x.call("manager", "GET", base+"/vpn/status", nil); w.Code != 200 || !strings.Contains(w.Body.String(), `"nodeId":"nJoined"`) || strings.Contains(x.logs(), link) {
 		t.Fatal("router lost its join or logged a link")
+	}
+
+	// The older version let the subnet go that the router was installed on. Its IP filter still names it, so a repair is
+	// refused until the subnet is back, as the guide for a downgrade says.
+	settle := func(cidrs ...string) {
+		t.Helper()
+		x.vpnSubnets(attached, cidrs...)
+		x.must(ReconcileServerEgress(x.ctx, x.db, x.h.audit, ps, "svc", "p1", time.Now()))
+	}
+	settle("10.1.2.0/24")
+	x.h2.vpnQueueDrift(x.ctx)
+	x.phase(app, "rules")
+	x.step(app)
+	x.age(app, appPhases["rules"].limit)
+	x.failed(app)
+	settle("10.1.1.0/24", "10.1.2.0/24")
+	if w := x.call("manager", "POST", "p1/cloud/"+app.row.ID+"/action", pgdoc.M{"action": "RETRY", "data": pgdoc.M{}}); w.Code != 202 {
+		t.Fatalf("repair: %d %s", w.Code, w.Body)
+	}
+	if got := x.applied(app, "repair"); got.Roles[0].UUID != role.UUID || !slices.Equal(got.VPN.AppliedCIDRs, networkCIDRs(attached)) {
+		t.Fatal("the router did not come back with its subnet")
 	}
 	x.wantDel(app, 202, "")
 	x.forgotten(app)

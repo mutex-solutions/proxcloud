@@ -28,7 +28,8 @@ func (h *Handler) pveAppAction(ctx context.Context, u *user.User, p *Project, cr
 		return nil, errNoApp
 	}
 	id := strings.TrimPrefix(cr.ExternalID, "app-")
-	ctx, release, held, err := h.appLock(ctx, id, 0)
+	// The app's page reads a VPN's state under this lock every few seconds. A run is refused by its job below.
+	ctx, release, held, err := h.appLock(ctx, id, appLockWait)
 	if err != nil {
 		return nil, err
 	}
