@@ -40,7 +40,12 @@ def next_server(hosts, pending, groups, hostvars, original, added):
     members = [name for name in groups.get('pve', []) if name != node]
     if not members:
         raise ValueError('A cluster member in pve with root SSH is required')
-    server['member'] = members[0]
+    if (pending.get('state') in ('installed', 'joining') and not pending.get('join_settled')
+            and host['state'] in ('installed', 'joining')):
+        # Keep the original member until recovery verifies that it left and revokes the old key.
+        server['member'] = pending['member']
+    else:
+        server['member'] = members[0]
     return server
 
 

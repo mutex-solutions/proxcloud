@@ -62,12 +62,21 @@
         fail_msg: >-
           The node needs Proxmox {{ lh.pc_cluster_version }} (has {{ f[0] }}), no guests when joining (has {{ f[1] }}),
           working chrony ({{ f[2] }}) and under 5 ms to the cluster ({{ f[4] }} ms).
-    - name: Drop the QDevice when the member count turns odd
-      # A QDevice only helps an even member count.
+    - name: Read the QDevice before the member count turns odd
       when: joining and lh.pc_members | length % 2 == 0
-      ansible.builtin.shell: pvecm status | grep -q Qdevice && pvecm qdevice remove || true
-      delegate_to: "{{ groups['pve'] | difference([pc_node]) | first }}"
+      ansible.builtin.command: pvecm status
+      delegate_to: "{{ pc_join_member | default(groups['pve'] | reject('eq', pc_node) | first) }}"
+      register: pc_vote
       changed_when: false
+    - name: Drop the QDevice before joining
+      when: not pc_vote.skipped | default(false) and 'Qdevice' in pc_vote.stdout
+      ansible.builtin.command: pvecm qdevice remove
+      delegate_to: "{{ pc_join_member | default(groups['pve'] | reject('eq', pc_node) | first) }}"
+      register: pc_qdevice
+    - name: Record the QDevice removal
+      when: pc_qdevice is changed
+      ansible.builtin.debug:
+        msg: The QDevice was removed. If the join is interrupted, wait for it to settle, then check live membership and QDevice status before restoring the vote.
     - name: Join the cluster
       when: joining
       # The lock lasts as long as the command, also when the SSH connection to it is lost (72-servers.yml waits for it).

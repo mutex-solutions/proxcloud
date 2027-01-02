@@ -459,7 +459,7 @@ func (x *TenantProber) locked(ctx context.Context, fn func(context.Context) erro
 type probeZoneCollision struct{ id string }
 
 func (e *probeZoneCollision) Error() string {
-	return fmt.Sprintf("the SDN zone %s, which the test would make and remove, is there already. Nothing was changed. If it was left by this test and has no vnet, delete it under Datacenter, SDN, Zones and apply, then test again", e.id)
+	return fmt.Sprintf("the SDN zone %s, which the test would make and remove, is there already. Nothing was changed. If you confirm it was left by the test and contains no vnet, delete it under Datacenter, SDN, Zones and apply, then test again", e.id)
 }
 
 // test is steps 2 and 3. What it creates carries the installation's probe name, so cleanup finds it without p.

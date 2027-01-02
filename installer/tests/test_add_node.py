@@ -32,7 +32,7 @@ class Site(unittest.TestCase):
         self.authorized.parent.mkdir()
         self.authorized.write_text('keep this line\n')
         self.cluster = t / 'cluster'
-        self.members = [dict(type='node', name='pve1', ip='192.0.2.1')]
+        self.members = [dict(type='cluster', name='test', quorate=1), dict(type='node', name='pve1', ip='192.0.2.1')]
         self.cluster.write_text(json.dumps(self.members))
         (t / 'joined').write_text(json.dumps(self.members + [dict(type='node', name='pve2', ip='192.0.2.2')]))
         self.gen = t / 'generated'
@@ -125,7 +125,13 @@ class Site(unittest.TestCase):
               test ! -e "$SITE/fail-add" || exit 1
               cp "$SITE/joined" "$SITE/cluster"
               echo joined > "$SITE/corosync.conf"
-            else echo 'Quorate: Yes'; fi''')
+            elif [ "$1" = qdevice ]; then
+              test "$2" = remove
+              rm "$SITE/qdevice"
+            else
+              echo 'Quorate: Yes'
+              if [ -e "$SITE/qdevice" ]; then echo 'Flags: Quorate Qdevice'; fi
+            fi''')
         self.tool('ha-manager', 'echo ha "$@" >> "$SITE/calls"')
         self.tool('pvesh', '''case "$*" in
             set*) echo pvesh "$@" >> "$SITE/calls";;

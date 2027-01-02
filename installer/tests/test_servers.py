@@ -113,6 +113,50 @@ class Servers(Site):
             self.tick()
             self.assertFalse(self.entry.exists() or self.pending.exists())
 
+    def test_cancelled_after_member_leaves_inventory(self):
+        self.host['state'] = 'cancelled'
+        self.pending.write_text(json.dumps(dict(SERVER, member='retired-member')))
+        self.authorized.write_text('keep this line\nssh-rsa TESTKEY proxcloud-join-pve2\n')
+        self.entry.touch()
+        self.tick()
+        self.assertFalse(self.entry.exists() or self.pending.exists())
+
+    def test_resume_join_after_member_leaves_inventory(self):
+        self.host['state'] = 'joining'
+        self.pending.write_text(json.dumps(dict(self.host, member='retired-member')))
+        self.authorized.write_text('keep this line\nssh-rsa OLDKEY proxcloud-join-pve2\n')
+        self.entry.write_text(yaml.safe_dump(inventory(self.host)))
+        self.tool('apt-get', 'test "$(wc -l < "$SITE/member/authorized_keys")" = 1; echo apt >> "$SITE/calls"')
+        self.tick()
+        self.assertEqual(self.host['state'], 'open')
+        self.assertFalse(self.entry.exists() or self.pending.exists())
+
+    def test_cancelled_after_settled_join(self):
+        (self.site / 'fail-add').touch()
+        self.tick(1)
+        self.assertTrue(json.loads(self.pending.read_text())['join_settled'])
+        # The original member still belongs to the cluster, but is no longer in the installer inventory.
+        hosts = self.site / 'hosts.yml'
+        original = yaml.safe_load(hosts.read_text())
+        original['all']['children']['pve']['hosts'] = {'pve3': {}}
+        hosts.write_text(yaml.safe_dump(original))
+        self.host['state'] = 'cancelled'
+        self.tick()
+        self.assertFalse(self.entry.exists() or self.pending.exists())
+
+    def test_interrupted_join_does_not_switch_while_original_is_a_member(self):
+        self.members.append(dict(type='node', name='unreachable-member', ip='192.0.2.3'))
+        self.cluster.write_text(json.dumps(self.members))
+        self.pending.write_text(json.dumps(dict(SERVER, member='unreachable-member')))
+        self.entry.touch()
+        for state in ('cancelled', 'joining'):
+            with self.subTest(state=state):
+                self.host['state'] = state
+                self.assertIn('Cannot verify a member for cleanup', self.tick(1))
+                self.assertEqual(self.host['state'], state)
+                self.assertTrue(self.entry.exists())
+                self.assertEqual(json.loads(self.pending.read_text())['member'], 'unreachable-member')
+
     def test_busy(self):
         with (self.gen / 'servers.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -158,6 +202,20 @@ class Servers(Site):
         self.assertEqual(self.host['state'], 'stopped')
         self.assertNotIn('hidden-', self.reason)
 
+    def test_join_failure_reports_missing_qdevice(self):
+        self.members.append(dict(type='node', name='pve3', ip='192.0.2.3'))
+        self.cluster.write_text(json.dumps(self.members))
+        qdevice = self.site / 'qdevice'
+        qdevice.touch()
+        (self.site / 'fail-add').touch()
+        out = self.tick(1)
+        self.assertFalse(qdevice.exists())
+        self.assertIn('The QDevice was removed', out)
+        self.assertIn('Join the cluster', self.reason)
+        self.assertIn('still has an even member count and no QDevice', self.reason)
+        self.assertIn('pvecm qdevice setup HOST', self.reason)
+        self.assertEqual(self.host['state'], 'stopped')
+
     def lose_ssh(self, then):
         # The installer loses the connection, and the command goes on without it.
         original = servers.play
@@ -166,7 +224,7 @@ class Servers(Site):
             if step == 'add-node':
                 then()
                 raise RuntimeError('add-node failed: connection lost')
-            original(site, step, *args, **kwargs)
+            return original(site, step, *args, **kwargs)
         return patch.object(servers, 'play', play)
 
     def test_lost_ssh_waits_for_the_join(self):
@@ -178,11 +236,27 @@ class Servers(Site):
             while not started.exists():
                 time.sleep(0.01)
 
+        self.members.append(dict(type='node', name='pve3', ip='192.0.2.3'))
+        self.cluster.write_text(json.dumps(self.members))
+        (self.site / 'joined').write_text(json.dumps(self.members + [dict(type='node', name='pve2', ip='192.0.2.2')]))
         # The fake pvecm joins only while its temporary access is there.
         with self.lose_ssh(join):
             self.tick(1)
         self.assertEqual(self.host['state'], 'stopped')
         self.assertEqual(self.cluster.read_text(), (self.site / 'joined').read_text())
+        self.assertNotIn('qdevice setup', self.reason)
+
+    def test_lost_ssh_with_join_lock_still_held(self):
+        book = self.books / '72-servers.yml'
+        book.write_text(book.read_text().replace('flock -w 120', 'flock -w 1'))
+        with (self.site / 'proxcloud-join').open('a') as lock:
+            def join():
+                fcntl.flock(lock, fcntl.LOCK_EX)
+
+            with self.lose_ssh(join):
+                self.tick(1)
+        self.assertEqual(self.host['state'], 'stopped')
+        self.assertIn('connection lost', self.reason)
 
     def test_lost_ssh_and_node_out_of_reach(self):
         def gone():

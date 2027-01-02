@@ -129,33 +129,101 @@
             dest: "{{ pc_server_status }}"
             content: "{{ 'joining' if selected.state == 'installed' else selected.state }}"
             mode: '0600'
-    # A lost connection does not end `pvecm add` on the node. Let it end, or a join cut short here stays half done.
-    - name: Let a join that still runs on the node end
+    - name: Settle the join and revoke its temporary access
       when: pc_server_step == 'cleanup'
-      delegate_to: "{{ pc_node }}"
-      ansible.builtin.command: flock -w 120 /run/lock/proxcloud-join true
-      changed_when: false
-      failed_when: false
-      ignore_unreachable: true
-    # The node may be out of reach for good. Without this access it cannot start to add itself to the cluster any more.
-    - name: Remove only this join's temporary access
-      when: pc_server_step == 'cleanup'
-      delegate_to: "{{ pc_join_member }}"
-      ansible.builtin.lineinfile:
-        path: "{{ member_ssh }}/authorized_keys"
-        regexp: ' proxcloud-join-{{ pc_node }}$'
-        state: absent
-      no_log: true
-    - name: Wait until the member adds no node
-      when: pc_server_step == 'cleanup'
-      delegate_to: "{{ pc_join_member }}"
-      ansible.builtin.command: pgrep -f '[p]vecm addnode'
-      register: pc_adding
-      changed_when: false
-      until: pc_adding.rc == 1
-      failed_when: pc_adding.rc != 1
-      retries: 30
-      delay: 2
+      vars:
+        check_member: "{{ pc_cancelled | default(false) or pc_recovering | default(false) }}"
+        cleanup_member: "{{ pc_cleanup_member | default('' if check_member else pc_join_member) }}"
+      block:
+        - name: Locate a live member for an interrupted join
+          when: check_member
+          block:
+            - name: Read cluster status on the inventory members
+              delegate_to: "{{ item }}"
+              loop: "{{ groups['pve'] | default([]) | reject('eq', pc_node) | list }}"
+              ansible.builtin.command: pvesh get /cluster/status --output-format json
+              register: pc_cleanup_status
+              changed_when: false
+              failed_when: false
+              ignore_unreachable: true
+            - name: Use the original member or a quorate member that confirms its removal
+              vars:
+                rows: "{{ item.stdout | from_json }}"
+                members: "{{ rows | selectattr('type', 'eq', 'node') | map(attribute='name') | list }}"
+              loop: "{{ pc_cleanup_status.results | selectattr('rc', 'defined') | selectattr('rc', 'eq', 0) | list }}"
+              loop_control: {label: "{{ item.item }}"}
+              when:
+                - item.item in members
+                - rows | selectattr('type', 'eq', 'cluster') | selectattr('quorate', 'eq', 1) | list | length == 1
+                - >-
+                  item.item == pc_join_member or (cleanup_member != pc_join_member and pc_join_member not in members
+                  and (not pc_cancelled | default(false) or pc_node not in members))
+              ansible.builtin.set_fact:
+                pc_cleanup_member: "{{ item.item }}"
+        - name: Require a member that can safely clean up the join
+          ansible.builtin.assert:
+            that: cleanup_member in (groups['pve'] | default([])) and cleanup_member != pc_node
+            fail_msg: Cannot verify a member for cleanup. Check the inventory and cluster membership of the original join member.
+        - name: Revoke access before switching members or ending an attempt
+          when: not pc_recovering | default(false) or cleanup_member != pc_join_member
+          block:
+            # A lost connection does not end `pvecm add`. After the wait, revoke access even if the lock is still held.
+            - name: Let a join that still runs on the node end
+              when: pc_node in (groups['pve'] | default([]))
+              delegate_to: "{{ pc_node }}"
+              ansible.builtin.command: flock -w 120 /run/lock/proxcloud-join true
+              changed_when: false
+              failed_when: false
+              ignore_unreachable: true
+            - name: Remove only this join's temporary access
+              delegate_to: "{{ cleanup_member }}"
+              ansible.builtin.lineinfile:
+                path: "{{ member_ssh }}/authorized_keys"
+                regexp: ' proxcloud-join-{{ pc_node }}$'
+                state: absent
+              no_log: true
+            # authorized_keys is shared in /etc/pve; the addnode process is not. Only check it on the original member.
+            - name: Wait until the member adds no node
+              when: cleanup_member == pc_join_member
+              delegate_to: "{{ pc_join_member }}"
+              ansible.builtin.command: pgrep -f '[p]vecm addnode'
+              register: pc_adding
+              changed_when: false
+              until: pc_adding.rc == 1
+              failed_when: pc_adding.rc != 1
+              retries: 30
+              delay: 2
+            - name: Save the selected member and whether cleanup ended the attempt
+              ansible.builtin.copy:
+                dest: "{{ pending }}"
+                content: "{{ server | combine({'member': cleanup_member, 'join_settled': not pc_recovering | default(false)}) | to_json }}"
+                mode: '0600'
+        - name: Check whether a failed join left an even cluster without a QDevice
+          when: pc_check_qdevice | default(false)
+          block:
+            - name: Read current cluster membership after the join settles
+              delegate_to: "{{ cleanup_member }}"
+              ansible.builtin.command: pvesh get /cluster/status --output-format json
+              register: pc_after_join
+              changed_when: false
+              failed_when: false
+              ignore_unreachable: true
+            - name: Read the current QDevice status
+              vars:
+                members: "{{ pc_after_join.stdout | from_json | selectattr('type', 'eq', 'node') | map(attribute='name') | list }}"
+              when:
+                - pc_after_join.rc | default(1) == 0
+                - pc_node not in members and members | length > 0 and members | length % 2 == 0
+              delegate_to: "{{ cleanup_member }}"
+              ansible.builtin.command: pvecm status
+              register: pc_after_vote
+              changed_when: false
+              failed_when: false
+              ignore_unreachable: true
+            - name: Report the missing QDevice
+              when: pc_after_vote.rc | default(1) == 0 and 'Qdevice' not in pc_after_vote.stdout
+              ansible.builtin.debug:
+                msg: The cluster still has an even member count and no QDevice. If you abandon the join, restore the tie-breaker with pvecm qdevice setup HOST.
     - name: Finish an open server, also after an interrupted run
       when: pc_server_step == 'finish'
       block:
