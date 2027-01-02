@@ -129,7 +129,7 @@ RUN ln -sfn ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && test "$(npm --version)" = 11.21.2 \
  && test "$(corepack --version)" = 0.36.0 \
  && test "$(yarn --version)" = 1.22.22
-# Replace npm's bundled tar 7.5.22 with the checksum-pinned tar 8.1.5 and adapt npm's tar calls.
+# Replace npm's bundled tar 7.5.22 with the checksum-pinned tar 8.1.12 and adapt npm's tar calls.
 # See common/npm-tar8/npm-tar8.sh for when to remove the shim.
 COPY common/npm-tar8/ /opt/proxcloud-npm-tar8/
 RUN /opt/proxcloud-npm-tar8/npm-tar8.sh && /opt/proxcloud-npm-tar8/smoke.sh

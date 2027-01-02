@@ -10,7 +10,7 @@ RUN apt-get update && apt-get upgrade -y \
 RUN npm install -g npm@11.21.2 \
  && npm cache clean --force \
  && test "$(npm --version)" = 11.21.2
-# Replace npm's bundled tar 7.5.22 with the checksum-pinned tar 8.1.5 and adapt npm's tar calls.
+# Replace npm's bundled tar 7.5.22 with the checksum-pinned tar 8.1.12 and adapt npm's tar calls.
 # See common/npm-tar8/npm-tar8.sh for when to remove the shim.
 COPY common/npm-tar8/ /opt/proxcloud-npm-tar8/
 RUN /opt/proxcloud-npm-tar8/npm-tar8.sh && /opt/proxcloud-npm-tar8/smoke.sh

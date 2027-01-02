@@ -182,6 +182,10 @@ public image used as is ([managed-sandbox.md](managed-sandbox.md) §6.3). It run
 same boundary as the other templates. This project never rebuilds it, so the `apt-get upgrade`
 argument above does not apply: a Debian fix reaches sites only when someone moves the pin.
 
+On 2027-01-02 the pin moved to `sha256:c0f2c86b…`, the same Python 3.12.16 on a newer Debian base.
+Trivy 0.76.2 finds no HIGH or CRITICAL with a fixed version in it. The findings below are those of
+the digest above.
+
 **Gate.** `security-scan` scans that exact digest only as the raw base `external-python`
 (`scan_base_images.py`, "external runtime (not PR rebuild)"), which is report-only. Its `gate.txt`
 says `Blocking HIGH/CRITICAL: 2; tracked without fix …: 47`, but neither number fails the job, today

@@ -7,10 +7,11 @@ FROM ${BASE}
 USER root
 COPY --from=node24 /usr/local/bin/node /opt/dsh/node/bin/node
 # npm runs on the same Node, so that a package with native code installs the build for it. A project of its own and not
-# `npm install -g`, because only a project can override a dependency. package.json has two, for fixes that the harness's
-# own versions lack: the MCP server library, and tar 8 in place of 7. tar 8 has no Node streams, so tar8.diff fits the
-# one caller (MIT) to it; the build stops here when a new version changed that file. Remove an override when the harness
-# asks for such a version itself. The sources of its Windows helpers are of no use here, and scanners report what they lock.
+# `npm install -g`, because only a project can override a dependency. package.json has three, for fixes that the
+# harness's own versions lack: the MCP server library, fflate, and tar 8 in place of 7. tar 8 has no Node streams, so
+# tar8.diff fits the one caller (MIT) to it; the build stops here when a new version changed that file. Remove an
+# override when the harness asks for such a version itself. The sources of its Windows helpers are of no use here, and
+# scanners report what they lock.
 COPY dsh/package.json dsh/tar8.diff /opt/dsh/
 RUN cd /opt/dsh && PATH=/opt/dsh/node/bin:$PATH npm install --omit=dev --no-audit --no-fund --no-package-lock \
  && patch -p1 --forward --no-backup-if-mismatch -d node_modules/@deepseek-ai/dsh-upstream-skills < tar8.diff \

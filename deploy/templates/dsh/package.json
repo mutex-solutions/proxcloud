@@ -6,6 +6,7 @@
   },
   "overrides": {
     "@modelcontextprotocol/server": "2.3.0",
-    "tar": "8.1.5"
+    "fflate": "0.8.4",
+    "tar": "8.1.12"
   }
 }

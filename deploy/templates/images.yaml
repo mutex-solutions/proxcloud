@@ -6,7 +6,7 @@
 # the sandbox-* entries here. Others (a public base image used as is) are edited by hand: the digest of the linux/amd64
 # manifest, which the mirror copies alone.
 images:
-  python: docker.io/library/python:3.12-slim@sha256:05a994d2344eb364cc186910f4fc8786a38215f39f00d0acc25bff33a08f4177
+  python: docker.io/library/python:3.12-slim@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd
   amp: ghcr.io/mutex-solutions/sandbox-amp:20261231-eb059b7@sha256:78be6109c86a774d6e9966de86ba8b83991a38a372a0b61e5c50b34f99a01e1b
   base: ghcr.io/mutex-solutions/sandbox-base:20261231-eb059b7@sha256:76ef04c20b0c9184a521afabdc7f9cb6dc62712ec6b11335ae86f2a13164d0fa
   browser: ghcr.io/mutex-solutions/sandbox-browser:20261231-eb059b7@sha256:27c647e011e1f4efedd2a88a80c9f8e6d0165187eb109501b58c40726e61d5e2

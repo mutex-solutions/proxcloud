@@ -41,7 +41,7 @@ spec:
         items: [{key: .dockerconfigjson, path: config.json}]
   initContainers:
     - name: fetch
-      image: &helper docker.io/library/python:3.12-slim@sha256:05a994d2344eb364cc186910f4fc8786a38215f39f00d0acc25bff33a08f4177
+      image: &helper docker.io/library/python:3.12-slim@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd
       securityContext: &restricted
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: true
