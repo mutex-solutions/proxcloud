@@ -94,7 +94,7 @@ func TestServerCreateJobWaitsForABusyVM(t *testing.T) {
 	if clones, deletes := fake.counts(); clones != 1 || deletes != 0 || len(vms) != 1 || vms[500].name != "web-1" || vms[500].status != "running" {
 		t.Fatalf("%d clones, %d destroys, %+v; want one server", clones, deletes, vms)
 	}
-	for table, want := range map[string]int64{"cloudResource": 1, "pveServerSeed": 1, "pveServerBuild": 0} {
+	for table, want := range map[string]int64{"cloudResource": 2 /* the server and its disk */, "pveServerSeed": 1, "pveServerBuild": 0} {
 		if n, err := db.C(table).Count(ctx, pgdoc.M{}); err != nil || int64(n) != want {
 			t.Errorf("%d rows in %s (%v), want %d", n, table, err, want)
 		}

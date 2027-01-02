@@ -372,7 +372,7 @@ func (h *Handler) buildTenantLBSlot(ctx context.Context, jobs *durablejobs.Store
 	}
 	lb.ServerID = cr.ExternalID // single appliance's public-address owner
 	h.lbOwnAddressRows(ctx, es, proj, lb)
-	h.pveSyncVolumes(ctx, es, proj)
+	h.pveSyncVolumes(ctx, es, proj, cr.ExternalID)
 	return nil
 }
 

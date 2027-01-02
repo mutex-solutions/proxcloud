@@ -880,10 +880,8 @@ active / total / avail. A node outside the storage's `nodes` list is ignored and
   a new volid; its VOLUME row follows it and keeps its id, the name the tenant gave it, its creation date and its
   bill item (before v0.8.1 the row was archived and a new one made: the volume lost its name and its charge
   was split). An attach that answers an error after the disk moved (a task wait that ran out) is followed
-  too and is a success. The follow lists the project's disks, which fails while the VM inventory cannot be proved.
-  For about 10 seconds after a server create in the project that is so because `/cluster/resources` still shows
-  the build name: then the request waits while the list catches up, asking again every 2 seconds, 12 seconds at
-  most. For any other reason (a locked server, a node that is down) it does not wait. A follow that gives up
+  too and is a success. The follow reads only the server that has the disk now, so another server of the project that
+  is being made, renamed or locked does not hold it up. A follow that cannot read that server
   leaves the row to the next sync, which replaces it. An attach during a retype's copy is 409.
   A cross-node attach that fails halfway can
   leave the disk on its carrier under a new name; that row is a new one. `RETYPE` moves the disk with `move_disk ... delete=1`
@@ -2349,10 +2347,10 @@ server behind (`internal/cloud/pve/building.go`):
   config the inventory cannot be proved (`pve.ErrListNameLags`). A sync pass in those seconds fails that proof at
   the project's `SERVER` rows, the first type it reconciles, and that stops every type of the project that follows
   in the pass (volumes, images, networks, security groups, floating IPs) and its isolation and cleanup. The rows
-  stay as they are, the new server's as the create wrote it, and the next pass does them. A disk the portal moved
-  in those seconds (an attach to another server, a retype) waits for the list before its row follows
-  (`pveFollowVolume`, 12 seconds at most), and so do the volume rows after a restore, a rollback, a rebuild or a move of a
-  disk (`ReconcileVolumeRows`, a minute at most).
+  stay as they are, the new server's as the create wrote it, and the next pass does them. What an action itself changed
+  does not wait for that proof: its rows are written from a read of the one server or holder (see
+  [Standalone volumes](#standalone-volumes-holder-vm)). Only the archiving of rows after a restore, a rollback, a rebuild or a move of a
+  disk waits for the list (`ReconcileVolumeRows`, a minute at most).
 - **The sweep.** `RemoveStaleBuilds`, at the start of each project's services sync, destroys a VM of the pool that
   has a build name, no lock, and is older than `BuildingGrace()`: the create's 15 minutes, the 5 of its rollback, and
   5 more for the clocks of two pods (25 minutes). Right after each destroy, before the sweep goes on, it frees the
@@ -2761,6 +2759,15 @@ node), never started, tagged `pc-holder`, in the project pool, created on demand
 
 - `POST /project/{id}/cloud` with type `VOLUME` and no `serverId` creates one, placed on the node with most free space
   on the profile's storage (or `availabilityZone`).
+- **The row of a volume that was just changed.** A volume create (with or without a server), `EXTEND`, `ATTACH`, `DETACH`,
+  `RETYPE`, a server create and a `RESIZE` write the rows of the disks of the one server or holder they changed, from that
+  VM's own status and config (`VolumeSyncProvider.ListReadable`, `pveSyncVolumes`). Other servers of the project may be
+  created, renamed, locked or deleted meanwhile. These writes only add and update rows; to archive one still takes the
+  [proof of the whole inventory](vm-inventory-safety.md). A create answers `200` only with the row's id. When Proxmox or
+  the database does not answer for 10 seconds after the disk was made, it answers `502` and says not to create the volume
+  again; the audit event and the create's `Idempotency-Key` record name the disk, and the next sync writes its row, with
+  the derived name. A server whose disks cannot be recorded (locked by another operation, or not managed by the portal)
+  gets no new volume: `409`, and nothing is made.
 - An ordinary server delete moves its data volumes to the holder, attached and detached alike; `?deleteVolumes=true` destroys
   them with the server. If a move fails the server is not deleted. A kept volume gets a new volid, named after the
   holder (`vm-<holder vmid>-disk-N`), and its `VOLUME` row follows it: same id, creation date and bill item, now
@@ -2770,8 +2777,8 @@ node), never started, tagged `pc-holder`, in the project pool, created on demand
   data volumes as moving (see Move marks below), so a sync that runs during the delete keeps them: the task poller
   runs one after the tasks the delete itself makes, and without the mark that sync archived the row before it could
   follow. The row is archived and the volume gets a new one (new id, derived name), as it always did before, when
-  another move's mark is on the row (a retype or an attach of that volume is under way), when the project's disks
-  cannot be listed after the delete (asked up to six times, 2 s apart, for the volumes that can follow: a new holder
+  another move's mark is on the row (a retype or an attach of that volume is under way), when the holder's disks
+  cannot be read after the delete (asked up to six times, 2 s apart, for the volumes that can follow: a new holder
   is listed late), or when the disk in the holder's slot has another storage or size than the row. The row does not
   follow either when the new volid already has a row that no sync made during this delete; that row stays. Each such
   case is logged as `pve delete: the kept volume's row does not follow it`, with the reason.

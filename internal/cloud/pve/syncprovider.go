@@ -10,8 +10,11 @@ package pve
 // membership/configuration and proves omissions before Reconcile can write.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"path"
@@ -20,6 +23,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
@@ -492,26 +497,12 @@ func (p *VolumeSyncProvider) Superseded(cached, fresh *cloud.CloudResource) bool
 // List derives VOLUME rows from every pool VM's disk entries. There is no
 // standalone volume in the PVE model — a disk belongs to a VM; a detached disk is
 // its VM's unusedN entry (still billed). ExternalID = volid (cluster-unique).
-// Reconcile archives what this leaves out, so the rows of a VM that cannot be read stay (KeepUnread). Only a holder gone
-// from every node is not kept: /cluster/resources still lists one just dropped, and every cross-node attach drops one.
+// Reconcile archives what this leaves out, so it lists the disks of every VM of the project or fails.
 func (p *VolumeSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, error) {
-	return p.list(ctx, func(vm ClusterResource, err error) bool { return isHolder(vm.Tags) && IsNotFound(err) })
-}
-
-// ListReadable lists the rows of every VM that can be read. It is for callers that only add and update rows, where a
-// VM just deleted or a node that is down must not hold up the rest of the project.
-func (p *VolumeSyncProvider) ListReadable(ctx context.Context) ([]cloud.CloudResource, error) {
-	return p.list(ctx, func(ClusterResource, error) bool { return true })
-}
-
-func (p *VolumeSyncProvider) list(ctx context.Context, skip func(ClusterResource, error) bool) ([]cloud.CloudResource, error) {
 	started := nowUTC() // a delayed inline list must not resurrect a moved source
-	var err error
-	var stored []cloud.CloudResource // before the configs: placeRows relies on it
-	if p.svc.VolumeRows != nil {
-		if stored, err = p.svc.VolumeRows.FindByServiceProjectAndType(ctx, p.svc.ServiceID, p.projectID, p.Type()); err != nil {
-			return nil, err
-		}
+	stored, err := p.storedRows(ctx)
+	if err != nil {
+		return nil, err
 	}
 	p.inventory, err = p.svc.readVMInventory(ctx, p.projectID, p.Type(), nil, false)
 	if err != nil {
@@ -549,6 +540,103 @@ func (p *VolumeSyncProvider) list(ctx context.Context, skip func(ClusterResource
 		out = append(out, p.volumeRows(r, cfg, disks, started)...)
 	}
 	return out, nil
+}
+
+// storedRows are the project's rows, read before the configs: placeRows relies on it.
+func (p *VolumeSyncProvider) storedRows(ctx context.Context) ([]cloud.CloudResource, error) {
+	if p.svc.VolumeRows == nil {
+		return nil, nil
+	}
+	return p.svc.VolumeRows.FindByServiceProjectAndType(ctx, p.svc.ServiceID, p.projectID, p.Type())
+}
+
+// ListReadable lists the rows of the disks of the named VMs, or of every VM of the project when none is named. It proves
+// nothing about a disk that it leaves out, so it is for callers that only add and update rows. Each VM is read by itself:
+// another one of the project that is being made, renamed, locked or deleted, or whose node is down, does not hold it up.
+// The rows that could be read come with an error that says what could not.
+func (p *VolumeSyncProvider) ListReadable(ctx context.Context, vmids ...string) ([]cloud.CloudResource, error) {
+	started := nowUTC() // a delayed inline list must not resurrect a moved source
+	stored, err := p.storedRows(ctx)
+	if err != nil {
+		return nil, err
+	}
+	known, err := p.svc.knownServers(ctx, p.projectID)
+	if err != nil {
+		return nil, err
+	}
+	var vms []ClusterResource
+	var left []error
+	leave := func(vmid string, err error) { left = append(left, fmt.Errorf("the disks of VM %s: %w", vmid, err)) }
+	if len(vmids) == 0 {
+		var unread map[int]bool
+		if vms, unread, err = p.svc.diskVMs(ctx, p.projectID); err != nil {
+			return nil, err
+		}
+		for id := range unread {
+			leave(itoa0(id), errors.New("the VM cannot be read now"))
+		}
+	}
+	for _, id := range vmids {
+		// The node says the VM's name, tags and lock as they are. The cluster list lags them by seconds.
+		switch vm, err := p.svc.ResolveVM(ctx, p.projectID, id); {
+		case err != nil:
+			leave(id, err)
+		case vm == nil || vm.NodeDown || vm.StatusErr != nil:
+			leave(id, errors.New("the VM cannot be read now"))
+		case vm.Template == 1 || skipVM(*vm, known) != "":
+			leave(id, conflictf("Server %s is not managed here, so its volumes are not either", cmp.Or(vm.Name, id)))
+		default:
+			vms = append(vms, *vm)
+		}
+	}
+	var out []cloud.CloudResource
+	for _, r := range vms {
+		if skipVM(r, known) != "" { // as List
+			continue
+		}
+		rows, err := p.readableRows(ctx, r, stored, started)
+		if err != nil {
+			leave(itoa0(r.VMID), err)
+		}
+		out = append(out, rows...)
+	}
+	return out, errors.Join(left...)
+}
+
+// readableRows are the rows of r's disks as its config has them now. A disk whose size cannot be read has none.
+func (p *VolumeSyncProvider) readableRows(ctx context.Context, r ClusterResource, stored []cloud.CloudResource, started time.Time) ([]cloud.CloudResource, error) {
+	cfg, err := p.svc.C.GetVMConfigCurrent(ctx, r.Node, r.VMID)
+	if err == nil {
+		err = sameVM(ctx, &r, cfg)
+	}
+	if err == nil {
+		err = validVMInventoryConfig(cfg)
+	}
+	if err != nil {
+		return nil, err
+	}
+	r.Name = cmp.Or(cfg.Str("name"), r.Name)
+	if lock := cfg.Str("lock"); lock != "" && !lockKeepsConfig(lock) {
+		return nil, conflictf("Server %s is busy with another operation (%s). Try again when it has finished", r.Name, lock)
+	}
+	if id, err := uuid.Parse(vmConfigUUID(cfg)); err != nil || id == uuid.Nil || cfg.Str("tags") != r.Tags || restoreCutDown(cfg) {
+		return nil, errors.New("the VM's config is incomplete, or another VM's")
+	}
+	if _, err := p.svc.placeRows(ctx, p.projectID, &r, cfg, stored, started, false); err != nil {
+		return nil, err
+	}
+	var disks []VMDisk
+	var left error
+	for _, d := range ParseDisks(cfg) {
+		size, err := p.svc.diskSize(ctx, r, d)
+		if err != nil {
+			left = errors.Join(left, fmt.Errorf("%s: %w", d.VolID, err))
+			continue
+		}
+		d.SizeGiB = size
+		disks = append(disks, d)
+	}
+	return p.volumeRows(r, cfg, disks, started), left
 }
 
 func (p *VolumeSyncProvider) volumeRows(r ClusterResource, cfg VMConfig, disks []VMDisk, now time.Time) []cloud.CloudResource {

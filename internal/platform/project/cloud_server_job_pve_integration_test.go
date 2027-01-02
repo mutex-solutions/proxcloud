@@ -1450,7 +1450,7 @@ func serverJobLosesItsVMID(t *testing.T, exit string) {
 		t.Fatalf("%d destroys, pool %+v: want one server and nothing destroyed", deletes, fake.pool("pc-p1"))
 	}
 	// One server, one row to bill, one event, nothing held.
-	if n, _ := db.C("cloudResource").Count(ctx, pgdoc.M{}); n != 1 {
+	if n, _ := db.C("cloudResource").Count(ctx, pgdoc.M{"type": cloud.TypeServer}); n != 1 {
 		t.Fatalf("%d rows, want one", n)
 	}
 	if n, _ := db.C("pveQuotaReservation").Count(ctx, pgdoc.M{"_id": reservation}); n != 0 {

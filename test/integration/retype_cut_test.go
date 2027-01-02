@@ -61,6 +61,9 @@ func cutPVE(t *testing.T, done *atomic.Bool, lost bool, polled chan<- struct{}, 
 	mux.HandleFunc("GET /api2/json/access/permissions", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"data":{%q:{"VM.Audit":1,"Sys.Audit":1}}}`, r.URL.Query().Get("path"))
 	})
+	mux.HandleFunc("GET /api2/json/nodes/pve1/qemu/101/status/current", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"data":{"vmid":101,"name":"a","status":"running"}}`)
+	})
 	mux.HandleFunc("GET /api2/json/nodes/pve1/qemu/101/pending", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"data":[]}`) })
 	mux.HandleFunc("GET /api2/json/storage", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"data":[{"storage":"local-zfs","type":"zfspool","content":"images"},{"storage":"nas","type":"nfs","content":"images"}]}`)

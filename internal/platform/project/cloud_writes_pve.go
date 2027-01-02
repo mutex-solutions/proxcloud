@@ -201,7 +201,7 @@ func (h *Handler) pveBuildServer(ctx context.Context, u *user.User, proj *Projec
 		saved = cr
 	}
 	// The new root disk is a VOLUME row: show (and bill) it now, not after the next sync.
-	h.pveSyncVolumes(ctx, es, proj)
+	h.pveSyncVolumes(ctx, es, proj, cr.ExternalID)
 	return saved, nil
 }
 
@@ -1885,27 +1885,29 @@ func (h *Handler) pveFollowKept(ctx context.Context, ps *pve.Service, es *extern
 			return intAny(vol["vmid"]) == k.Holder && strAny(vol["slot"]) == k.Slot
 		})
 	}
-	// The holder can be seconds old, and until /cluster/resources lists it the project's disks cannot be listed, or
-	// are listed without its own: asked again as often as for a volume just created (pveCreatedVolume). A mark does
-	// not have the holder listed sooner, so the wait stays, for the volumes that can follow only. The marks are held
-	// through it: up to 10 s more of the project unproved, after the whole retire.
+	var holders []string
+	for _, k := range follow {
+		if id := strconv.Itoa(k.Holder); !slices.Contains(holders, id) {
+			holders = append(holders, id)
+		}
+	}
+	// The holder can be seconds old, and /cluster/resources does not list it at once: asked again as often as for a
+	// volume just created (pveCreatedVolume). A mark does not have the holder listed sooner, so the wait stays, for the
+	// volumes that can follow only. The marks are held through it: up to 10 s more of the project unproved, after the
+	// whole retire.
 	var err error
 	for attempt := 0; attempt < 6; attempt++ {
 		if attempt > 0 {
 			time.Sleep(2 * time.Second)
 		}
-		if rows, err = prov.ListReadable(ctx); err == nil && !slices.ContainsFunc(follow, func(k pve.KeptVolume) bool { return at(k) < 0 }) {
+		if rows, err = prov.ListReadable(ctx, holders...); !slices.ContainsFunc(follow, func(k pve.KeptVolume) bool { return at(k) < 0 }) {
 			break
 		}
 	}
 	for _, k := range follow {
-		if err != nil {
-			skip(k, "the project's disks cannot be listed", err)
-			continue
-		}
 		i := at(k)
 		if i < 0 {
-			skip(k, "no disk in its slot on the holder", nil)
+			skip(k, "no disk in its slot on the holder", err)
 			continue
 		}
 		// The slot alone does not say the disk there is the one this delete moved: a reassign keeps storage and size.
@@ -2234,7 +2236,7 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 			StorageProfile: fl.StorageProfile, GPUModel: fl.GPUModel, GPUCount: fl.GPUCount,
 		}, es.PVEStorageHeadroomPct(), es.PVEGPUAliasOf); err != nil {
 			if written() { // the disk grows before the steps that failed
-				h.pveSyncVolumes(ctx, es, proj)
+				h.pveSyncVolumes(ctx, es, proj, cr.ExternalID)
 				if !h.pveCountedAfter(ctx, ps, es, proj, cr.ExternalID, cr) {
 					release = func() {} // it runs out by itself
 				}
@@ -2242,7 +2244,7 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 			h.fail(w, pveVolumeErr(err))
 			return true
 		}
-		h.pveSyncVolumes(ctx, es, proj) // a larger flavor grew the boot disk: its row holds the size the quota counts
+		h.pveSyncVolumes(ctx, es, proj, cr.ExternalID) // a larger flavor grew the boot disk: its row holds the size the quota counts
 		if !h.pveCounted(ctx, ps, es, proj, cr.ExternalID, cr) {
 			release = func() {} // it runs out by itself
 		}
@@ -2761,21 +2763,23 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 	ctx, written := pve.NoteWrites(ctx)
 	if serverRef == "" {
 		node, storage, err := ps.PlaceVolume(ctx, profile.StorageFor, zone, int64(sizeGiB)<<30, es.PVEStorageHeadroomPct())
-		volID := ""
+		holder, volID := "", ""
 		if err == nil {
 			markCreateDispatch(ctx, es.ID, cloud.TypeVolume, "")
-			volID, err = ps.CreateDetachedVolume(ctx, proj.ID, node, storage, sizeGiB, es.PVEStorageHeadroomPct())
+			holder, volID, err = ps.CreateDetachedVolume(ctx, proj.ID, node, storage, sizeGiB, es.PVEStorageHeadroomPct())
 		}
 		if err != nil {
 			volumeCreateRefusal(ctx, err)
-			if written() && !h.pveSyncVolumes(ctx, es, proj) { // the disk may be there
+			if written() && holder != "" && !h.pveSyncVolumes(ctx, es, proj, holder) { // the disk may be there
 				release = func() {} // it runs out by itself
 			}
 			h.fail(w, pveVolumeErr(err))
 			return
 		}
-		h.pveSyncVolumes(ctx, es, proj)
-		created := h.pveCreatedVolume(ctx, es, proj, name, func(cr *cloud.CloudResource, _ map[string]any) bool { return volID != "" && cr.ExternalID == volID })
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), volumeReadBack)
+		defer cancel()
+		h.pveSyncVolumes(ctx, es, proj, holder)
+		created := h.pveCreatedVolume(ctx, es, proj, holder, name, func(cr *cloud.CloudResource, _ map[string]any) bool { return volID != "" && cr.ExternalID == volID })
 		if created == nil {
 			release = func() {} // it runs out by itself
 		}
@@ -2784,10 +2788,11 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 			omitVolumeUID(created)
 		}
 		if created == nil {
-			created = h.pveVolumeFallback(es, proj, volID, map[string]any{
+			h.pveVolumeUnrecorded(ctx, w, u, proj, h.pveVolumeFallback(es, proj, volID, map[string]any{
 				"name": firstNonEmpty(name, detachedVolumeName(volID)), "size": sizeGiB, "status": "available",
 				"volume_type": slug, "availability_zone": node, "storage": storage,
-			})
+			}))
+			return
 		}
 		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_CREATE", "", created)
 		httpx.OK(w, *created)
@@ -2803,6 +2808,12 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		h.fail(w, httpx.BadRequest(fmt.Sprintf("Volume type %q is not available on the server's node", slug)))
 		return
 	}
+	// A server whose disks cannot be recorded now (locked by another operation, not managed here) gets no new one: nobody
+	// would have its id.
+	if rows, err := ps.VolumeSyncProvider(h.pveRegion(proj, es), proj.ID, es.PVEVolumeProfileFunc()).ListReadable(ctx, serverExt); err != nil && len(rows) == 0 {
+		h.fail(w, pveVolumeErr(err))
+		return
+	}
 	markCreateDispatch(ctx, es.ID, cloud.TypeVolume, "")
 	slot, volID, err := ps.AddVolumeReceipt(ctx, proj.ID, serverExt, sizeGiB, storage, es.PVEStorageHeadroomPct())
 	if err != nil {
@@ -2811,7 +2822,7 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 			return
 		}
 		volumeCreateRefusal(ctx, err)
-		h.pveSyncVolumes(ctx, es, proj) // a running server that did not take the disk has it as a detached volume
+		h.pveSyncVolumes(ctx, es, proj, serverExt) // a running server that did not take the disk has it as a detached volume
 		if written() && !h.pveCountedAfter(ctx, ps, es, proj, serverExt, nil) {
 			release = func() {} // it runs out by itself
 		}
@@ -2820,8 +2831,10 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 	}
 	// The volid is named server-side; the volume sync provider picks the new disk
 	// up as its own VOLUME row. Reconcile it now so the FE sees it immediately.
-	h.pveSyncVolumes(ctx, es, proj)
-	created := h.pveCreatedVolume(ctx, es, proj, name, func(cr *cloud.CloudResource, vol map[string]any) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), volumeReadBack)
+	defer cancel()
+	h.pveSyncVolumes(ctx, es, proj, serverExt)
+	created := h.pveCreatedVolume(ctx, es, proj, serverExt, name, func(cr *cloud.CloudResource, vol map[string]any) bool {
 		return (volID == "" || cr.ExternalID == volID) && intAny(vol["vmid"]) == vm.VMID && strAny(vol["slot"]) == slot
 	})
 	if !h.pveCounted(ctx, ps, es, proj, serverExt, nil) {
@@ -2832,19 +2845,32 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		omitVolumeUID(created)
 	}
 	if created == nil {
-		created = h.pveVolumeFallback(es, proj, volID, map[string]any{
+		h.pveVolumeUnrecorded(ctx, w, u, proj, h.pveVolumeFallback(es, proj, volID, map[string]any{
 			"name": firstNonEmpty(name, vm.Name+"-"+slot), "size": sizeGiB, "status": "in-use",
 			"volume_type": slug, "availability_zone": vm.Node, "storage": storage, "vmid": vm.VMID, "slot": slot,
 			"attachments": []any{map[string]any{"server_id": strconv.Itoa(vm.VMID), "device": slot}},
-		})
+		}))
+		return
 	}
 	h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_CREATE", "", created)
 	httpx.OK(w, *created)
 }
 
-// pveVolumeFallback is the answer to a volume create whose row could not be read back yet (/cluster/resources lags a
-// new holder by seconds): what the create itself knows, in the row's shape. It has no id; the next list or sync has
-// the row. externalID is "" when PVE named the disk and it was not read back.
+// volumeReadBack bounds what a create does once its disk is made: the row and the name are written also when the client
+// has hung up meanwhile.
+const volumeReadBack = time.Minute
+
+// pveVolumeUnrecorded answers a create whose disk is made and has no row yet: Proxmox or the database did not answer. It
+// is no success, since the client has no id to go on with. The audit log and the create's key name the disk.
+func (h *Handler) pveVolumeUnrecorded(ctx context.Context, w http.ResponseWriter, u *user.User, proj *Project, disk *cloud.CloudResource) {
+	markCreateDispatch(ctx, disk.ServiceID, cloud.TypeVolume, disk.ExternalID)
+	h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_CREATE", "", disk)
+	h.fail(w, httpx.NewError(http.StatusBadGateway, http.StatusBadGateway,
+		"The volume was created, but it could not be recorded yet. Do not create it again: it will appear in the list of volumes"))
+}
+
+// pveVolumeFallback is a volume whose row could not be read back: what the create itself knows, in the row's shape.
+// externalID is "" when PVE named the disk and it was not read back.
 func (h *Handler) pveVolumeFallback(es *externalservice.ExternalService, proj *Project, externalID string, vol map[string]any) *cloud.CloudResource {
 	now := time.Now().UTC()
 	return &cloud.CloudResource{
@@ -3026,16 +3052,17 @@ func stringOf(data map[string]any, field string) (string, *httpx.HTTPError) {
 // pveCreatedVolume reads back the new volume's row (is picks it), the answer to its create (#218: the create answered no
 // volume, so a client had to list them to find its id), and puts name on it when the tenant gave one. PVE has no name for a
 // disk, so it is the row's (pve.VolumeLabel), and syncs keep it. A holder made for the volume can be missing from
-// /cluster/resources for a few seconds, and its disk's row with it, so the row is looked for again after a sync. nil = no
-// row yet (or no read worked); a row whose name could not be written is returned without it.
-func (h *Handler) pveCreatedVolume(ctx context.Context, es *externalservice.ExternalService, proj *Project, name string, is func(cr *cloud.CloudResource, vol map[string]any) bool) *cloud.CloudResource {
+// /cluster/resources for a few seconds, and its disk's row with it, so the row is looked for again after a read of vmid,
+// the VM that has the disk. nil = no row yet (or no read worked); a row whose name could not be written is returned
+// without it.
+func (h *Handler) pveCreatedVolume(ctx context.Context, es *externalservice.ExternalService, proj *Project, vmid, name string, is func(cr *cloud.CloudResource, vol map[string]any) bool) *cloud.CloudResource {
 	var err error
 	var found *cloud.CloudResource
 	for attempt := 0; attempt < 6; attempt++ {
 		if attempt > 0 {
 			time.Sleep(2 * time.Second)
 			if found == nil {
-				h.pveSyncVolumes(ctx, es, proj)
+				h.pveSyncVolumes(ctx, es, proj, vmid)
 			}
 		}
 		if found == nil {
@@ -3075,23 +3102,22 @@ func (h *Handler) pveCreatedVolume(ctx context.Context, es *externalservice.Exte
 	return nil
 }
 
-// pveSyncVolumes runs one inline VOLUME reconcile (best-effort, post-mutation). It reports whether the disks were listed
-// and each has its row.
-func (h *Handler) pveSyncVolumes(ctx context.Context, es *externalservice.ExternalService, proj *Project) bool {
+// pveSyncVolumes writes the rows of the disks of the VMs vmids, which the caller has just changed, or of every VM of the
+// project when none is named (best-effort, post-mutation). It reports whether the disks were listed and each has its row.
+func (h *Handler) pveSyncVolumes(ctx context.Context, es *externalservice.ExternalService, proj *Project, vmids ...string) bool {
 	ps, err := h.pveFor(es)
 	if err != nil {
 		slog.WarnContext(ctx, "volume rows: open provider for post-write refresh", "service", es.ID, "project", proj.ID, "err", err)
 		return false
 	}
 	prov := ps.VolumeSyncProvider(h.pveRegion(proj, es), proj.ID, es.PVEVolumeProfileFunc())
-	rows, err := prov.ListReadable(ctx)
+	rows, err := prov.ListReadable(ctx, vmids...)
 	if err != nil {
-		// The mutation already ran. Do not report a failed write (and invite a duplicate create), or
-		// refresh rows from an incomplete read. The create's readback or the next sync can retry.
+		// The mutation already ran. Do not report a failed write (and invite a duplicate create).
+		// The create's readback or the next sync can retry.
 		slog.WarnContext(ctx, "volume rows: read inventory for post-write refresh", "service", es.ID, "project", proj.ID, "err", err)
-		return false
 	}
-	return h.pveUpsertRows(ctx, es, rows)
+	return h.pveUpsertRows(ctx, es, rows) && err == nil
 }
 
 // ReconcileVolumeRows makes the project's VOLUME rows equal its disks, after an action that replaced or removed one
@@ -3099,9 +3125,8 @@ func (h *Handler) pveSyncVolumes(ctx context.Context, es *externalservice.Extern
 // that is gone would stay, counted in the quota and billed, until the next scheduled sync (never on a site that runs
 // none), and the next disk PVE gives the same volid would take it over with its id and date.
 // It reports whether the reconcile ran. It cannot while any VM of the project is locked, offline or unreadable: the
-// list of disks fails as a whole (ListReadable too, it reads the same inventory), so no row is archived, added or
-// updated in that request. The add-and-update below only helps when the list was read and the proof or a write
-// failed after it. A name that the cluster list does not show yet, as after a restore, is waited for, a minute at most.
+// proof fails as a whole, and no row is archived in that request. The rows of the VMs that can be read are added and
+// updated all the same. A name that the cluster list does not show yet, as after a restore, is waited for, a minute at most.
 func (h *Handler) ReconcileVolumeRows(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project) bool {
 	prov := ps.VolumeSyncProvider(h.pveRegion(proj, es), proj.ID, es.PVEVolumeProfileFunc())
 	err := awaitListName(ctx, 30, func() error {
@@ -3110,9 +3135,11 @@ func (h *Handler) ReconcileVolumeRows(ctx context.Context, ps *pve.Service, es *
 	})
 	if err != nil {
 		slog.Warn("volume rows: reconcile", "project", proj.ID, "err", err)
-		if rows, err := prov.ListReadable(ctx); err == nil {
-			h.pveUpsertRows(ctx, es, rows)
+		rows, err := prov.ListReadable(ctx)
+		if err != nil {
+			slog.Warn("volume rows: some disks are left to the next sync", "project", proj.ID, "err", err)
 		}
+		h.pveUpsertRows(ctx, es, rows)
 	}
 	return err == nil
 }
@@ -3208,34 +3235,26 @@ func (h *Handler) RetypeVolumeRow(ctx context.Context, ps *pve.Service, es *exte
 // bill shows two.
 func (h *Handler) pveFollowVolume(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, vmid int, slot, storage string) (moved bool) {
 	prov := ps.VolumeSyncProvider(h.pveRegion(proj, es), proj.ID, es.PVEVolumeProfileFunc())
-	var rows []cloud.CloudResource
-	// The disks cannot be listed while /cluster/resources lags a VM's name, as it does for about 10 s after a
-	// server's create. A disk that moved loses its row if the follow gives up, so it waits for the list.
-	err := awaitListName(ctx, 6, func() (err error) {
-		rows, err = prov.ListReadable(ctx)
-		return err
-	})
-	if err == nil {
-		err = fmt.Errorf("no disk in slot %s of server %d", slot, vmid)
-		for i := range rows {
-			vol, _ := rows[i].Data["volume"].(map[string]any)
-			if intAny(vol["vmid"]) != vmid || strAny(vol["slot"]) != slot {
-				continue
-			}
-			if rows[i].ExternalID == cr.ExternalID { // not moved (a disk already on storage is refused, not moved)
-				err = nil
-				break
-			}
-			moved = strings.HasPrefix(rows[i].ExternalID, storage+":")
-			if err = h.cloud.ChangeExternalID(ctx, cr, rows[i].ExternalID); err == nil {
-				// What the row says of the disk follows at once. On another server the disk has that VM's identity,
-				// and a reconcile that still found the old one on the row would take the disk for a new one on a
-				// reused volid (VolumeSyncProvider.Superseded) and replace the row after all.
-				h.pveUpsertRows(ctx, es, rows[i:i+1])
-				return moved
-			}
+	rows, err := prov.ListReadable(ctx, strconv.Itoa(vmid))
+	err = errors.Join(fmt.Errorf("no disk in slot %s of server %d", slot, vmid), err)
+	for i := range rows {
+		vol, _ := rows[i].Data["volume"].(map[string]any)
+		if strAny(vol["slot"]) != slot {
+			continue
+		}
+		if rows[i].ExternalID == cr.ExternalID { // not moved (a disk already on storage is refused, not moved)
+			err = nil
 			break
 		}
+		moved = strings.HasPrefix(rows[i].ExternalID, storage+":")
+		if err = h.cloud.ChangeExternalID(ctx, cr, rows[i].ExternalID); err == nil {
+			// What the row says of the disk follows at once. On another server the disk has that VM's identity,
+			// and a reconcile that still found the old one on the row would take the disk for a new one on a
+			// reused volid (VolumeSyncProvider.Superseded) and replace the row after all.
+			h.pveUpsertRows(ctx, es, rows[i:i+1])
+			return moved
+		}
+		break
 	}
 	var held *cloud.ExternalIDHeldError
 	if errors.As(err, &held) {
@@ -3568,10 +3587,12 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 		return false
 	}
 	if aerr != nil {
-		// A failed cross-node attach can leave the disk on a holder under a new name, so the old row must go too.
-		h.ReconcileVolumeRows(ctx, ps, es, proj)
-		if changed != "" && written() && !h.pveCountedAfter(ctx, ps, es, proj, changed, nil) {
-			release = func() {} // it runs out by itself
+		if written() { // a refusal before any write changed no disk, and the reconcile can wait a minute for another server
+			// A failed cross-node attach can leave the disk on a holder under a new name, so the old row must go too.
+			h.ReconcileVolumeRows(ctx, ps, es, proj)
+			if changed != "" && !h.pveCountedAfter(ctx, ps, es, proj, changed, nil) {
+				release = func() {} // it runs out by itself
+			}
 		}
 		h.fail(w, pveVolumeErr(aerr))
 		return true
@@ -3580,7 +3601,7 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 	if renamed {
 		h.ReconcileVolumeRows(ctx, ps, es, proj)
 	} else {
-		h.pveSyncVolumes(ctx, es, proj)
+		h.pveSyncVolumes(ctx, es, proj, changed)
 	}
 	if changed != "" && !h.pveCounted(ctx, ps, es, proj, changed, nil) {
 		release = func() {} // it runs out by itself

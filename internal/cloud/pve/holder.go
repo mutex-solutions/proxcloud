@@ -185,32 +185,33 @@ func (s *Service) PlaceVolume(ctx context.Context, storageFor func(node string) 
 }
 
 // CreateDetachedVolume allocates a volume with no server: a new disk on the node's holder, detached at once so it
-// is the same unusedN shape as any other detached volume. Returns its volid.
-func (s *Service) CreateDetachedVolume(ctx context.Context, projectID, node, storage string, sizeGiB int, headroomPct float64) (string, error) {
+// is the same unusedN shape as any other detached volume. Returns the holder's vmid, with an error too once the disk
+// may be there, and the volid.
+func (s *Service) CreateDetachedVolume(ctx context.Context, projectID, node, storage string, sizeGiB int, headroomPct float64) (vmid, volID string, err error) {
 	ctx, release, err := s.beginHolders(ctx, projectID)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer release()
 	holder, err := s.holderOn(ctx, projectID, node)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	slot, err := s.AddVolume(ctx, projectID, strconv.Itoa(holder.VMID), sizeGiB, storage, headroomPct)
+	vmid = strconv.Itoa(holder.VMID)
+	slot, err := s.AddVolume(ctx, projectID, vmid, sizeGiB, storage, headroomPct)
 	if err != nil {
-		return "", err
+		return vmid, "", err
 	}
 	cfg, err := s.C.GetVMConfig(ctx, node, holder.VMID)
 	if err != nil {
-		return "", err
+		return vmid, "", err
 	}
-	volID := ""
 	for _, d := range ParseDisks(cfg) {
 		if d.Slot == slot {
 			volID = d.VolID
 		}
 	}
-	return volID, volumeWrite(ctx, func() error { return s.holderConfig(ctx, projectID, holder, nil, slot) })
+	return vmid, volID, volumeWrite(ctx, func() error { return s.holderConfig(ctx, projectID, holder, nil, slot) })
 }
 
 // KeptVolume is a data disk KeepServerVolumes moved to the holder: its volid on the server, and the holder and slot it

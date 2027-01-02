@@ -112,12 +112,65 @@ func TestVMInventoryNameLagRequiresAConfiguredName(t *testing.T) {
 			s, _ := fakeVMInventoryService(t, []ClusterResource{{VMID: 101, Node: "n1", Pool: "pc-p1", Type: "qemu", Name: "old"}}, map[int]VMConfig{}, fakeRoutes{
 				"GET /api2/json/nodes/n1/qemu/101/config": say(tt.body),
 			})
-			rows, err := s.VolumeSyncProvider("r", "p1", nil).ListReadable(t.Context())
+			rows, err := s.VolumeSyncProvider("r", "p1", nil).List(t.Context())
 			var untrusted *cloud.InventoryUntrustedError
 			if len(rows) != 0 || !errors.As(err, &untrusted) || errors.Is(err, ErrListNameLags) != tt.wait {
 				t.Fatalf("rows = %v, err = %v; want untrusted inventory with retry = %v", rows, err, tt.wait)
 			}
 		})
+	}
+}
+
+// What one VM of a project goes through does not hold back the rows of another one's disks. The list that archives rows
+// still fails as a whole.
+func TestReadableVolumesDoNotWaitForOtherVMs(t *testing.T) {
+	cfg := func(id int, more VMConfig) VMConfig {
+		out := VMConfig{"name": fmt.Sprintf("srv%d", id), "tags": "proxcloud", "smbios1": fmt.Sprintf("uuid=00000000-0000-4000-8000-%012d", id), "scsi0": fmt.Sprintf("nas:vm-%d-disk-0,size=10G", id)}
+		maps.Copy(out, more)
+		return out
+	}
+	page, configs, status := []ClusterResource{}, map[int]VMConfig{101: cfg(101, VMConfig{"unused0": "gone:vm-101-disk-1"}), 102: cfg(102, nil), 103: cfg(103, VMConfig{"lock": "clone"})}, fakeRoutes{}
+	for _, id := range []int{101, 102, 103} {
+		page = append(page, ClusterResource{ID: fmt.Sprintf("qemu/%d", id), VMID: id, Node: "n1", Pool: "pc-p1", Type: "qemu", Status: "running", Tags: "proxcloud", Name: fmt.Sprintf("srv%d", id)})
+		status[fmt.Sprintf("GET /api2/json/nodes/n1/qemu/%d/status/current", id)] = say(fmt.Sprintf(`{"data":{"status":"running","name":"srv%d","tags":"proxcloud"}}`, id))
+	}
+	page[1].Name = "before" // renamed: the list does not show it yet
+	status["GET /api2/json/nodes/n1/qemu/102/config"] = say(`{"data":{"name":"srv102","tags":"proxcloud","smbios1":"uuid=00000000-0000-4000-8000-000000000102","scsi0":"nas:vm-102-disk-0,size=10G"}}`)
+	s, _ := fakeVMInventoryService(t, page, configs, status)
+	list := func(vmids ...string) (string, error) {
+		rows, err := s.VolumeSyncProvider("r", "p1", nil).ListReadable(t.Context(), vmids...)
+		var out []string
+		for _, r := range rows {
+			out = append(out, fmt.Sprint(r.ExternalID, " ", r.Data["volume"].(map[string]any)["name"]))
+		}
+		return strings.Join(out, ", "), err
+	}
+	// The detached disk, whose storage does not answer, is left out and said. The other disk of its VM is there.
+	if rows, err := list("101"); rows != "nas:vm-101-disk-0 srv101-scsi0" || err == nil || !strings.Contains(err.Error(), "gone:vm-101-disk-1") {
+		t.Errorf("VM 101: %q, %v", rows, err)
+	}
+	if rows, err := list("102"); rows != "nas:vm-102-disk-0 srv102-scsi0" || err != nil {
+		t.Errorf("VM 102: %q, %v", rows, err)
+	}
+	var busy *ConflictError
+	if rows, err := list("103"); rows != "" || !errors.As(err, &busy) {
+		t.Errorf("a VM that is being made: %q, %v", rows, err)
+	}
+	if rows, err := list("104"); rows != "" || err == nil {
+		t.Errorf("a VM that is not there: %q, %v", rows, err)
+	}
+	if rows, err := list(); rows != "nas:vm-101-disk-0 srv101-scsi0, nas:vm-102-disk-0 srv102-scsi0" || err == nil || !strings.Contains(err.Error(), "VM 103") {
+		t.Errorf("the project: %q, %v", rows, err)
+	}
+	if rows, err := s.VolumeSyncProvider("r", "p1", nil).List(t.Context()); len(rows) != 0 || err == nil {
+		t.Errorf("the list that archives: %v, %v", rows, err)
+	}
+	page[0].Tags, configs[101]["tags"] = "", ""
+	status["GET /api2/json/nodes/n1/qemu/101/status/current"] = say(`{"data":{"status":"running","name":"srv101"}}`)
+	s, _ = fakeVMInventoryService(t, page, configs, status)
+	s.KnownServers = func(context.Context, string) (map[string]bool, error) { return nil, nil }
+	if rows, err := list("101"); rows != "" || !errors.As(err, &busy) {
+		t.Errorf("a VM that is not the portal's: %q, %v", rows, err)
 	}
 }
 

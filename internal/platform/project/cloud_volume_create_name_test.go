@@ -63,7 +63,7 @@ func TestPVECreateVolumeNamePinsSelectedRow(t *testing.T) {
 						t.Fatal(err)
 					}
 					current = original
-					answer := h.pveCreatedVolume(ctx, es, proj, name, func(cr *cloud.CloudResource, vol map[string]any) bool {
+					answer := h.pveCreatedVolume(ctx, es, proj, "101", name, func(cr *cloud.CloudResource, vol map[string]any) bool {
 						matches := cr.ExternalID == locator
 						if mode == "attached" {
 							matches = intAny(vol["vmid"]) == 101 && strAny(vol["slot"]) == "scsi2"

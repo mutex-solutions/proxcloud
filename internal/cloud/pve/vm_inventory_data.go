@@ -15,38 +15,43 @@ import (
 func (v *vmInventory) disks(ctx context.Context, r ClusterResource) ([]VMDisk, error) {
 	disks := ParseDisks(v.configs[r.VMID])
 	for i, d := range disks {
-		if isCSIDisk(d.VolID) {
-			continue
-		}
-		if d.SizeGiB > 0 {
-			continue
-		}
-		if !strings.HasPrefix(d.Slot, "unused") {
-			return nil, errors.New("disk size is unknown")
-		}
-		var rows []struct {
-			VolID string `json:"volid"`
-			Size  *int64 `json:"size"`
-		}
-		path := "/nodes/" + r.Node + "/storage/" + url.PathEscape(d.Storage) + "/content"
-		if err := v.svc.C.inventoryRead(ctx, path, url.Values{"content": {"images"}, "vmid": {strconv.Itoa(r.VMID)}}, &rows); err != nil || rows == nil {
-			return nil, errors.Join(err, errors.New("detached disk inventory unknown"))
-		}
-		found := false
-		for _, row := range rows {
-			if row.VolID == d.VolID {
-				if found || row.Size == nil || *row.Size <= 0 {
-					return nil, errors.New("detached disk size malformed")
-				}
-				found = true
-				disks[i].SizeGiB = int((*row.Size + (1 << 30) - 1) >> 30)
-			}
-		}
-		if !found {
-			return nil, errors.New("detached disk omitted by storage; retain known size")
+		var err error
+		if disks[i].SizeGiB, err = v.svc.diskSize(ctx, r, d); err != nil {
+			return nil, err
 		}
 	}
 	return disks, nil
+}
+
+// diskSize is the size of d, a disk of r. The config does not say that of a detached disk: its storage is asked.
+func (s *Service) diskSize(ctx context.Context, r ClusterResource, d VMDisk) (int, error) {
+	if isCSIDisk(d.VolID) || d.SizeGiB > 0 {
+		return d.SizeGiB, nil
+	}
+	if !strings.HasPrefix(d.Slot, "unused") {
+		return 0, errors.New("disk size is unknown")
+	}
+	var rows []struct {
+		VolID string `json:"volid"`
+		Size  *int64 `json:"size"`
+	}
+	path := "/nodes/" + r.Node + "/storage/" + url.PathEscape(d.Storage) + "/content"
+	if err := s.C.inventoryRead(ctx, path, url.Values{"content": {"images"}, "vmid": {strconv.Itoa(r.VMID)}}, &rows); err != nil || rows == nil {
+		return 0, errors.Join(err, errors.New("detached disk inventory unknown"))
+	}
+	size := 0
+	for _, row := range rows {
+		if row.VolID == d.VolID {
+			if size != 0 || row.Size == nil || *row.Size <= 0 {
+				return 0, errors.New("detached disk size malformed")
+			}
+			size = int((*row.Size + (1 << 30) - 1) >> 30)
+		}
+	}
+	if size == 0 {
+		return 0, errors.New("detached disk omitted by storage; retain known size")
+	}
+	return size, nil
 }
 
 // Use the already proved current config; a second best-effort config read must
