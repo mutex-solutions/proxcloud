@@ -435,6 +435,10 @@ func (h *Handler) receiveServerDisk(ctx context.Context, projectID, rowID string
 				return saveErr
 			}
 		}
+		var he *httpx.HTTPError
+		if errors.As(err, &he) {
+			return he
+		}
 		return httpx.NewError(409, 409, err.Error())
 	}
 	return nil
@@ -478,6 +482,9 @@ func (h *Handler) transferDisk(ctx context.Context, m *Migration, j *durablejobs
 	fetch, end := context.WithCancelCause(ctx)
 	defer end(nil)
 	if j != nil {
+		if _, err := ps.C.UploadSpace(ctx); pve.Unanswered(err) { // before a download that can take an hour
+			return upstreamErr(computeBackend, err)
+		}
 		link, err := m.linkedDisk(h.fileKeys, j.Payload, i)
 		if err != nil {
 			return err
@@ -508,16 +515,26 @@ func (h *Handler) transferDisk(ctx context.Context, m *Migration, j *durablejobs
 	if size <= 0 || size > pve.MaxImportDiskGiB<<30 {
 		return errFileTransfer
 	}
+	// Nothing is on the store yet: without an answer the job can ask again.
 	space, err := ps.C.UploadSpace(ctx)
+	if pve.Unanswered(err) {
+		return upstreamErr(computeBackend, err)
+	}
 	if err != nil || !pve.StorageHasRoom(space, size, es.PVEStorageHeadroomPct()) {
 		return pve.ErrStorageFull
 	}
 	caps, err := ps.C.DetectStorage(ctx)
+	if pve.Unanswered(err) {
+		return upstreamErr(computeBackend, err)
+	}
 	if err != nil || !caps[store].HasContent("import") || !pve.StorageHasRoom(caps[store].Nodes[m.Node], size, es.PVEStorageHeadroomPct()) {
 		return pve.ErrStorageFull
 	}
 	// A name on the store ahead of our upload is never ours to replace or remove.
 	existing, err := ps.C.StorageContents(ctx, m.Node, store, "import", 0)
+	if pve.Unanswered(err) {
+		return upstreamErr(computeBackend, err)
+	}
 	if err != nil || slices.ContainsFunc(existing, func(r pve.StorageContent) bool { return r.VolID == d.Source }) {
 		return errMigrationSource
 	}
@@ -608,7 +625,7 @@ func (h *Handler) reserveFileNetwork(ctx context.Context, j *durablejobs.Job, m 
 		return err
 	}
 	if reason, _, err := stage.Service.C.FirewallNotEnforcing(ctx); err != nil || reason != "" {
-		return errEgressNotEnforcing()
+		return errEgressNotEnforcing().WithCause(err)
 	}
 	// As with a normal cloud-init drive, use the node's resolvers. The
 	// repair CD only understands IPv4 and a guest cannot use a node's stub.
@@ -703,21 +720,23 @@ func (m *Migration) fileFault() string {
 
 func (h *Handler) failFileServer(ctx context.Context, m *Migration) error {
 	row, err := h.cloud.FindByID(ctx, m.Customer.RowID)
-	if err != nil || row == nil {
+	if err != nil {
 		return err
 	}
-	if !row.PendingCreate() || row.ProjectID != m.ProjectID || row.ServiceID != m.ServiceID {
-		return errMigrationChanged
-	}
-	data := pendingServerData(m.fileRequest(), "ERROR", m.fileFault())
-	if m.State == "attention" {
-		data["createUncertain"] = true
-	}
-	if _, err = h.cloud.SetPendingData(ctx, row, data, time.Now().UTC()); err != nil {
-		return err
+	if row != nil { // else the customer deleted it during the cleanup, and only the key is left
+		if !row.PendingCreate() || row.ProjectID != m.ProjectID || row.ServiceID != m.ServiceID {
+			return errMigrationChanged
+		}
+		data := pendingServerData(m.fileRequest(), "ERROR", m.fileFault())
+		if m.State != "cancelled" {
+			data["createUncertain"] = true
+		}
+		if _, err = h.cloud.SetPendingData(ctx, row, data, time.Now().UTC()); err != nil {
+			return err
+		}
 	}
 	if h.idempotency != nil {
-		if m.State == "attention" {
+		if m.State != "cancelled" {
 			_, err = h.idempotency.SetFields(ctx, pgdoc.M{"jobId": m.JobID}, pgdoc.M{"state": idempotencyStateUncertain}, []string{"expiresAt"})
 		} else {
 			_, err = h.idempotency.DeleteMany(ctx, pgdoc.M{"jobId": m.JobID})

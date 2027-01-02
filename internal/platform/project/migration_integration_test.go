@@ -68,6 +68,7 @@ type migrationFake struct {
 	boots, shutdowns, attaches, detaches int
 	inspections, repairs                 int
 	leftover                             string
+	silent                               map[string]int // "GET /path" -> how often the node does not hear it (595)
 }
 
 func (f *migrationFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -80,6 +81,17 @@ func (f *migrationFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.t.Errorf("write without intent: %s: %+v %v", action, m, err)
 		}
 		return m
+	}
+	key := r.Method + " " + p
+	if key == "POST /nodes/n/qemu/101/config" {
+		if m, err := f.h.Migration(r.Context(), f.id); err == nil {
+			key += " " + m.VM.Task.Action
+		}
+	}
+	if f.silent[key] > 0 {
+		f.silent[key]--
+		w.WriteHeader(595)
+		return
 	}
 	switch {
 	case p == "/storage":
@@ -1143,6 +1155,21 @@ func TestMigrationJob(t *testing.T) {
 			t.Fatal(f.deletes)
 		}
 	})
+	t.Run("lost copy reply, then an outage", func(t *testing.T) {
+		lose(t)
+		age(t)
+		sent := m.UpdatedAt
+		f.silent = map[string]int{"GET /nodes/n/tasks": 3}
+		for range 3 {
+			if err := step(t); err != nil || m.State != "copying" || m.Reason != migrationSilent || m.UpdatedAt.Sub(sent).Abs() > time.Second {
+				t.Fatal("the wait started again or its reason went away", m, err)
+			}
+		}
+		advance(t, "attention")
+		if m.VM.Task.Result != "failed" {
+			t.Fatal(m)
+		}
+	})
 	t.Run("lost copy request, never started", func(t *testing.T) {
 		start(t, req)
 		f.lost, f.hold = true, true
@@ -1509,6 +1536,35 @@ func TestMigrationJob(t *testing.T) {
 			}
 		}
 	})
+	for _, key := range []string{
+		"GET /cluster/sdn/vnets",
+		"GET /cluster/firewall/options",
+		"POST /nodes/n/qemu/101/config configure",
+		"GET /nodes/n/tasks/UPID:n:b:2:3:qmconfig:101:u:/status",
+	} {
+		t.Run("go live without an answer to "+key, func(t *testing.T) {
+			for _, cancel := range []bool{false, true} {
+				q := ready(t)
+				goLive(t, q)
+				f.silent = map[string]int{key: 1}
+				advance(t, "ready")
+				if !strings.Contains(m.Reason, "not started") || f.silent[key] != 0 || f.starts != 0 || m.Address == nil {
+					t.Fatal(m, f.silent)
+				}
+				if cancel {
+					action(t, false)
+					advance(t, "cancelled")
+					if rows, err := h.publicIPs.ForServer(ctx, "svc", "101"); err != nil || len(rows) != 0 || f.deletes != 1 || f.starts != 0 {
+						t.Fatal(rows, err, f.deletes)
+					}
+					continue
+				}
+				q.Revision = m.Revision
+				goLive(t, q)
+				live(t, 1)
+			}
+		})
+	}
 	t.Run("go live checks", func(t *testing.T) {
 		q := ready(t)
 		bad := q
@@ -2576,7 +2632,7 @@ func TestMigrationJob(t *testing.T) {
 			bills(t, 0)
 		})
 	}
-	for _, scenario := range []string{"default start", "stopped", "dirty", "huge disk", "short upload", "timeout", "newer payload timeout", "internal link", "mixed sources", "slow link", "refused move", "refused start", "failed start", "compute disabled", "delayed start", "lost copy reply", "silent copy", "silent for too long", "disk quota"} {
+	for _, scenario := range []string{"default start", "stopped", "dirty", "huge disk", "short upload", "timeout", "newer payload timeout", "internal link", "mixed sources", "slow link", "refused move", "refused start", "failed start", "compute disabled", "delayed start", "lost copy reply", "silent copy", "silent for too long", "silent cleanup", "silent after a short upload", "silent after cancel", "silent once at each step", "disk quota"} {
 		t.Run("customer files "+scenario, func(t *testing.T) {
 			sql(t, `TRUNCATE "pvePublicIp", "pveMigration",durable_job,stop_after; DELETE FROM "cloudResource" WHERE doc->>'type'!='NETWORK'`)
 			h = newHandler(t)
@@ -2746,13 +2802,21 @@ func TestMigrationJob(t *testing.T) {
 			case "huge disk":
 				f.virtual = 201 << 30
 				expectHTTP(t, upload("p", 0, "disk"), 409)
-			case "short upload":
+			case "short upload", "silent after a short upload":
 				expectHTTP(t, upload("p", 0, "di"), 409)
 			case "internal link": // fetched only by the worker
 			case "mixed sources", "slow link":
 				expectHTTP(t, upload("p", 0, "disk"), 404)
+				f.silent = map[string]int{"GET /storage": 1}
+				if err = upload("p", 1, "disk"); err == nil || strings.Contains(err.Error(), "595") {
+					t.Fatal("no answer, or an internal error for the customer", err)
+				}
+				expectHTTP(t, err, 502)
 				if err = upload("p", 1, "disk"); err != nil {
 					t.Fatal(err)
+				}
+				if scenario == "mixed sources" { // the worker asks again before it sends the link's file
+					f.silent = map[string]int{"GET /nodes/n/status": 1, "GET /storage": 1, "GET /nodes/n/storage/files/content": 1}
 				}
 				if len(f.uploads) != 1 {
 					t.Fatal("link was not left for the job")
@@ -2783,6 +2847,19 @@ func TestMigrationJob(t *testing.T) {
 				}
 			}
 			load(t)
+			// The import has failed for the customer, and its cleanup waits for the node.
+			failsAtOnce := func(t *testing.T) {
+				t.Helper()
+				advance(t, "cancelling")
+				for range 2 {
+					if err := step(t); err != nil || m.State != "cancelling" {
+						t.Fatal(m, err)
+					}
+				}
+				if row, err := h.cloud.FindByID(ctx, row.ID); err != nil || row == nil || !serverCreateFailedRow(row) || row.Data["createUncertain"] != true {
+					t.Fatal(row, err)
+				}
+			}
 			switch scenario {
 			case "lost copy reply":
 				f.lost = true
@@ -2839,12 +2916,64 @@ func TestMigrationJob(t *testing.T) {
 				f.copyStatus = "unavailable"
 				m.CreatedAt = time.Now().Add(-20 * time.Hour)
 				age(t)
-				advance(t, "attention")
+				failsAtOnce(t)
 				f.hold, f.copyStatus, f.cfg["virtio0"] = false, "", "data:vm-101-disk-0,size=4G"
-				if err := h.expireMigrations(ctx, time.Now()); err != nil {
+			case "silent cleanup":
+				m.CreatedAt = time.Now().Add(-20 * time.Hour)
+				age(t)
+				f.silent = map[string]int{"GET /nodes/n/storage/files/content": 2}
+				failsAtOnce(t)
+			case "silent after a short upload": // long before its limit
+				f.silent = map[string]int{"GET /nodes/n/storage/files/content": 2}
+				failsAtOnce(t)
+				if f.silent["GET /nodes/n/storage/files/content"] != 0 || m.Reason != errFileTransfer.Error() {
+					t.Fatal("the cleanup did not ask, or lost the cause", m, f.silent)
+				}
+			case "silent after cancel":
+				h.SetIdempotency(db.C("cloudIdempotency"), "k")
+				if err := h.idempotency.Ensure(ctx); err != nil {
 					t.Fatal(err)
 				}
-				load(t)
+				if err := h.idempotency.Upsert(ctx, "key", pgdoc.M{"jobId": m.JobID, "state": idempotencyStateDone}); err != nil {
+					t.Fatal(err)
+				}
+				advance(t, "copying")
+				action(t, false)
+				f.silent = map[string]int{"GET /nodes/n/storage/files/content": 2}
+				failsAtOnce(t)
+				if m.Reason != migrationSilent {
+					t.Fatal(m.Reason)
+				}
+				// The customer may delete the failed row meanwhile. The cleanup still frees the key.
+				if row, err = h.cloud.FindByID(ctx, row.ID); err != nil {
+					t.Fatal(err)
+				}
+				if err := h.cloud.DeleteAndArchive(ctx, row, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				advance(t, "cancelled")
+				var key idempotencyDoc
+				if ok, err := h.idempotency.Get(ctx, "key", &key); err != nil || ok {
+					t.Fatal("the key stays taken", key, err)
+				}
+				if held, err := h.pveReserved(ctx, "p", "svc"); err != nil || held != (pveQuotaDemand{}) || len(f.uploads) != 0 || f.cfg != nil {
+					t.Fatal(held, err, f.uploads)
+				}
+				return
+			case "silent once at each step":
+				f.silent = map[string]int{
+					"GET /cluster/sdn/vnets": 1, "GET /cluster/firewall/options": 1,
+					"POST /nodes/n/qemu/101/config tag": 1, "POST /nodes/n/qemu/101/config copy": 1,
+					"POST /nodes/n/qemu/101/config tools": 1, "POST /nodes/n/qemu/101/config tool-remove": 1,
+					"POST /nodes/n/qemu/101/config configure": 1,
+					"POST /nodes/n/qemu/101/status/start":     1, "POST /nodes/n/qemu/101/status/shutdown": 1,
+					"POST /nodes/n/qemu/101/agent/exec": 1, "GET /nodes/n/qemu/101/agent/exec-status": 1,
+				}
+				advance(t, "copying")
+				advance(t, "repairing")
+				advance(t, "going-live")
+				f.silent["GET /cluster/firewall/options"]++
+				f.silent["GET /cluster/sdn/vnets"]++
 			case "refused start":
 				f.refuseStart = true
 			case "failed start":
@@ -2875,8 +3004,13 @@ func TestMigrationJob(t *testing.T) {
 				f.moveStatus = 0
 				billAfterDelay(t)
 			}
-			if scenario == "default start" || scenario == "stopped" || scenario == "mixed sources" || scenario == "refused move" || scenario == "delayed start" || scenario == "silent copy" {
+			if scenario == "default start" || scenario == "stopped" || scenario == "mixed sources" || scenario == "refused move" || scenario == "delayed start" || scenario == "silent copy" || scenario == "silent once at each step" {
 				advance(t, "live")
+				for key, n := range f.silent {
+					if n != 0 {
+						t.Error("never asked", key)
+					}
+				}
 				if m.ServerID != row.ID || f.running != (scenario != "stopped") || f.starts > 1 || f.moves != 1 || f.repairs != 1 || f.copies != 2 || m.Address.IP != m.Repair.Network.Address || !reflect.DeepEqual(m.Repair.Network.DNS, []string{"192.0.2.53"}) {
 					t.Fatal(m, f)
 				}

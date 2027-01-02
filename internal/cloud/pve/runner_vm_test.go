@@ -217,6 +217,7 @@ func TestRunnerVMWhoseNumberIsAnotherGuests(t *testing.T) {
 		name, members, row string
 		cfg                VMConfig
 		unknown, absent    bool
+		hidden             bool
 	}{
 		{name: "another runner VM", members: runner, cfg: VMConfig{"name": "pc-build-1800000001-0123456789ab", "smbios1": "uuid=other"}, absent: true},
 		{name: "another runner VM on another node", members: `{"type":"qemu","node":"pve2","vmid":150}`, row: `{"type":"qemu","node":"pve2","vmid":150}`, cfg: other, absent: true},
@@ -229,8 +230,8 @@ func TestRunnerVMWhoseNumberIsAnotherGuests(t *testing.T) {
 		{name: "the same UUID", members: runner, cfg: VMConfig{"name": "web", "smbios1": "uuid=owned"}},
 		{name: "the same name", members: runner, cfg: VMConfig{"name": name, "smbios1": "uuid=other"}},
 		{name: "the VM itself, moved", row: `{"type":"qemu","node":"pve2","vmid":150}`, cfg: VMConfig{"name": name, "smbios1": "uuid=owned"}},
-		{name: "a guest the token cannot see"},
-		{name: "a config that cannot be read", row: `{"type":"qemu","node":"pve1","vmid":150}`},
+		{name: "a guest the token cannot see", hidden: true},
+		{name: "a config that cannot be read", row: `{"type":"qemu","node":"pve1","vmid":150}`, hidden: true},
 		{name: "a slot whose VM was never seen", members: runner, cfg: other, unknown: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -268,6 +269,9 @@ func TestRunnerVMWhoseNumberIsAnotherGuests(t *testing.T) {
 			ob, err := c.ObserveRunnerVM(t.Context(), want)
 			if ob.Absent != tc.absent || (err == nil) != tc.absent {
 				t.Fatalf("%+v %v, want absent=%v", ob, err, tc.absent)
+			}
+			if errors.Is(err, ErrRunnerNumberHidden) != tc.hidden {
+				t.Fatalf("%v, want hidden=%v", err, tc.hidden)
 			}
 			// Nothing is done to the guest that has the number.
 			if _, err := c.StopRunnerVM(t.Context(), want); !errors.Is(err, ErrRunnerVMIdentity) {

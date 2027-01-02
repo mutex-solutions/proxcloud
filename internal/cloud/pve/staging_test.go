@@ -46,6 +46,7 @@ type stageFake struct {
 	lists                              int
 	gone                               bool // the VM number is free
 	left                               string
+	hidden                             bool // the token cannot see the VM with the number
 }
 
 func newStage(t *testing.T) *stageFake {
@@ -138,6 +139,10 @@ func newStage(t *testing.T) *stageFake {
 			vm := map[string]any{"type": "qemu", "vmid": 101, "node": f.node}
 			if !f.hidePool {
 				vm["pool"] = f.pool
+			}
+			if f.hidden {
+				reply(w, []map[string]any{})
+				break
 			}
 			reply(w, []map[string]any{vm})
 		case strings.HasPrefix(path, "/pools/") && r.Method == "GET":
@@ -563,6 +568,10 @@ func TestStagingLostCopy(t *testing.T) {
 
 func TestStagingLostRequestSettles(t *testing.T) {
 	gone := func(f *stageFake) { f.gone, f.pool = true, "" }
+	reused := func(f *stageFake) {
+		f.pool, f.cfg = "pc-other", VMConfig{"name": "web", "smbios1": "uuid=other", "digest": "d"}
+	}
+	hidden := func(f *stageFake) { f.pool, f.hidden = "", true }
 	for _, tc := range []struct {
 		name, action string
 		after        func(*stageFake)
@@ -583,6 +592,11 @@ func TestStagingLostRequestSettles(t *testing.T) {
 		{name: "tag that did not run", action: "tag", after: func(f *stageFake) { f.cfg["tags"] = "" }, result: "not-sent", want: ErrStagingRunning},
 		{name: "remove that ran", action: "remove", after: gone, result: "ok"},
 		{name: "remove that did not run", action: "remove", result: "not-sent", want: ErrStagingRunning},
+		{name: "create whose number another VM has", action: "create", after: reused, result: "not-sent", want: ErrStagingRunning},
+		{name: "remove whose number another VM has", action: "remove", after: reused, result: "ok"},
+		{name: "create that a crash cut off", action: "create", after: hidden},
+		{name: "remove whose number a hidden VM has", action: "remove", after: hidden},
+		{name: "create moved out of its pool", action: "create", after: func(f *stageFake) { f.pool = "pc-other" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newStage(t)
@@ -626,6 +640,9 @@ func TestStagingLostRequestSettles(t *testing.T) {
 				t.Fatal("the disk to remove is not recorded")
 			}
 			if f.left != "" && !strings.Contains(err.Error(), "pvesm free "+f.left) {
+				t.Fatal(err)
+			}
+			if f.hidden && tc.action == "create" && (!strings.Contains(err.Error(), "qm unlock 101, then qm destroy 101") || !strings.Contains(err.Error(), "UUID one")) {
 				t.Fatal(err)
 			}
 		})

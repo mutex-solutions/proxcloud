@@ -38,8 +38,14 @@ func (h *Handler) migrationNetwork(ctx context.Context, stage *pve.Staging, es *
 	if pve.IsCustomerGatewayVNet(bridge) {
 		return nil, httpx.BadRequest("This network has its own gateway server. Choose another network for the imported or migrated server")
 	}
-	if bridge == "" || stage.CheckTarget(ctx, proj.ID, bridge) != nil {
-		return nil, httpx.BadRequest("Choose an active network in this project")
+	inactive := httpx.BadRequest("Choose an active network in this project")
+	if bridge == "" {
+		return nil, inactive
+	}
+	if err := stage.CheckTarget(ctx, proj.ID, bridge); pve.Unanswered(err) {
+		return nil, upstreamErr(computeBackend, err)
+	} else if err != nil {
+		return nil, inactive
 	}
 	within := ""
 	if m.Customer != nil {
@@ -140,8 +146,13 @@ func (h *Handler) GoLiveMigration(ctx context.Context, req GoLiveRequest) (*Migr
 		return nil, conflict
 	}
 	stage := &pve.Staging{Service: ps, VM: m.VM}
-	if _, err := stage.CheckStopped(ctx); err != nil {
-		return nil, conflict
+	// An interrupted Go live can have left its configure task. The worker checks the result.
+	if t := m.VM.Task; t.Action != "configure" || t.Result != "" || t.UPID == "" {
+		if _, err := stage.CheckStopped(ctx); pve.Unanswered(err) {
+			return nil, upstreamErr(computeBackend, err)
+		} else if err != nil {
+			return nil, conflict
+		}
 	}
 	ctx, unlock, err := h.lockSDN(ctx, ctx, SDNRequestWait)
 	if err != nil {
@@ -238,7 +249,7 @@ func (h *Handler) GoLiveMigration(ctx context.Context, req GoLiveRequest) (*Migr
 				return err
 			}
 		} else {
-			// A refused start can reuse only the original reservation.
+			// A refused start or an interrupted Go live can reuse only the original reservation.
 			if m.Address.CreatedAt == nil {
 				return conflict
 			}
@@ -249,7 +260,9 @@ func (h *Handler) GoLiveMigration(ctx context.Context, req GoLiveRequest) (*Migr
 			if !held {
 				return httpx.NewError(409, 409, "The guest's address is no longer reserved for this VM")
 			}
-			m.VM.Task = pve.StagingTask{Action: "configure", Result: "ok"}
+			if m.VM.Task.Action == "start" {
+				m.VM.Task = pve.StagingTask{Action: "configure", Result: "ok"}
+			}
 		}
 		m.State, m.Reason, m.Target = "going-live", "", &req
 		m.VCPUs, m.RAMMb = fl.VCPUs, fl.RAMMb
@@ -314,7 +327,7 @@ func (h *Handler) goLiveStep(ctx context.Context, j *durablejobs.Job, m *Migrati
 				return errMigrationChanged
 			}
 			if reason, _, err := ps.C.FirewallNotEnforcing(ctx); err != nil || reason != "" {
-				return errEgressNotEnforcing()
+				return errEgressNotEnforcing().WithCause(err)
 			}
 			req.SecurityGroups, err = ps.ServerSecurityGroups(ctx, proj.ID, nil, es.PVENetworkConfig().CIDRPool)
 			if err != nil {

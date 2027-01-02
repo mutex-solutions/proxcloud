@@ -341,7 +341,7 @@ func (m *Staging) submitted(ctx context.Context, up UPID, err error) error {
 		return err
 	}
 	// Start settles its own intent by observing the VM.
-	if v.Task.Action != "start" && neverSent(err) {
+	if v.Task.Action != "start" && NeverSent(err) {
 		return errors.Join(err, m.finish(ctx, "not-sent", nil))
 	}
 	if err != nil || !v.validTask(up) {
@@ -428,13 +428,16 @@ func (m *Staging) settleLost(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if free == (v.Task.Action == "remove") {
-			return nil
-		}
 		if !free {
 			if _, err := m.config(ctx); err != nil {
-				return err
+				if err := m.numberReused(ctx, err); err != nil {
+					return err
+				}
+				free = true
 			}
+		}
+		if free == (v.Task.Action == "remove") {
+			return nil
 		}
 	case "tag":
 		if _, err := m.config(ctx); Unanswered(err) {
@@ -473,6 +476,26 @@ func (m *Staging) settleLost(ctx context.Context) error {
 		return err
 	}
 	return ErrStagingRunning // the next turn goes on from the settled record
+}
+
+// numberReused is nil when another guest provably has the VM's number by now, so that the VM is not there. Else it
+// says why config refused the VM. A create that a crash cut off is not in the pool yet, and the token cannot see it.
+func (m *Staging) numberReused(ctx context.Context, held error) error {
+	v := m.VM
+	var conflict *ConflictError
+	if !errors.As(held, &conflict) {
+		return held
+	}
+	other, hidden, err := m.Service.C.numberTaken(ctx, RunnerVMIdentity{Name: v.Name, UUID: v.UUID, VMID: v.VMID})
+	switch {
+	case err != nil:
+		return errors.Join(held, err)
+	case other:
+		return nil
+	case hidden && v.Task.Action == "create":
+		return conflictf("The VM number %d is in use, but the portal cannot see that VM. A create that was cut off leaves one. Compare the output of qm config %d on its node (the create ran on %s) with the name %s and the UUID %s. Only if both match, remove it with: qm unlock %d, then qm destroy %d", v.VMID, v.VMID, v.Node, v.Name, v.UUID, v.VMID, v.VMID)
+	}
+	return held
 }
 
 // Create sets the name and UUID first. PVE 9 checks tag permissions before
@@ -828,7 +851,7 @@ func (m *Staging) BootTools(ctx context.Context, iso, drivers string) error {
 			return conflictf("Invalid tool ISO")
 		}
 	}
-	if v.Task.Action == "copy" && v.Task.Result == "ok" {
+	if v.Task.Action == "copy" && v.Task.Result == "ok" || v.Task.Action == "tools" && v.Task.Result == "not-sent" {
 		cfg, err := m.CheckStopped(ctx)
 		if err != nil {
 			return err
@@ -901,8 +924,9 @@ func (m *Staging) start(ctx context.Context, action string) error {
 	if v.ProjectPool != "" || v.HandedOver {
 		return conflictf("The handover has begun")
 	}
-	if v.Task.Action != action {
-		if v.Task.Result != "ok" || v.Task.Action == "start" {
+	unsent := action == "tool-start" && v.Task.Action == action && v.Task.Result == "not-sent"
+	if v.Task.Action != action || unsent {
+		if !unsent && (v.Task.Result != "ok" || v.Task.Action == "start") {
 			return ErrStagingUnresolved
 		}
 		cfg, err := m.CheckStopped(ctx)

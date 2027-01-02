@@ -33,7 +33,7 @@ Open a `ready` copy and choose **Go live**, or select up to 32 ready copies in t
 
 The picker checks for a static pool on the subnet that matches the repaired guest's address, prefix and gateway. The address must still be free. Without repair, the default subnet needs a static pool. Configure the assigned address in the guest yourself. A zone with DHCP does not qualify, even if the subnet has no DHCP range. After an upgrade, sync the network inventory if a network is missing.
 
-Clear **Start server** to hand over stopped. Choose **Go live**. Each copy has its own result. A conflict reloads the list: review the latest state and reason before trying again. After a refused start the copy returns to `ready` with the name, flavor and network fixed.
+Clear **Start server** to hand over stopped. Choose **Go live**. Each copy has its own result. A conflict reloads the list: review the latest state and reason before trying again. After a refused start, or if Proxmox does not answer before the start, the copy returns to `ready` with the name, flavor and network fixed. Nothing is started later on its own. Choose **Go live** again or **Cancel**.
 
 The VM may already be running in `going-live`. Keep the original off. Server and disk charges start when the portal confirms handover, not while the VM waits in staging. Once `live`, manage the server in its project. To go back, first stop the new server and verify it is off. The original does not contain any writes made on the new server.
 
@@ -44,6 +44,10 @@ Read the reason and check the task, VM identity, disks and pool in Proxmox. If a
 If Proxmox stops answering during a copy, the copy is not lost. It keeps its state, shows the reason and continues with the next answer. If the answer to a request is lost, the portal waits five minutes, then checks the tasks, the VM and the storage. It sends again only what never ran.
 
 A copy whose result is unknown keeps all other copies off its storage, including customer imports. The portal checks it again every hour and settles it once the task has ended. If a volume is left that the VM does not use, the reason names it and the command that removes it. Check that nothing needs the volume, remove it on the node, then choose **Cancel** or wait for the next check.
+
+If a node crash cut off the create of the VM, the rest of it is outside the pool and the portal cannot see it. The reason then names the VM number, the name and the UUID. On the node, compare them with `qm config <number>`. Only if both match, run `qm unlock <number>` and `qm destroy <number>`, then choose **Cancel**. Another VM can have the number by now.
+
+Before you remove a node from the cluster for good, finish or cancel its copies. Without the node, or once Proxmox has deleted the log of the task, the portal cannot prove the result of a copy. It then keeps the storage closed to other copies, on shared storage for the whole cluster. The API log names the copy every hour with `a disk copy without a result keeps other copies off its storage`.
 
 - **Refused pool move after Go live:** re-enable the project and provider if needed. Check the project is attached to the provider and fix the provider's pool permissions. Open the copy and choose **Retry**. The portal checks both pools and the VM again, then finishes handover without starting the VM or copying disks again. The address and quota stay reserved. You cannot cancel at this stage.
 - **Uncertain handover:** if the pools, VM identity or configuration disagree, **Retry** is unavailable. Resolve the mismatch before proceeding. Do not downgrade until the handover is confirmed.

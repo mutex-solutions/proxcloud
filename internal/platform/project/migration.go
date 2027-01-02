@@ -341,15 +341,12 @@ func (h *Handler) MigrationAction(ctx context.Context, id string, revision int64
 		default:
 			m.State, m.Reason, m.Retry = "cancelling", "", retry
 		}
-		m.Revision++
-		m.UpdatedAt = time.Now().UTC()
 		if idle {
 			if err := h.queueMigration(tc, &m); err != nil {
 				return err
 			}
 		}
-		_, err = h.migrations.Replace(tc, id, &m)
-		return err
+		return h.writeMigration(tc, &m) // a customer's server shows the end at once
 	})
 	return &m, err
 }

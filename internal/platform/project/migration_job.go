@@ -13,6 +13,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 const migrationLease = time.Minute
@@ -26,6 +27,18 @@ func (h *Handler) RunMigrations(ctx context.Context) {
 	// A download can take an hour. It must not stop operator copies or the
 	// next poll of the repair CD on that provider.
 	var workers sync.WaitGroup
+	// Each stuck copy can cost the whole timeout of a dead provider. Nobody waits for that here.
+	workers.Go(func() {
+		for ctx.Err() == nil {
+			if err := h.expireMigrations(ctx, time.Now().UTC()); err != nil {
+				slog.Warn("migration cleanup failed", "err", err)
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Hour):
+			}
+		}
+	})
 	for range 2 {
 		workers.Go(func() { h.runMigrationQueue(ctx, durablejobs.ServerImport) })
 	}
@@ -34,14 +47,7 @@ func (h *Handler) RunMigrations(ctx context.Context) {
 }
 
 func (h *Handler) runMigrationQueue(ctx context.Context, kind string) {
-	var sweep time.Time
 	for ctx.Err() == nil {
-		if kind == durablejobs.Migration && time.Now().After(sweep) {
-			if err := h.expireMigrations(ctx, time.Now().UTC()); err != nil {
-				slog.Warn("migration cleanup failed", "err", err)
-			}
-			sweep = time.Now().Add(time.Hour)
-		}
 		j, err := h.serverJobs.ClaimKinds(ctx, migrationLease, []string{kind})
 		if err == nil && j != nil {
 			err = durablejobs.WithLease(ctx, migrationLease, func(rc context.Context) error {
@@ -236,7 +242,14 @@ func (h *Handler) saveMigration(ctx context.Context, j *durablejobs.Job, m *Migr
 	})
 }
 
-// saveReason changes only what the operator reads, not the step in memory.
+// noAnswer also looks at the cause of an HTTPError, which errors.As does not reach.
+func noAnswer(err error) bool {
+	var he *httpx.HTTPError
+	return pve.Unanswered(err) || errors.As(err, &he) && pve.Unanswered(he.Cause)
+}
+
+// saveReason changes only what the operator reads, not the step in memory. UpdatedAt stays:
+// the wait for a lost request counts from the time it was sent.
 func (h *Handler) saveReason(ctx context.Context, j *durablejobs.Job, m *Migration, reason string) error {
 	return h.serverJobs.Checkpoint(ctx, j, func(tc context.Context) error {
 		var cur Migration
@@ -248,7 +261,9 @@ func (h *Handler) saveReason(ctx context.Context, j *durablejobs.Job, m *Migrati
 			return errMigrationChanged
 		}
 		cur.Reason = reason
-		return h.writeMigration(tc, &cur)
+		cur.Revision++
+		_, err = h.migrations.Replace(tc, cur.ID, &cur)
+		return err
 	})
 }
 
@@ -266,7 +281,8 @@ func (h *Handler) writeMigration(ctx context.Context, m *Migration) error {
 			m.Reason = "The server is off. Press Start on its page"
 		}
 	}
-	if m.Customer != nil && m.ServerID == "" && (m.State == "attention" || m.State == "cancelled") {
+	// The cleanup of a failed import can wait long for its node. The customer sees the end at once.
+	if m.Customer != nil && m.ServerID == "" && (m.State == "attention" || m.State == "cancelled" || m.State == "cancelling") {
 		if err := h.failFileServer(ctx, m); err != nil {
 			return err
 		}
@@ -369,13 +385,20 @@ func (h *Handler) runMigration(ctx context.Context, j *durablejobs.Job) error {
 	lost := m.VM.Task.Lost() && errors.Is(err, pve.ErrStagingUnresolved)
 	waiting := lost || errors.Is(err, pve.ErrStagingRunning) || errors.Is(err, pve.ErrStagingBusy) || errors.Is(err, errNetworkBusy)
 	// A read without an answer says nothing about the task or the VM. An operator
-	// can end the wait with Cancel. A customer's import ends at its own limit.
-	unanswered := !waiting && pve.Unanswered(err) && !errors.Is(err, pve.ErrStagingUnresolved) && (m.Customer == nil || !expired)
+	// can end the wait with Cancel. A customer's import is cancelled at its own
+	// limit, and that cleanup waits for the answer too.
+	unanswered := !waiting && noAnswer(err) && !errors.Is(err, pve.ErrStagingUnresolved)
+	// Go live has no Cancel, and the original may be on again when the node is
+	// back. Nothing was started yet, so the operator decides once more.
+	stopped := unanswered && m.Customer == nil && before == "going-live" && m.VM.Task.Action != "start"
+	unanswered = unanswered && !stopped
+	if unanswered && j.LastError != "waiting_for_proxmox" { // once per wait; a cleanup keeps the cause as its reason
+		slog.Warn("a migration waits for an answer from Proxmox", "migration", m.ID, "serviceId", m.ServiceID, "node", m.Node, "state", m.State, "upid", m.VM.Task.UPID, "err", err)
+	}
 	if (waiting && silent) || (unanswered && !silent && m.Reason == "") {
 		reason := ""
 		if unanswered {
 			reason = migrationSilent
-			slog.Warn("a migration waits for an answer from Proxmox", "migration", m.ID, "serviceId", m.ServiceID, "node", m.Node, "upid", m.VM.Task.UPID, "err", err)
 		}
 		if saveErr := h.saveReason(ctx, j, m, reason); errors.Is(saveErr, errMigrationChanged) {
 			return h.serverJobs.Defer(ctx, j, 0, "cancel_requested")
@@ -396,6 +419,8 @@ func (h *Handler) runMigration(ctx context.Context, j *durablejobs.Job) error {
 	if err != nil {
 		m.State, m.Reason = "attention", "Check the provider, task and staged VM identity before continuing"
 		switch {
+		case stopped:
+			m.State, m.Reason = "ready", "Proxmox did not answer and the server was not started. Try Go live again or cancel"
 		case m.VM.Task.Action == "start" && errors.Is(err, pve.ErrStagingStartFailed):
 			if m.Customer == nil {
 				m.State, m.Reason = "ready", "The server did not start. Try Go live again or cancel"
@@ -470,6 +495,11 @@ func (h *Handler) migrationStep(ctx context.Context, j *durablejobs.Job, m *Migr
 			if m.VM.VMID == 0 {
 				m.removed()
 				return nil
+			}
+		}
+		if m.Target != nil { // Go live was interrupted
+			if err := stage.SettleConfigure(ctx, m.Target.Name); err != nil {
+				return err
 			}
 		}
 		if !m.WasReady && m.Repair.ISO != "" {

@@ -920,8 +920,10 @@ runs out of memory, the pod fails and the sandbox ends as above. This also holds
 `command`: when the command exits, the sandbox ends, so a template's command has to keep running. When the machine stays
 away, Kubernetes removes the pod after about five minutes and the controller makes a new, empty one under the same name.
 The portal keeps the UID of the pod that was first ready (`proxcloud.io/pod-uid` on the custom resource). Once that pod is
-being removed, is gone or is another one, it ends the sandbox at the time it was last ready. A sandbox started before this
-rule keeps the old behaviour until it ends.
+being removed, is gone or is another one, it ends the sandbox at the time it was last ready, or, if nobody read it before
+the new pod was ready, at the time that pod was made. Until the loss is noticed the sandbox is charged as running, and the
+charge is not given back: a lost machine costs its sandboxes about five to six minutes. A sandbox started before this rule
+keeps the old behaviour until it ends.
 
 #### Coding task runs
 
