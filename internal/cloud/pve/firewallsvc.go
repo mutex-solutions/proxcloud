@@ -151,17 +151,27 @@ func errGroupInUse(users []string) error {
 }
 
 // DeleteSecurityGroup removes an owned group (idempotent on absent). It is refused while a VM of the cluster
-// references the group (naming every one) or one cannot be read, and while a rule of another group names its members.
+// references the group (naming every one) or one cannot be read, while a clone of the project that was cut off may
+// reference it, and while a rule of another group names its members.
 //
 // The look at the VMs is here and under the lock every attach takes, not in the caller: Proxmox deletes a group a VM
 // still references without a word, and from then on that VM's node applies no firewall change at all (spike V9). No
 // caller may get that wrong.
 func (s *Service) DeleteSecurityGroup(ctx context.Context, projectID, groupID string) error {
-	return s.fwLocked(ctx, func(ctx context.Context) error { return s.deleteSecurityGroup(ctx, projectID, groupID) })
+	return s.fwLocked(ctx, func(ctx context.Context) error {
+		if g, err := s.ownedGroup(ctx, projectID, groupID); err != nil || g == nil {
+			return err
+		}
+		if err := s.refuseCutClones(ctx, projectID); err != nil {
+			return err
+		}
+		return s.deleteSecurityGroup(ctx, projectID, groupID)
+	})
 }
 
-// deleteSecurityGroup is DeleteSecurityGroup under the caller's lock. Every VM of the pool counts, a cluster's
-// workers too: the platform takes the group off them before it deletes it.
+// deleteSecurityGroup is DeleteSecurityGroup under the caller's lock, without the look for cut off clones: a cluster's
+// group is never on a server that can be copied. Every VM of the pool counts, a cluster's workers too: the platform
+// takes the group off them before it deletes it.
 func (s *Service) deleteSecurityGroup(ctx context.Context, projectID, groupID string) error {
 	g, err := s.ownedGroup(ctx, projectID, groupID)
 	if err != nil || g == nil {
@@ -229,8 +239,8 @@ func (s *Service) deleteGroupRules(ctx context.Context, groupID string) error {
 // DeleteProjectSecurityGroups removes every group the project owns (teardown, once its VMs are gone), in the one
 // order that leaves nothing dangling on the way (rule A4): every reference a VM of the project still holds to one of
 // the groups, then the rules of all the groups (two groups may name each other), then the groups, then the member
-// sets. A VM that cannot be read, or one outside the project that names a group, refuses it before a reference of the
-// project is dropped.
+// sets. A VM that cannot be read, one outside the project that names a group, or a clone of the project that was cut
+// off refuses it before a reference of the project is dropped.
 func (s *Service) DeleteProjectSecurityGroups(ctx context.Context, projectID string) error {
 	return s.fwLocked(ctx, func(ctx context.Context) error {
 		all, err := s.C.ListFirewallGroups(ctx)
@@ -244,6 +254,9 @@ func (s *Service) DeleteProjectSecurityGroups(ctx context.Context, projectID str
 			}
 		}
 		if len(groups) > 0 {
+			if err := s.refuseCutClones(ctx, projectID); err != nil {
+				return err
+			}
 			vms, err := s.vmsNaming(ctx, s.PoolFor(projectID), groups)
 			if err != nil {
 				return err
@@ -258,8 +271,11 @@ func (s *Service) DeleteProjectSecurityGroups(ctx context.Context, projectID str
 					return fmt.Errorf("pve: VM %d (%s): %w", vm.VMID, vm.Name, err)
 				}
 			}
-			// A clone made before its source was cleaned carries the reference: look again (vmsNaming).
+			// A clone made before its source was cleaned carries the reference: look again.
 			if len(vms) > 0 {
+				if err := s.refuseCutClones(ctx, projectID); err != nil {
+					return err
+				}
 				if vms, err = s.vmsNaming(ctx, s.PoolFor(projectID), groups); err != nil {
 					return err
 				}
@@ -418,7 +434,7 @@ func (s *Service) nextGroupRuleWrite(vm *ClusterResource, rules, want []Firewall
 var tenantGroupID = regexp.MustCompile(`^g[0-9a-z]{7}$`)
 
 // CheckFirewall is the sync's Client.FirewallNotEnforcing, with what the log of each node's firewall service says
-// (nodesRefusingRules). A VM of the product that names a missing group of this product loses that reference, so its
+// (nodesRefusingRules). A VM in a project's pool that names a missing group of this product loses that reference, so its
 // node applies firewall changes again, and is not part of the answer. An image loses a reference to a group that is
 // there too: a server made from it gets its own groups, and a clone of it that a crash cuts off would keep the
 // reference where the portal cannot see it (Proxmox puts a clone into its pool only at the end).
@@ -428,34 +444,27 @@ func (s *Service) CheckFirewall(ctx context.Context) (reason, warning string, er
 		return "", "", err
 	}
 	stuck, err := s.C.nodesRefusingRules(ctx)
-	if reason == "" && err != nil {
+	if reason == "" && len(stuck) == 0 && err != nil {
 		return "", "", err
 	}
 	if len(stuck) > 0 {
 		if reason != "" {
 			reason += "; "
 		}
-		reason += "the firewall service of node " + strings.Join(stuck, ", ") + " cannot apply its rules and keeps the last ones: servers started or moved there run without their security groups (journalctl -u proxmox-firewall on the node says why)"
+		reason += "the firewall service of node " + strings.Join(stuck, ", ") + " cannot apply its rules and keeps the last ones: servers started or moved there run without their security groups (journalctl -u proxmox-firewall on the node says why; it can be a VM that the portal does not see: docs/cloud-integration.md, \"A clone that was cut off\")"
 	}
 	return reason, warning, nil
 }
 
-// unpooledClone: vm is a clone of the product that Proxmox did not finish. It is in no pool, and its name is one no
-// tenant can give (ReservedName).
-func unpooledClone(vm ClusterResource) bool {
-	return vm.Type == "qemu" && vm.Pool == "" && (IsBuildName(vm.Name) || strings.HasPrefix(vm.Name, imageBuildPrefix))
-}
-
 // dropStaleGroup takes the reference of vm to group out and answers whether it did: to a group that is missing, and for
-// an image to any group of the product. What the product did not make stays: a VM outside the project pools that is no
-// clone of the product, and a group with another form of id. So does everything while the cluster holds
+// an image to any group of the product. What the product did not make stays: a VM outside the project pools, and a
+// group with another form of id. So does everything while the cluster holds
 // no group of the product at all: that is a lost firewall file, and once it is back the references are right again.
 func (s *Service) dropStaleGroup(ctx context.Context, vm ClusterResource, group string) bool {
 	if refuseMetalPort(vm.Pool, vm.Tags) != nil {
 		return false
 	}
-	project, ok := strings.CutPrefix(vm.Pool, s.PoolPrefix)
-	if !(ok && project != "" || unpooledClone(vm)) || !tenantGroupID.MatchString(group) {
+	if project, ok := strings.CutPrefix(vm.Pool, s.PoolPrefix); !ok || project == "" || !tenantGroupID.MatchString(group) {
 		return false
 	}
 	dropped := false
@@ -1382,11 +1391,12 @@ func errGroupHeldOutside(vm ClusterResource) error {
 
 // vmsNaming answers every VM of the cluster whose firewall names one of groups, in whatever pool it is or in none: the
 // firewall of a node stops for all its guests when one of them names a group that is gone (spike V9). pool is where the
-// VMs of the groups' owner are. An unfinished clone of the product in no pool loses its references here. A VM that
-// cannot be read refuses, as it may name one, and a clone that runs from a VM of pool does too: the token does not see
-// the new VM before the clone ends (TaskRunning), and it has the rules its source had when the clone began.
+// VMs of the groups' owner are. A VM that cannot be read refuses, as it may name one, and a clone that runs from a VM of
+// pool does too: the token does not see the new VM before the clone ends (TaskRunning), and it has the rules its source
+// had when the clone began. One that was cut off is never seen: refuseCutClones knows it.
 //
-// The caller holds the firewall lock until the groups are gone. When nothing is answered, no clone started meanwhile can
+// The caller holds the firewall lock until the groups are gone; the sandbox pass, whose groups nobody else attaches, holds
+// the lock of the sync instead. When nothing is answered, no clone started meanwhile can
 // carry a reference: only holders of the lock take references off a VM that can be cloned, so a source that had one when
 // the list was read still has it when its rules are read, and would be in the answer. The running clones are
 // read before the list, so one that ends in between is in the list.
@@ -1394,7 +1404,10 @@ func (s *Service) vmsNaming(ctx context.Context, pool string, groups map[string]
 	names := func(r FirewallRule) bool { return r.Type == "group" && groups[r.Action] }
 	const looks = 5
 	var unread error
-	for range looks {
+	for look := range looks {
+		if look > 0 && !sleepCtx(ctx, looksPause) { // a VM that moves to another node needs a moment
+			return nil, ctx.Err()
+		}
 		if err := s.noCloneRuns(ctx, pool); err != nil {
 			return nil, err
 		}
@@ -1419,12 +1432,6 @@ func (s *Service) vmsNaming(ctx context.Context, pool string, groups map[string]
 			case read.err != nil:
 				return nil, fmt.Errorf("pve: read the firewall rules of VM %d: %w", vm.VMID, read.err)
 			case !slices.ContainsFunc(read.rules, names):
-			case unpooledClone(vm):
-				if err := s.dropGroupRefs(ctx, vm.Node, vm.VMID, names); err != nil {
-					return nil, fmt.Errorf("pve: VM %d (%s): %w", vm.VMID, vm.Name, err)
-				}
-				slog.Warn("pve firewall: took the security groups off an unfinished clone that is in no pool", "vmid", vm.VMID, "name", vm.Name, "node", vm.Node)
-				again = true
 			default:
 				out = append(out, vm)
 			}
@@ -1462,7 +1469,7 @@ func (s *Service) noCloneRuns(ctx context.Context, pool string) error {
 		}
 		for _, t := range tasks {
 			if t.EndTime == 0 && t.Type == "qmclone" && vmids[t.ID] {
-				return conflictf("A server or an image of this project is being copied, and the copy has its security groups. Try again when it is done")
+				return errCloneRuns()
 			}
 		}
 	}

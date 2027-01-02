@@ -134,7 +134,7 @@ type serverJobPayload struct {
 // record table is created here: the request writes it inside a transaction.
 func (h *Handler) SetServerJobs(ctx context.Context, jobs *durablejobs.Store, db *pgdoc.DB) error {
 	if jobs == nil {
-		h.serverJobs, h.serverBuilds, h.imageBuilds, h.serverRebuilds, h.lbBuilds, h.migrations = nil, nil, nil, nil, nil, nil
+		h.serverJobs, h.serverBuilds, h.imageBuilds, h.serverRebuilds, h.cutClones, h.lbBuilds, h.migrations = nil, nil, nil, nil, nil, nil, nil
 		return nil
 	}
 	builds := db.C("pveServerBuild")
@@ -158,6 +158,10 @@ func (h *Handler) SetServerJobs(ctx context.Context, jobs *durablejobs.Store, db
 	}
 	h.serverRebuilds = db.C("pveServerRebuild")
 	if err := h.serverRebuilds.Ensure(ctx); err != nil {
+		return err
+	}
+	h.cutClones = db.C("pveCutClone")
+	if err := h.cutClones.Ensure(ctx); err != nil {
 		return err
 	}
 	h.lbBuilds = db.C("pveLBCreate")

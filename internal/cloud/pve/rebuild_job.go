@@ -36,6 +36,7 @@ type RebuildState struct {
 	Node, UUID, Stamp                        string
 	Slot, OldDisk, OldBoot, OldImage         string
 	DonorName, DonorSlot, DonorDisk, NewDisk string
+	CutOff                                   bool              // the donor's clone was cut off: DonorID can still be there (CutClone)
 	DonorSerial                              string            // the image's serial, restored before the first boot
 	MoveDisks                                map[string]string // target slots immediately before reassign, including parked disks
 	KeepStopped                              bool              // rollback could not restore the original seed
@@ -382,6 +383,7 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 			}
 			left, err := s.C.interruptedClone(ctx, req.TemplateNode, req.TemplateVMID, st.DonorID, st.DonorName)
 			if left && st.Step == "donor-cleanup" {
+				st.CutOff = true
 				reportLeftClone(req.TemplateNode, st.DonorID, st.DonorName)
 			}
 			if err != nil {

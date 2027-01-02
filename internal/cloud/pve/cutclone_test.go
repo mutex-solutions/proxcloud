@@ -7,76 +7,147 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
+// memClones is a CutCloneStore of one project.
+type memClones struct {
+	clones []CutClone
+	err    error
+}
+
+func (m *memClones) Of(_ context.Context, project string) ([]CutClone, error) {
+	if project != "p1" && project != "" {
+		return nil, m.err
+	}
+	return slices.DeleteFunc(slices.Clone(m.clones), func(c CutClone) bool { return c.Pending && project == "" }), m.err
+}
+
+func (m *memClones) Drop(_ context.Context, c CutClone) error {
+	m.clones = slices.DeleteFunc(m.clones, func(k CutClone) bool { return k == c })
+	return nil
+}
+
 // cutoffSite is a cluster where project p1 has a server with the group gwebwebw and a clone of it was cut off: VM 119 has
-// the group too and is in no pool, as Proxmox puts a clone into its pool at the end.
-func cutoffSite(t *testing.T) (f *sandboxFake, s *Service, server, clone *fakeVM) {
+// the group too and is in no pool, as Proxmox puts a clone into its pool at the end. So the token does not see it.
+func cutoffSite(t *testing.T) (f *sandboxFake, s *Service, server, clone *fakeVM, kept *memClones) {
+	pause := looksPause
+	looksPause = time.Millisecond
+	t.Cleanup(func() { looksPause = pause })
 	f, s = newSandboxFake(t)
 	f.groups["gwebwebw"], f.grpNote["gwebwebw"] = []FirewallRule{}, "st:p1:web"
 	f.groups["gdbdbdbd"], f.grpNote["gdbdbdbd"] = []FirewallRule{}, "st:p2:db"
 	server = f.addVM(201, "web", "pc-p1")
-	server.rules = []FirewallRule{groupRef("gwebwebw"), ownRule}
-	clone = f.addVM(119, rebuildJobDonor("34258e34"), "")
-	clone.rules = []FirewallRule{groupRef("gwebwebw"), ownRule}
-	return f, s, server, clone
+	server.rules = []FirewallRule{ownRule}
+	clone = f.addVM(119, imageJobPrefix+"1", "")
+	clone.rules, clone.hidden = []FirewallRule{groupRef("gwebwebw"), ownRule}, true
+	kept = &memClones{clones: []CutClone{{VMID: 119, Node: "pve1", Name: imageJobPrefix + "1"}}}
+	s.CutClones = kept
+	return f, s, server, clone, kept
 }
 
-// No group is deleted while any VM of the cluster names it, whatever its pool: the node of that VM would stop applying
-// firewall changes for all its servers. A clone of the product in no pool loses the reference.
-func TestNoGroupIsDeletedWhileAnyVMNamesIt(t *testing.T) {
-	deletes := map[string]func(s *Service) error{
-		"customer": func(s *Service) error { return s.DeleteSecurityGroup(t.Context(), "p1", "gwebwebw") },
-		"teardown": func(s *Service) error { return s.DeleteProjectSecurityGroups(t.Context(), "p1") },
-	}
-	for name, del := range deletes {
-		t.Run(name, func(t *testing.T) {
-			refused := func(f *sandboxFake, s *Service, want string) {
-				t.Helper()
-				f.writes = nil
-				err := del(s)
-				var ce *ConflictError
-				if _, there := f.groups["gwebwebw"]; !there || len(f.writes) != 0 || want != "" && (!errors.As(err, &ce) || !strings.Contains(ce.Msg, want)) || err == nil {
-					t.Fatalf("group there %v, wrote %v, %v; want a refusal with %q", there, f.writes, err, want)
-				}
-			}
+// groupDeletes are the ways in which a project's group goes.
+var groupDeletes = map[string]func(t *testing.T, s *Service) error{
+	"customer": func(t *testing.T, s *Service) error { return s.DeleteSecurityGroup(t.Context(), "p1", "gwebwebw") },
+	"teardown": func(t *testing.T, s *Service) error { return s.DeleteProjectSecurityGroups(t.Context(), "p1") },
+}
 
-			f, s, server, clone := cutoffSite(t)
-			if name == "customer" {
-				server.rules = []FirewallRule{ownRule}
-			}
-			if err := del(s); err != nil {
+// refusedDelete wants del refused with want in the answer, the group still there and nothing written.
+func refusedDelete(t *testing.T, f *sandboxFake, del func() error, want string) {
+	t.Helper()
+	f.writes = nil
+	err := del()
+	var ce *ConflictError
+	if _, there := f.groups["gwebwebw"]; !there || len(f.writes) != 0 || want != "" && (!errors.As(err, &ce) || !strings.Contains(ce.Msg, want)) || err == nil {
+		t.Fatalf("group there %v, wrote %v, %v; want a refusal with %q", there, f.writes, err, want)
+	}
+}
+
+// The token sees nothing of a clone that was cut off, so the recorded number holds the groups of its project until
+// Proxmox says that the number is free or another VM has it.
+func TestACutOffCloneHoldsTheGroupsOfItsProject(t *testing.T) {
+	for name, del := range groupDeletes {
+		t.Run(name, func(t *testing.T) {
+			f, s, _, _, kept := cutoffSite(t)
+			run := func() error { return del(t, s) }
+			refusedDelete(t, f, run, "unfinished VM 119")
+			if err := s.DeleteSecurityGroup(t.Context(), "p2", "gdbdbdbd"); err != nil { // another project's
 				t.Fatal(err)
 			}
-			if _, there := f.groups["gwebwebw"]; there || !slices.Equal(clone.rules, []FirewallRule{ownRule}) || !slices.Equal(server.rules, []FirewallRule{ownRule}) || f.groups["gdbdbdbd"] == nil {
-				t.Fatalf("group there %v, clone %+v, server %+v", there, clone.rules, server.rules)
+			if text, err := s.UnfinishedClones(t.Context()); err != nil || !strings.Contains(text, "on node pve1: qm unlock 119, then qm destroy 119") {
+				t.Fatalf("the operator reads %q, %v", text, err)
 			}
 
-			// A VM that is not the product's, or another project's, is never changed: its number is in the refusal, not its name.
+			delete(f.vms, 119) // root removed it
+			if err := run(); err != nil || f.groups["gwebwebw"] != nil || len(kept.clones) != 0 {
+				t.Fatalf("%v, group %v, records %+v", err, f.groups["gwebwebw"], kept.clones)
+			}
+
+			// The number went to another server meanwhile.
+			f, s, _, _, kept = cutoffSite(t)
+			f.addVM(119, "other", "pc-p2")
+			if err := run(); err != nil || f.groups["gwebwebw"] != nil || len(kept.clones) != 0 {
+				t.Fatalf("%v, group %v, records %+v", err, f.groups["gwebwebw"], kept.clones)
+			}
+
+			// The job that made the clone has not ended yet: its journal holds too, and is not the operator's yet.
+			f, s, _, _, kept = cutoffSite(t)
+			kept.clones[0].Pending = true
+			refusedDelete(t, f, run, "is being copied")
+			if text, err := s.UnfinishedClones(t.Context()); err != nil || text != "" {
+				t.Fatalf("the operator reads %q, %v", text, err)
+			}
+
+			kept.err = errors.New("no database")
+			refusedDelete(t, f, run, "")
+		})
+	}
+}
+
+// The sync names the unfinished VMs and forgets those that are gone, also when nobody deletes a group.
+func TestUnfinishedClonesForgetsWhatIsGone(t *testing.T) {
+	f, s, _, _, kept := cutoffSite(t)
+	delete(f.vms, 119)
+	if text, err := s.UnfinishedClones(t.Context()); err != nil || text != "" || len(kept.clones) != 0 {
+		t.Fatalf("%q, %v, records %+v", text, err, kept.clones)
+	}
+}
+
+// No group is deleted while any VM of the cluster that the token sees names it, whatever its pool: the node of that VM
+// would stop applying firewall changes for all its servers.
+func TestNoGroupIsDeletedWhileAnyVMNamesIt(t *testing.T) {
+	for name, del := range groupDeletes {
+		t.Run(name, func(t *testing.T) {
+			site := func() (*sandboxFake, *Service, *fakeVM) {
+				f, s, _, other, kept := cutoffSite(t)
+				kept.clones, other.hidden, other.name = nil, false, "secret-name"
+				return f, s, other
+			}
+			// A VM that is not the project's is never changed: its number is in the refusal, not its name.
 			for _, pool := range []string{"", "operators", "pc-p2"} {
-				f, s, server, clone = cutoffSite(t)
-				clone.name, clone.pool, server.rules = "secret-name", pool, nil
-				refused(f, s, "VM 119")
-				if err := del(s); strings.Contains(err.Error(), "secret-name") {
+				f, s, other := site()
+				other.pool = pool
+				refusedDelete(t, f, func() error { return del(t, s) }, "VM 119")
+				if err := del(t, s); strings.Contains(err.Error(), "secret-name") {
 					t.Errorf("the refusal names a VM of somebody else: %v", err)
 				}
 			}
 
 			// One that cannot be read may name it.
-			f, s, server, clone = cutoffSite(t)
-			clone.name, clone.pool, clone.rules, server.rules = "other", "pc-p2", nil, nil
+			f, s, other := site()
+			other.pool, other.rules = "pc-p2", nil
 			f.fail = func(method, path string) bool {
 				return method == http.MethodGet && path == "/nodes/pve1/qemu/119/firewall/rules"
 			}
-			refused(f, s, "")
+			refusedDelete(t, f, func() error { return del(t, s) }, "")
 
 			// The token does not see a clone that runs, and the clone has the groups its source had.
-			f, s, server, clone = cutoffSite(t)
-			clone.rules, server.rules = nil, nil
+			f, s, other = site()
+			other.rules = nil
 			f.copying = []int{201}
-			refused(f, s, "is being copied")
+			refusedDelete(t, f, func() error { return del(t, s) }, "is being copied")
 			f.copying = []int{119} // not of this project
-			if err := del(s); err != nil {
+			if err := del(t, s); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -86,27 +157,24 @@ func TestNoGroupIsDeletedWhileAnyVMNamesIt(t *testing.T) {
 // A clone of the server starts and is cut off after the teardown has read who names the group, right before it takes the
 // group off the server: the second look finds it.
 func TestTeardownFindsACloneThatStartedMeanwhile(t *testing.T) {
-	f, s, server, clone := cutoffSite(t)
-	delete(f.vms, 119)
+	f, s, server, _, kept := cutoffSite(t)
+	record := kept.clones
+	kept.clones, server.rules = nil, []FirewallRule{groupRef("gwebwebw"), ownRule}
 	f.before = func(method, path string) {
 		if method == http.MethodDelete && strings.HasPrefix(path, "/nodes/pve1/qemu/201/firewall/rules/") {
-			f.mu.Lock()
-			f.vms[119] = clone
-			f.mu.Unlock()
+			kept.clones = record
 		}
 	}
 	err := s.DeleteProjectSecurityGroups(t.Context(), "p1")
-	if _, there := f.groups["gwebwebw"]; err != nil || there || namesGroup(server.rules, "gwebwebw") || namesGroup(clone.rules, "gwebwebw") {
-		t.Fatalf("%v, group there %v, server %+v, clone %+v", err, there, server.rules, clone.rules)
+	if _, there := f.groups["gwebwebw"]; !there || err == nil || !strings.Contains(err.Error(), "unfinished VM 119") {
+		t.Fatalf("%v, group there %v", err, there)
 	}
 }
 
-// An installation can have such a VM already, with its group gone: the sync heals the node. It also takes the groups of
-// the product off images, so that a clone of one has none to keep, and leaves what somebody else made.
-func TestCheckFirewallHealsACloneThatWasCutOff(t *testing.T) {
-	f, s, server, clone := cutoffSite(t)
-	delete(f.groups, "gwebwebw")
-	server.rules = nil
+// The sync takes the groups of the product off images, so that a clone of one has none to keep, and leaves what somebody
+// else made.
+func TestCheckFirewallTakesGroupsOffImages(t *testing.T) {
+	f, s, _, _, _ := cutoffSite(t)
 	f.groups["gateway1"], f.grpNote["gateway1"] = []FirewallRule{}, "the operator's"
 	image := f.addVM(202, "golden", "pc-p2")
 	image.template, image.rules = true, []FirewallRule{groupRef("gdbdbdbd"), groupRef("gateway1"), ownRule}
@@ -115,11 +183,8 @@ func TestCheckFirewallHealsACloneThatWasCutOff(t *testing.T) {
 	if reason, _, err := s.CheckFirewall(t.Context()); err != nil || reason != "" {
 		t.Fatalf("%q, %v", reason, err)
 	}
-	if !slices.Equal(clone.rules, []FirewallRule{ownRule}) || !slices.Equal(image.rules, []FirewallRule{groupRef("gateway1"), ownRule}) || !slices.Equal(running.rules, []FirewallRule{groupRef("gdbdbdbd")}) {
-		t.Fatalf("clone %+v, image %+v, server %+v", clone.rules, image.rules, running.rules)
-	}
-	if reason, _, err := s.C.FirewallNotEnforcing(t.Context()); err != nil || reason != "" {
-		t.Fatalf("a look without a repair: %q, %v", reason, err)
+	if !slices.Equal(image.rules, []FirewallRule{groupRef("gateway1"), ownRule}) || !slices.Equal(running.rules, []FirewallRule{groupRef("gdbdbdbd")}) {
+		t.Fatalf("image %+v, server %+v", image.rules, running.rules)
 	}
 }
 
@@ -137,6 +202,30 @@ func TestCheckFirewallReadsTheNodesLog(t *testing.T) {
 		if err != nil || strings.Contains(reason, "the firewall service of node pve1 cannot apply its rules") != c.stuck || !c.stuck && reason != "" {
 			t.Errorf("log %q: %q, %v", c.log, reason, err)
 		}
+	}
+}
+
+// A node found stuck is reported although another node's log could not be read.
+func TestAStuckNodeIsReportedBesideOneThatDoesNotAnswer(t *testing.T) {
+	const bad = "proxmox-firewall[812]: error updating firewall rules: cannot execute nftables commands"
+	_, c := fakePVE(t, map[string]func(http.ResponseWriter, *http.Request){
+		"GET /api2/json/nodes": func(w http.ResponseWriter, _ *http.Request) {
+			reply(w, []map[string]any{{"node": "pve1", "status": "online"}, {"node": "pve2", "status": "online"}})
+		},
+		"GET /api2/json/cluster/firewall/options":    func(w http.ResponseWriter, _ *http.Request) { reply(w, map[string]any{"enable": 1}) },
+		"GET /api2/json/nodes/pve1/firewall/options": func(w http.ResponseWriter, _ *http.Request) { reply(w, map[string]any{"nftables": 1}) },
+		"GET /api2/json/nodes/pve2/firewall/options": func(w http.ResponseWriter, _ *http.Request) { reply(w, map[string]any{"nftables": 1}) },
+		"GET /api2/json/cluster/firewall/groups":     func(w http.ResponseWriter, _ *http.Request) { reply(w, []any{}) },
+		"GET /api2/json/cluster/firewall/ipset":      func(w http.ResponseWriter, _ *http.Request) { reply(w, []any{}) },
+		"GET /api2/json/cluster/resources":           func(w http.ResponseWriter, _ *http.Request) { reply(w, []any{}) },
+		"GET /api2/json/nodes/pve1/time":             func(w http.ResponseWriter, _ *http.Request) { reply(w, map[string]any{"localtime": 1798786800}) },
+		"GET /api2/json/nodes/pve2/time":             func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) },
+		"GET /api2/json/nodes/pve1/syslog": func(w http.ResponseWriter, _ *http.Request) {
+			reply(w, []map[string]any{{"t": bad}, {"t": bad}, {"t": bad}})
+		},
+	})
+	if reason, _, err := (&Service{C: c, PoolPrefix: "pc-"}).CheckFirewall(t.Context()); err != nil || !strings.Contains(reason, "node pve1 cannot apply its rules") {
+		t.Fatalf("%q, %v", reason, err)
 	}
 }
 
@@ -178,7 +267,7 @@ func TestRebuildEndsWhenItsCloneWasCutOff(t *testing.T) {
 					_ = s.ResumeRebuild(t.Context(), f.request(), &st, func(context.Context) error { return nil })
 				}
 			}
-			if st.Step != "done" || err == nil || st.Fault != "Could not copy the image; the original boot disk was kept" {
+			if st.Step != "done" || err == nil || !st.CutOff || st.DonorID != 200 || st.Fault != "Could not copy the image; the original boot disk was kept" {
 				t.Fatalf("%+v, %v", st, err)
 			}
 			if out := logged.String(); strings.Count(out, "pve_clone_left") != 1 || !strings.Contains(out, "vmid=200") {
@@ -227,12 +316,54 @@ func TestImageEndsWhenItsCloneWasCutOff(t *testing.T) {
 			}
 			return nil
 		})
-		if !errors.Is(err, ErrImageCloneFailed) || len(f.writes)+len(f.deletes) != 0 || len(f.clones) != 1 {
+		if !errors.Is(err, ErrImageCloneFailed) || !st.CutOff || st.VMID != 118 || len(f.writes)+len(f.deletes) != 0 || len(f.clones) != 1 {
 			t.Errorf("hidden %v: %v, wrote %v, destroyed %v, cloned %v", hidden, err, f.writes, f.deletes, f.clones)
 		}
 		if out := logged.String(); !strings.Contains(out, "pve_clone_left") || !strings.Contains(out, "vmid=118") {
 			t.Errorf("hidden %v: the log says:\n%s", hidden, out)
 		}
+	}
+}
+
+// A clone whose task ended well is whole: while the token cannot read it, nothing ends and nothing is recorded.
+func TestAWholeCloneThatCannotBeReadIsWaitedFor(t *testing.T) {
+	logged := captureLog(t)
+	f := newLeftSite()
+	s, st := f.imageJob(t)
+	err := s.ResumeImage(t.Context(), "p1", &st, nil, func(context.Context) error {
+		if st.Step == "clone" && st.Task != "" {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.vms[118] = "someone's"
+		}
+		return nil
+	})
+	if err == nil || errors.Is(err, ErrImageCloneFailed) || st.CutOff {
+		t.Errorf("image: %v, %+v", err, st)
+	}
+
+	r := newRebuildSite(t)
+	r.served = func(change string) bool {
+		r.hidden = r.hidden || change == "clone 200"
+		return false
+	}
+	rs := r.service()
+	vm, err := rs.ResolveVM(t.Context(), r.request().ProjectID, r.request().ServerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rst, err := rs.PlanRebuild(t.Context(), r.request(), vm, "nonce")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		err = rs.ResumeRebuild(t.Context(), r.request(), &rst, func(context.Context) error { return nil })
+	}
+	if !errors.Is(err, ErrRebuildUnsettled) || rst.Step != "clone" || rst.DonorID != 200 || rst.CutOff {
+		t.Errorf("rebuild: %v, %+v", err, rst)
+	}
+	if strings.Contains(logged.String(), "pve_clone_left") {
+		t.Errorf("the log says:\n%s", logged)
 	}
 }
 

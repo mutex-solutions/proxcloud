@@ -67,6 +67,9 @@ type Service struct {
 	// VolumeRows are the portal's volume rows: each is held to its own disk when a VM changes its node (volume_place.go).
 	// Nil = not looked at: tools and tests.
 	VolumeRows *cloud.Repo
+	// CutClones are the clones that were cut off and may hold security groups unseen (cutclone.go). Nil = not known: tools
+	// and tests.
+	CutClones CutCloneStore
 	// SeedArtifacts authorizes exact files created by this installation. SeedReader
 	// is a separately provisioned, globally readable credential (never auto-granted).
 	SeedArtifacts *SeedArtifactRepo

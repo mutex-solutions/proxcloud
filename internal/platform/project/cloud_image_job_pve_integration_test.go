@@ -5,10 +5,12 @@ package project
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -330,5 +332,129 @@ func TestImageCreateJobResumes(t *testing.T) {
 	}
 	if job, err := jobs.Get(ctx, pending.Data["jobId"].(string)); err != nil || job.State != "succeeded" {
 		t.Fatalf("job: %+v %v", job, err)
+	}
+}
+
+// A node goes down while it copies a server for an image, or an image for a rebuild. The token does not see the unfinished
+// VM, so its number stays on record after the job and holds the project's security groups until the operator removed it.
+func TestACutOffCloneStaysOnRecordUntilItIsGone(t *testing.T) {
+	ctx := t.Context()
+	db, jobs := serverJobDB(ctx, t, map[string]int{"p1": 5})
+	if _, err := db.C("project").SetByID(ctx, "p1", pgdoc.M{"services": []any{pgdoc.M{"serviceId": "svc"}}, "quota": pgdoc.M{"diskGb": 10}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	gone, groupGone := false, false // root removed the VM; the group was deleted
+	fake := &buildFake{vms: map[int]*buildFakeVM{101: {name: "web", pool: "pc-p1", status: "running", uuid: "source"}}, tasks: map[string]int{}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		say := func(v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
+		mu.Lock()
+		defer mu.Unlock()
+		p := strings.TrimPrefix(r.URL.Path, "/api2/json")
+		switch {
+		case p == "/nodes/pve1/qemu/101/status/current":
+			say(map[string]any{"status": "running", "maxdisk": 10 << 30})
+		case p == "/nodes/pve1/qemu/101/clone":
+			fake.set(func(f *buildFake) {
+				up := f.task("qmclone", 101, false)
+				f.exits = map[string]string{up: "unexpected status"}
+				say(up)
+			})
+		case p == "/cluster/nextid" && r.FormValue("vmid") == "500" && !gone && fake.n > 0:
+			http.Error(w, `{"errors":{"vmid":"guest ID 500 is already in use"}}`, http.StatusBadRequest)
+		case strings.HasPrefix(p, "/nodes/pve1/qemu/500"):
+			http.Error(w, `{"message":"Permission check failed (/vms/500, VM.Audit)"}`, http.StatusForbidden)
+		case p == "/nodes/pve1/tasks", p == "/nodes/pve1/qemu/101/firewall/rules", p == "/cluster/firewall/ipset":
+			say([]any{})
+		case p == "/cluster/firewall/groups":
+			if groupGone {
+				say([]any{})
+				return
+			}
+			say([]any{map[string]any{"group": "gwebwebw", "comment": "st:p1:web"}})
+		case p == "/cluster/firewall/groups/gwebwebw":
+			groupGone = groupGone || r.Method == http.MethodDelete
+			say([]any{})
+		default:
+			fake.ServeHTTP(w, r)
+		}
+	}))
+	defer srv.Close()
+	h := serverJobHandler(ctx, t, db, jobs, srv.URL)
+	ps, _ := h.pveFor(nil)
+	ps.CutClones = h.CutClones("svc")
+	proj, err := h.svc.GetProjectByID(ctx, "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	es, err := h.esSvc.Get(ctx, "svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := pve.PlanImage(&pve.ClusterResource{VMID: 101, Node: "pve1", MaxDisk: 10 << 30}, pve.VMConfig{"smbios1": "uuid=source"}, "golden")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := h.queueImage(ctx, &user.User{Sub: "alice"}, proj, es, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := func(want string) {
+		t.Helper()
+		var conflict *pve.ConflictError
+		if err := ps.DeleteSecurityGroup(ctx, "p1", "gwebwebw"); !errors.As(err, &conflict) || !strings.Contains(conflict.Msg, want) || groupGone {
+			t.Fatalf("delete of the group: %v, gone %v; want %q", err, groupGone, want)
+		}
+	}
+	runner := &ServerJobRunner{Handler: h, Jobs: jobs, Lease: time.Minute}
+	if did, err := runner.RunImageOnce(ctx); !did || err != nil {
+		t.Fatalf("worker: %t %v", did, err)
+	}
+	failed, err := h.cloud.FindByID(ctx, row.ID)
+	if err != nil || failed == nil || failed.Data["image"].(map[string]any)["status"] != "error" {
+		t.Fatalf("the image did not end: %+v %v", failed, err)
+	}
+	if n, err := h.imageBuilds.Count(ctx, pgdoc.M{}); err != nil || n != 0 {
+		t.Fatalf("%d journals left, %v", n, err)
+	}
+	refused("unfinished VM 500")
+
+	// The journal of a job that did not run since the crash holds too.
+	if _, err := h.cutClones.DeleteMany(ctx, pgdoc.M{}); err != nil {
+		t.Fatal(err)
+	}
+	st.VMID, st.Step = 500, "clone"
+	b := imageBuild{ID: "build", ProjectID: "p1", ServiceID: "svc", State: st}
+	if _, err := h.imageBuilds.InsertOne(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	refused("is being copied")
+	if _, err := h.imageBuilds.DeleteByID(ctx, "build"); err != nil {
+		t.Fatal(err)
+	}
+
+	// A rebuild: pending, then ended.
+	rb := serverRebuild{ID: "web-row", ServiceID: "svc", ProjectID: "p1", ExternalID: "101", TemplateNode: "pve1", State: pve.RebuildState{DonorID: 500, DonorName: "donor"}}
+	if _, err := h.serverRebuilds.InsertOne(ctx, rb); err != nil {
+		t.Fatal(err)
+	}
+	refused("is being copied")
+	rb.State.CutOff = true
+	if err := db.WithTx(ctx, func(tc context.Context) error { return h.endRebuild(tc, &rb, proj, nil) }); err != nil {
+		t.Fatal(err)
+	}
+	refused("unfinished VM 500")
+	if text, err := ps.UnfinishedClones(ctx); err != nil || !strings.Contains(text, "VM 500 (donor) on node pve1") {
+		t.Fatalf("the operator reads %q, %v", text, err)
+	}
+
+	mu.Lock()
+	gone = true
+	mu.Unlock()
+	if err := ps.DeleteSecurityGroup(ctx, "p1", "gwebwebw"); err != nil || !groupGone {
+		t.Fatalf("after the operator removed the VM: %v, group gone %v", err, groupGone)
+	}
+	if n, err := h.cutClones.Count(ctx, pgdoc.M{}); err != nil || n != 0 {
+		t.Fatalf("%d records left, %v", n, err)
 	}
 }
