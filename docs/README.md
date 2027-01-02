@@ -41,6 +41,8 @@ selling, billing, and operating Proxmox VE private-cloud capacity (a Go backend,
 
 ## Locations and workloads
 
+- [Monitoring](monitoring.md) — operator metrics, alerts, dashboard and traces; off by default.
+- [New physical servers as Proxmox nodes](metal-hosts.md) — install, join, test and open a new server; off by default.
 - [Writing a one-click app](apps.md) — the manifest, guest scripts and contribution checks.
 - [Standalone Ironic package](ironic-packaging.md) — opt-in site engine manifests and network prerequisites; not a hardware activation path.
 - [Several Proxmox clusters](cloud-integration.md#several-proxmox-clusters) — add a location, review the network fence and choose which projects can use it. Customers and scripts can [select a project location](onboarding.md#switch-project-locations). Operators can [select an installation in Managed services](managed-services.md#this-path-or-the-installer).

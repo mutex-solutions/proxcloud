@@ -164,7 +164,7 @@ Where a location has no block volumes, or none for some Kubernetes versions, the
 
 When you delete a cluster that allows automatic volume cleanup, its block disks are deleted separately, even for `Retain` volumes. In testing, they were deleted about 5 to 6 minutes after the cluster disappeared. Copy data you need before deleting the cluster. Some clusters require you to remove these volumes before deletion instead.
 
-**Tiếng Việt:** Khi bạn xóa cụm có hỗ trợ dọn ổ đĩa tự động, các ổ đĩa khối sẽ bị xóa riêng, kể cả ổ đĩa có chính sách `Retain`. Trong thử nghiệm, quá trình này mất khoảng 5 đến 6 phút sau khi cụm biến mất. Hãy sao lưu dữ liệu cần giữ trước khi xóa cụm. Với một số cụm, bạn phải xóa các ổ đĩa này trước khi xóa cụm.
+**Tiếng Việt:** Khi bạn xóa cụm có hỗ trợ dọn ổ đĩa tự động, các ổ đĩa khối sẽ bị xóa riêng, kể cả ổ đĩa có chính sách `Retain`. Trong thử nghiệm, quá trình này mất khoảng 5 đến 6 phút sau khi cụm biến mất. Hãy sao lưu dữ liệu cần giữ trước khi xóa cụm. Riêng một số cụm thì không tự dọn: bạn phải xóa các ổ đĩa này trước rồi mới xóa được cụm.
 
 ### Turn on block volumes
 

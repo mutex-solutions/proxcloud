@@ -1554,7 +1554,7 @@ Nếu không đọc được dữ liệu tường lửa cần thiết, API trả
 
 Nếu thẻ báo đã lưu thay đổi nhưng không thể làm mới trạng thái đường hầm, hãy đọc lại trạng thái thay vì gửi lại thay đổi.
 Trước khi quay về phiên bản cũ hơn, hãy kết thúc các kết nối ở mọi địa điểm và đợi từng thẻ xác nhận **Drained** sau khi
-đọc lại thành công. Trước khi gỡ cổng kết nối, hãy xác nhận không còn kết nối ngang hàng liên địa điểm. Không đọc được số
+đọc lại thành công. Trước khi gỡ gateway, hãy xác nhận không còn kết nối ngang hàng liên địa điểm. Không đọc được số
 lượng không có nghĩa là số lượng bằng không.
 Nếu quay về phiên bản trước 0.20, sau khi kết thúc mọi kết nối, hãy [khôi phục cơ sở dữ liệu từ bản sao lưu trước khi nâng cấp](#going-back-to-an-older-version).
 
@@ -1614,7 +1614,10 @@ again then.
 the setting is on.
 
 **Switch it on** in the admin console: the provider's page, *Connection*, the box **Customers may run their own gateway** under
-*Tenant network isolation*. It needs an EVPN default zone and the isolation `shared`. When you **switch it off**, customers
+*Tenant network isolation*. It needs an EVPN default zone and the isolation `shared`.
+It also needs the customer ISO offer
+([servers from customer ISOs](customer-iso.md)) and a public network with a working IPv4 gateway. Without the offer or a
+public network, customers do not see the choice **Gateway** when they create a network. When you **switch it off**, customers
 can make no new networks of this kind. Those that exist go on and can be used and deleted, so leave the node rules in place.
 Only the box changes the setting: the network JSON further down the page does not show it, and a save there keeps it. A save
 from a page that was opened before somebody else changed the setting is refused: reload the page.

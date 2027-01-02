@@ -202,7 +202,7 @@ Scale the consoles manually with `ui.replicas` / `admin.replicas`; the chart shi
 
 In tests of the three-host management HA preview, new sign-ins failed for up to about 90 seconds while one management host was frozen, and again for up to a minute after it resumed. Existing signed-in sessions kept working. These times are not guarantees.
 
-**Tiếng Việt:** Khi thử nghiệm chế độ HA quản lý ba máy, đăng nhập mới có thể thất bại trong khoảng 90 giây khi một máy quản lý bị treo và tối đa một phút nữa sau khi máy hoạt động trở lại. Các phiên đã đăng nhập vẫn hoạt động. Đây là thời gian quan sát được, không phải cam kết.
+**Tiếng Việt:** Khi thử nghiệm bản xem trước (preview) của chế độ HA quản lý ba máy, trong lúc một máy quản lý bị treo, các lượt đăng nhập mới thất bại trong tối đa khoảng 90 giây; sau khi máy đó chạy lại, các lượt đăng nhập mới có thể tiếp tục thất bại thêm tối đa một phút. Các phiên đã đăng nhập vẫn hoạt động. Đây là thời gian quan sát được, không phải cam kết.
 
 ## Once it's installed
 

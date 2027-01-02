@@ -567,7 +567,7 @@ longer adding a node or has left the cluster. Otherwise, the server stays in **j
 failed join can leave an even cluster without a QDevice. The installer reports this if it sees it after the join settles;
 if you abandon the join, follow the QDevice recovery instructions above.
 
-If the portal restarts during a test, check the leftovers before choosing **Retry**. The next test cleans up test VMs with the
+If the portal restarts during a test, check the leftovers before choosing **Try again**. The next test cleans up test VMs with the
 `pc-probe` tag and networks it can identify. It does not remove an untagged VM or a zone left without its network. Check
 Proxmox task history and SDN settings; remove those leftovers by hand only if you confirm they belong to the test.
 
