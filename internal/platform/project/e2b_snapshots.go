@@ -1498,15 +1498,13 @@ func pausedListed(p *pausedSandbox) map[string]any {
 	return out
 }
 
-func (h *Handler) projectPaused(ctx context.Context, projectID string) []pausedSandbox {
+func (h *Handler) projectPaused(ctx context.Context, projectID string) ([]pausedSandbox, error) {
 	if h.sbPaused == nil {
-		return nil
+		return nil, nil
 	}
 	var ps []pausedSandbox
-	if err := h.sbPaused.Find(ctx, pgdoc.M{"projectId": projectID}, &ps); err != nil {
-		slog.Warn("e2b: list paused sandboxes", "project", projectID, "err", err)
-	}
-	return ps
+	err := h.sbPaused.Find(ctx, pgdoc.M{"projectId": projectID}, &ps)
+	return ps, err
 }
 
 // ---- snapshots / fork ------------------------------------------------------------------------------------------
@@ -1537,7 +1535,12 @@ func (h *Handler) e2bSnapshotList(w http.ResponseWriter, r *http.Request) {
 	c := e2bFrom(r)
 	q := r.URL.Query()
 	out := []any{}
-	for _, t := range h.projectTemplates(r.Context(), c.templates()) {
+	ts, err := h.projectTemplates(r.Context(), c.templates())
+	if err != nil {
+		e2bFail(w, err)
+		return
+	}
+	for _, t := range ts {
 		if t.Kind != "snapshot" || len(t.Builds) == 0 || t.defaultBuild() == nil && t.Builds[len(t.Builds)-1].Status == sandbox.BuildError {
 			continue
 		}
@@ -1914,8 +1917,12 @@ func (h *Handler) deleteProjectPaused(ctx context.Context, projectID, serviceID 
 	if h.sbPaused == nil {
 		return nil
 	}
+	all, err := h.projectPaused(ctx, projectID)
+	if err != nil {
+		return err
+	}
 	var errs []error
-	for _, ps := range h.projectPaused(ctx, projectID) {
+	for _, ps := range all {
 		if ps.ServiceID != "" && ps.ServiceID != serviceID {
 			continue
 		}

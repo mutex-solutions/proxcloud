@@ -1458,7 +1458,7 @@ func (r *rustfsBackend) GetBucketSettings(ctx context.Context, bucket string) (*
 		return nil, err
 	}
 	s.Caps = r.Caps()
-	if q, err := r.bucketQuota(ctx, bucket); err == nil && q > 0 {
+	if q, err := r.bucketQuota(ctx, bucket); s.read("quota", err) && q > 0 {
 		s.Quota = BucketQuota{Enabled: true, MaxSize: q, MaxObjects: -1}
 	}
 	return s, nil

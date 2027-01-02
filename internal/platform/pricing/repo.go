@@ -126,16 +126,20 @@ func (s *RepoPlanSource) PublicPricePlans() []PricePlan {
 }
 
 // RuleSource adapts the Repo to the pure PricePlanRuleSource for ApplicableRules.
-func (r *Repo) RuleSource(ctx context.Context) PricePlanRuleSource {
-	return repoRuleSource{ctx: ctx, r: r}
+func (r *Repo) RuleSource(ctx context.Context) *RepoRuleSource {
+	return &RepoRuleSource{ctx: ctx, r: r}
 }
 
-type repoRuleSource struct {
+type RepoRuleSource struct {
 	ctx context.Context
 	r   *Repo
+	Err error // the last read that failed
 }
 
-func (s repoRuleSource) RulesByPricePlanIDAndTimeUnit(id, tu string) []PricePlanRule {
-	rs, _ := s.r.RulesByPricePlanIDAndTimeUnit(s.ctx, id, tu)
+func (s *RepoRuleSource) RulesByPricePlanIDAndTimeUnit(id, tu string) []PricePlanRule {
+	rs, err := s.r.RulesByPricePlanIDAndTimeUnit(s.ctx, id, tu)
+	if err != nil {
+		s.Err = err
+	}
 	return rs
 }

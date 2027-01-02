@@ -37,7 +37,7 @@ type DailyCountDetails struct {
 type ym struct{ y, m int }
 
 // buildInsights computes the full AdminInsights (headline numbers + the 4 chart series).
-func (h *Handler) buildInsights(ctx context.Context) AdminInsights {
+func (h *Handler) buildInsights(ctx context.Context) (AdminInsights, error) {
 	now := time.Now().UTC()
 	curY, curM, _ := now.Date()
 	firstOfCur := time.Date(curY, curM, 1, 0, 0, 0, 0, time.UTC)
@@ -57,30 +57,32 @@ func (h *Handler) buildInsights(ctx context.Context) AdminInsights {
 	// --- MRR: paid bills (bucket by createdAt month + item currency) ---
 	billBuckets := map[ym]map[string]decimal.Decimal{}
 	var currentCosts decimal.Decimal
-	if bills, err := h.billing.AllBills(ctx); err == nil {
-		for i := range bills {
-			b := &bills[i]
-			if b.Status != pricing.BillStatusPaid {
-				continue
+	bills, err := h.billing.AllBills(ctx)
+	if err != nil {
+		return AdminInsights{}, err
+	}
+	for i := range bills {
+		b := &bills[i]
+		if b.Status != pricing.BillStatusPaid {
+			continue
+		}
+		cs := billCycleStart(b, now)
+		if cs.Before(matchStart) || cs.After(matchEnd) {
+			continue
+		}
+		at := now
+		if b.CreatedAt != nil {
+			at = b.CreatedAt.UTC()
+		}
+		y, m, _ := at.Date()
+		for j := range b.Items {
+			cur := b.Items[j].Currency
+			if cur == "" {
+				cur = b.InvoiceCurrency
 			}
-			cs := billCycleStart(b, now)
-			if cs.Before(matchStart) || cs.After(matchEnd) {
-				continue
-			}
-			at := now
-			if b.CreatedAt != nil {
-				at = b.CreatedAt.UTC()
-			}
-			y, m, _ := at.Date()
-			for j := range b.Items {
-				cur := b.Items[j].Currency
-				if cur == "" {
-					cur = b.InvoiceCurrency
-				}
-				addBucket(billBuckets, ym{y, int(m)}, cur, b.Items[j].NetAmount)
-				if y == curY && m == curM {
-					currentCosts = currentCosts.Add(b.Items[j].NetAmount)
-				}
+			addBucket(billBuckets, ym{y, int(m)}, cur, b.Items[j].NetAmount)
+			if y == curY && m == curM {
+				currentCosts = currentCosts.Add(b.Items[j].NetAmount)
 			}
 		}
 	}
@@ -102,15 +104,27 @@ func (h *Handler) buildInsights(ctx context.Context) AdminInsights {
 			currentPayments = currentPayments.Add(*gross)
 		}
 	}
-	if txns, err := h.billing.AllAccountCreditTransactions(ctx); err == nil {
-		for i := range txns {
-			addPay(txns[i].CreatedAt, txns[i].Status, txns[i].Currency, txns[i].GrossAmount)
-		}
+	credits, err := h.billing.AllAccountCreditTransactions(ctx)
+	if err != nil {
+		return AdminInsights{}, err
 	}
-	if txns, err := h.billing.AllCollectTransactions(ctx); err == nil {
-		for i := range txns {
-			addPay(txns[i].CreatedAt, string(txns[i].Status), txns[i].Currency, txns[i].GrossAmount)
-		}
+	for i := range credits {
+		addPay(credits[i].CreatedAt, credits[i].Status, credits[i].Currency, credits[i].GrossAmount)
+	}
+	collected, err := h.billing.AllCollectTransactions(ctx)
+	if err != nil {
+		return AdminInsights{}, err
+	}
+	for i := range collected {
+		addPay(collected[i].CreatedAt, string(collected[i].Status), collected[i].Currency, collected[i].GrossAmount)
+	}
+	users, err := h.collectTimestamps(ctx, "users", "createdAt", pgdoc.M{"createdAt": pgdoc.M{"$gte": thirty}})
+	if err != nil {
+		return AdminInsights{}, err
+	}
+	profiles, err := h.collectTimestamps(ctx, "billingProfile", "activatedAt", pgdoc.M{"status": "ACTIVE", "activatedAt": pgdoc.M{"$gte": thirty}})
+	if err != nil {
+		return AdminInsights{}, err
 	}
 
 	points := monthlyPoints(start, firstOfCur)
@@ -121,16 +135,16 @@ func (h *Handler) buildInsights(ctx context.Context) AdminInsights {
 		CurrentMonthPayments: cpF,
 		Bills:                normalizeMRR(billBuckets, points),
 		Payments:             normalizeMRR(payBuckets, points),
-		NewUsers:             dailyCounts(h.collectTimestamps(ctx, "users", "createdAt", pgdoc.M{"createdAt": pgdoc.M{"$gte": thirty}}), thirty, now),
-		NewBillingProfiles:   dailyCounts(h.collectTimestamps(ctx, "billingProfile", "activatedAt", pgdoc.M{"status": "ACTIVE", "activatedAt": pgdoc.M{"$gte": thirty}}), thirty, now),
-	}
+		NewUsers:             dailyCounts(users, thirty, now),
+		NewBillingProfiles:   dailyCounts(profiles, thirty, now),
+	}, nil
 }
 
 // collectTimestamps returns the `field` timestamps of the matching docs in a collection.
-func (h *Handler) collectTimestamps(ctx context.Context, collection, field string, filter pgdoc.M) []time.Time {
+func (h *Handler) collectTimestamps(ctx context.Context, collection, field string, filter pgdoc.M) ([]time.Time, error) {
 	docs, err := h.repo.ListRawFiltered(ctx, collection, filter)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	out := make([]time.Time, 0, len(docs))
 	for _, d := range docs {
@@ -138,7 +152,7 @@ func (h *Handler) collectTimestamps(ctx context.Context, collection, field strin
 			out = append(out, t.UTC())
 		}
 	}
-	return out
+	return out, nil
 }
 
 func addBucket(buckets map[ym]map[string]decimal.Decimal, k ym, currency string, amt decimal.Decimal) {

@@ -4,6 +4,7 @@ import { Link, useNavigate, useParams } from "react-router-dom"
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { EmptyState } from "@/components/empty-state"
+import { LoadError } from "@/components/load-error"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -238,7 +239,7 @@ function InstallForm({ pid, offer, cloudEnding, vpn }: { pid: string; offer: App
           </Field>
         )}
         {!vpn && <WhyNot offer={offer} places={places} />}
-        {(vpn || networks.length !== 1 || problem("networkId")) && (
+        {allNetworks.error && !allNetworks.data ? <LoadError subject="networks" error={allNetworks.error} retry={allNetworks.refetch} /> : (vpn || networks.length !== 1 || problem("networkId")) && (
           <Field id="app-networkId" label={vpn ? "Attached private network" : "Network"} problem={problem("networkId")}
             help={networks.length ? headscale && "The platform must assign the addresses of this network. Networks with DHCP are not listed."
               : <>{headscale ? "Headscale needs a network of this project where the platform assigns the addresses, without DHCP." : "The app's servers need a network of this project."} <Link className="underline underline-offset-4" to={`/p/${pid}/networks`}>Create one</Link> first.</>}>
@@ -250,7 +251,7 @@ function InstallForm({ pid, offer, cloudEnding, vpn }: { pid: string; offer: App
             )}
           </Field>
         )}
-        {needsPublic && (publicNetworks.length !== 1 || problem("publicNetworkId")) && (
+        {needsPublic && allPublic.error && !allPublic.data ? <LoadError subject="public networks" error={allPublic.error} retry={allPublic.refetch} /> : needsPublic && (publicNetworks.length !== 1 || problem("publicNetworkId")) && (
           <Field id="app-publicNetworkId" label="Public network" problem={problem("publicNetworkId")}
             help={publicNetworks.length ? "The app gets its public address from it." : "This project has no public network here. Ask your operator for one."}>
             {(props) => (
@@ -353,10 +354,11 @@ type Scope = { serviceId: string; region: string } | undefined
 
 // The flavors that are large enough for a role, the smallest first.
 function useRoleFlavors(pid: string, scope: Scope) {
-  const flavors = useBulkAction<Flavor>(pid, scope, "LIST_FLAVORS").data ?? []
-  return (role: AppOffer["roles"][number]) => flavors
+  const query = useBulkAction<Flavor>(pid, scope, "LIST_FLAVORS")
+  const fitting = (role: AppOffer["roles"][number]) => (query.data ?? [])
     .filter((f) => f.externalId && !gpuFromFlavor(f.data?.extra_specs) && (f.data?.vcpus ?? 0) >= role.size.vcpu && (f.data?.ram ?? 0) >= role.size.memoryMiB)
     .sort((a, b) => (a.data?.vcpus ?? 0) - (b.data?.vcpus ?? 0) || (a.data?.ram ?? 0) - (b.data?.ram ?? 0) || (a.data?.disk ?? 0) - (b.data?.disk ?? 0) || a.externalId!.localeCompare(b.externalId!))
+  return { fitting, query }
 }
 const flavorLabel = (f: Flavor) => `${f.data?.name ?? f.externalId}, ${f.data?.vcpus} vCPU · ${fmtMiB(f.data?.ram)}`
 
@@ -364,9 +366,11 @@ function ServerOptions({ pid, offer, vpn, scope, sizes, resolved, keys, keyName,
   pid: string; offer: AppOffer; vpn: boolean; scope: Scope; sizes: Sizes; resolved?: AppSize[]; keys: string[]; keyName: string; problem: (field: string) => string | undefined
   onSize: (role: string, size: Sizes[string]) => void; onKey: (name: string) => void; onChoice: () => void
 }) {
-  const fitting = useRoleFlavors(pid, scope)
+  const { fitting, query } = useRoleFlavors(pid, scope)
+  const unread = query.error && !query.data ? query.error : undefined
   return (
     <>
+      {unread && <LoadError subject="sizes" error={unread} retry={query.refetch} />}
       {offer.roles.map((r) => {
         const list = fitting(r)
         const size = resolved?.find((s) => s.name === r.name)
@@ -377,7 +381,7 @@ function ServerOptions({ pid, offer, vpn, scope, sizes, resolved, keys, keyName,
             <Field id={`app-roles.${r.name}.flavorId`} label={`Size of ${r.name}`} problem={problem(`roles.${r.name}.flavorId`)}>
               {(props) => (
                 <Select value={sizes[r.name]?.flavorId ?? size?.flavorId ?? ""} onValueChange={(flavorId) => { onSize(r.name, { flavorId }); onChoice() }}>
-                  <SelectTrigger {...props} className="w-full"><SelectValue placeholder={list.length ? "The smallest that fits" : "No size is large enough"} /></SelectTrigger>
+                  <SelectTrigger {...props} className="w-full"><SelectValue placeholder={list.length || unread ? "The smallest that fits" : "No size is large enough"} /></SelectTrigger>
                   <SelectContent>{list.map((f) => <SelectItem key={f.externalId} value={f.externalId!}>{flavorLabel(f)}</SelectItem>)}</SelectContent>
                 </Select>
               )}

@@ -8,6 +8,7 @@ import { sortableHeader, sortableRightHeader } from "@/components/data-table-hea
 import { EmptyState } from "@/components/empty-state"
 import { LoadMore } from "@/components/load-more"
 import { StatusBadge } from "@/components/status-badge"
+import { LoadError } from "@/components/load-error"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -57,7 +58,7 @@ function BillsTab({ pid, bp }: { pid: string; bp: string }) {
   } = useBillingBills(bp)
   // PENDING bank transfers keyed by the bill they pay — surfaced as a column so an unpaid bill with
   // a transfer in flight reads as "awaiting transfer" / "submitted", not just "unpaid".
-  const { data: transfers } = useBankTransfers(bp)
+  const { data: transfers, error: transfersError, refetch: refetchTransfers } = useBankTransfers(bp)
   const transferByBill = useMemo(() => {
     const m = new Map<string, { submittedAt?: string }>()
     for (const t of transfers ?? []) if (t.status === "PENDING" && t.billId) m.set(t.billId, t)
@@ -146,6 +147,7 @@ function BillsTab({ pid, bp }: { pid: string; bp: string }) {
   }
   return (
     <>
+      {transfersError && !transfers ? <div className="mb-4"><LoadError subject="bank transfers" error={transfersError} retry={refetchTransfers} /></div> : null}
       <DataTable
         columns={columns}
         data={bills}

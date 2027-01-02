@@ -4,6 +4,7 @@ import { BarChart3, Building2, Plus, Wallet } from "lucide-react"
 import { EmptyState } from "@/components/empty-state"
 import { InvoiceRoundingNote } from "@/components/invoice-rounding-note"
 import { PageHeader } from "@/components/layout/PageHeader"
+import { LoadError } from "@/components/load-error"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { fmtMoney, forecastExplanation } from "@/lib/format"
@@ -56,6 +57,7 @@ export default function BillingLayout() {
       </>
     )
   }
+  if (error && !summary) return <><PageHeader title="Billing" /><LoadError subject="billing" error={error} retry={billing.refetch} /></>
 
   return (
     <>

@@ -55,8 +55,13 @@ func (h *Handler) nativePausedList(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	ps, err := h.projectPaused(r.Context(), proj.ID)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
 	out := []map[string]any{}
-	for _, p := range h.projectPaused(r.Context(), proj.ID) {
+	for _, p := range ps {
 		if !proj.HasService(p.ServiceID) {
 			continue
 		}

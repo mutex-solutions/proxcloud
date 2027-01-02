@@ -1410,19 +1410,21 @@ func (h *Handler) finishBuild(ctx context.Context, projectID, templateID, buildI
 // ---- templates: list / get / delete / tags -----------------------------------------------------
 
 // projectTemplates are the templates and named snapshots among the records of (ofLocation), by name.
-func (h *Handler) projectTemplates(ctx context.Context, of pgdoc.M) []sandboxTemplateDoc {
+func (h *Handler) projectTemplates(ctx context.Context, of pgdoc.M) ([]sandboxTemplateDoc, error) {
 	if h.sbTemplates == nil {
-		return nil
+		return nil, nil
 	}
 	var all, ts []sandboxTemplateDoc
-	_ = h.sbTemplates.Find(ctx, of, &all)
+	if err := h.sbTemplates.Find(ctx, of, &all); err != nil {
+		return nil, err
+	}
 	for _, t := range all {
 		if !t.Internal {
 			ts = append(ts, t)
 		}
 	}
 	sort.Slice(ts, func(i, j int) bool { return ts[i].Name < ts[j].Name })
-	return ts
+	return ts, nil
 }
 
 func (t *sandboxTemplateDoc) defaultBuild() *templateBuild {

@@ -9,6 +9,7 @@ import { DataTable } from "@/components/data-table"
 import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { LoadMore } from "@/components/load-more"
+import { LoadError } from "@/components/load-error"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
@@ -200,7 +201,9 @@ export default function BucketsPage() {
         }
       />
 
-      {!isLoading && !data.length ? (
+      {error && !data.length ? (
+        <LoadError subject="buckets" error={error as Error} retry={refetch} />
+      ) : !isLoading && !data.length ? (
         <EmptyState
           resourceType="BUCKET"
           icon={Database}

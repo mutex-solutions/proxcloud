@@ -792,6 +792,9 @@ func (h *Handler) platformPreflight(w http.ResponseWriter, r *http.Request) {
 	if in.Status.Vault != nil && h.vaultSpace != nil {
 		if s, err := h.vaultSpace.Status(r.Context(), in.ID); err == nil {
 			checks = append(checks, s.Check())
+		} else {
+			slog.Warn("platform check: read where Vault stands", "installation", in.ID, "err", err)
+			checks = append(checks, platformlife.Check{ID: platformlife.FeatureVault, Status: platformlife.CheckWarn, Message: "Managed Vault: its state could not be read. Run the check again."})
 		}
 	}
 	httpx.OK(w, map[string]any{"ok": platformlife.OK(checks), "checks": checks})

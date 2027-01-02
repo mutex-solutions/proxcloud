@@ -11,6 +11,7 @@ import { toast } from "sonner"
 import { Check, CircleAlert, CircleCheck, HardDrive, Plus, Server, Trash2 } from "lucide-react"
 import { CopyButton } from "@/components/detail-list"
 import { PageHeader } from "@/components/layout/PageHeader"
+import { LoadError } from "@/components/load-error"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
@@ -210,7 +211,8 @@ export default function CreateServerPage() {
   )
   const flavorSections = useMemo(() => buildFlavorSections(bootableFlavors, flavorCats.data ?? []), [bootableFlavors, flavorCats.data])
   // The project's own images (made from a server) are cloned by their template id, a VM number of their own location.
-  const { data: ownImages } = useCloudList(pid, "IMAGE")
+  const ownImagesQ = useCloudList(pid, "IMAGE")
+  const ownImages = ownImagesQ.data
   const serviceId = scope?.serviceId
   const projectImages = useMemo<TemplateImage[]>(
     () => ownProjectImages(ownImages?.filter((im) => sameService(im, { serviceId }))),
@@ -220,6 +222,10 @@ export default function CreateServerPage() {
   // Curated groups only hold the catalog, so the project's images get a section of their own. Until both the catalog and its
   // groups are read nothing is offered: a group can leave out any image, so none may be picked or sent before.
   const imagesPending = images.isLoading || imageGroups.isLoading
+  // The catalog and the project's own images are two reads: the one that failed is named, the other stays.
+  const imagesUnread = images.error && !images.data
+    ? <LoadError subject="images" error={images.error} retry={images.refetch} />
+    : ownImagesQ.error && !ownImages ? <LoadError subject="your images" error={ownImagesQ.error} retry={ownImagesQ.refetch} /> : undefined
   const imageSections = useMemo(() => {
     if (imagesPending) return []
     const catalog = images.data?.length ? buildImageSections(images.data, imageGroups.data) : []
@@ -823,9 +829,10 @@ export default function CreateServerPage() {
               ) : imagesPending ? (
                 <Skeleton className="h-40" />
               ) : !allImages.length ? (
-                <p className="text-sm text-muted-foreground">No images available.</p>
+                imagesUnread ?? <p className="text-sm text-muted-foreground">No images available.</p>
               ) : (
                 <div className="grid gap-4 p-px lg:max-h-96 lg:overflow-y-auto lg:pr-1">
+                  {imagesUnread}
                   {noDriver && driverImages.length > 0 ? (
                     <Alert>
                       <CircleAlert />
@@ -895,6 +902,8 @@ export default function CreateServerPage() {
             >
               {flavors.isLoading || flavorCats.isLoading ? (
                 <Skeleton className="h-40" />
+              ) : flavors.error && !flavors.data ? (
+                <LoadError subject="flavors" error={flavors.error} retry={flavors.refetch} />
               ) : !flavors.data?.length ? (
                 <p className="text-sm text-muted-foreground">No flavors available.</p>
               ) : (
@@ -1292,6 +1301,8 @@ export default function CreateServerPage() {
                   {loginMethod === "key" ? (
                     keypairs.isLoading ? (
                       <Skeleton className="h-9" />
+                    ) : keypairs.error && !keypairs.data ? (
+                      <LoadError subject="key pairs" error={keypairs.error} retry={keypairs.refetch} />
                     ) : !keypairs.data?.length ? (
                       <p className="text-sm text-muted-foreground">
                         No key pairs in this project — create one under Compute → Key pairs first.
@@ -1381,6 +1392,8 @@ export default function CreateServerPage() {
                   </p>
                   {secgroups.isLoading ? (
                     <Skeleton className="h-9" />
+                  ) : secgroups.error && !secgroups.data ? (
+                    <LoadError subject="security groups" error={secgroups.error} retry={secgroups.refetch} />
                   ) : !secgroups.data?.length ? (
                     <p className="text-sm text-muted-foreground">
                       No security groups in this project — the default group will apply.

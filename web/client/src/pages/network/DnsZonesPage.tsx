@@ -7,6 +7,7 @@ import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable } from "@/components/data-table"
 import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
+import { LoadError } from "@/components/load-error"
 import { Button } from "@/components/ui/button"
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
@@ -56,7 +57,7 @@ const emptyRecord = { name: "", type: "A", ttl: "3600", content: "" }
 export default function DnsZonesPage() {
   const pid = useProjectId()
   const qc = useQueryClient()
-  const { data, isLoading, refetch, isFetching } = useCloudList(pid, "DNS_ZONE")
+  const { data, error, isLoading, refetch, isFetching } = useCloudList(pid, "DNS_ZONE")
   const { data: attached, isSuccess } = useLocations(pid)
   const locations = attached ?? []
   // A dns-hosted location makes no zone: it connects one with a token.
@@ -233,7 +234,9 @@ export default function DnsZonesPage() {
           </>
         }
       />
-      {rows.length === 0 && !isLoading ? (
+      {error && !data ? (
+        <LoadError subject="DNS zones" error={error} retry={refetch} />
+      ) : rows.length === 0 && !isLoading ? (
         <EmptyState icon={Globe} title="No DNS zones" hint={isSuccess && !serving.length ? NO_PROVIDER_HINT : connects && !location ? "A domain you have at Cloudflare can be connected with the API. The guide DNS zones says how." : "Create a zone for a domain you own."} />
       ) : (
         <DataTable columns={columns} data={rows} isLoading={isLoading} />

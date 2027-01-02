@@ -5,8 +5,7 @@ package admin
 // price rule exists runs free. GET /admin/service/{id}/unpriced-flavors lists the live
 // flavors, and the classes of rented physical servers, whose synthetic instance resource
 // matches no rule of the service's enabled PUBLIC plans on any time unit. Profile-SCOPED
-// plans are ignored: the guard targets the public default rate card. ADMIN_SERVICE_READ;
-// cloud errors skip that region.
+// plans are ignored: the guard targets the public default rate card. ADMIN_SERVICE_READ.
 
 import (
 	"context"
@@ -49,16 +48,24 @@ func (h *Handler) unpricedFlavors(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	httpx.List(w, r, h.unpricedFlavorsOf(r.Context(), es))
+	out, err := h.unpricedFlavorsOf(r.Context(), es)
+	if httpx.WriteError(w, err) {
+		return
+	}
+	httpx.List(w, r, out)
 }
 
 // unpricedFlavorsOf lists the catalog flavors, and the machine classes of the rental site, with a pricing gap on a provider
-// (the setup status shows the same list).
-func (h *Handler) unpricedFlavorsOf(ctx context.Context, es *externalservice.ExternalService) []UnpricedFlavor {
-	plans := pricing.SelectPricePlansForService(h.pricing.PlanSource(ctx), nil, true, es.ID)
+// (the setup status shows the same list). A read that failed is an error: an empty list says that every flavor is priced.
+func (h *Handler) unpricedFlavorsOf(ctx context.Context, es *externalservice.ExternalService) ([]UnpricedFlavor, error) {
+	planSource, ruleSource := h.pricing.PlanSource(ctx), h.pricing.RuleSource(ctx)
+	plans := pricing.SelectPricePlansForService(planSource, nil, true, es.ID)
 	rules := []pricing.PricePlanRule{}
 	for _, tu := range pricePlanTimeUnits {
-		rules = append(rules, pricing.ApplicableRules(plans, h.pricing.RuleSource(ctx), tu)...)
+		rules = append(rules, pricing.ApplicableRules(plans, ruleSource, tu)...)
+	}
+	if err := errors.Join(planSource.Err, ruleSource.Err); err != nil {
+		return nil, err
 	}
 	// GPU-aware rules: price gpu_count or filter on gpu_model. A GPU flavor that matches
 	// only generic rules (per-vCPU/RAM) still runs its GPU devices for free — flag it.
@@ -121,25 +128,27 @@ func (h *Handler) unpricedFlavorsOf(ctx context.Context, es *externalservice.Ext
 		}
 	}
 	if h.pveFlavors != nil {
-		if fls, ferr := h.pveFlavors.List(ctx, false); ferr == nil {
-			for _, f := range fls {
-				model, count := cloud.GPUFromFlavor(f.ExtraSpecs())
-				server := &billingapi.BillingResource{
-					ResourceType: "instance",
-					Values: map[string]any{
-						"instance_type": f.Slug, "vcpus": f.VCPUs, "ram_mb": f.RAMMb,
-						"ram_gb":       decimal.NewFromInt(int64(f.RAMMb)).DivRound(decimal.NewFromInt(1024), 2),
-						"root_disk_gb": f.DiskGb, "gpu_model": model, "gpu_count": count,
-						"is_bareMetal": false,
-					},
-					BillingResourceType: instanceType,
-				}
-				billingresource.StampLocation(server, es.PVERegionInEffect(h.defaultRegion), es.ID) // a rule can be for this site alone
-				add(es.PVERegion(), f.Slug, f.Slug, server)
+		fls, err := h.pveFlavors.List(ctx, false)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range fls {
+			model, count := cloud.GPUFromFlavor(f.ExtraSpecs())
+			server := &billingapi.BillingResource{
+				ResourceType: "instance",
+				Values: map[string]any{
+					"instance_type": f.Slug, "vcpus": f.VCPUs, "ram_mb": f.RAMMb,
+					"ram_gb":       decimal.NewFromInt(int64(f.RAMMb)).DivRound(decimal.NewFromInt(1024), 2),
+					"root_disk_gb": f.DiskGb, "gpu_model": model, "gpu_count": count,
+					"is_bareMetal": false,
+				},
+				BillingResourceType: instanceType,
 			}
+			billingresource.StampLocation(server, es.PVERegionInEffect(h.defaultRegion), es.ID) // a rule can be for this site alone
+			add(es.PVERegion(), f.Slug, f.Slug, server)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // databasesConfig is the config of a platform's databases provider, nil when there is none yet ("") or it was deleted: the next

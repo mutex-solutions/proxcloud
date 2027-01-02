@@ -3,13 +3,13 @@ import { useId, useMemo, useState } from "react"
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
-import { Copy, KeyRound, Plus, Trash2, TriangleAlert } from "lucide-react"
+import { Copy, KeyRound, Plus, Trash2 } from "lucide-react"
 
 import { DataTable } from "@/components/data-table"
 import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState, NoKeysOfYourOwn } from "@/components/empty-state"
+import { LoadError } from "@/components/load-error"
 import { WhileAllowed } from "@/components/while-allowed"
-import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
@@ -25,18 +25,6 @@ import type { RegistryToken } from "@/lib/types"
 import { Snippet } from "@/pages/platform/SandboxApiKeys"
 import { RegistryAttachments } from "./RegistryAttachments"
 import { loginCommand, useManageRegistry, useRegistryInfo, type RegistryTarget } from "./useRegistry"
-
-export function LoadError({ subject, error, retry }: { subject: string; error: Error; retry: () => void }) {
-  return (
-    <Alert variant="destructive">
-      <TriangleAlert aria-hidden="true" />
-      <AlertDescription>
-        <p>Could not load {subject}: {error.message}</p>
-        <Button type="button" size="sm" variant="outline" onClick={retry}>Retry {subject}</Button>
-      </AlertDescription>
-    </Alert>
-  )
-}
 
 const LIFETIMES = [["never", "Does not expire"], ["30", "30 days"], ["90", "90 days"], ["365", "1 year"]] as const
 // Tokens can have the same name in different registries or clusters.

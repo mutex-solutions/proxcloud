@@ -4,6 +4,7 @@ import type { ColumnDef } from "@tanstack/react-table"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable } from "@/components/data-table"
 import { sortableHeader } from "@/components/data-table-headers"
+import { LoadError } from "@/components/load-error"
 import { StatusBadge } from "@/components/status-badge"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -49,6 +50,7 @@ export default function AppsPage() {
             onRowClick={(r) => navigate(`/p/${pid}/apps/${r.id}`)} />
         )}
       </section>
+      {offers.error && !offers.data && <LoadError subject="apps on offer" error={offers.error} retry={offers.refetch} />}
       {(hasVpn || ordinary.length > 0) && (
         <section aria-labelledby="apps-offered">
           <h2 id="apps-offered" className="mb-3 text-base font-semibold">Install an app</h2>

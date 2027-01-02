@@ -5,6 +5,7 @@ import { Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { StatusBadge } from "@/components/status-badge"
+import { LoadError } from "@/components/load-error"
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -2016,6 +2017,8 @@ function GpuTab({ id, provider }: TabProps) {
         <CardContent>
           {capQ.isLoading ? (
             <Skeleton className="h-24" />
+          ) : capQ.error && !capQ.data ? (
+            <LoadError subject="GPU capacity" error={capQ.error} retry={capQ.refetch} />
           ) : (capQ.data ?? []).flatMap((r) => r.gpus).length === 0 ? (
             <p className="text-sm text-muted-foreground">
               No GPU devices found (expects PVE PCI resource mappings declared in the provider's
@@ -2071,6 +2074,8 @@ function GpuTab({ id, provider }: TabProps) {
         <CardContent>
           {unpricedQ.isLoading ? (
             <Skeleton className="h-16" />
+          ) : unpricedQ.error && !unpricedQ.data ? (
+            <LoadError subject="unpriced flavors" error={unpricedQ.error} retry={unpricedQ.refetch} />
           ) : (unpricedQ.data ?? []).length === 0 ? (
             <p className="text-sm text-muted-foreground">Every live flavor matches at least one enabled public price rule.</p>
           ) : (

@@ -7,6 +7,7 @@ import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable } from "@/components/data-table"
 import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
+import { LoadError } from "@/components/load-error"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -83,7 +84,7 @@ export default function RolesPage() {
     enabled: !!org?.id,
   })
 
-  const { data: permissions } = useQuery({
+  const { data: permissions, error: permissionsError, refetch: refetchPermissions } = useQuery({
     queryKey: ["org-role-permissions", org?.id],
     queryFn: () => apiFetch<PermissionMeta[]>(`/organizations/${org?.id}/roles/permissions`),
     enabled: !!org?.id,
@@ -318,7 +319,9 @@ export default function RolesPage() {
             <div>
               <Label className="mb-1.5 block">Permissions</Label>
               {permissions?.some(p => p.key.startsWith("vault:")) && <p className="mb-2 text-sm text-muted-foreground">The general wildcard (*) does not grant Vault access. Select the Vault permissions this role needs.</p>}
-              {!permissions?.length ? (
+              {permissionsError && !permissions ? (
+                <LoadError subject="permissions" error={permissionsError} retry={refetchPermissions} />
+              ) : !permissions?.length ? (
                 <p className="text-sm text-muted-foreground">Loading permission catalog…</p>
               ) : (
                 <div className="max-h-64 space-y-3 overflow-y-auto border p-3">

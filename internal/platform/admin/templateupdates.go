@@ -167,13 +167,16 @@ func (h *Handler) templateUpdatesStatus(w http.ResponseWriter, r *http.Request) 
 
 // providerViews reads every Proxmox provider's pc-templates rows and every sandbox provider's
 // template images. An unreachable cluster is reported, never treated as "nothing installed".
-func (h *Handler) providerViews(ctx context.Context) ([]templateupdates.ProviderView, []string) {
+func (h *Handler) providerViews(ctx context.Context) ([]templateupdates.ProviderView, []string, error) {
 	out := []templateupdates.ProviderView{}
 	names := map[string]bool{}
 	if h.esSvc == nil {
-		return out, nil
+		return out, nil, nil
 	}
-	services, _ := h.esSvc.ListByType(ctx, externalservice.TypeCloud)
+	services, err := h.esSvc.ListByType(ctx, externalservice.TypeCloud)
+	if err != nil {
+		return nil, nil, err
+	}
 	for i := range services {
 		es := &services[i]
 		if es.IsDisabled() {
@@ -219,7 +222,7 @@ func (h *Handler) providerViews(ctx context.Context) ([]templateupdates.Provider
 		list = append(list, n)
 	}
 	sort.Strings(list)
-	return out, list
+	return out, list, nil
 }
 
 func (h *Handler) templateUpdatesDiscover(w http.ResponseWriter, r *http.Request) {
@@ -227,7 +230,10 @@ func (h *Handler) templateUpdatesDiscover(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	providers, names := h.providerViews(r.Context())
+	providers, names, err := h.providerViews(r.Context())
+	if httpx.WriteError(w, err) {
+		return
+	}
 	d, err := h.templateUpdates.Discover(r.Context(), providers, names, refresh)
 	if err != nil {
 		templateUpdatesErr(w, err)

@@ -16,9 +16,11 @@ import { type BpRow, profileName } from "./profileName"
 const PAGE_SIZE = 50
 
 /** Money cell: mono right-aligned, muted when zero, destructive when negative
- * (a negative balance is client debt — the row an operator scans for). */
+ * (a negative balance is client debt — the row an operator scans for). The API leaves out a
+ * figure it could not read: that is not a zero. */
 function moneyCell(value: unknown, currency?: string) {
-  const n = Number(value ?? 0)
+  if (value == null) return <div className="text-right text-xs text-muted-foreground">Could not be read</div>
+  const n = Number(value)
   return (
     <div
       className={cn(
@@ -80,13 +82,13 @@ export default function BillingProfilesPage() {
       },
       {
         id: "balance",
-        accessorFn: (p) => Number(p.balance ?? 0),
+        accessorFn: (p) => (p.balance == null ? undefined : Number(p.balance)),
         header: sortableRightHeader("Balance"),
         cell: ({ row }) => moneyCell(row.original.balance, row.original.currency),
       },
       {
         id: "currentMonth",
-        accessorFn: (p) => Number(p.currentMonth ?? 0),
+        accessorFn: (p) => (p.currentMonth == null ? undefined : Number(p.currentMonth)),
         header: sortableRightHeader("This month"),
         cell: ({ row }) => moneyCell(row.original.currentMonth, row.original.currency),
       },

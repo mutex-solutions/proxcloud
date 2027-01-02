@@ -8,6 +8,7 @@ import { DataTable } from "@/components/data-table"
 import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { LoadMore } from "@/components/load-more"
+import { LoadError } from "@/components/load-error"
 import { StatusBadge } from "@/components/status-badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -159,7 +160,9 @@ export default function SnapshotsPage() {
         }
       />
 
-      {!isLoading && !data.length ? (
+      {error && !data.length ? (
+        <LoadError subject="snapshots" error={error as Error} retry={refetch} />
+      ) : !isLoading && !data.length ? (
         <EmptyState
           icon={Camera}
           title="No snapshots yet"

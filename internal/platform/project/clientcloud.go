@@ -71,7 +71,12 @@ func (h *Handler) initUI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, id := range p.ServiceIDs() {
-		if es, err := h.esSvc.Get(r.Context(), id); err == nil && es != nil && !es.IsDisabled() {
+		es, err := h.esSvc.Get(r.Context(), id)
+		if err != nil && !errors.Is(err, externalservice.ErrNotFound) {
+			h.fail(w, err)
+			return
+		}
+		if err == nil && es != nil && !es.IsDisabled() {
 			features[es.ID] = cloudFeatures(es)
 			if es.IsProxmox() && slices.Contains(permissions, rbac.ProjectCloudResourceManage) {
 				features[es.ID] = append(features[es.ID], "runnerPreview")
@@ -244,8 +249,12 @@ func (h *Handler) projectServices(w http.ResponseWriter, r *http.Request) {
 	out := []map[string]any{}
 	for _, id := range p.ServiceIDs() {
 		es, err := h.esSvc.Get(r.Context(), id)
-		if err != nil || es == nil {
+		if errors.Is(err, externalservice.ErrNotFound) {
 			continue
+		}
+		if err != nil {
+			h.fail(w, err)
+			return
 		}
 		dto := externalServiceDto(es)
 		if es.Provider() == "vault" && es.OwningInstallation() != "" && p.ServiceProvider(id) == "vault" {
@@ -531,7 +540,11 @@ func (h *Handler) projectLocations(w http.ResponseWriter, r *http.Request) {
 	out := []map[string]any{}
 	for _, svcID := range p.ServiceIDs() {
 		es, err := h.esSvc.Get(r.Context(), svcID)
-		if err != nil || es == nil || es.Type != serviceType {
+		if err != nil && !errors.Is(err, externalservice.ErrNotFound) {
+			h.fail(w, err)
+			return
+		}
+		if err != nil || es.Type != serviceType {
 			continue
 		}
 		regions, _ := es.Config["regions"].(map[string]any)
@@ -659,15 +672,18 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 
 	if feature.IsEnabled("search") {
 		// CloudResourceSearchService: list the project's cloud resources, group by type, flatten.
-		if resources, err := h.cloud.FindAllByProjectID(r.Context(), p.ID); err == nil {
-			for i := range resources {
-				cr := &resources[i]
-				vals := searchValuesForResource(cr)
-				vals["id"] = cr.ID
-				vals["serviceId"] = cr.ServiceID
-				vals["region"] = cr.Region
-				items = append(items, map[string]any{"type": cr.Type, "data": vals})
-			}
+		resources, err := h.cloud.FindAllByProjectID(r.Context(), p.ID)
+		if err != nil {
+			h.fail(w, err)
+			return
+		}
+		for i := range resources {
+			cr := &resources[i]
+			vals := searchValuesForResource(cr)
+			vals["id"] = cr.ID
+			vals["serviceId"] = cr.ServiceID
+			vals["region"] = cr.Region
+			items = append(items, map[string]any{"type": cr.Type, "data": vals})
 		}
 		// ProjectSearchService: every project the user can see.
 		views, err := h.svc.ListForSub(r.Context(), u.Sub)
@@ -692,7 +708,12 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 		if bills {
 			bpID := p.BillingProfileID
 			if bpID == "" {
-				if o, err := h.orgSvc.FindOrganization(r.Context(), p.OrganizationID); err == nil && o != nil {
+				o, err := h.orgSvc.FindOrganization(r.Context(), p.OrganizationID)
+				if err != nil {
+					h.fail(w, err)
+					return
+				}
+				if o != nil {
 					bpID = o.BillingProfileID
 				}
 			}
@@ -703,13 +724,16 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if bills && bpID != "" {
-				if bills, err := h.billing.BillsByBillingProfile(r.Context(), bpID); err == nil {
-					for i := range bills {
-						items = append(items, map[string]any{
-							"type": "BILL",
-							"data": map[string]any{"id": bills[i].ID, "status": bills[i].Status},
-						})
-					}
+				bills, err := h.billing.BillsByBillingProfile(r.Context(), bpID)
+				if err != nil {
+					h.fail(w, err)
+					return
+				}
+				for i := range bills {
+					items = append(items, map[string]any{
+						"type": "BILL",
+						"data": map[string]any{"id": bills[i].ID, "status": bills[i].Status},
+					})
 				}
 			}
 		}

@@ -9,6 +9,7 @@ import { DataTable } from "@/components/data-table"
 import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { PageHeader } from "@/components/layout/PageHeader"
+import { LoadError } from "@/components/load-error"
 import { StatusBadge } from "@/components/status-badge"
 import { Button } from "@/components/ui/button"
 import { timeAgo } from "@/lib/format"
@@ -74,6 +75,8 @@ function CodingTasks({ pid }: { pid: string }) {
     <EmptyState icon={CodeXml} title="No location runs coding agents yet" hint="Your operator has to add an agent's template to a sandbox location of this project." />
   ) : !connected ? (
     <EmptyState icon={CodeXml} title="First, connect GitHub" hint="Choose the repositories under GitHub repositories below. Then add a key and start a task." />
+  ) : keys.error && !keys.data ? (
+    <LoadError subject="keys" error={keys.error} retry={keys.refetch} />
   ) : !keys.data?.length ? (
     <EmptyState
       icon={CodeXml} title="Next, add a key" hint="The agent works with your own API key of a model vendor. Then start a task."

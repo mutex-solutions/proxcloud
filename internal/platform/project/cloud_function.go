@@ -2151,22 +2151,25 @@ func (h *Handler) ensureFunctionNamespace(ctx context.Context, c *fnCaller) erro
 // functionQuotaUsage is the functions part of the project's quota usage answer for a location: the limits in force
 // and what the project's functions reserve. nil when the service is no sandbox provider, or holds no function of the
 // project and offers none.
-func (h *Handler) functionQuotaUsage(ctx context.Context, proj *Project, serviceID string) map[string]any {
+func (h *Handler) functionQuotaUsage(ctx context.Context, proj *Project, serviceID string) (map[string]any, error) {
 	if h.functionFor == nil || h.fns == nil || serviceID == "" {
-		return nil
+		return nil, nil
 	}
 	es, fs, err := h.functionSvc(ctx, serviceID)
 	if err != nil {
-		return nil
+		return nil, nil // a location without functions
 	}
 	used, err := h.functionUsage(ctx, proj.ID, serviceID, "")
-	if err != nil || (used.Functions == 0 && !h.functionsOffered(es, fs)) {
-		return nil
+	if err != nil {
+		return nil, err
+	}
+	if used.Functions == 0 && !h.functionsOffered(es, fs) {
+		return nil, nil
 	}
 	q := functionQuotaOf(&fnCaller{proj: proj, es: es, fs: fs})
 	return map[string]any{
 		"limits": map[string]any{"functions": q.Functions, "vcpus": q.VCPUs, "ramMb": q.RAMMb},
 		// Reserved, not measured: cpuMillis and memoryMi times maxInstances of every function.
 		"usage": map[string]any{"functions": used.Functions, "vcpus": float64(used.CPUMillis) / 1000, "ramMb": used.MemoryMi},
-	}
+	}, nil
 }

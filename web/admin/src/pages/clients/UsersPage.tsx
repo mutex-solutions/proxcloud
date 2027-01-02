@@ -8,6 +8,7 @@ import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable } from "@/components/data-table"
 import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
+import { LoadError } from "@/components/load-error"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -296,7 +297,9 @@ export default function UsersPage() {
             </div>
             <div className="grid gap-2">
               <Label>Invite to projects (optional)</Label>
-              {(projects.data?.data ?? []).length === 0 ? (
+              {projects.error && !projects.data ? (
+                <LoadError subject="projects" error={projects.error} retry={projects.refetch} />
+              ) : (projects.data?.data ?? []).length === 0 ? (
                 <p className="text-xs text-muted-foreground">
                   {projects.isLoading ? "Loading projects…" : "No projects available."}
                 </p>

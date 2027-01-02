@@ -97,7 +97,10 @@ func (h *Handler) templateUpdatesTemplates(w http.ResponseWriter, r *http.Reques
 	}
 	rows := map[string]templateupdates.ProviderRows{}
 	if h.esSvc != nil && h.pveFor != nil {
-		services, _ := h.esSvc.ListByType(r.Context(), externalservice.TypeCloud)
+		services, err := h.esSvc.ListByType(r.Context(), externalservice.TypeCloud)
+		if httpx.WriteError(w, err) {
+			return
+		}
 		for i := range services {
 			es := &services[i]
 			if !es.IsProxmox() {
