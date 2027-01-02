@@ -1118,7 +1118,8 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   by the next sync, unless its public network was attached or detached since: that change stays, and the server is only
   started. Another VM under the same number is left alone. For one that was off, attach its public network again before the start, or detach it if it had none. The
   same helps if the API stopped while it rolled back a server that was off.
-  A volume that a snapshot names cannot leave its server, attached or detached. Attaching it to another server,
+  A volume that a snapshot names cannot leave its server, attached or detached. You can reattach it to that server even
+  when the provider is `DISABLED`. Each customer snapshot needs room in the disk quota for the volume again. Attaching it to another server,
   deleting it, and deleting the server while its volumes are kept all answer 409 with the request to delete the
   snapshots first; nothing is stopped or detached before that answer.
   Replication's `__*` snapshots are hidden and refused.
@@ -1243,7 +1244,8 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   restore, and before the server can start, its addresses are held against the allocations. If the backup names a public
   address that is not allocated to this server now, the portal empties the card's address filter, takes the public card off,
   gives the default route back to the private network and writes a new seed CD for a server that has one. An address the
-  server got since the backup stays allocated to it, and the next attach of the public network uses it. A card on a bridge
+  server got since the backup stays allocated to it. Reattaching the public network uses that address and keeps its
+  reverse name, just as it does after a rollback. A card on a bridge
   or with an address that the platform does not give out stays. In a network without DHCP the private address is checked too:
   if another server has it now, as can be after the portal's database was recovered, the restored server stays stopped until
   one of the two is deleted. If the check fails, the server stays stopped and the next sync tries again; a restore that nobody

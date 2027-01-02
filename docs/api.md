@@ -2108,8 +2108,9 @@ free. A count, quota or space refusal returns `409`. Platform snapshots do not c
 listed or deleted above the limit. Proxmox reserves `current` and `pending` (including `Pending`); these names return `400`.
 
 `ROLLBACK_SNAPSHOT` keeps the server's current network cards and addresses. If they cannot be set back, it returns `409`
-and the server stays stopped. `DETACH_PUBLIC_NETWORK` also frees a public address allocated to the current server
-when an earlier rollback left a different address on the card.
+and the server stays stopped. `ATTACH_PUBLIC_NETWORK` keeps the reverse name when it reconnects an address still
+allocated to the server. `DETACH_PUBLIC_NETWORK` also frees that address when an earlier rollback left a different
+address on the card.
 
 **Naming a server, with one Proxmox location or several.** Every Proxmox cluster numbers its VMs from 100, so
 one project can have a server 101 in each of its locations. Where a request names a server in `serverId` (a volume
@@ -4485,7 +4486,8 @@ While the status of a provider is `DISABLED`, a request that makes or enlarges s
 - `RESIZE`, `SCALE_REPLICAS`, `SET_NODE_GROUPS`, `RESTORE_BACKUP` and `ROLLBACK_SNAPSHOT` when they ask for more than there is now, `SET_AUTOSCALE` of a database that turns it on or raises a maximum, and `SET_READ_ENDPOINT` with `enabled` `true`. Node groups are refused while the Kubernetes provider or the Proxmox provider of the workers is `DISABLED`.
 
 Functions keep their `403`, and registry tokens their `409`. Reads, stop, start, detach, delete and a change to less
-work as before. So do requests accepted before the switch, and the controllers of clusters that run: a cluster still
+work as before. `ATTACH` of an existing volume also works, subject to the `diskGb` quota for the target server's
+snapshots. Requests accepted before the switch and the controllers of running clusters continue: a cluster still
 replaces a node and scales within the maximum it has. Once the status is `PUBLIC` or `PRIVATE` again, the next order is taken.
 
 ### Provider region — `/api/v1/admin/service`

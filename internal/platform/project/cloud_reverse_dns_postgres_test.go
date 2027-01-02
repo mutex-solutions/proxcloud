@@ -26,6 +26,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/reversedns"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
@@ -437,6 +438,76 @@ func TestReverseNameResources(t *testing.T) {
 			t.Errorf("%s: %+v, want %+v", ip, got, want)
 		}
 		s.send("alice", 200, "PUT", "p1/public-addresses/svc/"+ip+"/reverse", `{"name":"a.example.org"}`)
+	}
+}
+
+// A rollback left another address on the card. The DNS pass can read the name before the repair and the allocation after it.
+func TestReverseNameOnPublicNetworkRepair(t *testing.T) {
+	vm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var data any
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/cluster/resources"):
+			data = []pve.ClusterResource{{Type: "qemu", Node: "n", Pool: "pc-p1", VMID: 101}}
+		case strings.HasSuffix(r.URL.Path, "/status/current"):
+			data = pgdoc.M{"status": "stopped"}
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/config"):
+			data = pgdoc.M{"net1": "virtio,bridge=wan", "ipconfig1": "ip=203.0.113.8/24"}
+		case r.Method == http.MethodGet:
+			data = []any{}
+		}
+		_ = json.NewEncoder(w).Encode(pgdoc.M{"data": data})
+	}))
+	defer vm.Close()
+	ps, err := pve.NewService(pve.Config{APIURL: vm.URL, TokenID: "t", Secret: "s"}, "svc", "pc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		bound bool
+		want  string
+	}{
+		{"server row", true, "mail.example.org"},
+		{"legacy", false, "mail.example.org"},
+		{"legacy with a previous holder's name", false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			s := newReverseSite(t)
+			es, err := s.h.esSvc.Get(ctx, "svc")
+			s.must(err)
+			server, err := s.h.cloud.Insert(ctx, &cloud.CloudResource{ServiceID: "svc", ProjectID: "p1", Type: cloud.TypeServer, ExternalID: "101"})
+			s.must(err)
+			const id = "svc/wan/203.0.113.7"
+			if tc.bound {
+				_, err := s.h.publicIPs.col.SetByID(ctx, id, pgdoc.M{"rowId": server.ID}, nil)
+				s.must(err)
+			}
+			s.forward, s.public = true, []string{"mail.example.org"}
+			s.send("alice", 200, "PUT", reverseMine, `{"name":"mail.example.org"}`)
+			if tc.want == "" {
+				s.holds("p1", "wan", "203.0.113.7", "101") // same project, different allocation
+			}
+			before, err := s.h.publicIPs.ForServer(ctx, "svc", "101")
+			s.must(err)
+			var ip *PublicIP
+			names := s.h.reverseDNS
+			names.Addresses = func(ctx context.Context) ([]reversedns.Address, error) {
+				names.Addresses = s.h.publicIPs.HeldAddresses
+				ip, _, err = s.h.pvePlugPublic(ctx, ps, es, &Project{ID: "p1"}, server, "wan", false)
+				s.must(err)
+				return names.Addresses(ctx)
+			}
+			names.Pass(ctx)
+			names.Pass(ctx)
+			if ip == nil || ip.ID != id || ip.CreatedAt.Equal(*before[0].CreatedAt) != tc.bound {
+				t.Errorf("allocation after repair: %+v, was %+v", ip, before[0])
+			}
+			got := s.list("alice", "p1")["203.0.113.7"].Reverse
+			if got.Name != tc.want || tc.want != "" && got.State != reversedns.Active {
+				t.Fatalf("reverse name after repair: %+v, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

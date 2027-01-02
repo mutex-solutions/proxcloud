@@ -12987,6 +12987,10 @@
       "allOf": [
        {"if": {"properties": {"action": {"const": "CREATE_SNAPSHOT"}}},
         "then": {"description": "Proxmox: 32 customer snapshots per server. Each counts against diskGb at the provisioned disk size. Returns 409 at the limit, over quota or without room for the attached disks plus headroom on each store. Existing snapshots remain readable and deletable."}},
+       {"if": {"properties": {"action": {"const": "ATTACH"}}},
+        "then": {"description": "Proxmox volumes: an existing volume can be attached on a DISABLED provider. Each customer snapshot on the target server counts the volume size against diskGb (409 over quota)."}},
+       {"if": {"properties": {"action": {"const": "ATTACH_PUBLIC_NETWORK"}}},
+        "then": {"description": "Proxmox servers: reconnecting an address still allocated to the server preserves its reverse name."}},
        {"if": {"properties": {"action": {"const": "ROLLBACK_SNAPSHOT"}}},
         "then": {"description": "Proxmox: keeps the current network interfaces and addresses. Returns 409 if they cannot be set back; the server then stays stopped."}},
        {"if": {"properties": {"action": {"const": "RETRY"}}},

@@ -22,6 +22,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/reversedns"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
@@ -465,20 +466,30 @@ func (r *PublicIPRepo) stillOffered(ctx context.Context, serviceID, networkID, i
 		fmt.Sprintf("The addresses of public network %s have just been changed. Try again", networkID))
 }
 
-// resume dates the allocation of an attach that goes on with it. It can be one that a destroyed VM of the same number
-// left unmarked: from here on it is this server's, and too young for the mark that is still to come (ReleaseServerBefore).
-func (r *PublicIPRepo) resume(ctx context.Context, a *PublicIP) error {
+// resume dates a legacy allocation and its reverse name together. A destroyed VM of the same number may have left it
+// unmarked: from here on it is this server's, too young for a late mark (ReleaseServerBefore).
+func (r *PublicIPRepo) resume(ctx context.Context, a *PublicIP, names *reversedns.Service) error {
 	now := time.Now().UTC()
-	ok, err := r.col.SetFieldsOne(ctx, pgdoc.M{"_id": a.ID, "projectId": a.ProjectID, "serverId": a.ServerID, "nic": a.NIC,
-		"vmGone": pgdoc.M{"$ne": true}}, pgdoc.M{"createdAt": now}, nil)
-	if err != nil {
+	err := r.col.DB().WithTx(ctx, func(ctx context.Context) error {
+		if names != nil { // take the DNS lock before the allocation, as for a new name
+			if err := names.Redate(ctx, a.reverseAddress(), now); err != nil {
+				return err
+			}
+		}
+		legacy := pgdoc.M{"serverId": a.ServerID, "vmGone": pgdoc.M{"$ne": true}, "$or": []pgdoc.M{{"rowId": nil}, {"rowId": ""}}}
+		ok, err := r.col.SetFieldsOne(ctx, pgdoc.M{"$and": []pgdoc.M{exactly([]PublicIP{*a}), legacy}}, pgdoc.M{"createdAt": now}, nil)
+		if err == nil && !ok {
+			return reversedns.ErrNotHeld
+		}
 		return err
-	}
-	if !ok {
+	})
+	if errors.Is(err, reversedns.ErrNotHeld) {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "Another address change is in progress — retry in a moment")
 	}
-	a.CreatedAt = &now
-	return nil
+	if err == nil {
+		a.CreatedAt = &now
+	}
+	return err
 }
 
 // ReleaseNIC frees the address the server holds on one NIC (see ForServer).
