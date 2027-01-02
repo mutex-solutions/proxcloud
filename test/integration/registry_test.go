@@ -1118,6 +1118,26 @@ func TestTeardownRemovesTheRegistrysImages(t *testing.T) {
 		t.Errorf("the job's log of a project that waits: %s", logged.String())
 	}
 	status(project.StatusDeleteInProgress)
+	// The wait does not hide another step that fails: here a provider that this portal has no client for.
+	if _, err := s.db.C("externalService").InsertOne(ctx, pgdoc.M{"_id": "compute", "type": "CLOUD", "config": pgdoc.M{"provider": "proxmox"}}); err != nil {
+		t.Fatal(err)
+	}
+	attached, err := s.projs.FindByID(ctx, "pa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	attach := func(services []any) {
+		t.Helper()
+		if _, err := s.db.C("project").SetByID(ctx, "pa", pgdoc.M{"services": services}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	attach(append(slices.Clone(attached.Services), pgdoc.M{"serviceId": "compute"}))
+	logged.Reset()
+	if n, err := job.ExecuteAll(ctx); err != nil || n != 0 || !strings.Contains(logged.String(), "level=ERROR") || strings.Contains(logged.String(), "waits for the next sweep") {
+		t.Errorf("a failure beside the wait: %d, %v, %s", n, err, logged.String())
+	}
+	attach(attached.Services)
 	late, _, _ := s.image("pa/late", "v1", "late")
 	if _, err := s.db.C("project").SetByID(ctx, "pa", pgdoc.M{"billingStoppedAt": time.Now().Add(-registry.PassLifetime - 2*time.Minute)}, nil); err != nil {
 		t.Fatal(err)

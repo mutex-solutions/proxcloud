@@ -423,7 +423,7 @@ func TestFunctionDomainProjectTeardown(t *testing.T) {
 		if !fail {
 			e.cluster.fail = nil
 		}
-		if err := e.h.TeardownProject(ctx, "p"); err == nil || !strings.Contains(err.Error(), "domains") {
+		if err := e.h.TeardownProject(ctx, "p"); err == nil || !strings.Contains(err.Error(), "domains") || deletionWaits(err) == fail {
 			t.Fatalf("teardown did not wait for domains: %v", err)
 		}
 		if (e.row(fn.ID) != nil) != fail {

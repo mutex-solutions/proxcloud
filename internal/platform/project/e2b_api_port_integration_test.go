@@ -36,6 +36,7 @@ type portImportAPI struct {
 	starts, deletes int
 	result          *sandboximport.Result
 	ambiguous       bool
+	away            error
 }
 
 func (a *portImportAPI) GetSecretData(_ context.Context, ns, name string) (map[string][]byte, error) {
@@ -65,8 +66,8 @@ func (a *portImportAPI) GetCore(_ context.Context, _, _, name string) (map[strin
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	pod := a.pods[name]
-	if pod == nil {
-		return nil, nil
+	if pod == nil || a.away != nil {
+		return nil, a.away
 	}
 	raw, _ := json.Marshal(pod)
 	var cp map[string]any
@@ -421,9 +422,14 @@ func TestManagedImportSettlesDuringProjectDeletion(t *testing.T) {
 	if _, err := store.AuthorizeImportDispatch(ctx, op, source, dest); !errors.Is(err, registrypins.ErrScope) {
 		t.Fatalf("deleting project passed the dispatch gate: %v", err)
 	}
-	if err := h.TeardownProject(ctx, p.ID); err == nil || !strings.Contains(err.Error(), "unsettled") || api.deletes != 0 {
+	if err := h.TeardownProject(ctx, p.ID); err == nil || !strings.Contains(err.Error(), "unsettled") || !deletionWaits(err) || api.deletes != 0 {
 		t.Fatalf("teardown did not wait for the running import: %v", err)
 	}
+	api.away = errors.New("sandbox cluster away")
+	if err := h.TeardownProject(ctx, p.ID); err == nil || !strings.Contains(err.Error(), "unsettled") || deletionWaits(err) {
+		t.Fatalf("an import that cannot be read is no wait: %v", err)
+	}
+	api.away = nil
 	api.result = &sandboximport.Result{Source: source, Image: source, SourceDigest: digest, DestinationDigest: digest, ConfigDigest: digest, Platform: "linux/amd64"}
 	state, err := ss.ImportPodState(ctx, p.ID, doc.Builds[0].BuildID)
 	if err != nil || state == nil {

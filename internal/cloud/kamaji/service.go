@@ -143,15 +143,13 @@ func (s *Service) HoldApp(ctx context.Context, clusterID string) (context.Contex
 		return ctx, nil, err
 	}
 	if !acquired {
-		return ctx, nil, errAppBusy()
+		return ctx, nil, ErrAppBusy
 	}
 	return context.WithValue(work, heldApp{}, s.appLockName(clusterID)), release, nil
 }
 
-// errAppBusy is the answer of a change that waited appLockWait for another change of the same cluster.
-func errAppBusy() error {
-	return httpx.NewError(http.StatusConflict, http.StatusConflict, "Another change of this cluster is running. Try again in a moment.")
-}
+// ErrAppBusy is the answer of a change that waited appLockWait for another change of the same cluster.
+var ErrAppBusy error = httpx.NewError(http.StatusConflict, http.StatusConflict, "Another change of this cluster is running. Try again in a moment.")
 
 // OnClusterLive registers what the sweep runs on every live cluster it passes: bringing a cluster made by an older
 // release onto the current grants. An error is logged and changes nothing else.
@@ -399,6 +397,9 @@ func (s *Service) releaseLegacy(ctx context.Context, projectID, clusterID, compu
 				return cloud.ErrClusterLifecycle
 			}
 			observed[name] = obj
+		}
+		if listed != nil && len(observed) == 0 {
+			return nil // released by whoever had the lock before: the marker goes last
 		}
 		keeper := MarkerSecretName(clusterID)
 		if listed != nil {
@@ -666,7 +667,10 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 			pending++
 			continue
 		}
-		if err := s.releaseLegacy(ctx, projectID, cid, digStr(sec, "metadata", "annotations", annotationComputeService), sec); err != nil {
+		if err := s.releaseLegacy(ctx, projectID, cid, digStr(sec, "metadata", "annotations", annotationComputeService), sec); errors.Is(err, ErrAppBusy) {
+			pending++ // another worker is at this cluster: pending, not failed
+			continue
+		} else if err != nil {
 			errs = append(errs, fmt.Errorf("cluster %s: release infrastructure and secrets: %w", cid, err))
 			pending++
 			continue
@@ -1328,7 +1332,7 @@ func (s *Service) pruneMachineDeployments(ctx context.Context, projectID, cluste
 		return nil, err
 	}
 	if !acquired {
-		return nil, errAppBusy()
+		return nil, ErrAppBusy
 	}
 	defer release()
 	ns := NamespaceFor(projectID)

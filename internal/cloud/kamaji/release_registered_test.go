@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,7 +27,7 @@ func (f *releaseFake) ListSecretsAllNamespaces(ctx context.Context, sel string) 
 }
 
 func (f *releaseFake) PendingClusterDeletes(context.Context, string, string) ([]cloud.ClusterLifecycle, error) {
-	if f.archived || f.registration.DeleteID == "" {
+	if f.archived || f.registration == nil || f.registration.DeleteID == "" {
 		return nil, nil
 	}
 	return []cloud.ClusterLifecycle{*f.registration}, nil
@@ -229,6 +230,133 @@ func TestRegisteredClusterInterruptedRelease(t *testing.T) {
 		t.Fatal("marker should already be absent")
 	}
 	step("restart without marker", false, true)
+}
+
+// The release job works under the cluster's lock: a sweep that meets it waits, and does not fail.
+func TestRegisteredClusterReleaseInOtherHands(t *testing.T) {
+	original, base, a, err := registeredFixture(t, "success")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &releaseFake{lifecycleFake: base}
+	if err = f.BeginClusterDelete(t.Context(), *a, "intent"); err != nil {
+		t.Fatal(err)
+	}
+	s := f.restart(original.cfg)
+	var lockErr error
+	s.AppLock = func(context.Context, string, time.Duration, time.Duration) (context.Context, func(), bool, error) {
+		return nil, nil, false, lockErr
+	}
+	if _, err := s.DeleteClusterRow(t.Context(), a.ProjectID, &f.row); !errors.Is(err, ErrAppBusy) {
+		t.Fatalf("delete of a cluster in other hands: %v", err)
+	}
+	if n, err := s.FinalizeOrphans(t.Context(), a.ProjectID); err != nil || n == 0 || f.deletes != 0 {
+		t.Fatalf("sweep of a cluster in other hands: %d pending, %v, %d deletes", n, err, f.deletes)
+	}
+	lockErr = errors.New("database away")
+	if n, err := s.FinalizeOrphans(t.Context(), a.ProjectID); !errors.Is(err, lockErr) || n == 0 {
+		t.Fatalf("a lock that cannot be read: %d pending, %v", n, err)
+	}
+}
+
+// The sweep read the release before it had the lock. What the release job did meanwhile is progress of the same release,
+// and no failure. Another release, or another identity, is.
+func TestRegisteredClusterReleaseMovedOnBeforeTheLock(t *testing.T) {
+	for _, mode := range []string{"accepted", "released", "archived", "other release", "other identity"} {
+		t.Run(mode, func(t *testing.T) {
+			original, base, a, err := registeredFixture(t, "success")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := &releaseFake{lifecycleFake: base}
+			if err = f.BeginClusterDelete(t.Context(), *a, "intent"); err != nil {
+				t.Fatal(err)
+			}
+			job, s := f.restart(original.cfg), f.restart(original.cfg)
+			look := func() {
+				if _, err := job.FinalizeCluster(t.Context(), a.ProjectID, a.ClusterID); err != nil {
+					t.Fatalf("release job: %v", err)
+				}
+			}
+			if mode != "accepted" {
+				look()
+				delete(f.apps, a.ArgoNamespace+"/"+a.ClusterID)
+			}
+			locked := false
+			s.AppLock = func(ctx context.Context, _ string, _, _ time.Duration) (context.Context, func(), bool, error) {
+				if locked {
+					return ctx, func() {}, true, nil
+				}
+				locked = true
+				switch changed := *f.registration; mode {
+				case "other release":
+					changed.DeleteID = "other"
+					f.registration = &changed
+				case "other identity":
+					changed.ApplicationUID = "other"
+					f.registration = &changed
+				case "archived":
+					look()
+					look()
+					if !f.archived {
+						t.Fatal("the release job has not ended")
+					}
+					f.registration = nil
+				default:
+					look()
+				}
+				return ctx, func() {}, true, nil
+			}
+			n, err := s.FinalizeOrphans(t.Context(), a.ProjectID)
+			if strings.HasPrefix(mode, "other") {
+				if !errors.Is(err, cloud.ErrClusterLifecycle) || n != 1 || f.releases != 0 || len(f.deleted) != 0 {
+					t.Fatalf("%d pending, %v, %d releases, deleted %v", n, err, f.releases, f.deleted)
+				}
+				return
+			}
+			if err != nil || !locked || f.deletes != 1 || f.releases > 1 {
+				t.Fatalf("%d pending, %v, %d deletes, %d releases", n, err, f.deletes, f.releases)
+			}
+			if ended := mode == "released"; (n == 0) != ended || ended && !f.archived {
+				t.Fatalf("%d pending, archived %v", n, f.archived)
+			}
+		})
+	}
+}
+
+// A legacy release goes on under the lock of the cluster's name: a sweep that meets it waits, and one that had to wait
+// for it finds nothing left. Neither is a failure.
+func TestLegacyClusterReleaseInOtherHands(t *testing.T) {
+	original, base, a, err := registeredFixture(t, "success")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.registration = nil
+	delete(base.apps, a.ArgoNamespace+"/"+a.ClusterID)
+	for _, obj := range base.secretObjs {
+		delete(dig(obj, "metadata", "annotations").(map[string]any), clusterCreateAnnotation)
+	}
+	f := &releaseFake{lifecycleFake: base}
+	s := NewWithAPI(f, original.cfg, "k8s")
+	s.LifecycleStore = f
+	s.OnClusterGone(func(context.Context, string, string, string) error { f.releases++; return nil })
+	held := true
+	s.AppLock = func(ctx context.Context, name string, _, _ time.Duration) (context.Context, func(), bool, error) {
+		if name != "k8s-create-"+a.ClusterID {
+			t.Fatalf("lock %s", name)
+		}
+		if !held {
+			clear(f.secretObjs) // the other worker ended just before
+		}
+		return ctx, func() {}, !held, nil
+	}
+	if n, err := s.FinalizeOrphans(t.Context(), a.ProjectID); err != nil || n != 1 || f.releases != 0 || len(f.deleted) != 0 {
+		t.Fatalf("held: %d pending, %v, %d releases, deleted %v", n, err, f.releases, f.deleted)
+	}
+	held = false
+	if n, err := s.FinalizeOrphans(t.Context(), a.ProjectID); err != nil || n != 0 || f.releases != 0 {
+		t.Fatalf("ended: %d pending, %v, %d releases", n, err, f.releases)
+	}
 }
 
 func TestRegisteredClusterIntentRechecksClaims(t *testing.T) {

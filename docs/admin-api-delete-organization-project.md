@@ -220,7 +220,13 @@ If teardown leaves resources with a retryable deletion path, the sweep tries aga
 in 10 minutes, then 30 minutes, then every hour. The project document stores the
 next attempt time and backoff step so restarts and replica changes do not reset
 them. `project_deletion_incomplete` logs once per incomplete attempt, with the
-reason and `nextAttemptAt` when scheduled. A managed Kubernetes cluster whose
+reason and `nextAttemptAt` when scheduled. An expected wait is no failed attempt: while
+a managed Kubernetes or database release, another change of a cluster, the container registry,
+a Vault, another network change, a function build, a template worker that is seen running, a
+function domain, the DNS record of a certificate order or a runner pool still needs time,
+every sweep looks again and logs an INFO line with the reason, also after an incomplete
+attempt. The backoff step stays for the next failure. When a pass has both a failure and a
+wait, the failure counts. A managed Kubernetes cluster whose
 deletion is still retryable keeps its Proxmox pool and network in place. A
 previously `DELETED` project with a schedule and resources left can also resume.
 With no resources left, the sweep retries only document removal.

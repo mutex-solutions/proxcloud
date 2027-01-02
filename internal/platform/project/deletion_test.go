@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
@@ -418,10 +420,269 @@ func TestDeletionRetryLogsTeardownError(t *testing.T) {
 	}
 }
 
+// An expected wait keeps the rhythm of the sweep after an attempt that failed, and no operator is called for it. What
+// fails later goes on with the long pauses.
+func TestDeletionWaitsKeepTheSweepsRhythm(t *testing.T) {
+	for name, wait := range map[string]error{
+		"release":  fmt.Errorf("one release pending; %w", errTeardownWaits),
+		"registry": fmt.Errorf("registry: %w", errRegistryDraining),
+		"vault":    errVaultRemoving,
+		"network":  fmt.Errorf("networks: %w", errNetworkBusy),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, repo := t.Context(), NewRepo(kamajiGroupsLeaseDB(t))
+			insertDueProject(t, repo, "p")
+			now := time.Now().UTC().Truncate(time.Second)
+			var logs bytes.Buffer
+			charges, torn, result := 0, 0, error(&incompleteTeardown{left: 1, retry: true})
+			sweep := func() *deletionRetry {
+				t.Helper()
+				job := NewDeletionJob(repo, resourceDeleterFunc(func(context.Context, string) error { torn++; return result }), slog.New(slog.NewJSONHandler(&logs, nil)))
+				job.now = func() time.Time { return now }
+				job.SetFinalCharger(func(context.Context, *Project) error { charges++; return nil })
+				if n, err := job.ExecuteAll(ctx); err != nil || n != 0 {
+					t.Fatalf("sweep removed %d: %v", n, err)
+				}
+				p, err := repo.FindByID(ctx, "p")
+				if err != nil || p == nil || p.Status != StatusDeleteInProgress || p.DeletionRetry == nil {
+					t.Fatalf("project %+v, %v", p, err)
+				}
+				return p.DeletionRetry
+			}
+			if r := sweep(); r.NextAt == nil || !r.NextAt.Equal(now.Add(10*time.Minute)) {
+				t.Fatalf("the attempt that failed: %+v", r)
+			}
+			logs.Reset()
+			now, result = now.Add(10*time.Minute), wait
+			for i := range 3 {
+				if r := sweep(); r.NextAt != nil || torn != i+2 {
+					t.Fatalf("wait %d: next attempt %v after %d attempts", i+1, r.NextAt, torn)
+				}
+				now = now.Add(time.Minute)
+			}
+			if got := logs.String(); strings.Count(got, "waits for the next sweep") != 3 || strings.Contains(got, `"level":"ERROR"`) {
+				t.Fatalf("the log of a wait: %s", got)
+			}
+			result = errors.New("provider away")
+			if r := sweep(); r.NextAt == nil || !r.NextAt.Equal(now.Add(30*time.Minute)) || charges != 1 {
+				t.Fatalf("a failure after the waits: %+v, %d final charges", r, charges)
+			}
+		})
+	}
+}
+
+// A cluster whose release goes on is a wait. A management cluster that does not answer is a failure, and so is another
+// cluster that could not be deleted at all.
+func TestTeardownTellsAPendingReleaseFromAFailedOne(t *testing.T) {
+	ctx, db := t.Context(), kamajiGroupsLeaseDB(t)
+	h := NewHandler(NewService(NewRepo(db), nil, nil, nil, nil), nil, nil, nil, nil, nil, cloud.NewRepo(db),
+		externalservice.NewService(externalservice.NewRepo(db), nil), nil, nil, "")
+	kube := &teardownKube{secrets: []map[string]any{{"metadata": map[string]any{
+		"name": kamaji.MarkerSecretName("gone"), "creationTimestamp": time.Now().UTC().Format(time.RFC3339)}}}}
+	h.SetKamaji(func(es *externalservice.ExternalService) (*kamaji.Service, error) {
+		return kamaji.NewWithAPI(kube, kamaji.Config{ArgoNamespace: "argocd"}, es.ID), nil
+	})
+	if _, err := db.C("externalService").InsertOne(ctx, pgdoc.M{"_id": "k8s", "type": "CLOUD", "config": pgdoc.M{"provider": "kamaji"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.repo.Insert(ctx, &Project{ID: "p", Status: StatusDeleteInProgress, Services: []any{pgdoc.M{"serviceId": "k8s"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.TeardownProject(ctx, "p"); err == nil || !deletionWaits(err) || !strings.Contains(err.Error(), "1 managed Kubernetes releases pending") {
+		t.Fatalf("a release that goes on: %v", err)
+	}
+	kube.listErr = errors.New("unreachable")
+	if err := h.TeardownProject(ctx, "p"); err == nil || deletionWaits(err) || !strings.Contains(err.Error(), "failed or could not be read") {
+		t.Fatalf("a management cluster that does not answer: %v", err)
+	}
+	kube.listErr = nil
+	if _, err := db.C("cloudResource").InsertOne(ctx, pgdoc.M{"_id": "row", "projectId": "p", "serviceId": "k8s", "externalId": "cluster", "type": cloud.TypeKubernetesCluster}); err != nil {
+		t.Fatal(err)
+	}
+	var incomplete *incompleteTeardown
+	if err := h.TeardownProject(ctx, "p"); !errors.As(err, &incomplete) || !incomplete.retry || deletionWaits(err) {
+		t.Fatalf("one release goes on, another cluster could not be deleted: %v", err)
+	}
+	if _, err := db.C("cloudResource").DeleteByID(ctx, "row"); err != nil {
+		t.Fatal(err)
+	}
+	h.SetDbaas(func(*externalservice.ExternalService) (*dbaas.Service, error) {
+		return nil, errors.New("bad kubeconfig")
+	})
+	if _, err := db.C("externalService").InsertOne(ctx, pgdoc.M{"_id": "db", "type": "CLOUD", "config": pgdoc.M{"provider": "dbaas"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.C("project").SetByID(ctx, "p", pgdoc.M{"services": []any{pgdoc.M{"serviceId": "k8s"}, pgdoc.M{"serviceId": "db"}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.C("cloudResource").InsertOne(ctx, pgdoc.M{"_id": "data", "projectId": "p", "serviceId": "db", "externalId": "data", "type": cloud.TypeDatabaseCluster}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.TeardownProject(ctx, "p"); !errors.As(err, &incomplete) || !incomplete.retry || deletionWaits(err) {
+		t.Fatalf("one release goes on, a database could not be deleted: %v", err)
+	}
+}
+
+// The release job archives the cluster while the teardown waits for its lock: the next sweep goes on, nothing failed.
+func TestTeardownWaitsForAClusterThatEndedMeanwhile(t *testing.T) {
+	ctx, db := t.Context(), kamajiGroupsLeaseDB(t)
+	h := NewHandler(NewService(NewRepo(db), nil, nil, nil, nil), nil, nil, nil, nil, nil, cloud.NewRepo(db),
+		externalservice.NewService(externalservice.NewRepo(db), nil), nil, nil, "")
+	kube := &teardownKube{}
+	lifecycle := cloud.ClusterLifecycle{RowID: "row", ProjectID: "p", ServiceID: "k8s", ClusterID: "cluster", ComputeID: "compute", ArgoNamespace: "argocd", Pool: "pool", Bridge: "net",
+		CreateID: "create", MarkerUID: "marker", ApplicationUID: "app", SecretUIDs: map[string]string{"s": "uid"}, Target: cloud.DatabaseTarget{Target: "t", Epoch: "e", ArgoNamespaceUID: "u"}}
+	h.SetKamaji(func(es *externalservice.ExternalService) (*kamaji.Service, error) {
+		ks := kamaji.NewWithAPI(kube, kamaji.Config{ArgoNamespace: "argocd"}, es.ID)
+		ks.LifecycleStore = h.cloud
+		ks.AppLock = func(ctx context.Context, _ string, _, _ time.Duration) (context.Context, func(), bool, error) {
+			if _, err := db.C("cloudResourceHistory").InsertOne(ctx, pgdoc.M{"cloudResourceId": "row", "externalId": "cluster", "clusterLifecycle": lifecycle}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.C("cloudResource").DeleteByID(ctx, "row"); err != nil {
+				t.Fatal(err)
+			}
+			return ctx, func() {}, true, nil
+		}
+		return ks, nil
+	})
+	if _, err := db.C("externalService").InsertOne(ctx, pgdoc.M{"_id": "k8s", "type": "CLOUD", "config": pgdoc.M{"provider": "kamaji"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.repo.Insert(ctx, &Project{ID: "p", Status: StatusDeleteInProgress, Services: []any{pgdoc.M{"serviceId": "k8s"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.C("cloudResource").InsertOne(ctx, pgdoc.M{"_id": "row", "projectId": "p", "serviceId": "k8s", "externalId": "cluster", "type": cloud.TypeKubernetesCluster, "clusterLifecycle": lifecycle}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.TeardownProject(ctx, "p"); !deletionWaits(err) || kube.deletes != 0 {
+		t.Fatalf("a cluster that ended meanwhile: %v, %d deletes", err, kube.deletes)
+	}
+	if err := h.TeardownProject(ctx, "p"); err != nil {
+		t.Fatalf("the next sweep: %v", err)
+	}
+}
+
+// A cluster that another change holds is a wait, for a registered one too, and its namespace stays. It does not hide a
+// cluster that fails.
+func TestTeardownWaitsForAClusterInOtherHands(t *testing.T) {
+	for _, registered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("registered %v", registered), func(t *testing.T) {
+			ctx, db := t.Context(), kamajiGroupsLeaseDB(t)
+			h := NewHandler(NewService(NewRepo(db), nil, nil, nil, nil), nil, nil, nil, nil, nil, cloud.NewRepo(db),
+				externalservice.NewService(externalservice.NewRepo(db), nil), nil, nil, "")
+			kube := &teardownKube{}
+			h.SetKamaji(func(es *externalservice.ExternalService) (*kamaji.Service, error) {
+				ks := kamaji.NewWithAPI(kube, kamaji.Config{ArgoNamespace: "argocd"}, es.ID)
+				ks.LifecycleStore = h.cloud
+				ks.AppLock = func(ctx context.Context, name string, _, _ time.Duration) (context.Context, func(), bool, error) {
+					return ctx, func() {}, !strings.HasSuffix(name, "-busy"), nil
+				}
+				return ks, nil
+			})
+			if _, err := db.C("externalService").InsertOne(ctx, pgdoc.M{"_id": "k8s", "type": "CLOUD", "config": pgdoc.M{"provider": "kamaji"}}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.svc.repo.Insert(ctx, &Project{ID: "p", Status: StatusDeleteInProgress, Services: []any{pgdoc.M{"serviceId": "k8s"}}}); err != nil {
+				t.Fatal(err)
+			}
+			row := pgdoc.M{"_id": "busy", "projectId": "p", "serviceId": "k8s", "externalId": "busy", "type": cloud.TypeKubernetesCluster}
+			if registered {
+				row["clusterLifecycle"] = cloud.ClusterLifecycle{RowID: "busy", ProjectID: "p", ServiceID: "k8s", ClusterID: "busy", ComputeID: "compute", ArgoNamespace: "argocd", Pool: "pool", Bridge: "net",
+					CreateID: "create", MarkerUID: "marker", ApplicationUID: "app", SecretUIDs: map[string]string{"s": "uid"}, Target: cloud.DatabaseTarget{Target: "t", Epoch: "e", ArgoNamespaceUID: "u"}}
+			}
+			if _, err := db.C("cloudResource").InsertOne(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.TeardownProject(ctx, "p"); !deletionWaits(err) || !strings.Contains(err.Error(), "1 managed Kubernetes releases pending") || kube.namespaces != 0 {
+				t.Fatalf("a cluster in other hands: %v, namespace looked at %d times", err, kube.namespaces)
+			}
+			if left, err := h.cloud.FindByID(ctx, "busy"); err != nil || left == nil {
+				t.Fatalf("its row went: %v", err)
+			}
+			if _, err := db.C("cloudResource").InsertOne(ctx, pgdoc.M{"_id": "row", "projectId": "p", "serviceId": "k8s", "externalId": "cluster", "type": cloud.TypeKubernetesCluster}); err != nil {
+				t.Fatal(err)
+			}
+			var incomplete *incompleteTeardown
+			if err := h.TeardownProject(ctx, "p"); !errors.As(err, &incomplete) || !incomplete.retry || kube.deletes != 1 {
+				t.Fatalf("another cluster could not be deleted: %v, %d deletes", err, kube.deletes)
+			}
+		})
+	}
+}
+
+// The rows of a provider whose networks wait are waited for. A row that another provider could not delete is a failure.
+func TestTeardownBusyNetworkHidesNoFailure(t *testing.T) {
+	ctx, db := t.Context(), kamajiGroupsLeaseDB(t)
+	h := NewHandler(NewService(NewRepo(db), nil, nil, nil, nil), nil, nil, nil, nil, nil, cloud.NewRepo(db),
+		externalservice.NewService(externalservice.NewRepo(db), nil), nil, nil, "")
+	h.sdnLock = lock.New(db)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api2/json/pools/pc-p" && r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, `{"data":{"poolid":"pc-p","members":[]}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":[]}`)
+	}))
+	t.Cleanup(srv.Close)
+	h.SetProxmox(func(es *externalservice.ExternalService) (*pve.Service, error) {
+		ps, err := pve.NewService(pve.Config{APIURL: srv.URL, TokenID: "test", Secret: "test"}, es.ID, "")
+		if err == nil {
+			ps.FirewallLock = func(context.Context, string, time.Duration, time.Duration) (context.Context, func(), bool, error) {
+				return nil, nil, false, nil
+			}
+		}
+		return ps, err
+	})
+	h.SetDbaas(func(es *externalservice.ExternalService) (*dbaas.Service, error) {
+		return dbaas.NewWithAPI(teardownDatabases{}, dbaas.Config{}, es.ID), nil // without its store no row can be deleted
+	})
+	for id, provider := range map[string]string{"compute": "proxmox", "db": "dbaas"} {
+		if _, err := db.C("externalService").InsertOne(ctx, pgdoc.M{"_id": id, "type": "CLOUD", "config": pgdoc.M{"provider": provider}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := h.svc.repo.Insert(ctx, &Project{ID: "p", Status: StatusDeleteInProgress, Services: []any{pgdoc.M{"serviceId": "compute"}, pgdoc.M{"serviceId": "db"}}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []pgdoc.M{{"_id": "net", "serviceId": "compute", "type": cloud.TypeNetwork}, {"_id": "data", "serviceId": "db", "type": cloud.TypeDatabaseCluster}} {
+		row["projectId"], row["externalId"] = "p", row["_id"]
+		if _, err := db.C("cloudResource").InsertOne(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var incomplete *incompleteTeardown
+	if err := h.TeardownProject(ctx, "p"); !errors.As(err, &incomplete) || !incomplete.retry || deletionWaits(err) {
+		t.Fatalf("a database that could not be deleted beside a busy network: %v", err)
+	}
+	if _, err := db.C("cloudResource").DeleteByID(ctx, "data"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.TeardownProject(ctx, "p"); !deletionWaits(err) || !errors.Is(err, errNetworkBusy) {
+		t.Fatalf("a busy network alone: %v", err)
+	}
+}
+
+type teardownDatabases struct{ dbaas.K8sAPI }
+
+func (teardownDatabases) ListSecrets(context.Context, string, string) ([]map[string]any, error) {
+	return nil, nil
+}
+
+func (teardownDatabases) ListApplications(context.Context, string, string) ([]map[string]any, error) {
+	return nil, nil
+}
+
+func (teardownDatabases) GetNamespace(context.Context, string) (map[string]any, error) {
+	return nil, nil
+}
+
 type teardownKube struct {
 	kamaji.K8sAPI
 	ready, foreign bool
 	reads, deletes int
+	secrets        []map[string]any
+	listErr        error
+	namespaces     int
 }
 
 func (k *teardownKube) GetApplication(context.Context, string, string) (map[string]any, error) {
@@ -442,15 +703,16 @@ func (k *teardownKube) DeleteApplication(context.Context, string, string) error 
 	return nil
 }
 
-func (*teardownKube) ListSecrets(context.Context, string, string) ([]map[string]any, error) {
-	return nil, nil
+func (k *teardownKube) ListSecrets(context.Context, string, string) ([]map[string]any, error) {
+	return k.secrets, k.listErr
 }
 
 func (*teardownKube) ListApplications(context.Context, string, string) ([]map[string]any, error) {
 	return nil, nil
 }
 
-func (*teardownKube) GetNamespace(context.Context, string) (map[string]any, error) {
+func (k *teardownKube) GetNamespace(context.Context, string) (map[string]any, error) {
+	k.namespaces++
 	return nil, nil
 }
 

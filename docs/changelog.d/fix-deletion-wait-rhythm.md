@@ -1,0 +1,3 @@
+### Fixed
+
+- A project deletion that only waits no longer gets the long pauses of 10 minutes, 30 minutes and 1 hour after an earlier attempt was incomplete. While a cluster or database release, another change of a cluster, the container registry, a Vault, another network change, a function build, a template worker that is seen running, a function domain, the DNS record of a certificate order or a runner pool needs more time, every sweep looks again (once a minute) and logs an INFO line with the reason. The long pauses and the `project_deletion_incomplete` alert are for attempts that fail. A failure beside such a wait is reported as the failure. A cluster release that another worker moved on or finished while the deletion waited for its lock is no failure either.

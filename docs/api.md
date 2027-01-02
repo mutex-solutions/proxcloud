@@ -1553,7 +1553,8 @@ Admin API. The scheduled delete stops every login at once and keeps the data for
 a cancelled one keeps the data, but the logins from before it have to be issued again. The teardown deletes each Vault
 namespace once, after the final charge, and goes on when the last one is gone. If teardown leaves resources with a
 retryable deletion path, the job keeps the project `DELETE_IN_PROGRESS` and retries after 10 minutes, then 30 minutes,
-then hourly. `project_deletion_incomplete` logs the next attempt time. If only resources with no safe deletion path remain,
+then hourly. `project_deletion_incomplete` logs the next attempt time. While the teardown only waits for work that is under way, such as a
+cluster release or another network change, the job looks again every minute and logs no alert. If only resources with no safe deletion path remain,
 the project stays `DELETED` and the alert asks for operator action. `DELETE /admin-api/v1/projects/{id}` can queue a retry
 without waiting for the delay, but does not bypass ownership checks or holds, repeat the final charge, or send another notice.
 While an object store cannot revoke the project's credentials, or a Proxmox provider cannot remove the project's VMs or

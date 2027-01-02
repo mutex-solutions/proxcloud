@@ -24,6 +24,14 @@ type deletionRetry struct {
 
 var deletionRetryDelays = [...]time.Duration{10 * time.Minute, 30 * time.Minute, time.Hour}
 
+// errTeardownWaits marks a teardown that only waits for work that is under way and ends by itself.
+var errTeardownWaits = errors.New("the deletion job looks again on its next sweep")
+
+// deletionWaits tells an expected wait, which every sweep looks at again, from a failure, which deletionRetryDelays slow down.
+func deletionWaits(err error) bool {
+	return errors.Is(err, errTeardownWaits) || errors.Is(err, errRegistryDraining) || errors.Is(err, errVaultRemoving) || errors.Is(err, errNetworkBusy)
+}
+
 // ResourceDeleter cascades a project's cloud-resource deletion (per-provider delete). The
 // production impl deletes each CloudResource via the cloud WriteService; tests use a fake.
 // ⚠ This performs LIVE cloud DELETEs.
@@ -217,10 +225,10 @@ func (j *DeletionJob) deleteProject(ctx context.Context, p *Project) bool {
 	if err := j.deleter.DeleteProjectResources(ctx, p.ID); err != nil {
 		var incomplete *incompleteTeardown
 		switch {
+		case deletionWaits(err): // also after an incomplete attempt: its step stays for the next one that fails
+			j.log.Info("project deletion: waits for the next sweep", "id", p.ID, "reason", err)
 		case errors.As(err, &incomplete), p.DeletionRetry != nil:
 			j.recordIncomplete(ctx, p, incomplete, err)
-		case errors.Is(err, errRegistryDraining) || errors.Is(err, errVaultRemoving) || errors.Is(err, errNetworkBusy):
-			j.log.Info("project deletion: waits for the next sweep", "id", p.ID, "reason", err)
 		default:
 			j.log.Error("project deletion: cascade cloud delete failed, retrying on the next sweep", "id", p.ID, "err", err)
 		}

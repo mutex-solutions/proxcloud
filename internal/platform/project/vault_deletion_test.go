@@ -169,6 +169,12 @@ func TestVaultProjectDeletionPostgres(t *testing.T) {
 	if sweep() != 0 { // starts the second removal
 		t.Fatal("ended with the second region left")
 	}
+	// FinishVaultRemovals holds the lock while it works: the deletion waits for the removal, not for the lock.
+	if err := db.WithTryAdvisoryLock(ctx, "vault:"+p.ID+":vault-az2", func(context.Context) error {
+		return h.removeProjectVaults(ctx, stored())
+	}); err != errVaultRemoving {
+		t.Fatal("a removal that runs: ", err)
+	}
 	h.FinishVaultRemovals(ctx)
 	h.FinishVaultRemovals(ctx)
 	if deletes[paths[0]] != 1 || deletes[paths[1]] != 1 || site.snapshots != 2 || len(site.entries) != 2 {
