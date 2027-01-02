@@ -67,7 +67,7 @@ import {
   dbaasFormValid,
   type DbaasFormState,
 } from "./dbaasForm"
-import { SandboxProviderForm, SandboxReleaseGates } from "./sandboxProvider"
+import { SandboxProblemNote, SandboxProviderForm, SandboxReleaseGates } from "./sandboxProvider"
 import {
   sandboxConfigBlocks,
   sandboxSecret,
@@ -299,7 +299,8 @@ function SandboxConnectionTab({ id, provider }: TabProps) {
         </CardHeader>
         <CardContent className="grid gap-4">
           <SandboxProviderForm form={form} setForm={setForm} mode="edit" />
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-end gap-3">
+            <SandboxProblemNote form={form} requireKubeconfig={false} />
             <Button onClick={submit} disabled={!sandboxFormValid(form, false) || save.isPending}>
               {save.isPending ? "Saving…" : "Save"}
             </Button>
@@ -2266,7 +2267,7 @@ function MetricsTab({ id, provider }: TabProps) {
                   <code>/select/&lt;tenant&gt;/prometheus</code>. Vanilla Prometheus/Thanos: plain host:port.
                 </p>
               </div>
-              <div className="grid max-w-md gap-2">
+              <div className="grid max-w-md grid-cols-1 gap-2">
                 <Label htmlFor="mx-schema">Metric schema</Label>
                 <Select value={schema} onValueChange={setSchema}>
                   <SelectTrigger id="mx-schema">

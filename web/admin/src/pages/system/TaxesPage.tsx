@@ -316,7 +316,7 @@ export default function TaxesPage() {
         />
       )}
 
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+      <Dialog open={createOpen} onOpenChange={(o) => !createTax.isPending && setCreateOpen(o)}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Create tax rate</DialogTitle>
@@ -324,7 +324,7 @@ export default function TaxesPage() {
           </DialogHeader>
           <TaxForm form={createForm} setForm={setCreateForm} />
           <DialogFooter>
-            <Button variant="outline" onClick={() => setCreateOpen(false)}>
+            <Button variant="outline" disabled={createTax.isPending} onClick={() => setCreateOpen(false)}>
               Cancel
             </Button>
             <Button onClick={() => createTax.mutate()} disabled={!formValid(createForm) || createTax.isPending}>
@@ -334,7 +334,7 @@ export default function TaxesPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!editing} onOpenChange={(o) => !o && setEditing(null)}>
+      <Dialog open={!!editing} onOpenChange={(o) => !o && !updateTax.isPending && setEditing(null)}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Update tax rate</DialogTitle>
@@ -348,7 +348,7 @@ export default function TaxesPage() {
             </p>
           ) : null}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setEditing(null)}>
+            <Button variant="outline" disabled={updateTax.isPending} onClick={() => setEditing(null)}>
               Cancel
             </Button>
             <Button

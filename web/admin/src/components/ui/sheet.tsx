@@ -2,6 +2,7 @@ import * as React from "react"
 import { XIcon } from "lucide-react"
 import { Dialog as SheetPrimitive } from "radix-ui"
 
+import { DialogPanel } from "@/components/ui/dialog"
 import { cn } from "@/lib/utils"
 
 function Sheet({ ...props }: React.ComponentProps<typeof SheetPrimitive.Root>) {
@@ -61,7 +62,7 @@ function SheetContent({
   return (
     <SheetPortal>
       <SheetOverlay hideOverlayBackdrop={hideOverlayBackdrop} />
-      <SheetPrimitive.Content
+      <DialogPanel
         data-slot="sheet-content"
         className={cn(
           "fixed z-50 flex flex-col gap-4 border-border-strong bg-background shadow-modal transition ease-in-out data-[state=closed]:animate-out data-[state=closed]:duration-300 data-[state=open]:animate-in data-[state=open]:duration-500",
@@ -84,7 +85,7 @@ function SheetContent({
             <span className="sr-only">Close</span>
           </SheetPrimitive.Close>
         )}
-      </SheetPrimitive.Content>
+      </DialogPanel>
     </SheetPortal>
   )
 }

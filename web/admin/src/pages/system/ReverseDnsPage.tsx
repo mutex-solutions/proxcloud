@@ -69,11 +69,12 @@ function blocksOf(cidr: string): string[] {
   return Array.from({ length: count }, (_, i) => `${a}.${b}.${c - (c % count) + i}.0/24`)
 }
 
-// The usual name of a block's reverse zone. The part of a /24 has the spelling "first-last".
+// The usual name of a block's reverse zone, "" for a block that cannot be one (powerdns.CleanReverseZone). The part of a /24 has the spelling "first-last".
 function zoneOf(block: string): string {
   const p = parseBlock(block)
   if (!p || p.bits < 24 || p.bits > 31) return ""
   const size = 2 ** (32 - p.bits), first = p.d - (p.d % size)
+  if (p.d !== first) return ""
   return `${p.bits === 24 ? "" : `${first}-${first + size - 1}.`}${p.c}.${p.b}.${p.a}.in-addr.arpa`
 }
 
@@ -130,16 +131,14 @@ function NetworkTable({ data, can }: { data: Networks; can: boolean }) {
     <>
       <Table aria-label="Public networks">
         <TableHeader><TableRow>
-          <TableHead>Location</TableHead><TableHead>Network</TableHead><TableHead>Range</TableHead><TableHead>Names</TableHead><TableHead>Reverse names</TableHead>
+          <TableHead>Network</TableHead><TableHead>Reverse names</TableHead><TableHead>Location</TableHead><TableHead>Range</TableHead><TableHead>Names</TableHead>
         </TableRow></TableHeader>
         <TableBody>
           {rows.map((n) => (
             <TableRow key={networkKey(n)}>
-              <TableCell className="font-medium">{n.serviceName || n.serviceId}</TableCell>
-              <TableCell>{n.name || n.networkId}</TableCell>
-              <TableCell className="font-mono">{n.cidr}</TableCell>
-              <TableCell>{n.names}</TableCell>
-              <TableCell className="min-w-56 whitespace-normal">
+              <TableCell className="font-medium whitespace-normal">{n.name || n.networkId}</TableCell>
+              {/* Beside the name, so that a phone shows it without scrolling. */}
+              <TableCell className="min-w-40 whitespace-normal">
                 {/* A network that is on can always be switched off, also when its addresses are no longer fit for it. */}
                 {can ? <Switch aria-label={`Reverse names of ${networkName(n)}`} checked={n.on} disabled={!n.eligible && !n.on} onCheckedChange={() => setChanging(n)} />
                   : n.on ? "On" : "Off"}
@@ -150,6 +149,9 @@ function NetworkTable({ data, can }: { data: Networks; can: boolean }) {
                   </p>
                 )}
               </TableCell>
+              <TableCell>{n.serviceName || n.serviceId}</TableCell>
+              <TableCell className="font-mono">{n.cidr}</TableCell>
+              <TableCell>{n.names}</TableCell>
             </TableRow>
           ))}
           {rows.length === 0 ? <TableRow><TableCell colSpan={5} className="whitespace-normal">No location has a public network. Add one under Cloud providers first.</TableCell></TableRow> : null}
@@ -173,7 +175,7 @@ function SwitchDialog({ network: n, dnsServers, close }: { network: Network; dns
     },
   })
   return (
-    <Dialog open onOpenChange={(open) => { if (!open) close() }}>
+    <Dialog open onOpenChange={(open) => { if (!open && !save.isPending) close() }}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Switch reverse names {on ? "on" : "off"}</DialogTitle>
@@ -199,7 +201,7 @@ function SwitchDialog({ network: n, dnsServers, close }: { network: Network; dns
         ) : <p className="text-sm">The names that are set stay, and customers can still remove them. They cannot set new ones.</p>}
         <ErrorNote title="Nothing was changed" error={save.error} />
         <DialogFooter>
-          <Button variant="outline" onClick={close}>Cancel</Button>
+          <Button variant="outline" disabled={save.isPending} onClick={close}>Cancel</Button>
           <Button disabled={save.isPending} onClick={() => save.mutate()}>{on ? "Switch on" : "Switch off"}</Button>
         </DialogFooter>
       </DialogContent>
@@ -374,6 +376,7 @@ function NewZone({ network, choose, networks, dnsServers, taken, close, created 
               <div className="grid content-start gap-1.5">
                 <Label htmlFor="rdns-block">Address block</Label>
                 <Input id="rdns-block" className="font-mono" autoComplete="off" required list="rdns-blocks" aria-describedby="rdns-block-hint"
+                  ref={(el) => el?.setCustomValidity(!block.trim() || zoneOf(block) ? "" : "Enter an IPv4 block from /24 to /31, starting at its first address.")}
                   value={block} onChange={(e) => { setBlock(e.target.value); setOwnZone(null); changed() }} />
                 <datalist id="rdns-blocks">{free(network).map((b) => <option key={b} value={b} />)}</datalist>
                 <p id="rdns-block-hint" className="text-xs text-muted-foreground">A /24, or the smaller part that your provider gave you, for example {(blocksOf(network.cidr)[0] ?? "192.0.2.0/24").replace(/\/\d+$/, "/27")}.</p>
@@ -515,7 +518,7 @@ function DeleteZone({ zone: z, path, close }: { zone: Zone; path: string; close:
     },
   })
   return (
-    <Dialog open onOpenChange={(open) => { if (!open) close() }}>
+    <Dialog open onOpenChange={(open) => { if (!open && !remove.isPending) close() }}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Delete this reverse zone?</DialogTitle>
@@ -527,7 +530,7 @@ function DeleteZone({ zone: z, path, close }: { zone: Zone; path: string; close:
         </p>
         <ErrorNote title="The zone was not deleted" error={remove.error} />
         <DialogFooter>
-          <Button variant="outline" onClick={close}>Cancel</Button>
+          <Button variant="outline" disabled={remove.isPending} onClick={close}>Cancel</Button>
           <Button variant="destructive" disabled={remove.isPending} onClick={() => remove.mutate()}>Delete zone</Button>
         </DialogFooter>
       </DialogContent>

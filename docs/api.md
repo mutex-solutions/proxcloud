@@ -1105,7 +1105,8 @@ For example, a complete `PUT` body for a 1 Gbps flavor:
 the previous setting. A never-set flavor leaves manual Proxmox rates alone. Use 0 to remove a managed limit.
 `DELETE /api/v1/admin/flavors/{slug}` requires the same manage permission and returns `202`. Existing VMs keep
 the last setting for that tag. A later `PUT` of a deleted flavor that had a speed returns `404` and changes nothing.
-`POST` adds it again; without a speed it starts at 0.
+`POST` adds it again; without a speed it starts at 0. `POST` with the slug of a flavor in the catalog returns `409`
+and changes nothing: use `PUT` to change a flavor.
 
 Servers that already have the flavor follow a new speed with the provider sync
 ([when, and what delays it](cloud-integration.md#existing-servers-follow-their-flavor)). In the list, each flavor

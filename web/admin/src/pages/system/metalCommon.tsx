@@ -25,7 +25,7 @@ export function StepDialog({ step, close }: { step: Step; close: () => void }) {
     onSettled: () => qc.invalidateQueries({ queryKey: ["metal"] }),
   })
   return (
-    <Dialog open onOpenChange={(o) => !o && close()}>
+    <Dialog open onOpenChange={(o) => !o && !save.isPending && close()}>
       <DialogContent className="max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{step.title}</DialogTitle>
@@ -42,7 +42,7 @@ export function StepDialog({ step, close }: { step: Step; close: () => void }) {
           {step.fields}
           <ErrorNote title="Not done" error={save.error} />
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={close}>Cancel</Button>
+            <Button type="button" variant="outline" disabled={save.isPending} onClick={close}>Cancel</Button>
             <Button type="submit" variant={step.danger ? "destructive" : "default"} disabled={save.isPending}>{step.action}</Button>
           </DialogFooter>
         </form>

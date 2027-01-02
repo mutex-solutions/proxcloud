@@ -350,6 +350,10 @@ func TestOperatorGrantChangeRevoke(t *testing.T) {
 	s.want("root", http.MethodPost, list, `{"sub":"x@example.invalid","role":"NOPE"}`, 400, "NOPE")
 	s.want("root", http.MethodPost, list, `{"sub":"x@example.invalid","role":""}`, 400, "")
 	s.want("root", http.MethodPost, list, `{"sub":" ","role":"VIEWER"}`, 400, "")
+	// Two people in one entry fit nobody: both would go on with every permission.
+	for _, two := range []string{"a@b.example, d@e.example", "a@b.example,d@e.example", "a@b.example;d@e.example", "a@b.example d@e.example", `a\tb`} {
+		s.want("root", http.MethodPost, list, `{"sub":"`+two+`","role":"VIEWER"}`, 400, "one person")
+	}
 
 	// Nobody changes their own row, by whatever name.
 	for _, id := range []string{"kim", "KIM@example.invalid"} {

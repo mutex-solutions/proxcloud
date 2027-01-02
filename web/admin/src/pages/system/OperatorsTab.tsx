@@ -36,6 +36,7 @@ export function OperatorsTab({ roles }: { roles: { name: string; expandedPermiss
   const [dialog, setDialog] = useState<{ row: Operator | null } | null>(null)
   const [person, setPerson] = useState("")
   const [role, setRole] = useState("")
+  const several = /[\s,;]/.test(person.trim()) // the API refuses it: nobody has such an address or ID
   const [revoking, setRevoking] = useState<Operator | null>(null)
 
   const save = useMutation({
@@ -141,7 +142,7 @@ export function OperatorsTab({ roles }: { roles: { name: string; expandedPermiss
         getRowId={(o) => o.id}
       />
 
-      <Dialog open={dialog !== null} onOpenChange={(o) => !o && setDialog(null)}>
+      <Dialog open={dialog !== null} onOpenChange={(o) => !o && !save.isPending && setDialog(null)}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{dialog?.row ? "Change role" : "Give a role"}</DialogTitle>
@@ -162,9 +163,9 @@ export function OperatorsTab({ roles }: { roles: { name: string; expandedPermiss
             {dialog?.row ? null : (
               <div className="grid gap-2">
                 <Label htmlFor="operator-person">E-mail address or account ID</Label>
-                <Input id="operator-person" value={person} onChange={(e) => setPerson(e.target.value)} placeholder="name@example.com" />
-                <p className="text-xs text-muted-foreground">
-                  {person.trim() && !person.includes("@")
+                <Input id="operator-person" value={person} onChange={(e) => setPerson(e.target.value)} placeholder="name@example.com" aria-invalid={several} aria-describedby="operator-person-hint" />
+                <p id="operator-person-hint" role="status" className={several ? "text-xs text-destructive-text" : "text-xs text-muted-foreground"}>
+                  {several ? "Name one person: an address or ID has no spaces, commas or semicolons." : person.trim() && !person.includes("@")
                     ? "Without @, this must be the account ID from the sign-in server, not a username or display name."
                     : "Use the address on the account in the sign-in server. If people can change their own address, use the account ID instead."}
                 </p>
@@ -186,15 +187,15 @@ export function OperatorsTab({ roles }: { roles: { name: string; expandedPermiss
             </div>
           </form>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDialog(null)}>Cancel</Button>
-            <Button type="submit" form="operator-form" disabled={!role || (!dialog?.row && !person.trim()) || save.isPending}>
+            <Button variant="outline" disabled={save.isPending} onClick={() => setDialog(null)}>Cancel</Button>
+            <Button type="submit" form="operator-form" disabled={!role || (!dialog?.row && (!person.trim() || several)) || save.isPending}>
               Save role
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!revoking} onOpenChange={(o) => !o && setRevoking(null)}>
+      <Dialog open={!!revoking} onOpenChange={(o) => !o && !revoke.isPending && setRevoking(null)}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Revoke access</DialogTitle>
@@ -205,7 +206,7 @@ export function OperatorsTab({ roles }: { roles: { name: string; expandedPermiss
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setRevoking(null)}>Cancel</Button>
+            <Button variant="outline" disabled={revoke.isPending} onClick={() => setRevoking(null)}>Cancel</Button>
             <Button variant="destructive" onClick={() => revoking && revoke.mutate(revoking.id)} disabled={revoke.isPending}>
               Revoke access
             </Button>

@@ -352,7 +352,7 @@ export default function MenuPage() {
         </Card>
       </div>
 
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+      <Dialog open={createOpen} onOpenChange={(o) => !createItem.isPending && setCreateOpen(o)}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Create menu item</DialogTitle>
@@ -360,7 +360,7 @@ export default function MenuPage() {
           </DialogHeader>
           <MenuItemForm form={createForm} setForm={setCreateForm} />
           <DialogFooter>
-            <Button variant="outline" onClick={() => setCreateOpen(false)}>
+            <Button variant="outline" disabled={createItem.isPending} onClick={() => setCreateOpen(false)}>
               Cancel
             </Button>
             <Button onClick={() => createItem.mutate()} disabled={!formValid(createForm) || createItem.isPending}>
@@ -370,7 +370,7 @@ export default function MenuPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!editing} onOpenChange={(o) => !o && setEditing(null)}>
+      <Dialog open={!!editing} onOpenChange={(o) => !o && !updateItem.isPending && setEditing(null)}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Edit menu item</DialogTitle>
@@ -378,7 +378,7 @@ export default function MenuPage() {
           </DialogHeader>
           <MenuItemForm form={editForm} setForm={setEditForm} />
           <DialogFooter>
-            <Button variant="outline" onClick={() => setEditing(null)}>
+            <Button variant="outline" disabled={updateItem.isPending} onClick={() => setEditing(null)}>
               Cancel
             </Button>
             <Button

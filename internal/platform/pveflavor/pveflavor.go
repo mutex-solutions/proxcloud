@@ -107,13 +107,35 @@ func (r *Repo) Ensure(ctx context.Context) error { return r.col.Ensure(ctx) }
 // ErrDeleted refuses an edit of a deleted flavor, whose servers still follow its last speed.
 var ErrDeleted = errors.New("this flavor was deleted; add it again to use it")
 
+// ErrExists refuses to create a flavor over one that is in the catalog.
+var ErrExists = errors.New("a flavor with this slug exists already; edit that one, or choose another slug")
+
 // Save upserts a flavor keyed by slug, also over a deleted one.
-func (r *Repo) Save(ctx context.Context, f *Flavor) error { return r.save(ctx, f, true) }
+func (r *Repo) Save(ctx context.Context, f *Flavor) error {
+	return r.save(ctx, f, func(Flavor) error { return nil })
+}
+
+// Create is Save for a new flavor: it takes the slug of a deleted one, and never that of one in the catalog.
+func (r *Repo) Create(ctx context.Context, f *Flavor) error {
+	return r.save(ctx, f, func(old Flavor) error {
+		if old.Slug != "" && old.DeletedAt == nil {
+			return ErrExists
+		}
+		return nil
+	})
+}
 
 // Edit is Save for a form that may be older than a delete: it does not bring a deleted flavor back.
-func (r *Repo) Edit(ctx context.Context, f *Flavor) error { return r.save(ctx, f, false) }
+func (r *Repo) Edit(ctx context.Context, f *Flavor) error {
+	return r.save(ctx, f, func(old Flavor) error {
+		if old.DeletedAt != nil {
+			return ErrDeleted
+		}
+		return nil
+	})
+}
 
-func (r *Repo) save(ctx context.Context, f *Flavor, revive bool) error {
+func (r *Repo) save(ctx context.Context, f *Flavor, allowed func(old Flavor) error) error {
 	if err := f.Validate(); err != nil {
 		return err
 	}
@@ -123,8 +145,8 @@ func (r *Repo) save(ctx context.Context, f *Flavor, revive bool) error {
 		f.CreatedAt = &now
 	}
 	return r.change(ctx, f.Slug, func(ctx context.Context, old Flavor) error {
-		if old.DeletedAt != nil && !revive {
-			return ErrDeleted
+		if err := allowed(old); err != nil {
+			return err
 		}
 		f.DeletedAt = nil
 		if f.NetworkMbps == nil {

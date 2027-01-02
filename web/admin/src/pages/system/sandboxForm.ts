@@ -122,6 +122,9 @@ export const emptySandboxForm: SandboxFormState = {
   installationId: "",
 }
 
+// id: the field of sandboxProvider.tsx that the message is about.
+export type SandboxProblem = { id: string; message: string }
+
 export type TemplateOffer = { image: string; cpu: number; memoryGiB: number; description?: string }
 
 function templateLines(templates: Record<string, TemplateOffer>) {
@@ -190,22 +193,25 @@ const DNS_NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}
 
 const projectIds = (f: SandboxFormState) => f.fnPublicProjects.split(/[\s,]+/).filter(Boolean)
 
-// functionsFormError mirrors FunctionsConfig.Validate and Config.ValidateFunctions (internal/cloud/sandbox/config.go):
-// the first reason the block would make functions unavailable, or "". The API does not check a block that is off, so
+// functionsProblem mirrors FunctionsConfig.Validate and Config.ValidateFunctions (internal/cloud/sandbox/config.go):
+// the first reason the block would make functions unavailable, or null. The API does not check a block that is off, so
 // neither does this, beyond every number being a number.
-export function functionsFormError(f: SandboxFormState): string {
-  for (const [k, , label] of [...FN_NUMBERS, ...FN_QUOTA]) if (!okNum(f[k])) return `${label}: a whole number, or empty for the default.`
-  if (projectIds(f).some((id) => id === "*" || id.toLowerCase() === "all")) return "Public access: name the projects by id, one by one. There is no entry for every project."
-  if (!f.fnEnabled) return ""
-  if (!DNS_NAME.test(f.domain.trim())) return "Functions need the sandbox domain: every function is served at <name>-<6 hex>.<sandbox domain>."
+function functionsProblem(f: SandboxFormState): SandboxProblem | null {
+  for (const [k, key, label] of FN_NUMBERS) if (!okNum(f[k])) return { id: `sb-fn-${key}`, message: `${label}: a whole number, or empty for the default.` }
+  for (const [k, key, label] of FN_QUOTA) if (!okNum(f[k])) return { id: `sb-fn-q-${key}`, message: `${label}: a whole number, or empty for the default.` }
+  if (projectIds(f).some((id) => id === "*" || id.toLowerCase() === "all")) return { id: "sb-fn-public-projects", message: "Public access: name the projects by id, one by one. There is no entry for every project." }
+  if (!f.fnEnabled) return null
+  if (!DNS_NAME.test(f.domain.trim())) return { id: "sb-domain", message: "Functions need the sandbox domain: every function is served at <name>-<6 hex>.<sandbox domain>." }
   const v = Object.fromEntries(FN_NUMBERS.map(([k, , , def]) => [k, num(f[k]) || def])) as Record<FnKey, number>
-  for (const [k, , label, , low, high] of FN_NUMBERS) {
-    if (v[k] < low) return `${label}: at least ${low}.`
-    if (high !== undefined && v[k] > high) return `${label}: at most ${high}.`
+  for (const [k, key, label, , low, high] of FN_NUMBERS) {
+    if (v[k] < low) return { id: `sb-fn-${key}`, message: `${label}: at least ${low}.` }
+    if (high !== undefined && v[k] > high) return { id: `sb-fn-${key}`, message: `${label}: at most ${high}.` }
   }
-  if (v.fnIdleSeconds < v.fnMinIdleSeconds || v.fnIdleSeconds > v.fnMaxIdleSeconds) return "The default idle time must be between the shortest and the longest idle time."
-  return ""
+  if (v.fnIdleSeconds < v.fnMinIdleSeconds || v.fnIdleSeconds > v.fnMaxIdleSeconds) return { id: "sb-fn-idleSeconds", message: "The default idle time must be between the shortest and the longest idle time." }
+  return null
 }
+
+export const functionsFormError = (f: SandboxFormState) => functionsProblem(f)?.message ?? ""
 
 // functionsBlock is config.sandbox.functions as the form holds it, over what is stored (keys the form does not show
 // stay). undefined when nothing is stored and the form was not touched: the body is then the one of a release without
@@ -228,15 +234,38 @@ function functionsBlock(f: SandboxFormState): Record<string, any> | undefined {
   return block
 }
 
-export const sandboxFormValid = (f: SandboxFormState, requireKubeconfig = true) =>
-  automaticActionError(f) === null &&
-  functionsFormError(f) === "" &&
-  !!f.name.trim() && jsonBlock(f.abuseJSON) !== null && jsonBlock(f.rotationJSON) !== null && okNum(f.egressMbps) &&
-  !!f.region.trim() &&
-  !!f.proxmoxServiceId.trim() &&
-  (!requireKubeconfig || !!f.kubeconfig.trim()) &&
-  parseTemplates(f.templates) !== null &&
-  [f.maxCpu, f.maxMemoryGiB, f.maxTimeoutSeconds, f.defaultTimeoutSeconds, f.maxConcurrent, f.quotaSandboxes, f.quotaVcpus, f.quotaRamMb, f.quotaGpus].every(okNum)
+// The first thing that keeps the form from being saved, from the top of the page down: the field and what to enter there.
+export function sandboxFormProblem(f: SandboxFormState, requireKubeconfig = true): SandboxProblem | null {
+  const action = automaticActionError(f)
+  const checks: Array<[ok: boolean, id: string, message: string]> = [
+    [!!f.name.trim(), "sb-name", "Name: enter a name."],
+    [!!f.region.trim(), "sb-region", "Region: enter a region."],
+    [!!f.proxmoxServiceId.trim(), "sb-pve", "Proxmox provider of the workers: choose one."],
+    [okNum(f.egressMbps), "sb-egress", "Default egress cap: enter a whole number, 0 or more."],
+    [jsonBlock(f.abuseJSON) !== null, "sb-abuse", "Sustained CPU policy: this is not a JSON object."],
+    [action === null, "sb-abuse", `Sustained CPU policy: ${action}`],
+    [jsonBlock(f.rotationJSON) !== null, "sb-rotation", "Worker rotation: this is not a JSON object."],
+    [!requireKubeconfig || !!f.kubeconfig.trim(), "sb-kubeconfig", "Kubeconfig: paste the kubeconfig of the sandbox cluster."],
+    [parseTemplates(f.templates) !== null, "sb-templates", "Templates: enter at least one, each line as name=image cpu memoryGiB description."],
+    ...LIMITS.map(([k, id, label]): [boolean, string, string] => [okNum(f[k]), id, `${label}: enter a whole number, 0 or more, or leave it empty.`]),
+  ]
+  const bad = checks.find(([ok]) => !ok)
+  return bad ? { id: bad[1], message: bad[2] } : functionsProblem(f)
+}
+
+const LIMITS = [
+  ["maxCpu", "sb-maxcpu", "Max vCPU per sandbox"],
+  ["maxMemoryGiB", "sb-maxmem", "Max GiB per sandbox"],
+  ["maxConcurrent", "sb-maxconc", "Max at once"],
+  ["maxTimeoutSeconds", "sb-maxto", "Max time limit"],
+  ["defaultTimeoutSeconds", "sb-defto", "Default time limit"],
+  ["quotaSandboxes", "sb-qn", "Default project quota, sandboxes"],
+  ["quotaVcpus", "sb-qc", "Default project quota, vCPU"],
+  ["quotaRamMb", "sb-qr", "Default project quota, RAM"],
+  ["quotaGpus", "sb-qg", "Default project quota, GPUs"],
+] as const
+
+export const sandboxFormValid = (f: SandboxFormState, requireKubeconfig = true) => sandboxFormProblem(f, requireKubeconfig) === null
 
 function compact(o: Record<string, number | undefined>) {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined))

@@ -13,7 +13,7 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { apiFetch } from "@/lib/api"
+import { apiFetch, errTitle } from "@/lib/api"
 import { fmtDateTime, timeAgo } from "@/lib/format"
 
 const PATH = "/admin/template-updates/nvidia"
@@ -253,7 +253,7 @@ function AddDialog({ view, onClose, onQueued }: { view: NvidiaView; onClose: () 
                 </Label>
               </div>
             )}
-            {add.error && <Alert variant="destructive"><AlertTitle>Nothing was started</AlertTitle><AlertDescription>{errText(add.error)}</AlertDescription></Alert>}
+            {add.error && <Alert variant="destructive"><AlertTitle>{errTitle("Nothing was started", add.error)}</AlertTitle><AlertDescription>{errText(add.error)}</AlertDescription></Alert>}
           </div>
         )}
         <DialogFooter>

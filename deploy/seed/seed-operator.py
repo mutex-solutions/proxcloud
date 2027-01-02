@@ -119,8 +119,12 @@ def main():
     saved = upsert_by_name(admin, "/platform-configuration", plat["name"], plat)
     print(f"platform configuration {saved['id']} region {region}")
 
+    live = {f["slug"] for f in admin("GET", "/flavors") or []}
     for fl in load("flavors.json"):
-        admin("POST", "/flavors", fl)  # also over an existing or a deleted one
+        if fl["slug"] in live:
+            admin("PUT", f"/flavors/{fl['slug']}", fl)
+        else:
+            admin("POST", "/flavors", fl)  # also over a deleted one
     print("flavors:", ", ".join(f["slug"] for f in admin("GET", "/flavors")))
 
     bill = load("billing-configuration.json")

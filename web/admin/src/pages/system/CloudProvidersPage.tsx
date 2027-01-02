@@ -33,7 +33,7 @@ import {
 } from "./kamajiForm"
 import { DbaasProviderForm } from "./dbaasProvider"
 import { emptyDbaasForm, dbaasFormToBody, dbaasFormValid, type DbaasFormState } from "./dbaasForm"
-import { SandboxProviderForm } from "./sandboxProvider"
+import { SandboxProblemNote, SandboxProviderForm } from "./sandboxProvider"
 import {
   emptySandboxForm,
   sandboxFormToBody,
@@ -594,7 +594,8 @@ export default function CloudProvidersPage() {
           ) : (
             <ProxmoxProviderForm form={proxmoxForm} setForm={setProxmoxForm} />
           )}
-          <DialogFooter>
+          <DialogFooter className="sm:items-center">
+            {kind === "sandbox" ? <SandboxProblemNote form={sandboxForm} /> : null}
             <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
             <Button
               onClick={() => create.mutate()}

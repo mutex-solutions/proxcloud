@@ -3,6 +3,7 @@
 // cluster; the secret is a kubeconfig for the proxcloud service account there (deploy/sandbox-cluster/rbac.yaml).
 // The workers belong to a Proxmox provider's sandbox pool (config.sandbox.proxmoxServiceId), whose sync fences them.
 // The provider goes live (any status but DISABLED) only while its three release gates hold (docs/managed-sandbox.md §3).
+import { createContext, useContext } from "react"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { AlertTriangle, CheckCircle2, ShieldCheck, XCircle } from "lucide-react"
 import { toast } from "sonner"
@@ -15,16 +16,27 @@ import { Textarea } from "@/components/ui/textarea"
 import { apiFetch, apiFetchEnvelope } from "@/lib/api"
 import { FUNCTION_GATE_LABEL, isFunctionGate, isFunctionWarning } from "@/pages/platform/model"
 import {
-  type SandboxFormState, type TemplateOffer, automaticActionError, FN_NUMBERS, FN_QUOTA, functionsFormError, hasNewRegistryHost, withMissingTemplates,
+  type SandboxFormState, type TemplateOffer, automaticActionError, FN_NUMBERS, FN_QUOTA, functionsFormError, hasNewRegistryHost, sandboxFormProblem,
+  withMissingTemplates,
 } from "./sandboxForm"
+
+// The id of the field that keeps the form from being saved. SandboxProblemNote, beside Save, names it.
+const ProblemField = createContext("")
+const marked = (problem: string, id: string) => (problem === id ? { "aria-invalid": true, "aria-describedby": "sandbox-problem" } : {})
+
+export function SandboxProblemNote({ form, requireKubeconfig }: { form: SandboxFormState; requireKubeconfig?: boolean }) {
+  const problem = sandboxFormProblem(form, requireKubeconfig)
+  return <p id="sandbox-problem" role="status" className="min-w-0 text-sm wrap-anywhere text-muted-foreground">{problem ? `To save: ${problem.message}` : ""}</p>
+}
 
 function Field({ id, label, value, onChange, placeholder, hint }: {
   id: string; label: string; value: string; onChange: (v: string) => void; placeholder?: string; hint?: string
 }) {
+  const problem = useContext(ProblemField)
   return (
     <div className="grid gap-2">
       <Label htmlFor={id}>{label}</Label>
-      <Input id={id} className="font-mono" value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} autoComplete="off" />
+      <Input id={id} {...marked(problem, id)} className="font-mono" value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} autoComplete="off" />
       {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
     </div>
   )
@@ -61,6 +73,7 @@ export function SandboxProviderForm({ form, setForm, mode = "create" }: {
   const appended = edit && form.installationId && release.data && withMissingTemplates(form, release.data)
   const functionsOffered = form.storedSandbox.functions !== undefined || !!installation.data?.status?.sandbox?.functions
   const fnError = functionsFormError(form)
+  const problem = sandboxFormProblem(form, !edit)?.id ?? ""
   // Public access can be switched on where a run built the public address. Without one, only a stored "on" is shown, to
   // switch it off.
   const publicEdge = form.storedSandbox.functions?.publicEdge as { domain?: string } | undefined
@@ -79,6 +92,7 @@ export function SandboxProviderForm({ form, setForm, mode = "create" }: {
     </div>
   )
   return (
+    <ProblemField value={problem}>
     <div className="grid gap-4">
       <div className="grid gap-4 sm:grid-cols-2">
         <Field id="sb-name" label="Name" value={form.name} onChange={set("name")} placeholder="Sandboxes AZ1" />
@@ -102,7 +116,7 @@ export function SandboxProviderForm({ form, setForm, mode = "create" }: {
       <div className="grid gap-2">
         <Label htmlFor="sb-pve">Proxmox provider of the workers</Label>
         <Select value={form.proxmoxServiceId} onValueChange={set("proxmoxServiceId")}>
-          <SelectTrigger id="sb-pve"><SelectValue placeholder="Choose the provider whose sandbox pool holds the workers" /></SelectTrigger>
+          <SelectTrigger id="sb-pve" {...marked(problem, "sb-pve")}><SelectValue placeholder="Choose the provider whose sandbox pool holds the workers" /></SelectTrigger>
           <SelectContent>
             {proxmox.map((p) => (
               <SelectItem key={p.id} value={p.id}>{p.name ?? p.id}{p.config?.sandbox?.pool ? ` (pool ${p.config.sandbox.pool})` : " (no sandbox pool)"}</SelectItem>
@@ -113,11 +127,11 @@ export function SandboxProviderForm({ form, setForm, mode = "create" }: {
       </div>
       <Field id="sb-egress" label="Default egress cap (Mbps)" value={form.egressMbps} onChange={set("egressMbps")} hint="100 Mbps by default. Curated template egressMbps overrides inherit this unless set. Existing pods keep their cap." />
       <Label htmlFor="sb-abuse">Sustained CPU policy (JSON)</Label>
-      <Textarea id="sb-abuse" value={form.abuseJSON} onChange={(e) => set("abuseJSON")(e.target.value)} className="font-mono text-xs" />
+      <Textarea id="sb-abuse" {...marked(problem, "sb-abuse")} value={form.abuseJSON} onChange={(e) => set("abuseJSON")(e.target.value)} className="font-mono text-xs" />
       <p className="text-xs text-muted-foreground">Heuristic, not proof of mining. Alert by default; pause/kill opt-in requires envd off. Silent SDK exec activity cannot be proved, so E2B providers must use alert. Managed pause, resume, fork and auto-pause promises are currently held by backend admission, including native automatic pause. Use alert; existing retained copies are listed safely but cannot be resumed under this hold. Their source may still expire at its existing deadline. Named snapshot capture/export and ordinary create remain separate capabilities. Kill loses files. Legitimate unattended jobs can match. Configure notifyEmails and the mail gateway.</p>
       {automaticActionError(form) && <p role="alert" className="text-xs text-destructive">{automaticActionError(form)}</p>}
       <Label htmlFor="sb-rotation">Worker rotation (JSON, default off)</Label>
-      <Textarea id="sb-rotation" value={form.rotationJSON} onChange={(e) => set("rotationJSON")(e.target.value)} className="font-mono text-xs" />
+      <Textarea id="sb-rotation" {...marked(problem, "sb-rotation")} value={form.rotationJSON} onChange={(e) => set("rotationJSON")(e.target.value)} className="font-mono text-xs" />
       <Label htmlFor="sb-rotation-key">Separate management rotation kubeconfig</Label>
       <Textarea id="sb-rotation-key" value={form.rotationKubeconfig} onChange={(e) => set("rotationKubeconfig")(e.target.value)} placeholder="unchanged; exact named MD patch/read + Machine read only" autoComplete="off" />
       <p className="text-xs text-muted-foreground">Waits for an empty protected worker group; never evicts live sandboxes, snapshots or builds. System nodes excluded. GET /admin/service/:id/sandbox/rotation-plan is read-only.</p>
@@ -125,6 +139,7 @@ export function SandboxProviderForm({ form, setForm, mode = "create" }: {
         <Label htmlFor="sb-kubeconfig">Kubeconfig</Label>
         <Textarea
           id="sb-kubeconfig"
+          {...marked(problem, "sb-kubeconfig")}
           className="min-h-24 font-mono text-xs"
           value={form.kubeconfig}
           onChange={(e) => setForm({ ...form, kubeconfig: e.target.value })}
@@ -136,6 +151,7 @@ export function SandboxProviderForm({ form, setForm, mode = "create" }: {
         <Label htmlFor="sb-templates">Templates (one “name=image cpu memoryGiB description” line each)</Label>
         <Textarea
           id="sb-templates"
+          {...marked(problem, "sb-templates")}
           className="min-h-20 font-mono text-xs"
           value={form.templates}
           onChange={(e) => setForm({ ...form, templates: e.target.value })}
@@ -311,7 +327,7 @@ export function SandboxProviderForm({ form, setForm, mode = "create" }: {
                   </p>
                   <div className="grid gap-2">
                     <Label htmlFor="sb-fn-public-projects">Projects with public access</Label>
-                    <Textarea id="sb-fn-public-projects" className="font-mono" rows={3} value={form.fnPublicProjects} onChange={(e) => set("fnPublicProjects")(e.target.value)} />
+                    <Textarea id="sb-fn-public-projects" {...marked(problem, "sb-fn-public-projects")} className="font-mono" rows={3} value={form.fnPublicProjects} onChange={(e) => set("fnPublicProjects")(e.target.value)} />
                     <p className="text-xs text-muted-foreground">One project ID per line. There is no entry for every project.</p>
                   </div>
                 </>
@@ -324,6 +340,7 @@ export function SandboxProviderForm({ form, setForm, mode = "create" }: {
         </fieldset>
       ) : null}
     </div>
+    </ProblemField>
   )
 }
 
@@ -362,7 +379,7 @@ export function SandboxReleaseGates({ id }: { id: string }) {
   })
   return (
     <div className="grid gap-3">
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-muted-foreground">
           The provider goes live only while all three hold; each sandbox create checks them again (cached for a minute).
         </p>

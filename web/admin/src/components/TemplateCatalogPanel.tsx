@@ -17,7 +17,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Textarea } from "@/components/ui/textarea"
-import { ApiError, apiFetch } from "@/lib/api"
+import { ApiError, apiFetch, errTitle } from "@/lib/api"
 import { fmtDateTime, timeAgo } from "@/lib/format"
 import type { CatalogEntry, CatalogStatus } from "@/lib/useTemplateCatalog"
 
@@ -442,7 +442,7 @@ function CatalogUploadDialog({ onClose }: { onClose: () => void }) {
           <UploadFileInputs id="tu-upload-files" idPrefix="tu-upload" files={files} onFiles={(k, f) => { setLocal(null); setFiles((s) => ({ ...s, [k]: f })) }} />
           {(local ?? (run.error ? errText(run.error) : null)) && (
             <Alert variant="destructive">
-              <AlertTitle>The upload was not sent</AlertTitle>
+              <AlertTitle>{errTitle("The upload was not sent", local ? null : run.error)}</AlertTitle>
               <AlertDescription>{local ?? errText(run.error)}</AlertDescription>
             </Alert>
           )}

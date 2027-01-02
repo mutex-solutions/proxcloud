@@ -62,6 +62,13 @@ func TestFlavorNetworkSpeed(t *testing.T) {
 		call("PUT", item, base+`,"networkMbps":`+invalid+`}`, 400)
 	}
 	call("POST", catalog, base+`,"networkMbps":100,"deletedAt":"ignored"}`, 200)
+	// A second flavor with the slug is refused and changes nothing of the first.
+	if got := call("POST", catalog, `{"slug":"fast","vcpus":7,"ramMb":1024,"active":true}`, 409); !strings.Contains(got, "exists already") {
+		t.Fatal(got)
+	}
+	if f, err := flavors.Get(ctx, "fast"); err != nil || f == nil || f.VCPUs != 1 || f.NetworkMbps == nil || *f.NetworkMbps != 100 {
+		t.Fatal("a refused create changed the flavor", f, err)
+	}
 	for _, suffix := range []string{`}`, `,"networkMbps":null}`} {
 		if got := call("PUT", item, base+suffix, 200); !strings.Contains(got, `"networkMbps":100`) || strings.Contains(got, "deletedAt") {
 			t.Fatal(got)

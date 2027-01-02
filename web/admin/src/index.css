@@ -374,6 +374,10 @@
   html {
     @apply font-sans;
   }
+  /* A message can hold a host name, digest or task id that is longer than a phone is wide. */
+  [role="alert"] {
+    overflow-wrap: anywhere;
+  }
   h1, h2, h3 {
     font-family: var(--font-display);
     letter-spacing: var(--tracking-tight);

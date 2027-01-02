@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/go-chi/chi/v5"
 
@@ -157,6 +158,11 @@ func (h *Handler) grantAdminPermission(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(req.Sub)
 	if id == "" {
 		httpx.WriteError(w, httpx.BadRequest("sub is required: the e-mail address or the account ID of the operator"))
+		return
+	}
+	// Such a name fits no account, and somebody who is not in the list holds every permission.
+	if strings.ContainsFunc(id, func(c rune) bool { return unicode.IsSpace(c) || c == ',' || c == ';' }) {
+		httpx.WriteError(w, httpx.BadRequest("sub names one person: an e-mail address or an account ID, without spaces, commas or semicolons"))
 		return
 	}
 	if strings.Contains(id, "@") {

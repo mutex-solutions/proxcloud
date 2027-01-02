@@ -18,9 +18,11 @@ import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { apiFetch } from "@/lib/api"
+import { hasPermission, useAdminMe } from "@/lib/auth"
 import { fmtMbps } from "@/lib/format"
 import { useAdminList } from "@/lib/hooks"
 import { draftMbps, speedDraft } from "@/lib/network-speed"
+import { ErrorNote } from "@/pages/setup/common"
 
 type PVEFlavor = {
   id?: string
@@ -44,7 +46,9 @@ const empty: PVEFlavor = { slug: "", name: "", vcpus: 1, ramMb: 1024, diskGb: 10
 
 export default function PVEFlavorsPage() {
   const qc = useQueryClient()
-  const { data, isLoading } = useAdminList<PVEFlavor>(LIST_PATH)
+  const { data: me } = useAdminMe()
+  const canManage = hasPermission(me?.permissions, "admin:service:manage")
+  const { data, isLoading, error, isFetching, refetch } = useAdminList<PVEFlavor>(LIST_PATH)
   const items = (data?.data ?? []).slice().sort((a, b) => (a.orderNumber ?? 0) - (b.orderNumber ?? 0) || a.slug.localeCompare(b.slug))
 
   const [open, setOpen] = useState(false)
@@ -106,13 +110,13 @@ export default function PVEFlavorsPage() {
       <PageHeader
         title="Flavors (Proxmox)"
         description="The curated server sizes offered on Proxmox providers — Proxmox itself has no flavor concept."
-        actions={
-          <Button onClick={() => edit()}>Add flavor</Button>
-        }
+        actions={canManage ? <Button onClick={() => edit()}>Add flavor</Button> : null}
       />
       <Card>
-        <CardContent className="pt-6">
-          <Table>
+        <CardContent className="grid grid-cols-1 gap-4 pt-6">
+          <ErrorNote title="Could not read the flavors" error={error} />
+          {error ? <Button variant="outline" className="justify-self-start" disabled={isFetching} onClick={() => void refetch()}>Try again</Button> : null}
+          {error && !data ? null : <Table aria-label="Flavors">
             <TableHeader>
               <TableRow>
                 <TableHead>Slug</TableHead>
@@ -153,19 +157,24 @@ export default function PVEFlavorsPage() {
                     <TableCell>
                       <Badge variant={f.active ? "default" : "secondary"}>{f.active ? "Active" : "Hidden"}</Badge>
                     </TableCell>
-                    <TableCell className="text-right">
-                      <Button variant="ghost" size="sm" onClick={() => edit(f)}>Edit</Button>
-                      <Button variant="ghost" size="sm" className="text-destructive" onClick={() => setToDelete(f)}>Delete</Button>
+                    {/* In view also where the table is wider than the page. */}
+                    <TableCell className="sticky right-0 bg-card text-right">
+                      {canManage ? (
+                        <>
+                          <Button variant="ghost" size="sm" aria-label={`Edit ${f.slug}`} onClick={() => edit(f)}>Edit</Button>
+                          <Button variant="ghost" size="sm" aria-label={`Delete ${f.slug}`} className="text-destructive" onClick={() => setToDelete(f)}>Delete</Button>
+                        </>
+                      ) : null}
                     </TableCell>
                   </TableRow>
                 ))
               )}
             </TableBody>
-          </Table>
+          </Table>}
         </CardContent>
       </Card>
 
-      <Dialog open={open} onOpenChange={setOpen}>
+      <Dialog open={open} onOpenChange={(o) => !save.isPending && setOpen(o)}>
         <DialogContent className="max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{editing ? `Edit flavor ${form.slug}` : "Add flavor"}</DialogTitle>
@@ -232,7 +241,7 @@ export default function PVEFlavorsPage() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button variant="outline" disabled={save.isPending} onClick={() => setOpen(false)}>Cancel</Button>
             <Button onClick={() => save.mutate()} disabled={!form.slug.trim() || form.vcpus < 1 || form.ramMb < 128 || entered === undefined || save.isPending}>
               {save.isPending ? "Saving…" : "Save"}
             </Button>
@@ -240,7 +249,7 @@ export default function PVEFlavorsPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!toDelete} onOpenChange={(o) => !o && setToDelete(null)}>
+      <Dialog open={!!toDelete} onOpenChange={(o) => !o && !del.isPending && setToDelete(null)}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Delete flavor</DialogTitle>
@@ -249,7 +258,7 @@ export default function PVEFlavorsPage() {
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setToDelete(null)}>Cancel</Button>
+            <Button variant="outline" disabled={del.isPending} onClick={() => setToDelete(null)}>Cancel</Button>
             <Button variant="destructive" onClick={() => toDelete && del.mutate(toDelete.slug)} disabled={del.isPending}>
               {del.isPending ? "Deleting…" : "Delete"}
             </Button>

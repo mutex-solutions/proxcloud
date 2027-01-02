@@ -40,6 +40,16 @@ export class ApiError extends Error {
   }
 }
 
+// A change that got no answer: the connection broke after it was sent, so nobody here knows whether it was made.
+export class NoAnswerError extends Error {
+  constructor() {
+    super("The server did not answer, so this may have been done. Look at what is there now before you try again.")
+  }
+}
+
+// The title of a failed action: "Not saved" would be a guess when no answer came.
+export const errTitle = (title: string, e: unknown) => (e instanceof NoAnswerError ? "No answer" : title)
+
 let tokenProvider: () => string | undefined = () => undefined
 export function setTokenProvider(fn: () => string | undefined) {
   tokenProvider = fn
@@ -123,6 +133,15 @@ export async function apiFetch<T = unknown>(path: string, opts: ReqOpts = {}): P
 }
 
 export async function apiFetchEnvelope<T = unknown>(path: string, opts: ReqOpts = {}): Promise<Envelope<T>> {
+  try {
+    return await exchange<T>(path, opts)
+  } catch (e) {
+    const read = (opts.method ?? (opts.body !== undefined || opts.rawBody !== undefined || opts.form ? "POST" : "GET")) === "GET"
+    throw e instanceof TypeError && !read ? new NoAnswerError() : e // fetch throws a TypeError when the connection fails
+  }
+}
+
+async function exchange<T>(path: string, opts: ReqOpts): Promise<Envelope<T>> {
   if (mockHandler) return (await mockHandler(path, opts)) as Envelope<T>
   const headers: Record<string, string> = { ...(opts.headers ?? {}) }
   if (opts.cloud) {
