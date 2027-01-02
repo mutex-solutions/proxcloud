@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -629,8 +630,14 @@ func TestLBReplaceWaitsForAnApplianceOutOfSight(t *testing.T) {
 
 	// Out of sight only once the switch away from it has begun: the row no longer lists it, and remembers it.
 	s.f.vm.Lock()
+	var step atomic.Int32
 	s.f.before = func(r *http.Request) bool {
-		if strings.Contains(r.URL.Path, "/qemu/"+old+"/agent/") {
+		switch {
+		case step.Load() == 0 && strings.Contains(r.URL.Path, "/qemu/"+old+"/agent/"):
+			step.Store(1)
+		case step.Load() == 1 && strings.HasSuffix(r.URL.Path, "/qemu/"+old+"/status/current"): // the last look at it
+			step.Store(2)
+		case step.Load() == 2:
 			hide(old)
 		}
 		return true
@@ -650,7 +657,8 @@ func TestLBReplaceWaitsForAnApplianceOutOfSight(t *testing.T) {
 }
 
 // A replace whose portal stopped leaves its clone under the build name, with the balancer's tag. The delete takes it away
-// with the pair, and before the pair: while it cannot go, or while another replica builds, nothing is destroyed.
+// with the pair, and before the pair: while it cannot go, or while another replica builds, nothing is destroyed. The mark
+// that the replace left on the row holds nothing back.
 func TestLBDeleteTakesTheCloneOfAStoppedReplace(t *testing.T) {
 	ctx := context.Background()
 	s := newLBBuildSite(t, 3, "net-1")
@@ -664,6 +672,7 @@ func TestLBDeleteTakesTheCloneOfAStoppedReplace(t *testing.T) {
 	s.f.mu.Lock()
 	s.f.guests["303"] = &lbGuest{stopped: true}
 	s.f.mu.Unlock()
+	s.rewrite(func(lb *loadBalancer) { lb.Replacing = time.Now().UTC().Format(time.RFC3339) })
 	vnet := externalservice.PVEPublicNetwork{ID: "v1", CIDR: "10.0.0.0/24", Gateway: "10.0.0.1", Ranges: []string{"10.0.0.2-10.0.0.254"}}
 	if _, err := s.h.publicIPs.Allocate(ctx, "svc", "p1", "303", privateNIC, vnet); err != nil {
 		t.Fatal(err)
@@ -694,6 +703,18 @@ func TestLBDeleteTakesTheCloneOfAStoppedReplace(t *testing.T) {
 	end := s.building()
 	refused("a build of another replica", "is being built")
 	end()
+	name := ""
+	away := func(down string) { // some minutes after a host went down, Proxmox lists its VMs without a name
+		s.f.vm.Lock()
+		defer s.f.vm.Unlock()
+		for id, vm := range s.f.vms {
+			vm.node = map[bool]string{true: "n2", false: "n1"}[id == "303"]
+		}
+		s.f.down, name, s.f.vms["303"].cfg["name"] = down, s.f.vms["303"].cfg["name"], name
+	}
+	away("n2")
+	refused("a clone on a host that is down", "The host of an appliance of this load balancer is down")
+	away("")
 
 	if err := s.h.pveDeleteLoadBalancer(ctx, es, proj, s.personRow()); err != nil {
 		t.Fatalf("the delete: %v", err)
@@ -1164,6 +1185,20 @@ func TestLBApplianceOnAHostThatIsDown(t *testing.T) {
 	if !strings.Contains(lb.ReplaceFault, "the host of appliance "+away+" is down") || len(lb.Appliances) != 2 || len(s.f.built()) != 2 || s.f.clones != 2 {
 		t.Fatalf("the replace: fault %q, %+v, %d clones", lb.ReplaceFault, lb.Appliances, s.f.clones)
 	}
+	// Cut off a moment ago, and Proxmox still lists the host as online.
+	host("")
+	mute := func(id string) {
+		s.f.vm.Lock()
+		defer s.f.vm.Unlock()
+		s.f.mute = id
+	}
+	mute(away)
+	why := s.h.lbReplaceStep(ctx, nil, es, proj, s.ps, s.personRow().ExternalID, away)
+	if row, err := lbOfRow(s.personRow()); err != nil || !strings.Contains(why, "the host of appliance "+away+" does not answer") || len(row.Appliances) != 2 || len(s.f.built()) != 2 {
+		t.Fatalf("the replace of an appliance that does not answer: %q, %+v, %v", why, row, err)
+	}
+	mute("")
+	host("n2")
 	refused := func(what string) {
 		t.Helper()
 		var he *httpx.HTTPError
@@ -1183,8 +1218,8 @@ func TestLBApplianceOnAHostThatIsDown(t *testing.T) {
 	}
 }
 
-// An address that a cluster's Service gave up goes back to the pool only when no appliance can hold it: not while one that
-// the row does not name any more is on a host that is down.
+// An address that a cluster's Service gave up goes back to the pool only when no appliance can hold it: not while there is one
+// that the row does not name any more, on a host that is down or on one that is back.
 func TestLBClusterKeepsAnAddressWhileAnApplianceIsOutOfReach(t *testing.T) {
 	ctx := context.Background()
 	s := newLBBuildSite(t, 4, "net-1")
@@ -1214,14 +1249,52 @@ func TestLBClusterKeepsAnAddressWhileAnApplianceIsOutOfReach(t *testing.T) {
 		}
 		return slices.ContainsFunc(ips, func(ip PublicIP) bool { return ip.IP == vip })
 	}
-	s.until("the Service is gone and the pair whole", []string{"b"}, whole)
-	s.quiet()
-	s.put("b")
-	s.quiet()
-	if got := s.row(); !held() || !slices.Equal(got.Cluster.Releasing, []string{vip}) {
-		t.Fatalf("%s given back %v with appliance %s out of reach, waiting %v", vip, !held(), away, got.Cluster.Releasing)
+	pass := func() { // a put starts its pass in the background
+		t.Helper()
+		s.quiet()
+		s.h.lbClusterConverge(ctx, "c1", true)
+		s.quiet()
 	}
+	s.until("the Service is gone and the pair whole", []string{"b"}, whole)
+	pass()
+	kept := func(what string) {
+		t.Helper()
+		if got := s.row(); !held() || !slices.Equal(got.Cluster.Releasing, []string{vip}) || s.f.built()[away].cfg == nil {
+			t.Fatalf("%s: %s given back %v, waiting %v, VMs %+v", what, vip, !held(), got.Cluster.Releasing, s.f.built())
+		}
+	}
+	kept("the host is down")
+	if got := s.row(); got.Status != lbStatusActive || strings.Count(got.StatusMessage, "VM "+away+", which this load balancer no longer uses, is on a host that is down") != 1 {
+		t.Fatalf("the row while the host is down: %s %q", got.Status, got.StatusMessage)
+	}
+	refuse := func(deletes int) {
+		s.f.vm.Lock()
+		defer s.f.vm.Unlock()
+		s.f.keep = deletes
+	}
+	refuse(1 << 20)
 	host("")
+	for range 2 {
+		pass()
+		kept("the host is back, and the appliance cannot be removed")
+	}
+	// The pair lost its other appliance, and the last build failed just now: no build and no sweep comes to remove it.
+	gone := s.row().Appliances[1].ServerID
+	if _, err := s.h.lbEdit(ctx, es, s.ext, func(lb *loadBalancer) {
+		lbTakeOut(lb, gone)
+		lb.Cluster.BuildFailedAt = time.Now().UTC().Format(time.RFC3339)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.f.vm.Lock()
+	delete(s.f.vms, gone)
+	s.f.vm.Unlock()
+	refuse(0)
+	for range 2 {
+		pass()
+		kept("the host is back, and no build comes")
+	}
+	s.aged()
 	s.until("the host is back", []string{"b"}, func([]lbgw.ServiceStatus) bool { return len(s.row().Cluster.Releasing) == 0 })
 	if held() {
 		t.Fatalf("%s is still held", vip)

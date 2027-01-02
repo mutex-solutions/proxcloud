@@ -355,8 +355,7 @@ func TestLBPairApplyOrderAndStatus(t *testing.T) {
 		t.Fatalf("split: %s %q, writes %v", status, got.StatusMessage, f.log[writes:])
 	}
 
-	// A replace is refused while one runs, and so is a delete, which would leave the VM being built to nobody; a
-	// mark from a portal that died long ago holds nothing.
+	// A replace is refused while one runs, and so is a delete, which would leave the VM being built to nobody.
 	got.Replacing = time.Now().UTC().Format(time.RFC3339)
 	if err := h.lbSave(ctx, saved, got); err != nil {
 		t.Fatal(err)
@@ -364,9 +363,14 @@ func TestLBPairApplyOrderAndStatus(t *testing.T) {
 	if herr := h.pveLBReplace(ctx, nil, es, proj, saved); herr == nil || herr.Status != http.StatusConflict || !strings.Contains(herr.Msg, "already being replaced") {
 		t.Fatalf("second replace: %v", herr)
 	}
-	if err := h.pveDeleteLoadBalancer(ctx, es, proj, saved); err == nil || !strings.Contains(err.Error(), "being replaced") {
+	_, built, held, err := h.lbBuildLock(ctx, "lb-abc") // as the replace does
+	if err != nil || !held {
+		t.Fatal(held, err)
+	}
+	if err := h.pveDeleteLoadBalancer(ctx, es, proj, saved); err == nil || !strings.Contains(err.Error(), "is being built") {
 		t.Fatalf("delete during a replace: %v", err)
 	}
+	built()
 	// A single appliance has nothing to replace.
 	single := &cloud.CloudResource{ExternalID: "lb-def", ServiceID: "svc", ProjectID: "p1", Type: cloud.TypeLoadBalancer}
 	if err := setLBRow(single, &loadBalancer{ID: "def", Name: "one", Status: lbStatusActive, ServerID: "401"}); err != nil {

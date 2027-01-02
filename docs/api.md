@@ -2670,12 +2670,12 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
 - **`REPLACE_APPLIANCES`** (a pair only; `409` on a single VM, while it is still being created, or while a replace
   runs): answers the row with `replacing` set and rebuilds the appliances one at a time: one that is not up first, the
   one that holds the address last, and only while the other one is up to take the address. A delete answers `409` while
-  it runs. Refused while the project is suspended, like any change, and refused with the reason, before anything is
+  it runs, and works at once when the portal stopped in the middle of it. Refused while the project is suspended, like any change, and refused with the reason, before anything is
   destroyed, when a new appliance could not be built: the flavor is not active, or the image or the public network is
   not available. Also `409`, with nothing changed, while the platform cannot see the VM of an appliance and its number is
   still in use ([vm-inventory-safety.md](vm-inventory-safety.md#a-vm-the-portal-cannot-see)). An appliance whose host is
-  down is not replaced, because it may still run there: the replace stops with that in `replaceFault`. A delete then
-  answers `409` and destroys nothing. `replacing` goes when the replace ends, or at the next check of the load balancer after the portal
+  down or does not answer is not replaced, because it may still run there: the replace stops with that in `replaceFault`. While the
+  host is down, a delete answers `409` and destroys nothing. `replacing` goes when the replace ends, or at the next check of the load balancer after the portal
   stopped in the middle of it. `replaceFault` then says why a replace stopped early, until the next one starts.
 - **`GET_HEALTH`** answers `result` (each member's state as HAProxy sees it, and for a UDP pool as the kernel's
   IPVS table holds it: `UP` in the table, `DOWN` taken out by its check; for a pair, the appliance holding the

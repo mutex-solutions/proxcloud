@@ -636,7 +636,7 @@ func lbMemberVM(vm pve.ClusterResource, listed bool, pool, serverID, applianceID
 		return "", false
 	}
 	cur := pve.CreatedStamp(vm.Tags)
-	if vm.NodeDown { // a dead node's row has no tags left: not gone, and not to be judged
+	if vm.NodeDown { // all that its row says is that the VM exists: not gone, and not to be judged
 		cur = stamp
 	}
 	return cur, stamp == "" || cur == stamp
@@ -1343,9 +1343,6 @@ func (h *Handler) pveDeleteLoadBalancer(ctx context.Context, es *externalservice
 	if lb.Status == lbStatusBuild && (lb.ServerID == "" || (lb.HA && len(lb.Appliances) < 2)) && !lbStuck(cr) {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "This load balancer is still being created. Try again when it has its VM")
 	}
-	if lb.HA && lbReplacing(lb, time.Now().UTC()) {
-		return httpx.NewError(http.StatusConflict, http.StatusConflict, "The appliances of this load balancer are being replaced. Try again when that is done")
-	}
 	if h.pveFor == nil {
 		return fmt.Errorf("proxmox service not configured")
 	}
@@ -1376,7 +1373,8 @@ func (h *Handler) pveDeleteLoadBalancer(ctx context.Context, es *externalservice
 }
 
 // lbDestroyIdle is lbDestroy for a balancer nothing is being built for. The VM of a build at work, a replace's too, has
-// no tag yet: it would be missed, and the quota it holds given back while it is being made. The caller holds lbLock.
+// no tag yet: it would be missed, and the quota it holds given back while it is being made. The lock says whether one is at
+// work, and not the row's mark of a replace, which a portal that stopped leaves behind. The caller holds lbLock.
 func (h *Handler) lbDestroyIdle(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, externalID string, lb *loadBalancer) error {
 	work, built, ok, err := h.lbBuildLock(ctx, externalID)
 	if err != nil {
