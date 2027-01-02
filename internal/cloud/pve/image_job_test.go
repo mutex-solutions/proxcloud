@@ -341,3 +341,27 @@ func TestImageLeavesReplacementAlone(t *testing.T) {
 		})
 	}
 }
+
+// A clone that did not get its source or its storage ends the run, not the image: the job comes again and clones once.
+func TestImageCloneWaitsForABusySource(t *testing.T) {
+	for _, exit := range []string{
+		"can't lock file '/var/lock/qemu-server/lock-200.conf' - got timeout",
+		"VM is locked (backup)",
+		"clone failed: cfs-lock 'storage-nas' error: got lock request timeout",
+	} {
+		t.Run(exit, func(t *testing.T) {
+			f := newLeftSite()
+			f.busy = []string{exit}
+			s, st := f.imageJob(t)
+			resume := func() error {
+				return s.ResumeImage(t.Context(), "p1", &st, nil, func(context.Context) error { return nil })
+			}
+			if err := resume(); !errors.Is(err, ErrBuildBusy) || errors.Is(err, ErrImageCloneFailed) || st.VMID != 0 {
+				t.Fatalf("busy: %v, journal %+v; want another run", err, st)
+			}
+			if err := resume(); err != nil || len(f.clones) != 2 || f.vms[118] != "golden" || len(f.deletes) != 0 {
+				t.Fatalf("next run: %v, clones %v, VMs %v", err, f.clones, f.vms[118])
+			}
+		})
+	}
+}

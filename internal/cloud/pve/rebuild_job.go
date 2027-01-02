@@ -47,7 +47,9 @@ type RebuildState struct {
 	// LeftVolumes counts the donor clones that ended on a left volume (PassOver).
 	LeftVolumes int
 	// Starts counts the starts sent again, of the new disk and then, from 0, of the old one.
-	Starts                                 int
+	Starts int
+	// StartRefused: the last start got no task from a busy node (errNoStartTask). It is sent again when the server is off.
+	StartRefused                           bool
 	WasOn, Pending, OldRemoved, NewRemoved bool
 	Step, Fault                            string
 	Task                                   UPID
@@ -286,6 +288,17 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 			}
 		}
 	}
+	// refused: the step did not get its VM or the image, or a resize its storage, and did nothing. It is sent again, after
+	// another look at the VM: a resize names the whole size.
+	refused := func(err error) bool {
+		return err != nil && (vmLocked(err) || st.Step == "resize" && StorageBusy(err))
+	}
+	if taskErr != nil && refused(taskErr) {
+		if st.Step == "clone" {
+			st.DonorID = 0 // that number is not this job's
+		}
+		return errors.Join(ErrRebuildUnsettled, next(st.Step))
+	}
 	taskFailed := taskErr != nil
 	// A stop observed before the intent checkpoint can already be stale when
 	// it commits. Fence each disk/seed write (including replays) after it. If
@@ -331,6 +344,9 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 			return "", err
 		}
 		up, err := send()
+		if st.Step != "clone" && (refused(err) || notSent(err)) { // it never began: no task, no wait, is behind this error
+			return "", errors.Join(ErrRebuildUnsettled, err, next(st.Step))
+		}
 		if err != nil {
 			return "", err
 		} // ambiguous until the next live observation
@@ -521,7 +537,8 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 		return req.CanStart(ctx)
 	}
 	start := func() error {
-		return submit(func() (UPID, error) {
+		st.StartRefused = false
+		err := submit(func() (UPID, error) {
 			// CanStart and the intent checkpoint can both yield to another writer.
 			live, err := s.C.GetVMConfigCurrent(ctx, st.Node, st.VMID)
 			if err != nil {
@@ -533,6 +550,12 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 			}
 			return s.C.StartVM(ctx, st.Node, st.VMID)
 		})
+		if errors.Is(err, errNoStartTask) {
+			// The intent stays: a task may run all the same, and the next look at the server tells.
+			st.StartRefused = true
+			return errors.Join(ErrRebuildUnsettled, err, save(ctx))
+		}
+		return err
 	}
 	stop := func() error {
 		err := submit(func() (UPID, error) { return s.C.StopVM(ctx, st.Node, st.VMID) })
@@ -611,11 +634,11 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 		}
 		if st.Pending {
 			if taskErr != nil {
-				// As cloneRetry: another number when this one was taken, or a volume stands under it.
-				if vmidTaken(taskErr, st.DonorID) {
+				// As cloneRetry: another number when this one was taken, the storage was busy, or a volume stands under it.
+				o := CloneOpts{NewID: st.DonorID, Name: st.DonorName, Storage: storage}
+				if vmidTaken(taskErr, st.DonorID) || s.gaveWay(ctx, st.DonorID, o, taskErr) {
 					return cloneAgain()
 				}
-				o := CloneOpts{NewID: st.DonorID, Name: st.DonorName, Storage: storage}
 				if s.C.PassOver(ctx, req.TemplateNode, req.TemplateVMID, o, taskErr) == nil && st.LeftVolumes < MaxLeftVolumes {
 					st.LeftVolumes++
 					return cloneAgain()
@@ -677,7 +700,7 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 		}
 		var ae *APIError
 		if up == "" && errors.As(err, &ae) {
-			if cloneRefused(ae) || vmidCreateRefused(ae, upID) {
+			if cloneRefused(ae) || notSent(ae) || vmidCreateRefused(ae, upID) {
 				return cloneAgain()
 			}
 			// This exact PVE refusal is from the check before it forks the clone task.
@@ -824,13 +847,16 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 				return next("remove-old")
 			}
 			if st.Pending {
-				if !taskFailed && HasTag(cfg.Str("tags"), tagProtected) && st.Starts < maxRebuildStarts {
+				if !taskFailed && (st.StartRefused || HasTag(cfg.Str("tags"), tagProtected)) && st.Starts < maxRebuildStarts {
 					if ok, err := canStart(); err != nil {
 						return err
 					} else if !ok {
 						return rollback("The project no longer allows the server to start")
 					}
 					st.Starts++
+					if st.StartRefused { // it is off, and no task of it runs
+						return start()
+					}
 					return s.retryRebuildStep(st, next, start)
 				}
 				return failed("The server did not start with the new boot disk")

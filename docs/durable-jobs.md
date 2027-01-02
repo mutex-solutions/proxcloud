@@ -196,7 +196,9 @@ fenced for the operator, and the rebuild goes back to the old disk.
 A start that has no effect does not keep a rebuild pending. A failed start task of the new disk brings the old disk
 back. A failed start task of the old disk ends the rebuild: the new disk is removed, the server is unlocked, and its
 fault says that it did not start. Where Proxmox refuses the start of the old disk, or takes the start of a protected
-server without running it, the worker sends the start again for about five minutes first (`State.Starts`). One case still
+server without running it, the worker sends the start again for about five minutes first (`State.Starts`). It does the
+same, up to 30 times, for either disk when a busy node began no task for the start (`State.StartRefused`), and looks
+each time whether the server runs by now. One case still
 waits for the operator: a server that Proxmox HA has put in its error state holds the way back (`rebuild_ha_stop`, below).
 
 **If a rebuild stays pending:**

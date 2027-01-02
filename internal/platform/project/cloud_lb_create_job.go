@@ -326,9 +326,9 @@ func (h *Handler) buildTenantLBSlot(ctx context.Context, jobs *durablejobs.Store
 			})
 			return a.Private, err
 		}
-		ap.beforeBoot = func(ctx context.Context, ps *pve.Service, node string, vmid int) error {
+		ap.beforeBoot = func(ctx context.Context, ps *pve.Service, node string, vmid int, uuid string) error {
 			if lb.HA {
-				return h.lbPlugPairPublic(ctx, ps, es, proj, pn, lb, &lbAppliance{}, node, vmid)
+				return h.lbPlugPairPublic(ctx, ps, es, proj, pn, lb, &lbAppliance{}, node, vmid, uuid)
 			}
 			nic, err := lbPublicNIC(ctx, ps, proj.ID, pn, node, vmid)
 			if err != nil {
@@ -336,7 +336,7 @@ func (h *Handler) buildTenantLBSlot(ctx context.Context, jobs *durablejobs.Store
 			}
 			view := *lb
 			view.PrivateIP, view.PrivatePrefix = a.Private.IP, a.Private.Prefix
-			return lbConfigurePublic(ctx, ps, pn, &view, node, vmid, a.Public, nic)
+			return lbConfigurePublic(ctx, ps, pn, &view, node, vmid, uuid, a.Public, nic)
 		}
 		if cr, err = h.pveRunPlan(ctx, ps, es, proj, plan, ap); err != nil {
 			return err

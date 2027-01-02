@@ -1044,7 +1044,8 @@ location. It does not replace the stored public key. To introduce a replacement,
 | `FREE` | No retained record for this caller and project. Only within the original 24-hour window, on a fully upgraded site and with the same principal, can a client retry the same bytes, key and service. Never retry with a fresh key on that basis. |
 
 An unfinished or explicitly uncertain record has no automatic expiry. Validation before dispatch and a known
-first-write firewall lock refusal release the key. So does a sandbox that the cluster refused to create, for example
+first-write firewall lock refusal release the key. So does a Proxmox volume whose server or storage stayed locked by
+other operations (`409`): nothing was made. So does a sandbox that the cluster refused to create, for example
 over its quota, unless the create had to write the project's image pull credential first. So does every refusal of a database or Kubernetes cluster create
 before its first write, for example a restore while the backup store does not answer, or a cluster that no machine has
 room for: repeat the request with the same key. A provider's `Retry-After` alone does not release it. Provider

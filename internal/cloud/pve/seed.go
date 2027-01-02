@@ -16,6 +16,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -435,7 +436,15 @@ func (s *Service) AttachSeedISO(ctx context.Context, node string, vmid int, stor
 	err := s.SeedArtifacts.Locked(ctx, s.ServiceID, func(ctx context.Context) error {
 		a := artifact[0]
 		a.ServiceID, a.Node, a.ServerID = s.ServiceID, node, strconv.Itoa(vmid)
-		prepared, err := s.SeedArtifacts.Prepare(ctx, s.C, a, storage)
+		files, err := json.Marshal(seed.Files())
+		if err != nil {
+			return err
+		}
+		a.Content = fmt.Sprintf("%x", sha256.Sum256(files))
+		prepared, err := s.SeedArtifacts.unattached(ctx, a, storage)
+		if err == nil && prepared == nil {
+			prepared, err = s.SeedArtifacts.Prepare(ctx, s.C, a, storage)
+		}
 		if err != nil {
 			return err
 		}
@@ -451,8 +460,8 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 		return err
 	}
 	// The VM's config, and the slot for the CD: that of its cloud-init drive, else a free one. Both are asked again once the
-	// CD is uploaded: another server can have taken the number by then, or a disk the slot. No write to that VM was asked
-	// for, so the outcome is known: the artifact does not keep a later seed of the number waiting for an operator.
+	// CD is uploaded: another server can have taken the number by then, or a disk the slot. No write is under way at either
+	// time, so the outcome is known: the artifact does not keep a later seed of the number waiting for an operator.
 	// freed is the slot a dropped cloud-init drive left, which can be one freeSeedSlot does not offer (scsi1).
 	current := func(freed string) (cfg VMConfig, slot string, err error) {
 		if cfg, err = s.VMConfigOf(ctx, node, vmid, artifact.VMUUID); err == nil {
@@ -463,7 +472,7 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 				err = errNoSeedSlot
 			}
 		}
-		if errors.Is(err, ErrOtherVM) || errors.Is(err, errNoSeedSlot) {
+		if err != nil {
 			err = errors.Join(err, s.SeedArtifacts.mutation(ctx, artifact, false))
 		}
 		return cfg, slot, err
@@ -474,25 +483,27 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 	}
 	artifact.VMUUID = vmConfigUUID(cfg)
 	_, name, _, _, _ := ownedSeedVolume(artifact.Volume)
-	if err := s.SeedArtifacts.mutation(ctx, artifact, true); err != nil {
-		return err
-	}
-	up, err := s.C.UploadISO(ctx, node, storage, name, iso)
-	if err != nil {
-		if seedRefused(err) {
-			err = errors.Join(err, s.SeedArtifacts.mutation(ctx, artifact, false))
+	if artifact.State != "uploaded" && artifact.ISOSize == 0 { // else an earlier try brought it up
+		if err := s.SeedArtifacts.mutation(ctx, artifact, true); err != nil {
+			return err
 		}
-		return fmt.Errorf("pve seed: upload: %w", err)
-	}
-	err = s.SeedArtifacts.uploadStarted(ctx, artifact, up)
-	if err == nil {
-		err = s.C.WaitTask(ctx, up)
-	}
-	if err != nil {
-		return fmt.Errorf("pve seed: upload: %w", err)
-	}
-	if err := s.SeedArtifacts.uploaded(ctx, s.C, artifact, storage, iso); err != nil {
-		return err
+		up, err := s.C.UploadISO(ctx, node, storage, name, iso)
+		if err != nil {
+			if seedRefused(err) || notSent(err) {
+				err = errors.Join(err, s.SeedArtifacts.mutation(ctx, artifact, false))
+			}
+			return fmt.Errorf("pve seed: upload: %w", err)
+		}
+		err = s.SeedArtifacts.uploadStarted(ctx, artifact, up)
+		if err == nil {
+			err = s.C.WaitTask(ctx, up)
+		}
+		if err != nil {
+			return fmt.Errorf("pve seed: upload: %w", err)
+		}
+		if err := s.SeedArtifacts.uploaded(ctx, s.C, artifact, storage, iso); err != nil {
+			return err
+		}
 	}
 	cfg, slot, err := current("")
 	if err != nil {
@@ -504,7 +515,7 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 			return err
 		}
 		up, err := s.C.SetVMConfig(ctx, node, vmid, params, del...)
-		if seedRefused(err) {
+		if seedRefused(err) || vmLocked(err) || notSent(err) { // nothing was written
 			return errors.Join(err, s.SeedArtifacts.mutation(ctx, artifact, false))
 		}
 		if err == nil {
@@ -515,6 +526,9 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 		}
 		if err == nil {
 			err = s.C.WaitTask(ctx, up)
+		}
+		if vmLocked(err) { // its task ended, and wrote nothing. A wait that failed says neither (EndSeedWrites).
+			err = errors.Join(err, s.SeedArtifacts.mutation(ctx, artifact, false))
 		}
 		return err
 	}
@@ -532,7 +546,10 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 		return fmt.Errorf("pve seed: attach: %w", err)
 	}
 	cfg, err = s.C.GetVMConfig(ctx, node, vmid)
-	if err != nil || !seedMentions(map[string]any(cfg), name) {
+	if err != nil {
+		return fmt.Errorf("pve seed: read the attached CD back: %w", err)
+	}
+	if !seedMentions(map[string]any(cfg), name) {
 		return fmt.Errorf("pve seed: attached CD could not be verified")
 	}
 	// A rebuild or NIC change starts from the old CD, not a create's UUID.
@@ -540,8 +557,36 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 	if err := s.SeedArtifacts.Attached(ctx, artifact); err != nil {
 		return err
 	}
-	if old != "" {
+	if old != "" && old != artifact.Volume {
 		s.dropUnattachedSeed(ctx, node, old)
+	}
+	return nil
+}
+
+// EndSeedWrites looks once at the tasks that an earlier try of a seed lost sight of. While one runs or cannot be seen, the
+// journal keeps its write as it is and the answer is ErrSeedOperationPending: no wait here, since the caller holds the lock
+// of all the provider's seeds. What an ended one did is read from the VM's config by the next write.
+func (s *Service) EndSeedWrites(ctx context.Context, seedID string) error {
+	rows, err := s.SeedArtifacts.ForSeed(ctx, s.ServiceID, seedID)
+	if err != nil {
+		return err
+	}
+	for i := range rows {
+		a := &rows[i]
+		task := cmp.Or(a.ConfigTask, a.UploadTask)
+		if !a.MutationPending || task == "" {
+			continue
+		}
+		st, err := s.C.TaskStatus(ctx, task)
+		if err != nil && !transientPoll(ctx, err) {
+			return err
+		}
+		if err != nil || st.Status != "stopped" || st.ExitStatus == "" {
+			return ErrSeedOperationPending
+		}
+		if err := s.SeedArtifacts.mutation(ctx, a, false); err != nil {
+			return err
+		}
 	}
 	return nil
 }

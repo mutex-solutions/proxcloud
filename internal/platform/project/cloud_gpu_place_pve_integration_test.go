@@ -53,6 +53,7 @@ type gpuFake struct {
 	clones                      int      // how many were asked for
 	rebuildDonor                string
 	built                       bool   // the last clone is a create's server, not a rebuild's donor
+	name                        string // of the last clone
 	refuse                      string // the path that answers an error
 }
 
@@ -115,6 +116,7 @@ func (f *gpuFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/nodes/pve1/qemu/9000/clone":
 		f.clones++
 		name := r.FormValue("name")
+		f.name = name
 		if f.built = !strings.HasPrefix(name, "pc-img-build-rjob-"); !f.built {
 			f.rebuildDonor = name
 		}
@@ -209,6 +211,9 @@ func (f *gpuFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if id == 9000 {
 			cfg["template"] = 1
+		}
+		if id == 200 {
+			cfg["name"] = f.name
 		}
 		if v := f.vms[id]; v == cutDown {
 			cfg = map[string]any{"memory": "128"}

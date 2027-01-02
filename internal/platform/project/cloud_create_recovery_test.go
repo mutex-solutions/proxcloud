@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -67,6 +69,26 @@ func TestCreateRecoverySettlement(t *testing.T) {
 	markCreateDispatch(context.WithoutCancel(ctx), "svc", cloud.TypeDatabaseCluster, "pc-d-12345678")
 	if set := settleCreate("p", 500, nil, a, now); set["externalId"] != "pc-d-12345678" || set["state"] != "UNCERTAIN" {
 		t.Fatal(set)
+	}
+}
+
+// A disk that a busy storage or VM kept from being made frees the key, and the answer is "try again", not a broken backend.
+func TestBusyVolumeCreateFreesItsKey(t *testing.T) {
+	storage := &pve.TaskFailedError{ExitStatus: "cfs-lock 'storage-nas' error: got lock request timeout"}
+	if he := pveVolumeErr(fmt.Errorf("%w: %w", pve.ErrVolumeNotMade, storage)); he.Status != http.StatusConflict || !strings.Contains(he.Msg, "storage is busy") {
+		t.Errorf("answer %d %q", he.Status, he.Msg)
+	}
+	for _, tc := range []struct {
+		err  error
+		free bool
+	}{{fmt.Errorf("%w: %w", pve.ErrVolumeNotMade, storage), true}, {storage, false}} {
+		a := &createAttempt{}
+		ctx := context.WithValue(t.Context(), createAttemptKey{}, a)
+		markCreateDispatch(ctx, "svc", cloud.TypeVolume, "")
+		volumeCreateRefusal(ctx, tc.err)
+		if free := settleCreate("p", 409, nil, a, time.Now()) == nil; free != tc.free {
+			t.Errorf("%v: key free %v, want %v", tc.err, free, tc.free)
+		}
 	}
 }
 

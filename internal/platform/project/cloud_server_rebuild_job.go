@@ -576,6 +576,9 @@ func (h *Handler) reseedRebuild(ctx context.Context, ps *pve.Service, es *extern
 			if unknown, uerr := repo.ServerMutationUnknown(ctx, es.ID, b.ExternalID, b.State.UUID); unknown || uerr != nil {
 				return errors.Join(err, uerr) // the next run looks at how that write ended
 			}
+			if pve.Busy(err) || pve.IsNodeUnreachable(err) { // nothing was written: the next run writes it
+				return errors.Join(pve.ErrRebuildUnsettled, err)
+			}
 			return gaveUp(ctx, err)
 		}
 		return nil

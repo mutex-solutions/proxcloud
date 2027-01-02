@@ -207,24 +207,30 @@ const lbCreatePath = "/api2/json/nodes/pve1/qemu/500"
 func lbCreateCluster(t *testing.T, del, resources, nextid func(http.ResponseWriter, *http.Request)) *Service {
 	t.Helper()
 	task := say(`{"data":"UPID:pve1:0:0:0:qm:500:u:"}`)
+	name := ""
 	_, c := fakePVE(t, fakeRoutes{
-		"GET /api2/json/cluster/nextid":                                    nextid,
-		"POST /api2/json/nodes/pve1/qemu/9000/clone":                       task,
+		"GET /api2/json/cluster/nextid": nextid,
+		"POST /api2/json/nodes/pve1/qemu/9000/clone": func(w http.ResponseWriter, r *http.Request) {
+			name = r.FormValue("name")
+			task(w, r)
+		},
 		"GET /api2/json/nodes/pve1/tasks/UPID:pve1:0:0:0:qm:500:u:/status": say(`{"data":{"status":"stopped","exitstatus":"OK"}}`),
-		"GET " + lbCreatePath + "/config":                                  say(`{"data":{"scsi0":"local-zfs:vm-500-disk-0,size=10G","smbios1":"uuid=ours"}}`),
-		"POST " + lbCreatePath + "/config":                                 task,
-		"PUT " + lbCreatePath + "/config":                                  task,
-		"PUT " + lbCreatePath + "/resize":                                  task,
-		"GET " + lbCreatePath + "/firewall/rules":                          say(`{"data":[]}`),
-		"PUT " + lbCreatePath + "/firewall/options":                        say(`{"data":null}`),
-		"GET /api2/json/cluster/sdn/vnets":                                 say(`{"data":[]}`),
-		"GET /api2/json/cluster/sdn/zones":                                 say(`{"data":[]}`),
-		"GET " + lbCreatePath + "/firewall/ipset":                          say(`{"data":[]}`),
-		"POST " + lbCreatePath + "/status/start":                           task,
-		"POST " + lbCreatePath + "/status/stop":                            task,
-		"GET " + lbCreatePath + "/status/current":                          refuse,
-		"DELETE " + lbCreatePath:                                           del,
-		"GET /api2/json/cluster/resources":                                 resources,
+		"GET " + lbCreatePath + "/config": func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprintf(w, `{"data":{"name":%q,"scsi0":"local-zfs:vm-500-disk-0,size=10G","smbios1":"uuid=ours"}}`, name)
+		},
+		"POST " + lbCreatePath + "/config":          task,
+		"PUT " + lbCreatePath + "/config":           task,
+		"PUT " + lbCreatePath + "/resize":           task,
+		"GET " + lbCreatePath + "/firewall/rules":   say(`{"data":[]}`),
+		"PUT " + lbCreatePath + "/firewall/options": say(`{"data":null}`),
+		"GET /api2/json/cluster/sdn/vnets":          say(`{"data":[]}`),
+		"GET /api2/json/cluster/sdn/zones":          say(`{"data":[]}`),
+		"GET " + lbCreatePath + "/firewall/ipset":   say(`{"data":[]}`),
+		"POST " + lbCreatePath + "/status/start":    task,
+		"POST " + lbCreatePath + "/status/stop":     task,
+		"GET " + lbCreatePath + "/status/current":   refuse,
+		"DELETE " + lbCreatePath:                    del,
+		"GET /api2/json/cluster/resources":          resources,
 	})
 	return &Service{C: c, PoolPrefix: "tp-"}
 }

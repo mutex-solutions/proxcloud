@@ -108,20 +108,58 @@ func (s *Service) addVolume(ctx context.Context, projectID, serverExtID string, 
 		return "", conflictf("Server %s has no free disk slot", serverExtID)
 	}
 	params := map[string]string{slot: fmt.Sprintf("%s:%d", storage, sizeGiB)}
-	if allocated == nil || s.HolderOperations == nil {
-		return slot, s.holderConfig(ctx, projectID, vm, params)
+	had := holderVMIdentity{VMID: vm.VMID, Disks: diskIdentity(cfg)}
+	allocate := func() error {
+		if allocated == nil || s.HolderOperations == nil {
+			return s.holderConfig(ctx, projectID, vm, params)
+		}
+		p, err := s.holderProofFor(ctx, projectID, "config", vm)
+		if err != nil {
+			return err
+		}
+		if p.Source.Disks[slot] != "" {
+			return conflictf("The volume slot changed before allocation")
+		}
+		p.Params, p.allocated = params, allocated
+		return s.holderTask(ctx, p, s.HolderBudgets.defaults().Config, func(q context.Context) (UPID, error) {
+			return s.C.SetVMConfig(q, vm.Node, vm.VMID, params)
+		})
 	}
-	p, err := s.holderProofFor(ctx, projectID, "config", vm)
-	if err != nil {
-		return "", err
-	}
-	if p.Source.Disks[slot] != "" {
-		return "", conflictf("The volume slot changed before allocation")
-	}
-	p.Params, p.allocated = params, allocated
-	return slot, s.holderTask(ctx, p, s.HolderBudgets.defaults().Config, func(q context.Context) (UPID, error) {
-		return s.C.SetVMConfig(q, vm.Node, vm.VMID, params)
+	err = volumeWrite(ctx, func() error {
+		err := allocate()
+		if !vmLocked(err) && !StorageBusy(err) {
+			return err
+		}
+		// A task can end on a lock after it made the disk. Only a server without a new one is asked again.
+		now, rerr := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
+		if rerr != nil {
+			return fmt.Errorf("pve: a volume create ended on a lock, and its server cannot be read: %w", rerr)
+		}
+		for _, d := range ParseDisks(now) {
+			if newDiskOf(had, storage, d.VolID) {
+				return notTaken(holderProof{Params: params})
+			}
+		}
+		return err
 	})
+	if vmLocked(err) || StorageBusy(err) {
+		err = fmt.Errorf("%w: %w", ErrVolumeNotMade, err)
+	}
+	return slot, err
+}
+
+// ErrVolumeNotMade: the VM or the storage of a new volume stayed busy, and nothing was allocated.
+var ErrVolumeNotMade = errors.New("pve: the volume was not made")
+
+// volumeWrite repeats a write of a volume that Proxmox refused for a lock of the VM or of the storage: as often as a snapshot
+// delete does, since a request waits for it. A lock that write answers has to mean that nothing was made.
+func volumeWrite(ctx context.Context, write func() error) error {
+	for attempt := 1; ; attempt++ {
+		err := write()
+		if !vmLocked(err) && !StorageBusy(err) || attempt == snapshotLockAttempts || !sleepCtx(ctx, cloneBackoff(attempt)) {
+			return err
+		}
+	}
 }
 
 // volumeSlot re-resolves a cached volume row's (vmid, slot) against the live VM

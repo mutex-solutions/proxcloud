@@ -66,7 +66,8 @@ expire. See [creating once](api.md#creating-a-resource-once-idempotency-key) for
   `data.expected`, including order, nulls and nested fields. The new complete lists go alongside `expected`.
   A stale baseline returns `409`: read and review a new plan, not a blind retry.
 - A server `202` can mean `BUILD`. Poll the original row, check `data.server.status` and `fault.message`,
-  and stop on `ERROR`. `data.createUncertain` requires reconciliation. A tenant load balancer must match
+  and stop on `ERROR`. `SHUTOFF` with a fault after a create is a server that was made but did not start: start it, do
+  not create it again. `data.createUncertain` requires reconciliation. A tenant load balancer must match
   the intended configuration **and** report `data.loadbalancer.converged: true`. `ACTIVE` alone is insufficient.
 - Serialize network changes per site and disk/server changes per server. On a documented pre-write lock
   refusal, honor `Retry-After`; do not retry an arbitrary conflict. Use bounded polling and retain state

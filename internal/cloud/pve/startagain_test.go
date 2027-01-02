@@ -28,6 +28,7 @@ type offOn struct {
 	cut         string // the write after which the API ends
 	failRead    int    // the read of the configuration, counted from 1, that Proxmox does not answer
 	onRefusal   func() // simulate a concurrent edit before the step back
+	noTask      int    // so many starts get no task from a busy node
 	hangs       bool   // the task of a change of the configuration never ends
 }
 
@@ -43,6 +44,14 @@ func newOffOn(t *testing.T) (*offOn, context.Context) {
 					v.onRefusal()
 				}
 				fmt.Fprint(w, `{"data":"UPID:pve1:1:0:0:x:101:u:"}`)
+				return
+			}
+			if what == "start" && v.noTask > 0 {
+				v.noTask--
+				if v.onRefusal != nil {
+					v.onRefusal()
+				}
+				dies(busyNoTask)(w, r)
 				return
 			}
 			if v.refuse == what {
@@ -333,5 +342,48 @@ func TestStartStoppedSetsTheOutboundPolicy(t *testing.T) {
 	fails = nil
 	if _, done, err := v.s.StartStopped(ctx, "p1", "101", cloud.StartAgain{Groups: groups}); !done || err != nil || !slices.Equal(v.calls, []string{"egress", "egress", "start"}) {
 		t.Fatalf("set: done %v, %v, calls %v", done, err, v.calls)
+	}
+}
+
+// A busy node began no task for the start of a restore, a rollback or a resize: it is sent again a few times, to the same
+// server, while it is off and may start. After the last one the record stays for the sync.
+func TestStartAgainWaitsForABusyNode(t *testing.T) {
+	shortCloneBackoff(t)
+	const ours, theirs = `{"name":"a","smbios1":"uuid=ours"}`, `{"name":"b","smbios1":"uuid=theirs"}`
+	starts := func(n int) string { return "keep rollback" + strings.Repeat(" start", n) }
+	for _, tc := range []struct {
+		name      string
+		noTask    int
+		onRefusal func(v *offOn)
+		want      error // nil: see fails
+		fails     bool
+		was       string
+	}{
+		{name: "for a moment", noTask: 2, was: starts(3) + " served"},
+		{name: "for long", noTask: 100, fails: true, want: errNoStartTask, was: starts(startTries)},
+		{name: "it runs after all", noTask: 100, onRefusal: func(v *offOn) { v.status = "running" }, was: starts(1) + " served"},
+		{name: "another VM has the number", noTask: 100, onRefusal: func(v *offOn) {
+			if v.noTask < 99 {
+				v.cfg = theirs
+			}
+		}, fails: true, want: ErrOtherVM, was: starts(2)},
+		{name: "the project was suspended", noTask: 100, onRefusal: func(v *offOn) {
+			v.s.MayStart = func(context.Context) error { return errors.New("suspended") }
+		}, fails: true, was: starts(1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v, ctx := newOffOn(t)
+			v.cfg, v.noTask = ours, tc.noTask
+			if tc.onRefusal != nil {
+				v.onRefusal = func() { tc.onRefusal(v) }
+			}
+			err := v.s.RollbackServerSnapshot(ctx, "p1", "101", "s1", func(string) bool { return false }, func(context.Context, VMConfig, VMConfig) error { return nil })
+			if (err != nil) != tc.fails || tc.want != nil && !errors.Is(err, tc.want) {
+				t.Fatalf("err %v", err)
+			}
+			if got := strings.Join(v.calls, " "); got != tc.was {
+				t.Fatalf("calls %q, want %q", got, tc.was)
+			}
+		})
 	}
 }

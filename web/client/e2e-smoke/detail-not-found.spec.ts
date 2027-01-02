@@ -173,3 +173,10 @@ test("security-groups: a page opened without a connection waits for it", async (
   await setConnection(page, "online")
   await expect(title(page, "db")).toBeVisible()
 })
+
+test("a server that was created but did not start says so on its page", async ({ page }) => {
+  const message = "The server was created but could not be started. Start it from its page; if it does not start, contact support."
+  await open(page, "servers/s1", { s1: { type: "SERVER", data: { server: { name: "web", status: "SHUTOFF", fault: { message } } } } })
+  await expect(title(page, "web")).toBeVisible()
+  await expect(page.getByRole("alert").filter({ hasText: message })).toBeVisible()
+})

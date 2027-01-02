@@ -100,6 +100,7 @@ type leftSite struct {
 	writes   []string
 	exits    map[string]string
 	n        int
+	busy     []string // how the tasks of the first clones end, which make nothing
 }
 
 func newLeftSite(left ...int) *leftSite {
@@ -202,6 +203,12 @@ func (f *leftSite) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id, _ := strconv.Atoi(r.PostForm.Get("newid"))
+		if len(f.busy) > 0 {
+			f.clones = append(f.clones, id)
+			up(f.busy[0])
+			f.busy = f.busy[1:]
+			return
+		}
 		if id == f.lockRace {
 			f.clones = append(f.clones, id)
 			up(fmt.Sprintf("can't lock file '/var/lock/qemu-server/lock-%d.conf' - got timeout", id))

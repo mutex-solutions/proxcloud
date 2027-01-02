@@ -69,6 +69,8 @@ type ServerSeed struct {
 	// The SMBIOS uuid of the VM the seed is for ("" = not checked); not persisted. The number can be another
 	// server's once the write has its turn.
 	vmUUID string
+	// The seed URL while the VM does not point at it yet; not persisted.
+	unsetURL string
 }
 
 // SeedRepo persists the seeds.
@@ -242,14 +244,23 @@ func (h *Handler) pveSeedStep(ps *pve.Service, es *externalservice.ExternalServi
 			s.Mode = seedModeURL
 		}
 		// Not cut half way by a job's stop: the write holds the provider's seed claim, which it removes as it ends. The wait
-		// for that claim can be long, so a build that is over by the end of it starts no write.
+		// for that claim can be long, so a build that is over by the end of it starts no write. A busy VM gets the same seed,
+		// and the same CD, at the next try; the claim is free for other servers meanwhile.
 		build := ctx
 		ctx = context.WithoutCancel(ctx)
-		err = h.seeds.artifacts.Locked(ctx, es.ID, func(ctx context.Context) error {
-			if build.Err() != nil {
-				return context.Cause(build)
-			}
-			return h.pveWriteSeed(ctx, ps, es, s, strings.TrimRight(base, "/"))
+		ps.SeedArtifacts = h.seeds.artifacts
+		err = ps.WhenFree(build, node, vmid, uuid, func() error {
+			return h.seeds.artifacts.Locked(ctx, es.ID, func(ctx context.Context) error {
+				if build.Err() != nil {
+					return context.Cause(build)
+				}
+				if s.ID != "" {
+					if err := ps.EndSeedWrites(ctx, s.ID); err != nil {
+						return err
+					}
+				}
+				return h.pveWriteSeed(ctx, ps, es, s, strings.TrimRight(base, "/"))
+			})
 		})
 		if errors.Is(err, pve.ErrOtherVM) && s.ID != "" {
 			h.pveDropSeeds(ctx, ps, []ServerSeed{*s}, false) // stored before its VM went: it must not pass for the other server's
@@ -326,16 +337,12 @@ func (h *Handler) pveWriteSeedLocked(ctx context.Context, ps *pve.Service, es *e
 			if err != nil {
 				return err
 			}
-			s.ID = hashSeedToken(token)
-			if err := h.seeds.put(ctx, s); err != nil {
-				return err
-			}
-			if err := ps.SetSeedURL(ctx, s.Node, vmid, s.vmUUID, base+"/api/v1/nocloud/"+token+"/"); err != nil {
-				return err
-			}
-			return nil
+			s.ID, s.unsetURL = hashSeedToken(token), base+"/api/v1/nocloud/"+token+"/"
 		}
-		return h.seeds.put(ctx, s)
+		if err := h.seeds.put(ctx, s); err != nil || s.unsetURL == "" {
+			return err
+		}
+		return ps.SetSeedURL(ctx, s.Node, vmid, s.vmUUID, s.unsetURL)
 	default:
 		if s.ID == "" {
 			if s.ID, err = randomHex(32); err != nil {

@@ -443,6 +443,7 @@ func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.Atoi(r.Form.Get("newid"))
 		vm := f.addVM(id, r.Form.Get("name"), r.Form.Get("pool"))
 		maps.Copy(vm.cfg, f.vms[src].cfg)
+		vm.cfg["name"] = vm.name
 		maps.Copy(vm.opts, f.vms[src].opts) // a clone carries its source's firewall file, as on Proxmox
 		vm.rules = slices.Clone(f.vms[src].rules)
 		if f.onClone != nil {

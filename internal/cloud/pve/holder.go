@@ -210,7 +210,7 @@ func (s *Service) CreateDetachedVolume(ctx context.Context, projectID, node, sto
 			volID = d.VolID
 		}
 	}
-	return volID, s.holderConfig(ctx, projectID, holder, nil, slot)
+	return volID, volumeWrite(ctx, func() error { return s.holderConfig(ctx, projectID, holder, nil, slot) })
 }
 
 // KeptVolume is a data disk KeepServerVolumes moved to the holder: its volid on the server, and the holder and slot it

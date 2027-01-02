@@ -40,6 +40,8 @@ type Service struct {
 	// StartAgain keeps on the server's row that an action stopped it and has to start it again, nil once that is served
 	// (startagain.go). Nil = not kept: tools and tests.
 	StartAgain func(ctx context.Context, rec *cloud.StartAgain) error
+	// MayStart is asked before such a start is sent again: the project may have been suspended meanwhile. Nil = not asked.
+	MayStart func(ctx context.Context) error
 	// WorkLocks coordinates worker firewalls and supplies leases when no hook is set.
 	WorkLocks *pgdoc.DB
 	// HolderLock serialises holder use per project across API replicas (ShedLock.Wait). Nil = no lock: tools and tests.

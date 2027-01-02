@@ -90,7 +90,9 @@ func TestNetworkSpeedCreate(t *testing.T) {
 				ordinary := routes[vm]
 				if image == "project-image" {
 					routes["GET /api2/json/cluster/resources"] = say(`{"data":[{"type":"qemu","vmid":9000,"pool":"tp-p1"}]}`)
-					ordinary = say(`{"data":{"scsi0":"local-zfs:vm-500-disk-0,size=20G","sshkeys":"old","net0":"virtio,bridge=old,firewall=1,rate=8"}}`)
+					ordinary = func(w http.ResponseWriter, _ *http.Request) {
+						fmt.Fprintf(w, `{"data":{"name":%q,"scsi0":"local-zfs:vm-500-disk-0,size=20G","sshkeys":"old","net0":"virtio,bridge=old,firewall=1,rate=8"}}`, b.name)
+					}
 				}
 				routes[vm] = func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Query().Get("current") != "1" {
