@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -238,6 +239,60 @@ func TestRemoveLBCreateSlot(t *testing.T) {
 			}
 			if (tc.busy && !errors.Is(err, ErrBuildBusy)) || (!tc.busy && err != nil) || (b.deleted == 1) != tc.deleted || b.started != 0 {
 				t.Fatalf("cleanup: stopped=%d deleted=%d started=%d (%v)", b.stopped, b.deleted, b.started, err)
+			}
+		})
+	}
+}
+
+// A node that goes down during an appliance's clone leaves a VM with the lock of a clone, in no pool, that no wait removes.
+// Nothing was allocated for it, so the slot ends, and the operator gets the number.
+func TestRemoveLBCreateSlotEndsACloneThatWasCutOff(t *testing.T) {
+	const (
+		buildName = "pc-build-1700000000-0123456789ab"
+		cut       = `{"data":{"name":"` + buildName + `","lock":"clone"}}`
+		none      = `{"data":[]}`
+		listed    = `{"data":[{"id":"qemu/500","type":"qemu","vmid":500,"node":"pve1","name":"` + buildName + `","lock":"clone"}]}`
+	)
+	status := func(code int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(code)
+			fmt.Fprint(w, `{"data":null}`)
+		}
+	}
+	req := buildReq
+	req.LoadBalancerID = "abcdef"
+	for _, tc := range []struct {
+		name, uuid, list string
+		config, tasks    http.HandlerFunc
+		busy             bool
+	}{
+		{name: "hidden", list: none, config: status(http.StatusForbidden), tasks: say(none)},
+		{name: "seen in no pool", list: listed, config: say(cut), tasks: say(none)},
+		{name: "still cloned", list: none, config: status(http.StatusForbidden), tasks: say(`{"data":[{"type":"qmclone","id":"9000"}]}`), busy: true},
+		{name: "whole", list: none, config: say(`{"data":{"name":"` + buildName + `"}}`), tasks: say(none), busy: true},
+		{name: "the node is down", list: none, config: status(595), tasks: status(595), busy: true},
+		{name: "the tasks cannot be read", list: none, config: status(http.StatusForbidden), tasks: status(595), busy: true},
+		{name: "its clone had ended", uuid: "ours", list: none, config: status(http.StatusForbidden), tasks: say(none), busy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logged := captureLog(t)
+			b := &buildCluster{}
+			s := b.service(t, fakeRoutes{
+				"GET /api2/json/cluster/resources": say(tc.list),
+				"GET /api2/json/cluster/nextid": func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusBadRequest)
+					fmt.Fprint(w, `{"errors":{"vmid":"VM 500 already exists"}}`)
+				},
+				"GET /api2/json/nodes/pve1/qemu/500/config": tc.config,
+				"GET /api2/json/nodes/pve1/tasks":           tc.tasks,
+			})
+			for _, dead := range []bool{false, true} {
+				if err := s.RemoveLBCreateSlot(t.Context(), req, buildName, 500, tc.uuid, dead); errors.Is(err, ErrBuildBusy) != tc.busy || !tc.busy && err != nil {
+					t.Fatalf("dead %v: %v, want busy %v", dead, err, tc.busy)
+				}
+			}
+			if out := logged.String(); strings.Contains(out, "pve_clone_left") == tc.busy || !tc.busy && !strings.Contains(out, "vmid=500") || b.stopped+b.deleted != 0 {
+				t.Fatalf("%d stops, %d destroys, the log says:\n%s", b.stopped, b.deleted, out)
 			}
 		})
 	}

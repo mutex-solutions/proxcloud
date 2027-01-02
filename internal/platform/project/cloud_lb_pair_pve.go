@@ -349,7 +349,7 @@ func (h *Handler) lbTakeBack(ctx context.Context, es *externalservice.ExternalSe
 	if err != nil {
 		return false, err
 	}
-	stays := lbLeftUnseen(work, ps, vms, lb)
+	stays := h.lbLeftUnseen(work, es.ID, ps, vms, lb)
 	for _, id := range lbLeft(vms, ps.PoolFor(proj.ID), lb) {
 		vm := vms[id]
 		if vm.NodeDown { // nothing can be told of it now
@@ -434,7 +434,7 @@ func (h *Handler) lbRemoveLeft(ctx context.Context, es *externalservice.External
 	if err != nil {
 		return upstreamErr(computeBackend, err)
 	}
-	stays := lbLeftUnseen(ctx, ps, vms, lb)
+	stays := h.lbLeftUnseen(ctx, es.ID, ps, vms, lb)
 	for _, id := range lbLeft(vms, ps.PoolFor(proj.ID), lb) {
 		slog.Warn("load balancer: remove an appliance its balancer does not name", "project", proj.ID, "lb", lb.ID, "vm", id, "nodeDown", vms[id].NodeDown)
 		if vms[id].NodeDown { // the next build or apply looks again; the pair does not wait for the node
@@ -514,6 +514,9 @@ func (h *Handler) lbAbandon(ctx context.Context, es *externalservice.ExternalSer
 		slog.Error("load balancer: drop row after a failed build", "project", proj.ID, "err", err)
 	}
 }
+
+// lbReasonNodeDown is an appliance's reason while its node is down, or only cut off from the others: the VM may run there.
+const lbReasonNodeDown = "its node is down"
 
 // lbReasonPaused is an appliance's reason while its VM is paused.
 const lbReasonPaused = "its VM is paused"
@@ -636,7 +639,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 	if err != nil {
 		return lb.applianceErr(err) // nothing is known, so nothing changes
 	}
-	lbLeftUnseen(ctx, ps, vms, lb)
+	h.lbLeftUnseen(ctx, es.ID, ps, vms, lb)
 	pool := ps.PoolFor(proj.ID)
 	if lb.CreateJob == "" && slices.ContainsFunc(lbLeft(vms, pool, lb), func(id string) bool { return !vms[id].NodeDown }) {
 		if slices.ContainsFunc(lb.Appliances, func(a lbAppliance) bool {
@@ -681,7 +684,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			a.State, a.Role, a.HoldsVIP, a.Reason = lbAppGone, "", false, "its VM is gone"
 			continue
 		case vm.NodeDown:
-			a.State, a.HoldsVIP, a.Reason = lbAppDown, false, "its node is down"
+			a.State, a.HoldsVIP, a.Reason = lbAppDown, false, lbReasonNodeDown
 			continue
 		}
 		a.Node = vm.Node
@@ -1373,6 +1376,8 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			lb.Cluster.DrainReadAt = time.Time{}
 		}
 	}
+	// An appliance that the row no longer names and that cannot be asked may still hold an address the row gave up.
+	lb.settled = lb.settled && lb.Left == "" && lbHostDown(vms, pool, lb) == ""
 	return lb.applianceErr(fault)
 }
 
@@ -1494,10 +1499,11 @@ func (h *Handler) lbRetry(key string, pass func(ctx context.Context) (again bool
 // is missing, since everything else the platform's next pass repairs by itself.
 func lbPairStatus(apps []lbAppliance, stuck, replacing bool) (string, string) {
 	up, holders, building, gone, applied := 0, 0, 0, 0, false
-	paused, holderUp, packageDNS := false, false, false
+	paused, nodeDown, holderUp, packageDNS := false, false, false, false
 	var reasons []string
 	for _, a := range apps {
 		paused = paused || a.Reason == lbReasonPaused
+		nodeDown = nodeDown || a.Reason == lbReasonNodeDown
 		switch a.State {
 		case lbAppUp:
 			up++
@@ -1549,6 +1555,8 @@ func lbPairStatus(apps []lbAppliance, stuck, replacing bool) (string, string) {
 			return lbStatusDegraded, "One appliance carries the traffic while the other is being replaced" + why + "."
 		case paused:
 			return lbStatusDegraded, "One appliance carries the traffic, with no standby" + why + ". A paused VM serves again when it is resumed in Proxmox; Replace appliances builds a new one."
+		case nodeDown:
+			return lbStatusDegraded, "One appliance carries the traffic, with no standby" + why + ". The other one is the standby again when its host is back. Until then it is not replaced, because it may still run there. If the host stays down, ask your operator."
 		case gone > 0 || len(apps) < 2:
 			return lbStatusDegraded, "One appliance carries the traffic, with no standby" + why + ". Replace appliances builds the missing one again."
 		case building > 0:
@@ -1913,7 +1921,7 @@ func (h *Handler) pveLBReplace(ctx context.Context, u *user.User, es *externalse
 	if err != nil {
 		return upstreamErr(computeBackend, err)
 	}
-	if id, err := lbUnreached(ctx, ps, ps.PoolFor(proj.ID), lb); err != nil {
+	if id, err := h.lbUnreached(ctx, es.ID, ps, ps.PoolFor(proj.ID), lb); err != nil {
 		return upstreamErr(computeBackend, err)
 	} else if id != "" {
 		slog.Warn("load balancer: the token does not see an appliance in the project's pool, and it is not known to be gone; no replace", "project", proj.ID, "lb", lb.ID, "vm", id)
@@ -2068,10 +2076,16 @@ func (h *Handler) lbReplaceStep(ctx context.Context, u *user.User, es *externals
 			return lbReplaceWhy(externalID, err, lbNoRecord)
 		}
 		// Before the row forgets it: a delete finds an appliance the token does not see by the row alone.
-		if id, err := lbUnreached(ctx, ps, ps.PoolFor(proj.ID), lb); err != nil {
+		if id, err := h.lbUnreached(ctx, es.ID, ps, ps.PoolFor(proj.ID), lb); err != nil {
 			return lbReplaceWhy(externalID, err, lbNoBackend)
 		} else if id != "" {
 			return "the platform cannot see the VM of appliance " + id + ", so it cannot remove it. Ask your operator to check the permissions of the platform's Proxmox token"
+		}
+		if vms[old].NodeDown {
+			// Its host may only be cut off from the cluster. Out of the row, the appliance that is left would not hear it any
+			// more, and both would hold the address.
+			slog.Warn("load balancer: the host of an appliance is down; no replace", "project", proj.ID, "lb", lb.ID, "vm", old, "node", vms[old].Node)
+			return "the host of appliance " + old + " is down, and the appliance may still run there. It can be replaced when the host is back. If the host stays down, ask your operator"
 		}
 		if !lbMayDestroy(lb.Appliances, old) {
 			return "appliance " + old + " carries the traffic, and the other one is not ready to take the address"

@@ -5,11 +5,13 @@ package project
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -301,6 +303,68 @@ func TestTenantLBCreateDeadCleanup(t *testing.T) {
 				if ip.ServerID != kamajiReservation("c1") {
 					t.Errorf("leftover allocation after delete: %+v", ip)
 				}
+			}
+		})
+	}
+}
+
+// The node goes down during the clone: its VM stays locked and in no pool, and its number is all the attempt has of it.
+// The create goes on under another number, or ends once its tries are over, and the balancer can be deleted.
+func TestTenantLBCreateEndsACloneThatWasCutOff(t *testing.T) {
+	for _, dead := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tries over %v", dead), func(t *testing.T) {
+			ctx := t.Context()
+			s := newLBBuildSite(t, 2, "net-1")
+			worker := tenantLBRunner(t, s)
+			row, lb := tenantLBAccepted(t, s, true)
+			es, proj := s.site()
+			var cut atomic.Bool
+			s.f.before = func(req *http.Request) bool {
+				if !strings.HasSuffix(req.URL.Path, "/9000/clone") || cut.Swap(true) {
+					return true
+				}
+				s.f.vm.Lock()
+				defer s.f.vm.Unlock()
+				s.f.hidden = req.PostForm.Get("newid")
+				s.f.vms[s.f.hidden] = &lbBuiltVM{node: "n1", sets: map[string][]string{}, cfg: map[string]string{"name": req.PostForm.Get("name"), "lock": "clone"}}
+				return false
+			}
+			if dead {
+				if _, err := s.db.Pool.Exec(ctx, `UPDATE durable_job SET attempts=max_attempts-1 WHERE id=$1`, lb.CreateJob); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if did, err := worker.RunOnce(ctx); err != nil || !did || !cut.Load() {
+				t.Fatalf("the run that is cut off: did=%v (%v)", did, err)
+			}
+			if dead {
+				if did, err := worker.CleanupDead(ctx); err != nil || !did {
+					t.Fatalf("cleanup: did=%v (%v)", did, err)
+				}
+			} else {
+				if _, err := s.db.Pool.Exec(ctx, `UPDATE durable_job SET next_at=clock_timestamp() WHERE id=$1`, lb.CreateJob); err != nil {
+					t.Fatal(err)
+				}
+				if did, err := worker.RunOnce(ctx); err != nil || !did {
+					t.Fatalf("the next run: did=%v (%v)", did, err)
+				}
+			}
+			saved, err := s.h.cloud.FindByID(ctx, row.ID)
+			if err != nil || saved == nil {
+				t.Fatalf("find the load balancer: %v", err)
+			}
+			got, err := lbOfRow(saved)
+			if err != nil || got.CreateJob != "" || (got.Status == lbStatusError) != dead || (len(got.Appliances) == 2) == dead || s.reservations() != 0 {
+				t.Fatalf("after the cut: %+v, %d reservations (%v)", got, s.reservations(), err)
+			}
+			if !dead {
+				return
+			}
+			if err := s.h.pveDeleteLoadBalancer(ctx, es, proj, saved); err != nil {
+				t.Fatalf("delete: %v", err)
+			}
+			if held, err := s.h.publicIPs.ForServer(ctx, es.ID, LBAddressOwner(lb.ID)); err != nil || len(held) != 0 {
+				t.Fatalf("the address after the delete: %+v (%v)", held, err)
 			}
 		})
 	}

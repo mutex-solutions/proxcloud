@@ -57,6 +57,7 @@ func TestLBPairStatus(t *testing.T) {
 		{"keepalived stopped", []lbAppliance{up("1", true), down("2", "keepalived is stopped")}, false, "appliance 2: keepalived is stopped). The platform puts the other one right", "missing"},
 		{"HAProxy stopped", []lbAppliance{up("1", true), down("2", "HAProxy is not running")}, false, "appliance 2: HAProxy is not running). The platform puts", "missing"},
 		{"HAProxy runs another config", []lbAppliance{up("1", true), down("2", "HAProxy does not serve its configuration")}, false, "does not serve its configuration", "missing"},
+		{"node down", []lbAppliance{up("1", true), down("2", lbReasonNodeDown)}, false, "appliance 2: its node is down). The other one is the standby again when its host is back", "Replace appliances"},
 		{"VM stopped", []lbAppliance{up("1", true), down("2", "its VM is stopped; starting it")}, false, "starting it). The platform puts", "missing"},
 		{"the second still installs", []lbAppliance{up("1", true), building}, false, "still being prepared", "Replace appliances"},
 		{"one gone", []lbAppliance{up("1", true), {ServerID: "2", State: lbAppGone, Reason: "its VM is gone"}}, false, "builds the missing one again", "next pass"},

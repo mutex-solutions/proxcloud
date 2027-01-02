@@ -192,6 +192,7 @@ func TestCreateServerCloneWaitFails(t *testing.T) {
 			fakeRoutes{status: running, "DELETE /api2/json/nodes/pve1/tasks/" + buildUPID: say(`{"data":null}`)}, 300 * time.Millisecond, 0, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			logged := captureLog(t)
 			b := &buildCluster{disk: "local-zfs:vm-500-disk-0,size=10G"}
 			ctx := context.Background()
 			if c.timeout > 0 {
@@ -201,8 +202,11 @@ func TestCreateServerCloneWaitFails(t *testing.T) {
 			}
 			_, err := b.service(t, c.overrides).CreateServer(ctx, buildReq)
 			var left *VMLeftError
-			if err == nil || !strings.Contains(err.Error(), "clone") || errors.As(err, &left) != c.left {
+			if err == nil || !strings.Contains(err.Error(), "clone") || errors.As(err, &left) != c.left || (c.left && !left.CloneOnly) {
 				t.Fatalf("err = %v, want a failed clone with left = %v", err, c.left)
+			}
+			if c.left != strings.Contains(logged.String(), "pve_clone_left") {
+				t.Fatalf("left = %v, the log says:\n%s", c.left, logged)
 			}
 			if b.deleted != c.deleted {
 				t.Fatalf("destroys = %d, want %d", b.deleted, c.deleted)

@@ -873,7 +873,7 @@ func (h *Handler) pveRunPlan(ctx context.Context, ps *pve.Service, es *externals
 			if req.Install != nil {
 				return nil, cerr
 			}
-			if ap != nil {
+			if ap != nil && !left.CloneOnly {
 				ap.left = left
 			}
 		} else if holder != 0 && (ap == nil || ap.assignIP == nil) {

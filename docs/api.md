@@ -2650,7 +2650,9 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   it runs. Refused while the project is suspended, like any change, and refused with the reason, before anything is
   destroyed, when a new appliance could not be built: the flavor is not active, or the image or the public network is
   not available. Also `409`, with nothing changed, while the platform cannot see the VM of an appliance and its number is
-  still in use ([vm-inventory-safety.md](vm-inventory-safety.md#a-vm-the-portal-cannot-see)). `replacing` goes when the replace ends, or at the next check of the load balancer after the portal
+  still in use ([vm-inventory-safety.md](vm-inventory-safety.md#a-vm-the-portal-cannot-see)). An appliance whose host is
+  down is not replaced, because it may still run there: the replace stops with that in `replaceFault`. A delete then
+  answers `409` and destroys nothing. `replacing` goes when the replace ends, or at the next check of the load balancer after the portal
   stopped in the middle of it. `replaceFault` then says why a replace stopped early, until the next one starts.
 - **`GET_HEALTH`** answers `result` (each member's state as HAProxy sees it, and for a UDP pool as the kernel's
   IPVS table holds it: `UP` in the table, `DOWN` taken out by its check; for a pair, the appliance holding the

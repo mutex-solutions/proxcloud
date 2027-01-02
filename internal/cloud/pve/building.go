@@ -178,6 +178,18 @@ func (s *Service) RemoveLBCreateSlot(ctx context.Context, req CreateServerReq, b
 		}
 		break
 	}
+	if uuid == "" {
+		// The uuid is recorded once the clone has ended, and nothing is allocated under the number before that. So a
+		// clone that was cut off holds nothing of the balancer, and no wait would end it.
+		cut, err := s.C.interruptedClone(ctx, req.TemplateNode, req.TemplateVMID, vmid, buildName)
+		if err != nil {
+			return errors.Join(ErrBuildBusy, err)
+		}
+		if cut {
+			reportLeftClone(req.TemplateNode, vmid, buildName)
+			return nil
+		}
+	}
 	return ErrBuildBusy
 }
 
@@ -251,6 +263,7 @@ func (s *Service) undoClone(ctx context.Context, vmid int, up UPID, buildName st
 			slog.Warn("pve create: stop a clone that was lost track of", "vmid", vmid, "task", string(up), "err", err)
 		}
 		if !s.C.TaskStopped(ctx, up, lostTaskWait) {
+			reportLeftClone(up.Node(), vmid, buildName)
 			return &VMLeftError{VMID: vmid, Err: cause}
 		}
 	}
