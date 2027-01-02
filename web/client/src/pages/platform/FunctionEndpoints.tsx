@@ -1,5 +1,6 @@
 import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
@@ -45,6 +46,8 @@ function PublicAccess({ path, fn, domain, manage, onChanged }: {
         throw new Error("Could not update public access. Check that public access is still offered and try again.")
       }
     },
+    // Said in a toast too: the dialog or the tab that shows it may be closed by now.
+    onError: (e: Error) => toast.error(e.message),
     onSettled: () => { setConfirm(false); onChanged() },
   })
   return (
@@ -170,6 +173,8 @@ function CustomDomain({ pid, path, fn, offered, manage, apiAccess }: {
           : "Could not add the custom domain. Try again.")
       }
     },
+    // Said in a toast too: the dialog or the tab that shows it may be closed by now.
+    onError: (e: Error) => toast.error(e.message),
     onSettled: async (binding, error) => {
       if (!error) {
         setHostname("")

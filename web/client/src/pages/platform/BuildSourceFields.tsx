@@ -18,7 +18,7 @@ export function BranchField({ id, pid, purpose, linkId, repositoryId, defaultBra
   return <>
     <Label htmlFor={id}>Branch</Label>
     {names?.length ? <Select value={value} onValueChange={branch => { if (branch) onChange(branch) }}>
-      <SelectTrigger id={id}><SelectValue placeholder="Choose a branch" /></SelectTrigger>
+      <SelectTrigger id={id} className="w-full"><SelectValue placeholder="Choose a branch" /></SelectTrigger>
       <SelectContent>{names.map(name => <SelectItem key={name} value={name}>{name}{name === defaultBranch && " (default)"}</SelectItem>)}</SelectContent>
     </Select> : <Input id={id} value={value} maxLength={255} disabled={!repositoryId || branches.isLoading} onChange={e => onChange(e.target.value)} placeholder="main" />}
     {branches.isLoading && <p role="status" className="text-xs text-muted-foreground">Loading branches…</p>}
@@ -36,14 +36,14 @@ export function BuildSourceFields({ pid, grant, value, change, buildpacksOffered
   const buildpacks = value.buildMethod === "buildpacks"
   const repos = grantedRepos(grant)
   const selected = repos.find(r => r.linkId === value.linkId && r.id === value.repositoryId)
-  return <fieldset className="grid gap-2">
+  return <fieldset className="grid min-w-0 grid-cols-1 gap-2">
     <legend className="mb-2 text-sm font-medium">Build source</legend>
     <Label htmlFor="fn-source-repo">Connected repository</Label>
     <Select disabled={!repos.length} value={selected ? `${selected.linkId}:${selected.id}` : ""} onValueChange={key => {
       const r = repos.find(r => `${r.linkId}:${r.id}` === key)
       if (r) change({ ...value, linkId: r.linkId, repositoryId: r.id, branch: r.default_branch || "" })
     }}>
-      <SelectTrigger id="fn-source-repo"><SelectValue placeholder="Choose a repository" /></SelectTrigger>
+      <SelectTrigger id="fn-source-repo" className="w-full"><SelectValue placeholder="Choose a repository" /></SelectTrigger>
       <SelectContent>{repos.map(r => <SelectItem key={`${r.linkId}:${r.id}`} value={`${r.linkId}:${r.id}`}>{r.full_name} · installation {r.linkId}</SelectItem>)}</SelectContent>
     </Select>
     {!repos.length && <p className="text-xs text-muted-foreground">Connect a repository to this project first.</p>}

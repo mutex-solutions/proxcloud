@@ -44,7 +44,10 @@ function SourceActions({ pid, fn, grant, buildpacksOffered, refresh }: {
     toast.success(op === "disconnect" ? "Source disconnected" : op === "endFollow" ? "Tag no longer followed" : "Build requested")
     setEditing(false)
     refresh()
-  }, onError: () => refresh() })
+  }, onError: (e: Error) => {
+    toast.error(e.message) // the dialog or the tab that shows it may be closed by now
+    refresh()
+  } })
   const busy = action.isPending || fn.status === "DEPLOYING"
   return <section aria-label="Function build source" className="grid gap-2 border p-3 text-sm">
     <h3 className="font-medium">Source settings</h3>

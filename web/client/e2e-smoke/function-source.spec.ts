@@ -154,3 +154,56 @@ test("a function keeps its builds and the way back to an image when the project'
   await page.getByRole("button", { name: "Disconnect source" }).click()
   await expect.poll(() => sent).toEqual([{ source: null }])
 })
+
+test("a refused change of a function is told after its dialog was closed", async ({ page }) => {
+  const source = { linkId: "12", repositoryId: 45, repository: "acme/api", branch: "main", rootDir: "", dockerfile: "Dockerfile", autoDeploy: false, paused: false }
+  const fn = {
+    id: "fn-1", name: "api", serviceId: "sbx", status: "READY", host: "api-1.sbx.example.com", url: "https://api-1.sbx.example.com", image: "registry.example.com/acme/api:1", source,
+    exposure: "public", auth: "token", port: 8080, cpuMillis: 250, memoryMi: 256, idleSeconds: 300, minInstances: 0, maxInstances: 1, concurrency: 50, instances: 0, env: {}, createdAt: "2026-12-30T12:00:00Z",
+  }
+  const project = { id: "p1", name: "p1", status: "ENABLED", services: [at], memberships: [{ sub: "u-1", role: "OWNER" }] }
+  await serve(page, () => ["main"], {
+    "GET /project": [project],
+    "GET /project/p1": project,
+    "GET /project/p1/service": [{ id: "sbx", type: "CLOUD", status: "PUBLIC", provider: "sandbox", functions: { domain: "sbx.example.com", publicDomain: "edge.example.com", customDomains: true } }],
+    "GET /project/p1/functions": [fn],
+    "GET /project/p1/functions/fn-1": fn,
+    "GET /project/p1/functions/fn-1/builds": [],
+  })
+  let answer = () => {}
+  await page.route(`${API}/project/p1/functions/fn-1**`, async (route) => {
+    if (!["PATCH", "POST"].includes(route.request().method())) return route.fallback()
+    await new Promise<void>((resolve) => { answer = resolve })
+    return route.fulfill({ status: 409, headers: CORS, json: { errors: { code: 409, message: "The source was refused" } } })
+  })
+  await page.route(`${API}/project/p1/functions/fn-1/domain`, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback()
+    await new Promise<void>((resolve) => { answer = resolve })
+    return route.fulfill({ status: 409, headers: CORS, json: { errors: { code: 409, message: "no" } } })
+  })
+  const details = page.getByRole("dialog", { name: "api", exact: true })
+  const cases: [() => Promise<void>, string][] = [
+    [() => details.getByRole("button", { name: "Make private" }).click(), "Could not update public access."],
+    [async () => {
+      await details.getByLabel("Custom hostname").fill("api.example.com")
+      await details.getByRole("button", { name: "Add domain" }).click()
+    }, "A binding already exists"],
+    [async () => {
+      await details.getByRole("tab", { name: "Builds", exact: true }).click()
+      await details.getByRole("button", { name: "Edit source" }).click()
+      await details.getByRole("button", { name: "Save source and build" }).click()
+    }, "The source was refused"],
+  ]
+  for (const [change, refusal] of cases) {
+    await page.getByRole("button", { name: "Actions for api", exact: true }).click()
+    await page.getByRole("menuitem", { name: /Details and deployments/ }).click()
+    answer = () => {}
+    const sent = page.waitForRequest((r) => ["PATCH", "POST"].includes(r.method()))
+    await change()
+    await sent
+    await page.keyboard.press("Escape")
+    await expect(details).toBeHidden()
+    answer()
+    await expect(page.locator("[data-sonner-toast]").filter({ hasText: refusal })).toBeVisible()
+  }
+})

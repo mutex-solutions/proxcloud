@@ -51,7 +51,7 @@ export function LBHTTPRules({ rules, pools, protocol, hasHTTPS, mode, onChange, 
             return (
               <li key={conditionOf(r)} className="flex flex-wrap items-center gap-2 border px-2 py-1">
                 <span className="text-muted-foreground">{i + 1}.</span>
-                <span className="min-w-0 flex-1 wrap-anywhere">If {conditionText(r)}: {actionText(r)}</span>
+                <span className="min-w-0 flex-1 basis-[calc(100%-2rem)] wrap-anywhere sm:basis-0">If {conditionText(r)}: {actionText(r)}</span>
                 {editing && <>
                   <Button type="button" variant="ghost" size="sm" disabled={i === 0} aria-label={`Move rule ${i + 1} up`} onClick={() => swap(i, i - 1)}>Up</Button>
                   <Button type="button" variant="ghost" size="sm" disabled={i === rules.length - 1} aria-label={`Move rule ${i + 1} down`} onClick={() => swap(i, i + 1)}>Down</Button>
