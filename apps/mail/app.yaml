@@ -1,6 +1,6 @@
 schema: 1
 name: mail
-version: 1.0.0
+version: 1.0.1
 title: Mail server
 summary: Mailboxes and webmail for your domain, with a filtering gateway in front.
 stability: preview

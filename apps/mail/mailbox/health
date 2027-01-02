@@ -36,8 +36,10 @@ unknown=proxcloud-health-$RANDOM$RANDOM@$FORM_DOMAIN
 smtp ""
 smtp "EHLO $FORM_WEBHOST"
 smtp "MAIL FROM:<>"
+[ "$code" = 250 ] || fail "Port 25 takes no sender."
 smtp "RCPT TO:<postmaster@$FORM_DOMAIN>"
-[ "$code" = 250 ] || fail "postmaster is not known."
+# The customer may have removed this address: a clear refusal is an answer too.
+[[ $code == [25][0-9][0-9] ]] || fail "No clear answer for postmaster."
 smtp "RCPT TO:<$unknown>"
 known=$code
 smtp QUIT

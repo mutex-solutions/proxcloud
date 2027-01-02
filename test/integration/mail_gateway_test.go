@@ -81,7 +81,7 @@ func (g *mailGuest) restoreRecipientTTL(ctx context.Context) {
 func TestMailGateway(t *testing.T) {
 	ctx := t.Context()
 	g := startMailGuest(t, mailSetup{Role: "gateway", Values: map[string]any{
-		"domain": gatewayTestDomain, "accept": "trusted@outside.test admin@example.test",
+		"domain": gatewayTestDomain, "accept": "trusted@outside.test admin@example.test partner",
 	}})
 	bridges := mailBridges(t, ctx)
 	outsideIP := g.outsideIP
@@ -122,6 +122,8 @@ EOF`)
 	if code, log := g.Exec(ctx, "BASH_ENV=/run/mail-test-signatures /bin/sh /opt/proxcloud-app/current/gateway/apply"); code != 0 || state() != before {
 		t.Fatalf("repair changed gateway settings or failed (%d):\n%s", code, log)
 	}
+	// The customer may have removed the postmaster address in Mailu.
+	mailbox.Refuse("postmaster@" + gatewayTestDomain)
 	if !g.Health(ctx) {
 		t.Fatal("gateway health failed after repair")
 	}
