@@ -1391,7 +1391,7 @@ point (`proxmox.go` header):
   project's console reads. A VM whose rule list names a security group the cluster does not hold is not enforcing
   too, with the node and the VM named: Proxmox stops every firewall update on that node. A rule of the product's
   groups that names an IP set that is gone is a warning only (Proxmox skips that rule). Nothing is refused by it, and
-  one thing is repaired: a project's VM, or an unfinished clone of the portal in no pool, that names a deleted tenant
+  one thing is repaired: a project's VM that names a deleted tenant
   group loses that reference ([api.md](api.md)). An image loses its references to tenant groups that are there, too: a
   server made from it gets its own groups.
 - **A node that takes no firewall rules.** The same read reports a node whose firewall service fails to apply the rules,
@@ -2566,7 +2566,15 @@ a locked VM for root only. So the portal cannot remove it.
 **What the portal does.** Once Proxmox runs no clone of the source any more, nothing waits for that VM: a rebuild ends with its
 fault, the old disk and a server that can be used again; an image ends in `error` and gives its quota back; a new server is
 tried or ended as after any failed clone. The API log has one error with `alert=pve_clone_left`, the `vmid`, the `name` the
-clone was to have and the `node`. Images carry no security groups, so a cut off clone of an image names none.
+clone was to have and the `node`.
+
+**Security groups of the project wait for you** when an image or a rebuild ended this way. The VM can have the groups of its source, the portal
+cannot look, and Proxmox stops every firewall update on a node where a VM names a group that is gone
+([how it shows](#tenancy-the-pool-is-the-boundary-the-platform-db-decides-the-rest)). So the portal keeps the number (table
+`pveCutClone`), and while Proxmox says that it is in use, deleting a security group of that project answers `409` with
+the number, and a deletion of the project waits and says so at the project. The provider's page names the VM, its node and the two commands.
+Everything else of the project goes on. The hold ends at the next delete or services sync (15 minutes) that finds the number free, or taken by a VM in a
+pool that the portal reads.
 
 **What you do**, as root on that node (119 is the `vmid`):
 
@@ -2576,13 +2584,20 @@ qm unlock 119 && qm destroy 119
 ```
 
 Run the second line only when the first shows that lock and that name or none, and no `qmclone` task runs on the node. Leave
-any other VM: a later create can have taken the number. Without the log line,
-`grep -l '^lock: clone' /etc/pve/nodes/*/qemu-server/*.conf` lists every VM that is being cloned or was cut off; a
-running `qmclone` task in the node's task list tells the two apart.
+any other VM: a later create can have taken the number. Do not give the number to a VM of your own before the provider's page
+stops naming it: the portal cannot tell that VM from the unfinished one. If that happened,
+`DELETE FROM "pveCutClone" WHERE doc->>'vmid' = '119'` in the portal's database ends the hold.
 
-**Do this before security groups of that project are deleted** when the clone was made from a server (an image create). That
-VM has the groups of the server, and the portal cannot see it. Proxmox stops every firewall update on a node where a
-VM names a group that is gone ([how it shows](#tenancy-the-pool-is-the-boundary-the-platform-db-decides-the-rest)).
+**After an upgrade to v0.20.0, look once.** The portal has no number of a clone that was cut off before, so nothing holds the groups
+of its project and the provider's page does not name it. On any node, as root:
+
+```
+grep -l '^lock: clone' /etc/pve/nodes/*/qemu-server/*.conf
+```
+
+This lists every VM of the cluster that is being cloned or was cut off; a running `qmclone` task in the task list of its node
+tells the two apart. Remove what was cut off as above. Do the same when the log has `alert=pve_clone_left` for a new server:
+its image has no security groups once the first sync after the upgrade is done, so the portal does not hold any back for it.
 
 ### The quota while a server is built
 

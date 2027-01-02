@@ -1147,13 +1147,15 @@ func (s *Service) DetectPVECapabilities(ctx context.Context, es *ExternalService
 // PVEFirewallEnforced is config.firewallEnforced: what the services sync last read about the site's firewall. OK false
 // means Proxmox enforces no rule there, or not on every node, and Reason says why (it names nodes: an operator's text,
 // not a tenant's). Warning, with OK true or false, names the product's rules that Proxmox skips because they name an IP
-// set that is gone (operator text too). At is the time of that read. The sync is its only writer
-// (SetPVEFirewallEnforced).
+// set that is gone (operator text too). UnfinishedClones names the clones that were cut off and hold back the delete of
+// their project's security groups, with the commands that remove them (pve.Service.UnfinishedClones). At is the time of
+// that read. The sync is its only writer (SetPVEFirewallEnforced).
 type PVEFirewallEnforced struct {
-	OK      bool      `json:"ok"`
-	Reason  string    `json:"reason,omitempty"`
-	Warning string    `json:"warning,omitempty"`
-	At      time.Time `json:"at"`
+	OK               bool      `json:"ok"`
+	Reason           string    `json:"reason,omitempty"`
+	Warning          string    `json:"warning,omitempty"`
+	UnfinishedClones string    `json:"unfinishedClones,omitempty"`
+	At               time.Time `json:"at"`
 }
 
 // PVEFirewallEnforced reads config.firewallEnforced; known is false while no sync has read the site yet.

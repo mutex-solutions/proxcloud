@@ -2501,6 +2501,14 @@ export default function CloudProviderDetailPage() {
           traffic, so it allows nothing until the set is there again; this clears on the first sync after that.
         </p>
       ) : null}
+      {p.config?.firewallEnforced?.unfinishedClones ? (
+        <p role="status" className="mb-4 rounded-md border border-amber-500/50 bg-amber-500/5 p-3 text-sm break-words">
+          A copy was interrupted and left an unfinished VM: {p.config.firewallEnforced.unfinishedClones}. Security groups
+          of its project cannot be deleted while it is there. Run the commands as root on that node, after{" "}
+          <span className="font-mono">qm config</span> shows the lock <span className="font-mono">clone</span> and no clone
+          task runs (docs/cloud-integration.md, &quot;A clone that was cut off&quot;); this clears on the next sync.
+        </p>
+      ) : null}
       {p.meteringWaits?.length ? (
         <div role="status" className="mb-4 rounded-md border border-warning/50 bg-warning/5 p-3 text-sm">
           <p>

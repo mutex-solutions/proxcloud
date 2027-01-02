@@ -564,6 +564,7 @@ func run() error {
 		s.VolumeProfile = es.PVEVolumeProfileFunc()
 		s.VolumeRows = cloudRepo
 		s.SeedArtifacts = pve.NewSeedArtifactRepo(pg)
+		s.CutClones = projectH.CutClones(es.ID)
 		// Security group writes: one writer per provider, and the addresses a group's members are known by.
 		s.FirewallLock = lock.New(pg).HoldWork
 		s.MemberAddrs = project.MemberAddrs(publicIPRepo, es.ID)

@@ -353,6 +353,19 @@ test("a provider whose firewall skips a rule of the product says which, as a not
   await expect(note).toHaveCount(0)
 })
 
+// A copy that was cut off leaves a VM that only root can remove: the page names it with the commands.
+test("a provider names the unfinished VM of an interrupted copy", async ({ page }) => {
+  const unfinishedClones = "VM 119 (donor) on node pve1: qm unlock 119, then qm destroy 119"
+  await page.goto("/system/cloud-providers")
+  await expect(page.getByRole("button", { name: "Add provider" })).toBeVisible()
+  await recordCalls(page, { "GET /admin/service/svc-fw": {
+    id: "svc-fw", name: "Site one", type: "CLOUD", status: "PUBLIC",
+    config: { provider: "proxmox", apiUrl: "https://pve1.example:8006", region: "az1", regions: { az1: { name: "az1" } }, firewallEnforced: { ok: true, unfinishedClones, at: "2027-01-02T10:00:00Z" } },
+  } })
+  await navigate(page, "/system/cloud-providers/svc-fw")
+  await expect(page.getByRole("status").filter({ hasText: "A copy was interrupted" })).toContainText(unfinishedClones)
+})
+
 // Spike V8: the size of the site's shared firewall file, not one project's limits, decides how fast a firewall change
 // is enforced. The Quota tab shows it, and warns above the line the API sends.
 test("the Quota tab shows the firewall file's size", async ({ page }) => {

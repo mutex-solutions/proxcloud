@@ -495,7 +495,8 @@ const (
 // and the tenant's service answer show it. A change of the answer is an ERROR line (INFO when it enforces again) and
 // one audit row; a pass that reads what the last one read writes only the time. A rule of the product's that Proxmox
 // skips is the state's warning (operator only, ok stays true): one WARN line when it changes. A site that cannot be
-// asked keeps its last state: an unreachable Proxmox is not a firewall that is off. Nothing is refused here, and one
+// asked keeps its last state: an unreachable Proxmox is not a firewall that is off. The cut off clones that hold back the
+// delete of security groups go with it (operator only). Nothing is refused here, and one
 // thing is repaired: a project's VM that names a deleted group of the product loses the reference.
 func (j *Job) checkFirewallEnforced(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) bool {
 	reason, warning, err := ps.CheckFirewall(ctx)
@@ -506,6 +507,10 @@ func (j *Job) checkFirewallEnforced(ctx context.Context, ps *pve.Service, es *ex
 	now := j.now()
 	next := externalservice.PVEFirewallEnforced{OK: reason == "", Reason: reason, Warning: warning, At: now}
 	prev, known := es.PVEFirewallEnforced()
+	if next.UnfinishedClones, err = ps.UnfinishedClones(ctx); err != nil {
+		j.log.Warn("syncjob: look for clones that were cut off; the stored answer stays", "serviceId", es.ID, "err", err)
+		next.UnfinishedClones = prev.UnfinishedClones
+	}
 	if err := j.services.SetPVEFirewallEnforced(ctx, es.ID, next); err != nil {
 		j.log.Error("syncjob: save the site's firewall state", "serviceId", es.ID, "err", err)
 		return false // not announced: the next pass still sees the change
@@ -513,6 +518,10 @@ func (j *Job) checkFirewallEnforced(ctx context.Context, ps *pve.Service, es *ex
 	if warning != "" && warning != prev.Warning {
 		j.log.Warn("proxmox firewall skips a rule of this product: a rule names an IP set that is gone",
 			"serviceId", es.ID, "service", es.Name, "warning", warning)
+	}
+	if next.UnfinishedClones != "" && next.UnfinishedClones != prev.UnfinishedClones {
+		j.log.Warn("unfinished VMs of clones that were cut off hold back the delete of security groups; only root can remove them "+
+			`(docs/cloud-integration.md, "A clone that was cut off")`, "alert", "pve_clone_left", "serviceId", es.ID, "service", es.Name, "vms", next.UnfinishedClones)
 	}
 	switch {
 	case known && prev.OK == next.OK && prev.Reason == next.Reason, !known && next.OK:

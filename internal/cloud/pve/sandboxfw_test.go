@@ -245,6 +245,7 @@ type fakeVM struct {
 	status     string // "" = running
 	node       string // "" = pve1; any other node is down
 	template   bool   // a project image (memberset_test.go)
+	hidden     bool   // in no pool: with the documented rights the token gets 403 for it, and no row
 	cfg        VMConfig
 	opts       map[string]any
 	rules      []FirewallRule
@@ -313,6 +314,13 @@ func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
 		nm, _ := strconv.Atoi(r.Form.Get("nomatch"))
 		return IPSet{CIDR: strings.TrimSuffix(r.Form.Get("cidr"), "/32"), NoMatch: nm}
 	}
+	if len(seg) > 3 && seg[2] == "qemu" {
+		if id, _ := strconv.Atoi(seg[3]); f.vms[id] != nil && f.vms[id].hidden {
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprintf(w, `{"message":"Permission check failed (/vms/%d, VM.Audit)"}`, id)
+			return
+		}
+	}
 	switch {
 	case p == "/cluster/firewall/options":
 		reply(w, map[string]any{"enable": map[bool]int{false: 1, true: 0}[f.dcOff]})
@@ -363,6 +371,9 @@ func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
 	case p == "/cluster/resources":
 		var out []map[string]any
 		for id, vm := range f.vms {
+			if vm.hidden {
+				continue
+			}
 			status, node := vm.status, vm.node
 			if status == "" {
 				status = "running"
@@ -457,6 +468,14 @@ func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
 			lines = append(lines, map[string]any{"n": i + 1, "t": l})
 		}
 		reply(w, lines)
+	case p == "/cluster/nextid" && r.Form.Get("vmid") != "":
+		id, _ := strconv.Atoi(r.Form.Get("vmid"))
+		if f.vms[id] != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprintf(w, `{"errors":{"vmid":"guest ID %d is already in use"}}`, id)
+			return
+		}
+		reply(w, strconv.Itoa(id))
 	case p == "/cluster/nextid":
 		id := 210
 		for f.vms[id] != nil {

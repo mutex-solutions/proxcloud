@@ -1985,8 +1985,12 @@ Deleting a group (`DELETE /project/{id}/cloud/{resourceId}` on its row) is
 refused with `409` while any VM of the project references it, naming every one
 (`This security group is in use by servers web, db. Detach it first`), while a
 VM outside the project does (named by its VM ID alone, for the operator), while a
-server or an image of the project is being copied, and while a VM that the portal
-sees cannot be read. Proxmox would delete it all the same,
+server or an image of the project is being copied, while the unfinished VM of a copy
+that was cut off is still there (from v0.20.0; the text has its VM ID, and only
+[the operator can remove it](cloud-integration.md#a-clone-that-was-cut-off)), and
+while a VM that the portal sees cannot be read. That counts for every VM of the
+site: while a node is down, no group can be deleted until the node is back or was
+removed from the cluster. Proxmox would delete it all the same,
 and the node of a server left naming it stops applying firewall changes. The
 check and the delete hold the lock that `ADD_SECURITY_GROUP` and a server's
 create take, so an attach and a delete at the same moment never both succeed.
@@ -2942,6 +2946,7 @@ provider as `config.firewallEnforced`:
 | `ok` | `false`: Proxmox enforces no rule on this site, or not on every online node |
 | `reason` | Why, for the operator; it names nodes, and VMs when a VM names a group that is gone. It also names a node whose firewall service fails to apply the rules, when the token may read [the node's log](proxmox-permissions.md#the-nodes-firewall-log). Absent when `ok` is `true` |
 | `warning` | The product's rules that Proxmox skips because they name an IP set the cluster does not hold, for the operator. Absent when there is none; it never makes `ok` false |
+| `unfinishedClones` | The VMs that a clone left when it was cut off and that hold back the delete of their project's security groups, each with its node and the commands that remove it, for the operator. Absent when there is none; it never makes `ok` false |
 | `at` | When the sync last read the site. A site that cannot be asked keeps its last state and its last `at`. With the switch read as off, a node that cannot be asked does not hold the answer back |
 
 The key is absent until a sync has read the site. The sync is its only writer. A change of `ok` or of `reason` is
@@ -2958,9 +2963,8 @@ rules of the product's groups (tenant groups, comment `st:...`; sandbox generati
   reference out when the VM is in a project's pool and the name has the form of a tenant group (`g` and seven lower-case
   letters or digits): one `WARN` log line, and `ok` is not false for it. It is reported as before when the VM or the
   name is not the product's, when the delete fails, and while the cluster holds no tenant group at all (a lost
-  firewall file, whose references are right again once it is back). From v0.20.0 the same holds for an unfinished clone
-  of the portal that is in no pool, and an image loses every reference to a tenant group, also to one that is there: a
-  server made from the image gets its own groups.
+  firewall file, whose references are right again once it is back). From v0.20.0 an image loses every reference to a
+  tenant group, also to one that is there: a server made from the image gets its own groups.
 - A rule of the product's groups that names an IP set the cluster does not hold is the `warning`: Proxmox skips that
   rule alone, and as every such rule is an ACCEPT it allows nothing until the set is there again. A change of the
   warning is one `WARN` log line; it writes no audit event.

@@ -28,6 +28,7 @@ type ImageCreateState struct {
 	Task, LeftTask                  UPID
 	Lost                            map[int]bool
 	LeftVolumes                     int
+	CutOff                          bool // the job ended, and its clone was cut off: VMID can still be there (CutClone)
 }
 
 func checkImageSource(vm *ClusterResource, cfg VMConfig) error {
@@ -233,6 +234,7 @@ func (s *Service) ResumeImage(ctx context.Context, project string, st *ImageCrea
 		}
 		if st.Step == "clone" && !whole {
 			if left, err := s.C.interruptedClone(ctx, st.Node, st.SourceID, st.VMID, st.BuildName); err == nil && left {
+				st.CutOff = true
 				reportLeftClone(st.Node, st.VMID, st.BuildName)
 				return errors.Join(ErrImageCloneFailed, cause)
 			}

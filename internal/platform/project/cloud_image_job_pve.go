@@ -184,7 +184,11 @@ func (h *Handler) runImageJob(ctx context.Context, j *durablejobs.Job) error {
 		// A lock refusal can clear during a backup. Time alone never releases
 		// a reservation while a clone might exist.
 		if errors.Is(err, pve.ErrImageCloneFailed) || b.State.VMID == 0 && errors.Is(err, pve.ErrBuildBusy) && time.Since(j.CreatedAt) >= serverJobGiveUp {
-			warn(imageJobReason(err))
+			reason := imageJobReason(err)
+			if b.State.CutOff {
+				reason = "image clone was cut off; its unfinished VM is still there"
+			}
+			warn(reason)
 			return h.endImageJob(ctx, j, &b, proj, row, "The provider could not clone the server")
 		}
 		var conflict *pve.ConflictError
@@ -234,6 +238,11 @@ func (h *Handler) endImageJob(ctx context.Context, j *durablejobs.Job, b *imageB
 				ev.Outcome, ev.ErrorMessage = audit.OutcomeFailure, fault
 			}
 			if err := h.audit.Log(tc, ev); err != nil {
+				return err
+			}
+		}
+		if b.State.CutOff {
+			if err := h.keepCutClone(tc, b.ServiceID, b.ProjectID, b.State.VMID, b.State.Node, b.State.BuildName); err != nil {
 				return err
 			}
 		}

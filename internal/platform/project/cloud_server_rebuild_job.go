@@ -411,6 +411,11 @@ func (h *Handler) endRebuild(tc context.Context, b *serverRebuild, proj *Project
 			return err
 		}
 	}
+	if b.State.CutOff {
+		if err := h.keepCutClone(tc, b.ServiceID, b.ProjectID, b.State.DonorID, b.TemplateNode, b.State.DonorName); err != nil {
+			return err
+		}
+	}
 	_, err := h.serverRebuilds.DeleteByID(tc, b.ID)
 	return err
 }

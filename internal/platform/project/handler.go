@@ -174,6 +174,7 @@ type Handler struct {
 	appRuns        bool
 	imageBuilds    *pgdoc.Store
 	serverRebuilds *pgdoc.Store
+	cutClones      *pgdoc.Store
 	migrations     *pgdoc.Store
 	fileKeys       *textcrypt.BlobKeys
 	// powerJobs follows accepted Proxmox power tasks (SetServerPowerJobs, cloud_server_power_job.go). nil: the request

@@ -708,6 +708,53 @@ func TestTeardownSandboxesRetriesAnUnreadProvider(t *testing.T) {
 	}
 }
 
+// A deletion that waits for the operator to remove an unfinished VM says so at the project.
+func TestTeardownNamesTheCutOffClone(t *testing.T) {
+	ctx, db := t.Context(), kamajiGroupsLeaseDB(t)
+	h := NewHandler(NewService(NewRepo(db), nil, nil, nil, nil), nil, nil, nil, nil, nil, cloud.NewRepo(db),
+		externalservice.NewService(externalservice.NewRepo(db), nil), nil, nil, "")
+	h.sdnLock = lock.New(db)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api2/json/pools/pc-p" && r.Method == http.MethodGet:
+			_, _ = io.WriteString(w, `{"data":{"poolid":"pc-p","members":[]}}`)
+		case r.URL.Path == "/api2/json/cluster/firewall/groups":
+			_, _ = io.WriteString(w, `{"data":[{"group":"gwebwebw","comment":"st:p:web"}]}`)
+		case r.URL.Path == "/api2/json/cluster/nextid":
+			http.Error(w, `{"errors":{"vmid":"guest ID 119 is already in use"}}`, http.StatusBadRequest)
+		case strings.Contains(r.URL.Path, "/firewall/groups/"):
+			t.Errorf("the group was touched: %s %s", r.Method, r.URL.Path)
+		default:
+			_, _ = io.WriteString(w, `{"data":[]}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	h.cutClones, h.imageBuilds, h.serverRebuilds = db.C("pveCutClone"), db.C("pveImageBuild"), db.C("pveServerRebuild")
+	if err := h.keepCutClone(ctx, "compute", "p", 119, "pve1", "donor"); err != nil {
+		t.Fatal(err)
+	}
+	h.SetProxmox(func(es *externalservice.ExternalService) (*pve.Service, error) {
+		ps, err := pve.NewService(pve.Config{APIURL: srv.URL, TokenID: "test", Secret: "test"}, es.ID, "")
+		if err == nil {
+			ps.CutClones = h.CutClones(es.ID)
+		}
+		return ps, err
+	})
+	if _, err := db.C("externalService").InsertOne(ctx, pgdoc.M{"_id": "compute", "type": "CLOUD", "config": pgdoc.M{"provider": "proxmox"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.repo.Insert(ctx, &Project{ID: "p", Status: StatusDeleteInProgress, Services: []any{pgdoc.M{"serviceId": "compute"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.TeardownProject(ctx, "p"); err == nil {
+		t.Fatal("the teardown did not wait")
+	}
+	p, err := h.svc.repo.FindByID(ctx, "p")
+	if err != nil || p == nil || p.Status != StatusDeleteInProgress || !strings.Contains(p.ProvisionFailures["compute"].Message, "unfinished VM 119") {
+		t.Fatalf("the project says %+v, %v", p, err)
+	}
+}
+
 type teardownDatabases struct{ dbaas.K8sAPI }
 
 func (teardownDatabases) ListSecrets(context.Context, string, string) ([]map[string]any, error) {

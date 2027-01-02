@@ -177,13 +177,6 @@ func (c *Client) interruptedClone(ctx context.Context, node string, source, vmid
 	return err == nil && !busy, err
 }
 
-// reportLeftClone names the VM of an interruptedClone to the operator, who alone can remove it.
-func reportLeftClone(node string, vmid int, name string) {
-	slog.Error("pve: a clone was cut off and its unfinished VM may still be there. Look at it on the node (qm config), and when it has the lock \"clone\" "+
-		`and this name or none, remove it: qm unlock, then qm destroy (docs/cloud-integration.md, "A clone that was cut off")`,
-		"alert", "pve_clone_left", "vmid", vmid, "name", name, "node", node)
-}
-
 // PastLeftVolumes runs try, which makes a VM under a number of its own choice (NextID, FreeVMID) and answers what it
 // cloned, again as long as it ends on a left volume (PassOver), past MaxLeftVolumes of them. A try that made the VM and
 // then ended on the volume removes that VM itself, without the volume (DeleteVMConfigDisks).

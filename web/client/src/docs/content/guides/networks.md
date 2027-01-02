@@ -119,6 +119,10 @@ A group has a name and an optional one-line **description**, given when it is cr
 
 A group named `k8s-<cluster id>` belongs to a Kubernetes cluster and firewalls its nodes ([Kubernetes](/docs/guides/kubernetes), "Firewall around the nodes"). You may change its rules; you cannot delete it or attach it to a server, and you cannot attach your own groups to a cluster's nodes.
 
+**Deleting a group.** A group that a server still uses cannot be deleted: detach it first. While a server or an image of the project is being copied, wait until the copy is done. If a copy was interrupted, for example because a host failed, an unfinished VM can still use the project's groups. The message then gives its number: send that number to your operator, who has to remove the VM, and delete the group after that. Until then your servers and their rules work as before. Deleting the whole project waits for the same step.
+
+**Tiếng Việt:** Không thể xóa nhóm bảo mật khi vẫn còn máy chủ sử dụng: hãy gỡ nhóm khỏi máy chủ trước. Khi một máy chủ hoặc ảnh của dự án đang được sao chép, hãy đợi sao chép xong. Nếu quá trình sao chép bị gián đoạn, chẳng hạn do máy chủ vật lý gặp sự cố, một máy ảo chưa hoàn chỉnh có thể vẫn dùng các nhóm bảo mật của dự án. Khi đó, thông báo sẽ cho biết số của máy ảo này: hãy gửi số đó cho đơn vị vận hành để họ gỡ máy ảo, rồi xóa nhóm. Trong lúc chờ, các máy chủ và quy tắc của bạn vẫn hoạt động bình thường. Việc xóa toàn bộ dự án cũng phải chờ bước này.
+
 **Limits.** A project holds up to 10 security groups and 100 rules in them, unless your operator set other numbers for it. The `default` group and a cluster's group are the platform's and are not counted. A create or a rule beyond the limit is refused, and the dialog says so (`Quota exceeded for securityGroupRules: 100 in use, 1 requested, limit 100`); nothing is changed. Every project's rules end up in one firewall file of the site, which is why the number is bounded.
 
 The rule form asks for:
