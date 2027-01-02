@@ -141,6 +141,13 @@ func TestDurableJobMetrics(t *testing.T) {
 	add(durablejobs.ServerCreate, "pending", "1 hour", 1)
 	add(durablejobs.ServerCreate, "dead", "-1 day", 1)
 	add(durablejobs.ImageCreate, "running", "-1 day", 2)
+	add(durablejobs.ImageCreate, "running", "-2 days", 1)
+	if _, err := db.Pool.Exec(ctx, `UPDATE durable_job
+		SET lease_until=clock_timestamp()-CASE WHEN key='running-2 days1' THEN interval '1 day' ELSE interval '16 minutes' END,
+			attempts=CASE WHEN key='running-2 days1' THEN max_attempts ELSE attempts END
+		WHERE kind=$1 AND key IN ('running-1 day1','running-2 days1')`, durablejobs.ImageCreate); err != nil {
+		t.Fatal(err)
+	}
 	add(durablejobs.ServerPower, "pending", "-1 hour", 1) // counted, but no age
 	add("later.one/v1", "pending", "-1 hour", 1)
 	add("later.two/v1", "pending", "-1 hour", 2)
@@ -160,13 +167,17 @@ func TestDurableJobMetrics(t *testing.T) {
 	const due, age = "durable_job_oldest_due_seconds ", "durable_job_oldest_due_seconds " + durablejobs.Billing
 	counts := map[string]float64{
 		"durable_jobs billing.charge/v1 pending": 3, "durable_jobs billing.charge/v1 running": 1, "durable_jobs pve.server.create/v1 pending": 1,
-		"durable_jobs pve.image.create/v1 running": 2, "durable_jobs pve.server.power/v1 pending": 1, "durable_jobs other pending": 3}
+		"durable_jobs pve.image.create/v1 running": 3, "durable_jobs pve.server.power/v1 pending": 1, "durable_jobs other pending": 3}
 	got := metricValues(t, reg)
 	wantMetrics(t, "native", got, "durable_jobs", counts)
 	if got[age] < 100 || got[age] > 1000 {
 		t.Errorf("the oldest due charge is %v s old, want 100", got[age])
 	}
-	wantMetrics(t, "ages", got, due, map[string]float64{age: got[age], due + durablejobs.ServerCreate: 0, due + durablejobs.LoadBalancerCreate: 0, due + durablejobs.ImageCreate: 0})
+	imageAge := got[due+durablejobs.ImageCreate]
+	if imageAge < 960 || imageAge > 1000 {
+		t.Errorf("the oldest due image create is %v s old, want 960", imageAge)
+	}
+	wantMetrics(t, "ages", got, due, map[string]float64{age: got[age], due + durablejobs.ServerCreate: 0, due + durablejobs.LoadBalancerCreate: 0, due + durablejobs.ImageCreate: imageAge})
 	wantMetrics(t, "dead", got, "billing_jobs_dead", map[string]float64{"billing_jobs_dead": 1})
 
 	// The statements that were sent, explained with sequential scans off: only what has an index for it stays off them.
@@ -220,7 +231,10 @@ func TestDurableJobMetrics(t *testing.T) {
 	c.Refresh(ctx)
 	got = metricValues(t, reg)
 	wantMetrics(t, "external", got, "billing_jobs_dead", nil)
-	wantMetrics(t, "external", got, due, map[string]float64{due + durablejobs.ServerCreate: 0, due + durablejobs.LoadBalancerCreate: 0, due + durablejobs.ImageCreate: 0})
+	if got[due+durablejobs.ImageCreate] < imageAge {
+		t.Error("expired image lease stopped counting")
+	}
+	wantMetrics(t, "external", got, due, map[string]float64{due + durablejobs.ServerCreate: 0, due + durablejobs.LoadBalancerCreate: 0, due + durablejobs.ImageCreate: got[due+durablejobs.ImageCreate]})
 }
 
 // A provider's clocks are what the sampler stored, and only projects it samples now can hold the oldest one back.

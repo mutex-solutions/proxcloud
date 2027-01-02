@@ -95,4 +95,4 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "A job of the kind {{ $labels.kind }} has waited {{ $value | humanizeDuration }} for a worker."
-          runbook: "Compare the waiting with the running jobs of this kind on the dashboard. If none runs, look at the API log for errors of the job; if all workers are busy, find out what they wait for."
+          runbook: "Check the dashboard and API logs for busy workers or expired leases. A job with an expired lease still counts as running until a worker reclaims it or marks it dead."

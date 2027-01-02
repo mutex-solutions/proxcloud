@@ -16249,7 +16249,7 @@
     "operationId": "getProjectByIdMetrics",
     "tags": ["project"],
     "summary": "Scrape the last known resource states of one project",
-    "description": "Optional, free Prometheus scrape. Requires project:cloud_resource:read. A metrics token opens only this route; read, manage and full tokens also work. Reads the portal's stored servers, databases, clusters and load balancers, not the providers. Includes available database disk readings, cluster node counts (desired counts only for fixed-size groups), and the CPU, memory and uptime of running servers as the state sync last read them. Accepts suspended projects. Each API replica allows 10 scrapes per minute per token (otherwise per subject), burst 5. It reads and formats up to 8 scrapes at once. Writing the response has a separate five-second deadline and does not hold a scrape slot.",
+    "description": "Optional, free Prometheus scrape. Requires project:cloud_resource:read. A metrics token opens only this route; read, manage and full tokens also work. Reads the portal's stored servers, databases, clusters and load balancers, not the providers. Includes available database disk readings, observed ready cluster node counts, cached targets for fixed-size and autoscaled groups, and the CPU, memory and uptime of running servers as the state sync last read them. The cluster target is omitted until all group targets are known. Accepts suspended projects. Each API replica allows 10 scrapes per minute per token (otherwise per subject), burst 5. It reads and formats up to 8 scrapes at once. Writing the response has a separate five-second deadline and does not hold a scrape slot.",
     "parameters": [
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}
     ],

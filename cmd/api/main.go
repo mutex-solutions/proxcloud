@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -2455,11 +2456,21 @@ func wireServerUse(ctx context.Context, on bool, repo *cloud.Repo, sync *syncjob
 		}
 		return
 	}
+	save := repo.SaveServerUse
 	if err := repo.EnsureServerUse(ctx); err != nil {
-		log.Error("the table for the CPU and memory figures of the servers could not be made; the project metrics lack them until the API starts again", "err", err)
-		return
+		log.Warn("the table for server metrics could not be prepared; the state sampler will retry", "err", err)
+		var ready atomic.Bool
+		save = func(ctx context.Context, rows []cloud.ServerUse) error {
+			if !ready.Load() {
+				if err := repo.EnsureServerUse(ctx); err != nil {
+					return err
+				}
+				ready.Store(true)
+			}
+			return repo.SaveServerUse(ctx, rows)
+		}
 	}
-	sync.WithServerUse(repo.SaveServerUse)
+	sync.WithServerUse(save)
 }
 
 // startTimers starts the two schedulers, each behind its own switch: the scheduled jobs, which charge, are off unless

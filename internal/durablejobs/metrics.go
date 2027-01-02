@@ -14,7 +14,7 @@ import (
 // hold: succeeded jobs are the bulk of the table and are never read. nativeBilling says that this process charges.
 func Readings(primary *pgxpool.Pool, nativeBilling bool) []pgmetrics.Reading {
 	jobs := prometheus.NewDesc("proxcloud_durable_jobs", "Durable jobs that wait or run, by kind.", []string{"kind", "state"}, nil)
-	due := prometheus.NewDesc("proxcloud_durable_job_oldest_due_seconds", "How long the oldest job of a kind has been due without being taken; 0 when none is.", []string{"kind"}, nil)
+	due := prometheus.NewDesc("proxcloud_durable_job_oldest_due_seconds", "Seconds the oldest pending or reclaimable job of a kind has been due; 0 when none is.", []string{"kind"}, nil)
 	dead := prometheus.NewDesc("proxcloud_billing_jobs_dead", "Charge jobs that gave up and wait for an operator.", nil, nil)
 	// Age only where a worker of this process takes the jobs: others can lie due for ever by design.
 	worked := []string{ServerCreate, LoadBalancerCreate, ImageCreate} // project.ServerJobRunner, always started
@@ -23,7 +23,8 @@ func Readings(primary *pgxpool.Pool, nativeBilling bool) []pgmetrics.Reading {
 	}
 	readings := []pgmetrics.Reading{{Name: "durable_jobs", Timeout: 5 * time.Second, Read: func(ctx context.Context) ([]prometheus.Metric, error) {
 		rows, err := primary.Query(ctx, `SELECT kind,'pending',count(*),greatest(0,extract(epoch FROM clock_timestamp()-min(next_at)))::float8 FROM durable_job WHERE state='pending' GROUP BY kind
-		 UNION ALL SELECT kind,'running',count(*),0 FROM durable_job WHERE state='running' GROUP BY kind`)
+		 UNION ALL SELECT kind,'running',count(*),greatest(0,extract(epoch FROM clock_timestamp()-min(lease_until) FILTER (WHERE attempts<max_attempts)))::float8
+		 FROM durable_job WHERE state='running' GROUP BY kind`)
 		if err != nil {
 			return nil, err
 		}

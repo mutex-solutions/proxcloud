@@ -184,6 +184,28 @@ func md(cluster, group string, want, have, ready float64) map[string]any {
 	}
 }
 
+func TestClusterDataDesiredNodes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mds  []map[string]any
+		auto bool
+		want any
+	}{
+		{"scale-up", []map[string]any{md("c", "workers", 2, 2, 2)}, false, float64(3)},
+		{"rolling surge", []map[string]any{md("c", "workers", 3, 4, 3)}, false, float64(3)},
+		{"autoscaled", []map[string]any{md("c", "workers", 3, 2, 2), md("c", "workers", 2, 1, 1)}, true, float64(5)},
+		{"autoscale target not read", nil, true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values := map[string]any{"nodeGroups": []any{map[string]any{"name": "workers", "machineCount": 3, "autoscale": tc.auto}}}
+			app := map[string]any{"spec": map[string]any{"source": map[string]any{"helm": map[string]any{"valuesObject": values}}}}
+			if got := clusterData(app, nil, tc.mds)["cluster"].(map[string]any)["desired_replicas"]; got != tc.want {
+				t.Errorf("desired_replicas = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // Which templates the machines of a cluster were made from, and whether one of each came up as a node.
 func TestBuiltTemplates(t *testing.T) {
 	from := func(name, node string, vmid float64) map[string]any {
