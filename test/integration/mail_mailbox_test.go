@@ -520,7 +520,9 @@ func TestMailMailbox(t *testing.T) {
 		t.Error("the changed password is gone: ", err)
 	}
 	m.run(m.ctx, "cd /mailu; docker compose exec -T admin flask mailu user-delete -r "+mailAdmin)
+	m.run(m.ctx, "cd /mailu; docker compose exec -T admin flask mailu alias-delete postmaster@"+mailDomain)
 	m.apply("repair")
+	m.healthy()
 	if _, err := m.imap(mailAdmin, password); err == nil {
 		t.Error("the deleted account is back")
 	}

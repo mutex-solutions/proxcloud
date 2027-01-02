@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,11 +37,15 @@ type mailFixture struct {
 	queries atomic.Int32
 }
 
-func newMailFixture(t *testing.T) *mailFixture {
+// mailCatalog is the shipped mail app with scripts that do nothing, under another version when one is given.
+func mailCatalog(t *testing.T, version string) map[string]*apps.Bundle {
 	t.Helper()
 	manifest, err := appfiles.FS.ReadFile("mail/app.yaml")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if version != "" {
+		manifest = regexp.MustCompile(`(?m)^version: .*$`).ReplaceAll(manifest, []byte("version: "+version))
 	}
 	files := fstest.MapFS{"mail/app.yaml": {Data: manifest}}
 	for _, role := range []string{"mailbox", "gateway"} {
@@ -52,7 +57,12 @@ func newMailFixture(t *testing.T) *mailFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	x := &mailFixture{appRunFixture: newAppRunFixture(t, false, catalog)}
+	return catalog
+}
+
+func newMailFixture(t *testing.T) *mailFixture {
+	t.Helper()
+	x := &mailFixture{appRunFixture: newAppRunFixture(t, false, mailCatalog(t, ""))}
 	x.set("externalService", "svc", pgdoc.M{"name": "Region", "config.templates": pgdoc.M{"debian-13": pgdoc.M{"vmid": 9000, "node": "pve1"}}})
 	x.must(x.h.pveFlavors.Save(x.ctx, &pveflavor.Flavor{Slug: "mail", VCPUs: 2, RAMMb: 4096, DiskGb: 20, Active: true}))
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -195,7 +205,7 @@ func TestMailAppInstall(t *testing.T) {
 	_, err := x.h.appOffer.DeleteByID(x.ctx, "mail")
 	x.must(err)
 	values := pgdoc.M{"domain": "example.org"}
-	data := pgdoc.M{"name": "My Site", "app": "mail", "version": "1.0.0", "networkId": "net1", "publicNetworkId": "internet", "values": values}
+	data := pgdoc.M{"name": "My Site", "app": "mail", "version": x.h.appShipped("mail").Manifest.Version, "networkId": "net1", "publicNetworkId": "internet", "values": values}
 	check, create := pgdoc.M{"serviceId": "svc", "data": data}, pgdoc.M{"type": "APP", "data": data}
 	for path, body := range map[string]pgdoc.M{"apps/check": check, "cloud": create} {
 		if w := x.call("alice", "POST", "p1/"+path, body); w.Code != 404 || x.px.count() != 0 {
@@ -329,6 +339,7 @@ func TestMailAppInstall(t *testing.T) {
 		t.Fatalf("repair: %+v", now)
 	}
 	x.change(app, "SET_VALUES", pgdoc.M{"values": pgdoc.M{"accept": "admin@Example.org"}}, 400)
+	x.change(app, "SET_VALUES", pgdoc.M{"values": pgdoc.M{"accept": "partner.example name@"}}, 400)
 	x.change(app, "SET_VALUES", pgdoc.M{"values": pgdoc.M{"outgoing": "relay", "relayHost": "smtp.example.net", "relayUser": "customer", "relayPassword": runSetupMarker, "relaySpf": "include:example.net"}}, 202)
 	x.running(app)
 	x.must(x.h2.settleMailGrants(x.ctx))
@@ -350,6 +361,23 @@ func TestMailAppInstall(t *testing.T) {
 	}
 	x.wantCount("deleted app", "app_mail_grant", pgdoc.M{}, 0)
 	x.wantCount("held addresses", "pvePublicIp", pgdoc.M{"nic": mailHoldNIC}, 2)
+}
+
+// A sender that the gateway took under the first version must not stop a later change or the update.
+func TestMailAppKeepsSenders(t *testing.T) {
+	x := newMailFixture(t)
+	shipped := x.h.appCatalog
+	x.h.appCatalog = mailCatalog(t, "1.0.0")
+	app := x.order(pgdoc.M{"domain": "example.org", "accept": "partner news@partner.example"}, false)
+	x.running(app)
+	x.change(app, "SET_VALUES", pgdoc.M{"values": pgdoc.M{"dmarc": "quarantine"}}, 202)
+	x.running(app)
+	x.h.appCatalog = shipped
+	version := shipped["mail"].Manifest.Version
+	x.change(app, "UPDATE", pgdoc.M{"version": version}, 202)
+	if a := x.running(app); a.Version != version || a.Values["accept"] != "partner news@partner.example" || a.Values["dmarc"] != "quarantine" {
+		t.Fatalf("after the update: %s %v", a.Version, a.Values)
+	}
 }
 
 func TestMailAppDecision(t *testing.T) {
@@ -530,7 +558,7 @@ func TestMailAppNames(t *testing.T) {
 	x := newMailFixture(t)
 	x.dnsMode.Store("busy")
 	values := pgdoc.M{"domain": "example.org"}
-	data := pgdoc.M{"name": "Mail", "app": "mail", "version": "1.0.0", "networkId": "net1", "publicNetworkId": "internet", "values": values}
+	data := pgdoc.M{"name": "Mail", "app": "mail", "version": x.h.appShipped("mail").Manifest.Version, "networkId": "net1", "publicNetworkId": "internet", "values": values}
 	check := func() string {
 		t.Helper()
 		w := x.call("alice", "POST", "p1/apps/check", pgdoc.M{"serviceId": "svc", "data": data})

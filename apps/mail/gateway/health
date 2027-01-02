@@ -10,8 +10,8 @@ states=$(timeout 2 systemctl is-active unbound.service postfix.service pmg-smtp-
 timeout 2 clamdscan --ping 1 >/dev/null
 grep -q '^loadplugin Mail::SpamAssassin::Plugin::SPF$' /etc/mail/spamassassin/init.pre
 
-# Mail DNS isn't published yet. Ask the mailbox directly for the known local
-# recipient and use a different domain to exercise the gateway's relay policy.
+# Mail DNS isn't published yet. Ask the mailbox directly for a local recipient
+# and use a different domain to exercise the gateway's relay policy.
 exec timeout 14 python3 - "$FORM_MXHOST" "$FORM_DOMAIN" "$ROLE_GATEWAY_PRIVATE_IP" "$ROLE_GATEWAY_PUBLIC_IP" "$ROLE_MAILBOX_PRIVATE_IP" <<'PY'
 import pathlib
 import smtplib
@@ -22,8 +22,11 @@ host, domain, gateway, public, mailbox = sys.argv[1:]
 with smtplib.SMTP(mailbox, 25, local_hostname=host, timeout=3) as smtp:
     # mail() does not greet by itself, and the mailbox server wants a greeting.
     smtp.ehlo_or_helo_if_needed()
-    if smtp.mail('')[0] != 250 or smtp.rcpt('postmaster@' + domain)[0] != 250:
-        sys.exit('The mailbox server did not accept postmaster.')
+    if smtp.mail('')[0] != 250:
+        sys.exit('The mailbox server did not accept the SMTP probe sender.')
+    # The customer may have removed this address: a clear refusal is an answer too.
+    if smtp.rcpt('postmaster@' + domain)[0] // 100 not in (2, 5):
+        sys.exit('The mailbox server gave no clear answer for postmaster.')
 
 with smtplib.SMTP(local_hostname=host, source_address=(public, 0), timeout=10) as smtp:
     code, greeting = smtp.connect(gateway, 25)

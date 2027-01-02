@@ -41,15 +41,17 @@ Use **Name of the webmail** as the server for both IMAP on port `993` and authen
 
 Open **Mailboxes and aliases** under **Links** and sign in to Mailu with your administrator mailbox. Create mailboxes for people who need their own inbox, or aliases for addresses that should deliver to an existing mailbox.
 
+The installation creates `postmaster` and `abuse` as aliases of the first mailbox. Other mail servers write to these addresses about problems, so keep them if you can. If you delete one, it stays deleted and the app keeps working.
+
 ## Let other services send as your domain
 
 A newsletter service or other provider that uses your domain in its visible From address needs valid DKIM for your domain, or passing SPF with an envelope sender in your domain. A signature under only the provider's own domain is not enough. The gateway refuses forged mail from your domain, and recipients elsewhere may refuse it too.
 
-If a sender you know gets caught by the gateway's filter, check their authentication first. In **Settings → Advanced**, **Always accept mail from** takes space-separated envelope addresses or domains for exceptions. Use specific senders you trust. This setting applies only to your gateway; it cannot make another provider accept your mail.
+If a sender you know gets caught by the gateway's filter, check their authentication first. In **Settings → Advanced**, **Always accept mail from** takes space-separated envelope addresses or domains for exceptions, such as `name@example.com` or `example.com`. A domain stands for every sender at it, but not at its subdomains. Write it without an `@` in front. Use specific senders you trust. This setting applies only to your gateway; it cannot make another provider accept your mail.
 
 ## Set DMARC policy
 
-1. Start with **Settings → Advanced → DMARC policy** set to `none`. Create `postmaster` as a mailbox or alias for the reports that providers send. If DNS is elsewhere, publish the DMARC value shown by the app at `_dmarc` for your domain.
+1. Start with **Settings → Advanced → DMARC policy** set to `none`. Providers send their reports to `postmaster`. The installation creates this alias; create it again if you deleted it. If DNS is elsewhere, publish the DMARC value shown by the app at `_dmarc` for your domain.
 2. Review reports for a few weeks. Make sure normal mail and mail from every service you use pass with SPF or DKIM aligned to your From domain.
 3. Choose `quarantine`, press **Save**, and watch for legitimate mail being sent to spam. If you manage DNS elsewhere, update the record there after each policy change.
 4. Choose `reject` once legitimate sources consistently pass. This asks receiving providers to reject mail that fails DMARC.

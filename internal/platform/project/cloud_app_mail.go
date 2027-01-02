@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -37,6 +38,10 @@ func (h *Handler) registerMail() {
 	})
 }
 
+// mailAddressRE is the mail gateway's own rule for an address (the format "email" of PVE::JSONSchema). Its rule for the
+// domain differs from the one for a domain alone.
+var mailAddressRE = regexp.MustCompile(`^[\w+~-]+(\.[\w+~-]+)*@[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*$`)
+
 // The same constraints apply to a change of relay or trusted senders. The
 // fixed names of an installed app, on the other hand, should now receive mail.
 func mailFormProblems(values map[string]any) []apps.Problem {
@@ -50,6 +55,11 @@ func mailFormProblems(values map[string]any) []apps.Problem {
 		problems = append(problems, apps.Problem{Field: "relayHost", Message: "The relay cannot be this mail server."})
 	}
 	for _, sender := range strings.Fields(strAny(values["accept"])) {
+		// The gateway refuses any other entry, and that would end the run.
+		if !mailAddressRE.MatchString(sender) && !pve.ValidVMName(sender) {
+			problems = append(problems, apps.Problem{Field: "accept", Message: "\"" + sender + "\" is not a mail address or a domain name. Enter entries such as name@example.com or example.com."})
+			break
+		}
 		name := mailDNSName(sender[strings.LastIndexByte(sender, '@')+1:])
 		if name == domain || strings.HasSuffix(name, "."+domain) {
 			problems = append(problems, apps.Problem{Field: "accept", Message: "Do not always accept senders from your own domain or its subdomains."})

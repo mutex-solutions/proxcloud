@@ -481,7 +481,7 @@ func newAppRunFixture(t *testing.T, dhcp bool, catalog map[string]*apps.Bundle) 
 // order is the customer's create through the API.
 func (x *appRunFixture) order(values pgdoc.M, cloudName bool) *testApp {
 	x.t.Helper()
-	data := pgdoc.M{"app": x.appName, "version": "1.0.0", "name": "My Site", "networkId": "net1", "values": values}
+	data := pgdoc.M{"app": x.appName, "version": x.h.appCatalog[x.appName].Manifest.Version, "name": "My Site", "networkId": "net1", "values": values}
 	if slices.ContainsFunc(x.catalog[x.appName].Manifest.Roles, func(r apps.Role) bool { return r.Public }) {
 		data["publicNetworkId"] = "internet"
 	}
