@@ -592,6 +592,79 @@ func TestNameInOurZone(t *testing.T) {
 	}
 }
 
+// delegated is a zoneServer that goes by the delegation, as Zones does.
+type delegated struct {
+	*zoneServer
+	state string
+}
+
+func (z *delegated) Zone(context.Context, string, netip.Addr) (*Zone, error) {
+	return &Zone{ServiceID: "svc", NetworkID: "net", Block: "192.0.2.0/24", Zone: "2.0.192.in-addr.arpa.", State: z.state}, nil
+}
+
+func (z *delegated) Here(of *Zone, ip netip.Addr, r dnsnames.Reverse) bool {
+	return here(*of, ip, r, []string{"ns.site.invalid."})
+}
+
+// The address was the provider's work until the portal's zone took over. Resolvers that do not agree yet do not make the
+// written name the provider's again, and do not make it active.
+func TestWrittenWhileResolversDisagree(t *testing.T) {
+	at := func(ns string) dnsnames.Reverse {
+		return dnsnames.Reverse{Name: "7.2.0.192.in-addr.arpa", Zone: "2.0.192.in-addr.arpa", NameServers: []string{ns}}
+	}
+	for why, c := range map[string]struct {
+		zone  string
+		seen  dnsnames.Reverse
+		state string
+	}{
+		"about the pointers":               {Waiting, at("ns.site.invalid"), Written},
+		"about everything, zone live":      {Live, dnsnames.Reverse{}, Written},
+		"about everything, zone not live":  {Waiting, dnsnames.Reverse{}, Asked},
+		"about the pointers at a provider": {Waiting, at("ns.provider.invalid"), Asked},
+		// The alias of this one address went back to the provider, and others of the block still point at the portal's zone.
+		"about the pointers at a provider, zone live": {Live, at("ns.provider.invalid"), Asked},
+	} {
+		t.Run(why, func(t *testing.T) {
+			s := newSite(t)
+			a := s.hold("p1")
+			s.set(func() { s.forward["a.example.org"] = true })
+			s.want(s.put(a, "a.example.org"), Asked, "a.example.org")
+			requests := func(want int) {
+				t.Helper()
+				if got, err := s.ProviderRequests(t.Context()); err != nil || len(got) != want {
+					t.Errorf("requests: %+v %v, want %d", got, err, want)
+				}
+			}
+			requests(1)
+
+			z := &delegated{&zoneServer{s: s}, c.zone}
+			s.Writer = z
+			look := s.Look
+			s.Look = func(context.Context, []string, netip.Addr) (dnsnames.Reverse, error) { return c.seen, errLost }
+			for range 2 {
+				n := s.pass()
+				s.want(n, c.state, "a.example.org")
+				if z.live != "a.example.org" || n.Message != msgUnclear {
+					t.Errorf("zone %q, message %q", z.live, n.Message)
+				}
+				requests(map[string]int{Asked: 1}[c.state])
+			}
+			// A written name is the provider's work again once the resolvers agree that the address is there.
+			z.state, c.seen = Live, at("ns.provider.invalid")
+			n := s.pass()
+			s.want(n, Asked, "a.example.org")
+			if !slices.Equal(n.NameServers, c.seen.NameServers) {
+				t.Errorf("the request goes to %v", n.NameServers)
+			}
+			requests(1)
+			s.Look = look
+			s.set(func() { s.public = []string{"a.example.org"} })
+			s.want(s.pass(), Active, "a.example.org")
+			requests(0)
+		})
+	}
+}
+
 // A name that the public DNS showed before the wish is replaced. One that only the zone has is not, and not later either: a new wish has
 // to say so.
 func TestUnknownNameInTheZone(t *testing.T) {

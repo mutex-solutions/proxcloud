@@ -218,11 +218,11 @@ func (x *acq) withdrawPublicEdge(ctx context.Context, remove bool) error {
 		return nil
 	}
 	id := sandboxProviderID(x.in)
-	if x.r.SandboxSite == nil || id == "" {
+	if x.r.SandboxSite == nil {
 		return permanent(CodeSandboxRefused, "Cannot check public function access and domains.")
 	}
 	return x.write(ctx, true, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Sandbox.Functions.PublicEdge = nil }, func(tc context.Context) error {
-		return sandboxSiteErr(x.r.SandboxSite(tc, x.in, &SandboxSite{FunctionProviderID: id}))
+		return sandboxSiteErr(x.r.SandboxSite(tc, x.in, &SandboxSite{FunctionProviderID: id, FunctionProviderGone: id == ""}))
 	})
 }
 
@@ -270,8 +270,14 @@ func (x *acq) preparePublicEdge(ctx context.Context, wl *kamajik8s.Client) error
 	wake := x.sec.FunctionPublicWake
 	if err := x.publicWakeToken(ctx, wake.Token); err != nil {
 		if errors.Is(err, externalservice.ErrNotFound) {
-			// A deleted provider is recreated from the private chart's identity after sync.
-			return x.save(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Providers.Sandbox = "" })
+			// A deleted provider is recreated from the private chart's identity after sync. The edge was recorded on it, so
+			// nothing depends on that any more; publishPublicEdge records it again on the new one.
+			return x.save(ctx, func(_ *Run, in *Installation, _ *Secrets) {
+				in.Status.Providers.Sandbox = ""
+				if in.BuiltPublicEdge() != nil {
+					in.Status.Sandbox.Functions.PublicEdge = nil
+				}
+			})
 		}
 		return err
 	}

@@ -189,9 +189,11 @@ func (h *Handler) functionDomainEligible(ctx context.Context, d functionDomain) 
 	if _, off := es.SandboxOffSince(); off || fs.Config().PublicEdge == nil {
 		return false, nil
 	}
-	return functionMark(&fn, fs.Config(), h.functionsOffered(es, fs), func() bool {
-		return h.projectBillable(ctx, d.ProjectID, map[string]bool{})
-	}) != nil, nil
+	mark := functionMark(&fn, fs.Config(), h.functionsOffered(es, fs), func() (ok bool) {
+		ok, err = h.readProjectBillable(ctx, d.ProjectID, map[string]bool{})
+		return ok
+	})
+	return mark != nil, err
 }
 
 // functionDomainCertificates reports whether a certificate can be ordered and stored for a new domain. An authority

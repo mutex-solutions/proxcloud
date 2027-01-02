@@ -30,6 +30,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
@@ -310,6 +311,34 @@ func TestFunctionDomainReconciliation(t *testing.T) {
 		}
 	}
 	kube.labels = installers
+
+	// A read that fails says nothing about the domain: the published list stays, and so does what the record says of it.
+	h.billing = billing.NewRepo(e.db)
+	e.project(pgdoc.M{"billingProfileId": "bp"})
+	was := get()
+	for _, table := range []string{"functions", "project", "billingProfile", "certificatePlace", "lb_certificates", "certificateWatch"} {
+		e.unreadable(table, pass)
+		if row := get(); kube.attempts != writes || kube.data != kept || row.ReasonCode != was.ReasonCode || !row.PublishedUntil.Equal(*was.PublishedUntil) {
+			t.Fatalf("%s could not be read: %d writes, reason %q", table, kube.attempts-writes, row.ReasonCode)
+		}
+	}
+	h.billing = nil
+	pass()
+	check(serial)
+	// A certificate that does not open is a clear no, for its domain alone.
+	var sealed lbCertificate
+	if found, err := h.lbCerts.Get(ctx, place.CertificateID, &sealed); err != nil || !found {
+		t.Fatalf("certificate missing: %v", err)
+	}
+	set(h.lbCerts, place.CertificateID, pgdoc.M{"sealed": "AAAA"})
+	pass()
+	check("")
+	if get().ReasonCode != "CERT_UNAVAILABLE" {
+		t.Fatal("the unreadable certificate was not refused")
+	}
+	set(h.lbCerts, place.CertificateID, pgdoc.M{"sealed": sealed.Sealed})
+	pass()
+	check(serial)
 
 	// A Kubernetes conflict rebuilds against current DB state, not the previous encoded snapshot.
 	before := kube.attempts

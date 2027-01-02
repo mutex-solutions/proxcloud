@@ -182,22 +182,20 @@ func delegationText(z Zone, names []string, holder *ZoneHolder) ([]string, strin
 	return lines, text.String()
 }
 
+// here needs no agreement about the pointers: a Reverse without a confirmed set still says where it stands, or has no Zone.
 func here(z Zone, ip netip.Addr, r dnsnames.Reverse, ns []string) bool {
 	block, _ := netip.ParsePrefix(z.Block)
-	return r.Confirmed && strings.EqualFold(powerdns.NormalizeZone(r.Zone), z.Zone) && r.Name == powerdns.NameInZone(z.Zone, block, ip) &&
+	return strings.EqualFold(powerdns.NormalizeZone(r.Zone), z.Zone) && r.Name == powerdns.NameInZone(z.Zone, block, ip) &&
 		slices.ContainsFunc(cleanNS(r.NameServers), func(n string) bool { return slices.Contains(cleanNS(ns), n) })
 }
 
+// Here goes by the delegation alone. A name server that has not taken over the last change yet does not make the zone
+// somebody else's.
 func (s *Zones) Here(z *Zone, ip netip.Addr, r dnsnames.Reverse) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	ds, _, err := s.Server(ctx, z.DNSServiceID)
-	if err != nil || !here(*z, ip, r, ds.Nameservers) {
-		return false
-	}
-	check := *ds
-	check.Nameservers = cleanNS(r.NameServers)
-	return check.AuthoritativeCheck(ctx, z.Zone, []string{strings.Join(append([]string{r.Name}, r.Pointers...), " ")}) == nil
+	return err == nil && here(*z, ip, r, ds.Nameservers)
 }
 
 func atOwner(rr dnsmessage.Resource, owner string) bool {

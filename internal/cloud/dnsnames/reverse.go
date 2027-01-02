@@ -139,6 +139,8 @@ func negativeSOA(m dnsmessage.Message, name string) bool {
 
 // LookupReverse requires agreement from all answering resolvers, including on
 // where the records stand. An incomplete reply must never confirm a removal.
+// When they differ in the pointers alone, the error comes with where the records
+// stand, which is not in doubt.
 func LookupReverse(ctx context.Context, resolvers []string, ip netip.Addr) (Reverse, error) {
 	name := ReverseName(ip)
 	if name == "" {
@@ -147,6 +149,7 @@ func LookupReverse(ctx context.Context, resolvers []string, ip netip.Addr) (Reve
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	var out Reverse
+	split := false
 	for _, resolver := range resolvers {
 		at, pointers, err := terminal(ctx, resolver, name, dnsmessage.TypePTR)
 		if errors.Is(err, errNoAnswer) {
@@ -159,14 +162,18 @@ func LookupReverse(ctx context.Context, resolvers []string, ip netip.Addr) (Reve
 		if err := r.authority(ctx, resolver); err != nil {
 			return Reverse{}, errIncomplete
 		}
-		if out.Confirmed && (out.Name != r.Name || out.Zone != r.Zone || !slices.Equal(out.Pointers, r.Pointers) || !slices.Equal(out.NameServers, r.NameServers)) {
+		if out.Confirmed && (out.Name != r.Name || out.Zone != r.Zone || !slices.Equal(out.NameServers, r.NameServers)) {
 			return Reverse{}, errIncomplete
 		}
+		split = split || out.Confirmed && !slices.Equal(out.Pointers, r.Pointers)
 		r.Confirmed = true
 		out = r
 	}
 	if !out.Confirmed {
 		return Reverse{}, errNoAnswer
+	}
+	if split {
+		return Reverse{Name: out.Name, Zone: out.Zone, NameServers: out.NameServers, Contact: out.Contact}, errIncomplete
 	}
 	return out, nil
 }

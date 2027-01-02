@@ -17,6 +17,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
@@ -177,6 +178,57 @@ func TestInstallPublicEdgeAgainAfterRemove(t *testing.T) {
 	ready("True")
 	if end, s := p.until(12), p.stage(stageRegister); !strings.HasPrefix(end, "defer:") || !strings.Contains(s.Message, "both replicas") {
 		t.Fatalf("after the CNI: %s %+v %+v", end, p.stage(stageWorkloadPlatform), s)
+	}
+}
+
+// The operator deleted the provider and the next Apply stops before it is registered again. The edge went with the
+// provider, so Remove has nothing to ask.
+func TestPublicEdgeEndsWithItsProvider(t *testing.T) {
+	p, edge, _, _ := publicEdgePlatform(t)
+	p.r.FunctionPublicWakeToken = func(context.Context, *Installation, string, string) error { return externalservice.ErrNotFound }
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) {
+		in.Status.Providers = &ProviderIDs{Sandbox: "svc-sandbox"}
+		in.Status.Sandbox = &SandboxStatus{Placement: SandboxShared, Functions: &FunctionsStatus{PublicEdge: edge}}
+	})
+	p.seed.unsynced["pc-platform-cilium"] = true
+	if end := p.until(12); end != "defer:waiting_workload_platform" {
+		t.Fatalf("apply: %s %+v", end, p.stage(stageWorkloadPlatform))
+	}
+	_, in, _ := p.state.snapshot()
+	if sandboxProviderID(in) != "" || in.BuiltPublicEdge() != nil {
+		t.Fatalf("provider %q, edge %+v", sandboxProviderID(in), in.BuiltPublicEdge())
+	}
+	if in.Status.Sandbox == nil || in.Status.Sandbox.Functions == nil || in.Status.Sandbox.Functions.TokenVersion == "" {
+		t.Fatalf("the rest of the functions' record went too: %+v", in.Status.Sandbox)
+	}
+}
+
+// An earlier release forgot the provider's id and kept the edge. Remove of a lost platform asks the portal whether the edge
+// went with the provider, and goes on.
+func TestRemoveWithAnEdgeWithoutProvider(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		p := removal(t)
+		p.only(StageRemoveCluster)
+		p.mutate(func(r *Run, in *Installation, _ *Secrets) {
+			r.Confirmed = true
+			in.Status.Sandbox = &SandboxStatus{Placement: SandboxShared, Functions: &FunctionsStatus{PublicEdge: &sandbox.FunctionPublicEdge{Domain: "fn.example.net", Address: "192.0.2.10"}}}
+		})
+		delete(p.pve.vms, 120)
+		want := "complete"
+		if refused {
+			p.siteErr, want = ErrProviderConflict, "fail:"+CodeSandboxRefused
+		}
+		if end := p.until(8); end != want {
+			t.Fatalf("refused %t: end %s: %+v", refused, end, p.stage(StageRemoveCluster))
+		}
+		_, in, _ := p.state.snapshot()
+		if refused {
+			if p.disabled != 0 || len(p.pve.writes) != 0 {
+				t.Fatal("went on without the portal's answer")
+			}
+		} else if s := p.sites[0]; in.BuiltPublicEdge() != nil || !s.FunctionProviderGone || s.FunctionProviderID != "" {
+			t.Fatalf("edge %+v, asked %+v", in.BuiltPublicEdge(), s)
+		}
 	}
 }
 

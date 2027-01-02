@@ -58,6 +58,8 @@ type SandboxSite struct {
 	// Nil withdraws it before a change or removal. Kubeconfig identifies the verified cluster.
 	FunctionProviderID string
 	PublicEdge         *sandbox.FunctionPublicEdge
+	// FunctionProviderGone writes nothing. It asks whether the built edge went with the provider that held it.
+	FunctionProviderGone bool
 }
 
 var sandboxPins = sync.OnceValues(func() (map[string]string, error) {

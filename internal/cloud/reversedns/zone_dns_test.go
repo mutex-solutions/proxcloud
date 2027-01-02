@@ -1,6 +1,7 @@
 package reversedns
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/netip"
@@ -10,8 +11,25 @@ import (
 
 	"github.com/miekg/dns"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
 )
+
+// The name servers of the zone are not asked: one that lags behind a write does not make the zone the provider's.
+func TestHereGoesByTheDelegation(t *testing.T) {
+	zones := &Zones{OpenPowerDNS: func(context.Context, string) (*powerdns.Service, string, error) {
+		return &powerdns.Service{Nameservers: []string{"ns1.site.invalid.", "ns2.site.invalid."}}, "DNS", nil
+	}}
+	z := &Zone{Block: "192.0.2.0/24", Zone: "2.0.192.in-addr.arpa."}
+	answer := dnsnames.Reverse{Name: "7.2.0.192.in-addr.arpa", Zone: "2.0.192.in-addr.arpa", NameServers: []string{"ns1.site.invalid", "ns2.site.invalid"}, Confirmed: true}
+	if !zones.Here(z, netip.MustParseAddr("192.0.2.7"), answer) {
+		t.Error("the delegated zone is not ours")
+	}
+	answer.NameServers = []string{"ns.provider.invalid"}
+	if zones.Here(z, netip.MustParseAddr("192.0.2.7"), answer) {
+		t.Error("the provider's zone is ours")
+	}
+}
 
 func TestParentDelegation(t *testing.T) {
 	const parent = "2.0.192.in-addr.arpa."

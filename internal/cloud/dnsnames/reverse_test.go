@@ -86,6 +86,17 @@ func TestReverseNeedsDefiniteAnswer(t *testing.T) {
 	if r, err := LookupReverse(t.Context(), []string{positive, other}, ip); err == nil || r.Confirmed {
 		t.Errorf("different PTR sets: %+v %v", r, err)
 	}
+	// Where the records stand is known all the same, unless a resolver differs in that too.
+	zone := func(ns, ptr string) string {
+		return dnsServer(t, map[string][]string{reverseOwner + " PTR": {ptr}, reverseZone + " SOA": {"ops.example.org."}, reverseZone + " NS": {ns}}, nil)
+	}
+	was, is, away := zone("ns.example.org.", "old.example.org."), zone("ns.example.org.", "new.example.org."), zone("ns.example.net.", "new.example.org.")
+	if r, err := LookupReverse(t.Context(), []string{was, is}, ip); err == nil || r.Confirmed || r.Pointers != nil || r.Name != reverseOwner || r.Zone != reverseZone || !slices.Equal(r.NameServers, []string{"ns.example.org"}) {
+		t.Errorf("different PTR sets in one zone: %+v %v", r, err)
+	}
+	if r, err := LookupReverse(t.Context(), []string{was, is, away}, ip); err == nil || r.Zone != "" {
+		t.Errorf("different name servers: %+v %v", r, err)
+	}
 	for why, other := range map[string]string{
 		"empty":     resolver(func(*dnsmessage.Message) {}),
 		"servfail":  resolver(func(m *dnsmessage.Message) { m.RCode = dnsmessage.RCodeServerFailure }),

@@ -381,6 +381,83 @@ func TestReverseNetworkInTheZoneOfAnother(t *testing.T) {
 	s.call("PUT", disjoint, `{"on":true}`, 200)
 }
 
+// A check of a zone holds the zones for as long as the name servers take. A delete or a save does not wait for it under
+// the lock that orders and network connections need, and a provider that no zone can name is not concerned.
+func TestReverseZoneCheckHoldsNoProviderChange(t *testing.T) {
+	s := newReverseAdmin(t)
+	s.must(s.repo.c("externalService").Upsert(t.Context(), "store", externalservice.ExternalService{Name: "Store", Type: externalservice.TypeCloud, Config: pgdoc.M{"provider": "ceph-s3"}}))
+	const save = `{"config":{"provider":"powerdns"}}`
+	s.must(s.repo.db.WithAdvisoryLockWait(t.Context(), reversedns.ZonesLock, true, time.Second, func(context.Context) error {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		for _, c := range []struct {
+			method, path, body string
+			want               int
+		}{{"DELETE", "svc", "", 409}, {"DELETE", "dns", "", 409}, {"PUT", "dns/update", save, 409}, {"DELETE", "store", "", 200}} {
+			req := httptest.NewRequest(c.method, "/admin/service/"+c.path, strings.NewReader(c.body))
+			w := httptest.NewRecorder()
+			s.r.ServeHTTP(w, req.WithContext(httpx.WithRC(ctx, &httpx.RequestContext{SigV4KeyID: "op"})))
+			if w.Code != c.want || c.want == 409 && !strings.Contains(w.Body.String(), "Try again in a minute") {
+				t.Errorf("%s %s: %d %s", c.method, c.path, w.Code, w.Body)
+			}
+		}
+		doc, err := s.repo.FindDoc(ctx, externalServiceCollection, "svc")
+		if err != nil {
+			return err
+		}
+		was := readOf(doc)
+		doc["config"].(map[string]any)["network"].(map[string]any)["publicNetworks"] = []any{}
+		err = s.writeProvider(ctx, "svc", doc, was, func(context.Context) error { return nil })
+		if he, ok := errors.AsType[*httpx.HTTPError](err); !ok || he.Status != 409 || !strings.Contains(he.Msg, "Try again in a minute") {
+			t.Errorf("save of other public networks: %v", err)
+		}
+		return nil
+	}))
+	s.call("PUT", "/admin/service/dns/update", save, 200)
+	s.call("DELETE", "/admin/service/dns", "", 200)
+	s.call("DELETE", "/admin/service/svc", "", 200)
+}
+
+// A save makes the provider a PowerDNS one after the delete read its kind and went on without the lock of the zones. Both
+// wait for the row, the save first.
+func TestDeleteSeesAnotherKindOfProvider(t *testing.T) {
+	s := newReverseAdmin(t)
+	ctx, db := t.Context(), s.repo.db
+	s.must(s.repo.c("externalService").Upsert(ctx, "store", externalservice.ExternalService{Name: "Store", Type: externalservice.TypeCloud, Config: pgdoc.M{"provider": "ceph-s3"}}))
+	answers := make([]chan *httptest.ResponseRecorder, 2)
+	s.must(db.WithTx(ctx, func(tx context.Context) error {
+		if _, err := s.repo.c("externalService").GetForUpdate(tx, "store", &pgdoc.M{}); err != nil {
+			return err
+		}
+		for i, c := range []struct{ method, path, body string }{{"PUT", "store/update", `{"config":{"provider":"powerdns"}}`}, {"DELETE", "store", ""}} {
+			answers[i] = make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				answers[i] <- tuDo(s.r, c.method, "/admin/service/"+c.path, c.body, &httpx.RequestContext{SigV4KeyID: "op"})
+			}()
+			waiting := 0
+			for deadline := time.Now().Add(10 * time.Second); waiting <= i; time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					return fmt.Errorf("%s does not wait for the row", c.method)
+				}
+				if err := db.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}))
+	if w := <-answers[0]; w.Code != 200 {
+		t.Fatalf("save: %d %s", w.Code, w.Body)
+	}
+	if w := <-answers[1]; w.Code != 409 || !strings.Contains(w.Body.String(), "changed at the same time") {
+		t.Fatalf("delete: %d %s", w.Code, w.Body)
+	}
+	s.call("PUT", wan, `{"on":true,"dnsServiceId":"store"}`, 200)
+	if got := s.call("DELETE", "/admin/service/store", "", 409); !strings.Contains(got, "wan") {
+		t.Fatalf("delete of a provider in use: %s", got)
+	}
+}
+
 func TestReverseNetworkRemoved(t *testing.T) {
 	s := newReverseAdmin(t)
 	s.call("PUT", wan, withDNS, 200)

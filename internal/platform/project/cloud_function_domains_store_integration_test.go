@@ -73,6 +73,23 @@ func (e *fnEnv) domainFunction(projectID, serviceID string) *functionDoc {
 	return fn
 }
 
+// unreadable makes every read of a table fail while f runs, as a database that is away for a moment does.
+func (e *fnEnv) unreadable(table string, f func()) {
+	e.t.Helper()
+	if err := e.db.C(table).Ensure(e.ctx); err != nil {
+		e.t.Fatal(err)
+	}
+	rename := func(from, to string) {
+		e.t.Helper()
+		if _, err := e.db.Pool.Exec(e.ctx, `ALTER TABLE "`+table+`" RENAME COLUMN `+from+` TO `+to); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+	rename("doc", "away")
+	defer rename("away", "doc")
+	f()
+}
+
 func (e *fnEnv) domainNow() time.Time {
 	e.t.Helper()
 	now, err := lifecycleClock(e.ctx, e.db)

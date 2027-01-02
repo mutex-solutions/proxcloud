@@ -16,6 +16,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 const (
@@ -395,6 +396,7 @@ func (h *Handler) publishFunctionDomains(ctx context.Context, es *externalservic
 		}
 		snapshot, records, err := h.buildFunctionDomainSnapshot(ctx, id, now)
 		if err != nil {
+			slog.Warn("function domain reconciliation", "service", id, "reason", "STORE_READ")
 			return
 		}
 		if hasData || len(snapshot.Entries) > 0 {
@@ -429,6 +431,8 @@ func (h *Handler) publishFunctionDomains(ctx context.Context, es *externalservic
 	}
 }
 
+// buildFunctionDomainSnapshot answers the whole list or an error: a list that is short because a read failed would take
+// domains out of service, where the one published before serves them to its end.
 func (h *Handler) buildFunctionDomainSnapshot(ctx context.Context, id string, now time.Time) (function.DomainSnapshot, []functionDomainPublication, error) {
 	snapshot := function.DomainSnapshot{Version: function.DomainSnapshotVersion, ExpiresAt: now.Add(function.DomainSnapshotTTL), Entries: []function.DomainEntry{}}
 	var rows []functionDomain
@@ -447,7 +451,9 @@ func (h *Handler) buildFunctionDomainSnapshot(ctx context.Context, id string, no
 		r := functionDomainPublication{id: d.ID}
 		if len(snapshot.Entries) == function.DomainSnapshotMaxEntries {
 			r.reason = "EDGE_FULL"
-		} else if e, expiry, reason := h.functionDomainEntry(ctx, d, now, reserved); !expiry.IsZero() {
+		} else if e, expiry, reason, err := h.functionDomainEntry(ctx, d, now, reserved); err != nil {
+			return snapshot, nil, err
+		} else if !expiry.IsZero() {
 			snapshot.Entries = append(snapshot.Entries, e)
 			r.until, r.certExpires, r.reason = snapshot.ExpiresAt, expiry, reason
 			if e.ProofUntil.Before(r.until) {
@@ -464,73 +470,89 @@ func (h *Handler) buildFunctionDomainSnapshot(ctx context.Context, id string, no
 	return snapshot, records, nil
 }
 
-func (h *Handler) functionDomainEntry(ctx context.Context, d functionDomain, now time.Time, reserved []string) (e function.DomainEntry, expiry time.Time, reason string) {
+// functionDomainEntry is the binding's entry, or with a zero expiry the reason why it has none. An error is a read that
+// failed, which says nothing about the binding.
+func (h *Handler) functionDomainEntry(ctx context.Context, d functionDomain, now time.Time, reserved []string) (e function.DomainEntry, expiry time.Time, reason string, err error) {
 	ok, err := h.functionDomainEligible(ctx, d)
+	if err != nil {
+		return e, expiry, "", err
+	}
 	canonical, nameErr := normalizeFunctionDomain(d.Hostname, reserved)
-	if err != nil || !ok || nameErr != nil || canonical != d.Claim {
-		return e, expiry, "NOT_ELIGIBLE"
+	if !ok || nameErr != nil || canonical != d.Claim {
+		return e, expiry, "NOT_ELIGIBLE", nil
 	}
 	if d.LastGoodAt == nil {
-		return e, expiry, "DNS_LOST"
+		return e, expiry, "DNS_LOST", nil
 	}
 	proofUntil := d.LastGoodAt.Add(functionDomainProofTTL)
 	if !proofUntil.After(now) {
-		return e, expiry, "DNS_UNAVAILABLE"
+		return e, expiry, "DNS_UNAVAILABLE", nil
 	}
 	if h.lbCerts == nil || h.lbCertKeys == nil {
-		return e, expiry, "CERT_UNAVAILABLE"
+		return e, expiry, "CERT_UNAVAILABLE", nil
 	}
 	var p CertificatePlace
 	found, err := h.certPlaces().FindOne(ctx, pgdoc.M{"projectId": d.ProjectID, "owner": d.certificateOwner()}, &p)
-	if err != nil || p.DeletingAt != nil {
-		return e, expiry, "CERT_UNAVAILABLE"
+	if err != nil {
+		return e, expiry, "", err
+	}
+	if p.DeletingAt != nil {
+		return e, expiry, "CERT_UNAVAILABLE", nil
 	}
 	if !found {
 		if d.ReasonCode == "CERT_QUOTA" {
-			return e, expiry, d.ReasonCode
+			return e, expiry, d.ReasonCode, nil
 		}
-		return e, expiry, "CERT_PENDING"
+		return e, expiry, "CERT_PENDING", nil
 	}
 	if !slices.Equal(p.Hosts, []string{d.Hostname}) {
-		return e, expiry, "CERT_UNAVAILABLE"
+		return e, expiry, "CERT_UNAVAILABLE", nil
 	}
-	if owned, err := h.lbCerts.Exists(ctx, pgdoc.M{"_id": p.CertificateID, "projectId": d.ProjectID, "madeFor": p.Owner}); err != nil || !owned {
-		return e, expiry, "CERT_UNAVAILABLE"
+	if owned, err := h.lbCerts.Exists(ctx, pgdoc.M{"_id": p.CertificateID, "projectId": d.ProjectID, "madeFor": p.Owner}); err != nil {
+		return e, expiry, "", err
+	} else if !owned {
+		return e, expiry, "CERT_UNAVAILABLE", nil
 	}
 	m, err := h.CertificateMaterial(ctx, d.ProjectID, p.Owner)
 	if errors.Is(err, ErrCertificateWaits) {
 		switch h.functionDomainOrderReason(ctx, d.ProjectID, p.CertificateID) {
 		case acme.ReasonDoor, acme.ReasonWrite:
-			return e, expiry, "CERT_DNS"
+			return e, expiry, "CERT_DNS", nil
 		case "":
-			return e, expiry, "CERT_PENDING"
+			return e, expiry, "CERT_PENDING", nil
 		default:
-			return e, expiry, "CA_RETRY"
+			return e, expiry, "CA_RETRY", nil
 		}
 	}
+	var refused *httpx.HTTPError
+	if err != nil && !errors.As(err, &refused) && !lbClusterCertUnavailable(err) {
+		return e, expiry, "", err
+	}
 	if err != nil || m.CertificateID != p.CertificateID || len(m.Chain)+len(m.Key) > function.DomainEntryMaxMaterial {
-		return e, expiry, "CERT_UNAVAILABLE"
+		return e, expiry, "CERT_UNAVAILABLE", nil
 	}
 	var fn functionDoc
-	if found, err := h.fns.Get(ctx, d.FunctionID, &fn); err != nil || !found || fn.ProjectID != d.ProjectID || fn.ServiceID != d.ServiceID {
-		return e, expiry, "NOT_ELIGIBLE"
+	if found, err := h.fns.Get(ctx, d.FunctionID, &fn); err != nil {
+		return e, expiry, "", err
+	} else if !found || fn.ProjectID != d.ProjectID || fn.ServiceID != d.ServiceID {
+		return e, expiry, "NOT_ELIGIBLE", nil
 	}
 	label, _, _ := strings.Cut(fn.Host, ".")
 	if label == "" || !function.ValidID(fn.ID) {
-		return e, expiry, "NOT_ELIGIBLE"
+		return e, expiry, "NOT_ELIGIBLE", nil
 	}
 	e = function.DomainEntry{Hostname: d.Hostname, BindingID: d.ID, FunctionID: fn.ID, ProjectID: fn.ProjectID,
 		Label: label, ProofUntil: proofUntil, Chain: m.Chain, Key: m.Key}
 	cert, err := e.Certificate()
 	if err != nil || !cert.Leaf.NotAfter.After(now) || cert.Leaf.NotBefore.After(now) {
-		return function.DomainEntry{}, expiry, "CERT_UNAVAILABLE"
+		return function.DomainEntry{}, expiry, "CERT_UNAVAILABLE", nil
 	}
 	if d.CheckedAt != nil && d.CheckedAt.After(*d.LastGoodAt) {
 		reason = "DNS_UNAVAILABLE"
 	} else if h.functionDomainOrderReason(ctx, d.ProjectID, p.CertificateID) != "" {
 		reason = "CA_RETRY"
 	}
-	return e, cert.Leaf.NotAfter, reason
+	return e, cert.Leaf.NotAfter, reason, nil
 }
 
 func (h *Handler) functionDomainOrderReason(ctx context.Context, projectID, certID string) string {

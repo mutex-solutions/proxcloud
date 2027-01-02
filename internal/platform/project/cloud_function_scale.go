@@ -801,15 +801,36 @@ func functionTarget(fn *functionDoc, fc sandbox.FunctionsConfig, floor int, now 
 }
 
 // projectBillable reports whether a project's functions may run (the sandbox billing gate). cache holds the answer
-// per project for one run.
+// per project for one run. One that cannot be read may not.
 func (h *Handler) projectBillable(ctx context.Context, projectID string, cache map[string]bool) bool {
-	ok, seen := cache[projectID]
-	if !seen {
-		proj, err := h.svc.repo.FindByID(ctx, projectID)
-		ok = err == nil && proj != nil && h.sandboxBillingGate(ctx, proj) == nil
-		cache[projectID] = ok
+	ok, err := h.readProjectBillable(ctx, projectID, cache)
+	if err != nil {
+		cache[projectID] = false
 	}
 	return ok
+}
+
+// readProjectBillable is projectBillable for a caller that takes something away on a no: a read that failed is an error.
+func (h *Handler) readProjectBillable(ctx context.Context, projectID string, cache map[string]bool) (bool, error) {
+	if ok, seen := cache[projectID]; seen {
+		return ok, nil
+	}
+	proj, err := h.svc.repo.FindByID(ctx, projectID)
+	if err != nil {
+		return false, err
+	}
+	ok := false
+	if proj != nil {
+		err = h.sandboxBillingGate(ctx, proj)
+		var refused *httpx.HTTPError
+		var forbidden sandboxForbidden
+		if err != nil && !errors.As(err, &refused) && !errors.As(err, &forbidden) {
+			return false, err
+		}
+		ok = err == nil
+	}
+	cache[projectID] = ok
+	return ok, nil
 }
 
 // ReapFunctions is the scheduler's function reaper, every 15 s: it scales a function that has been idle past its idle

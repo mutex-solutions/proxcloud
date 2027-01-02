@@ -1,0 +1,6 @@
+### Fixed
+
+- A short failure of the portal's database no longer takes custom domains of functions, or public access to them, out of service. The list of domains that was published last stays and is served for its 15 minutes.
+- A reverse name that the portal wrote into its own zone is shown as written, no longer as asked of the operator, while a name server of the zone has not taken over the change or the resolvers do not agree yet. It is not in the operator's list of requests for the address provider either. An address that public DNS finds at the provider stays in that list, also when the rest of its block is in the portal's zone.
+- A managed platform can be removed, and its public function address changed, after the operator deleted its sandbox provider and the next Apply failed. This also holds where that happened before the upgrade.
+- Deleting a provider no longer waits for a running check of a reverse zone, which could hold up server rentals and network connections for more than a minute. For a Proxmox or PowerDNS provider, for a save of a PowerDNS provider, and for a change of the network settings of a Proxmox provider, the portal answers `409` and asks to try again in a minute. A delete also answers `409` when another save changed the kind of the provider at the same time.
