@@ -1823,6 +1823,7 @@
      "publicNetworksVisible": {"type": "boolean", "description": "Whether the client may choose the external network for a public NIC."},
      "quota": {"type": "object", "additionalProperties": true, "description": "Admin-managed per-project quota configuration."},
      "scheduledForDeletionAt": {"type": "string", "format": "date-time"},
+     "deletionWait": {"$ref": "#/components/schemas/DeletionWait"},
      "createdAt": {"type": "string", "format": "date-time"},
      "updatedAt": {"type": "string", "format": "date-time"}
     }
@@ -1840,7 +1841,18 @@
      "createdAt": {"type": "string", "format": "date-time"},
      "resourcesCount": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectResourceCount"}},
      "publicNetworksVisible": {"type": "boolean", "description": "Whether the client may choose the external network for a public NIC."},
-     "gpuCapacityVisible": {"type": "boolean", "description": "Whether the client dashboard shows the region's cluster GPU capacity."}
+     "gpuCapacityVisible": {"type": "boolean", "description": "Whether the client dashboard shows the region's cluster GPU capacity."},
+     "deletionWait": {"$ref": "#/components/schemas/DeletionWait"}
+    }
+   },
+   "DeletionWait": {
+    "type": "object",
+    "description": "What the deletion of a project waits for, with nothing wrong. Omitted when it waits for no upload.",
+    "required": ["reason", "message", "until"],
+    "properties": {
+     "reason": {"type": "string", "enum": ["REGISTRY_UPLOADS"], "description": "REGISTRY_UPLOADS: an image that was being pushed to the container registry when the deletion began may still arrive."},
+     "message": {"type": "string"},
+     "until": {"type": "string", "format": "date-time", "description": "No upload can arrive after this time. The next run of the deletion job, which runs every minute, goes on."}
     }
    },
    "ProjectResourceCount": {

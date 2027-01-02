@@ -69,6 +69,9 @@ type Project struct {
 	// RegistryEmptied holds, per container registry, the last repository that the running deletion is done with: the next
 	// sweep goes on behind it. Internal.
 	RegistryEmptied map[string]string `json:"registryEmptied,omitempty"`
+	// RegistryPushesUntil is until when a push into the project's container registry can still end, by the rights to push
+	// given so far (notePushRight). Its deletion waits for that. Nil: none was given, or an older version gave it. Internal.
+	RegistryPushesUntil *time.Time `json:"registryPushesUntil,omitempty"`
 	// Quota is the admin-managed per-project quota config (stored JSON; enforced at the
 	// ProxCloud cloud gate, never pushed to the provider). Shape: {"gpu": {"<model>": n, "*": n}}.
 	Quota map[string]any `json:"quota,omitempty"`
@@ -102,6 +105,22 @@ type Project struct {
 	BillingPayerSince *time.Time `json:"billingPayerSince,omitempty"`
 	CreatedAt         *time.Time `json:"createdAt,omitempty"`
 	UpdatedAt         *time.Time `json:"updatedAt,omitempty"`
+}
+
+// DeletionWait is what the deletion of a project waits for, with nothing wrong, and until when.
+type DeletionWait struct {
+	Reason  string    `json:"reason"` // REGISTRY_UPLOADS
+	Message string    `json:"message"`
+	Until   time.Time `json:"until"`
+}
+
+// DeletionWait is nil for a project that is not being deleted, or whose deletion waits for no upload.
+func (p *Project) DeletionWait() *DeletionWait {
+	if p.Status != StatusDeleteInProgress || p.RegistryPushesUntil == nil || !time.Now().Before(*p.RegistryPushesUntil) {
+		return nil
+	}
+	return &DeletionWait{Reason: "REGISTRY_UPLOADS", Until: *p.RegistryPushesUntil,
+		Message: "Waits for images that may still be being uploaded to the container registry: up to half an hour."}
 }
 
 // ProvisionFailure is one provider's failed attempt to provision the project.
@@ -142,6 +161,7 @@ func (p Project) MarshalJSON() ([]byte, error) {
 		PublicNetworksVisible  bool           `json:"publicNetworksVisible"`
 		Quota                  map[string]any `json:"quota,omitempty"`
 		ScheduledForDeletionAt *time.Time     `json:"scheduledForDeletionAt,omitempty"`
+		DeletionWait           *DeletionWait  `json:"deletionWait,omitempty"`
 		CreatedAt              *time.Time     `json:"createdAt,omitempty"`
 		UpdatedAt              *time.Time     `json:"updatedAt,omitempty"`
 	}{
@@ -149,8 +169,8 @@ func (p Project) MarshalJSON() ([]byte, error) {
 		Memberships: ms, OrganizationID: p.OrganizationID, BillingProfileID: p.BillingProfileID,
 		CustomInfo: ci, Services: svc, PublicNetworkIds: p.PublicNetworkIds,
 		PublicNetworksVisible: p.PublicNetworksVisible, Quota: p.Quota,
-		ScheduledForDeletionAt: p.ScheduledForDeletionAt,
-		CreatedAt:              p.CreatedAt, UpdatedAt: p.UpdatedAt,
+		ScheduledForDeletionAt: p.ScheduledForDeletionAt, DeletionWait: p.DeletionWait(),
+		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	})
 }
 

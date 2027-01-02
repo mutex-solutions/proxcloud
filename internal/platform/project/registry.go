@@ -52,9 +52,11 @@ const (
 	registryLockWait       = 15 * time.Second
 	registryAtOnce         = 8   // requests of one call that are open to the registry
 	registryMaxParts       = 100 // images below one index that are read, at any depth
-	// registryDrain is how long after a project left ENABLED a push can still end: a pass from just before holds that long,
-	// the front takes its time for both phases of a manifest that came with it, and the minute is for the clocks.
+	// registryDrain is how long after the last right to push a push can still end: a pass holds that long, the front takes
+	// its time for both phases of a manifest that came with it, and the minute is for the clocks.
 	registryDrain = registry.PassLifetime + 2*registry.WritePhaseTimeout + time.Minute
+	// registryPushNote is how long one write of Project.RegistryPushesUntil covers the rights that follow it.
+	registryPushNote = time.Minute
 	// registryHeldLimit ends the wait for an image without a tag that has a signature inside it. The registry's clean-up
 	// takes such an image after 7 days, but never one that names a subject itself, and nothing tells where that one is. It
 	// also ends the wait for a manifest that the registry fails on.
@@ -1276,6 +1278,95 @@ func (h *Handler) sweepRegistryCleanups(ctx context.Context, es *externalservice
 	return errors.Join(errs...)
 }
 
+// notePushRight is called before anybody gets the right to push into the project's repositories, the portal's own writes
+// included: it records until when such a push can still end, which a deletion waits for. The project is read again under
+// its row lock: a deletion that began gets no new right, and one that begins later finds the record.
+func (h *Handler) notePushRight(ctx context.Context, p *Project) error {
+	ends := time.Now().UTC().Add(registryDrain)
+	noted := func(p *Project) bool { return p.RegistryPushesUntil != nil && !p.RegistryPushesUntil.Before(ends) }
+	if noted(p) {
+		return nil
+	}
+	projects := h.svc.repo.col
+	return projects.DB().WithTx(ctx, func(ctx context.Context) error {
+		stored, err := h.svc.repo.findForUpdate(ctx, p.ID)
+		if err != nil {
+			return err
+		}
+		if stored == nil || stored.Status == StatusDeleteInProgress || stored.Status == StatusDeleted {
+			return ErrProjectDeleting
+		}
+		if noted(stored) {
+			return nil
+		}
+		_, err = projects.SetByID(ctx, p.ID, pgdoc.M{"registryPushesUntil": ends.Add(registryPushNote)}, nil)
+		return err
+	})
+}
+
+// noteOldPushes is for a project without a record, before its teardown takes anything away: an older version may have given
+// a right to push just before the deletion, unless the project never had a login that can push, a build, a mirror or a
+// repository. A registry that does not answer leaves that open, so the deletion waits.
+func (h *Handler) noteOldPushes(ctx context.Context, p *Project) error {
+	if p.RegistryPushesUntil != nil || p.BillingStoppedAt == nil {
+		return nil
+	}
+	ends := p.BillingStoppedAt.Add(registryDrain)
+	if !time.Now().Before(ends) {
+		return nil
+	}
+	used, err := h.registryUsed(ctx, p)
+	if err != nil || !used {
+		return err
+	}
+	p.RegistryPushesUntil = &ends
+	_, err = h.svc.repo.col.SetByID(ctx, p.ID, pgdoc.M{"registryPushesUntil": ends}, nil)
+	return err
+}
+
+func (h *Handler) registryUsed(ctx context.Context, p *Project) (bool, error) {
+	var registries []*externalservice.ExternalService
+	for _, id := range p.ServiceIDs() {
+		es, err := h.esSvc.Get(ctx, id)
+		if errors.Is(err, externalservice.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if _, gone := es.DataGoneSince(); es.IsRegistry() && !gone {
+			registries = append(registries, es)
+		}
+	}
+	if len(registries) == 0 {
+		return false, nil
+	}
+	db := h.cloud.DB()
+	for _, trace := range []struct {
+		table string
+		where pgdoc.M
+	}{
+		{"registry_tokens", pgdoc.M{"$or": []pgdoc.M{{"push": true}, {"kind": "revoked"}}}}, // a revoked one leaves no more than its kind
+		{"function_builds", pgdoc.M{}},
+		{"sandbox_templates", pgdoc.M{"$or": []pgdoc.M{{"managedImport": true}, {"managedBuild": true}}}},
+		{"registry_mirrors", pgdoc.M{}},
+	} {
+		trace.where["projectId"] = p.ID
+		if used, err := db.C(trace.table).Exists(ctx, trace.where); err != nil || used {
+			return used, err
+		}
+	}
+	for _, es := range registries {
+		if row, err := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, p.ID); err != nil || row != nil {
+			return row != nil, err
+		}
+		if repos, err := h.projectRepositories(ctx, es, p.ID); err != nil || len(repos) > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // errRegistryDraining keeps a project in deletion until no push from before can end any more.
 var errRegistryDraining = errors.New("a push from before the deletion may still end: its images are looked for once more")
 
@@ -1284,7 +1375,7 @@ var errRegistryDraining = errors.New("a push from before the deletion may still 
 // made (newRegistryToken), but one from before may still push: the project is forgotten only after a sweep that began when
 // the last such pass was over, as nothing would ever look for a tag that came later.
 func (h *Handler) teardownRegistry(ctx context.Context, p *Project, rows []cloud.CloudResource) error {
-	draining := p.BillingStoppedAt != nil && time.Since(*p.BillingStoppedAt) < registryDrain
+	draining := p.RegistryPushesUntil != nil && time.Now().Before(*p.RegistryPushesUntil)
 	if _, err := h.cloud.DB().C(registryAttachmentsCollection).DeleteMany(ctx, pgdoc.M{"projectId": p.ID}); err != nil {
 		return fmt.Errorf("registry attachments: %w", err)
 	}

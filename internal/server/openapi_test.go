@@ -420,7 +420,7 @@ func TestOpenAPIProjectShapes(t *testing.T) {
 		{
 			"Project", project.Project{},
 			project.Project{
-				ID: "p1", Name: "prod", Status: project.StatusEnabled, Data: map[string]any{"k": "v"}, Owner: "sub1",
+				ID: "p1", Name: "prod", Status: project.StatusDeleteInProgress, RegistryPushesUntil: new(now.Add(time.Hour)), Data: map[string]any{"k": "v"}, Owner: "sub1",
 				Memberships: []project.Membership{{Sub: "sub1", Role: project.RoleOwner}}, OrganizationID: "org1",
 				BillingProfileID: "bp1", CustomInfo: map[string]any{"k": "v"},
 				Services: []any{map[string]any{"serviceId": "svc1"}}, PublicNetworkIds: []string{"net1"},
@@ -437,9 +437,10 @@ func TestOpenAPIProjectShapes(t *testing.T) {
 				ID: "p1", Name: "prod", Status: project.StatusEnabled, BillingProfileID: "bp1", OrganizationID: "org1",
 				Memberships: []project.Membership{{Sub: "sub1", Role: project.RoleMember}}, CreatedAt: &now,
 				ResourcesCount:        []project.ResourceCount{{Type: "SERVER", Count: 1}},
-				PublicNetworksVisible: true, GpuCapacityVisible: true,
+				PublicNetworksVisible: true, GpuCapacityVisible: true, DeletionWait: &project.DeletionWait{},
 			},
 		},
+		{"DeletionWait", project.DeletionWait{}, project.DeletionWait{}},
 		{"ProjectMembership", project.Membership{}, project.Membership{Sub: "sub1", Role: project.RoleOwner}},
 		{
 			"ProjectMember", project.ProjectUser{},

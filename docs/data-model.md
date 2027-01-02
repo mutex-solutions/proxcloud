@@ -441,6 +441,7 @@ Memberships and attached services are **embedded** JSON arrays.
 | `services` | array | embedded attached-service docs, one per provider. Proxmox: `{serviceId → externalService, provider: "proxmox", region, pool}` (`project/bootstrap.go`); ceph-s3: `{serviceId, provider: "ceph-s3", region, rgwUid}`. |
 | `scheduledForDeletionAt` | time | deletion grace timer |
 | `registryEmptied` | object | internal: for each container registry (by `serviceId`) the last repository that the running deletion is done with; the next sweep goes on behind it |
+| `registryPushesUntil` | time | internal: until when a push into the project's container registry can still end, recorded before a right to push is given; the deletion waits for it. Absent when none was given, or an older version gave it |
 | `billingStoppedAt`, `billingStoppedPayer`, `billingPayerSince` | time, string, time | internal: when the project last left `ENABLED`, the billing profile that paid then (set by the trigger `project_stop_payer`), and when the profile that pays began to ([billing.md](billing.md#what-is-rated-and-what-is-not)) |
 
 ### `projectInvite`

@@ -163,6 +163,9 @@ func (h *Handler) ensurePin(ctx context.Context, dep *functionDeployment) error 
 			if !open {
 				return function.ErrNotFound
 			}
+			if err := h.notePushRight(ctx, &Project{ID: dep.ProjectID}); err != nil {
+				return err
+			}
 			err = reg.tagImage(ctx, repo, digest, pinTag(dep))
 			if isOCIStatus(err, http.StatusNotFound) {
 				return conflict("The image is no longer in the project's container registry")

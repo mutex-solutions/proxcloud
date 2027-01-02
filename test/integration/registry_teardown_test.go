@@ -33,6 +33,7 @@ type bigRegistry struct {
 	tags      map[string]string
 	manifests map[string]bigManifest
 	refuse    bool           // every login
+	empty     bool           // it lists no repository
 	fails     string         // the registry answers 500 for this tag
 	asked     map[string]int // HEADs of a tag
 	deleted   int            // manifests
@@ -87,6 +88,8 @@ func (b *bigRegistry) RoundTrip(r *http.Request) (*http.Response, error) {
 	const base = "/v2/pa/app/"
 	kind, ref, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, base), "/")
 	switch {
+	case r.URL.Path == "/v2/_catalog" && b.empty:
+		return answer(http.StatusOK, map[string]any{"repositories": []string{}})
 	case r.URL.Path == "/v2/_catalog":
 		return answer(http.StatusOK, map[string]any{"repositories": []string{"pa/app"}})
 	case !strings.HasPrefix(r.URL.Path, base):
@@ -275,10 +278,11 @@ func TestTeardownShowsARefusedRegistryLogin(t *testing.T) {
 	}
 }
 
-// deleting puts project pa into its deletion. stopped is how long ago it left ENABLED.
+// deleting puts project pa into its deletion. stopped is how long ago it left ENABLED. No right to push is on record, as
+// after an older version.
 func (s *siteRegistry) deleting(stopped time.Duration) {
 	s.t.Helper()
-	if _, err := s.db.C("project").SetByID(s.t.Context(), "pa", pgdoc.M{"status": project.StatusDeleteInProgress, "billingStoppedAt": time.Now().Add(-stopped)}, nil); err != nil {
+	if _, err := s.db.C("project").SetByID(s.t.Context(), "pa", pgdoc.M{"status": project.StatusDeleteInProgress, "billingStoppedAt": time.Now().Add(-stopped)}, []string{"registryPushesUntil"}); err != nil {
 		s.t.Error(err)
 	}
 }

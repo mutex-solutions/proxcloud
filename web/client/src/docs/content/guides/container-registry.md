@@ -45,6 +45,12 @@ Every tag in **Images** has **View image report**, for its exact digest. ProxClo
 - **An image without a tag is deleted once its push is more than 7 days ago**, but for the parts of a multi-platform image that stays. When you push a new image under the same tag, the older one has no tag any more. It can go minutes later if it was pushed a week ago, so give an image you still need a tag of its own. Signatures and SBOMs attached to it follow within about a day, when the image was pulled or signed before. One that has a tag of its own stays until you delete that tag; this includes the `sha256-….sig` tags of older cosign versions.
 - **A push has to finish within an hour** of its first layer. On a slow line, push large images in smaller layers.
 
+## When you delete the project
+
+Its images go with it. If somebody could push shortly before, the project stays in deletion for up to half an hour, because an upload may still arrive; you are not charged for the project from the moment you delete it.
+
+**Tiếng Việt:** Các ảnh container bị xóa cùng dự án. Nếu ngay trước đó vẫn có người có quyền đẩy ảnh lên, dự án ở trạng thái đang xóa tối đa khoảng nửa giờ vì có thể còn ảnh đang được tải lên; bạn không bị tính phí cho dự án kể từ lúc xóa.
+
 ## What to rely on
 
 The registry runs once, and its images have no copy on another host. While it is away, pushes and pulls fail, and containers that run go on. Do not keep the only copy of an image here: be able to build it again.

@@ -876,6 +876,7 @@ func toView(p *Project) ProjectView {
 
 		PublicNetworksVisible: p.PublicNetworksVisible,
 		GpuCapacityVisible:    p.GpuCapacityVisible,
+		DeletionWait:          p.DeletionWait(),
 	}
 }
 
