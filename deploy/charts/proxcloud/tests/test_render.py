@@ -74,6 +74,15 @@ class PortalChart(unittest.TestCase):
                     if not name.endswith(("-ui", "-admin")):  # nginx starts as root on port 80
                         self.assertEqual(c["securityContext"]["capabilities"], {"drop": ["ALL"]})
 
+    def test_a_stopping_console_serves_until_the_proxies_drop_it(self):
+        docs = yaml.safe_load_all(render(*SECRETS, "--show-only", "templates/web/deployments.yaml"))
+        pods = {d["metadata"]["name"].rsplit("-", 1)[1]: d["spec"]["template"]["spec"] for d in docs if d}
+        self.assertEqual(set(pods), {"ui", "admin"})
+        for name, pod in pods.items():
+            with self.subTest(name):
+                # A command of the image, not the sleep action: the chart allows Kubernetes 1.25, which does not have that.
+                self.assertEqual(pod["containers"][0]["lifecycle"], {"preStop": {"exec": {"command": ["sleep", "5"]}}})
+
     def test_uploads_pass_ingress_nginx(self):
         def annotations(*args):
             return yaml.safe_load(render(*SECRETS, "--set", "api.ingress.enabled=true,api.ingress.host=api.example.org", *args,

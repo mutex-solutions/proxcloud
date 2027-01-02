@@ -1425,7 +1425,9 @@ func (s *Service) vmsNaming(ctx context.Context, pool string, groups map[string]
 		for i, read := range s.C.vmFirewallRules(ctx, rows) {
 			vm := rows[i]
 			switch {
-			case IsNotFound(read.err), IsForbidden(read.err): // listed, so the token may read it: it went since
+			case read.gone: // or it moves and the list lags: only a list without it shows that it names no group
+				unread, again = fmt.Errorf("pve: VM %d went while its firewall rules were read", vm.VMID), true
+			case IsForbidden(read.err):
 				unread, again = read.err, true
 			case IsNodeUnreachable(read.err):
 				return nil, conflictf("The host of VM %d does not answer, so its security groups cannot be checked. Try again when it is back", vm.VMID)

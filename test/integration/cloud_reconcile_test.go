@@ -506,7 +506,8 @@ func (*overlapUnread) KeepUnread(*cloud.CloudResource) (keep, changed bool) { re
 // TestMeterState covers the heartbeat doc and the task event store on real Postgres.
 func TestMeterState(t *testing.T) {
 	ctx := context.Background()
-	repo := cloud.NewRepo(freshPG(t))
+	db := freshPG(t)
+	repo := cloud.NewRepo(db)
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	if st, err := repo.MeterState(ctx, "svc1"); err != nil || st != nil || st.Stale(now) {
 		t.Fatalf("absent: %v %+v", err, st)
@@ -533,8 +534,15 @@ func TestMeterState(t *testing.T) {
 	if fresh, err := repo.InsertTaskEvent(ctx, ev); err != nil || !fresh {
 		t.Fatalf("insert: %v %v", err, fresh)
 	}
-	if fresh, err := repo.InsertTaskEvent(ctx, ev); err != nil || fresh {
-		t.Fatalf("dedupe: %v %v", err, fresh)
+	// Each pass sees the last tasks again: PostgreSQL must not call that an error, which would also end a transaction.
+	if err := db.WithTx(ctx, func(ctx context.Context) error {
+		if fresh, err := repo.InsertTaskEvent(ctx, ev); err != nil || fresh {
+			t.Fatalf("dedupe: %v %v", err, fresh)
+		}
+		_, err := repo.MeterState(ctx, "svc1")
+		return err
+	}); err != nil {
+		t.Fatalf("the database took a task seen again for an error: %v", err)
 	}
 	if got, err := repo.TaskEventsForVM(ctx, "svc1", "p1", "105", started.Add(-time.Second), 10); err != nil || len(got) != 1 {
 		t.Fatalf("read: %v %+v", err, got)

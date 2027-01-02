@@ -34,6 +34,7 @@ x-traefik: &traefik
 services:
   # The three Traefik services set websecure's readtimeout: Traefik ends a request whose body takes longer than 60 s to
   # arrive, and the API allows an hour for the upload of a server disk.
+  # Their dialtimeout is 5 s, not 30: a request to an API replica that just died fails soon, not after half a minute.
 
   # TLS mode "internal": a certificate for the four hostnames from this site's own CA, which clients trust
   # (portal-ca.crt). proxcloud-up.sh makes the CA once and issues the certificate into traefik-tls/; the CA's key is
@@ -51,6 +52,7 @@ services:
       - --entrypoints.web.http.redirections.entrypoint.scheme=https
       - --entrypoints.websecure.address=:443
       - --entrypoints.websecure.transport.respondingtimeouts.readtimeout=3660s
+      - --serverstransport.forwardingtimeouts.dialtimeout=5s
       - --entrypoints.websecure.http.tls=true
       - --log.level=INFO
     volumes:
@@ -75,6 +77,7 @@ services:
       - --entrypoints.web.http.redirections.entrypoint.scheme=https
       - --entrypoints.websecure.address=:443
       - --entrypoints.websecure.transport.respondingtimeouts.readtimeout=3660s
+      - --serverstransport.forwardingtimeouts.dialtimeout=5s
       - --entrypoints.websecure.http.tls.certresolver=le
       - --certificatesresolvers.le.acme.email=${ACME_EMAIL-}
       - --certificatesresolvers.le.acme.storage=/acme/acme.json
@@ -96,6 +99,7 @@ services:
       - --entrypoints.web.http.redirections.entrypoint.scheme=https
       - --entrypoints.websecure.address=:443
       - --entrypoints.websecure.transport.respondingtimeouts.readtimeout=3660s
+      - --serverstransport.forwardingtimeouts.dialtimeout=5s
       - --entrypoints.websecure.http.tls.certresolver=le
       - --certificatesresolvers.le.acme.email=${ACME_EMAIL-}
       - --certificatesresolvers.le.acme.storage=/acme/acme.json

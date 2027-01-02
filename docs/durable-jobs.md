@@ -144,7 +144,8 @@ again, `image_gone`; a project that no longer exists, `project_gone`; a server o
 under the vmid of a build an earlier release ran, which recorded no uuid to know it by,
 `build_unproven`). Both release the quota reservation, which the request
 set to last as long as the row may stay pending (24 hours). A store or provider that
-cannot be read retries after 30 s and spends an attempt (10): the last one fails the
+cannot be read, and a build that could not compare its address with those of the other VMs
+(`addresses_unread`), retries after 30 s and spends an attempt (10): the last one fails the
 create. A run stops changing the cluster before another process may take its job: when
 a renewal finds the lease lost, and two thirds of a lease after the last renewal that held,
 even while a renewal hangs (each one gets a third of a lease). It leaves its clone and what

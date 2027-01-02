@@ -116,11 +116,19 @@ func (h *Handler) shownAddresses(ctx context.Context, serviceID, networkID strin
 		return nil, err
 	}
 	out, err := ps.GuestAddresses(ctx, networkID)
+	var refused *pve.APIError
+	if errors.As(err, &refused) && (refused.Status == http.StatusForbidden || refused.Status == http.StatusUnauthorized) {
+		return nil, upstreamErr(computeBackend, err) // a right of the token is missing: no later try helps
+	}
 	if err != nil {
-		return nil, upstreamErr(computeBackend, err)
+		return nil, upstreamErr(computeBackend, fmt.Errorf("%w: %w", errAddressesUnread, err))
 	}
 	return out, nil
 }
+
+// errAddressesUnread is in the Cause of an answer: the addresses of the VMs could not be read this time, so none was given
+// out. A create is tried again after it.
+var errAddressesUnread = errors.New("the addresses of the cluster's VMs could not be read")
 
 // seenAddresses is the context key of lookFirst.
 type seenAddresses struct{ serviceID, networkID string }

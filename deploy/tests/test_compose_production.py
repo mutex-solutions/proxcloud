@@ -813,6 +813,8 @@ class ComposeFileTests(unittest.TestCase):
             [(entry, seconds)] = re.findall(r"(?m)^      - --entrypoints\.(\w+)\.transport\.respondingtimeouts\.readtimeout=(\d+)s$", body)
             self.assertEqual(entry, "websecure", name)
             self.assertGreater(int(seconds), 3600, name)
+            # The default, 30 s, is how long the first request to a replica that died would hang.
+            self.assertEqual(body.count("\n      - --serverstransport.forwardingtimeouts.dialtimeout=5s\n"), 1, name)
         self.assertRegex((ROOT / "internal/cloud/pve/imageimport.go").read_text(), r"(?m)^\s+ImportTimeout = time\.Hour$")
 
     def test_the_dns_challenge_checks_the_authoritative_name_servers_unless_env_says_not_to(self):

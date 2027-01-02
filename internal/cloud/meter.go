@@ -151,13 +151,7 @@ type TaskEvent struct {
 
 // InsertTaskEvent records a finished task; false when the UPID was already recorded.
 func (r *Repo) InsertTaskEvent(ctx context.Context, ev *TaskEvent) (bool, error) {
-	if _, err := r.tasks.InsertOne(ctx, ev); err != nil {
-		if pgdoc.IsDup(err) {
-			return false, nil
-		}
-		return false, err
-	}
-	return true, nil
+	return r.tasks.InsertNew(ctx, ev)
 }
 
 // TaskEventsForVM lists a VM's recorded tasks, newest first. since is the row's createdAt: PVE

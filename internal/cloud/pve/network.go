@@ -1613,9 +1613,16 @@ func (s *Service) VnetVMs(ctx context.Context, projectID, vnetID string) ([]stri
 	}
 	ids := []string{}
 	for _, vm := range vms {
-		cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
+		var cfg VMConfig
+		gone, err := s.C.ReadListed(ctx, vm, func(vm ClusterResource) (err error) {
+			cfg, err = s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
+			return err
+		})
 		if err != nil {
 			return nil, err
+		}
+		if gone {
+			continue
 		}
 		for _, key := range nicKeys(cfg) {
 			if nicBridge(cfg.Str(key)) == vnetID {

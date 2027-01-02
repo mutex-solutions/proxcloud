@@ -318,10 +318,8 @@ func (c *Client) missingFirewallRefs(ctx context.Context, repair func(ctx contex
 	var groupRefs, setRefs []missing
 	for i, vm := range vms {
 		read := reads[i]
-		if read.err != nil {
-			if !IsNotFound(read.err) { // else gone since the list
-				failed = cmp.Or(failed, read.err)
-			}
+		if read.gone || read.err != nil {
+			failed = cmp.Or(failed, read.err)
 			continue
 		}
 		for _, r := range read.rules {
@@ -389,11 +387,12 @@ func (c *Client) missingFirewallRefs(ctx context.Context, repair func(ctx contex
 // vmRules is the answer of one VM's rule list.
 type vmRules struct {
 	rules []FirewallRule
+	gone  bool // since the list
 	err   error
 }
 
 // vmFirewallRules reads the rule list of every VM of vms, in their order, a few at a time against the cluster API. One
-// that cannot be read does not stop the others.
+// that cannot be read does not stop the others. The row of one that moved since the list becomes the new one (ReadListed).
 func (c *Client) vmFirewallRules(ctx context.Context, vms []ClusterResource) []vmRules {
 	reads := make([]vmRules, len(vms))
 	var scan errgroup.Group
@@ -403,7 +402,11 @@ func (c *Client) vmFirewallRules(ctx context.Context, vms []ClusterResource) []v
 			continue
 		}
 		scan.Go(func() error {
-			reads[i].rules, reads[i].err = c.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
+			reads[i].gone, reads[i].err = c.ReadListed(ctx, vm, func(vm ClusterResource) (err error) {
+				vms[i] = vm
+				reads[i].rules, err = c.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
+				return err
+			})
 			return nil
 		})
 	}
@@ -527,6 +530,18 @@ func (c *Client) ListVMFirewallRules(ctx context.Context, node string, vmid int)
 		return nil, err
 	}
 	return out, nil
+}
+
+// listedVMRules is ListVMFirewallRules for a VM that a list named. One that is gone since has no rule.
+func (c *Client) listedVMRules(ctx context.Context, vm ClusterResource) (rules []FirewallRule, err error) {
+	gone, err := c.ReadListed(ctx, vm, func(vm ClusterResource) (err error) {
+		rules, err = c.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
+		return err
+	})
+	if gone || err != nil {
+		return nil, err
+	}
+	return rules, nil
 }
 
 // DeleteVMFirewallRule removes the VM rule at pos; PVE refuses it when digest no longer matches.

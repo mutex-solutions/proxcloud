@@ -46,6 +46,9 @@ type buildFakeVM struct {
 	template                       bool
 	cores, memMiB                  int            // a clone has its template's until its config write sets them
 	config                         map[string]any // of a VM made from nothing (POST /qemu); nil for a clone
+	// denied: the token has no right on the VM, so its reads answer 403. dying: a destroy runs on it. Proxmox took it out of
+	// its pool, and the token's rights with it, so the lists leave it out as well.
+	denied, dying bool
 }
 
 func (vm *buildFakeVM) templateFlag() int {
@@ -252,6 +255,9 @@ func (f *buildFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if vm.joins[0] != "" {
 				continue
 			}
+			if vm.dying {
+				continue
+			}
 			rows = append(rows, map[string]any{"id": "qemu/" + strconv.Itoa(id), "type": "qemu", "vmid": id, "node": "pve1",
 				"pool": vm.pool, "name": vm.name, "lock": vm.lock, "status": vm.status, "tags": vm.tags, "template": vm.templateFlag(),
 				"maxcpu": vm.cores, "maxmem": int64(vm.memMiB) << 20})
@@ -351,6 +357,10 @@ func (f *buildFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if vm.joins[0] != "" {
 			http.Error(w, `{"data":null,"message":"Permission check failed"}`, http.StatusForbidden)
+			return
+		}
+		if vm.denied || vm.dying {
+			http.Error(w, `{"data":null,"message":"Permission check failed (/vms/`+m[1]+`, VM.Audit)"}`, http.StatusForbidden)
 			return
 		}
 		switch r.Method + " " + m[2] {
@@ -1526,6 +1536,89 @@ func TestServerCreateJobGoesPastALeftVolume(t *testing.T) {
 	}
 	if _, deletes := fake.counts(); deletes != 0 {
 		t.Errorf("%d destroys", deletes)
+	}
+}
+
+// A create compares its address with those of all the VMs of the cluster. Another customer's server that is destroyed
+// meanwhile does not fail it, one that cannot be read for a moment makes it try again, and one that the token may not read
+// ends it: its address would count as free.
+func TestServerCreateWhileAnotherServerCannotBeRead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		read        func(vm *buildFakeVM) bool // at the first read of the other server; false: the read fails
+		first, last string                     // the job's state and code after its first run, and at its end
+	}{
+		"its destroy runs":        {func(vm *buildFakeVM) bool { vm.dying = true; return true }, "succeeded ", "succeeded "},
+		"a read fails once":       {func(vm *buildFakeVM) bool { return false }, "pending addresses_unread", "succeeded "},
+		"the token has no rights": {func(vm *buildFakeVM) bool { vm.denied = true; return true }, "dead build_failed", "dead build_failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			db, jobs := serverJobDB(ctx, t, map[string]int{"p1": 1})
+			theirs := &buildFakeVM{name: "theirs", pool: "pc-p2", status: "running", uuid: "22222222-2222-4222-8222-222222222222",
+				config: map[string]any{"net0": "virtio=BC:24:11:00:00:01,bridge=vnet1", "ipconfig0": "ip=10.9.0.10/24"}}
+			fake := &buildFake{vms: map[int]*buildFakeVM{9000: {name: "debian", status: "stopped", template: true}, 117: theirs}, tasks: map[string]int{}}
+			var once sync.Once
+			fake.gate = func(r *http.Request) bool {
+				ok := true
+				if r.URL.Path == "/api2/json/nodes/pve1/qemu/117/config" {
+					once.Do(func() { fake.set(func(*buildFake) { ok = tc.read(theirs) }) })
+				}
+				return ok
+			}
+			srv := httptest.NewServer(fake)
+			defer srv.Close()
+			h := serverJobHandler(ctx, t, db, jobs, srv.URL)
+			h.publicIPs.shown = h.shownAddresses
+			runner := &ServerJobRunner{Jobs: jobs, Handler: h, Workers: 1, Poll: 50 * time.Millisecond, Lease: time.Second, Log: slog.Default()}
+			row, _ := queueServerJob(ctx, t, h, "p1", "web-1", func(p *pveServerPlan) {
+				p.Pool = &externalservice.PVEPublicNetwork{ID: "vnet1", CIDR: "10.9.0.0/24", Gateway: "10.9.0.1", Ranges: []string{"10.9.0.10-10.9.0.20"}}
+			})
+			run := func(want string) {
+				t.Helper()
+				if did, err := runner.RunOnce(ctx); !did || err != nil {
+					t.Fatalf("run: %v %v", did, err)
+				}
+				var state, code string
+				if err := db.Pool.QueryRow(ctx, `SELECT state,coalesce(last_error,'') FROM durable_job WHERE id::text=$1`, row.Data["jobId"]).Scan(&state, &code); err != nil {
+					t.Fatal(err)
+				}
+				if got := state + " " + code; got != want {
+					t.Fatalf("job %q, want %q", got, want)
+				}
+			}
+			run(tc.first)
+			if tc.first != tc.last {
+				if _, err := db.Pool.Exec(ctx, `UPDATE durable_job SET next_at=now() WHERE id::text=$1`, row.Data["jobId"]); err != nil {
+					t.Fatal(err)
+				}
+				run(tc.last)
+			}
+			got, err := h.cloud.FindByID(ctx, row.ID)
+			if err != nil || got == nil {
+				t.Fatal(got, err)
+			}
+			var ips []PublicIP
+			if err := db.C("pvePublicIp").Find(ctx, pgdoc.M{}, &ips); err != nil {
+				t.Fatal(err)
+			}
+			if strings.HasPrefix(tc.last, "dead") {
+				if got.Data["server"].(map[string]any)["status"] != "ERROR" || len(ips) != 0 {
+					t.Fatalf("row %+v with addresses %+v, want ERROR without one", got.Data, ips)
+				}
+				return
+			}
+			want := "10.9.0.10" // free once the other server is gone
+			if !theirs.dying {
+				want = "10.9.0.11"
+			}
+			if got.Data["server"].(map[string]any)["status"] != "ACTIVE" || len(ips) != 1 || ips[0].IP != want {
+				t.Fatalf("row %+v with addresses %+v, want ACTIVE with %s", got.Data, ips, want)
+			}
+			if vms := fake.pool("pc-p1"); len(vms) != 1 {
+				t.Fatalf("the project has %+v, want its one server", vms)
+			}
+		})
 	}
 }
 

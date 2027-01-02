@@ -5,6 +5,14 @@
 PVE filters both `/cluster/resources` and pool members by the configured token's
 visibility. A nonempty partial page is no safer than `200 []`. Pool.Audit can
 survive a VM purge while VM.Audit disappears;403 then means unknown, not absent.
+The checks that list the VMs and then read each one (the addresses in use, the GPUs, the
+users of a network or a security group) list again after a 403 or a 404
+(`pve.Client.ReadListed`): Proxmox takes a VM out of its pool while it destroys it. A VM
+that is no longer listed is left out; one that is still listed and answers 403 again stops
+the check, and the portal's log names the VM and the missing right.
+The delete of a security group (`Service.vmsNaming`) is stricter: after either answer it looks
+at the whole cluster again, up to 5 times, and refuses when a VM stays in the list and cannot
+be read, as that VM may be on its way to another node.
 Full and sampled SERVER/VOLUME/IMAGE reconciliation now share a pre-write proof.
 Ordinary positively listed members require current configuration, pending state,
 SMBIOS UUID, matching pool/node/type and complete usable payloads. An empty type

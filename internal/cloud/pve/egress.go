@@ -280,7 +280,7 @@ func (s *Service) GroupServers(ctx context.Context, projectID, groupID string) (
 		if vm.Template == 1 {
 			continue
 		}
-		rules, err := s.C.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
+		rules, err := s.C.listedVMRules(ctx, vm)
 		if err != nil {
 			return nil, err
 		}

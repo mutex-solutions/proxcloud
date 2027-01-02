@@ -182,6 +182,23 @@ func (s *Store) InsertOne(ctx context.Context, v any) (string, error) {
 	return id, nil
 }
 
+// InsertNew stores v under its own id, and answers false when a document has that id already. For an insert that is
+// expected to meet one: with InsertOne, PostgreSQL logs each as an error.
+func (s *Store) InsertNew(ctx context.Context, v any) (bool, error) {
+	body, id, err := Marshal(v)
+	if err != nil {
+		return false, err
+	}
+	if id == "" {
+		return false, fmt.Errorf("pgdoc: InsertNew %s: no id", s.table)
+	}
+	tag, err := s.exec(ctx, "INSERT INTO "+s.ident()+" (id, doc) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING", id, body)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
 // Replace fully replaces the document with the given id. Returns false when
 // no such document exists.
 func (s *Store) Replace(ctx context.Context, id string, v any) (bool, error) {

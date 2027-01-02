@@ -7,11 +7,9 @@ package project
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"regexp"
 	"slices"
 	"sort"
@@ -473,6 +471,46 @@ func (in *csiAdoptInput) readClaims(ctx context.Context, ks *kamaji.Service, pre
 	return nil
 }
 
+// readVMs reads the cluster's workers in pool, and which VM of the whole Proxmox cluster has which disk.
+func (in *csiAdoptInput) readVMs(ctx context.Context, cl *pve.Client, pool string) error {
+	vms, err := cl.ClusterResources(ctx, "vm")
+	if err != nil {
+		return err
+	}
+	tag := "pc-k8s-" + in.ClusterID
+	for _, v := range vms {
+		if v.Type != "qemu" || v.Template == 1 {
+			continue
+		}
+		if v.Pool == pool && slices.Contains(strings.FieldsFunc(v.Tags, func(r rune) bool { return r == ';' || r == ',' || r == ' ' }), tag) {
+			in.Workers[v.VMID] = true
+		}
+		var cfg pve.VMConfig
+		gone, err := cl.ReadListed(ctx, v, func(v pve.ClusterResource) (err error) {
+			cfg, err = cl.GetVMConfig(ctx, v.Node, v.VMID)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		if gone {
+			continue
+		}
+		for _, val := range cfg {
+			s, _ := val.(string)
+			file, _, _ := strings.Cut(s, ",")
+			st, disk, ok := strings.Cut(strings.TrimPrefix(file, "file="), ":")
+			if !ok {
+				continue
+			}
+			if k := csiKey(st, disk[strings.LastIndex(disk, "/")+1:]); slices.Contains(in.Storages, st) {
+				in.Attached[k] = append(in.Attached[k], v.VMID)
+			}
+		}
+	}
+	return nil
+}
+
 // csiAdoptInput reads claims across providers that may use the same compute stores,
 // the disks listed by the gateway, their holders and the registry.
 func (h *Handler) csiAdoptInput(ctx context.Context, ks *kamaji.Service, cl, gw *pve.Client, tenant *kamajik8s.Client, info *kamaji.ClusterCSI, clusterID string, compute *externalservice.ExternalService) (*csiAdoptInput, error) {
@@ -501,19 +539,9 @@ func (h *Handler) csiAdoptInput(ctx context.Context, ks *kamaji.Service, cl, gw 
 			in.Unread = append(in.Unread, es.ID)
 		}
 	}
-	var stores, vms []struct {
-		Type, Node, Storage, Status, Pool, Tags string
-		VMID                                    int
-		Shared, Template                        int
-	}
-	for typ, dst := range map[string]any{"storage": &stores, "vm": &vms} {
-		raw, err := cl.Raw(ctx, http.MethodGet, "/cluster/resources", url.Values{"type": {typ}})
-		if err != nil {
-			return nil, upstreamErr(computeBackend, err)
-		}
-		if err := json.Unmarshal(raw, dst); err != nil {
-			return nil, err
-		}
+	stores, err := cl.ClusterResources(ctx, "storage")
+	if err != nil {
+		return nil, upstreamErr(computeBackend, err)
 	}
 	listed := map[string]bool{}
 	for _, s := range stores {
@@ -533,36 +561,8 @@ func (h *Handler) csiAdoptInput(ctx context.Context, ks *kamaji.Service, cl, gw 
 			}
 		}
 	}
-	tag := "pc-k8s-" + clusterID
-	for _, v := range vms {
-		if v.Type != "qemu" || v.Template == 1 {
-			continue
-		}
-		if v.Pool == info.Pool && slices.Contains(strings.FieldsFunc(v.Tags, func(r rune) bool { return r == ';' || r == ',' || r == ' ' }), tag) {
-			in.Workers[v.VMID] = true
-		}
-		raw, err := cl.Raw(ctx, http.MethodGet, fmt.Sprintf("/nodes/%s/qemu/%d/config", v.Node, v.VMID), nil)
-		if err != nil {
-			if pve.IsNotFound(err) {
-				continue // gone since the listing
-			}
-			return nil, upstreamErr(computeBackend, err)
-		}
-		var cfg map[string]any
-		if err := json.Unmarshal(raw, &cfg); err != nil {
-			return nil, err
-		}
-		for _, val := range cfg {
-			s, _ := val.(string)
-			file, _, _ := strings.Cut(s, ",")
-			st, disk, ok := strings.Cut(strings.TrimPrefix(file, "file="), ":")
-			if !ok {
-				continue
-			}
-			if k := csiKey(st, disk[strings.LastIndex(disk, "/")+1:]); slices.Contains(in.Storages, st) {
-				in.Attached[k] = append(in.Attached[k], v.VMID)
-			}
-		}
+	if err := in.readVMs(ctx, cl, info.Pool); err != nil {
+		return nil, upstreamErr(computeBackend, err)
 	}
 	for _, st := range in.Storages {
 		rows, err := h.csiGW.Reg.StorageVolumes(ctx, compute.ID, st)

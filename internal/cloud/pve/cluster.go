@@ -87,6 +87,32 @@ func (c *Client) markNodeDown(ctx context.Context, rows []ClusterResource) {
 	}
 }
 
+// ReadListed runs read on a VM that a list of the cluster's VMs named, and says whether the VM is gone since. A destroy
+// takes the VM out of its pool first, and the token has its rights through the pool: its reads then answer 403, and 404
+// only once the configuration is deleted too. So after either answer the VMs are listed again. One that is not in the new
+// list is gone. One that is there is read once more, where it is now: it moved, or its number is a new VM's. A second 403
+// is a right that the token lacks. read can run twice.
+func (c *Client) ReadListed(ctx context.Context, vm ClusterResource, read func(vm ClusterResource) error) (gone bool, err error) {
+	if err = read(vm); !IsNotFound(err) && !IsForbidden(err) {
+		return false, err
+	}
+	rows, err := c.ClusterResources(ctx, "vm")
+	if err != nil {
+		return false, err
+	}
+	i := slices.IndexFunc(rows, func(r ClusterResource) bool { return r.Type == vm.Type && r.VMID == vm.VMID })
+	if i < 0 {
+		return true, nil
+	}
+	switch err = read(rows[i]); {
+	case IsNotFound(err): // the list can lag a destroy by seconds
+		return true, nil
+	case IsForbidden(err):
+		return false, fmt.Errorf("the portal's Proxmox token sees VM %d and may not read it; give it its role on the VM's pool again: %w", vm.VMID, err)
+	}
+	return false, err
+}
+
 // Node is one row of GET /nodes.
 type Node struct {
 	Node    string  `json:"node"`
