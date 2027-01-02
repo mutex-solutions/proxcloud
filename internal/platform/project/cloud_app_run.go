@@ -175,8 +175,42 @@ func (h *Handler) runApp(ctx context.Context, jobs *durablejobs.Store, j *durabl
 	}
 
 	run := &w.in.Run
+	phase, ok := appPhases[run.Phase]
 	now := time.Now().UTC()
-	if w.proj.Status == StatusDisabled || w.proj.Status == StatusScheduledForDeletion {
+	if !run.BusyAt.IsZero() {
+		wait := min(max(now.Sub(run.BusyAt), 0), appBusyLimit-run.BusyFor)
+		run.Since, run.BusyFor, run.BusyAt = run.Since.Add(wait), run.BusyFor+wait, time.Time{}
+		if err := w.checkpoint(ctx); err != nil {
+			return err
+		}
+	}
+	suspended := w.proj.Status == StatusDisabled || w.proj.Status == StatusScheduledForDeletion
+	var guests []appRole // the servers that this step works on
+	switch {
+	case run.Phase == "rules" || run.Phase == "open":
+		guests = w.app.Roles
+	case phase.provider && run.Phase != "server" && run.Role >= 0 && run.Role < len(w.app.Roles):
+		guests = w.app.Roles[run.Role : run.Role+1]
+	}
+	for _, role := range guests {
+		if suspended {
+			break
+		}
+		server, err := h.cloud.FindByID(ctx, role.ServerRowID)
+		if err != nil {
+			return err
+		}
+		// A failed resume leaves the mark until the retry. A stale mark must not hide a lost or replaced VM.
+		if role.matchesServer(server, w.proj.ID, w.in.ServiceID) && server.PausedBySuspension && w.proj.HasService(w.in.ServiceID) {
+			suspended = true
+			if w.provider(ctx) == nil {
+				check := pve.WithServerIdentity(h.bindServer(ctx, w.proj, role.ServerID), role.UUID)
+				vm, err := w.ps.ResolveVM(check, w.proj.ID, role.ServerID)
+				suspended = vm != nil || err != nil && !errors.Is(err, pve.ErrOtherVM) && !errors.Is(err, pve.ErrNotInProject)
+			}
+		}
+	}
+	if suspended {
 		if run.HeldAt.IsZero() {
 			run.HeldAt = now
 			if err := w.checkpoint(ctx); err != nil {
@@ -195,7 +229,6 @@ func (h *Handler) runApp(ctx context.Context, jobs *durablejobs.Store, j *durabl
 		// Let a terminal cleanup and other effects begin on a fresh claim.
 		return deferJob(ctx, 0, "app_resumed")
 	}
-	phase, ok := appPhases[run.Phase]
 	if !ok {
 		return w.end(ctx, "The app has an unknown step. Contact support.")
 	}
@@ -219,23 +252,51 @@ func (h *Handler) runApp(ctx context.Context, jobs *durablejobs.Store, j *durabl
 		w.app.Roles[run.Role].Name != w.b.Manifest.Roles[run.Role].Name {
 		return w.end(ctx, appOperatorSays)
 	}
-	applying := run.Phase == "apply" && run.ApplyExit == nil
-	timedOut := applying && now.Sub(run.Since) >= w.applyTimeout()
-	if !applying && now.Sub(run.Since) >= phase.limit {
-		return w.end(ctx, phase.failure)
-	}
-	if timedOut && (run.Attempt == 0 || run.BootID == "") {
-		return w.recordApply(ctx, pve.AppResult{Exit: 124})
-	}
-
 	if phase.provider {
 		err = w.provider(ctx)
 	}
-	if err == nil {
+	applying := run.Phase == "apply" && run.ApplyExit == nil
+	limit := phase.limit
+	if applying {
+		limit = w.applyTimeout()
+	}
+	timedOut := now.Sub(run.Since) >= limit
+	if timedOut && (!applying || run.Attempt == 0 || run.BootID == "") {
+		// The deadline may have passed between polls. Check for a lock without starting work past it.
+		for _, role := range guests {
+			if err != nil || run.BusyFor >= appBusyLimit {
+				break
+			}
+			err = w.roleVM(ctx, role, func(ctx context.Context, g pve.AppGuest) error {
+				vm, err := w.ps.ResolveVM(ctx, g.ProjectID, g.ServerID)
+				if err == nil && vm != nil && vm.Lock != "" {
+					return pve.ErrAppGuestLocked
+				}
+				return err
+			})
+		}
+		if !appServerBusy(err) {
+			if applying {
+				return w.recordApply(ctx, pve.AppResult{Exit: 124})
+			}
+			return w.end(ctx, phase.failure)
+		}
+	} else if err == nil {
 		err = phase.step(&w, ctx)
 	}
 	if err == nil {
 		return nil
+	}
+	if appServerBusy(err) && run.BusyFor < appBusyLimit {
+		// Leave one poll to read the actual result after a lock first seen at the deadline.
+		run.BusyAt = now
+		if timedOut {
+			run.BusyAt = run.Since.Add(limit - 30*time.Second)
+		}
+		if err := w.checkpoint(ctx); err != nil {
+			return err
+		}
+		return w.pause(ctx, 30*time.Second, "app_server_busy")
 	}
 	if run.ApplyExit == nil && applying && (timedOut || run.Attempt > 0 && errors.Is(err, pve.ErrOtherVM)) &&
 		ctx.Err() == nil && !errors.Is(err, durablejobs.ErrLeaseLost) {
@@ -256,6 +317,12 @@ func (w *appWork) provider(ctx context.Context) error {
 		return errLocationOff
 	}
 	return err
+}
+
+const appBusyLimit = 2 * time.Hour // one backup, including the wait for the node's backup lock
+
+func appServerBusy(err error) bool {
+	return errors.Is(err, errServerActionBusy) || errors.Is(err, pve.ErrAppGuestLocked)
 }
 
 type appPhase struct {

@@ -23,7 +23,7 @@ func TestGuestAddresses(t *testing.T) {
 			{"type":"qemu","vmid":106,"node":"n3","name":"away","status":"unknown"},
 			{"type":"qemu","vmid":107,"node":"n2","name":"gone","status":"stopped"},
 			{"type":"lxc","vmid":108,"node":"n2","name":"ct","status":"running"}]`,
-		"/nodes/n1/qemu/101/config":                       `{"net0":"virtio=BC:24:11:00:00:01,bridge=v1","ipconfig0":"ip=10.0.0.5/24","net1":"virtio=BC:24:11:00:00:02,bridge=pub,firewall=1","ipconfig1":"ip=198.51.100.5/24,gw=198.51.100.1"}`,
+		"/nodes/n1/qemu/101/config":                       `{"smbios1":"uuid=original","net0":"virtio=BC:24:11:00:00:01,bridge=v1","ipconfig0":"ip=10.0.0.5/24","net1":"virtio=BC:24:11:00:00:02,bridge=pub,firewall=1","ipconfig1":"ip=198.51.100.5/24,gw=198.51.100.1"}`,
 		"/nodes/n1/qemu/102/config":                       `{"tags":"proxcloud;pc-lb-abc","net0":"virtio=BC:24:11:00:00:03,bridge=v1","ipconfig0":"ip=10.0.0.6/24","net1":"virtio=BC:24:11:00:00:04,bridge=pub"}`,
 		"/nodes/n1/qemu/102/firewall/ipset":               `[{"name":"ipfilter-net0"},{"name":"ipfilter-net1"}]`,
 		"/nodes/n1/qemu/102/firewall/ipset/ipfilter-net1": `[{"cidr":"198.51.100.9"},{"cidr":"fe80::/10"}]`,
@@ -58,7 +58,7 @@ func TestGuestAddresses(t *testing.T) {
 	}
 	slices.SortFunc(got, func(a, b GuestAddress) int { return a.VMID - b.VMID })
 	want := []GuestAddress{
-		{Node: "n1", VMID: 101, NIC: "net1", Network: "pub", IP: "198.51.100.5", Prefix: 24},
+		{Node: "n1", VMID: 101, UUID: "original", NIC: "net1", Network: "pub", IP: "198.51.100.5", Prefix: 24},
 		{Node: "n1", VMID: 102, NIC: "net1", Network: "pub", IP: "198.51.100.9", LB: "abc"},
 		{Node: "n2", VMID: 103, NIC: "net0", Network: "pub", IP: "198.51.100.12"},
 	}
@@ -69,6 +69,11 @@ func TestGuestAddresses(t *testing.T) {
 		t.Fatalf("the balancer's address read again: %v %v", has, err)
 	}
 	other := want[0]
+	other.UUID = "replacement"
+	if has, err := s.HasGuestAddress(t.Context(), other); err != nil || has {
+		t.Fatalf("same NIC on another VM: %v %v", has, err)
+	}
+	other = want[0]
 	other.IP = "198.51.100.6"
 	if has, err := s.HasGuestAddress(t.Context(), other); err != nil || has {
 		t.Fatalf("an address the VM does not have: %v %v", has, err)

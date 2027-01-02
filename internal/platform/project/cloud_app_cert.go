@@ -132,7 +132,7 @@ func (h *Handler) appDeliverCertificate(ctx context.Context, p CertificatePlace,
 	guest := pve.AppGuest{ProjectID: proj.ID, ServerID: role.ServerID, UUID: role.UUID}
 	why, err := h.appRenewTLS(ctx, ps, guest, a, &in, b, name, p.Owner, want)
 	switch {
-	case errors.Is(err, pve.ErrAppGuestAway):
+	case errors.Is(err, pve.ErrAppGuestAway), errors.Is(err, pve.ErrAppGuestLocked):
 		return none, "The app's server is off, busy or not answering. The portal will try again.", nil
 	case errors.Is(err, pve.ErrOtherVM):
 		return none, "The app's server has changed. Contact the operator.", nil

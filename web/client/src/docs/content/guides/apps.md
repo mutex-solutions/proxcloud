@@ -64,13 +64,15 @@ If the portal could not create a server, **Try again**, saving settings or updat
 
 ## Backup and restore
 
-Back up the app's server in its **Backups** tab, as for [any server](/docs/guides/servers).
+Back up the app's server in its **Backups** tab, as for [any server](/docs/guides/servers). If a backup blocks an install, update or repair, the portal waits for up to two hours in total. After a project suspension, the portal waits for the server to resume before continuing.
 
 You cannot restore such a backup yourself, because it would bring back old passwords and an old certificate. Ask your operator to restore it, then press **Repair** on the app's page.
 
 ## The server of an app
 
-The app's server is in your **Servers** list, marked with **App:** and the app's name. You can start, stop and reboot it, open its console, back it up and add a security group. You cannot resize, rename, rebuild or delete it there, or change its networks and disks: the app would stop working. Change or delete the app instead. Two apps allow less: the servers of a mail server take no security group, and the server of a VPN allows only the power actions.
+The app's server is in your **Servers** list, marked with **App:** and the app's name. You can start, stop and reboot it, open its console, back it up and add a security group. You cannot resize, rename, rebuild or delete it there, or change its networks and disks: the app would stop working. Change or delete the app instead. Two apps allow less: the servers of a mail server take no security group, and the server of a VPN allows only the power actions and a reverse name.
+
+If the server has a public address and your operator offers [reverse names](/docs/guides/servers#reverse-name), you can set, change or remove the name under **Network** in the **Public IP** panel. You cannot detach the address there.
 
 The server accepts only the connections that the app needs. SSH is not one of them: add a security group that allows it if you want to log in.
 

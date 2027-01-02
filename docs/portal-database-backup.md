@@ -192,6 +192,8 @@ A portal that starts on an older copy of its database does not know what was mad
 | Bills, charges and payments | Not brought back. Compare them with the payment provider. What the sync lists again is charged from then on and not for the time before |
 | Rented physical servers and GitHub runners | Not brought back; for physical servers see [when the portal lost its database](metal-delivery.md#when-the-engine-or-the-portal-lost-its-database) |
 
+If an app install stopped while attaching its public address, run the full sync before retrying. The sync checks the server's VM number and UUID and reads its network cards again. **Try again** can reuse the address on the original server, but not an allocation known only by VM number.
+
 What was deleted after the backup is in the copy still. The sync takes it out of the lists once the provider proves that it is gone.
 
 Also without a sync, the portal gives out no address that a VM has: before it allocates one, it reads the addresses of the VMs on that network from Proxmox and skips those in use. It cannot see an address that is set only inside a guest, that of an LXC container, or that of a VM on a node that is down or outside the rights of the portal's token.

@@ -227,7 +227,7 @@ func TestAppCallsReachOnlyTheRecordsVM(t *testing.T) {
 		"gone":                                 {func(f *appSite) { f.freed = true }, theApp, ErrNotInProject},
 		"stopped":                              {func(f *appSite) { f.status = "stopped" }, theApp, ErrAppGuestAway},
 		"paused":                               {func(f *appSite) { f.status = "paused" }, theApp, ErrAppGuestAway},
-		"locked":                               {func(f *appSite) { f.lock = "backup" }, theApp, ErrAppGuestAway},
+		"locked":                               {func(f *appSite) { f.lock = "backup" }, theApp, ErrAppGuestLocked},
 		"its host is down":                     {func(f *appSite) { f.down = true }, theApp, ErrAppGuestAway},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -1741,6 +1741,9 @@ Deleting the `FLOATING_IP` row of the address is the same detach. When the addre
 server has its number now, only the address goes. Attach, detach and that delete wait for each other on
 one server; a delete answers 409 when another action still runs on the server after a minute.
 
+For a server address, `data.floatingIp.server_row_id` on the `FLOATING_IP` row identifies the original server row
+when known. The VM number in `server_id` can be reused.
+
 Security group rules on a Proxmox provider: actions on
 `POST /api/v1/project/{id}/cloud/{resourceId}/action`, where the resource is a
 `SECURITY_GROUP` (`internal/platform/project/cloud_writes_pve.go`). A group is an
@@ -2249,7 +2252,8 @@ Requires API level 13 on every replica. Project tokens can list at `read`, `mana
 `manage` or `full`. A token cannot use these routes in a project other than its own.
 
 - `GET /api/v1/project/{id}/public-addresses` (`project:cloud_resource:read`): the public addresses of the project, each
-  `{serviceId, networkId, ip, resource: {id, kind, name}, reverse}`. `reverse.offered` says whether the address takes a name, `name`
+  `{serviceId, networkId, ip, resource: {id, kind, name}, reverse}`. If the address is retained after its server disappears,
+  `resource.id` is empty and `resource.name` is omitted. `reverse.offered` says whether the address takes a name, `name`
   is the desired name. `current` is a different name last seen in public DNS, `warning` can identify a prior holder's name,
   `kept` identifies a PTR preserved from provider inventory, and `forwardOk` reports the result of the last forward check once
   one has matched. The list omits other projects' addresses and makes no DNS queries; `checkedAt` is the last check time.
@@ -3094,7 +3098,8 @@ physical servers that are being installed or erased. It counts as in use too.
 `network.floatingIps` is the count the quota check itself uses (the project's public address allocations, not the
 `FLOATING_IP` rows, which the metering derives from them a sample later), and `network.addresses` lists those
 addresses, so the list is always as long as `used`: each has `ip`, `networkId`, `since`, a `kind` and what holds
-it. `server`: a server's public NIC (`name`, `resourceId` = the server). `loadBalancer`: a load balancer's own
+it. `server`: a server's public NIC (`name`, `resourceId` = the server). Both fields are omitted if the address
+is retained after that server disappears, even if another server takes its number. `loadBalancer`: a load balancer's own
 address (`name`, `resourceId` = the balancer). `service`: a Service of a Kubernetes cluster (`name` =
 `namespace/name`, `cluster`, `clusterName`, `resourceId` = the cluster's balancer). `app`: an address that the create of
 an app took for a server that is not built yet (`name`, `resourceId` = the id of the app's row); later it is the `server`'s. `kept`: an address a cluster

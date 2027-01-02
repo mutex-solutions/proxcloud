@@ -112,6 +112,9 @@ type appRun struct {
 	BootID  string    `json:"bootId,omitempty"`
 	Ready   []string  `json:"ready,omitempty"`
 
+	BusyAt  time.Time     `json:"busyAt,omitzero"`
+	BusyFor time.Duration `json:"busyFor,omitempty"` // total server lock time credited to this run
+
 	Reordered    string `json:"reordered,omitempty"`    // current replacement's SERVER row id
 	TLSFile      string `json:"tlsFile,omitempty"`      // the chain pushed for Attempt, not the current certificate
 	ApplyExit    *int   `json:"applyExit,omitempty"`    // sealed result; only guest cleanup remains

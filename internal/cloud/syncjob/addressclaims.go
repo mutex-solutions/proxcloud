@@ -40,18 +40,29 @@ func (j *Job) claimAddresses(ctx context.Context, ps *pve.Service, p *project.Pr
 		j.log.Warn("syncjob: read the networks of a project, its addresses wait for the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
 		return
 	}
+	rows, err := j.cloud.FindByServiceProjectAndType(ctx, es.ID, p.ID, cloud.TypeServer)
+	if err != nil {
+		j.log.Warn("syncjob: read the servers of a project, its addresses wait for the next sync", "project", p.ID, "serviceId", es.ID, "err", err)
+		return
+	}
+	byVM := make(map[string]*cloud.CloudResource, len(rows))
+	for i := range rows {
+		byVM[rows[i].ExternalID] = &rows[i]
+	}
 	for _, a := range shown {
 		pool := addressPool(es, networks, a)
 		if pool == nil {
 			continue
 		}
 		_, prefix, _ := pool.Pool()
-		server := strconv.Itoa(a.VMID)
+		ip := project.PublicIP{ServiceID: es.ID, NetworkID: a.Network, IP: a.IP, Prefix: cmp.Or(a.Prefix, prefix),
+			ProjectID: p.ID, ServerID: strconv.Itoa(a.VMID), NIC: a.NIC}
 		if a.LB != "" {
-			server = project.LBAddressOwner(a.LB)
+			ip.ServerID = project.LBAddressOwner(a.LB)
+		} else if row := byVM[ip.ServerID]; row != nil && a.UUID != "" && row.Data["pveUUID"] == a.UUID {
+			ip.RowID = row.ID
 		}
-		j.claim(ctx, es, project.PublicIP{ServiceID: es.ID, NetworkID: a.Network, IP: a.IP, Prefix: cmp.Or(a.Prefix, prefix),
-			ProjectID: p.ID, ServerID: server, NIC: a.NIC},
+		j.claim(ctx, es, ip,
 			func(ctx context.Context) (bool, error) { return ps.HasGuestAddress(ctx, a) })
 	}
 }

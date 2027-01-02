@@ -36,11 +36,14 @@ import (
 // AppGuest names the server of an app as its record has it. UUID is the SMBIOS uuid the server was created with.
 type AppGuest struct{ ProjectID, ServerID, UUID string }
 
-// ErrAppGuestAway: the app's server is off, paused, locked or still starting, or its host or its guest agent does not
+// ErrAppGuestAway: the app's server is off, paused or still starting, or its host or its guest agent does not
 // answer. Nothing was found wrong: ask again later.
 var ErrAppGuestAway = errors.New("pve app: the server is off, busy or does not answer")
 
 var errAppGuestStopped = fmt.Errorf("%w: stopped", ErrAppGuestAway)
+
+// ErrAppGuestLocked distinguishes a provider operation such as a backup from a guest that does not answer.
+var ErrAppGuestLocked = errors.New("pve app: the VM is locked")
 
 // AppPush is all that a role's scripts find in the guest. A secret, a once file or a certificate that is not in it is
 // taken away.
@@ -205,6 +208,9 @@ func (s *Service) appVM(ctx context.Context, g AppGuest) (*ClusterResource, erro
 	if err := s.isAppVM(ctx, vm.Node, vm.VMID, g.UUID); err != nil {
 		return nil, err
 	}
+	if vm.Lock != "" {
+		return nil, ErrAppGuestLocked
+	}
 	return vm, nil
 }
 
@@ -217,13 +223,11 @@ type appShell struct {
 // vm is the record's VM (appVM), and it runs.
 func (v appShell) vm(ctx context.Context) (*ClusterResource, error) {
 	vm, err := v.s.appVM(ctx, v.g)
-	if err == nil {
-		if vm.Status == "stopped" && vm.Lock == "" {
+	if err == nil && vm.Status != "running" {
+		if vm.Status == "stopped" {
 			return nil, errAppGuestStopped
 		}
-		if vm.Status != "running" || vm.Lock != "" {
-			return nil, ErrAppGuestAway
-		}
+		return nil, ErrAppGuestAway
 	}
 	return vm, err
 }

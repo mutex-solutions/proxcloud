@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -110,19 +111,31 @@ func (f *PVEFetcher) sample(ctx context.Context, row *cloud.CloudResource) error
 	if err != nil {
 		return err
 	}
-	var st *pve.VMStatus
 	month := f.now().UTC().Format("2006-01")
-	for _, t := range trafficTaps(row, fips) {
-		if st == nil {
-			vm, err := f.vm(ctx, row.ExternalID)
+	taps := trafficTaps(row, fips)
+	if len(taps) == 0 {
+		return nil
+	}
+	vm, err := f.vm(ctx, row.ExternalID)
+	if err != nil || vm == nil || vm.Status != "running" {
+		return err
+	}
+	st, err := f.svc.C.GetVMStatus(ctx, vm.Node, vm.VMID)
+	if err != nil {
+		return err
+	}
+	for _, t := range taps {
+		if len(t.addresses) > 1 {
+			// Legacy rows and a recent detach can leave two candidates. Never guess a counter key:
+			// switching keys on the next sample would count the same bytes again.
+			live, err := f.svc.CurrentGuestAddresses(ctx, vm.Node, vm.VMID)
 			if err != nil {
 				return err
 			}
-			if vm == nil || vm.Status != "running" {
-				return nil
-			}
-			if st, err = f.svc.C.GetVMStatus(ctx, vm.Node, vm.VMID); err != nil {
-				return err
+			uuid, _ := row.Data["pveUUID"].(string)
+			t.key = t.liveKey(live, uuid)
+			if t.key == "" {
+				continue
 			}
 		}
 		tap, sample, ok := tapSample(row.ExternalID, t.nic, st.NICs)
@@ -146,25 +159,56 @@ func (f *PVEFetcher) sample(ctx context.Context, row *cloud.CloudResource) error
 }
 
 // trafficTap is one counter a VM's traffic goes to: key names it under the VM's row, nic is the NIC it reads.
-type trafficTap struct{ key, nic string }
+type trafficTap struct {
+	key, nic  string
+	addresses []*cloud.CloudResource
+}
 
-// trafficTaps lists the counters of a VM: one per public address it holds itself, and one for the load balancer
-// pair it is an appliance of, whatever the number of that balancer's VIPs.
+func (t trafficTap) liveKey(live []pve.GuestAddress, uuid string) string {
+	var match *cloud.CloudResource
+	for _, row := range t.addresses {
+		ip, _ := row.Data["floatingIp"].(map[string]any)
+		if !slices.ContainsFunc(live, func(a pve.GuestAddress) bool {
+			return (uuid == "" || a.UUID == uuid) && a.NIC == t.nic && a.IP == ip["floating_ip_address"] && a.Network == ip["floating_network_id"]
+		}) {
+			continue
+		}
+		// The same IP may have been released and attached again between samples.
+		if match == nil || row.CreatedAt != nil && (match.CreatedAt == nil || row.CreatedAt.After(*match.CreatedAt)) {
+			match = row
+		}
+	}
+	if match == nil {
+		return ""
+	}
+	return match.ExternalID
+}
+
+// trafficTaps groups addresses by tap. A pair's VIPs always share its net1 counter.
 func trafficTaps(row *cloud.CloudResource, fips []cloud.CloudResource) []trafficTap {
 	srv, _ := row.Data["server"].(map[string]any)
 	lbID, _ := srv["loadBalancerId"].(string)
 	var out []trafficTap
-	lbCounted := false
 	for i := range fips {
 		fip, _ := fips[i].Data["floatingIp"].(map[string]any)
 		nic, _ := fip["nic"].(string)
 		server, _ := fip["server_id"].(string)
-		switch {
-		case server == row.ExternalID && nic != "":
-			out = append(out, trafficTap{key: fips[i].ExternalID, nic: nic})
-		case lbID != "" && server == "lb:"+lbID && !lbCounted:
-			lbCounted = true
-			out = append(out, trafficTap{key: "lb:" + lbID, nic: "net1"})
+		owner, _ := fip["server_row_id"].(string)
+		pair := lbID != "" && server == "lb:"+lbID
+		if pair {
+			nic = "net1"
+		} else if server != row.ExternalID || nic == "" || owner != "" && owner != row.ID {
+			continue
+		}
+		j := slices.IndexFunc(out, func(t trafficTap) bool { return t.nic == nic })
+		if j < 0 {
+			j = len(out)
+			out = append(out, trafficTap{nic: nic, key: fips[i].ExternalID})
+		}
+		if pair {
+			out[j].key, out[j].addresses = server, nil
+		} else if out[j].key != "lb:"+lbID {
+			out[j].addresses = append(out[j].addresses, &fips[i])
 		}
 	}
 	return out

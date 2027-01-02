@@ -26,6 +26,7 @@ import (
 
 const rebuildWait = 5 * time.Second
 
+var errServerActionBusy = httpx.NewError(http.StatusConflict, http.StatusConflict, "Another action on this server is in progress. Try again")
 var errServerRebuilding = httpx.NewError(http.StatusConflict, http.StatusConflict, "The server is being rebuilt. Try again after the rebuild finishes")
 
 type serverRebuildPayload struct {
@@ -184,7 +185,7 @@ func (h *Handler) admitRebuildWait(ctx context.Context, wait time.Duration, proj
 		for _, vm := range slices.Compact(vms) {
 			next, unlock, held, err := h.sdnLock.HoldWork(work, "pve-rebuild-admission/"+serviceID+"/"+vm, time.Minute, wait)
 			if err == nil && !held {
-				err = httpx.NewError(http.StatusConflict, http.StatusConflict, "Another action on this server is in progress. Try again")
+				err = errServerActionBusy
 			}
 			if err != nil {
 				release()
