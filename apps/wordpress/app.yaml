@@ -19,7 +19,7 @@ form:
   - {key: title, type: text, label: Site title, required: true}
   - {key: adminEmail, type: email, label: Administrator email, required: true}
 generated:
-  - {key: adminPassword, type: password, for: [server]}
+  - {key: adminPassword, type: password, for: [server], fixed: true} # only the first install reads it
   - {key: databasePassword, type: password, for: [server]}
 roles:
   - name: server

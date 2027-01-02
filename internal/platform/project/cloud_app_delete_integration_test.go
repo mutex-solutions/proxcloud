@@ -381,7 +381,12 @@ func TestAppDelete(t *testing.T) {
 	}
 	x.wantCount("the customer's own", "cloudResource", pgdoc.M{"externalId": pgdoc.M{"$in": []string{"sg", "net1"}}}, 2)
 
-	// Each write of the delete fails once; the app stays, and the next delete ends it.
+	// Each write of the delete fails once; the app stays on its page, which has the button, and the next delete ends it.
+	x.h.SetAppRuns(true)
+	bundle := runManifest(t, "site", true, "web:public")["site"]
+	x.must(x.db.WithTx(x.ctx, func(tc context.Context) error { return x.h.appSaveBundle(tc, bundle) }))
+	router := chi.NewRouter()
+	x.h.Routes(router)
 	for _, step := range []struct{ name, table, on, when string }{
 		{"run-off", "app_instance", "UPDATE", "true"},
 		{"status", "cloudResource", "UPDATE", `NEW.doc->>'type'='APP'`},
@@ -396,6 +401,7 @@ func TestAppDelete(t *testing.T) {
 		{"app", "cloudResourceHistory", "INSERT", `NEW.doc->>'type'='APP'`},
 	} {
 		app := x.install("at-"+step.name, true)
+		x.set("app_instance", app.id, pgdoc.M{"bundle": bundle.Digest})
 		allow := x.refuse(step.table, step.on, step.when)
 		w := x.del(x.h, "p1", app, alice)
 		allow()
@@ -405,7 +411,15 @@ func TestAppDelete(t *testing.T) {
 		if strings.Contains(w.Body.String(), "injected") {
 			t.Errorf("%s: the answer tells of the database: %s", step.name, w.Body)
 		}
-		x.app(app)
+		status := x.app(app).Status
+		if want := map[bool]string{true: "RUNNING", false: "DELETING"}[step.name == "run-off" || step.name == "status"]; status != want {
+			t.Fatalf("%s: the app is %s, want %s", step.name, status, want)
+		}
+		page := httptest.NewRecorder()
+		router.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "/project/p1/apps/"+app.row.ID, nil).WithContext(httpx.WithRC(x.ctx, alice)))
+		if page.Code != 200 || !strings.Contains(page.Body.String(), `"status":"`+status+`"`) {
+			t.Fatalf("%s: the page of the app: %d %s", step.name, page.Code, page.Body)
+		}
 		x.wantDel(app, 202, "")
 		x.gone(app)
 	}
@@ -788,6 +802,176 @@ func TestAddressDeleteLeavesTheNextServerOfItsNumber(t *testing.T) {
 	x.wantCount("the new app's", "pvePublicIp", pgdoc.M{"rowId": app.server.ID}, 2)
 	x.wantDel(app, 202, "")
 	x.gone(app)
+}
+
+// The VM of an old address is gone, and another server of the project has its number. Whoever the address was for, its delete
+// leaves the new server's public NIC and addresses alone. An address that an app holds for its DNS record stays too.
+func TestAddressDeleteLeavesTheServerThatHasItsNumber(t *testing.T) {
+	x := newAppDeleteFixture(t)
+	proj, pn := &Project{ID: "p1"}, x.es.PVENetworkConfig().PublicNetworks[0]
+	app := x.install("held", true)
+	n, _ := strconv.Atoi(app.vmid)
+	row := func(a *PublicIP) *testApp {
+		t.Helper()
+		x.must(x.h.lbAddressRows(x.ctx, x.es, proj, a.ServerID))
+		r, err := x.h.cloud.FindByServiceIDAndExternalID(x.ctx, "svc", FloatingIPRow(*a, "").ExternalID)
+		x.must(err)
+		if r == nil {
+			t.Fatalf("no row for %s", a.IP)
+		}
+		return &testApp{name: a.IP, row: r}
+	}
+	held := row(app.public)
+	plain, err := x.h.publicIPs.Allocate(allocateFor(x.ctx, "an-earlier-server"), "svc", "p1", app.vmid, publicNIC, pn)
+	x.must(err)
+	older, err := x.h.publicIPs.Allocate(x.ctx, "svc", "p1", app.vmid, publicNIC, pn) // by a release that did not note the server
+	x.must(err)
+	x.must(x.h.cloud.DeleteAndArchive(x.ctx, app.server, time.Now().UTC()))
+	now := time.Now().UTC()
+	next, err := x.h.cloud.Insert(x.ctx, &cloud.CloudResource{ProjectID: "p1", ServiceID: "svc", ExternalID: app.vmid, Type: cloud.TypeServer, CreatedAt: &now,
+		Data: map[string]any{"server": map[string]any{"name": "next", "status": "ACTIVE"}, "pveUUID": "00000000-0000-4000-a000-000000000001"}})
+	x.must(err)
+	theirs, err := x.h.publicIPs.Allocate(allocateFor(x.ctx, next.ID), "svc", "p1", app.vmid, publicNIC, pn)
+	x.must(err)
+	x.fake.set(func(f *buildFake) {
+		f.vms[n] = &buildFakeVM{name: "next", pool: "pc-p1", status: "running", uuid: "00000000-0000-4000-a000-000000000001",
+			config: map[string]any{"net1": "virtio=BC:24:11:00:00:02,bridge=internet,firewall=1", "ipconfig1": "ip=" + theirs.IP + "/24"}}
+	})
+	untouched := func(what string) {
+		t.Helper()
+		if vm := x.vm(app.vmid); vm == nil || vm.config["net1"] == nil || vm.config["ipconfig1"] != "ip="+theirs.IP+"/24" {
+			t.Fatalf("%s: the new server lost its public NIC: %+v", what, vm)
+		}
+		x.wantCount(what, "pvePublicIp", pgdoc.M{"_id": theirs.ID}, 1)
+		x.wantCount(what, "pvePublicIp", pgdoc.M{"rowId": app.server.ID}, 2)
+	}
+	x.wantDel(held, 409, "belongs to app held")
+	untouched("an address of the app")
+	for what, old := range map[string]*PublicIP{"an address of an earlier server": plain, "an address of an older release": older} {
+		x.wantDel(row(old), 202, "")
+		untouched(what)
+		x.wantCount(what, "pvePublicIp", pgdoc.M{"_id": old.ID}, 0)
+	}
+	// Its own address still goes with its NIC.
+	x.wantDel(row(theirs), 202, "")
+	if vm := x.vm(app.vmid); vm.config["net1"] != nil {
+		t.Fatalf("the NIC stayed: %+v", vm)
+	}
+	x.wantCount("its own", "pvePublicIp", pgdoc.M{"_id": theirs.ID}, 0)
+	x.wantCount("its own", "pvePublicIp", pgdoc.M{"rowId": app.server.ID}, 2)
+}
+
+// A server of the project was deleted outside the portal and another one got its number. The sync has not been there yet: the
+// SERVER row is still the old server's, whose address is deleted now. The new server keeps its public NIC.
+func TestAddressDeleteBeforeTheSyncSeesTheNextServer(t *testing.T) {
+	for name, config := range map[string]map[string]any{
+		"its own address": {"net1": "virtio=BC:24:11:00:00:02,bridge=internet,firewall=1", "ipconfig1": "ip=203.0.113.99/24"},
+		"no address":      {"net1": "virtio=BC:24:11:00:00:02,bridge=internet,firewall=1"},
+		"another network": {"net1": "virtio=BC:24:11:00:00:02,bridge=vmbr7,firewall=1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newAppDeleteFixture(t)
+			now := time.Now().UTC()
+			server, err := x.h.cloud.Insert(x.ctx, &cloud.CloudResource{ProjectID: "p1", ServiceID: "svc", ExternalID: "500", Type: cloud.TypeServer, CreatedAt: &now,
+				Data: map[string]any{"server": map[string]any{"name": "old", "status": "ACTIVE"}, "pveUUID": "00000000-0000-4000-a000-000000000001"}})
+			x.must(err)
+			old, err := x.h.publicIPs.Allocate(allocateFor(x.ctx, server.ID), "svc", "p1", "500", publicNIC, x.es.PVENetworkConfig().PublicNetworks[0])
+			x.must(err)
+			if name == "another network" {
+				config["ipconfig1"] = "ip=" + old.IP + "/24"
+			}
+			x.must(x.h.lbAddressRows(x.ctx, x.es, &Project{ID: "p1"}, "500"))
+			row, err := x.h.cloud.FindByServiceIDAndExternalID(x.ctx, "svc", FloatingIPRow(*old, "").ExternalID)
+			x.must(err)
+			touched := 0
+			x.fake.set(func(f *buildFake) {
+				f.vms[500] = &buildFakeVM{name: "next", pool: "pc-p1", status: "running", uuid: "00000000-0000-4000-a000-000000000002", config: config}
+				f.gate = func(r *http.Request) bool {
+					if r.Method != http.MethodGet && strings.Contains(r.URL.Path, "/qemu/500/") {
+						touched++
+					}
+					return true
+				}
+			})
+			x.wantDel(&testApp{name: "the old address", row: row}, 202, "")
+			if vm := x.vm("500"); touched != 0 || vm.config["net1"] == nil {
+				t.Fatalf("%d writes on the new server, which has %v", touched, vm.config)
+			}
+			x.wantCount("the old address", "pvePublicIp", pgdoc.M{"_id": old.ID}, 0)
+		})
+	}
+}
+
+// The number of the server was one of another project's, and an address of that project is still under it. Neither the
+// delete of the server's own address nor a detach gives that one back, nor one that the server itself does not have.
+func TestPublicNICDetachLeavesOtherAllocations(t *testing.T) {
+	for _, action := range []bool{false, true} {
+		x := newAppDeleteFixture(t)
+		pn := x.es.PVENetworkConfig().PublicNetworks[0]
+		now := time.Now().UTC()
+		server, err := x.h.cloud.Insert(x.ctx, &cloud.CloudResource{ProjectID: "p1", ServiceID: "svc", ExternalID: "500", Type: cloud.TypeServer, CreatedAt: &now,
+			Data: map[string]any{"server": map[string]any{"name": "web", "status": "ACTIVE"}, "pveUUID": "00000000-0000-4000-a000-000000000001"}})
+		x.must(err)
+		theirs, err := x.h.publicIPs.Allocate(x.ctx, "svc", "p2", "500", publicNIC, pn)
+		x.must(err)
+		earlier, err := x.h.publicIPs.Allocate(allocateFor(x.ctx, "an-earlier-server"), "svc", "p1", "500", publicNIC, pn)
+		x.must(err)
+		own, err := x.h.publicIPs.Allocate(allocateFor(x.ctx, server.ID), "svc", "p1", "500", publicNIC, pn)
+		x.must(err)
+		x.must(x.h.lbAddressRows(x.ctx, x.es, &Project{ID: "p1"}, "500"))
+		x.fake.set(func(f *buildFake) {
+			f.vms[500] = &buildFakeVM{name: "web", pool: "pc-p1", status: "running", uuid: "00000000-0000-4000-a000-000000000001",
+				config: map[string]any{"net1": "virtio=BC:24:11:00:00:02,bridge=internet,firewall=1", "ipconfig1": "ip=" + own.IP + "/24"}}
+		})
+		if action {
+			router := chi.NewRouter()
+			x.h.Routes(router)
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodPost, "/project/p1/cloud/"+server.ID+"/action", strings.NewReader(`{"action":"DETACH_PUBLIC_NETWORK"}`))
+			if router.ServeHTTP(w, r.WithContext(httpx.WithRC(x.ctx, &httpx.RequestContext{Sub: "alice"}))); w.Code != 200 {
+				t.Fatalf("detach: %d %s", w.Code, w.Body)
+			}
+		} else {
+			row, err := x.h.cloud.FindByServiceIDAndExternalID(x.ctx, "svc", FloatingIPRow(*own, "").ExternalID)
+			x.must(err)
+			x.wantDel(&testApp{name: "its own address", row: row}, 202, "")
+		}
+		if vm := x.vm("500"); vm.config["net1"] != nil {
+			t.Fatalf("the NIC stayed: %v", vm.config)
+		}
+		x.wantCount("its own", "pvePublicIp", pgdoc.M{"_id": own.ID}, 0)
+		x.wantCount("the other project's", "pvePublicIp", pgdoc.M{"_id": theirs.ID}, 1)
+		x.wantCount("an earlier server's", "pvePublicIp", pgdoc.M{"_id": earlier.ID}, 1)
+	}
+}
+
+// The build of another server takes the number, and an address under it, after the delete of an old address has read what is
+// under the number and before it gives anything back.
+func TestAddressDeleteLeavesABuildThatComesBetween(t *testing.T) {
+	x := newAppDeleteFixture(t)
+	old, err := x.h.publicIPs.Allocate(x.ctx, "svc", "p1", "500", publicNIC, x.es.PVENetworkConfig().PublicNetworks[0])
+	x.must(err)
+	x.must(x.h.lbAddressRows(x.ctx, x.es, &Project{ID: "p1"}, "500"))
+	row, err := x.h.cloud.FindByServiceIDAndExternalID(x.ctx, "svc", FloatingIPRow(*old, "").ExternalID)
+	x.must(err)
+	var once sync.Once
+	var built error
+	x.fake.set(func(f *buildFake) {
+		f.gate = func(r *http.Request) bool {
+			if strings.HasSuffix(r.URL.Path, "/cluster/resources") { // the look for the VM, between the two
+				once.Do(func() {
+					now := time.Now().UTC()
+					_, built = x.db.C("pvePublicIp").InsertOne(x.ctx, PublicIP{ID: "svc/vnet1/10.9.0.99", ServiceID: "svc", NetworkID: "vnet1", IP: "10.9.0.99",
+						ProjectID: "p1", ServerID: "500", NIC: privateNIC, RowID: "next", CreatedAt: &now})
+				})
+			}
+			return true
+		}
+	})
+	x.wantDel(&testApp{name: "the old address", row: row}, 202, "")
+	x.must(built)
+	x.wantCount("the old address", "pvePublicIp", pgdoc.M{"_id": old.ID}, 0)
+	x.wantCount("the new build's", "pvePublicIp", pgdoc.M{"rowId": "next"}, 1)
 }
 
 // The next run of a create removes its own clone. Another VM that has the clone's name and number stays.

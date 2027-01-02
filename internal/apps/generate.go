@@ -19,8 +19,8 @@ func (m *Manifest) Generate(have Secrets, again []string) (Secrets, error) {
 	out := Secrets{}
 	maps.Copy(out, have)
 	for _, key := range again {
-		if !slices.ContainsFunc(m.Generated, func(g Generated) bool { return g.Key == key }) {
-			return nil, errors.New("regenerate: unknown generated key")
+		if !slices.ContainsFunc(m.Generated, func(g Generated) bool { return g.Key == key && !g.Fixed }) {
+			return nil, errors.New("regenerate: unknown or fixed generated key")
 		}
 		delete(out, key)
 	}

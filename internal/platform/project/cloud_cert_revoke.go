@@ -198,7 +198,7 @@ func (h *Handler) certMayServe(ctx context.Context, projectID string) (out []lbC
 		if c == nil {
 			continue
 		}
-		if v := certPlaceView(&places[i], c, true); v.State != lbPlaceCurrent {
+		if v := h.certPlaceView(ctx, &places[i], c, true); v.State != lbPlaceCurrent {
 			v.State, v.Reason = lbPlaceBehind, "It may still serve the certificate that it had before"
 			out = append(out, v)
 		}

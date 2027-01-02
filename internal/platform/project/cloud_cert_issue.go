@@ -907,7 +907,7 @@ func (h *Handler) certManage(ctx context.Context, projectID, id string, req *lbC
 		if !found {
 			return httpx.NotFound("Certificate not found")
 		}
-		if err := certNotOwned(c); err != nil {
+		if err := h.certNotOwned(ctx, c); err != nil {
 			return err
 		}
 		if len(req.Names) == 0 {
@@ -952,14 +952,14 @@ func certNamesOf(c *lbCertificate) (names []string) {
 }
 
 // certNotOwned refuses to a customer a change of a certificate that was made for one owner, such as an app: that one decides.
-func certNotOwned(c *lbCertificate) error {
+func (h *Handler) certNotOwned(ctx context.Context, c *lbCertificate) error {
 	if c.forFunctionDomain() {
 		return httpx.NotFound("Certificate not found")
 	}
 	if c.MadeFor == "" {
 		return nil
 	}
-	return certConflict("The portal gets this certificate for " + c.MadeFor + ", whose names it has. Change them there")
+	return certConflict("The portal gets this certificate for " + h.certPlaceName(ctx, c.ProjectID, c.MadeFor) + ", whose names it has. Change them there")
 }
 
 // certRenewNow is a renewal the customer asks for, or another try of an order that failed.

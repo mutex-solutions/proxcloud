@@ -12857,7 +12857,7 @@
        {"if": {"properties": {"action": {"const": "SET_VALUES"}}},
         "then": {"description": "APP: change settings. Keep omitted secrets and fixed fields. To leave a cloud name, set cloudName to false and provide a host name. To get a new cloud name, set it to true and omit the host name.", "required": ["data"], "properties": {"data": {"required": ["values"], "additionalProperties": false, "properties": {
          "values": {"type": "object"}, "cloudName": {"type": "boolean"},
-         "regenerate": {"type": "array", "items": {"type": "string"}, "description": "Generated keys to rotate."},
+         "regenerate": {"type": "array", "items": {"type": "string"}, "description": "Generated keys to rotate. A key that only the first install uses returns 400."},
          "replace": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}}, "description": "Item ID to exact DNS values approved for replacement."}
         }}}}},
        {"if": {"properties": {"action": {"const": "UPDATE"}}},

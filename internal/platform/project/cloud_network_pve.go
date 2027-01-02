@@ -550,22 +550,31 @@ func pvePickCIDR(requested, pool string, used []string) (string, *httpx.HTTPErro
 // net1/ipconfig1 key only warns.
 // The caller holds the server (admitRebuild), and ctx ends with that hold and not with the client: from then on another
 // action may give the server a public NIC again, so nothing below may outlive ctx.
-func (h *Handler) pveDetachPublicNIC(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, vm *pve.ClusterResource, serverID string) error {
-	if err := ps.SetIPFilter(ctx, vm.Node, vm.VMID, "net1", nil); err != nil {
-		return err
-	}
+// only is the allocation to give back, which the caller knows to be this VM's. nil: each public one that is (pveHasAddress).
+func (h *Handler) pveDetachPublicNIC(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, vm *pve.ClusterResource, serverID string, only *PublicIP) error {
 	// net0 takes the default route back (see the attach below), except on a gateway server.
 	restore := map[string]string{}
 	held, err := h.publicIPs.ForServer(ctx, es.ID, serverID)
 	if err != nil {
 		return err
 	}
-	address := "" // the public NIC's
+	var back []PublicIP // the public NIC's
+	if only != nil {
+		back = append(back, *only)
+	}
 	for _, row := range held {
-		if row.NIC == publicNIC && row.ProjectID == proj.ID {
-			address = row.IP
+		if row.ProjectID != proj.ID || row.NIC != privateNIC && (row.NIC != publicNIC || only != nil) {
+			continue
 		}
-		if row.NIC == "net0" && row.ProjectID == proj.ID {
+		if ours, err := h.pveHasAddress(ctx, ps, vm, row); err != nil {
+			return err
+		} else if !ours {
+			continue
+		}
+		if row.NIC == publicNIC {
+			back = append(back, row)
+		}
+		if row.NIC == privateNIC {
 			address := fmt.Sprintf("ip=%s/%d", row.IP, row.Prefix)
 			if !pve.HasTag(vm.Tags, pve.TagGateway) {
 				_, gateway, _, _, _, gerr := ps.VnetStaticPoolFor(ctx, row.NetworkID, row.IP)
@@ -577,9 +586,12 @@ func (h *Handler) pveDetachPublicNIC(ctx context.Context, ps *pve.Service, es *e
 			restore["ipconfig0"] = address
 		}
 	}
+	if err := ps.SetIPFilter(ctx, vm.Node, vm.VMID, "net1", nil); err != nil {
+		return err
+	}
 	if err := ps.SetLiveConfig(ctx, vm.Node, vm.VMID, nil, "net1"); err != nil {
-		if address != "" {
-			if ferr := ps.SetIPFilter(ctx, vm.Node, vm.VMID, "net1", []string{address + "/32"}); ferr != nil {
+		if len(back) > 0 {
+			if ferr := ps.SetIPFilter(ctx, vm.Node, vm.VMID, "net1", []string{back[0].IP + "/32"}); ferr != nil {
 				slog.Error("public network: a server that keeps its card has no address filter entry, detach again", "project", proj.ID, "server", serverID, "err", ferr)
 			}
 		}
@@ -598,7 +610,7 @@ func (h *Handler) pveDetachPublicNIC(ctx context.Context, ps *pve.Service, es *e
 			return err
 		}
 	}
-	return h.publicIPs.ReleaseNIC(ctx, es.ID, serverID, publicNIC)
+	return h.publicIPs.releaseRows(ctx, back)
 }
 
 // pveAllowedPublicNetwork finds a provider's public network, nil when it does not exist or the
@@ -610,6 +622,39 @@ func pveAllowedPublicNetwork(es *externalservice.ExternalService, proj *Project,
 		}
 	}
 	return nil
+}
+
+// pveHasAddress says whether allocation a, which is under the number of vm, is this VM's and not that of an earlier VM of the
+// number. What the VM has on that NIC decides. Where that says nothing, as after an attach that was cut off, the SERVER row
+// does, if it is this VM's: until the next sync it can still be the one of the earlier VM.
+func (h *Handler) pveHasAddress(ctx context.Context, ps *pve.Service, vm *pve.ClusterResource, a PublicIP) (bool, error) {
+	cfg, err := ps.C.GetVMConfig(ctx, vm.Node, vm.VMID)
+	if err != nil {
+		return false, err
+	}
+	nic, has := cfg.Str(a.NIC), cfg.Str("ipconfig"+strings.TrimPrefix(a.NIC, "net"))
+	if strings.HasPrefix(has, "ip="+a.IP+"/") && (nic == "" || slices.Contains(strings.Split(nic, ","), "bridge="+a.NetworkID)) {
+		return true, nil
+	}
+	if nic != "" && strings.HasPrefix(has, "ip=") && !strings.HasPrefix(has, "ip=dhcp") {
+		return false, nil
+	}
+	row, err := h.cloud.FindByServiceIDAndExternalID(ctx, a.ServiceID, a.ServerID)
+	if err != nil || row == nil || strAny(row.Data["pveUUID"]) == "" {
+		return false, err
+	}
+	if _, err := ps.VMConfigOf(ctx, vm.Node, vm.VMID, strAny(row.Data["pveUUID"])); err != nil {
+		if errors.Is(err, pve.ErrOtherVM) {
+			err = nil
+		}
+		return false, err
+	}
+	if a.RowID != "" {
+		return a.RowID == row.ID, nil
+	}
+	// An older allocation names no server. A server that is younger than its address got a used number.
+	younger := row.CreatedAt != nil && a.CreatedAt != nil && row.CreatedAt.After(*a.CreatedAt)
+	return !younger || a.BeforeRow || !a.IsPublic(), nil
 }
 
 // publicNICPlugged: the VM's public NIC is on bridge netID with address ip.
@@ -656,7 +701,7 @@ func (h *Handler) pvePublicNetworkAction(w http.ResponseWriter, r *http.Request,
 		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "This server is suspended. Stop it first to detach its public network"))
 		return true
 	}
-	if derr := h.pveDetachPublicNIC(ctx, ps, es, proj, vm, cr.ExternalID); derr != nil {
+	if derr := h.pveDetachPublicNIC(ctx, ps, es, proj, vm, cr.ExternalID, nil); derr != nil {
 		h.fail(w, pveVolumeErr(derr))
 		return true
 	}
@@ -853,7 +898,7 @@ func (h *Handler) pvePlugPublic(ctx context.Context, ps *pve.Service, es *extern
 		// detach gives net0 its gateway back and frees the address once no NIC is there. Anything else may still land, and
 		// the address stays held until a detach.
 		if fresh && errors.Is(err, pve.ErrTakenBack) {
-			if err := h.pveDetachPublicNIC(ctx, ps, es, proj, vm, cr.ExternalID); err != nil {
+			if err := h.pveDetachPublicNIC(ctx, ps, es, proj, vm, cr.ExternalID, ip); err != nil {
 				slog.Error("public network: a refused attach keeps its address, detach it", "project", proj.ID, "server", cr.ExternalID, "ip", ip.IP, "err", err)
 			}
 		}

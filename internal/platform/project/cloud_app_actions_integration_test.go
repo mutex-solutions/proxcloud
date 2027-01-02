@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/elliptic"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -67,8 +68,8 @@ func (x *appRunFixture) applied(app *testApp, reason string) *appRow {
 	for _, g := range x.guests() {
 		env, err := os.ReadFile(g.Guest.Path("/etc/proxcloud-app/env"))
 		x.must(err)
-		if !strings.Contains(string(env), "APP_REASON='"+reason+"'") || !strings.Contains(string(env), "APP_VERSION='"+a.Version+"'") || strings.Contains(string(env), runSetupMarker) {
-			x.t.Fatalf("wrong reason, version or leaked secret: want %s %s", reason, a.Version)
+		if !strings.Contains(string(env), "APP_REASON='"+reason+"'") || !strings.Contains(string(env), "APP_ID='"+app.id+"'") || !strings.Contains(string(env), "APP_VERSION='"+a.Version+"'") || strings.Contains(string(env), runSetupMarker) {
+			x.t.Fatalf("wrong id, reason, version or leaked secret: want %s %s", reason, a.Version)
 		}
 	}
 	return a
@@ -106,7 +107,7 @@ func actionCatalog(t *testing.T, version string, roles ...string) map[string]*ap
   - {key: locked, type: secret, label: Locked, fixed: true, for: [server]}
   - {key: title, type: text, label: Title}
   - {key: account, type: secret, label: Account, for: [server], required: true}`, 1)
-	y = strings.Replace(y, "generated: [", "generated: [{key: token, type: token, for: [server]}, ", 1)
+	y = strings.Replace(y, "generated: [", "generated: [{key: token, type: token, for: [server]}, {key: bootstrap, type: password, for: [server], fixed: true}, ", 1)
 	if version == "1.1.0" {
 		y = strings.Replace(y, "form:", "form:\n  - {key: owner, type: email, label: Owner, required: true, fixed: true}", 1)
 		y = strings.Replace(y, "generated: [", "generated: [{key: extra, type: password, for: [server]}, ", 1)
@@ -131,11 +132,17 @@ func TestAppActionSettingsAndUpdate(t *testing.T) {
 	}
 	x.change(app, "RETRY", pgdoc.M{"values": pgdoc.M{"account": runSetupMarker}}, 400)
 	x.change(app, "SET_VALUES", pgdoc.M{"values": pgdoc.M{}, "regenerate": []string{"account"}}, 400)
+	x.change(app, "SET_VALUES", pgdoc.M{"values": pgdoc.M{}, "regenerate": []string{"token", "bootstrap"}}, 400)
+	_, kept, err := x.h.appOpen(x.instance(app))
+	x.must(err)
+	if initial["bootstrap"] == "" || !maps.Equal(kept, initial) || x.app(app).Status != "RUNNING" {
+		t.Fatal("a refused rotation changed the stored logins")
+	}
 	x.change(app, "SET_VALUES", pgdoc.M{"values": pgdoc.M{"title": "new title"}, "regenerate": []string{"token"}}, 202)
 	x.applied(app, "settings")
 	form, generated, err := x.h.appOpen(x.instance(app))
 	x.must(err)
-	if form["account"] != runSetupMarker+"-old" || generated["password"] != initial["password"] || generated["token"] == initial["token"] || generated["token"] == "" {
+	if form["account"] != runSetupMarker+"-old" || generated["password"] != initial["password"] || generated["bootstrap"] != initial["bootstrap"] || generated["token"] == initial["token"] || generated["token"] == "" {
 		t.Fatal("settings lost a secret or rotated the wrong key")
 	}
 	x.change(app, "SET_VALUES", pgdoc.M{"values": pgdoc.M{"account": runSetupMarker + "-new"}}, 202)

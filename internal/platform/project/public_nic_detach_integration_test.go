@@ -15,6 +15,7 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -114,13 +115,13 @@ func TestPublicNICThatTheGuestDidNotRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{publicIPs: NewPublicIPRepo(db)}
+	h := &Handler{cloud: cloud.NewRepo(db), publicIPs: NewPublicIPRepo(db)}
 	if _, err := h.publicIPs.col.InsertOne(ctx, PublicIP{ID: "svc/vmbr1/203.0.113.5", ServiceID: "svc", NetworkID: "vmbr1", IP: "203.0.113.5", Prefix: 29, ProjectID: "p1", ServerID: "101", NIC: publicNIC}); err != nil {
 		t.Fatal(err)
 	}
 	work := ctx
 	detach := func() (int, error) {
-		err := h.pveDetachPublicNIC(work, ps, &externalservice.ExternalService{ID: "svc"}, &Project{ID: "p1"}, &pve.ClusterResource{Node: "pve1", VMID: 101}, "101")
+		err := h.pveDetachPublicNIC(work, ps, &externalservice.ExternalService{ID: "svc"}, &Project{ID: "p1"}, &pve.ClusterResource{Node: "pve1", VMID: 101}, "101", nil)
 		held, herr := h.publicIPs.ForServer(ctx, "svc", "101")
 		if herr != nil {
 			t.Fatal(herr)

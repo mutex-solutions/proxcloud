@@ -8,12 +8,10 @@ if [ "$APP_REASON" = certificate ]; then
 fi
 
 case "$FORM_HOSTNAME" in ''|*[!a-zA-Z0-9.-]*) exit 1;; esac
-suffix=${APP_ID#app-}
-case "$suffix" in ''|*[!0-9a-f]*) exit 1;; esac
-test "$APP_ID" = "app-$suffix"
-test "${#suffix}" -eq 12
-name=pcwp-$suffix
-db=pcwp_$suffix
+case "$APP_ID" in ''|*[!0-9a-f]*) exit 1;; esac
+test "${#APP_ID}" -eq 12
+name=pcwp-$APP_ID
+db=pcwp_$APP_ID
 
 export DEBIAN_FRONTEND=noninteractive
 n=0

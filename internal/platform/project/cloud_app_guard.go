@@ -2,6 +2,7 @@ package project
 
 import (
 	"context"
+	"slices"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -11,6 +12,7 @@ import (
 // appGuard applies to customer requests, not to the app's own work, suspension or teardown.
 // A server belongs to its app from the moment its row is created. Its number may not
 // have reached the app yet, and Proxmox can give that number to another server later.
+// An address on the app's record is the app's whatever server has the number.
 func (h *Handler) appGuard(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, action string) *httpx.HTTPError {
 	vm := pveGuardServerID(cr)
 	if cr.Type != cloud.TypeServer && (vm == "" || vm == "0") {
@@ -36,7 +38,8 @@ func (h *Handler) appGuard(ctx context.Context, es *externalservice.ExternalServ
 			return errAppsUnreadable
 		}
 		for _, role := range a.Roles {
-			if server != nil && role.ServerRowID == server.ID || server == nil && vm != "" && role.ServerID == vm {
+			if server != nil && role.ServerRowID == server.ID || server == nil && vm != "" && role.ServerID == vm ||
+				cr.Type == cloud.TypeFloatingIP && slices.ContainsFunc(role.Addresses, func(a appAddress) bool { return a.hasRow(es.ID, cr) }) {
 				if appActionAllowed(cr.Type, action) {
 					return nil
 				}

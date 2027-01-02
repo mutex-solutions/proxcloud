@@ -1140,10 +1140,11 @@ func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 				h.fail(w, he)
 				return
 			}
-			now := time.Now().UTC()
-			if err := h.cloud.DeleteAndArchive(r.Context(), cr, now); err != nil {
-				h.fail(w, err)
-				return
+			if cr.Type != cloud.TypeApp { // pveDeleteApp archives the row itself, under the app's lock
+				if err := h.cloud.DeleteAndArchive(r.Context(), cr, time.Now().UTC()); err != nil {
+					h.fail(w, err)
+					return
+				}
 			}
 			h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_DELETE", "", cr)
 			httpx.Accepted(w)

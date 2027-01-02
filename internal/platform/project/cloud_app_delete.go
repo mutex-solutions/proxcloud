@@ -85,8 +85,9 @@ func (h *Handler) appDropNames(ctx context.Context, projectID, appID, rowID stri
 	return left, nil
 }
 
-// pveDeleteApp takes everything back that the app made, and nothing else; the caller archives the row. A role leaves the
-// record only when nothing of its server is left, so each step may run again after an error or a stop.
+// pveDeleteApp takes everything back that the app made, and nothing else, and archives the row. A role leaves the record only
+// when nothing of its server is left, so each step may run again after an error or a stop. The instance goes with the row:
+// without it the app cannot be read, and nobody could delete it again.
 func (h *Handler) pveDeleteApp(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource) error {
 	a, err := appOfRow(cr)
 	if err != nil {
@@ -153,8 +154,12 @@ func (h *Handler) pveDeleteApp(ctx context.Context, es *externalservice.External
 			return err
 		}
 	}
-	_, err = h.appInstances.DeleteOne(ctx, pgdoc.M{"_id": a.ID, "projectId": proj.ID})
-	return err
+	return h.appInstances.DB().WithTx(ctx, func(tc context.Context) error {
+		if _, err := h.appInstances.DeleteOne(tc, pgdoc.M{"_id": a.ID, "projectId": proj.ID}); err != nil {
+			return err
+		}
+		return h.cloud.DeleteAndArchive(tc, row, time.Now().UTC())
+	})
 }
 
 // appDeleteServer ends the server of the app's first role. Which VM that is the record says, or else, when no run has noted

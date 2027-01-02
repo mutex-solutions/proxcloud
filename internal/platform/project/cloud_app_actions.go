@@ -243,7 +243,7 @@ func (h *Handler) appChangeValues(ctx context.Context, old *appRow, in *appInsta
 	if len(o.Problems) == 0 {
 		o.generated, err = m.Generate(generated, input.Regenerate)
 		if err != nil {
-			return nil, httpx.BadRequest("Choose a generated value of this app to regenerate.")
+			return nil, httpx.BadRequest("Choose a generated value that this app can regenerate. A password that only the first install uses is changed in the app itself.")
 		}
 		if action != "RETRY" {
 			h.appPreview(ctx, in.ProjectID, o, input.Replace)

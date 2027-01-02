@@ -59,9 +59,10 @@ type ShowIf struct {
 }
 
 type Generated struct {
-	Key  string   `json:"key"`
-	Type string   `json:"type"`
-	For  []string `json:"for,omitempty"`
+	Key   string   `json:"key"`
+	Type  string   `json:"type"`
+	For   []string `json:"for,omitempty"`
+	Fixed bool     `json:"fixed,omitempty"` // only the first install reads it, so a new one would never work
 }
 
 type Role struct {

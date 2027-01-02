@@ -474,42 +474,55 @@ func (r *PublicIPRepo) ReleaseProject(ctx context.Context, serviceID, projectID 
 // release frees the matching rows but those that an app has on record (appHolds).
 func (r *PublicIPRepo) release(ctx context.Context, filter pgdoc.M) error {
 	rows, err := r.find(ctx, filter)
-	if err != nil || len(rows) == 0 {
+	if err != nil {
 		return err
 	}
+	return r.releaseRows(ctx, rows)
+}
+
+// releaseRows is release for allocations that were read before.
+func (r *PublicIPRepo) releaseRows(ctx context.Context, rows []PublicIP) error {
 	holds := map[string][]appAddress{}
-	var kept []string
+	var free []PublicIP
 	for _, row := range rows {
 		held, read := holds[row.ProjectID]
 		if !read {
+			var err error
 			if held, err = r.appHolds(ctx, row.ProjectID); err != nil {
 				return err
 			}
 			holds[row.ProjectID] = held
 		}
-		if row.in(held) {
-			kept = append(kept, row.ID)
+		if !row.in(held) {
+			free = append(free, row)
 		}
 	}
-	if len(kept) > 0 {
-		filter = pgdoc.M{"$and": []pgdoc.M{filter, {"_id": pgdoc.M{"$nin": kept}}}}
-	}
-	return r.releaseAny(ctx, filter)
+	return r.releaseExactly(ctx, free)
 }
 
-// releaseAny frees the matching rows, the one way an address gets back to the pool (ReleaseIfUnchanged is the sampler's,
+// releaseAny frees the matching rows, those of an app too.
+func (r *PublicIPRepo) releaseAny(ctx context.Context, filter pgdoc.M) error {
+	rows, err := r.find(ctx, filter)
+	if err != nil {
+		return err
+	}
+	return r.releaseExactly(ctx, rows)
+}
+
+// releaseExactly frees these allocations, the one way an address gets back to the pool (ReleaseIfUnchanged is the sampler's,
 // for one row). A private address leaves the member sets of its project first (leave). A public or cluster address goes
 // through the guard of each project holding one first; a failed guard keeps the row, so the address cannot be
 // reallocated. A net0 row has nothing to guard: the export lists the subnet, which network delete guards. Whether a
 // cluster address can be on an export takes the project's providers to tell, so the guard decides that.
 //
-// Only the allocations that were found first are deleted, not what matches filter by then: leave and the guard wait for
-// other systems, and meanwhile the number of a VM that is gone can be a new server's, with addresses of its own.
-func (r *PublicIPRepo) releaseAny(ctx context.Context, filter pgdoc.M) error {
-	filter = pgdoc.M{"$and": []pgdoc.M{filter, {"nic": pgdoc.M{"$nin": []string{metal.AddressNIC, RunnerNIC, HoldNIC}}}}}
-	rows, err := r.find(ctx, filter)
-	if err != nil || len(rows) == 0 {
-		return err
+// Only these allocations are deleted, never what a filter matches by then: leave and the guard wait for other systems, and
+// meanwhile the number of a VM that is gone can be a new server's, with addresses of its own.
+func (r *PublicIPRepo) releaseExactly(ctx context.Context, rows []PublicIP) error {
+	rows = slices.DeleteFunc(slices.Clone(rows), func(a PublicIP) bool {
+		return a.NIC == metal.AddressNIC || a.NIC == RunnerNIC || a.NIC == HoldNIC
+	})
+	if len(rows) == 0 {
+		return nil
 	}
 	exact := make([]pgdoc.M, len(rows))
 	for i, row := range rows {

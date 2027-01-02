@@ -1490,19 +1490,26 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 		if err != nil {
 			return err
 		}
-		if !slices.ContainsFunc(held, func(a PublicIP) bool {
+		i := slices.IndexFunc(held, func(a PublicIP) bool {
 			return a.IsPublic() && a.ProjectID == proj.ID && a.hasRow(cr)
-		}) {
+		})
+		if i < 0 {
 			return nil // given back while this waited: what the server has now is another allocation, and the sync makes its row
 		}
 		vm, err := ps.ResolveVM(ctx, proj.ID, serverID)
 		if err != nil {
 			return err
 		}
-		if vm == nil {
-			return h.publicIPs.ReleaseServer(ctx, es.ID, serverID)
+		ours := false
+		if vm != nil {
+			if ours, err = h.pveHasAddress(ctx, ps, vm, held[i]); err != nil {
+				return err
+			}
 		}
-		if err := h.pveDetachPublicNIC(ctx, ps, es, proj, vm, serverID); err != nil {
+		if !ours { // its VM is gone. What else is under the number may be the next one's
+			return h.publicIPs.releaseRows(ctx, held[i:i+1])
+		}
+		if err := h.pveDetachPublicNIC(ctx, ps, es, proj, vm, serverID, &held[i]); err != nil {
 			return err
 		}
 		h.pveReseed(ctx, ps, es, proj.ID, serverID, vm.Node)

@@ -39,3 +39,10 @@ test("a read-only operator can inspect app offers but cannot change them", async
   await expect(page.getByText("Secondary Proxmox: Missing images: debian-13")).toBeVisible()
   expect(await calls(page, "PUT", path)).toHaveLength(0)
 })
+
+test("an operator can list the apps of all projects", async ({ page }) => {
+  await page.goto("/clients/cloud-resources")
+  await page.getByRole("combobox", { name: "Filter by type" }).click()
+  await page.getByRole("option", { name: "app", exact: true }).click()
+  await expect(page.getByRole("combobox", { name: "Filter by type" })).toHaveText("app")
+})

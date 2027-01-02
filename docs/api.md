@@ -1177,6 +1177,8 @@ several roles on a simple network, and `503` includes a missing portal key. The 
 `GET /apps/{rid}` takes the row's `id` and requires read access. It returns `resource`, `todo`, `links`
 (only after installation), `notes`, login labels and users in `logins`, `update` (a newer version or `""`),
 `elsewhere` (DNS records managed outside the portal) and `onceNeeded` (one-time fields to supply again).
+While the app is `RUNNING`, `todo` has its DNS records as the last check found them, at most ten minutes old while one is
+not `READY`. Otherwise it has the tasks of the last run.
 `form`, `cloudNameField` and `cloudEnding` describe the settings of the installed version. `updateForm` is the form
 of the version in `update`. An installed app keeps its settings and updates when it is no longer offered.
 `POST /apps/{rid}/reveal` requires `project:cloud_resource:api_access`. Send `{"what":"logins"}` to get
@@ -1191,7 +1193,8 @@ or another run returns `409`, except that you can replace a run `WAITING` for a 
 - `RETRY` repeats the requested installation or repairs an installed app. Only one-time secrets are accepted in
   `data.values`. Supply the keys in `onceNeeded` again after a failed install. An installed app needs none.
 - `SET_VALUES` takes `data.values` with the fields to change. Omitted secrets stay unchanged. Fixed fields
-  cannot change. Pass generated keys in `data.regenerate` to rotate just those values, or `data.replace` as
+  cannot change. Pass generated keys in `data.regenerate` to rotate just those values. A password that only the first
+  install uses, such as the WordPress administrator's, returns `400`: change it in the app. Pass `data.replace` as
   for creation to approve DNS replacements. Set `data.cloudName` to `true` and omit the host name to get a
   new cloud name, or to `false` and supply your own host name to leave it. Invalid settings return `400`.
 - `UPDATE` takes `data.version` equal to the newer release version in `update`. Make a backup first.
@@ -1660,7 +1663,8 @@ project's allow-list. Attaching again while the NIC is plugged answers 409 and
 leaves it alone; an address held by a NIC that never got plugged is plugged.
 A running server that does not take the NIC (it still boots, for example) answers 409: the change is taken back and
 the address that was allocated for it is free again. Repeat the attach once the server has booted, or stop it first.
-Deleting the `FLOATING_IP` row of the address is the same detach. Attach, detach and that delete wait for each other on
+Deleting the `FLOATING_IP` row of the address is the same detach. When the address was an earlier server's and another
+server has its number now, only the address goes. Attach, detach and that delete wait for each other on
 one server; a delete answers 409 when another action still runs on the server after a minute.
 
 Security group rules on a Proxmox provider: actions on
@@ -2369,8 +2373,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     after the upload, one more with each new content, 0 while there is none), `updatedAt` (of the last new content) and
     `places`. **No route returns the private key.** Certificates managed for custom function domains are not listed or
     accessible by ID and cannot be selected for another place. Check their status under Functions.
-  - `places` says for each of those load balancers what was **seen** there: `kind` (`load-balancer`; other kinds of places
-    will follow, and `usedBy` names them too), `ref` (the id of its cloud resource), `name`, `state` and `reason`. `CURRENT`: every appliance is up and was seen to serve the
+  - `places` says for each place that uses it what was **seen** there: `kind` (`load-balancer`, or `app` for a role of an app;
+    `usedBy` names both), `ref` (the id of its cloud resource, for an app `<app id>/<role>`), `name`, `state` and `reason`. `CURRENT`: every appliance is up and was seen to serve the
     configuration with the certificate as it is now, since its last new content. `PARTIAL`: some of them were; `reason`
     says how many, and whether the one that holds the address is behind. `UPDATING`: a change of the last minutes is on
     its way. `BEHIND`: no appliance was seen so, with the reason; also in a project that is not active, whatever was seen
