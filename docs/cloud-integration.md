@@ -1127,6 +1127,11 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   deleting it, and deleting the server while its volumes are kept all answer 409 with the request to delete the
   snapshots first; nothing is stopped or detached before that answer.
   Replication's `__*` snapshots are hidden and refused.
+  A snapshot that Proxmox marks with `snapstate` (being made, being deleted, or cut off) is listed as `incomplete`, left out of
+  the bill and the quota, and refused for a rollback. Proxmox fails the delete of one that was cut off on the first disk that
+  lacks it, so the portal sends `force=1` for it, and only when the VM has no lock and no task (an open console does not
+  count). Otherwise it answers 409 and sends nothing. After a forced delete a part of the snapshot can stay on the storage: a
+  WARN line names the VM and the snapshot.
   A delete that names a snapshot the server does not have answers 404 after one read of the server's snapshots;
   Proxmox is not asked to delete it (before v0.14.1 the task was started, failed, and the answer was 502). If two
   deletes overlap, the failed request also answers 404 when a new read confirms the snapshot is gone. If another

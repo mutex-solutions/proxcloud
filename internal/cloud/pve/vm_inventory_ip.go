@@ -44,6 +44,13 @@ func (s *Service) ProveVMAndAddressUnused(ctx context.Context, project string, o
 		return err
 	}
 	configs := map[int]VMConfig{}
+	// A backup or a snapshot of another VM leaves its config as it is, and its lock can stay after its task is gone.
+	lockOf := func(r ClusterResource) string {
+		if lockKeepsConfig(r.Lock) {
+			return r.Lock
+		}
+		return ""
+	}
 	for _, r := range inv.page {
 		if r.Type != "qemu" || !inv.online[r.Node] {
 			return vmInventoryError(cloud.TypeServer, old.ExternalID, "IP reference census has unknown guest type or offline node", nil)
@@ -61,7 +68,7 @@ func (s *Service) ProveVMAndAddressUnused(ctx context.Context, project string, o
 				return vmInventoryError(cloud.TypeServer, old.ExternalID, "holder mutation can use allocation", err)
 			}
 		}
-		cfg, err := s.inventoryCurrentConfig(ctx, r.Node, r.VMID, "")
+		cfg, err := s.inventoryCurrentConfig(ctx, r.Node, r.VMID, lockOf(r))
 		if err != nil {
 			return vmInventoryError(cloud.TypeServer, old.ExternalID, "global IP reference configuration unreadable", err)
 		}
@@ -93,7 +100,7 @@ func (s *Service) ProveVMAndAddressUnused(ctx context.Context, project string, o
 		configs[r.VMID] = cfg
 	}
 	for _, r := range inv.page {
-		cfg, err := s.inventoryCurrentConfig(ctx, r.Node, r.VMID, "")
+		cfg, err := s.inventoryCurrentConfig(ctx, r.Node, r.VMID, lockOf(r))
 		if err != nil || !reflect.DeepEqual(cfg, configs[r.VMID]) {
 			return vmInventoryError(cloud.TypeServer, old.ExternalID, "IP reference configuration changed", err)
 		}

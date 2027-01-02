@@ -16,6 +16,7 @@ func (j *Job) Readings(scheduler bool) []pgmetrics.Reading {
 	info := prometheus.NewDesc("proxcloud_provider_info", "A Proxmox provider whose servers are metered; always 1.", []string{"provider_id", "name", "region"}, nil)
 	clock := prometheus.NewDesc("proxcloud_provider_metering_clock_timestamp_seconds", "Time up to which the provider's servers are metered. The first failed sample starts it too.", []string{"provider_id"}, nil)
 	unproved := prometheus.NewDesc("proxcloud_provider_unproved_oldest_timestamp_seconds", "Oldest metering clock among the enabled projects whose servers the last samples could not prove.", []string{"provider_id"}, nil)
+	locked := prometheus.NewDesc("proxcloud_provider_left_locks", "VMs of the provider that are locked while no task is at work on them.", []string{"provider_id"}, nil)
 	readings := []pgmetrics.Reading{{Name: "provider_info", Timeout: 5 * time.Second, Read: func(ctx context.Context) ([]prometheus.Metric, error) {
 		services, err := j.meteredProviders(ctx)
 		if err != nil {
@@ -49,6 +50,15 @@ func (j *Job) Readings(scheduler bool) []pgmetrics.Reading {
 			}
 			if state.LastOKAt != nil {
 				out = append(out, timestamp(clock, *state.LastOKAt, id))
+			}
+			n := 0
+			for vmid := range state.Locks {
+				if _, left := state.LeftLock(vmid); left {
+					n++
+				}
+			}
+			if n > 0 {
+				out = append(out, prometheus.MustNewConstMetric(locked, prometheus.GaugeValue, float64(n), id))
 			}
 			if len(state.Unproved) == 0 {
 				continue

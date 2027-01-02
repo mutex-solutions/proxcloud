@@ -336,6 +336,8 @@ type Snapshot struct {
 	SnapTime    int64  `json:"snaptime"`
 	Parent      string `json:"parent"`
 	VMState     int    `json:"vmstate"`
+	// SnapState is "prepare" while Proxmox makes the snapshot and "delete" while it removes it. A task that dies leaves it.
+	SnapState string `json:"snapstate"`
 }
 
 func (c *Client) ListSnapshots(ctx context.Context, node string, vmid int) ([]Snapshot, error) {
@@ -361,8 +363,10 @@ func (c *Client) CreateSnapshot(ctx context.Context, node string, vmid int, name
 	return c.postTask(ctx, qemuPath(node, vmid)+"/snapshot", form)
 }
 
-func (c *Client) DeleteSnapshot(ctx context.Context, node string, vmid int, name string) (UPID, error) {
-	return c.deleteTask(ctx, qemuPath(node, vmid)+"/snapshot/"+url.PathEscape(name), nil)
+// DeleteSnapshot removes a snapshot. force takes it out of the VM's config also when a disk has no such snapshot: for one
+// that was cut off alone (snapshotCutOff), since a disk snapshot that is there and fails to go then stays on the storage.
+func (c *Client) DeleteSnapshot(ctx context.Context, node string, vmid int, name string, force bool) (UPID, error) {
+	return c.deleteTask(ctx, qemuPath(node, vmid)+"/snapshot/"+url.PathEscape(name), formVals{"force": pbool(force)}.values())
 }
 
 func (c *Client) RollbackSnapshot(ctx context.Context, node string, vmid int, name string) (UPID, error) {

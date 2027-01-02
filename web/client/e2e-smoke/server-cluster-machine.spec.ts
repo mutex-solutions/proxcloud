@@ -50,7 +50,7 @@ async function serve(page: Page, rows = servers, clusters: object[] | null = [cl
     }
     if (path.endsWith("/action")) {
       const { action } = request.postDataJSON()
-      return ok({ result: action === "LIST_SNAPSHOTS" ? [{ name: "before", latest: true }] : action === "LIST_BACKUPS" ? [{ id: "b1", createdAt: 1790000000 }] : [] })
+      return ok({ result: action === "LIST_SNAPSHOTS" ? [{ name: "half", state: "incomplete" }, { name: "before", latest: true }] : action === "LIST_BACKUPS" ? [{ id: "b1", createdAt: 1790000000 }] : [] })
     }
     const row = servers.find((s) => path === `/project/p1/cloud/${s.id}`)
     return row ? ok(row) : refuse(404, "Resource not found")

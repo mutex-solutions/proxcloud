@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -872,7 +873,7 @@ func removeMediaCopy(ctx context.Context, c *pve.Client, row media.Row) error {
 	}
 	if file != nil {
 		if err := c.MediaUnreferenced(ctx, a.Name); err != nil {
-			return media.ErrState
+			return fmt.Errorf("%w: %w", media.ErrState, err) // the cause is for the operator: a customer reads the text of ErrState
 		}
 		if err := c.DeleteStorageVolume(ctx, a.Node, a.Storage, "iso/"+a.Name); err != nil {
 			return media.ErrState

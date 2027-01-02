@@ -57,6 +57,7 @@ def until(step, then=""):
 ABSENT, ERRORS, DOWN = "ProxCloudAbsent critical site=a", "ProxCloudHighErrorRate warning site=a", "ProxCloudDatabaseDown critical site=a"
 STALE, STOPPED = "ProxCloudMeteringStale warning provider_id=p site=a", "ProxCloudMeteringStale critical provider_id=p site=a"
 CHARGE, DEAD = "ProxCloudChargeNotRunning critical site=a", "ProxCloudBillingJobsDead critical site=a"
+LOCKED = "ProxCloudServerLocked warning provider_id=p site=a"
 WAITING = "ProxCloudJobsWaiting warning kind=pve.server.create/v1 site=a"
 GONE = None
 SCENARIOS = {
@@ -80,6 +81,7 @@ SCENARIOS = {
     "metering seen by one replica": ({series(CLOCK, 2, 'provider_id="p"'): until(20)}, {60: []}),
     "one project": (both(UNPROVED, 'provider_id="p"', "_x20 600x69 stale"), {26: [], 28: [STALE], 38: [STALE, STOPPED], 46: []}),
     "one project for a short time": (both(UNPROVED, 'provider_id="p"', "_x20 600x28 stale"), {24: [], 28: []}),
+    "a lock that was left": (both("proxcloud_provider_left_locks", 'provider_id="p"', "_x20 1x40 stale"), {9: [], 11: [], 13: [LOCKED], 29: [LOCKED], 37: []}),
     "scheduler off": ({**both(CLOCK, 'provider_id="p"', GONE), **both(LAST, TASK, GONE)}, {14: [], 60: []}),
     "charge": ({series(LAST, 1, TASK): until(40, "1200x49 2700+30x89")}, {29: [], 31: [], 33: [CHARGE], 46: []}),
     # Replica 1 did every charge and starts again at minute 20; replica 2 never had one and takes over at minute 27.

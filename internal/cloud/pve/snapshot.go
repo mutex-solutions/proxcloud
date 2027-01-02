@@ -24,7 +24,11 @@ type ServerSnapshot struct {
 	Description string `json:"description,omitempty"`
 	CreatedAt   int64  `json:"createdAt"`
 	Latest      bool   `json:"latest"`
+	State       string `json:"state,omitempty"` // SnapshotIncomplete, or "" for one to roll back to
 }
+
+// SnapshotIncomplete is a snapshot that Proxmox still makes or removes, or whose task was cut off: some disks may lack it.
+const SnapshotIncomplete = "incomplete"
 
 var snapshotNameRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{1,39}$`)
 
@@ -59,7 +63,11 @@ func (s *Service) ListServerSnapshots(ctx context.Context, projectID, externalID
 		if isPlatformSnapshot(r.Name) {
 			continue
 		}
-		out = append(out, ServerSnapshot{Name: r.Name, Description: r.Description, CreatedAt: r.SnapTime, Latest: r.Name == latest})
+		state := ""
+		if r.SnapState != "" {
+			state = SnapshotIncomplete
+		}
+		out = append(out, ServerSnapshot{Name: r.Name, Description: r.Description, CreatedAt: r.SnapTime, Latest: r.Name == latest, State: state})
 	}
 	slices.SortFunc(out, func(a, b ServerSnapshot) int { return int(b.CreatedAt - a.CreatedAt) })
 	return out, nil
@@ -143,6 +151,9 @@ func (s *Service) RollbackServerSnapshot(ctx context.Context, projectID, externa
 	idx := slices.IndexFunc(snaps, func(x ServerSnapshot) bool { return x.Name == name })
 	if idx < 0 {
 		return notFoundf("Server %s has no snapshot named %s", vm.Name, name)
+	}
+	if snaps[idx].State == SnapshotIncomplete {
+		return conflictf("Snapshot %s is not complete, so the server cannot go back to it. If it stays like this, delete it", name)
 	}
 	cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
 	if err == nil {
@@ -282,7 +293,14 @@ func (s *Service) DeleteServerSnapshot(ctx context.Context, projectID, externalI
 	// the delete asked 4 s after the rollback and its restart were done failed that way), so ask again: with PVE's own
 	// wait that is up to 30 s for the lock.
 	for attempt := 1; ; attempt++ {
-		up, err := s.C.DeleteSnapshot(ctx, vm.Node, vm.VMID, name)
+		force, err := s.snapshotCutOff(ctx, vm, target)
+		if err != nil {
+			return err
+		}
+		if force {
+			slog.Warn("pve snapshot: removing a snapshot that was cut off; a part of it may stay on the storage", "project", projectID, "vmid", vm.VMID, "node", vm.Node, "snapshot", name, "state", target.SnapState)
+		}
+		up, err := s.C.DeleteSnapshot(ctx, vm.Node, vm.VMID, name, force)
 		if err == nil {
 			err = s.C.WaitTask(ctx, up)
 		}
@@ -314,6 +332,43 @@ func (s *Service) DeleteServerSnapshot(ctx context.Context, projectID, externalI
 			return err
 		}
 	}
+}
+
+// snapshotCutOff reports that the task which made or removed snap is gone and left it halfway: Proxmox would fail every
+// delete on the first disk that lacks it, unless it is forced. A task at work has the VM's lock, so there must be none, and no
+// task either. Until then it refuses, since a delete without force is known to fail.
+func (s *Service) snapshotCutOff(ctx context.Context, vm *ClusterResource, snap *Snapshot) (bool, error) {
+	if snap.SnapState == "" {
+		return false, nil
+	}
+	busy, err := s.C.TaskRunning(ctx, vm.Node, vm.VMID, "")
+	if err != nil {
+		return false, err
+	}
+	if !busy {
+		now, err := s.snapshotForDelete(ctx, vm, snap.Name)
+		if err != nil {
+			return false, err
+		}
+		if now == nil {
+			return false, notFoundf("Server %s has no snapshot named %s", vm.Name, snap.Name)
+		}
+		if now.SnapTime != snap.SnapTime {
+			return false, conflictf("Snapshot %s was replaced. Refresh the server's snapshots before trying again", snap.Name)
+		}
+		if now.SnapState == "" { // it was finished meanwhile
+			return false, nil
+		}
+		cfg, err := s.C.GetVMConfigCurrent(ctx, vm.Node, vm.VMID)
+		if err != nil {
+			return false, err
+		}
+		busy = len(cfg) == 0 || cfg.Str("lock") != ""
+	}
+	if busy {
+		return false, conflictf("The server is busy with another operation. Try again in a moment")
+	}
+	return true, nil
 }
 
 func snapshotDeleteInProgress(err error) bool {
@@ -387,7 +442,7 @@ func (s *Service) StampSnapshots(ctx context.Context, r ClusterResource, data ma
 	return true
 }
 
-// CountSnapshots is how many tenant snapshots a pool VM has now.
+// CountSnapshots is how many tenant snapshots of a pool VM count now (snapshotItems).
 func (s *Service) CountSnapshots(ctx context.Context, projectID, externalID string) (int, error) {
 	vm, err := s.resolveOwned(ctx, projectID, externalID)
 	if err != nil {
@@ -397,8 +452,8 @@ func (s *Service) CountSnapshots(ctx context.Context, projectID, externalID stri
 	if err != nil {
 		return 0, err
 	}
-	rows, err = tenantSnapshots(rows)
-	return len(rows), err
+	items, err := snapshotItems(rows)
+	return len(items), err
 }
 
 // RollbackDiskGb is how much larger a rollback from cur to target makes each snapshot of the server count (StampSnapshots):
@@ -421,7 +476,8 @@ func tenantSnapshots(rows []Snapshot) ([]Snapshot, error) {
 	return slices.DeleteFunc(rows, func(r Snapshot) bool { return isPlatformSnapshot(r.Name) }), nil
 }
 
-// snapshotItems returns the tenant's snapshots in a stable order for the server row.
+// snapshotItems returns the tenant's snapshots in a stable order for the server row: what is billed and counts in the
+// quota. One that is not complete is no restore point and is left out.
 func snapshotItems(rows []Snapshot) ([]any, error) {
 	rows, err := tenantSnapshots(rows)
 	if err != nil {
@@ -430,6 +486,9 @@ func snapshotItems(rows []Snapshot) ([]any, error) {
 	slices.SortFunc(rows, func(a, b Snapshot) int { return strings.Compare(a.Name, b.Name) })
 	items := make([]any, 0, len(rows))
 	for _, row := range rows {
+		if row.SnapState != "" {
+			continue
+		}
 		items = append(items, map[string]any{"name": row.Name, "createdAt": time.Unix(row.SnapTime, 0).UTC().Format(time.RFC3339)})
 	}
 	return items, nil

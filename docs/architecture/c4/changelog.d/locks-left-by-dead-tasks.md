@@ -1,0 +1,7 @@
+## 2026-12-31: locks that no task holds
+
+**What changed:** The state sampler (`internal/cloud/syncjob/pve_locks.go`) asks the node of each locked VM for its active tasks (`Client.LeftLocks`, `internal/cloud/pve/leftlock.go`). `MeterState.Locks` keeps the locks without a task. After 5 minutes of samples that agree, a lock is announced once (log, `VM_LOCK_LEFT`) and from then on counts: `leftLocks` of `GET /admin/service/{id}`, the gauge `proxcloud_provider_left_locks`, the alert `ProxCloudServerLocked`, and the customer's 409 (`Handler.refuseLeftLock`, which reads the lock again before it refuses). Nothing is unlocked. `MediaUnreferenced`, `SeedReferences` and `ProveVMAndAddressUnused` read a VM under a lock that leaves its config whole (`lockKeepsConfig`). `pve.Snapshot` has `snapstate`: such a snapshot is listed as incomplete, left out of the bill and the quota, and its delete is forced only without a lock and a task, and refused until then. An open console, which Proxmox lists as a task of the VM, counts for neither (`NodeTask.isConsole`). `TeardownProject` records the reason of every step after the pool.
+
+**Why:** Proxmox leaves the lock of a task that dies, and only an operator can remove it. The portal took each lock for a task at work, so one dead task held its customer's server, and a cleanup of the whole cluster, without end and without a word.
+
+**Diagrams updated:** None. Updated the component view.

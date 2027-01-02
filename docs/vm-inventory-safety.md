@@ -56,7 +56,41 @@ unlocked VM: from the page, the pool and the config, which must carry the same l
   snapshot being taken or removed is in that list before it is there or after it is gone. The disks of a VM that is
   gone, or whose number another VM has, do not wait for it: the sampler proves that by the rule of a retired row
   (below) and archives their rows. It takes nothing from the locked VM's list of disks.
-- **The release of an address** still refuses any locked VM of the cluster.
+- **The release of an address** reads every VM of the cluster. A VM of another project under one of the three locks is read
+  like an unlocked one. Any other lock refuses, and so does any lock on a VM of the project itself.
+- **The removal of a start-up CD or of an installer ISO** reads every VM too, and treats the locks in the same way.
+
+### A lock that nobody holds
+
+Proxmox takes the lock away at the end of the task. A task that dies with its node or its worker leaves it, and the API gives
+the portal no way to remove it. Every start, backup, snapshot, resize and delete of the server is then refused.
+
+The sampler looks at each locked VM that its token sees, also one in no pool, such as a clone that was cut off. The lock
+counts as left behind when for 5 minutes every sample has found that:
+
+- the VM's node is online and lists no task at work that can hold the lock: none of the VM, no backup job of several VMs,
+  and for the lock `clone` no clone on that node. An open console is listed as a task too and does not count. This needs
+  `Sys.Audit` on the node, which the default grants have. Without it Proxmox hides the tasks of others, and no lock is ever
+  called left behind;
+- the VM still has the same lock after that.
+
+A VM that was suspended to disk (`suspended`) is not meant. The operator then sees the VM, its project, node and lock on the
+provider's page (`leftLocks` of `GET /api/v1/admin/service/{id}`), one error line with `alert=pve_lock_left`, the audit
+event `VM_LOCK_LEFT` and the alert [ProxCloudServerLocked](monitoring.md#proxcloudserverlocked). The customer's next action
+answers 409, says what was cut off and to contact support, and no longer asks to try again.
+The VM stays named until a sample sees it without that lock (`VM_LOCK_GONE`); a task that starts later does not end it.
+
+The portal unlocks nothing. Look at the VM in Proxmox first, then run `qm unlock <vmid>` on its node:
+
+| Lock | What may be left |
+|---|---|
+| `backup` | Nothing in the VM. An unfinished archive on the backup storage. |
+| `snapshot`, `snapshot-delete` | A snapshot that is not complete. The customer sees it as incomplete, is not billed for it and can delete it. |
+| `rollback` | Disks of which some are the snapshot's and some are not. Repeat the rollback or restore a backup before the server starts. |
+| `clone`, `create` | A VM that was never finished, often without a disk. Remove it if nothing uses it. |
+| `migrate` | A VM whose disks may be on two nodes. Check where they are first. |
+
+Which locks Proxmox removes by itself when a node starts or when HA moves a VM was not measured.
 
 Tests only: not run on a lab. How a project that waits is billed: [billing.md](billing.md#metering-staleness).
 

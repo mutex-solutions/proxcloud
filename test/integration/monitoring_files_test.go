@@ -54,8 +54,9 @@ func TestMonitoringFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.sample(oct(10, 10, 0))
-	waits.lock = "migrate"
+	waits.lock, s.tasks = "migrate", []any{}
 	s.sample(oct(10, 10, 10))
+	s.sample(oct(10, 10, 15))
 
 	m := observability.NewMetrics("test")
 	defer observability.Use(observability.Current())

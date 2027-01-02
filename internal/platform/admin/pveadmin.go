@@ -1347,6 +1347,33 @@ type meteringWait struct {
 	BillingStopped bool      `json:"billingStopped"`
 }
 
+// leftLock is one VM of a Proxmox provider that a dead task left locked (cloud.LeftLock).
+type leftLock struct {
+	VMID      int       `json:"vmid"`
+	Name      string    `json:"name"`
+	Node      string    `json:"node"`
+	Lock      string    `json:"lock"`
+	ProjectID string    `json:"projectId,omitempty"`
+	Project   string    `json:"project,omitempty"`
+	Since     time.Time `json:"since"`
+}
+
+// leftLocks lists them by VMID.
+func leftLocks(m *cloud.MeterState) []leftLock {
+	var out []leftLock
+	if m == nil {
+		return nil
+	}
+	for id := range m.Locks {
+		if l, left := m.LeftLock(id); left {
+			vmid, _ := strconv.Atoi(id)
+			out = append(out, leftLock{VMID: vmid, Name: l.Name, Node: l.Node, Lock: l.Lock, ProjectID: l.ProjectID, Project: l.Project, Since: l.Since})
+		}
+	}
+	slices.SortFunc(out, func(a, b leftLock) int { return cmp.Compare(a.VMID, b.VMID) })
+	return out
+}
+
 // meteringWaits lists the projects the last sample could not prove, by name. One the sampler no longer asks for (it
 // was disabled or deleted meanwhile) stays in the state and is not listed: its last failure is older than that sample.
 func meteringWaits(m *cloud.MeterState, now time.Time) []meteringWait {
