@@ -1,0 +1,25 @@
+#!/bin/bash
+# Managed by the ProxCloud mail gateway
+# Proxmox Mail Gateway runs this as `pmg-custom-check v1 FILE` before its own virus scan, which
+# delivers a mail that ClamAV cannot read. So answer only once ClamAV has read the mail. Past the
+# gateway's filter timeout (120 seconds, see configure.py) the sender gets a temporary error.
+while ((SECONDS < 122)); do
+    code=0
+    result=$(timeout 120 clamdscan --no-summary --stdout "$2" 2>&1) || code=$?
+    case $code in
+    0)
+        printf 'v1\nOK\n'
+        exit
+        ;;
+    1)
+        name=$(sed -n 's/^.*: \(.*\) FOUND$/\1/p' <<< "$result" | head -n 1)
+        # The gateway's own scan turns a heuristic match into spam points.
+        [[ $name == Heuristics.* ]] && answer=OK || answer="VIRUS: ${name:-unknown}"
+        printf 'v1\n%s\n' "$answer"
+        exit
+        ;;
+    esac
+    sleep 5
+done
+printf 'Mail held back: ClamAV could not scan it. %s\n' "$result" >&2
+exit 1

@@ -610,6 +610,7 @@ func TestMailMailboxRelay(t *testing.T) {
 	}
 	m := startMailbox(t, mailSetup{Values: relay("relay.test"), Secrets: apps.Secrets{"relayPassword": password}}, os.DirFS(mailDir+"/mailbox"), "true",
 		"relay.test. IN A GATEWAY", "other.test. IN A GATEWAY")
+	m.closedDNS(m.ctx)
 	m.apply("install")
 	m.healthy()
 	gateway, sink := m.sink(), m.sink()

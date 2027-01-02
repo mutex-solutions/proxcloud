@@ -4,11 +4,37 @@
 set -euo pipefail
 . /etc/proxcloud-app/env
 
-# is-active succeeds if *any* named unit is active. Check all five states.
-states=$(timeout 2 systemctl is-active unbound.service postfix.service pmg-smtp-filter.service clamav-daemon.service proxcloud-mail-gateway.service)
-[ "$states" = $'active\nactive\nactive\nactive\nactive' ]
-timeout 2 clamdscan --ping 1 >/dev/null
-grep -q '^loadplugin Mail::SpamAssassin::Plugin::SPF$' /etc/mail/spamassassin/init.pre
+# is-active succeeds if *any* named unit is active. Check all five states and name what is down.
+units=(unbound.service postfix.service pmg-smtp-filter.service clamav-daemon.service proxcloud-mail-gateway.service)
+mapfile -t states < <(timeout 2 systemctl is-active "${units[@]}")
+failed=
+for n in "${!units[@]}"; do
+    if [ "${states[n]:-unknown}" != active ]; then
+        printf 'A service of the mail gateway does not run: %s is %s.\n' "${units[n]}" "${states[n]:-unknown}" >&2
+        failed=1
+    fi
+done
+[ -z "$failed" ] || exit 1
+
+# Scan by path in the spool, as for a mail. The daemon can answer a ping and still be kept out of it.
+clean=$(mktemp /var/spool/pmg/active/proxcloud-health.XXXXXX)
+virus=$(mktemp /var/spool/pmg/active/proxcloud-health.XXXXXX)
+trap 'rm -f -- "$clean" "$virus"' EXIT
+printf 'harmless\n' > "$clean"
+# The standard test signature, in two parts so that no scanner takes this script for it.
+printf '%s%s' 'X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-' 'STANDARD-ANTIVIRUS-TEST-FILE!$H+H*' > "$virus"
+chmod 644 "$clean" "$virus"
+answer=$(timeout 3 bash -c 'for file; do /usr/local/bin/pmg-custom-check v1 "$file"; done' scan "$clean" "$virus" 2>/dev/null) || :
+if [[ $answer != $'v1\nOK\nv1\nVIRUS: '* ]]; then
+    printf '%s\n' 'The virus scanner cannot check mail in the spool of the mail gateway. Mail is held back until it can.' >&2
+    exit 1
+fi
+rm -f -- "$clean" "$virus"
+
+if ! grep -q '^loadplugin Mail::SpamAssassin::Plugin::SPF$' /etc/mail/spamassassin/init.pre; then
+    printf '%s\n' 'The spam filter of the mail gateway does not check SPF.' >&2
+    exit 1
+fi
 
 # Mail DNS isn't published yet. Ask the mailbox directly for a local recipient
 # and use a different domain to exercise the gateway's relay policy.

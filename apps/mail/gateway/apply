@@ -26,12 +26,16 @@ write_file() {
     rm -f -- "$tmp"
 }
 
-owned_file() {
-    local path=$1 mode=${2:-644}
-    if [ -L "$path" ] || { [ -e "$path" ] && ! grep -Fxq "$marker" "$path"; }; then
-        printf 'Mail gateway will not replace unmanaged file: %s\n' "$path" >&2
+check_owned() {
+    if [ -L "$1" ] || { [ -e "$1" ] && ! grep -Fxq "$marker" "$1"; }; then
+        printf 'Mail gateway will not replace unmanaged file: %s\n' "$1" >&2
         exit 1
     fi
+}
+
+owned_file() {
+    local path=$1 mode=${2:-644}
+    check_owned "$path"
     { printf '%s\n' "$marker"; cat; } | write_file "$path" "$mode"
 }
 
@@ -86,6 +90,17 @@ printf '%s\n' "$short" | write_file /etc/hostname 644
 hostname "$short"
 set_hosts /etc/hosts
 
+public_names() {
+    local end=$((SECONDS + 60))
+    until getent ahostsv4 deb.debian.org >/dev/null; do
+        if ((SECONDS >= end)); then
+            printf '%s\n' 'The mail gateway cannot look up public names. It asks the DNS root servers and the name servers of each domain itself. Allow outbound DNS, UDP and TCP port 53, from this server to any public address.' >&2
+            exit 1
+        fi
+        sleep 5
+    done
+}
+
 export DEBIAN_FRONTEND=noninteractive
 apt_update() {
     # The dpkg timeout does not cover the package list lock held by apt-daily.
@@ -136,6 +151,8 @@ if installed "$package"; then
 fi
 for dependency in unbound nftables unattended-upgrades curl; do
     if ! installed "$dependency"; then
+        # Still with the resolver of the image. Without names APT would try until the time is over.
+        public_names
         apt_update
         apt_install unbound nftables unattended-upgrades curl
         break
@@ -145,6 +162,7 @@ done
 # would otherwise take its search domain from cloud-init's network seed.
 systemctl enable --now unbound.service
 printf 'search %s\nnameserver 127.0.0.1\n' "$suffix" | write_file /etc/resolv.conf 644
+public_names
 
 # PMG grants SMTP relay to the local subnet by default. Enforce the peer
 # boundary before PMG starts and independently of the site's firewall.
@@ -211,10 +229,45 @@ elif [ "$APP_REASON" = update ]; then
     subscription
 fi
 
+# Debian's AppArmor profile keeps ClamAV out of the gateway's spool. This file is for local
+# additions and survives package updates, so add the one rule and keep everything else in it.
+profile=/etc/apparmor.d/usr.sbin.clamd
+local_profile=/etc/apparmor.d/local/usr.sbin.clamd
+spool_rule='/var/spool/pmg/active/* r,'
+install -d -m 755 "${local_profile%/*}"
+[ -e "$local_profile" ] || [ -L "$local_profile" ] || install -m 644 /dev/null "$local_profile"
+code=2
+if [ -f "$local_profile" ]; then
+    code=0
+    grep -Fxq "$spool_rule" "$local_profile" || code=$?
+fi
+if [ "$code" = 1 ] && [ ! -L "$local_profile" ]; then
+    # The copy keeps owner and mode. awk ends a last line that has no newline.
+    tmp=$(mktemp "$local_profile.XXXXXX")
+    if ! { cp -a "$local_profile" "$tmp" &&
+        awk -v rule="$spool_rule" '{ print } END { print rule }' "$local_profile" > "$tmp" &&
+        mv -T -- "$tmp" "$local_profile"; }; then
+        rm -f -- "$tmp"
+        exit 1
+    fi
+elif [ "$code" != 0 ]; then
+    printf 'Mail gateway changes only a regular, readable file: %s. Add this line for the virus scanner yourself: %s\n' "$local_profile" "$spool_rule" >&2
+    exit 1
+fi
+if aa-enabled --quiet 2>/dev/null; then
+    apparmor_parser -r -T -W "$profile"
+fi
+# Before configure.py, which switches this check on.
+check_owned /usr/local/bin/pmg-custom-check
+write_file /usr/local/bin/pmg-custom-check 755 "$role/custom-check"
+
 install -d -m 755 /etc/pmg/templates
 # Start from the currently installed template. Retain 550 for a confirmed
 # unknown mailbox, but not for a lookup that could not reach the mailbox.
-{ sed "s/^mynetworks = .*/mynetworks = 127.0.0.0\/8, [::1]\/128, $mailbox\/32/" /var/lib/pmg/templates/main.cf.in;
+# Postfix waits longer than the filter timeout, so that the filter answers for a mail it gives
+# up. Otherwise Postfix mails a transcript of the session to the gateway's administrator.
+{ sed -e "s/^mynetworks = .*/mynetworks = 127.0.0.0\/8, [::1]\/128, $mailbox\/32/" \
+      -e 's/^smtpd_proxy_timeout = .*/smtpd_proxy_timeout = 300s/' /var/lib/pmg/templates/main.cf.in;
   printf '\n%s\n' 'address_verify_positive_refresh_time = 30m' 'address_verify_positive_expire_time = 1h' \
       'address_verify_negative_refresh_time = 1m' 'address_verify_negative_expire_time = 5m' \
       'unverified_recipient_defer_code = 450'; } | owned_file /etc/pmg/templates/main.cf.in
@@ -295,4 +348,8 @@ for ((n = 0; ; n++)); do
     sleep 5
 done
 systemctl start clamav-daemon.service
-clamdscan --ping 10:1 >/dev/null
+# The daemon answers a ping while it still loads its signatures. A scan waits until it has them.
+if ! printf 'harmless\n' | timeout 300 clamdscan --quiet - >/dev/null; then
+    printf '%s\n' 'The virus scanner of the mail gateway does not scan. See journalctl -u clamav-daemon.service.' >&2
+    exit 1
+fi

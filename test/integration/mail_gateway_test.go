@@ -85,6 +85,7 @@ func TestMailGateway(t *testing.T) {
 	}})
 	bridges := mailBridges(t, ctx)
 	outsideIP := g.outsideIP
+	g.closedDNS(ctx)
 	if code, log := g.Apply(ctx, "install"); code != 0 {
 		t.Fatalf("gateway install exited %d:\n%s", code, log)
 	} else if !strings.Contains(log, "Ignored a welcome entry in the mail domain") {
@@ -104,10 +105,38 @@ func TestMailGateway(t *testing.T) {
 		return g.run(ctx, `set -e; sha256sum /etc/pmg/pmg.conf /etc/pmg/domains /etc/pmg/mynetworks /etc/pmg/pmg-tls.pem /etc/pmg/templates/main.cf.in /etc/mail/spamassassin/custom.cf; pmgsh get /config/ruledb/digest; pmgsh get /config/ruledb/rules`)
 	}
 	before := state()
+	const localProfile = "/etc/apparmor.d/local/usr.sbin.clamd"
+	g.run(ctx, `set -e
+grep -Fxq '/var/spool/pmg/active/* r,' `+localProfile+`
+grep -Fq '<local/usr.sbin.clamd>' /etc/apparmor.d/usr.sbin.clamd
+systemctl stop clamav-daemon.socket clamav-daemon.service`)
+	if code, log := g.Exec(ctx, "exec /bin/sh /opt/proxcloud-app/current/gateway/health"); code != 1 || strings.TrimSpace(log) != "A service of the mail gateway does not run: clamav-daemon.service is inactive." {
+		t.Fatalf("gateway health without the virus scanner: %d: %s", code, log)
+	}
+	// The operator's link stays, and so does the file behind it.
+	g.run(ctx, `set -e
+printf '/srv/other/ r,\n# no newline' > /root/clamd-rules
+chown root:adm /root/clamd-rules
+chmod 640 /root/clamd-rules
+ln -sf /root/clamd-rules `+localProfile)
+	if code, log := g.Apply(ctx, "repair"); code == 0 || !strings.Contains(log, "changes only a regular, readable file: "+localProfile) {
+		t.Fatalf("repair with a linked profile exited %d:\n%s", code, log)
+	}
+	g.run(ctx, `set -e
+test "$(readlink `+localProfile+`)" = /root/clamd-rules
+test "$(cat /root/clamd-rules)" = "$(printf '/srv/other/ r,\n# no newline')"
+mv -T /root/clamd-rules `+localProfile)
 	// Repair unchanged settings with Postfix stopped and only the daily ClamAV
 	// database available. Restore main when apply first waits for signatures.
+	// The guest has no AppArmor: stand-ins show that apply adds the missing rule of
+	// an older install on a line of its own, keeps the rest and then loads the profile.
 	g.run(ctx, `set -e
-systemctl stop postfix.service clamav-daemon.socket clamav-daemon.service
+test ! -e /usr/sbin/apparmor_parser
+rm /usr/local/bin/pmg-custom-check
+printf '#!/bin/sh\n' > /usr/local/sbin/aa-enabled
+printf '#!/bin/sh\necho "$@" > /run/mail-test-profile; cat /etc/apparmor.d/local/usr.sbin.clamd >> /run/mail-test-profile\n' > /usr/local/sbin/apparmor_parser
+chmod 755 /usr/local/sbin/aa-enabled /usr/local/sbin/apparmor_parser
+systemctl stop postfix.service
 mkdir /var/lib/clamav/mail-test
 mv /var/lib/clamav/main.c[lv]d /var/lib/clamav/mail-test/
 cat > /run/mail-test-signatures <<'EOF'
@@ -124,8 +153,11 @@ EOF`)
 	}
 	// The customer may have removed the postmaster address in Mailu.
 	mailbox.Refuse("postmaster@" + gatewayTestDomain)
-	if !g.Health(ctx) {
-		t.Fatal("gateway health failed after repair")
+	if code, log := g.Exec(ctx, "exec timeout 20 /bin/sh /opt/proxcloud-app/current/gateway/health"); code != 0 {
+		t.Fatalf("gateway health after repair: %d: %s", code, log)
+	}
+	if got := g.run(ctx, "rm /usr/local/sbin/aa-enabled /usr/local/sbin/apparmor_parser; cat /run/mail-test-profile; stat -c '%a %U %G' "+localProfile); got != "-r -T -W /etc/apparmor.d/usr.sbin.clamd\n/srv/other/ r,\n# no newline\n/var/spool/pmg/active/* r,\n640 root adm" {
+		t.Fatalf("repair did not load the profile of the virus scanner with its rule: %q", got)
 	}
 	g.run(ctx, `test ! -d /var/lib/clamav/mail-test; test -s /etc/unbound/unbound.conf.d/90-test.conf; test "$(postconf -h delay_warning_time)" = 4h; test "$(postconf -h maximal_queue_lifetime)" = 5d; test "$(stat -c %a /etc/pmg/pmg-tls.pem)" = 600`)
 
@@ -153,7 +185,23 @@ EOF`)
 	virusHeaders := "MIME-Version: 1.0\r\nContent-Type: application/octet-stream; name=fixture.txt\r\n" +
 		"Content-Disposition: attachment; filename=fixture.txt\r\nContent-Transfer-Encoding: base64\r\n"
 	in.expect(gatewaySender, gatewayRecipient, gatewayMessage("gtube", gatewaySender, "", gtube), 554)
-	in.expect(gatewaySender, gatewayRecipient, gatewayMessage("virus", gatewaySender, virusHeaders, base64.StdEncoding.EncodeToString([]byte(eicar))), 554)
+	virus := func(subject string) string {
+		return gatewayMessage(subject, gatewaySender, virusHeaders, base64.StdEncoding.EncodeToString([]byte(eicar)))
+	}
+	in.expect(gatewaySender, gatewayRecipient, virus("virus"), 554)
+
+	// Only a machine with AppArmor shows its refusal. A spool closed to the scanner's user gives
+	// the scanner the same error: it answers a ping but cannot read the mail.
+	g.run(ctx, "chmod 770 /var/spool/pmg/active && clamdscan --ping 1")
+	if g.Health(ctx) {
+		t.Fatal("gateway health passed with a spool that the virus scanner cannot read")
+	}
+	in.expect(gatewaySender, gatewayRecipient, virus("unscanned"), 451)
+	// The notice of a timeout in Postfix would carry the session to an address outside.
+	g.run(ctx, "chmod 775 /var/spool/pmg/active; ! postqueue -p | grep double-bounce")
+	if !g.Health(ctx) {
+		t.Fatal("gateway health failed after the virus scanner could read the spool again")
+	}
 
 	mark := "owner@" + gatewayTestDomain
 	big := strings.Repeat(strings.Repeat("sample text ", 64)+"\r\n", 1200)
@@ -197,6 +245,12 @@ EOF`)
 	out.expect("admin@"+gatewayTestDomain, "receiver@outside.test", gatewayMessage("outbound", mark, "", ""), 250)
 	gatewayDelivered(t, outside, "outbound", false)
 	out.expect("admin@"+gatewayTestDomain, "receiver@outside.test", gatewayMessage("outbound-spam", mark, "X-Mail-Test-Score: yes\r\n", ""), 554)
+
+	for _, raw := range mailbox.Messages() {
+		if strings.Contains(raw, "Subject: unscanned") {
+			t.Fatal("the gateway delivered a mail that the virus scanner could not read")
+		}
+	}
 
 	// Live control: without the custom rules, this spoof reaches the mailbox.
 	g.run(ctx, "cp "+gatewayCustomSA+" /run/mail-test-rules.cf; : > "+gatewayCustomSA+"; systemctl restart pmg-smtp-filter")
@@ -298,7 +352,8 @@ func (s gatewaySMTP) conn() net.Conn {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	_ = c.SetDeadline(time.Now().Add(35 * time.Second))
+	// The gateway holds a mail that it cannot scan for two minutes before it defers it.
+	_ = c.SetDeadline(time.Now().Add(150 * time.Second))
 	return c
 }
 

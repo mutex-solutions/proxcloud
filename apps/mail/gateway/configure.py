@@ -29,9 +29,10 @@ limit = 25 * 1024 * 1024
 settings('mail', relay=mailbox, relayprotocol='smtp', relayport=25, relaynomx=1,
          ext_port=25, int_port=26, tls=1, verifyreceivers=550, before_queue_filtering=1,
          maxsize=limit, spf=0, greylist=0, greylist6=0, ndr_on_block=0, dwarning=4,
-         **{'queue-lifetime': 5})
+         # A mail still without a virus scan then gets a temporary error, see custom-check.
+         **{'queue-lifetime': 5, 'filter-timeout': 120})
 settings('spam', rbl_checks=1, maxspamsize=limit)
-settings('admin', dailyreport=0)
+settings('admin', dailyreport=0, clamav=1, custom_check=1, custom_check_path='/usr/local/bin/pmg-custom-check')
 if domain not in {row['domain'] for row in pmg('get', 'domains')}:
     pmg('create', 'domains', domain=domain)
 network = mailbox + '/32'

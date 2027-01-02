@@ -39,7 +39,21 @@ if [ "$APP_REASON" = certificate ]; then
     exit
 fi
 
+public_names() {
+    local end=$((SECONDS + 60))
+    until getent ahostsv4 deb.debian.org > /dev/null; do
+        if [ "$SECONDS" -ge "$end" ]; then
+            echo "The mail server cannot look up public names. $open_dns" >&2
+            exit 1
+        fi
+        sleep 5
+    done
+}
+open_dns="It asks the DNS root servers and the name servers of each domain itself. Allow outbound DNS, UDP and TCP port 53, from this server to any public address."
+
 export DEBIAN_FRONTEND=noninteractive
+# Before the first download: without names APT only warns, or tries until the time is over.
+command -v docker > /dev/null || public_names
 # The dpkg timeout does not cover the package list lock held by apt-daily.
 n=0
 until apt-get update; do
@@ -154,11 +168,17 @@ n=0
 until docker compose pull -q --policy missing; do
     n=$((n + 1))
     if [ "$n" -eq 3 ]; then
+        public_names
         echo "Registry download failed after 3 tries. Check access to GitHub Container Registry and Docker Hub." >&2
         exit 1
     fi
     sleep 10
 done
+# The other containers wait for the resolver, which is healthy only with an answer from a root server.
+if ! docker compose up -d --wait --wait-timeout 120 resolver; then
+    echo "The mail server's resolver gets no answer. $open_dns" >&2
+    exit 1
+fi
 docker compose up -d --wait --wait-timeout 900 --remove-orphans
 reload
 
