@@ -272,7 +272,11 @@ func (s *Service) undoClone(ctx context.Context, vmid int, up UPID, buildName st
 		}
 		return s.undoBuild(create, r.Node, vmid, buildName, "", cause) // the list lags a create by seconds: the config knows
 	}
-	return cause // a failed clone removes what it made
+	// A failed clone removes what it made, but not one that its node's crash cut off.
+	if free, err := s.C.VMIDFree(ctx, vmid); err == nil && !free {
+		reportLeftClone(up.Node(), vmid, buildName)
+	}
+	return cause
 }
 
 // RemoveStaleBuilds destroys the VMs of the project's pool whose create never finished: under a build name,

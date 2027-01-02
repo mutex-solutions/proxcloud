@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 )
@@ -203,8 +204,57 @@ func (c *Client) FirewallNotEnforcing(ctx context.Context) (reason, warning stri
 	return c.firewallNotEnforcing(ctx, nil)
 }
 
+// nodesRefusingRules answers the online nodes whose firewall service could not apply the rules in the last minute. The
+// service compiles the rules of all guests every few seconds and logs each failure, whatever its cause; the API has no
+// other trace of it: the task list, the node's firewall options and every write look as on a healthy node. Reading the
+// log takes Sys.Syslog on the node, which the documented roles do not have: a node that refuses it is left out
+// (docs/proxmox-permissions.md has the grant, docs/cloud-integration.md the look by hand).
+func (c *Client) nodesRefusingRules(ctx context.Context) ([]string, error) {
+	nodes, err := c.AllNodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// One failed round can be another program at work on nftables. A node that is stuck fails every one of them.
+	const rounds = 3
+	var stuck []string
+	var failed error
+	for _, n := range nodes {
+		if n.Status != "online" {
+			continue
+		}
+		var clock struct {
+			Local int64 `json:"localtime"` // the log is asked by the node's own wall clock
+		}
+		base := "/nodes/" + url.PathEscape(n.Node)
+		err := c.get(ctx, base+"/time", nil, &clock)
+		var lines []struct {
+			T string `json:"t"`
+		}
+		if err == nil {
+			since := time.Unix(clock.Local-60, 0).UTC().Format("2006-01-02 15:04:05")
+			err = c.get(ctx, base+"/syslog", url.Values{"service": {"proxmox-firewall"}, "since": {since}, "limit": {"500"}}, &lines)
+		}
+		if err != nil {
+			if !IsForbidden(err) {
+				failed = cmp.Or(failed, err)
+			}
+			continue
+		}
+		bad := 0
+		for _, l := range lines {
+			if strings.Contains(l.T, "error updating firewall rules") {
+				bad++
+			}
+		}
+		if bad >= rounds {
+			stuck = append(stuck, n.Node)
+		}
+	}
+	return stuck, failed
+}
+
 // firewallNotEnforcing is FirewallNotEnforcing with a repair (nil = none), which is asked about every VM that names a
-// missing group and answers whether that reference is gone now.
+// missing group, and about every template that names a group at all, and answers whether that reference is gone now.
 func (c *Client) firewallNotEnforcing(ctx context.Context, repair func(ctx context.Context, vm ClusterResource, group string) bool) (reason, warning string, err error) {
 	var why []string
 	var failed error
@@ -263,27 +313,8 @@ func (c *Client) missingFirewallRefs(ctx context.Context, repair func(ctx contex
 		vm         ClusterResource
 		name, line string
 	}
-	// Bound concurrent reads against the cluster API. Process the results in inventory order so
-	// diagnostics and repairs stay deterministic, even when an individual read fails.
-	reads := make([]struct {
-		rules []FirewallRule
-		err   error
-	}, len(vms))
-	var scan errgroup.Group
-	scan.SetLimit(8)
-	for i, vm := range vms {
-		if ctx.Err() != nil {
-			break
-		}
-		if vm.Type != "qemu" || vm.NodeDown {
-			continue
-		}
-		scan.Go(func() error {
-			reads[i].rules, reads[i].err = c.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
-			return nil // one failed read must not stop the others
-		})
-	}
-	_ = scan.Wait()
+	vms = slices.DeleteFunc(vms, func(vm ClusterResource) bool { return vm.Type != "qemu" || vm.NodeDown })
+	reads := c.vmFirewallRules(ctx, vms)
 	var groupRefs, setRefs []missing
 	for i, vm := range vms {
 		read := reads[i]
@@ -294,7 +325,7 @@ func (c *Client) missingFirewallRefs(ctx context.Context, repair func(ctx contex
 			continue
 		}
 		for _, r := range read.rules {
-			if r.Type == "group" && !heldGroup[r.Action] {
+			if r.Type == "group" && (!heldGroup[r.Action] || vm.Template == 1 && repair != nil) {
 				groupRefs = append(groupRefs, missing{vm, r.Action, fmt.Sprintf("VM %d (%s) names the security group %s", vm.VMID, vm.Name, r.Action)})
 			}
 		}
@@ -310,7 +341,8 @@ func (c *Client) missingFirewallRefs(ctx context.Context, repair func(ctx contex
 	var nodes []string
 	perNode := map[string][]string{}
 	for _, m := range groupRefs {
-		if heldGroup[m.name] || repair != nil && repair(ctx, m.vm, m.name) {
+		held := heldGroup[m.name]
+		if (!held || m.vm.Template == 1) && repair != nil && repair(ctx, m.vm, m.name) || held {
 			continue
 		}
 		if perNode[m.vm.Node] == nil {
@@ -352,6 +384,31 @@ func (c *Client) missingFirewallRefs(ctx context.Context, repair func(ctx contex
 		}
 	}
 	return frozen, skipped, failed
+}
+
+// vmRules is the answer of one VM's rule list.
+type vmRules struct {
+	rules []FirewallRule
+	err   error
+}
+
+// vmFirewallRules reads the rule list of every VM of vms, in their order, a few at a time against the cluster API. One
+// that cannot be read does not stop the others.
+func (c *Client) vmFirewallRules(ctx context.Context, vms []ClusterResource) []vmRules {
+	reads := make([]vmRules, len(vms))
+	var scan errgroup.Group
+	scan.SetLimit(8)
+	for i, vm := range vms {
+		if reads[i].err = ctx.Err(); reads[i].err != nil {
+			continue
+		}
+		scan.Go(func() error {
+			reads[i].rules, reads[i].err = c.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
+			return nil
+		})
+	}
+	_ = scan.Wait()
+	return reads
 }
 
 func vmFirewallPath(node string, vmid int) string { return qemuPath(node, vmid) + "/firewall" }

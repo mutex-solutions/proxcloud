@@ -260,18 +260,22 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 	// matched to anyone else's completed task from the node log.
 	var taskErr *TaskFailedError
 	if st.Pending {
+		var status *TaskStatus
 		if st.Task != "" {
-			status, err := s.C.TaskStatus(ctx, st.Task)
-			if err != nil {
+			var err error
+			if status, err = s.C.TaskStatus(ctx, st.Task); err != nil && !noSuchTask(err) {
 				return err
 			}
+		}
+		if status != nil {
 			if status.Status != "stopped" || status.ExitStatus == "" {
 				return ErrRebuildUnsettled
 			}
 			if !TaskOK(status.ExitStatus) {
 				taskErr = &TaskFailedError{UPID: st.Task, ExitStatus: status.ExitStatus}
 			}
-		} else {
+		} else { // no task is known, or its node lost the log of it
+			st.Task = ""
 			node, id := st.Node, st.VMID
 			switch st.Step {
 			case "clone":
@@ -370,6 +374,21 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 		if st.DonorID == 0 {
 			return nil, nil
 		}
+		// cutOff: the clone never became a donor and never will. The rebuild goes on without it. A clone whose task
+		// ended well is whole, and one whose boot disk was seen was.
+		cutOff := func() (bool, error) {
+			if st.DonorSlot != "" || st.Step == "clone" && st.Task != "" {
+				return false, nil
+			}
+			left, err := s.C.interruptedClone(ctx, req.TemplateNode, req.TemplateVMID, st.DonorID, st.DonorName)
+			if left && st.Step == "donor-cleanup" {
+				reportLeftClone(req.TemplateNode, st.DonorID, st.DonorName)
+			}
+			if err != nil {
+				return false, errors.Join(ErrRebuildUnsettled, err)
+			}
+			return left, nil
+		}
 		cfg, err := s.C.GetVMConfigCurrent(ctx, st.donorNode(), st.DonorID)
 		if err != nil || len(cfg) == 0 {
 			free, e := s.C.VMIDFree(ctx, st.DonorID)
@@ -379,7 +398,15 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 			if free {
 				return nil, nil
 			}
+			if left, err := cutOff(); err != nil || left {
+				return nil, err
+			}
 			return nil, ErrRebuildUnsettled
+		}
+		if cfg.Str("lock") == "clone" {
+			if left, err := cutOff(); err != nil || left {
+				return nil, err
+			}
 		}
 		if cfg.Str("name") != st.DonorName {
 			return nil, nil

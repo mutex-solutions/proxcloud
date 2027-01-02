@@ -64,6 +64,12 @@ func (c *Client) TaskStatus(ctx context.Context, upid UPID) (*TaskStatus, error)
 	return &st, nil
 }
 
+// noSuchTask: the node has no log of the task: its daily cleanup took it, or a crash before it was on the disk.
+func noSuchTask(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.Status == http.StatusBadRequest && strings.TrimSpace(ae.Errors["upid"]) == "no such task"
+}
+
 // taskPollTolerance is how long WaitTask keeps asking after a poll that failed in passing (see transientPoll). The
 // task runs on the cluster whatever happens to the question: one lost answer in a fifteen-minute clone must not make
 // the caller walk away from a VM that is still being written.

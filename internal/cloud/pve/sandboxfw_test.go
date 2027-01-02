@@ -233,6 +233,10 @@ type sandboxFake struct {
 	before func(method, path string)
 	// onClone runs (under mu) when a VM is cloned: something that happens while a server's clone runs.
 	onClone func()
+	// copying is the VMs that a clone runs from now.
+	copying []int
+	// fwLog is what the firewall service of pve1 logged in the last minute; nil = the token may not read the log.
+	fwLog []string
 }
 
 type fakeVM struct {
@@ -432,6 +436,27 @@ func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
 		reply(w, map[string]any{"nftables": 1})
 	case strings.HasPrefix(p, "/nodes/pve1/tasks/"):
 		reply(w, map[string]any{"status": "stopped", "exitstatus": "OK"})
+	case p == "/nodes/pve1/tasks":
+		tasks := []NodeTask{}
+		for _, id := range f.copying {
+			tasks = append(tasks, NodeTask{Type: "qmclone", ID: strconv.Itoa(id)})
+		}
+		reply(w, tasks)
+	case p == "/nodes/pve1/time":
+		reply(w, map[string]any{"time": 1798761600, "localtime": 1798786800})
+	case p == "/nodes/pve1/syslog" && f.fwLog == nil:
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"message":"Permission check failed (/nodes/pve1, Sys.Syslog)"}`)
+	case p == "/nodes/pve1/syslog":
+		if r.Form.Get("service") != "proxmox-firewall" || r.Form.Get("since") != "2027-01-01 06:59:00" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var lines []map[string]any
+		for i, l := range f.fwLog {
+			lines = append(lines, map[string]any{"n": i + 1, "t": l})
+		}
+		reply(w, lines)
 	case p == "/cluster/nextid":
 		id := 210
 		for f.vms[id] != nil {

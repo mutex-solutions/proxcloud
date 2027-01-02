@@ -118,6 +118,8 @@ func (f *workerPVE) serve(w http.ResponseWriter, r *http.Request) {
 			delete(f.groups, g)
 			reply(nil)
 		}
+	case p == "/nodes/pve1/tasks": // no clone runs
+		reply([]any{})
 	case strings.HasPrefix(p, "/nodes/pve1/tasks/"):
 		reply(map[string]any{"status": "stopped", "exitstatus": "OK"})
 	case p == vm+"config" && get:

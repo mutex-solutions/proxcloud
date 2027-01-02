@@ -175,6 +175,23 @@ There is no ACL on `/vms`. VMs get their rights only through their pool, so a VM
 
 Lab, PVE 9.2: before, the platform token held all 35 privileges on a worker (`/vms/<id>`) and `capmox@pve!capi` the 19 of `ProxCloudCAPI`; after, the three above for the platform token and nothing for the CAPI and CSI tokens, on the pool and on each worker VM (stage 10 checks both), with project pools and their VMs, the sandbox vnet, the stores and `/` unchanged.
 
+### The nodes' firewall log
+
+Optional. When a node's firewall service cannot apply the rules, Proxmox keeps the node's last rule set and says so only in the
+node's system log. With `Sys.Syslog` on the nodes the services sync reads the last minute of the `proxmox-firewall` service
+(`GET /nodes/{node}/syslog`) and shows such a node on the provider's page (`config.firewallEnforced`). No role on this page has the
+privilege, and neither does the installer give it: it opens the whole system log of every node to the token. Without it
+the sync reports the causes it can see by itself, and [the look by hand](cloud-integration.md#tenancy-the-pool-is-the-boundary-the-platform-db-decides-the-rest) covers the rest.
+Read in Proxmox's API description, not tried on a lab.
+
+```
+pveum role add ProxCloudNodeLog --privs Sys.Syslog
+pveum acl modify /nodes --users proxcloud@pve --roles ProxCloudNodeLog --propagate 1
+pveum acl modify /nodes --tokens 'proxcloud@pve!platform' --roles ProxCloudNodeLog --propagate 1
+```
+
+The rows stand beside those of `PVEAuditor` on the same path and do not replace them.
+
 ## ProxCloudCAPI
 
 This follows the CAPMOX "RBAC with least privileges" setup, written as one explicit role (CAPMOX's own example grants built-in `PVEVMAdmin`).

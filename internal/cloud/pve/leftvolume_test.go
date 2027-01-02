@@ -88,6 +88,7 @@ type leftSite struct {
 	running  map[int]bool   // the clones at work
 	then     string         // the VM that has the number of the first clone once that has ended
 	locked   bool           // it is locked: Proxmox refuses every write to it
+	rules    []FirewallRule // of the one clone
 	mute     bool           // whether a number is free is not answered
 	keeps    string         // a destroy: "refused", or "failed" in its task
 	next     string         // the datacenter's next-id option
@@ -188,6 +189,12 @@ func (f *leftSite) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		fmt.Fprintf(w, `{"data":[%s]}`, strings.Join(rows, ","))
+	case strings.HasSuffix(path, "/firewall/rules"):
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": append([]FirewallRule{}, f.rules...)})
+	case strings.Contains(path, "/firewall/rules/") && r.Method == http.MethodDelete:
+		pos, _ := strconv.Atoi(path[strings.LastIndex(path, "/")+1:])
+		f.rules = slices.Delete(f.rules, pos, pos+1)
+		fmt.Fprint(w, `{"data":null}`)
 	case path == "/nodes/pve1/tasks" && f.activeID != "":
 		fmt.Fprintf(w, `{"data":[{"id":%q}]}`, f.activeID)
 	case strings.HasPrefix(path, "/nodes/pve1/tasks/"):

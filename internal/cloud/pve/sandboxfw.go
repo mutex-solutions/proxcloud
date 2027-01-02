@@ -490,6 +490,7 @@ type SandboxWorker struct {
 type SandboxPass struct {
 	s       *Service
 	g       sandboxGen
+	pool    string
 	vnet    string // the vnet of the sandbox subnet, or the platform network's bridge (SandboxFirewall.Bridge)
 	tagged  bool   // on the platform network: a worker's NIC is the sandbox one only with the tag vlan (0: none)
 	vlan    int
@@ -529,7 +530,7 @@ func (s *Service) newSandboxPass(ctx context.Context, f SandboxFirewall) (*Sandb
 	if err != nil {
 		return nil, err
 	}
-	p := &SandboxPass{s: s, g: g}
+	p := &SandboxPass{s: s, g: g, pool: f.Pool}
 	if p.on, err = s.C.DatacenterFirewallEnabled(ctx); err != nil {
 		return nil, err
 	}
@@ -1120,7 +1121,7 @@ func (p *SandboxPass) ipfilterFor(have []IPSet, nodeAddr string) (want []string,
 // switched off on a managed platform): a pass that no longer runs sweeps nothing. A generation a VM of the pool still
 // references stays.
 func (s *Service) RemoveSandboxFirewall(ctx context.Context, pool string) error {
-	p := &SandboxPass{s: s, g: sandboxGen{Group: sandboxPrefix(pool)}}
+	p := &SandboxPass{s: s, g: sandboxGen{Group: sandboxPrefix(pool)}, pool: pool}
 	vms, err := s.C.ClusterResources(ctx, "vm")
 	if err != nil {
 		return err
@@ -1136,7 +1137,7 @@ func (s *Service) RemoveSandboxFirewall(ctx context.Context, pool string) error 
 	return p.Sweep(ctx)
 }
 
-// Sweep removes the older generations of this pool once no worker references them.
+// Sweep removes the older generations of this pool once no worker, and no other VM of the cluster, references them.
 func (p *SandboxPass) Sweep(ctx context.Context) error {
 	used := map[string]bool{p.g.Group: true}
 	for _, w := range p.Workers {
@@ -1153,15 +1154,27 @@ func (p *SandboxPass) Sweep(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	stale := map[string]bool{}
 	for _, g := range groups {
-		if !strings.HasPrefix(g.Group, prefix) || g.Comment != sandboxComment || used[g.Group] {
-			continue
+		if strings.HasPrefix(g.Group, prefix) && g.Comment == sandboxComment && !used[g.Group] {
+			stale[g.Group] = true
 		}
-		rules, err := p.s.C.ListFirewallRules(ctx, g.Group)
+	}
+	if len(stale) > 0 {
+		vms, err := p.s.vmsNaming(ctx, p.pool, stale)
 		if err != nil {
 			return err
 		}
-		if err := p.s.deleteGroup(ctx, g.Group, len(rules)); err != nil {
+		if len(vms) > 0 {
+			return fmt.Errorf("pve sandbox: VM %d uses an older firewall generation of pool %s, so the generation stays", vms[0].VMID, p.pool)
+		}
+	}
+	for group := range stale {
+		rules, err := p.s.C.ListFirewallRules(ctx, group)
+		if err != nil {
+			return err
+		}
+		if err := p.s.deleteGroup(ctx, group, len(rules)); err != nil {
 			return err
 		}
 	}

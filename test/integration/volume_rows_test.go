@@ -383,6 +383,8 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 			data(groups)
 		case strings.HasPrefix(path, "/nodes/pve1/qemu/101/firewall/"), strings.HasPrefix(path, "/cluster/firewall/"):
 			data([]any{})
+		case r.Method == http.MethodGet && len(parts) == 6 && strings.HasSuffix(path, "/firewall/rules"): // an image's clone: no rules
+			data([]any{})
 		case path == "/cluster/replication":
 			data([]any{})
 		case path == "/cluster/nextid":

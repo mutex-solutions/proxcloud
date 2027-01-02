@@ -160,6 +160,30 @@ func (c *Client) cloneVacancy(ctx context.Context, vmid int, name, uuid string) 
 	return false, false, nil
 }
 
+// interruptedClone: vmid is, as far as can be seen, what a clone of source on node to name left when it was cut off, by a
+// crash of the node for example. Proxmox runs no clone of source any more, and the VM has the lock of a clone or is
+// hidden from the token: a clone gets into its pool only at its end. Until then it is on the source's node. The caller knows that the
+// clone did not end well. The VM stays: Proxmox destroys a locked VM for root alone.
+func (c *Client) interruptedClone(ctx context.Context, node string, source, vmid int, name string) (bool, error) {
+	cfg, err := c.GetVMConfigCurrent(ctx, node, vmid)
+	switch {
+	case IsForbidden(err):
+	case err != nil:
+		return false, err
+	case cfg.Str("lock") != "clone" || cfg.Str("name") != "" && cfg.Str("name") != name: // no name: cut off before its first disk
+		return false, nil
+	}
+	busy, err := c.TaskRunning(ctx, node, source, "qmclone")
+	return err == nil && !busy, err
+}
+
+// reportLeftClone names the VM of an interruptedClone to the operator, who alone can remove it.
+func reportLeftClone(node string, vmid int, name string) {
+	slog.Error("pve: a clone was cut off and its unfinished VM may still be there. Look at it on the node (qm config), and when it has the lock \"clone\" "+
+		`and this name or none, remove it: qm unlock, then qm destroy (docs/cloud-integration.md, "A clone that was cut off")`,
+		"alert", "pve_clone_left", "vmid", vmid, "name", name, "node", node)
+}
+
 // PastLeftVolumes runs try, which makes a VM under a number of its own choice (NextID, FreeVMID) and answers what it
 // cloned, again as long as it ends on a left volume (PassOver), past MaxLeftVolumes of them. A try that made the VM and
 // then ended on the volume removes that VM itself, without the volume (DeleteVMConfigDisks).
