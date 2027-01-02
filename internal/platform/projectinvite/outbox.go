@@ -110,11 +110,8 @@ type projectInvites struct {
 	everyEmail, expiredOnly  bool
 }
 
-// deleteInvites owns the delete+cancel transaction. A single bounded decision
-// advisory lock also covers inserts (including legacy ones), so ALL matching
-// rows at this decision are removed, not an arbitrary capped first page. Core
-// workers lock outbox only and never call back into invites: invite -> outbox.
-func (r *Repo) deleteInvites(ctx context.Context, of projectInvites) error {
+// decide runs fn, a decision about pending invites, in a transaction of its own that holds inviteDecisionLock.
+func (r *Repo) decide(ctx context.Context, fn func(tc context.Context, tx pgx.Tx) error) error {
 	if err := pgdoc.RejectInheritedTransaction(ctx); err != nil {
 		return err
 	}
@@ -127,56 +124,74 @@ func (r *Repo) deleteInvites(ctx context.Context, of projectInvites) error {
 		if err = lockInvites(tc, db, tx); err != nil {
 			return err
 		}
-		after := ""
-		for {
-			rows, err := tx.Query(tc, `SELECT id,doc FROM "projectInvite" WHERE id>$1
+		return fn(tc, tx)
+	})
+}
+
+// deleteInvites is deleteInvitesTx as a decision of its own. It answers how many invites it removed.
+func (r *Repo) deleteInvites(ctx context.Context, of projectInvites) (n int, err error) {
+	err = r.decide(ctx, func(tc context.Context, tx pgx.Tx) (err error) {
+		n, err = r.deleteInvitesTx(tc, tx, of)
+		return err
+	})
+	return n, err
+}
+
+// deleteInvitesTx deletes invites and cancels their queued mail inside decide. Its
+// advisory lock also covers inserts (including legacy ones), so ALL matching
+// rows at this decision are removed, not an arbitrary capped first page. Core
+// workers lock outbox only and never call back into invites: invite -> outbox.
+func (r *Repo) deleteInvitesTx(tc context.Context, tx pgx.Tx, of projectInvites) (n int, err error) {
+	after := ""
+	for {
+		rows, err := tx.Query(tc, `SELECT id,doc FROM "projectInvite" WHERE id>$1
 			 AND (($4 AND pgdoc_ts(doc->>'expiresAt')<=clock_timestamp()) OR
 			 (NOT $4 AND ($6 OR doc->>'email'=$2) AND doc->>'projectId'=$3 AND ($5='' OR id=$5))) ORDER BY id LIMIT 128 FOR UPDATE`, after, of.email, of.projectID, of.expiredOnly, of.onlyID, of.everyEmail)
-			if err != nil {
-				return errors.New("project invite cleanup unavailable")
-			}
-			var ids, outboxIDs []string
-			for rows.Next() {
-				var id string
-				var raw []byte
-				if err = rows.Scan(&id, &raw); err != nil {
-					rows.Close()
-					return err
-				}
-				var doc struct {
-					Mode string   `json:"deliveryMode"`
-					IDs  []string `json:"outboxIds"`
-				}
-				if json.Unmarshal(raw, &doc) != nil || (doc.Mode == durableDeliveryMode && len(doc.IDs) != 1) || (doc.Mode != "" && doc.Mode != "legacy" && doc.Mode != durableDeliveryMode) {
-					rows.Close()
-					return errors.New("project invite delivery decision invalid")
-				}
-				if doc.Mode == durableDeliveryMode {
-					outboxIDs = append(outboxIDs, doc.IDs...)
-				}
-				ids = append(ids, id)
-			}
-			rows.Close()
-			if err = rows.Err(); err != nil {
-				return err
-			}
-			if len(ids) == 0 {
-				return nil
-			}
-			for len(outboxIDs) > 0 {
-				n := min(len(outboxIDs), mailoutbox.MaxRecipients)
-				if r.canceler == nil {
-					return errors.New("project invite cancellation unavailable")
-				}
-				if err = r.canceler.CancelPendingTx(tc, outboxIDs[:n]); err != nil {
-					return errors.New("project invite cancellation failed")
-				}
-				outboxIDs = outboxIDs[n:]
-			}
-			if _, err = tx.Exec(tc, `DELETE FROM "projectInvite" WHERE id=ANY($1::text[])`, ids); err != nil {
-				return errors.New("project invite deletion failed")
-			}
-			after = ids[len(ids)-1]
+		if err != nil {
+			return 0, errors.New("project invite cleanup unavailable")
 		}
-	})
+		var ids, outboxIDs []string
+		for rows.Next() {
+			var id string
+			var raw []byte
+			if err = rows.Scan(&id, &raw); err != nil {
+				rows.Close()
+				return 0, err
+			}
+			var doc struct {
+				Mode string   `json:"deliveryMode"`
+				IDs  []string `json:"outboxIds"`
+			}
+			if json.Unmarshal(raw, &doc) != nil || (doc.Mode == durableDeliveryMode && len(doc.IDs) != 1) || (doc.Mode != "" && doc.Mode != "legacy" && doc.Mode != durableDeliveryMode) {
+				rows.Close()
+				return 0, errors.New("project invite delivery decision invalid")
+			}
+			if doc.Mode == durableDeliveryMode {
+				outboxIDs = append(outboxIDs, doc.IDs...)
+			}
+			ids = append(ids, id)
+		}
+		rows.Close()
+		if err = rows.Err(); err != nil {
+			return 0, err
+		}
+		if len(ids) == 0 {
+			return n, nil
+		}
+		for len(outboxIDs) > 0 {
+			page := min(len(outboxIDs), mailoutbox.MaxRecipients)
+			if r.canceler == nil {
+				return 0, errors.New("project invite cancellation unavailable")
+			}
+			if err = r.canceler.CancelPendingTx(tc, outboxIDs[:page]); err != nil {
+				return 0, errors.New("project invite cancellation failed")
+			}
+			outboxIDs = outboxIDs[page:]
+		}
+		if _, err = tx.Exec(tc, `DELETE FROM "projectInvite" WHERE id=ANY($1::text[])`, ids); err != nil {
+			return 0, errors.New("project invite deletion failed")
+		}
+		n += len(ids)
+		after = ids[len(ids)-1]
+	}
 }

@@ -213,7 +213,7 @@ Enforced in the API on every request, not only at login:
 
 Every configuration change, automatic provisioning, refused login and break-glass use goes to the audit log.
 
-An email a provider asserts for a foreign domain still creates a Keycloak account during the broker login, because Keycloak runs before ProxCloud sees the token. The same holds for an account a [provider for everybody](#sign-in-providers-for-everybody) makes for an address in the verified domain of an organization that enforces SSO: that person can only come in through the organization's provider. ProxCloud removes both kinds of account every 5 minutes when they hold nothing else: no ProxCloud user, no password or other credential, no second linked provider. Until then the address's real owner sees "account already exists".
+An email a provider asserts for a foreign domain still creates a Keycloak account during the broker login, because Keycloak runs before ProxCloud sees the token. The same holds for an account a [provider for everybody](#sign-in-providers-for-everybody) makes for an address in the verified domain of an organization that enforces SSO: that person can only come in through the organization's provider. ProxCloud removes both kinds of account every 5 minutes when they hold nothing else: no ProxCloud user, no password or other credential, no second linked provider. Until then the address's real owner sees "account already exists". Removing an organization's provider removes the first kind at once.
 
 ### Required: Keycloak egress policy
 

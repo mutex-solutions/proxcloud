@@ -633,6 +633,210 @@ func TestSSOForeignUserSweepKeepsYoungAccounts(t *testing.T) {
 	}
 }
 
+// Once the provider is gone nothing finds the accounts it left behind, so its removal takes the foreign ones that hold
+// nothing along, of any age, and does not end before it could check them.
+func TestSSORemovalTakesRefusedAccountsAlong(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx, actor := t.Context(), &user.User{Sub: "owner"}
+	id := e.org(t, "Acme", actor.Sub)
+	e.verified(t, id, "acme.test")
+	p := e.entraProvider(t, id, sso.GuestsInvited)
+	e.markGuest(t, p, "guest", p.Alias)
+	young := time.Now().Add(-time.Minute).UnixMilli()
+	e.kc.mu.Lock()
+	e.kc.users = map[string]*fakeKCUser{
+		"refused":     {email: "refused@partner.test", links: []string{p.Alias}, createdAt: young},
+		"refused-old": {email: "old@partner.test", links: []string{p.Alias}},
+		"guest":       {email: guestEmail, links: []string{p.Alias}, createdAt: young},
+		"password":    {email: "password@partner.test", links: []string{p.Alias}, creds: 1, createdAt: young},
+		"two-links":   {email: "two@partner.test", links: []string{p.Alias, "google"}, createdAt: young},
+		"own-domain":  {email: "person@acme.test", links: []string{p.Alias}, createdAt: young},
+		"other":       {email: "other@partner.test", links: []string{"google"}, createdAt: young},
+	}
+	e.kc.mu.Unlock()
+
+	for _, refused := range []map[string]int{
+		{"credentials": http.StatusForbidden}, {"credentials": http.StatusNotFound},
+		{"federated-identity": http.StatusNotFound}, {"users": http.StatusNotFound}, // no answer is not an empty one
+		{"credentials": http.StatusOK}, {"federated-identity": http.StatusOK}, {"users": http.StatusOK}, // null
+	} {
+		e.kc.mu.Lock()
+		e.kc.userReads = refused
+		e.kc.mu.Unlock()
+		wantStatus(t, e.svc.Delete(ctx, actor, id), http.StatusBadGateway)
+		e.kc.mu.Lock()
+		if rep := e.kc.instances[p.Alias]; rep == nil || rep["enabled"] != false {
+			t.Errorf("%v: the instance must be there and off: %v", refused, rep)
+		}
+		if len(e.kc.users) != 7 {
+			t.Errorf("%v: accounts removed without a check: %d left", refused, len(e.kc.users))
+		}
+		e.kc.userReads = nil
+		e.kc.mu.Unlock()
+	}
+
+	if err := e.svc.Delete(ctx, actor, id); err != nil {
+		t.Fatal(err)
+	}
+	e.kc.mu.Lock()
+	defer e.kc.mu.Unlock()
+	if e.kc.instances[p.Alias] != nil {
+		t.Error("the instance is still in Keycloak")
+	}
+	for _, sub := range []string{"refused", "refused-old"} {
+		if e.kc.users[sub] != nil {
+			t.Errorf("%s still holds its address", sub)
+		}
+	}
+	for _, sub := range []string{"guest", "password", "two-links", "own-domain", "other"} {
+		if e.kc.users[sub] == nil {
+			t.Errorf("%s was removed", sub)
+		}
+	}
+}
+
+// A sweep of another replica that deletes an account while a removal reads the list would move the next page, and the
+// account at its start would be left behind without a link.
+func TestSSORemovalReadsItsAccountsAlone(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx, actor := t.Context(), &user.User{Sub: "owner"}
+	id := e.org(t, "Acme", actor.Sub)
+	e.verified(t, id, "acme.test")
+	p := e.entraProvider(t, id, sso.GuestsInvited)
+	other := restartedSSOService(t, e, e.kc.URL)
+	if err := other.SweepForeignUsers(ctx, nil); err != nil { // it has read the rules before the removal
+		t.Fatal(err)
+	}
+	swept := false
+	e.kc.mu.Lock()
+	e.kc.users["old"] = &fakeKCUser{email: "a@partner.test", links: []string{p.Alias}}
+	for i := range 999 {
+		e.kc.users[fmt.Sprintf("own-%d", i)] = &fakeKCUser{email: fmt.Sprintf("m%03d@acme.test", i), links: []string{p.Alias}}
+	}
+	e.kc.users["refused"] = &fakeKCUser{email: "z@partner.test", links: []string{p.Alias}, createdAt: time.Now().UnixMilli()}
+	e.kc.onPage = func(first int) {
+		if first > 0 && !swept {
+			swept = true
+			if err := other.SweepForeignUsers(ctx, nil); err != nil {
+				t.Errorf("a sweep beside a removal: %v", err)
+			}
+		}
+	}
+	e.kc.mu.Unlock()
+	if err := e.svc.Delete(ctx, actor, id); err != nil {
+		t.Fatal(err)
+	}
+	e.kc.mu.Lock()
+	defer e.kc.mu.Unlock()
+	if !swept || e.kc.users["old"] != nil || e.kc.users["refused"] != nil || len(e.kc.users) != 999 {
+		t.Errorf("swept %t, %d accounts left, the refused one: %v", swept, len(e.kc.users), e.kc.users["refused"])
+	}
+}
+
+// An operator deletes a user without the provider's lock. When that moves the list a removal reads, the removal ends
+// before it deletes the provider, and the next one finds every account.
+func TestSSORemovalNoticesAnAccountDeletedMeanwhile(t *testing.T) {
+	for _, own := range []int{999, 1000} { // the refused account is the last of the first page, or alone on the second
+		t.Run(fmt.Sprint(own), func(t *testing.T) {
+			e := newSSOEnv(t)
+			ctx, actor := t.Context(), &user.User{Sub: "owner"}
+			id := e.org(t, "Acme", actor.Sub)
+			e.verified(t, id, "acme.test")
+			p := e.entraProvider(t, id, sso.GuestsInvited)
+			operator, err := sso.NewKCAdmin(ssoIssuer, e.kc.URL+"/realms/customers", "proxcloud-idp-admin", "s")
+			if err != nil {
+				t.Fatal(err)
+			}
+			deleted := false
+			e.kc.mu.Lock()
+			for i := range own {
+				e.kc.users[fmt.Sprintf("own-%d", i)] = &fakeKCUser{email: fmt.Sprintf("m%04d@acme.test", i), links: []string{p.Alias}}
+			}
+			e.kc.users["refused"] = &fakeKCUser{email: "z@partner.test", links: []string{p.Alias}}
+			e.kc.onPage = func(first int) {
+				if first > 0 && !deleted {
+					deleted = true
+					if err := operator.DeleteUser(ctx, "own-0"); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			e.kc.mu.Unlock()
+			wantStatus(t, e.svc.Delete(ctx, actor, id), http.StatusBadGateway)
+			e.kc.mu.Lock()
+			if rep := e.kc.instances[p.Alias]; !deleted || rep == nil || rep["enabled"] != false || e.kc.users["refused"] == nil {
+				t.Errorf("deleted %t, the instance must be there and off: %v", deleted, rep)
+			}
+			e.kc.mu.Unlock()
+			if err := e.svc.Delete(ctx, actor, id); err != nil {
+				t.Fatal(err)
+			}
+			e.kc.mu.Lock()
+			defer e.kc.mu.Unlock()
+			if e.kc.instances[p.Alias] != nil || e.kc.users["refused"] != nil || len(e.kc.users) != own-1 {
+				t.Errorf("%d accounts left, the refused one: %v", len(e.kc.users), e.kc.users["refused"])
+			}
+		})
+	}
+}
+
+// A provider that could not be turned off still makes accounts: its removal does not begin to look for them.
+func TestSSORemovalNeedsTheProviderOff(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx, actor := t.Context(), &user.User{Sub: "owner"}
+	id := e.org(t, "Acme", actor.Sub)
+	e.verified(t, id, "acme.test")
+	p := e.entraProvider(t, id, sso.GuestsInvited)
+	read := false
+	e.kc.mu.Lock()
+	e.kc.users["refused"] = &fakeKCUser{email: "refused@partner.test", links: []string{p.Alias}}
+	e.kc.onPage = func(int) { read = true }
+	e.kc.putCode = http.StatusNotFound
+	e.kc.mu.Unlock()
+	wantStatus(t, e.svc.Delete(ctx, actor, id), http.StatusBadGateway)
+	e.kc.mu.Lock()
+	if read || e.kc.instances[p.Alias] == nil || e.kc.users["refused"] == nil {
+		t.Errorf("the removal went on: list read %t, instance %v, account %v", read, e.kc.instances[p.Alias], e.kc.users["refused"])
+	}
+	e.kc.putCode = 0
+	e.kc.mu.Unlock()
+	if err := e.svc.Delete(ctx, actor, id); err != nil {
+		t.Fatal(err)
+	}
+	e.kc.mu.Lock()
+	defer e.kc.mu.Unlock()
+	if e.kc.instances[p.Alias] != nil || e.kc.users["refused"] != nil {
+		t.Errorf("left behind: instance %v, account %v", e.kc.instances[p.Alias], e.kc.users["refused"])
+	}
+}
+
+// A reconcile that read the provider before its removal began does not turn it on again once the removal failed.
+func TestSSOReconcileLeavesARetiredProviderOff(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx, actor := t.Context(), &user.User{Sub: "owner"}
+	id := e.org(t, "Acme", actor.Sub)
+	p := e.entraProvider(t, id, sso.GuestsInvited)
+	other := restartedSSOService(t, e, e.kc.URL)
+	var removal error
+	e.kc.mu.Lock()
+	e.kc.userReads = map[string]int{"users": http.StatusForbidden}
+	e.kc.onInstance = func() { removal = e.svc.Delete(ctx, actor, id) } // the reconcile has its list, not the lock
+	e.kc.mu.Unlock()
+	if err := other.Reconcile(ctx); err != nil {
+		t.Errorf("reconcile beside a removal: %v", err)
+	}
+	wantStatus(t, removal, http.StatusBadGateway)
+	e.kc.mu.Lock()
+	if rep := e.kc.instances[p.Alias]; rep == nil || rep["enabled"] != false {
+		t.Errorf("the provider is on again: %v", rep)
+	}
+	e.kc.userReads = nil
+	e.kc.mu.Unlock()
+	if err := e.svc.Delete(ctx, actor, id); err != nil {
+		t.Errorf("the removal cannot be finished: %v", err)
+	}
+}
+
 func TestSSOGuestDiscovery(t *testing.T) {
 	e := newSSOEnv(t)
 	ctx := t.Context()

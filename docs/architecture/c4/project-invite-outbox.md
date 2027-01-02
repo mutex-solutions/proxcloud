@@ -92,7 +92,10 @@ queued default-REPEATABLE-READ connection observes the prior writer's commit.
 Each create reads its project again under the lock and refuses one that is being
 deleted or gone, so no invitation lands behind the teardown's cleanup.
 
-Lock order is decision -> invitation rows -> outbox rows. Workers lock outbox
+Lock order is decision -> invitation rows -> outbox rows, and for an accept then
+the organization's member lock -> project row. Nothing that holds one of the last
+two starts an invite decision. The accept of a guest takes the lock of the guest's
+sign-in provider (shared) before the decision lock. Workers lock outbox
 only and never call into the invite repository; rendering/config resolution
 inside the producer is DB/env-only. Large all-match cleanup therefore preserves
 correctness at the cost of serializing invite decisions and potentially holding
@@ -110,8 +113,12 @@ accepted / UNKNOWN / dead -- business cleanup --> unchanged outbox evidence
 A claimed worker cannot create intent after a committed pre-intent cancellation.
 An already-DISPATCHING socket cannot be unsent; mail may arrive after acceptance,
 decline or token expiry. Do not promise otherwise. Expiry is not permission to
-clear UNKNOWN or replay. Existing separate membership additions during acceptance
-are unchanged: only cancellation plus invitation deletion is atomic here.
+clear UNKNOWN or replay. Accept looks the invitation up again under the decision
+lock and writes the memberships, the deletion and the cancellation in that one
+transaction: a revoke or decline that came first admits nobody (`404`), and a
+revoke that came later finds nothing and answers `404`. Decline looks it up again
+too: one whose invitation is gone deletes nothing, not even a newer invitation of
+the same address, writes no audit event and answers `202`.
 
 OFF affects **new legacy invitations** only. Persisted durable invitations are
 never resent/fallen back/backfilled through the notifier. Their cancellation is

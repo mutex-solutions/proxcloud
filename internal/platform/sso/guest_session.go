@@ -118,7 +118,7 @@ func (s *Service) originOf(ctx context.Context, account *kcAccount, sub string, 
 
 // unseenAccounts runs fn for the Keycloak accounts with a link to the provider that have no row here.
 func (s *Service) unseenAccounts(ctx context.Context, alias string, fn func(ctx context.Context, sub string) error) error {
-	accounts, err := s.kc.UsersOfIdP(ctx, alias)
+	accounts, err := s.kc.UsersOfIdP(ctx, alias, true) // one that is missed is never looked at again
 	if err != nil {
 		return err
 	}

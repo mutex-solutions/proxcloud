@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
@@ -36,7 +37,8 @@ func (r *Repo) purgeExpired(ctx context.Context) error {
 	if err := r.invites.Ensure(ctx); err != nil {
 		return err
 	}
-	return r.deleteInvites(ctx, projectInvites{expiredOnly: true})
+	_, err := r.deleteInvites(ctx, projectInvites{expiredOnly: true})
+	return err
 }
 
 // ByToken finds a pending invite by its token. nil when none.
@@ -82,12 +84,13 @@ func (r *Repo) ByProject(ctx context.Context, projectID string) ([]pgdoc.M, erro
 	return docs, nil
 }
 
-// DeleteByEmailAndProjectID removes all invites for an email+project (accept-invite cleanup).
+// DeleteByEmailAndProjectID removes all invites for an email+project.
 func (r *Repo) DeleteByEmailAndProjectID(ctx context.Context, email, projectID string) error {
 	if err := r.invites.Ensure(ctx); err != nil {
 		return err
 	}
-	return r.deleteInvites(ctx, projectInvites{projectID: projectID, email: email})
+	_, err := r.deleteInvites(ctx, projectInvites{projectID: projectID, email: email})
+	return err
 }
 
 // DeleteForProject removes every invite of a project and cancels their queued mail: a leg of the project's teardown.
@@ -95,7 +98,8 @@ func (r *Repo) DeleteForProject(ctx context.Context, projectID string) error {
 	if err := r.invites.Ensure(ctx); err != nil {
 		return err
 	}
-	return r.deleteInvites(ctx, projectInvites{projectID: projectID, everyEmail: true})
+	_, err := r.deleteInvites(ctx, projectInvites{projectID: projectID, everyEmail: true})
+	return err
 }
 
 // requireLiveProject refuses an invite into a project that is being deleted (409) or gone (404). It runs in the
@@ -115,11 +119,35 @@ func (r *Repo) requireLiveProject(tc context.Context, projectID string) error {
 	return nil
 }
 
-// Revoke removes one invite of a project and cancels its queued mail, as an accept or a decline does.
+// errNoInvite answers for an invite that was revoked, used up, has expired or never was.
+var errNoInvite = httpx.NotFound("Project invite not found")
+
+// Revoke removes one invite of a project and cancels its queued mail, as an accept or a decline does. One that is gone
+// by now is a 404: the person may have joined with it.
 func (r *Repo) Revoke(ctx context.Context, inv pgdoc.M) error {
 	email, _ := inv["email"].(string)
 	projectID, _ := inv["projectId"].(string)
-	return r.deleteInvites(ctx, projectInvites{projectID: projectID, email: email, onlyID: inviteDocID(inv)})
+	n, err := r.deleteInvites(ctx, projectInvites{projectID: projectID, email: email, onlyID: inviteDocID(inv)})
+	if err == nil && n == 0 {
+		err = errNoInvite
+	}
+	return err
+}
+
+// usePendingTx is the decision of an accept or a decline, inside decide: it looks inv up again, as it may have been
+// revoked or used up since it was read (errNoInvite), and deletes it with the other invites of its address to the project.
+func (r *Repo) usePendingTx(tc context.Context, tx pgx.Tx, inv pgdoc.M) error {
+	pending, err := r.invites.Exists(tc, pgdoc.M{"_id": inviteDocID(inv), "expiresAt": pgdoc.M{"$gt": time.Now().UTC()}})
+	if err != nil {
+		return httpx.AccessUnchecked(err)
+	}
+	if !pending {
+		return errNoInvite
+	}
+	email, _ := inv["email"].(string)
+	projectID, _ := inv["projectId"].(string)
+	_, err = r.deleteInvitesTx(tc, tx, projectInvites{projectID: projectID, email: email})
+	return err
 }
 
 // Create inserts a new invite doc, returning its generated id.
@@ -440,7 +468,7 @@ func (h *Handler) revoke(w http.ResponseWriter, r *http.Request) {
 		httpx.Empty(w)
 		return
 	}
-	httpx.WriteError(w, httpx.NotFound("Project invite not found"))
+	httpx.WriteError(w, errNoInvite)
 }
 
 // InviteToProject is the service leg of invite for the operator console (the admin user-create
@@ -537,7 +565,7 @@ func (h *Handler) invitation(w http.ResponseWriter, r *http.Request, u *user.Use
 		projectID, _ := inv["projectId"].(string)
 		proj, err = h.projectSvc.GetProjectByID(r.Context(), projectID)
 		if err != nil && !httpx.IsAccessUnchecked(err) {
-			err = httpx.NotFound("Project invite not found") // the guest may not see the missing project's ID
+			err = errNoInvite // the guest may not see the missing project's ID
 		}
 		if httpx.WriteError(w, httpx.AccessUnchecked(err)) {
 			return nil, nil, false
@@ -552,7 +580,7 @@ func (h *Handler) invitation(w http.ResponseWriter, r *http.Request, u *user.Use
 }
 
 // accept resolves the caller's invite by its token, adds them to the project's organization (if
-// needed) and the project (MEMBER), both or neither, then deletes the invite(s). The sender must
+// needed) and the project (MEMBER) and deletes the invite(s), all of it or nothing. The sender must
 // still be allowed to send it (mayInvite), unless the operator console sent it. The new
 // organization membership and the audit event record how the caller signed in.
 func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {
@@ -567,7 +595,7 @@ func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if inv == nil {
-		httpx.Err(w, http.StatusNotFound, http.StatusNotFound, "Project invite not found")
+		httpx.WriteError(w, errNoInvite)
 		return
 	}
 	projectID, _ := inv["projectId"].(string)
@@ -590,8 +618,11 @@ func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {
 	}
 	method := user.SignInMethod(httpx.RC(ctx))
 	meta := map[string]any{"signInMethod": method}
-	// One transaction: a refused project join (a suspended project) leaves no organization membership.
-	join := func(tc context.Context) error {
+	// One transaction: a refused project join (a suspended project) leaves no organization membership, and the invite stays.
+	join := func(tc context.Context, tx pgx.Tx) error {
+		if err := h.repo.usePendingTx(tc, tx, inv); err != nil {
+			return err
+		}
 		if proj.OrganizationID != "" {
 			m, err := h.orgRepo.FindMember(tc, proj.OrganizationID, u.Sub)
 			if err != nil {
@@ -618,12 +649,9 @@ func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {
 		// The project can move between the token lookup and the membership write.
 		return u.MayTakeInvitation(email, p.OrganizationID)
 	}
-	err = h.users.GrantToGuest(ctx, u, func(ctx context.Context) error { return h.repo.invites.DB().WithTx(ctx, join) })
+	err = h.users.GrantToGuest(ctx, u, func(ctx context.Context) error { return h.repo.decide(ctx, join) })
 	if err != nil {
 		httpx.WriteError(w, err)
-		return
-	}
-	if err := h.repo.DeleteByEmailAndProjectID(ctx, email, projectID); httpx.WriteError(w, err) {
 		return
 	}
 	// Audit ACCEPT_INVITE on PROJECT_INVITE (project context, invite id, project name); the actor is the caller's sub.
@@ -648,7 +676,12 @@ func (h *Handler) decline(w http.ResponseWriter, r *http.Request) {
 	if inv != nil {
 		projectID, _ := inv["projectId"].(string)
 		email, _ := inv["email"].(string)
-		if err := h.repo.DeleteByEmailAndProjectID(r.Context(), email, projectID); httpx.WriteError(w, err) {
+		err := h.repo.decide(r.Context(), func(tc context.Context, tx pgx.Tx) error { return h.repo.usePendingTx(tc, tx, inv) })
+		if errors.Is(err, errNoInvite) { // revoked or accepted meanwhile: nothing was declined
+			httpx.Accepted(w)
+			return
+		}
+		if httpx.WriteError(w, err) {
 			return
 		}
 		// Audit DELETE on PROJECT_INVITE for a declined invite.
