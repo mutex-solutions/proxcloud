@@ -41,7 +41,7 @@ server-media: deps    ; ANSIBLE_HOST_KEY_CHECKING=True $(PLAYBOOK) playbooks/mgm
 # make add-node NODE=pve4 [NODE_IP=10.0.0.14]: the host must be in the inventory group `pve`.
 add-node: deps        ; $(PLAYBOOK) playbooks/mgmt-hosts.yml playbooks/mgmt-probe.yml playbooks/70-add-node.yml -e pc_node=$(NODE) $(ARGS)
 # Serialize membership removal and inventory updates with the server timer.
-remove-node: deps     ; flock "$(abspath $(INVENTORY))/generated/servers.lock" env $(PLAYBOOK) playbooks/71-remove-node.yml -e pc_node=$(NODE) $(ARGS)
+remove-node: deps     ; d="$(abspath $(INVENTORY))/generated"; test -d "$$d" || mkdir -m 700 "$$d"; flock "$(abspath $(INVENTORY))/generated/servers.lock" env $(PLAYBOOK) playbooks/71-remove-node.yml -e pc_node=$(NODE) $(ARGS)
 # Add the new servers to the inventory group `mgmt` (ssh) or raise mgmt.servers (pve-vm), then:
 mgmt-scale: deps      ; $(PLAYBOOK) playbooks/00-preflight.yml playbooks/25-mgmt-vms.yml playbooks/30-mgmt-cluster.yml $(ARGS) -e pc_mgmt_join=true
 # One at a time: a second run of the same site waits for the first one (the play locks the VM against other installer hosts).

@@ -80,7 +80,6 @@ def run(guests, off=False, state="offline", seen=None, member=True, node="pve3",
         (tmp / "pve/.members").write_text(json.dumps({"nodename": "pve1", "nodelist": {
             n: {"id": i, "online": int(n != "pve3" or seen)} for i, n in enumerate(worker_members, 1)}}))
         (tmp / "bin").mkdir()
-        (tmp / "generated").mkdir()
         lock = tmp / "generated/servers.lock"
         published = tmp / "servers.yml"
         if added is not None:
