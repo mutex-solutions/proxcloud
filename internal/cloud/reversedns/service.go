@@ -308,11 +308,24 @@ func (s *Service) ProviderInUse(ctx context.Context, dnsServiceID string) (strin
 	return "the reverse names of the public network " + n.ID, nil
 }
 
+type zoneReadsKey struct{}
+
+// ReadZonesOnce lets a request that only lists read the zones of each provider once, however many addresses it has.
+func ReadZonesOnce(ctx context.Context) context.Context {
+	return context.WithValue(ctx, zoneReadsKey{}, map[string][]Zone{})
+}
+
 // AddressZone is the zone whose block holds the address of a provider, nil when there is none.
 func (s *Service) AddressZone(ctx context.Context, serviceID string, ip netip.Addr) (*Zone, error) {
-	var rows []Zone
-	if err := s.Zones.Find(ctx, pgdoc.M{"serviceId": serviceID}, &rows); err != nil {
-		return nil, err
+	read, _ := ctx.Value(zoneReadsKey{}).(map[string][]Zone)
+	rows, ok := read[serviceID]
+	if !ok {
+		if err := s.Zones.Find(ctx, pgdoc.M{"serviceId": serviceID}, &rows); err != nil {
+			return nil, err
+		}
+		if read != nil {
+			read[serviceID] = rows
+		}
 	}
 	var of *Zone
 	for i := range rows {

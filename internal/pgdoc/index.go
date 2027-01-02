@@ -16,6 +16,15 @@ type Index struct {
 	Table  string
 	Name   string
 	Fields []IndexField
+	// Columns is for a table with columns of its own instead of documents, as written in SQL. Its owner has created it before.
+	Columns string
+}
+
+func (ix Index) exprs() string {
+	if ix.Columns != "" {
+		return " (" + ix.Columns + ")"
+	}
+	return indexExprs(ix.Fields)
 }
 
 // BuildIndexes builds the indexes that are missing while the table is read and written, also by an older version, and
@@ -58,8 +67,10 @@ func (d *DB) buildIndexesOn(ctx context.Context, s LockSession, log *slog.Logger
 	var taken error
 	for _, ix := range indexes {
 		table := d.C(ix.Table)
-		if err := table.Ensure(ctx); err != nil {
-			return err
+		if ix.Columns == "" {
+			if err := table.Ensure(ctx); err != nil {
+				return err
+			}
 		}
 		name := table.indexIdent(ix.Name)
 		var valid, ours bool
@@ -70,7 +81,7 @@ func (d *DB) buildIndexesOn(ctx context.Context, s LockSession, log *slog.Logger
 			return err
 		}
 		if ours {
-			if ours, err = sameIndex(ctx, s, table, name, ix.Fields); err != nil {
+			if ours, err = sameIndex(ctx, s, table, name, ix.exprs()); err != nil {
 				return fmt.Errorf("compare index %s: %w", name, err)
 			}
 		}
@@ -90,7 +101,7 @@ func (d *DB) buildIndexesOn(ctx context.Context, s LockSession, log *slog.Logger
 		}
 		log.Info("building a database index, the portal stays in use", "index", ix.Table+"_"+ix.Name)
 		start := time.Now()
-		if _, err := s.Exec(ctx, "CREATE INDEX CONCURRENTLY "+name+" ON "+table.ident()+indexExprs(ix.Fields)); err != nil {
+		if _, err := s.Exec(ctx, "CREATE INDEX CONCURRENTLY "+name+" ON "+table.ident()+ix.exprs()); err != nil {
 			return fmt.Errorf("index %s: %w", name, err)
 		}
 		// PostgreSQL has no statistics of an expression before the next ANALYZE, and takes every organization for a small one.
@@ -102,10 +113,10 @@ func (d *DB) buildIndexesOn(ctx context.Context, s LockSession, log *slog.Logger
 	return taken
 }
 
-// sameIndex reports whether the index name on table is a plain index on fields. PostgreSQL rewrites expressions, so it is
+// sameIndex reports whether the index name on table is a plain index on exprs. PostgreSQL rewrites expressions, so it is
 // asked how it writes this index on an empty copy of the table, which is rolled back (and not TEMP: that is a right which
 // the portal needs nowhere else).
-func sameIndex(ctx context.Context, s LockSession, table *Store, name string, fields []IndexField) (bool, error) {
+func sameIndex(ctx context.Context, s LockSession, table *Store, name, exprs string) (bool, error) {
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -113,7 +124,7 @@ func sameIndex(ctx context.Context, s LockSession, table *Store, name string, fi
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	for _, ddl := range []string{
 		"CREATE TABLE pgdoc_wanted (LIKE " + table.ident() + ")",
-		"CREATE INDEX pgdoc_wanted_index ON pgdoc_wanted" + indexExprs(fields),
+		"CREATE INDEX pgdoc_wanted_index ON pgdoc_wanted" + exprs,
 	} {
 		if _, err := tx.Exec(ctx, ddl); err != nil {
 			return false, err

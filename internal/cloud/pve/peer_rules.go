@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -114,6 +115,29 @@ func (s *Service) PeeringRulesPresent(rules []FirewallRule, projectID string, a,
 	})
 }
 
+// PeerSnapshot is c for the PeerMismatch of many grants: it reads each SDN list and the nodes once. What it finds must be
+// read again from c before something is changed. Not for concurrent use.
+func (c *Client) PeerSnapshot() *Client {
+	s := *c
+	s.lists = map[string]any{}
+	return &s
+}
+
+// peerList is GET path, answered from the lists of a PeerSnapshot. A failed or missing list is not kept.
+func peerList[T any](ctx context.Context, c *Client, path string, q url.Values) ([]T, error) {
+	if kept, ok := c.lists[path].([]T); ok {
+		return kept, nil
+	}
+	var out []T
+	if err := c.get(ctx, path, q, &out); err != nil {
+		return nil, err
+	}
+	if c.lists != nil && out != nil {
+		c.lists[path] = out
+	}
+	return out, nil
+}
+
 // PeerMismatch says what of a grant the live cluster does not agree with, "" when it agrees. A change that only waits
 // for an SDN apply is no mismatch.
 func (c *Client) PeerMismatch(ctx context.Context, g PeerGrant) (string, error) {
@@ -142,7 +166,7 @@ func (c *Client) PeerMismatch(ctx context.Context, g PeerGrant) (string, error) 
 		if z.DedicatedVRF != 0 {
 			return fmt.Sprintf("zone %s has a dedicated VRF", g.Zone), nil
 		}
-		nodes, err := c.AllNodes(ctx) // a member that is not open for servers yet still counts
+		nodes, err := peerList[Node](ctx, c, "/nodes", nil) // a member that is not open for servers yet still counts
 		if err != nil {
 			return "", err
 		}

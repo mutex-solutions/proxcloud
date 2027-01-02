@@ -60,6 +60,8 @@ type passReadsKey struct{}
 type passReads struct {
 	mu   sync.Mutex
 	raws map[string]json.RawMessage
+	// speeds are the wanted speeds of a provider's servers (passSpeeds).
+	speeds map[*Service]SpeedLookup
 }
 
 // WithPassReads lets one pass of the per-minute state sampler read each VM's config and pending list, and each
@@ -71,7 +73,7 @@ type passReads struct {
 // the pass is read by the next pass: the node observation's second authority check then compares the ACL tree only. The
 // 15-minute sync runs without it, and the public IP release proof reads everything fresh (freshReads).
 func WithPassReads(ctx context.Context) context.Context {
-	return context.WithValue(ctx, passReadsKey{}, &passReads{raws: map[string]json.RawMessage{}})
+	return context.WithValue(ctx, passReadsKey{}, &passReads{raws: map[string]json.RawMessage{}, speeds: map[*Service]SpeedLookup{}})
 }
 
 // freshReads drops the pass's answers: a proof that frees something reads everything again.
@@ -100,6 +102,24 @@ func (c *Client) passGet(ctx context.Context, path string, q url.Values) (json.R
 	}
 	pr.raws[key] = raw
 	return raw, nil
+}
+
+// passSpeeds is speeds, read once for all projects of a pass. Only for a list: what writes a speed reads it again.
+func (s *Service) passSpeeds(ctx context.Context) (SpeedLookup, error) {
+	pr, _ := ctx.Value(passReadsKey{}).(*passReads)
+	if pr == nil {
+		return s.speeds(ctx)
+	}
+	pr.mu.Lock()
+	defer pr.mu.Unlock()
+	if kept, ok := pr.speeds[s]; ok {
+		return kept, nil
+	}
+	lookup, err := s.speeds(ctx)
+	if err == nil {
+		pr.speeds[s] = lookup
+	}
+	return lookup, err
 }
 
 // inventoryRead rejects a missing/null data envelope as well as wrong JSON types.

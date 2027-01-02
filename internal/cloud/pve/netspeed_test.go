@@ -274,3 +274,39 @@ func TestNetworkSpeedRefresh(t *testing.T) {
 		}
 	}
 }
+
+// The minute pass reads the speeds once for all its projects. A failed read is tried again, and other lists read for themselves.
+func TestNetworkSpeedsReadOncePerPass(t *testing.T) {
+	s, page := fakeVMInventoryService(t, []ClusterResource{{Type: "qemu", VMID: 101, Pool: "pc-p1", Node: "n1", Name: "one", Tags: "fl-s", Status: "stopped"}},
+		map[int]VMConfig{101: {"net0": speedCard + ",rate=119.20929"}})
+	reads := 0
+	s.NetworkSpeeds = func(ctx context.Context) (SpeedLookup, error) {
+		if reads++; reads == 1 {
+			return nil, errors.New("read failed")
+		}
+		return testSpeeds(ctx)
+	}
+	list := func(ctx context.Context) any {
+		t.Helper()
+		rows, err := s.SampledServerProvider("r", "p1", page, nil).List(ctx)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("rows: %v, %v", rows, err)
+		}
+		return rows[0].Data["pveNetworkSpeed"]
+	}
+	pass := WithPassReads(t.Context())
+	list(pass)
+	for range 3 {
+		if got := list(pass); got != "1000" {
+			t.Fatalf("speed %v", got)
+		}
+	}
+	if reads != 2 {
+		t.Errorf("%d reads in a pass whose first one failed", reads)
+	}
+	list(t.Context())
+	list(WithPassReads(t.Context()))
+	if reads != 4 {
+		t.Errorf("%d reads, a list of its own or the next pass took the old answer", reads)
+	}
+}

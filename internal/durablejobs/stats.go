@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
 // History is the ONLY consumer of the optional read pool. There is no Store,
@@ -46,6 +48,10 @@ type Stats struct {
 	Recent      []*Job           `json:"recent"`
 }
 
+// Indexes serve the newest jobs of Stats. The queue is written all the time, so pgdoc.BuildIndexes builds them beside that,
+// and the counts by state have none: it would be written again with each change of a state.
+var Indexes = []pgdoc.Index{{Table: "durable_job", Name: "created", Columns: "created_at DESC, id DESC"}}
+
 func (h *History) Stats(ctx context.Context) (*Stats, error) {
 	out := &Stats{Source: h.source, LagTolerant: true, Counts: map[string]int64{}, Recent: []*Job{}}
 	// These values describe WAL replay, not a bound on application-data staleness:
@@ -72,7 +78,7 @@ func (h *History) Stats(ctx context.Context) (*Stats, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err = h.pool.Query(ctx, `SELECT `+columns+` FROM durable_job ORDER BY created_at DESC,id DESC LIMIT 50`)
+	rows, err = h.pool.Query(ctx, `SELECT `+columns+` FROM durable_job ORDER BY created_at DESC,durable_job.id DESC LIMIT 50`)
 	if err != nil {
 		return nil, err
 	}

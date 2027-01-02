@@ -76,6 +76,7 @@ type Client struct {
 	tokenID     string   // "user@realm!tokenid", for the commands an error names
 	http        *http.Client
 	closedNodes func(context.Context) ([]string, error)
+	lists       map[string]any // see PeerSnapshot
 }
 
 // ProviderAddress is the configured primary, not the last node that answered. Two API

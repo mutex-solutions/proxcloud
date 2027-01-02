@@ -1,6 +1,7 @@
 package project
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -189,13 +190,22 @@ func (h *Handler) publicAddressViews(ctx context.Context, p *Project) ([]PublicA
 		if err != nil {
 			return nil, err
 		}
+		ids := make([]string, 0, len(held))
+		for _, a := range held {
+			ids = append(ids, reversedns.NameID(a.ServiceID, a.IP))
+		}
+		var stored []reversedns.Name
+		if err := h.reverseDNS.Names.Find(ctx, pgdoc.M{"_id": pgdoc.M{"$in": ids}}, &stored); err != nil {
+			return nil, err
+		}
+		names := make(map[string]*reversedns.Name, len(stored))
+		for i := range stored {
+			names[stored[i].ID] = &stored[i]
+		}
 		for _, q := range quotaAddresses(rows, id, held) {
 			a := held[slices.IndexFunc(held, func(a PublicIP) bool { return a.IP == q.IP && a.NetworkID == q.NetworkID })].reverseAddress()
-			var n reversedns.Name
-			if _, err := h.reverseDNS.Names.Get(ctx, reversedns.NameID(a.ServiceID, a.IP), &n); err != nil {
-				return nil, err
-			}
-			v := PublicAddress{ServiceID: id, NetworkID: a.NetworkID, IP: a.IP, Reverse: reverseNameOf(&n, a)}
+			n := cmp.Or(names[reversedns.NameID(a.ServiceID, a.IP)], &reversedns.Name{})
+			v := PublicAddress{ServiceID: id, NetworkID: a.NetworkID, IP: a.IP, Reverse: reverseNameOf(n, a)}
 			v.Resource = PublicAddressResource{ID: q.ResourceID, Kind: q.Kind, Name: q.Name}
 			v.Reverse.Offered = offered[a.NetworkID+"/"+a.IP]
 			out = append(out, v)
@@ -227,6 +237,7 @@ func (h *Handler) reverseOffered(ctx context.Context, serviceID string, held []P
 		}
 	}
 	out := map[string]bool{}
+	ctx = reversedns.ReadZonesOnce(ctx)
 	for _, a := range held {
 		ip, err := netip.ParseAddr(a.IP)
 		if err != nil || !reversedns.EligibleIP(ip) || !eligible[a.NetworkID] {

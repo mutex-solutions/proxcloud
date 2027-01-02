@@ -302,6 +302,7 @@ type peeringLocation struct {
 	es     *externalservice.ExternalService
 	ps     *pve.Service
 	err    error
+	live   *pve.Client // for the live path: a snapshot while a sweep only looks
 	rules  []pve.FirewallRule
 	health error
 }
@@ -444,17 +445,22 @@ func (h *Handler) checkPeerTunnel(ctx context.Context, a, b string) error {
 
 // peeringTunnelHealth saves the health of a peering whose rules are in place. Between locations it needs the tunnel too.
 func (h *Handler) peeringTunnelHealth(ctx context.Context, p peering.Peering, tunnel func(ctx context.Context, a, b string) error) error {
+	problem, reason := tunnelProblem(ctx, p, tunnel)
+	return h.peeringHealth(ctx, p.ID, problem, reason)
+}
+
+func tunnelProblem(ctx context.Context, p peering.Peering, tunnel func(ctx context.Context, a, b string) error) (string, error) {
 	if p.Requester.ServiceID != p.Accepter.ServiceID && tunnel(ctx, p.Requester.ServiceID, p.Accepter.ServiceID) != nil {
-		return h.peeringHealth(ctx, p.ID, peering.TunnelDown, errPeeringTunnel)
+		return peering.TunnelDown, errPeeringTunnel
 	}
-	return h.peeringHealth(ctx, p.ID, "", nil)
+	return "", nil
 }
 
 // endChangedPeering leaves the row alone if either read failed. The caller holds the SDN lock.
 func (h *Handler) endChangedPeering(ctx context.Context, p peering.Peering) (peering.Peering, error) {
 	agreed, err := h.peerings.Agreed(ctx, p.Requester, p.Accepter)
 	if err != nil {
-		return p, errors.New("could not confirm the agreed network rows")
+		return p, errPeeringAgreement
 	}
 	if agreed {
 		return p, nil
@@ -490,12 +496,16 @@ func (locations peeringPass) each(ctx context.Context, p peering.Peering, fn fun
 	return out
 }
 
+func warnPeering(ctx context.Context, id, problem string, reason error) {
+	slog.WarnContext(ctx, "network peering not confirmed", "peering", id, "problem", problem, "reason", reason.Error())
+}
+
 // The supplied reason is written to operator state and logs, never a raw upstream error or customer data.
 func (h *Handler) peeringHealth(ctx context.Context, id, problem string, reason error) error {
 	var detail string
 	if reason != nil {
 		detail = reason.Error()
-		slog.WarnContext(ctx, "network peering not confirmed", "peering", id, "problem", problem, "reason", detail)
+		warnPeering(ctx, id, problem, reason)
 	}
 	if err := h.peerings.SetHealth(ctx, id, problem, detail); err != nil {
 		return errors.Join(reason, errors.New("could not save network peering health"))
@@ -551,6 +561,17 @@ func (h *Handler) SweepPeerings(ctx context.Context) {
 		case row.WithdrawnAt != nil && now.Before(row.WithdrawnAt.Add(peering.FinishAfter)):
 			continue
 		default:
+			// The lock holds up every other network change of the site, so a peering that needs nothing goes without it.
+			var look *peeringLook
+			if row.State == peering.Active && row.AppliedAt != nil {
+				look = h.lookAtPeering(ctx, row, now, locations, tunnel)
+				if !look.differs && look.problem == row.Problem && look.detail() == row.LastError {
+					if err = look.reason; err != nil {
+						warnPeering(ctx, row.ID, look.problem, err)
+					}
+					break
+				}
+			}
 			// SDN waiters poll without a queue. Leave them a full poll between locked rows.
 			if nextLock != nil {
 				select {
@@ -566,6 +587,8 @@ func (h *Handler) SweepPeerings(ctx context.Context) {
 						return nil
 					}
 					return h.finishPeering(ctx, p, locations)
+				case look != nil && !look.differs && reflect.DeepEqual(p, row): // only the health is another one
+					return h.peeringHealth(ctx, p.ID, look.problem, look.reason)
 				case p.State == peering.Active && p.AppliedAt != nil:
 					return h.checkPeering(ctx, p, now, locations, tunnel)
 				default:
@@ -597,6 +620,110 @@ func (h *Handler) finishPeering(ctx context.Context, p peering.Peering, location
 	return h.peerings.Finish(ctx, p.ID)
 }
 
+// peeringLook is what a sweep found without the SDN lock. Only when the peering differs is there something to end or repair.
+type peeringLook struct {
+	problem string
+	reason  error
+	differs bool
+}
+
+func (l *peeringLook) detail() string {
+	if l.reason == nil {
+		return ""
+	}
+	return l.reason.Error()
+}
+
+var (
+	errPeeringAgreement = errors.New("could not confirm the agreed network rows")
+	errPeeringDiffers   = errors.New("the live path or its cluster firewall rule differed from the peering")
+)
+
+// lookAtPeering reads a peering that was applied and changes nothing. Another change can run meanwhile, so what differs here
+// is read again under the SDN lock (checkPeering).
+func (h *Handler) lookAtPeering(ctx context.Context, p peering.Peering, now time.Time, locations peeringPass, tunnel func(ctx context.Context, a, b string) error) *peeringLook {
+	agreed, err := h.peerings.Agreed(ctx, p.Requester, p.Accepter)
+	if err != nil {
+		return &peeringLook{problem: peering.Unconfirmed, reason: errPeeringAgreement}
+	}
+	if !agreed {
+		return &peeringLook{differs: true}
+	}
+	if err := locations.each(ctx, p, func(ctx context.Context, side peering.Side) error {
+		_, err := h.peeringSnapshot(ctx, side.ServiceID, now, locations).check(ctx, p, side)
+		return err
+	}); err != nil {
+		return &peeringLook{problem: peering.Unconfirmed, reason: err, differs: errors.Is(err, errPeeringDiffers)}
+	}
+	problem, reason := tunnelProblem(ctx, p, tunnel)
+	return &peeringLook{problem: problem, reason: reason}
+}
+
+// readRules also fails on a null list, which cannot confirm anything.
+func (l *peeringLocation) readRules(ctx context.Context) {
+	l.rules, l.err = l.ps.C.ListClusterFirewallRules(ctx)
+	if l.err != nil || l.rules == nil {
+		l.rules, l.err = nil, peeringFailure(l.err, "could not read the location's cluster firewall rules")
+	}
+}
+
+// peeringSnapshot reads a location once in a sweep.
+func (h *Handler) peeringSnapshot(ctx context.Context, serviceID string, now time.Time, locations peeringPass) peeringLocation {
+	l, ok := locations[serviceID]
+	if ok {
+		return l
+	}
+	l = h.peeringLocation(ctx, serviceID)
+	if l.ps != nil {
+		l.live = l.ps.C.PeerSnapshot()
+		l.readRules(ctx)
+		sample, known := l.es.PVEFirewallEnforced()
+		switch {
+		case l.err != nil: // without the rules, the enforcement confirms nothing
+		case !known || !sample.OK || sample.At.After(now) || now.Sub(sample.At) >= 45*time.Minute:
+			l.health = l.ps.C.PeeringEnforced(ctx)
+		default:
+			l.health = l.ps.C.PeeringHostRulesEnforced(ctx)
+		}
+	}
+	locations[serviceID] = l
+	return l
+}
+
+// check compares a location with an applied peering. agrees: the path is the agreed one, whatever the rules are.
+func (l peeringLocation) check(ctx context.Context, p peering.Peering, side peering.Side) (agrees bool, err error) {
+	if l.err != nil {
+		return false, l.err
+	}
+	if l.ps == nil {
+		return false, errors.New("the Proxmox provider is gone")
+	}
+	cfg := l.es.PVENetworkConfig()
+	end := func(s peering.Side) pve.PeerEnd {
+		return pve.PeerEnd{ProjectID: s.ProjectID, VNet: s.VNet, CIDRs: s.CIDRs}
+	}
+	grant := pve.PeerGrant{ID: p.ID, Zone: cfg.DefaultZone, Here: []pve.PeerEnd{end(side)}}
+	oneLocation := p.Requester.ServiceID == p.Accepter.ServiceID
+	if oneLocation {
+		grant.Here = append(grant.Here, end(p.Accepter))
+	} else if cfg.Peering.Gateway != nil {
+		grant.Gateway = cfg.Peering.Gateway.Node
+	}
+	why, err := l.live.PeerMismatch(ctx, grant)
+	if err != nil {
+		return false, peeringFailure(err, "could not read the live network path")
+	}
+	agrees = why == "" && (oneLocation || grant.Gateway != "")
+	if !agrees || !l.ps.PeeringRulesPresent(l.rules, side.ProjectID, p.Requester.CIDRs, p.Accepter.CIDRs) {
+		return agrees, errPeeringDiffers
+	}
+	if l.health != nil {
+		return true, peeringFailure(l.health, "could not confirm that the cluster firewall is enforced")
+	}
+	return true, nil
+}
+
+// checkPeering ends or repairs a peering that differed without the lock. The caller holds the SDN lock.
 func (h *Handler) checkPeering(ctx context.Context, p peering.Peering, now time.Time, locations peeringPass, tunnel func(ctx context.Context, a, b string) error) error {
 	p, err := h.endChangedPeering(ctx, p)
 	if err != nil {
@@ -606,56 +733,26 @@ func (h *Handler) checkPeering(ctx context.Context, p peering.Peering, now time.
 		return h.settlePeering(ctx, p, locations)
 	}
 	if err := locations.each(ctx, p, func(ctx context.Context, side peering.Side) error {
-		l, ok := locations[side.ServiceID]
-		if !ok {
+		l := h.peeringSnapshot(ctx, side.ServiceID, now, locations)
+		if l.rules != nil { // a location that did not answer in this pass is not asked again
+			health := l.health
 			l = h.peeringLocation(ctx, side.ServiceID)
+			l.health = health
 			if l.ps != nil {
-				l.rules, l.err = l.ps.C.ListClusterFirewallRules(ctx)
-				sample, known := l.es.PVEFirewallEnforced()
-				if l.err != nil || l.rules == nil {
-					l.err = peeringFailure(l.err, "could not read the location's cluster firewall rules")
-				} else if !known || !sample.OK || sample.At.After(now) || now.Sub(sample.At) >= 45*time.Minute {
-					l.health = l.ps.C.PeeringEnforced(ctx)
-				} else {
-					l.health = l.ps.C.PeeringHostRulesEnforced(ctx)
-				}
+				l.live = l.ps.C
+				l.readRules(ctx)
 			}
-			locations[side.ServiceID] = l
-		}
-		if l.err != nil {
-			return l.err
-		}
-		if l.ps == nil {
-			return errors.New("the Proxmox provider is gone")
-		}
-		cfg := l.es.PVENetworkConfig()
-		end := func(s peering.Side) pve.PeerEnd {
-			return pve.PeerEnd{ProjectID: s.ProjectID, VNet: s.VNet, CIDRs: s.CIDRs}
-		}
-		grant := pve.PeerGrant{ID: p.ID, Zone: cfg.DefaultZone, Here: []pve.PeerEnd{end(side)}}
-		oneLocation := p.Requester.ServiceID == p.Accepter.ServiceID
-		if oneLocation {
-			grant.Here = append(grant.Here, end(p.Accepter))
-		} else if cfg.Peering.Gateway != nil {
-			grant.Gateway = cfg.Peering.Gateway.Node
-		}
-		why, err := l.ps.C.PeerMismatch(ctx, grant)
-		if err != nil {
-			return peeringFailure(err, "could not read the live network path")
-		}
-		agrees := why == "" && (oneLocation || grant.Gateway != "")
-		if !agrees || !l.ps.PeeringRulesPresent(l.rules, side.ProjectID, p.Requester.CIDRs, p.Accepter.CIDRs) {
-			if l.health == nil || !agrees { // a stale grant can be removed even when enforcement is uncertain
-				if err := l.reconcile(ctx, side.ProjectID); err != nil {
-					return err
-				}
+			if l.rules == nil {
+				locations[side.ServiceID] = l
 			}
-			return errors.New("the live path or its cluster firewall rule differed from the peering")
 		}
-		if l.health != nil {
-			return peeringFailure(l.health, "could not confirm that the cluster firewall is enforced")
+		agrees, err := l.check(ctx, p, side)
+		if err == errPeeringDiffers && (l.health == nil || !agrees) { // a stale grant can be removed even when enforcement is uncertain
+			if err := l.reconcile(ctx, side.ProjectID); err != nil {
+				return err
+			}
 		}
-		return nil
+		return err
 	}); err != nil {
 		return h.peeringHealth(ctx, p.ID, peering.Unconfirmed, err)
 	}

@@ -42,6 +42,7 @@ type peeringCluster struct {
 	writes                                         []string
 	ruleReads, vmRuleReads, failRuleRead           int
 	failRead                                       string
+	sdnReads, hideRules                            int // reads of the vnets; rule lists to come that are empty
 	vms                                            []pve.ClusterResource
 	vmRuleDelay                                    time.Duration
 	away, legacy, frozen, failMarker, refuseDelete bool
@@ -112,7 +113,12 @@ func (c *peeringCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				c.rules[i].Pos, c.rules[i].Digest = i, "fixture"
 			}
 			data = c.rules
+			if c.hideRules > 0 {
+				c.hideRules--
+				data = []pve.FirewallRule{}
+			}
 		case "/cluster/sdn/vnets":
+			c.sdnReads++
 			data = c.vnets
 		case "/cluster/sdn/zones":
 			data = []pve.SDNZone{{Zone: "shared", Type: "evpn", ExitNodes: c.exitNodes}}
@@ -643,6 +649,38 @@ func TestPeeringSweepYieldsAndSkipsUnreachableLocation(t *testing.T) {
 	}
 }
 
+// An outage found without the lock counts for the other peerings of the pass, and the next pass needs no lock for it.
+func TestPeeringSweepLooksOnceAtUnreachableLocation(t *testing.T) {
+	f := newPeeringFixture(t, true)
+	ctx := t.Context()
+	other := f.addNetwork("gamma", "site-a", "vc", "10.30.3.0/24")
+	rows := []peering.Peering{f.activate(f.a, f.b), f.activate(other, f.b)}
+	for _, p := range rows {
+		f.must(f.SettlePeering(ctx, p.ID))
+	}
+	var calls atomic.Int32
+	away := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		http.Error(w, "private upstream detail", http.StatusServiceUnavailable)
+	}))
+	defer away.Close()
+	f.set("externalService", "site-b", pgdoc.M{"config.apiUrl": away.URL})
+	f.SweepPeerings(ctx)
+	_, unlock, err := f.lockSDN(ctx, ctx, 0)
+	f.must(err)
+	defer unlock()
+	start := time.Now()
+	f.SweepPeerings(ctx)
+	if took := time.Since(start); calls.Load() != 2 || took >= SDNRequestWait {
+		t.Errorf("two passes contacted the location %d times, the second took %s", calls.Load(), took)
+	}
+	for _, p := range rows {
+		if row := f.get(p.ID); row.State != peering.Active || row.Problem != peering.Unconfirmed || !strings.Contains(row.LastError, errPeeringUnavailable.Error()) {
+			t.Errorf("outage not recorded: %+v", row)
+		}
+	}
+}
+
 func TestPeeringIsolationDiagnostic(t *testing.T) {
 	f := newPeeringFixture(t, false)
 	ctx := t.Context()
@@ -976,6 +1014,70 @@ func TestPeeringSweepChecksTunnelAndReusesRuleList(t *testing.T) {
 	f.SweepPeerings(ctx)
 	if f.joined(one, "site-a") || f.get(one.ID).Problem != peering.Unconfirmed {
 		t.Fatal("old ACCEPT remained after the location added another exit node")
+	}
+}
+
+// Healthy peerings hold up no other network change, and the lists of the site are read once for all of them.
+func TestPeeringSweepLooksWithoutTheLock(t *testing.T) {
+	f := newPeeringFixture(t, false)
+	ctx := t.Context()
+	rows := []peering.Peering{f.activate(f.a, f.b)}
+	for i, project := range []string{"gamma", "delta"} {
+		rows = append(rows, f.activate(f.addNetwork(project, "site-a", "v"+project[:1], "10.30."+strconv.Itoa(i+3)+".0/24"), f.b))
+	}
+	for _, p := range rows {
+		f.must(f.SettlePeering(ctx, p.ID))
+	}
+	c := f.clusters["site-a"]
+	c.mu.Lock()
+	c.sdnReads, c.ruleReads, c.writes = 0, 0, nil
+	c.mu.Unlock()
+	_, unlock, err := f.lockSDN(ctx, ctx, 0)
+	f.must(err)
+	start := time.Now()
+	f.SweepPeerings(ctx)
+	if took := time.Since(start); took >= SDNRequestWait {
+		t.Errorf("the sweep waited %s for the lock", took)
+	}
+	c.mu.Lock()
+	if c.sdnReads != 1 || c.ruleReads != 1 || len(c.writes) != 0 {
+		t.Errorf("%d reads of the networks, %d of the rules, writes %v", c.sdnReads, c.ruleReads, c.writes)
+	}
+	c.rules = []pve.FirewallRule{}
+	c.mu.Unlock()
+	// What differs waits for the lock.
+	short, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	f.SweepPeerings(short)
+	c.mu.Lock()
+	if len(c.writes) != 0 {
+		t.Errorf("repaired without the lock: %v", c.writes)
+	}
+	c.mu.Unlock()
+	unlock()
+	f.SweepPeerings(ctx)
+	for _, p := range rows {
+		if !f.joined(p, "site-a") {
+			t.Errorf("peering %s was not repaired", p.ID)
+		}
+	}
+}
+
+// The look without the lock can fall into another change of the rules. Only what still differs under the lock is a problem.
+func TestPeeringSweepLooksAgainUnderTheLock(t *testing.T) {
+	f := newPeeringFixture(t, false)
+	ctx := t.Context()
+	p := f.activate(f.a, f.b)
+	f.must(f.SettlePeering(ctx, p.ID))
+	c := f.clusters["site-a"]
+	c.mu.Lock()
+	c.hideRules, c.writes = 1, nil
+	c.mu.Unlock()
+	f.SweepPeerings(ctx)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if row := f.get(p.ID); row.Problem != "" || row.State != peering.Active || c.hideRules != 0 || len(c.writes) != 0 {
+		t.Errorf("a rule list of a moment marked or changed the peering: %+v, writes %v", row, c.writes)
 	}
 }
 

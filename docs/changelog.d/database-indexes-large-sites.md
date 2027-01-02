@@ -5,7 +5,7 @@
   only. Lists of resources, each sync and each charge find their rows by index too. Measured on PostgreSQL 17 with 4 CPUs
   and 3 million audit events: an organization without events waited 1.3 s for its log and now waits less than 1 ms; the
   open bill among 25,000 took 0.8 s and now takes 2 ms.
-- **At the first start after the upgrade** the portal builds four indexes in the background, after it answers. It stays in
+- **At the first start after the upgrade** the portal builds eight indexes in the background, after it answers. It stays in
   use and the previous version can run beside it. 3 million audit events (2.6 GB) took 38 seconds with the database in
   memory, longer on a slow disk, and need 0.7 GB more disk; 25,000 bills took a second. The log says `building a database
   index` and `database index built`. A build that breaks off is repaired by itself. An index of yours that has the same

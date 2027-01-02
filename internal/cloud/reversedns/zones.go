@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
@@ -341,13 +342,17 @@ func adoption(z Zone, ips []netip.Addr, sets []powerdns.RRSet, want map[string][
 
 func (s *Zones) holders(ctx context.Context, z Zone) (map[string]Address, error) {
 	rows, err := s.Addresses(ctx)
+	return holdersOf(rows, z), err
+}
+
+func holdersOf(rows []Address, z Zone) map[string]Address {
 	held := map[string]Address{}
 	for _, a := range rows {
 		if a.ServiceID == z.ServiceID && a.NetworkID == z.NetworkID {
 			held[a.IP] = a
 		}
 	}
-	return held, err
+	return held
 }
 
 func zoneNames(ips []netip.Addr, held map[string]Address, sets map[string][]string) []ZoneName {
@@ -362,6 +367,24 @@ func zoneNames(ips []netip.Addr, held map[string]Address, sets map[string][]stri
 }
 
 func (s *Zones) View(ctx context.Context, z Zone) (ZoneView, error) {
+	return s.view(ctx, z, func() ([]Address, error) { return s.Addresses(ctx) })
+}
+
+// Views is View of each zone, with the addresses read once.
+func (s *Zones) Views(ctx context.Context, zones []Zone) ([]ZoneView, error) {
+	addresses := sync.OnceValues(func() ([]Address, error) { return s.Addresses(ctx) })
+	out := make([]ZoneView, 0, len(zones))
+	for _, z := range zones {
+		view, err := s.view(ctx, z, addresses)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, view)
+	}
+	return out, nil
+}
+
+func (s *Zones) view(ctx context.Context, z Zone, addresses func() ([]Address, error)) (ZoneView, error) {
 	out := ZoneView{Zone: z, Names: []ZoneName{}}
 	ds, name, err := s.Server(ctx, z.DNSServiceID)
 	out.DNSServiceName = name
@@ -377,12 +400,12 @@ func (s *Zones) View(ctx context.Context, z Zone) (ZoneView, error) {
 	out.Lines, out.Text = delegationText(z, apexNS(live), firstHolder(z.Sources))
 	block, _ := netip.ParsePrefix(z.Block)
 	ips := blockIPs(block)
-	held, err := s.holders(ctx, z)
+	rows, err := addresses()
 	if err != nil {
 		return out, err
 	}
 	values, _ := adoption(z, ips, live.RRSets, nil)
-	out.Names = zoneNames(ips, held, values)
+	out.Names = zoneNames(ips, holdersOf(rows, z), values)
 	return out, nil
 }
 

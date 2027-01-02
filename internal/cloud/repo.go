@@ -28,6 +28,14 @@ type Repo struct {
 	ensured   atomic.Bool // resources, history and grants exist
 }
 
+// Indexes serve the reads of the archive: the charge of a project and provider, one row by the id it had, and the runner
+// minutes of a billing profile. Nothing deletes archived rows, so pgdoc.BuildIndexes builds them beside the running portal.
+var Indexes = []pgdoc.Index{
+	{Table: "cloudResourceHistory", Name: "projectId_serviceId", Fields: []pgdoc.IndexField{pgdoc.F("projectId"), pgdoc.F("serviceId")}},
+	{Table: "cloudResourceHistory", Name: "cloudResourceId", Fields: []pgdoc.IndexField{pgdoc.F("cloudResourceId")}},
+	{Table: "cloudResourceHistory", Name: "billingProfileId", Fields: []pgdoc.IndexField{pgdoc.F("data.billingProfileId"), pgdoc.F("serviceId"), pgdoc.F("type")}},
+}
+
 func NewRepo(db *pgdoc.DB) *Repo {
 	return &Repo{
 		db:        db,

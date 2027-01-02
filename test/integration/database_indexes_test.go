@@ -24,6 +24,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/paging"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 )
 
 // lines is a log that a test reads while others write to it.
@@ -72,7 +73,7 @@ func explained(t *testing.T, db *pgdoc.DB) (*pgdoc.DB, *lines) {
 	return &pgdoc.DB{Pool: pool}, plans
 }
 
-var largeIndexes = slices.Concat(audit.Indexes, pricing.Indexes)
+var largeIndexes = slices.Concat(audit.Indexes, pricing.Indexes, cloud.Indexes, durablejobs.Indexes)
 
 const seedLargeTables = `
 INSERT INTO "auditEvent" SELECT to_hex(1750000000+g*60)||lpad(to_hex(g),16,'0'), jsonb_build_object('timestamp',to_timestamp(1750000000+g*60),
@@ -85,6 +86,11 @@ INSERT INTO "cloudResource" SELECT 'k'||g, jsonb_build_object('type','KEYPAIR','
 INSERT INTO bill SELECT 'b'||p||'-'||m, jsonb_build_object('billingProfileId','profile'||p,'status',CASE m WHEN 12 THEN 'OPEN' ELSE 'PAID' END,
  'billingCycle',jsonb_build_object('startDate',timestamptz '2026-01-01Z'+m*interval '1 month'),'pad',repeat('x',300))
  FROM generate_series(1,500) p, generate_series(1,12) m;
+INSERT INTO "cloudResourceHistory" SELECT 'h'||g, jsonb_build_object('type','RUNNER_JOB','projectId','project'||g%500,'serviceId','service'||g%3,
+ 'externalId','x'||g,'cloudResourceId','gone'||g,'deletedAt',timestamptz '2026-12-01Z'+g*interval '1 second',
+ 'data',jsonb_build_object('billingProfileId','profile'||g%500)) FROM generate_series(1,30000) g;
+INSERT INTO "pvePublicIp" SELECT 'service'||g%3||'/wan/'||g, jsonb_build_object('projectId','project'||g%500,'serviceId','service'||g%3,'networkId','wan',
+ 'ip','192.0.2.'||g%250,'serverId',g::text,'nic','net1') FROM generate_series(1,6000) g;
 INSERT INTO durable_job(id,kind,key,payload,state,max_attempts,finished_at) SELECT gen_random_uuid(),'billing.charge/v1','done'||g,'{}','succeeded',8,
  clock_timestamp() FROM generate_series(1,20000) g`
 
@@ -103,6 +109,9 @@ func TestLargeTablesAreReadByIndex(t *testing.T) {
 	if err := cloud.NewRepo(db).EnsureIndexes(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if err := project.NewPublicIPRepo(db).EnsureIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Pool.Exec(ctx, seedLargeTables); err != nil {
 		t.Fatal(err)
 	}
@@ -117,6 +126,7 @@ func TestLargeTablesAreReadByIndex(t *testing.T) {
 
 	seen, plans := explained(t, db)
 	log, res, bills, money := audit.NewRepo(seen), cloud.NewRepo(seen), pricing.NewRepo(seen), billing.NewRepo(seen)
+	addresses := project.NewPublicIPRepo(seen)
 	customer := []string{audit.InterfaceClientArea, audit.InterfaceVaultApp}
 	cycle := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	from := time.Unix(1750000000+29000*60, 0)
@@ -173,6 +183,25 @@ func TestLargeTablesAreReadByIndex(t *testing.T) {
 			rows, _, _, err := res.PageByUserAndType(ctx, "user4", cloud.TypeKeypair, page)
 			return len(rows), err
 		}},
+		{"archive of a project", "cloudResourceHistory_projectId_serviceId", 20, func() (int, error) {
+			rows, err := res.FindArchivedSince(ctx, "project4", "service1", time.Time{})
+			return len(rows), err
+		}},
+		{"archived row", "cloudResourceHistory_cloudResourceId", 1, func() (int, error) {
+			row, err := res.FindArchived(ctx, "gone4", "project4", "service1", cloud.TypeRunnerJob)
+			if row == nil {
+				return 0, err
+			}
+			return 1, err
+		}},
+		{"runner minutes of a profile", "cloudResourceHistory_billingProfileId", 20, func() (int, error) {
+			rows, err := res.FindRunnerJobArchives(ctx, "profile4", "service1", time.Time{}, cycle)
+			return len(rows), err
+		}},
+		{"addresses of a project", "pvePublicIp_projectId_serviceId", 4, func() (int, error) {
+			rows, err := addresses.ForProject(ctx, "service1", "project4")
+			return len(rows), err
+		}},
 		{"open bill of a cycle", "bill_billingProfileId", 1, func() (int, error) {
 			ok, err := bills.CanCorrectOpenBill(ctx, "profile4", cycle, cycle.AddDate(0, 1, 0))
 			if ok {
@@ -197,6 +226,15 @@ func TestLargeTablesAreReadByIndex(t *testing.T) {
 		if c.name == "export of a period" && !regexp.MustCompile(`Index Cond:.*pgdoc_ts`).MatchString(got) {
 			t.Errorf("the period does not limit what is read:\n%s", got)
 		}
+	}
+	plans.take()
+	stats, err := durablejobs.NewHistory(seen.Pool).Stats(ctx)
+	if err != nil || len(stats.Recent) != 50 || stats.Counts["succeeded"] != 20000 {
+		t.Errorf("operator's job page: %+v, %v", stats, err)
+	}
+	// The counts by state do read the whole table.
+	if got := strings.Join(plans.take(), "\n"); !strings.Contains(got, "Index Scan using durable_job_created") || strings.Contains(got, "Sort") {
+		t.Errorf("the newest jobs do not use their index:\n%s", got)
 	}
 }
 
@@ -320,8 +358,9 @@ func TestBrokenIndexBuildIsRepaired(t *testing.T) {
 		t.Errorf("log: %v", log.take())
 	}
 	log.take()
-	db.BuildIndexes(ctx, log.logger(), largeIndexes) // the next start, which also knows the index of bills
-	db.BuildIndexes(ctx, log.logger(), largeIndexes)
+	withBills := slices.Concat(audit.Indexes, pricing.Indexes)
+	db.BuildIndexes(ctx, log.logger(), withBills) // the next start, which also knows the index of bills
+	db.BuildIndexes(ctx, log.logger(), withBills)
 	if n := log.count("database index built"); n != 1 || log.count("broke off") != 0 {
 		t.Errorf("built again: %v", log.take())
 	}
