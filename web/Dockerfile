@@ -7,7 +7,7 @@ RUN npm ci
 COPY ${APP}/ ./
 RUN npm run build
 
-FROM nginx:1.30.7-alpine AS runtime
+FROM nginx:1.30.9-alpine AS runtime
 # docker.yml never takes this stage from its build cache (no-cache-filters: runtime): its OS packages are fresh.
 # Take every distro-patched Alpine package, as the api and sandbox-runtime images
 # do: the nginx base tag lags Alpine's fixes (libxslt CVE-2026-87636/CVE-2026-9947,

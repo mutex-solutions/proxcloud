@@ -1,8 +1,8 @@
 #!/bin/sh
-# npm-tar8.sh: replace the tar 7.5.22 that the npm on PATH (11.21.2) bundles with tar 8.1.5 (#611).
+# npm-tar8.sh: replace the tar 7.5.22 that the npm on PATH (11.21.2) bundles with tar 8.1.12 (#611).
 #
 # Why: npm still bundles tar 7.5.22, which lacks the fixes in tar 8, including CVE-2026-140229.
-# tar 8.1.5 also includes the upstream stream-close guard needed for npm's integrity-error rollback.
+# tar 8.1.12 also includes the upstream stream-close guard needed for npm's integrity-error rollback.
 # How: tar 8 dropped Node streams and callbacks, so npm breaks when only its tar folder is swapped. npm-tar8.diff
 # ports npm's own tar callers (npm, pacote, node-gyp, libnpmdiff) to the tar 8 API, with the hunks of the open
 # upstream tar 8 work:
@@ -12,13 +12,13 @@
 # One change is ours: pacote's #extract waits for tar to settle before it reports an error of the download, so that
 # npm's rollback does not race with the last writes of tar (smoke.sh checks it).
 # The patched files keep their licences: npm Artistic-2.0, pacote and libnpmdiff ISC, node-gyp MIT.
-# Replace this shim when an npm release bundles tar >= 8.1.5; keep the smoke check.
+# Replace this shim when an npm release bundles tar >= 8.1.12; keep the smoke check.
 # Any npm other than 11.21.2 with tar 7.5.22 stops the build here, so a bump of npm cannot skip this silently.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 NPM=$(dirname "$(dirname "$(readlink -f "$(command -v npm)")")")
-TAR_VERSION=8.1.5
-TAR_SRI=sha512-59kJNNa8gqGzB/R+qFijxZx6HY0ItDoEutkEG9BY00b4vbJ9F3QdP4jLg9LkP6sG0fPSBL9wVSCrEhFRHEbjaA==
+TAR_VERSION=8.1.12
+TAR_SRI=sha512-4XjYPYgLAbjmPxcXv/3CNUO3aNJ17yVhYGbGLlI7ZUnT9BU8Jy24Vs1+6IhLzx3DGPdTom1SNkuvvXblX4CH2w==
 version() { node -p 'require(process.argv[1]).version' "$1/package.json"; }
 test "$(version "$NPM")" = 11.21.2
 test "$(version "$NPM/node_modules/tar")" = 7.5.22

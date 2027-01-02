@@ -20,7 +20,7 @@ RUN sed -i 's|//azure\.archive\.ubuntu\.com/|//archive.ubuntu.com/|' /etc/apt/so
  && rm -rf /var/lib/apt/lists/* \
  && pip install --no-cache-dir --break-system-packages playwright==1.64.1 \
  && python3 -m pip install --no-cache-dir --break-system-packages --upgrade \
-      certifi==2026.10.23 filelock==4.2.1 msgpack==1.2.3 setuptools==84.2.1 \
+      certifi==2026.10.23 filelock==4.2.12 msgpack==1.2.3 setuptools==84.2.1 \
       urllib3==2.8.0 virtualenv==21.15.6 pip==26.3 \
  && python3 /opt/proxcloud-pip/pip-vendored-setuptools.py \
  && rm -rf /root/.cache/virtualenv

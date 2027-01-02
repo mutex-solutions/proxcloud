@@ -4,8 +4,8 @@ set -eu
 NPM=$(dirname "$(dirname "$(readlink -f "$(command -v npm)")")")
 node -e 'const modules = process.argv[1] + "/node_modules"
   const v = require(modules + "/tar/package.json").version
-  if (!require(modules + "/semver").satisfies(v, ">=8.1.5")) {
-    console.error(`npm bundles tar ${v}; tar 8.1.5 or later is needed`)
+  if (!require(modules + "/semver").satisfies(v, ">=8.1.12")) {
+    console.error(`npm bundles tar ${v}; tar 8.1.12 or later is needed`)
     process.exit(1)
   }' "$NPM"
 work=$(mktemp -d)

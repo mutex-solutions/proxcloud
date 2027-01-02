@@ -29,7 +29,7 @@ import time
 TARGETS = (
     ("go-builder", "docker.io/library/golang:1.27.5-alpine", "builder", ("deploy/Dockerfile:6", "deploy/sandbox-proxy.Dockerfile:5", "deploy/sandbox-import.Dockerfile:4", "deploy/function-fetch.Dockerfile:2", "deploy/sandbox-runtime.Dockerfile:6,16", "deploy/templates/mcp-gateway/Dockerfile:9")),
     ("web-builder", "docker.io/library/node:24.22.2-alpine", "builder", ("web/Dockerfile:2; APP=client|admin",)),
-    ("web-runtime", "docker.io/library/nginx:1.30.7-alpine", "upstream runtime", ("web/Dockerfile:10; APP=client|admin",)),
+    ("web-runtime", "docker.io/library/nginx:1.30.9-alpine", "upstream runtime", ("web/Dockerfile:10; APP=client|admin",)),
     ("alpine-runtime-donor", "docker.io/library/alpine:3.24.4", "upstream runtime/donor", ("deploy/Dockerfile:40", "deploy/sandbox-runtime.Dockerfile:29")),
     ("proxy-distroless", "gcr.io/distroless/static-debian12:nonroot", "upstream runtime", ("deploy/sandbox-proxy.Dockerfile:15",)),
     ("import-distroless", "gcr.io/distroless/static:nonroot", "upstream runtime", ("deploy/sandbox-import.Dockerfile:13", "deploy/function-fetch.Dockerfile:8")),
@@ -40,7 +40,7 @@ TARGETS = (
     ("template-playwright-python", "mcr.microsoft.com/playwright/python@sha256:7d030ac0638b279ecc72493f8b6706fecef80a893679a23b02f912905c4915c0", "upstream runtime", ("deploy/templates/browser/Dockerfile:4",)),
     ("dsh-node-donor", "docker.io/library/node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202", "binary donor (not shipped donor OS)", ("deploy/templates/dsh/Dockerfile node24; /opt/dsh/node/bin/node",)),
     ("mcp-node-donor", "docker.io/library/node:22-bookworm-slim@sha256:47725aca53d3295ec2d3be8f62726599b3033cc262edc2c7e429909b3ac599fc", "binary/npm donor (not shipped donor OS)", ("deploy/templates/base/Dockerfile node-toolchain; canonical node/npm", "deploy/templates/mcp-gateway/Dockerfile node; /opt/mcp/node/bin/node")),
-    ("external-python", "docker.io/library/python:3.12-slim@sha256:05a994d2344eb364cc186910f4fc8786a38215f39f00d0acc25bff33a08f4177", "external runtime (not PR rebuild)", ("deploy/templates/images.yaml:9",)),
+    ("external-python", "docker.io/library/python:3.12-slim@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd", "external runtime (not PR rebuild)", ("deploy/templates/images.yaml:9",)),
     ("metal3-ironic", "quay.io/metal3-io/ironic@sha256:388c1420dcde9b7bbcb1a7ec8ce8803720becf125cc8db4b160ba9bfca67fbb6", "standalone site package engine, pinned upstream build", ("deploy/charts/proxcloud-ironic/templates/_helpers.tpl; deploy/compose/compose.ironic.yaml:5",)),
     ("package-mariadb", "docker.io/library/mariadb@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8", "standalone site package database", ("deploy/charts/proxcloud-ironic/templates/database.yaml:25; deploy/compose/compose.ironic.yaml:41",)),
 )
