@@ -417,6 +417,13 @@ test("Headscale needs a public network and cloud resource API access", async ({ 
   await expect(page.getByRole("region", { name: "Logins" }).getByRole("button", { name: "Show" })).toBeDisabled()
   await expect(page.getByRole("button", { name: "Show log" })).toBeDisabled()
   expect(await sent(page, "reveal")).toHaveLength(0)
+  // Nor a change, which the API would refuse. A delete needs no more than manage.
+  await expect(page.getByText("To change, repair or update this app you need the permission project:cloud_resource:api_access in this project.")).toBeVisible()
+  for (const name of ["Settings", "Repair"]) {
+    await expect(page.getByRole("button", { name })).toBeDisabled()
+    await expect(page.getByRole("button", { name })).toHaveAccessibleDescription(/project:cloud_resource:api_access/)
+  }
+  await expect(page.getByRole("button", { name: "Delete", exact: true })).toBeEnabled()
 })
 
 test("a missing access rule keeps the Headscale links, wrong DNS hides them", async ({ page }) => {

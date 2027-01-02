@@ -1140,7 +1140,7 @@ func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 				h.fail(w, he)
 				return
 			}
-			if cr.Type != cloud.TypeApp { // pveDeleteApp archives the row itself, under the app's lock
+			if cr.Type != cloud.TypeApp { // pveDeleteApp archives the row itself, with the app's instance and under its lock
 				if err := h.cloud.DeleteAndArchive(r.Context(), cr, time.Now().UTC()); err != nil {
 					h.fail(w, err)
 					return

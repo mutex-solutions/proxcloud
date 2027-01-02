@@ -258,7 +258,7 @@ func (h *Handler) appView(w http.ResponseWriter, r *http.Request, reveal bool) {
 		logins[i].Password = ""
 	}
 	// Settings follow the installed version, and an update the new one. An installed app keeps both when it is not offered any more.
-	update, updateForm := "", []apps.Field{}
+	update, updateForm, updateAccess := "", []apps.Field{}, false
 	if next := h.appShipped(a.App); next != nil && apps.Newer(next.Manifest.Version, a.Version) {
 		on, err := h.appOffers(ctx)
 		if err != nil {
@@ -267,11 +267,13 @@ func (h *Handler) appView(w http.ResponseWriter, r *http.Request, reveal bool) {
 		}
 		if on[a.App] || a.Installed {
 			update, updateForm = next.Manifest.Version, append(updateForm, next.Manifest.Form...)
+			updateAccess = appUsesCertificates(b) || appUsesCertificates(next)
 		}
 	}
 	answer := map[string]any{"resource": row, "todo": append(append([]dnsnames.Item{}, todo...), view.Todo...), "links": append([]apps.Link{}, links...),
 		"notes": append([]string{}, notes...), "logins": append([]apps.Login{}, logins...), "update": update, "elsewhere": elsewhere, "onceNeeded": once,
-		"form": append([]apps.Field{}, b.Manifest.Form...), "updateForm": updateForm, "cloudNameField": b.Manifest.CloudNameField(), "cloudEnding": h.appCloudEnding(ctx)}
+		"form": append([]apps.Field{}, b.Manifest.Form...), "updateForm": updateForm, "cloudNameField": b.Manifest.CloudNameField(), "cloudEnding": h.appCloudEnding(ctx),
+		"needsApiAccess": appUsesCertificates(b), "updateNeedsApiAccess": updateAccess} // what appCertificateAccess asks of a change
 	if view.VPN != nil {
 		answer["vpn"] = view.VPN
 	}

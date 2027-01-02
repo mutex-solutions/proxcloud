@@ -18,6 +18,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -262,9 +263,11 @@ func TestTailscaleAPIReplicas(t *testing.T) {
 	mu.Lock()
 	status = strings.Replace(joined, "owner@example.org", "other@example.org", 1)
 	mu.Unlock()
-	want(call(1, get, base+"status", "", alice), 200)
+	want(call(1, get, base+"status", "", reader), 200)
 	want(call(0, get, base+"status", "", alice), 200)
 	x.wantCount("changed account observed once", "auditEvent", pgdoc.M{"action": "APP_VPN_JOINED"}, 2)
+	x.wantCount("a join has no reader as its actor", "auditEvent", pgdoc.M{"action": "APP_VPN_JOINED", "actor.type": audit.ActorSystem, "actor.id": "system"}, 2)
+	x.wantCount("a sign-in names who asked for it", "auditEvent", pgdoc.M{"action": "APP_VPN_SIGN_IN", "actor.id": "alice"}, 3)
 	for _, table := range []string{"app_instance", "cloudResource", "auditEvent"} {
 		var rows []pgdoc.M
 		x.must(x.db.C(table).Find(x.ctx, nil, &rows))

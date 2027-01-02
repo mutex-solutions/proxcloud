@@ -19,7 +19,7 @@ import (
 // cloud_app_delete.go: the end of an app, by its customer, with its project, and the wait of a suspension for its step.
 
 const (
-	// appLockWait is how long a delete waits for the step of a run that is at work.
+	// appLockWait is how long a request waits for the step of a run or the read of a VPN's state that is at work.
 	appLockWait = 30 * time.Second
 
 	appDeletingSays = "The app is being deleted. If it stays here, delete it again."
@@ -157,6 +157,7 @@ func (h *Handler) pveDeleteApp(ctx context.Context, es *externalservice.External
 	if err := h.appForget(ctx, proj.ID, a); err != nil {
 		return err
 	}
+	// Together: the row alone would keep the networks of a VPN.
 	return h.appInstances.DB().WithTx(ctx, func(tc context.Context) error {
 		if _, err := h.appInstances.DeleteOne(tc, pgdoc.M{"_id": a.ID, "projectId": proj.ID}); err != nil {
 			return err

@@ -14,6 +14,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -341,7 +342,12 @@ func (h *Handler) saveTailscaleRuntime(ctx context.Context, u *user.User, p *Pro
 			return errVPNSignInAway
 		}
 		if event != "" {
-			return h.audit.Log(tc, newCloudResourceEvent(u, p, event, verb, row))
+			ev := newCloudResourceEvent(u, p, event, verb, row)
+			if event == "APP_VPN_JOINED" { // u only read the status first, which may be anybody with read access
+				system := audit.SystemEvent()
+				ev.Actor, ev.RequestInterface = system.Actor, system.RequestInterface
+			}
+			return h.audit.Log(tc, ev)
 		}
 		return nil
 	}); err != nil {

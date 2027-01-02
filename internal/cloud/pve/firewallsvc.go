@@ -875,6 +875,8 @@ func (s *Service) SecureVM(ctx context.Context, node string, vmid int) error {
 	return s.C.SetVMFirewallOptions(ctx, node, vmid, opts)
 }
 
+const ipFilterComment = "proxcloud anti-spoof" // of the sets that the portal made
+
 // SetIPFilter makes the VM's ipfilter-<nic> set hold exactly cidrs (no-op when
 // it already does). A changed set is dropped and rebuilt: for that instant the
 // NIC is fail-closed, never open.
@@ -929,7 +931,7 @@ func (s *Service) setIPFilter(ctx context.Context, node string, vmid int, nic st
 		}
 		break
 	}
-	if err := s.C.CreateVMIPSet(ctx, node, vmid, name, "proxcloud anti-spoof"); err != nil {
+	if err := s.C.CreateVMIPSet(ctx, node, vmid, name, ipFilterComment); err != nil {
 		return err
 	}
 	for _, c := range cidrs {
@@ -962,7 +964,7 @@ func (s *Service) AddIPFilterEntries(ctx context.Context, node string, vmid int,
 		for _, e := range entries {
 			have = append(have, strings.TrimSuffix(e.CIDR, "/32"))
 		}
-	} else if err := s.C.CreateVMIPSet(ctx, node, vmid, name, "proxcloud anti-spoof"); err != nil {
+	} else if err := s.C.CreateVMIPSet(ctx, node, vmid, name, ipFilterComment); err != nil {
 		return nil, err
 	}
 	want := make([]string, 0, len(hosts))

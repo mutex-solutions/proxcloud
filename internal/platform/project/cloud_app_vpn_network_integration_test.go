@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -390,6 +391,95 @@ func TestVPNNetworkAppliedReference(t *testing.T) {
 	if x.h2.pveDeleteNetwork(x.ctx, w, x.es, p, c) || w.Code != 503 || !strings.Contains(w.Body.String(), "VPN networks could not be checked") {
 		t.Fatalf("unreadable VPN references did not fence DELETE: %d %s", w.Code, w.Body)
 	}
+}
+
+func TestVPNNetworkSubnetLimit(t *testing.T) {
+	x, p, a := newVPNNetworkFixture(t)
+	ps, err := x.h2.pveFor(x.es)
+	x.must(err)
+	var cidrs []string
+	for i := range vpnMaxRanges {
+		cidrs = append(cidrs, fmt.Sprintf("10.1.%d.0/24", i+1))
+	}
+	x.vpnSubnets(a, cidrs...)
+	b := x.vpnTestNetwork("p1", "svc", "net2", "zone", "zone", vpnTestSubnet("10.1.100.0/24"))
+	app := x.order(pgdoc.M{"setup": runSetupMarker, "networks": []string{a.ID}}, false)
+	x.running(app)
+	staged := func() (n int) {
+		x.px.mu.Lock()
+		defer x.px.mu.Unlock()
+		for _, r := range x.px.requests {
+			if strings.HasPrefix(r, "POST ") && strings.Contains(r, "/sdn/") {
+				n++
+			}
+		}
+		return n
+	}
+	add := func(name string, network *cloud.CloudResource, says string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", "/", nil).WithContext(x.ctx)
+		x.h2.pveSubnetAction(x.ctx, w, r, &user.User{Sub: "alice"}, p, x.es, network, "ADD_SUBNET", pgdoc.M{"cidr": "10.1.200.0/24"})
+		if w.Code != 409 || !strings.Contains(w.Body.String(), says) || staged() != 0 {
+			t.Fatalf("%s: %d %s, %d staged changes", name, w.Code, w.Body, staged())
+		}
+	}
+	add("the network it is attached to", a, "attached to this network")
+	// Proxmox answers the read of the guard without a list, and each later one as usual.
+	const path = "/api2/json/cluster/sdn/vnets/net1/subnets"
+	var subs any
+	x.fake.set(func(f *buildFake) { subs, f.reads[path] = f.reads[path], json.RawMessage("null") })
+	reads := 0
+	x.px.mu.Lock()
+	x.px.fail = func(r *http.Request) bool {
+		if r.Method == "GET" && r.URL.Path == path {
+			if reads++; reads == 2 {
+				x.fake.set(func(f *buildFake) { f.reads[path] = subs })
+			}
+		}
+		return false
+	}
+	x.px.mu.Unlock()
+	w := httptest.NewRecorder()
+	x.h2.pveSubnetAction(x.ctx, w, httptest.NewRequest("POST", "/", nil).WithContext(x.ctx), &user.User{Sub: "alice"}, p, x.es, a, "ADD_SUBNET", pgdoc.M{"cidr": "10.1.200.0/24"})
+	if w.Code < 400 || staged() != 0 || reads != 1 {
+		t.Fatalf("no list of subnets: %d %s, %d staged changes, %d reads", w.Code, w.Body, staged(), reads)
+	}
+	x.px.mu.Lock()
+	x.px.fail = nil
+	x.px.mu.Unlock()
+	x.fake.set(func(f *buildFake) { f.reads[path] = subs })
+	x.change(app, "RETRY", nil, 202)
+	x.running(app)
+	choose := func(ids ...string) {
+		x.set("cloudResource", app.row.ID, pgdoc.M{"data.app.values.networks": ids})
+	}
+	choose(b.ID)
+	add("attached only", a, "attached to this network")
+	x.must(x.h.vpnGuardSubnet(x.ctx, ps, p, b))
+	x.vpnSubnets(a, cidrs[1:]...)
+	x.must(x.h.vpnGuardSubnet(x.ctx, ps, p, b))
+	choose(a.ID, b.ID)
+	add("64 in all", b, "forward at most 64")
+	add("64 in all", a, "forward at most 64")
+	// The last change reached Proxmox, and the row could not be refreshed after it.
+	stale := func(live ...string) {
+		var subs []pve.SDNSubnet
+		for _, c := range live {
+			subs = append(subs, vpnTestSubnet(c))
+		}
+		x.fake.set(func(f *buildFake) { f.reads["/api2/json/cluster/sdn/vnets/net1/subnets"] = subs })
+	}
+	x.vpnSubnets(a, cidrs[1:]...)
+	stale(cidrs...)
+	choose(a.ID)
+	add("64 at Proxmox and 63 on the row", a, "attached to this network")
+	x.vpnSubnets(a, cidrs[2:]...)
+	stale(cidrs[1:]...)
+	choose(a.ID, b.ID)
+	add("64 in all at Proxmox and 63 on the rows", b, "forward at most 64")
+	other := x.vpnTestNetwork("p1", "svc", "net3", "zone", "zone", vpnTestSubnet("10.1.101.0/24"))
+	x.must(x.h.vpnGuardSubnet(x.ctx, ps, p, other))
 }
 
 func TestVPNNetworkRetryWithoutConsumedKey(t *testing.T) {

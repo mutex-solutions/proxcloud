@@ -166,6 +166,13 @@ func TestVPNRunView(t *testing.T) {
 	}
 	view("alice", true, false)
 	view("reader", false, false)
+	// The sign-in works after a failed change too, which may have failed for the want of it.
+	x.set("cloudResource", app.row.ID, pgdoc.M{"data.app.status": "FAILED"})
+	view("alice", true, false)
+	view("reader", false, false)
+	x.set("cloudResource", app.row.ID, pgdoc.M{"data.app.status": "DELETING"})
+	view("alice", false, false)
+	x.set("cloudResource", app.row.ID, pgdoc.M{"data.app.status": "RUNNING"})
 	x.set("externalService", "svc", pgdoc.M{"config.firewallEnforced": pgdoc.M{"ok": false, "at": time.Now(), "reason": hookMarker}})
 	x.set("project", "p1", pgdoc.M{"status": StatusDisabled})
 	view("alice", false, true)
@@ -320,6 +327,125 @@ func TestVPNRunRetryPublicAttach(t *testing.T) {
 	}
 	x.wantCount("public addresses", "pvePublicIp", pgdoc.M{"nic": publicNIC}, 1)
 	x.wantCount("billed address", "cloudResource", pgdoc.M{"type": cloud.TypeFloatingIP}, 1)
+}
+
+// The attach stops while Proxmox takes no new set of addresses, and the step runs out of time. A retry starts with the
+// check of the server's own filter, so the attach must have left that alone.
+func TestVPNRunRetryInterruptedFilter(t *testing.T) {
+	x, app, _ := newPublicVPNRun(t)
+	x.phase(app, "address")
+	before := x.app(app).Roles[0]
+	x.px.mu.Lock()
+	x.px.fail = func(r *http.Request) bool {
+		return r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/firewall/ipset")
+	}
+	x.px.mu.Unlock()
+	x.step(app)
+	x.px.mu.Lock()
+	set := x.px.vms[before.UUID].sets["ipfilter-net0"]
+	if set == nil || len(set.entries) != 1 || strings.TrimSuffix(strAny(set.entries[0]["cidr"]), "/32") != before.PrivateIP {
+		t.Error("the attach took the private address out of the server's filter")
+	}
+	if x.px.vms[before.UUID].config["net1"] != "" {
+		t.Error("expected an attach that stopped before the public NIC")
+	}
+	x.px.mu.Unlock()
+	if t.Failed() {
+		t.FailNow()
+	}
+	x.age(app, appPhases["address"].limit)
+	x.failed(app)
+	x.px.mu.Lock()
+	x.px.fail = nil
+	x.px.mu.Unlock()
+	x.change(app, "RETRY", nil, 202)
+	if got := x.running(app).Roles[0]; got.UUID != before.UUID || got.PrivateIP != before.PrivateIP || got.PublicIP == "" {
+		t.Fatalf("the retry did not finish on the same server: %+v", got)
+	}
+	x.wantCount("public addresses", "pvePublicIp", pgdoc.M{"nic": publicNIC}, 1)
+}
+
+// The address filter of the server is lost already when the customer tries again.
+func TestVPNRunRetryLostFilter(t *testing.T) {
+	x, app, _ := newPublicVPNRun(t)
+	x.phase(app, "address")
+	before := x.app(app).Roles[0]
+	x.px.mu.Lock()
+	x.px.fail = func(r *http.Request) bool {
+		return r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/firewall/ipset")
+	}
+	x.px.mu.Unlock()
+	x.step(app)
+	x.age(app, appPhases["address"].limit)
+	x.failed(app)
+	filter := func(set *runSet) {
+		x.px.mu.Lock()
+		defer x.px.mu.Unlock()
+		x.px.fail = nil
+		if set == nil {
+			delete(x.px.vms[before.UUID].sets, "ipfilter-net0")
+		} else {
+			x.px.vms[before.UUID].sets["ipfilter-net0"] = set
+		}
+	}
+	x.change(app, "RETRY", nil, 202)
+	x.phase(app, "rules")
+	for name, set := range map[string]*runSet{
+		"the address of something else":       {"proxcloud anti-spoof", []map[string]any{{"cidr": "10.1.1.250"}}},
+		"the subnet, made by the operator":    {"ours", []map[string]any{{"cidr": "10.1.1.0/24"}}},
+		"nothing in it, made by the operator": {"ours", nil},
+	} {
+		filter(set)
+		was := slices.Clone(set.entries)
+		if got := x.step(app); got.Step != "rules" {
+			t.Fatalf("accepted a filter with %s", name)
+		}
+		x.px.mu.Lock()
+		if x.px.vms[before.UUID].sets["ipfilter-net0"] != set || !reflect.DeepEqual(set.entries, was) {
+			t.Errorf("replaced a filter with %s", name)
+		}
+		x.px.mu.Unlock()
+	}
+	filter(nil)
+	private := "svc/net1/" + before.PrivateIP
+	x.set("pvePublicIp", private, pgdoc.M{"rowId": "other"})
+	if got := x.step(app); got.Step != "rules" {
+		t.Fatalf("restored an address that is allocated to another server row: %+v", got)
+	}
+	x.set("pvePublicIp", private, pgdoc.M{"rowId": before.ServerRowID})
+	if got := x.step(app); got.Step != "boot" {
+		t.Fatalf("the retry did not restore the filter: %+v", got)
+	}
+	got := x.running(app).Roles[0]
+	if got.UUID != before.UUID || got.ServerRowID != before.ServerRowID || got.PrivateIP != before.PrivateIP || got.PublicIP == "" || !slices.Equal(got.Addresses, before.Addresses) {
+		t.Fatalf("the retry did not finish on the same server: %+v", got)
+	}
+	x.wantCount("private addresses", "pvePublicIp", pgdoc.M{"nic": privateNIC}, 1)
+	x.wantCount("public addresses", "pvePublicIp", pgdoc.M{"nic": publicNIC}, 1)
+}
+
+// The operator changes the address filter of the server after the step for the firewall rules has checked it.
+func TestVPNRunAttachKeepsFilter(t *testing.T) {
+	x, app, _ := newPublicVPNRun(t)
+	x.phase(app, "address")
+	r := x.app(app).Roles[0]
+	x.px.mu.Lock()
+	vm := x.px.vms[r.UUID]
+	set := vm.sets["ipfilter-net0"]
+	pin := set.entries
+	set.entries = append(slices.Clone(pin), map[string]any{"cidr": "10.1.1.250"})
+	want := slices.Clone(set.entries)
+	x.px.mu.Unlock()
+	got := x.step(app)
+	x.px.mu.Lock()
+	if got.Step != "address" || got.Roles[0].PublicIP != "" || vm.sets["ipfilter-net0"] != set || !reflect.DeepEqual(set.entries, want) || vm.config["net1"] != "" {
+		t.Errorf("the attach replaced the filter or went on: %+v, %v", got, vm.sets["ipfilter-net0"])
+	}
+	set.entries = pin
+	x.px.mu.Unlock()
+	if got := x.running(app).Roles[0]; got.UUID != r.UUID || got.PublicIP == "" {
+		t.Fatalf("the attach did not go on after the entry was removed: %+v", got)
+	}
 }
 
 func TestVPNRunArchivedTargets(t *testing.T) {

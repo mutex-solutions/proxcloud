@@ -92,7 +92,7 @@ func (h *Handler) vpnRules(ctx context.Context, g pve.AppGuest, scope vpnScope) 
 	if g.ProjectID == "" || g.ServerID == "" || g.UUID == "" {
 		return nil, pve.ErrOtherVM
 	}
-	if len(scope.CIDRs) > 64 || (len(scope.CIDRs) == 0) != (len(scope.NetworkIDs) == 0) {
+	if len(scope.CIDRs) > vpnMaxRanges || (len(scope.CIDRs) == 0) != (len(scope.NetworkIDs) == 0) {
 		return nil, errVPNInventory
 	}
 	var rules []pve.FirewallRule
@@ -119,6 +119,10 @@ func (w *appWork) vpnFirewall(ctx context.Context) (pve.AppVPNFirewall, error) {
 			return f, err
 		}
 		for _, a := range allocs {
+			if a.NIC == privateNIC && f.PrivateIP != "" && a.IP == f.PrivateIP && a.ServiceID == w.in.ServiceID && a.ServerID == r.ServerID &&
+				a.NetworkID == w.app.NetworkID && a.in(r.Addresses) {
+				f.Repin = true
+			}
 			if !a.IsPublic() || a.ServiceID != w.in.ServiceID || a.ServerID != r.ServerID || a.NetworkID != w.app.PublicNetworkID {
 				continue
 			}
@@ -192,7 +196,7 @@ func (h *Handler) vpnView(ctx context.Context, row *cloud.CloudResource, a *appR
 	case tailscaleApp:
 		v.Mode = "tailscale"
 		v.ExternalCleanup = "Remove the device from Tailscale and revoke any unused OAuth credentials."
-		v.CanSignIn = a.Installed && a.Status == "RUNNING" && in.Run.JobID == ""
+		v.CanSignIn = tailscaleIdle(a, in)
 	case headscaleApp:
 		v.Mode = "headscale"
 		v.ExternalCleanup = "Remove any external identity provider registration and DNS records you manage."
@@ -233,7 +237,7 @@ func (h *Handler) vpnDrift(ctx context.Context, projectID, serviceID string, a *
 			return false
 		}
 		ranges := networkCIDRs(row)
-		if len(ranges) == 0 || len(ranges) > 64 {
+		if len(ranges) == 0 || len(ranges) > vpnMaxRanges {
 			return false
 		}
 		for _, s := range ranges {

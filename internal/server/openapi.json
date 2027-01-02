@@ -2774,8 +2774,10 @@
      }
     },
     "AppDetail": {
-     "type": "object", "required": ["resource", "todo", "links", "logins", "notes", "update", "elsewhere", "onceNeeded", "form", "updateForm", "cloudNameField", "cloudEnding"],
+     "type": "object", "required": ["resource", "todo", "links", "logins", "notes", "update", "elsewhere", "onceNeeded", "form", "updateForm", "cloudNameField", "cloudEnding", "needsApiAccess", "updateNeedsApiAccess"],
      "properties": {
+      "needsApiAccess": {"type": "boolean", "description": "SET_VALUES and RETRY of this app need project:cloud_resource:api_access beside manage."},
+      "updateNeedsApiAccess": {"type": "boolean", "description": "UPDATE needs it. False without an update."},
       "resource": {"$ref": "#/components/schemas/CloudResource"}, "update": {"type": "string"},
       "form": {"type": "array", "description": "The form of the installed version.", "items": {"type": "object", "properties": {"key": {"type": "string"}, "type": {"type": "string"}, "label": {"type": "string"}, "required": {"type": "boolean"}}}},
       "updateForm": {"type": "array", "description": "The form of the version in update, empty without one.", "items": {"type": "object", "properties": {"key": {"type": "string"}, "type": {"type": "string"}, "label": {"type": "string"}, "required": {"type": "boolean"}}}},

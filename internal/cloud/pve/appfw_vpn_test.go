@@ -105,6 +105,74 @@ func TestAppVPNFirewall(t *testing.T) {
 	}
 }
 
+// An attach that stopped while it rebuilt the filter of net0 leaves no set, an empty one or the subnets of the network.
+func TestAppVPNRepin(t *testing.T) {
+	ctx := t.Context()
+	f, s := newSandboxFake(t)
+	vm := f.addVM(101, "router", "pc-p1", "virtio,bridge=vtenant,firewall=1")
+	vm.cfg["smbios1"], vm.cfg["ipconfig0"] = "uuid="+appUUID, "ip=10.100.0.9/24"
+	for k, v := range vmFirewallOptions {
+		vm.opts[k] = v
+	}
+	vm.opts["policy_out"] = "DROP"
+	vm.rules = egressRules([]string{"1.1.1.1"})
+	deny, err := s.AppDeny(ctx, nil, "10.100.0.0/16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	subs, err := s.C.ListSDNSubnets(ctx, "vtenant")
+	if err != nil || len(subs) == 0 {
+		t.Fatalf("the fixture's network has no subnet: %v", err)
+	}
+	policy := AppVPNFirewall{Bridge: "vtenant", PrivateIP: "10.100.0.9", Repin: true}
+	pin := []IPSet{{CIDR: policy.PrivateIP}}
+	apply := func(p AppVPNFirewall) error { return s.SetAppVPNRules(ctx, theApp, deny, nil, p, false, false) }
+	lost := map[string]func(){
+		"missing": func() { delete(vm.sets, "ipfilter-net0") },
+		"empty":   func() { vm.sets["ipfilter-net0"] = []IPSet{} },
+		"subnet":  func() { vm.sets["ipfilter-net0"] = []IPSet{{CIDR: subs[0].CIDR}} },
+	}
+	for name, lose := range lost {
+		vm.setNote["ipfilter-net0"] = ipFilterComment
+		lose()
+		plain := policy
+		plain.Repin = false
+		if apply(plain) == nil {
+			t.Errorf("%s: accepted without a pin", name)
+		}
+		if err := apply(policy); err != nil || !sameEntries(vm.sets["ipfilter-net0"], pin) {
+			t.Errorf("%s: %v, %v", name, err, vm.sets["ipfilter-net0"])
+		}
+	}
+	for name, entries := range map[string][]IPSet{"empty": {}, "subnet": {{CIDR: subs[0].CIDR}}} {
+		vm.sets["ipfilter-net0"], vm.setNote["ipfilter-net0"] = entries, "ours, do not touch"
+		if apply(policy) == nil || !sameEntries(vm.sets["ipfilter-net0"], entries) || vm.setNote["ipfilter-net0"] != "ours, do not touch" {
+			t.Errorf("%s: replaced a set that the portal did not make: %v", name, vm.sets["ipfilter-net0"])
+		}
+	}
+	vm.setNote["ipfilter-net0"] = ipFilterComment
+	for name, entries := range map[string][]IPSet{
+		"no list":          nil,
+		"another address":  {{CIDR: "10.100.0.10"}},
+		"one more address": {{CIDR: policy.PrivateIP}, {CIDR: "10.100.0.10"}},
+		"an exception":     {{CIDR: subs[0].CIDR, NoMatch: 1}},
+	} {
+		vm.sets["ipfilter-net0"] = entries
+		if apply(policy) == nil || !sameEntries(vm.sets["ipfilter-net0"], entries) {
+			t.Errorf("%s: accepted or changed: %v", name, vm.sets["ipfilter-net0"])
+		}
+	}
+	for _, key := range []string{"ipconfig0", "net0", "smbios1"} {
+		was := vm.cfg[key]
+		vm.cfg[key] = map[string]string{"ipconfig0": "ip=10.100.0.10/24", "net0": "virtio,bridge=vother,firewall=1", "smbios1": "uuid=00000000-0000-4000-a000-000000000002"}[key]
+		vm.sets["ipfilter-net0"] = []IPSet{}
+		if apply(policy) == nil || len(vm.sets["ipfilter-net0"]) != 0 {
+			t.Errorf("%s: pinned a server that is not as recorded", key)
+		}
+		vm.cfg[key] = was
+	}
+}
+
 func TestAppVPNDHCP(t *testing.T) {
 	f, s := newSandboxFake(t)
 	vm := f.addVM(101, "router", "pc-p1", "virtio,bridge=vdhcp,firewall=1")

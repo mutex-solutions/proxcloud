@@ -1,0 +1,6 @@
+## 2026-12-31: VPN apps after an interrupted step
+
+- An app action waits for the app's lock, as a delete and the Tailscale routes do, because the page of a VPN reads the guest under that lock. A run in progress is refused by its job, not by the lock.
+- The delete of an app removes its instance and archives its row in one transaction, and the route archives nothing after it. The row of a VPN fences its networks, so it must not outlive the instance that makes it readable.
+- The public attach of an app's server does not rebuild the address filter of `net0`. The create has pinned it, and the check of a VPN's firewall needs it on every retry. When an install that was interrupted in the attach has lost the filter, the step for the firewall rules restores the address first, for the recorded VM and its recorded allocation only. Both steps replace only a set that the portal made and that is empty or holds subnets of the network. A set with other entries, or one without the portal's comment, stays as it is and the step is refused.
+- `ADD_SUBNET` checks the 64 ranges of a VPN under the SDN lock, with the subnets that Proxmox has and not those on the rows, which can be behind after an interrupted change (an answer without a list is an error, not zero subnets): of the network it is attached to, and of the networks selected in its settings.

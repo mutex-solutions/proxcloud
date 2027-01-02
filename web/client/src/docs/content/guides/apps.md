@@ -19,7 +19,7 @@ Under **Advanced** you can choose a larger size or disk for the server and an **
 
 The app's page then shows the steps. You can close it: the install goes on. It usually takes some minutes. The records of your domain are written last, so a failed install does not touch a website that works today.
 
-You need the right to manage the cloud resources of the project, `project:cloud_resource:manage`. An app with a certificate also needs `project:cloud_resource:api_access`.
+You need the right to manage the cloud resources of the project, `project:cloud_resource:manage`. An app with a certificate also needs `project:cloud_resource:api_access`, for the install and for every later change except a delete.
 
 ### When a record exists already
 
