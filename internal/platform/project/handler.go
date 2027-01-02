@@ -196,6 +196,8 @@ type Handler struct {
 	// lbRetries holds the balancers whose apply the platform is trying again by itself (lbRetry), by key, and under
 	// "certs-" the last delivery of certificates to each (lbCertDeliver).
 	lbRetries sync.Map
+	// lbResumes is the last piece of work of each balancer that this process went on with (ResumeLoadBalancers).
+	lbResumes sync.Map
 	// sandboxFor builds the sandbox service for a sandbox provider (sandbox-cluster client from
 	// the provider's kubeconfig). SetSandbox; nil = sandbox provisioning and writes are off.
 	sandboxFor func(es *externalservice.ExternalService) (*sandbox.Service, error)

@@ -1874,9 +1874,11 @@ mark clears once a resume has read the VM as running or stopped on its node. A f
 marked or not, since `/cluster/resources` reads running for a paused VM. The resume walk runs on `context.WithoutCancel`, like the
 suspend, and a resume that fails or stops halfway is retried: every `autoSuspensionJob` pass goes through the marked rows, resumes
 those in an `ENABLED` project, and first enables a project a dead resume left `DISABLED`, if billing allows it and no operator
-disabled it. A project without a marked VM, such as one that only has functions, is enabled by the same pass when the profile it
-stopped under (`billingStoppedPayer`) still pays for it. A project that stopped before v0.20.0 has no such record: it comes up
-when a member opens it. A VM paused by a build older than the mark has none: its resume is **Start**, which a tenant or operator can press.
+disabled it. The maintenance job `pausedServers` does the same every minute for the marked rows of projects that are already
+`ENABLED`, with external billing too. A project without a marked VM, such as one that only has functions, is enabled by the
+`autoSuspensionJob` pass when the profile it stopped under (`billingStoppedPayer`) still pays for it. A project that stopped
+before v0.20.0 has no such record: it comes up when a member opens it. A VM paused by a build older than the mark has none: its
+resume is **Start**, which a tenant or operator can press.
 
 **A billing profile cannot be deleted by its owner** while it is `SUSPENDED`, has a negative balance, or still pays for a project
 (409). Deleting it would free the project from the suspension, or leave it `ENABLED` with nothing to rate it. An operator's delete

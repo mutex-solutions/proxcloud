@@ -128,6 +128,9 @@ type loadBalancer struct {
 	// HeldSince is when a pass first found an appliance that could not take a change, RFC 3339; "" when none waits.
 	// The appliances after it in the push order wait with it for lbHoldWindow from then (lbApplyPair).
 	HeldSince string `json:"heldSince,omitempty"`
+	// UnsettledSince is when the platform last got something to bring this balancer, RFC 3339; "" once an apply found it in
+	// order (lbUnsettle).
+	UnsettledSince string `json:"unsettledSince,omitempty"`
 	// Left is the VM of a failed build that could not be removed, until Proxmox lists it, where its tag finds it, or its
 	// id is free (lbLeftUnseen). A delete of the balancer waits for that.
 	Left string `json:"left,omitempty"`
@@ -469,8 +472,8 @@ func lbConfigurePublic(ctx context.Context, ps *pve.Service, pn *externalservice
 }
 
 // lbConverge pushes the first config as soon as the appliance can take it. When the time a build has is over it says so in
-// the log, and the retries its last apply queued go on (pveLBApply). The sync's reconcile is the backstop after them, and
-// if this process dies first.
+// the log, and the retries its last apply queued go on (pveLBApply). The sync's reconcile is the backstop after them. If this
+// process dies first, ResumeLoadBalancers goes on.
 func (h *Handler) lbConverge(ctx context.Context, es *externalservice.ExternalService, proj *Project, externalID string) {
 	defer lbRecover("converge", externalID, nil)
 	ctx, cancel := context.WithTimeout(ctx, lbBuildTimeout)
@@ -697,16 +700,7 @@ func (h *Handler) pveLBApply(ctx context.Context, es *externalservice.ExternalSe
 // silent one, the one that holds the address, would not get the change before the next services sync.
 func (h *Handler) lbApplyAgain(es *externalservice.ExternalService, proj *Project, externalID string) {
 	h.lbRetries.Delete(externalID)
-	h.lbRetry(externalID, func(ctx context.Context) bool {
-		// It builds nothing, so it is bound as an apply's lock is.
-		ctx, cancel := context.WithTimeout(ctx, lbLockMaxFor)
-		defer cancel()
-		status, waiting, err := h.lbApplyOnce(ctx, es, proj, externalID)
-		if err != nil {
-			slog.Warn("load balancer: retry of an apply", "project", proj.ID, "lb", externalID, "err", err)
-		}
-		return waiting || (status != "" && status != lbStatusActive)
-	})
+	h.lbRetryApply(es, proj, externalID, nil)
 }
 
 // lbEnabledProject is the project as it is now, nil when it is suspended or on its way out: its appliances are not
@@ -811,6 +805,15 @@ func (h *Handler) lbApplyWhen(ctx context.Context, es *externalservice.ExternalS
 	if off {
 		err = nil
 	}
+	// An appliance the pass has just started, or whose guest agent does not answer yet, is back in a minute or so.
+	waiting = lb.waiting || lb.recheck || slices.ContainsFunc(lb.Appliances, lbUnreachable)
+	switch {
+	case off || err != nil: // nothing new is known
+	case waiting && lb.UnsettledSince == "":
+		lbUnsettle(lb)
+	case !waiting && lb.Converged:
+		lb.UnsettledSince = ""
+	}
 	if after, _ := json.Marshal(lb); string(after) != string(before) { // what an appliance took is on the row either way
 		if serr := h.lbSave(ctx, cr, lb); serr != nil && err == nil {
 			err = serr
@@ -819,8 +822,7 @@ func (h *Handler) lbApplyWhen(ctx context.Context, es *externalservice.ExternalS
 	if off {
 		return "", false, err
 	}
-	// An appliance the pass has just started, or whose guest agent does not answer yet, is back in a minute or so.
-	return lb.Status, lb.waiting || lb.recheck || slices.ContainsFunc(lb.Appliances, lbUnreachable), err
+	return lb.Status, waiting, err
 }
 
 func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, lb *loadBalancer) error {
@@ -947,6 +949,7 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 		switch {
 		case err != nil:
 			slog.Warn("load balancer: state", "project", proj.ID, "lb", lb.ID, "err", lb.applianceErr(err))
+			lb.waiting = !wasConverged // a change of the firewall rules alone has the same hash, and is still to come
 			return nil
 		case serving:
 			// A sourceRanges-only update changes firewall rules without
@@ -1322,6 +1325,7 @@ func (h *Handler) pveLBUpdateConfig(ctx context.Context, es *externalservice.Ext
 			return err
 		}
 		lb.LBSpec, lb.Converged = spec, false
+		lbUnsettle(lb) // before the apply: this process can end between the two
 		return h.lbSave(ctx, fresh, lb)
 	}
 	if spec.HasTLS() && h.lbCerts != nil { // no certificate it names is deleted between the check and the save

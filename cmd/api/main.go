@@ -1900,6 +1900,8 @@ func run() error {
 	// The maintenance jobs have a scheduler of their own, because turning the other one on also starts billing.
 	maintenance := scheduler.New(lock.New(pg))
 	registerMaintenance(maintenance, maintenanceJobs(dnsCreds, projectH.DNSNames(), reverseNames, projectH, syncJob, lostMachines, vaultJobs, jobStore), log)
+	registerMaintenance(maintenance, []scheduler.Job{{Name: "pausedServers", Spec: scheduler.PausedServersSpec, AtMostFor: 5 * time.Minute,
+		AtLeastFor: 10 * time.Second, Fn: cloudSuspender.ResumeEnabled}}, log)
 	if vaultMetering && vaultJobs != nil {
 		// Two short sampling windows bracket each completed UTC hour. Never
 		// qualify an interval across a missing sample or a changed payer.
@@ -2551,6 +2553,8 @@ func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, 
 		{Name: "reverseNames", Spec: scheduler.ReverseNamesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: reverseNames.Pass},
 		{Name: "certificates", Spec: scheduler.CertificatesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.RenewCertificates},
 		{Name: "certificatePlaces", Spec: scheduler.CertificatePlacesSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.DeliverCertificates},
+		// It only starts what goes on by itself: one minute, so that a portal that dies in it holds up the next one no longer.
+		{Name: "loadBalancerResume", Spec: scheduler.LoadBalancerResumeSpec, AtMostFor: time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.ResumeLoadBalancers},
 		{Name: "functionDomains", Spec: scheduler.FunctionDomainsSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.ReconcileFunctionDomains},
 		{Name: "databaseSweep", Spec: scheduler.DatabaseSweepSpec, AtMostFor: 14 * time.Minute, AtLeastFor: 30 * time.Second, Fn: upkeep.SweepDatabases},
 		{Name: "databaseUsers", Spec: scheduler.DatabaseUsersSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: upkeep.FinishUserRemovals},
@@ -2887,6 +2891,37 @@ func (s billingCloudSuspender) FinishResumes(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// ResumeEnabled brings back the VMs that are still marked as paused in a project that is enabled: the portal stopped while it
+// resumed them, after an operator's enable for example. FinishResumes does it too, but only every half hour, and not where the
+// billing is external. A project at whose servers a walk is at work is left to that walk, so a pause is not undone behind it.
+func (s billingCloudSuspender) ResumeEnabled(ctx context.Context) {
+	rows, err := s.cloud.FindPausedBySuspension(ctx)
+	if err != nil {
+		s.log.Error("suspender: find paused servers", "err", err)
+		return
+	}
+	seen := map[string]bool{}
+	for i := range rows {
+		id := rows[i].ProjectID
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if p, err := s.projects.FindByID(ctx, id); err != nil || p == nil || !p.IsEnabled() {
+			continue // most of them: suspended, or disabled by an operator
+		}
+		if err := s.cloud.DB().WithTryAdvisoryLock(ctx, billingCloudKey(id), func(ctx context.Context) error {
+			p, err := s.projects.FindByID(ctx, id)
+			if err == nil && p != nil && p.IsEnabled() {
+				s.pauseProjectServers(ctx, p, false)
+			}
+			return err
+		}); err != nil {
+			s.log.Warn("suspender: resume the servers of an enabled project", "project", id, "err", err)
+		}
+	}
 }
 
 // walkProject suspends or resumes one project. Walks of a project take turns across replicas, and its payer stays the same for

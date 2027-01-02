@@ -2419,6 +2419,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   absent when none runs). `status` is `BUILD`, `ACTIVE`, `DEGRADED` (one appliance answers, or both hold the
   address; `statusMessage` says which), `DOWN` or `ERROR`. `left` is the VM of a failed build that could not be
   removed; a delete of the balancer answers `409` until the platform can see that VM or knows that it is gone.
+  `unsettledSince` is when the platform last got something to bring a tenant's balancer. It goes when `converged` becomes
+  true and nothing is left to look at again; to wait for a change, use `converged`.
 - **Waiting for an update:** compare the desired listeners and pools with the current row and require
   `data.loadbalancer.converged: true`. This boolean records the last complete apply of a tenant-managed balancer,
   not live backend health. A configuration save clears it. A single appliance must take or serve the current

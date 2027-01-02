@@ -105,8 +105,7 @@ func (h *Handler) lbDrainLate(ctx context.Context, lb *loadBalancer) bool {
 
 // lbDrainExpire runs lbDrainTTL after a PUT that narrowed a pool. If no PUT renewed the removal, it starts the
 // pass that ends it: the digest changed, so the pass is due.
-// ponytail: this process's timer. After a restart the stale pool stands until the next PUT or the services sync
-// (15 minutes). Keep the deadline on the state's row, with a sweep, if that gap ever matters.
+// The timer is this process's. After a restart the next PUT ends the removal, or ResumeLoadBalancers.
 func (h *Handler) lbDrainExpire(ctx context.Context, clusterID string) {
 	if st, err := h.lbGW.State(ctx, clusterID); err == nil && st != nil && len(st.DrainMembers) != 0 && lbDrainMembers(st) == nil {
 		h.lbClusterConverge(ctx, clusterID, false)
