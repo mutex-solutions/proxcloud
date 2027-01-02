@@ -108,7 +108,7 @@ func TestBuildStatusIncludesTerminalOutput(t *testing.T) {
 			f.blockLogs = strings.HasSuffix(tc.name, "timeout")
 			unavailable := f.failLogs || f.blockLogs
 			if strings.HasPrefix(tc.name, "older-replica") {
-				_, _, err := h.finishBuild(ctx, tpl.ProjectID, tpl.ID, "b", func(_ *sandboxTemplateDoc, b *templateBuild) { b.Status = tc.want })
+				_, _, err := h.finishBuild(ctx, tpl.ProjectID, tpl.ID, "b", func(_ *sandboxTemplateDoc, b *templateBuild) { b.Status = tc.want }, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

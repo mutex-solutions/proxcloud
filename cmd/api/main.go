@@ -2843,8 +2843,9 @@ func (s billingCloudSuspender) forEachProjectServer(ctx context.Context, bpID st
 }
 
 // FinishResumes picks up what a resume left: every VM still marked as paused by a suspension, in a project nothing holds any
-// more. One failed VM, a crash mid-walk and a walk that never reached a project all end here. A project still DISABLED comes up
-// first if billing allows it and no operator disabled it: only a resume that stopped halfway leaves one with a marked VM. In a
+// more, and every project without one that a suspension took down and its payer, ACTIVE again, still pays for. One failed VM, a
+// crash mid-walk and a walk that never reached a project all end here. A project still DISABLED comes up
+// first if billing allows it and no operator disabled it: only a resume that stopped halfway leaves one. In a
 // project an operator disabled, a marked VM can still run: the disable could not tell whether an earlier resume was at work, and
 // no suspension walks a profile that pays. Those are paused here.
 func (s billingCloudSuspender) FinishResumes(ctx context.Context) error {
@@ -2861,12 +2862,30 @@ func (s billingCloudSuspender) FinishResumes(ctx context.Context) error {
 		seen[id] = true
 		s.walkProject(ctx, id, "", false)
 	}
+	disabled, err := s.projects.AllDisabled(ctx)
+	if err != nil {
+		return err
+	}
+	for i := range disabled {
+		p := &disabled[i]
+		// Stopped under the payer it still has: not a project that never was up, nor one that a move to another payer disabled.
+		if seen[p.ID] || p.DisabledByOperator || p.BillingStoppedPayer == "" {
+			continue
+		}
+		payer, err := project.PayingProfileID(ctx, s.orgs, p)
+		if err != nil {
+			s.log.Error("suspender: payer of a disabled project", "project", p.ID, "err", err)
+		} else if payer == p.BillingStoppedPayer {
+			s.walkProject(ctx, p.ID, payer, false) // as the resume would: it asks again who pays once no move can change it
+		}
+	}
 	return nil
 }
 
 // walkProject suspends or resumes one project. Walks of a project take turns across replicas, and its payer stays the same for
 // as long as one runs. The list a walk works from can be minutes old, so it asks again who pays and whether that profile is
-// still suspended: a suspension deletes sandboxes, which no resume brings back. FinishResumes has no profile ID.
+// still suspended: a suspension deletes sandboxes, which no resume brings back. FinishResumes has no profile ID
+// for a project with a marked VM.
 func (s billingCloudSuspender) walkProject(ctx context.Context, id, bpID string, pause bool) {
 	db := s.cloud.DB()
 	walk := func(context.Context) error { // on ctx: the lock's own connection is not for the walk's queries

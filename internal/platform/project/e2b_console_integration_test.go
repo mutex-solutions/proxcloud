@@ -157,7 +157,7 @@ func TestPausedDiscardRetriesSnapshotBillingCleanup(t *testing.T) {
 		t.Fatal(second.Code, second.Body)
 	}
 	// A finisher that recorded the build earlier may only now try to publish billing.
-	h.snapshotStorageRow(ctx, &e2bCaller{proj: &Project{ID: "p"}, es: &externalservice.ExternalService{ID: "svc"}}, tpl)
+	must(h.snapshotStorageRow(ctx, &e2bCaller{proj: &Project{ID: "p"}, es: &externalservice.ExternalService{ID: "svc"}}, tpl))
 	active, err := h.cloud.FindByServiceIDAndExternalID(ctx, "svc", tpl.ID)
 	must(err)
 	archived, err := db.C("cloudResourceHistory").Exists(ctx, pgdoc.M{"cloudResourceId": row.ID, "type": cloud.TypeSandboxSnapshot})

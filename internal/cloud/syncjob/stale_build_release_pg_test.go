@@ -225,3 +225,86 @@ func TestSweptBuildReleasesOnlyItsInstallDiscs(t *testing.T) {
 		}
 	}
 }
+
+// A server that the sync retired, or whose delete stopped after the destroy, leaves the claim of a disc attached after its
+// build. The sweep frees it once the row is archived and no guest names the file. Nobody else's claim goes with it, and a
+// shared disc that other servers still use holds back neither its own release nor that of the other discs.
+func TestSweepReleasesTheDiscsOfARetiredServer(t *testing.T) {
+	ctx := t.Context()
+	db := sweepPG(t)
+	lib, rows := media.NewRepo(db), cloud.NewRepo(db)
+	if err := lib.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	server := func(project string, retired bool) string {
+		cr, err := rows.Insert(ctx, &cloud.CloudResource{Type: cloud.TypeServer, ServiceID: "s", ProjectID: project, ExternalID: pgdoc.NewID()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if retired {
+			if err := rows.DeleteAndArchive(ctx, cr, time.Now().UTC()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return cr.ID
+	}
+	gone, gone2, live, foreign := server("p1", true), server("p1", true), server("p1", false), server("p2", false)
+	fresh := "pc-build-" + strconv.FormatInt(time.Now().Unix(), 10) + "-" + hex.EncodeToString([]byte("fresh!"))
+	building := server("p1", true)
+	for id, row := range map[string]media.Row{
+		"rescue":  {ProjectID: "p1", UsedBy: []string{gone, gone2}, PendingAttach: map[string]string{gone: "nonce"}},
+		"drivers": {ProjectID: "p1", UsedBy: []string{gone, live}},
+		"catalog": {UsedBy: []string{gone, live, foreign}},
+		"build":   {ProjectID: "p1", UsedBy: []string{building}, BuildClaims: []media.BuildClaim{{ProjectID: "p1", ServerID: building, Name: fresh}}},
+	} {
+		row.ID, row.ServiceID, row.State, row.Volume = id, "s", media.Ready, "iso:iso/pc-"+id+"-1.iso"
+		if err := lib.Insert(ctx, &row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inserted := true // a guest still has the rescue disc
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api2/json/cluster/resources":
+			fmt.Fprint(w, `{"data":[{"id":"qemu/7","type":"qemu","vmid":7,"node":"pve1","pool":"pc-p1","name":"web"},{"id":"qemu/8","type":"qemu","vmid":8,"node":"pve1","pool":"pc-p2","name":"db"}]}`)
+		case "/api2/json/nodes/pve1/qemu/7/config":
+			disc := "none"
+			if inserted {
+				disc = "iso:iso/pc-rescue-1.iso"
+			}
+			fmt.Fprintf(w, `{"data":{"name":"web","sata4":"%s,media=cdrom","sata3":"iso:iso/pc-drivers-1.iso,media=cdrom"}}`, disc)
+		case "/api2/json/nodes/pve1/qemu/8/config":
+			fmt.Fprint(w, `{"data":{"name":"db","sata4":"iso:iso/pc-catalog-1.iso,media=cdrom"}}`)
+		case "/api2/json/nodes/pve1/qemu/7/pending", "/api2/json/nodes/pve1/qemu/8/pending":
+			fmt.Fprint(w, `{"data":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c, err := pve.New(pve.Config{APIURL: srv.URL, TokenID: "portal@pve!sweep", Secret: "key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &pve.Service{C: c, ServiceID: "s", PoolPrefix: "pc-", Media: lib}
+	claims := func() string {
+		t.Helper()
+		New(nil, nil, nil, nil).removeStaleBuilds(ctx, s, &project.Project{ID: "p1"}, &externalservice.ExternalService{ID: "s"})
+		out := ""
+		for _, d := range [][2]string{{"p1", "rescue"}, {"p1", "drivers"}, {"", "catalog"}, {"p1", "build"}} {
+			row, err := lib.Get(ctx, "s", d[0], d[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			out += fmt.Sprintf("%s%v%d ", d[1], row.UsedBy, len(row.PendingAttach))
+		}
+		return out
+	}
+	if got, want := claims(), fmt.Sprintf("rescue[%s %s]1 drivers[%s]0 catalog[%s %s]0 build[%s]0 ", gone, gone2, live, live, foreign, building); got != want {
+		t.Fatalf("while a guest has the disc: %s, want %s", got, want)
+	}
+	inserted = false
+	if got, want := claims(), fmt.Sprintf("rescue[]0 drivers[%s]0 catalog[%s %s]0 build[%s]0 ", live, live, foreign, building); got != want {
+		t.Fatalf("after it: %s, want %s", got, want)
+	}
+}

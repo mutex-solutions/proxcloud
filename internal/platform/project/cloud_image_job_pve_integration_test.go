@@ -88,7 +88,7 @@ func TestImageCreateJobFailsWithoutClone(t *testing.T) {
 			prev := slog.Default()
 			slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
 			defer slog.SetDefault(prev)
-			if did, err := runner.RunOnce(ctx); !did || err != nil {
+			if did, err := runner.RunImageOnce(ctx); !did || err != nil {
 				t.Fatalf("worker: %t %v", did, err)
 			}
 			if why == "locked" {
@@ -103,7 +103,7 @@ func TestImageCreateJobFailsWithoutClone(t *testing.T) {
 				if _, err := db.Pool.Exec(ctx, `UPDATE durable_job SET created_at=clock_timestamp()-interval '2 hours', next_at=clock_timestamp() WHERE id=$1`, jobID); err != nil {
 					t.Fatal(err)
 				}
-				if did, err := runner.RunOnce(ctx); !did || err != nil {
+				if did, err := runner.RunImageOnce(ctx); !did || err != nil {
 					t.Fatalf("retry: %t %v", did, err)
 				}
 			}
@@ -121,6 +121,75 @@ func TestImageCreateJobFailsWithoutClone(t *testing.T) {
 				t.Fatalf("outcome: %v", events)
 			}
 		})
+	}
+}
+
+// Copies of servers that take long hold only the image workers: the create of another project's server is claimed beside them.
+func TestImageCopiesDoNotHoldUpServerCreates(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	db, jobs := serverJobDB(ctx, t, map[string]int{"p1": 5})
+	if _, err := db.C("project").SetByID(ctx, "p1", pgdoc.M{"services": []any{pgdoc.M{"serviceId": "svc"}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	const images = 10
+	fake := &buildFake{vms: map[int]*buildFakeVM{}}
+	for i := range images {
+		fake.vms[101+i] = &buildFakeVM{name: "web", pool: "pc-p1", status: "running", uuid: "source"}
+	}
+	copying := make(chan struct{}, images)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/status/current"):
+			_, _ = w.Write([]byte(`{"data":{"status":"running","maxdisk":10737418240}}`))
+		case strings.HasSuffix(r.URL.Path, "/clone"):
+			copying <- struct{}{}
+			<-ctx.Done()
+		default:
+			fake.ServeHTTP(w, r)
+		}
+	}))
+	defer srv.Close()
+	h := serverJobHandler(ctx, t, db, jobs, srv.URL)
+	proj, err := h.svc.GetProjectByID(ctx, "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	es, err := h.esSvc.Get(ctx, "svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range images {
+		st, err := pve.PlanImage(&pve.ClusterResource{VMID: 101 + i, Node: "pve1", MaxDisk: 10 << 30}, pve.VMConfig{"smbios1": "uuid=source"}, "golden")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.queueImage(ctx, &user.User{Sub: "alice"}, proj, es, st); err != nil {
+			t.Fatal(err)
+		}
+	}
+	payload, _ := json.Marshal(serverJobPayload{BuildID: "ended"}) // its record is gone: whoever claims it completes it
+	id, err := jobs.Enqueue(ctx, durablejobs.ServerCreate, "other", payload, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &ServerJobRunner{Handler: h, Jobs: jobs, Workers: 8, Poll: 20 * time.Millisecond, Lease: time.Minute, Log: slog.Default()}
+	done := make(chan struct{})
+	go func() { defer close(done); runner.Run(ctx) }()
+	defer func() { stop(); <-done }()
+	select {
+	case <-copying:
+	case <-time.After(20 * time.Second):
+		t.Fatal("no image worker took a job")
+	}
+	state := ""
+	for end := time.Now().Add(10 * time.Second); state != "succeeded"; time.Sleep(20 * time.Millisecond) {
+		if err := db.Pool.QueryRow(ctx, `SELECT state FROM durable_job WHERE id=$1`, id).Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the server create behind %d image copies is still %s", images, state)
+		}
 	}
 }
 
@@ -217,7 +286,7 @@ func TestImageCreateJobResumes(t *testing.T) {
 		t.Fatal("charged pending image")
 	}
 	runner := &ServerJobRunner{Handler: h, Jobs: jobs, Lease: time.Minute}
-	if did, _ := runner.RunOnce(first); !did || first.Err() == nil {
+	if did, _ := runner.RunImageOnce(first); !did || first.Err() == nil {
 		t.Fatal("first worker did not reach conversion")
 	}
 	if inserted, err := h.cloud.InsertIfAbsent(ctx, &cloud.CloudResource{Type: cloud.TypeImage, ProjectID: "p1", ServiceID: "svc", ExternalID: "500",
@@ -228,13 +297,13 @@ func TestImageCreateJobResumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := &ServerJobRunner{Handler: serverJobHandler(ctx, t, db, jobs, srv.URL), Jobs: jobs, Lease: time.Minute}
-	if did, err := next.RunOnce(ctx); did || err != nil {
+	if did, err := next.RunImageOnce(ctx); did || err != nil {
 		t.Fatalf("expected expired last attempt: %t %v", did, err)
 	}
 	if did, err := next.CleanupDead(ctx); !did || err != nil {
 		t.Fatalf("recover expired lease: %t %v", did, err)
 	}
-	if did, err := next.RunOnce(ctx); !did || err != nil {
+	if did, err := next.RunImageOnce(ctx); !did || err != nil {
 		t.Fatalf("replacement worker: %t %v", did, err)
 	}
 	active := post("image-key", http.StatusAccepted)

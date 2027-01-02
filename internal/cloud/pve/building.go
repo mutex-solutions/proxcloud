@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 )
 
 // buildNamePrefix starts the name of a clone whose create has not finished.
@@ -335,7 +336,7 @@ func (s *Service) RemoveStaleBuilds(ctx context.Context, projectID string, remov
 		}
 	}
 	if s.Media != nil {
-		problems = append(problems, s.releaseLostBuilds(ctx, projectID, rows))
+		problems = append(problems, s.releaseLostBuilds(ctx, projectID, rows), s.ReleaseRetiredServers(ctx, projectID))
 	}
 	return errors.Join(problems...)
 }
@@ -363,6 +364,47 @@ func (s *Service) releaseLostBuilds(ctx context.Context, projectID string, vms [
 			if err != nil {
 				problems = append(problems, fmt.Errorf("pve: release installation media of lost build %s: %w", b.Name, err))
 			}
+		}
+	}
+	return errors.Join(problems...)
+}
+
+// ReleaseRetiredServers frees the discs of the project's servers that are gone but were not released with their destroy: a
+// disc attached after the build, which has no claim that releaseLostBuilds knows. The server's row must be archived. Each
+// disc is judged alone: one that cannot be freed yet holds back no other. The last claim of a project's disc goes only once
+// no guest refers to the file. A disc that others claim too, or one of the catalog, stays in use without this server: its
+// removal needs every claim gone and checks the guests itself. The disc of a build within its grace waits: its clone may
+// still appear.
+func (s *Service) ReleaseRetiredServers(ctx context.Context, projectID string) error {
+	held, err := s.Media.RetiredClaims(ctx, s.ServiceID, projectID)
+	if err != nil {
+		return fmt.Errorf("pve: read the media of deleted servers: %w", err)
+	}
+	var problems []error
+	for server, discs := range held {
+		var keep []string
+		for _, d := range discs {
+			if slices.ContainsFunc(d.BuildClaims, func(b media.BuildClaim) bool {
+				since, ok := buildingSince(b.Name)
+				return b.ServerID == server && (!ok || time.Since(since) < buildingGrace)
+			}) {
+				keep = append(keep, d.ID)
+				continue
+			}
+			if d.ProjectID == "" || slices.ContainsFunc(d.UsedBy, func(other string) bool { return held[other] == nil }) {
+				continue
+			}
+			err := errors.New("the disc has no file name")
+			if d.Volume != "" {
+				err = s.C.MediaUnreferenced(ctx, path.Base(d.Volume))
+			}
+			if err != nil {
+				keep = append(keep, d.ID)
+				problems = append(problems, fmt.Errorf("pve: release disc %s of deleted server %s: %w", d.ID, server, err))
+			}
+		}
+		if err := s.Media.ServerGone(ctx, s.ServiceID, projectID, server, keep...); err != nil {
+			problems = append(problems, fmt.Errorf("pve: release the media of deleted server %s: %w", server, err))
 		}
 	}
 	return errors.Join(problems...)

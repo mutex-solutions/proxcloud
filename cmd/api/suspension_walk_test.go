@@ -811,6 +811,75 @@ func TestPassFinishesAResumeThatDied(t *testing.T) {
 	}
 }
 
+// A resume that died before it reached a project with no server leaves no marked VM. The pass still finds the project by the
+// payer that it stopped under. What an operator disabled, what never was up and what another payer stopped stay down.
+func TestPassFinishesAResumeOfAProjectWithoutServers(t *testing.T) {
+	e := newWalkEnv(t)
+	ctx := context.Background()
+	for _, id := range []string{"died", "pinned", "moved"} {
+		e.project(id, project.StatusEnabled)
+	}
+	e.project("new", project.StatusDisabled)
+	if err := project.EnsureStopPayer(ctx, e.db); err != nil {
+		t.Fatal(err)
+	}
+	e.suspend()
+	for id, set := range map[string]pgdoc.M{"pinned": {"disabledByOperator": true}, "moved": {"billingStoppedPayer": "bp2"}} {
+		if _, err := e.db.C("project").SetByID(ctx, id, set, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.pass()
+	if e.projectStatus("died") != project.StatusDisabled {
+		t.Fatal("the pass enabled a project of a suspended profile")
+	}
+	if _, err := e.db.C("billingProfile").SetByID(ctx, "bp1", pgdoc.M{"status": billing.StatusActive}, nil); err != nil {
+		t.Fatal(err)
+	}
+	e.pass()
+	for id, want := range map[string]string{"died": project.StatusEnabled, "pinned": project.StatusDisabled, "moved": project.StatusDisabled, "new": project.StatusDisabled} {
+		if got := e.projectStatus(id); got != want {
+			t.Errorf("%s is %s, want %s", id, got, want)
+		}
+	}
+}
+
+// The project moves to another payer after the pass read who pays and before its walk has the project: what a resume of the
+// first payer left is not the second one's to enable.
+func TestPassLeavesAProjectThatMovedMeanwhile(t *testing.T) {
+	ctx := t.Context()
+	e := newWalkEnv(t)
+	e.insert("billingProfile", pgdoc.M{"_id": "bp2", "organizationId": "o1", "status": billing.StatusActive})
+	e.project("p1", project.StatusEnabled)
+	if err := project.EnsureStopPayer(ctx, e.db); err != nil {
+		t.Fatal(err)
+	}
+	e.suspend()
+	if _, err := e.db.C("billingProfile").SetByID(ctx, "bp1", pgdoc.M{"status": billing.StatusActive}, nil); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	err := project.WithBillingMove(ctx, e.db, "p1", func(move context.Context) error {
+		go func() { done <- e.sus.FinishResumes(ctx) }()
+		for walks := 0; walks == 0; time.Sleep(10 * time.Millisecond) { // the walk has its own lock: the payer was read
+			if err := e.db.Pool.QueryRow(ctx, `SELECT count(*) - 1 FROM pg_locks WHERE locktype = 'advisory' AND granted`).Scan(&walks); err != nil {
+				return err
+			}
+		}
+		_, err := e.db.C("project").SetByID(move, "p1", pgdoc.M{"billingProfileId": "bp2"}, nil)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := e.projectStatus("p1"); got != project.StatusDisabled {
+		t.Fatalf("the project is %s under the payer it moved to, want %s", got, project.StatusDisabled)
+	}
+}
+
 // A sync rewrites the row from what PVE says, and must not take the mark with it.
 func TestSyncKeepsTheMark(t *testing.T) {
 	e := newWalkEnv(t)

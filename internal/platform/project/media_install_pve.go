@@ -203,7 +203,7 @@ func parseMediaChange(action, server string, data map[string]any) (pve.MediaChan
 
 // After the pool is gone, refuse to drop a claim belonging to a still-live
 // create. Admission takes the project row lock, so teardown closes it first.
-func (h *Handler) releaseProjectDiscs(ctx context.Context, service, project string) error {
+func (h *Handler) releaseProjectDiscs(ctx context.Context, ps *pve.Service, service, project string) error {
 	if h.mediaRepo == nil {
 		return nil
 	}
@@ -227,5 +227,8 @@ func (h *Handler) releaseProjectDiscs(ctx context.Context, service, project stri
 			return err
 		}
 	}
-	return nil
+	if ps.Media == nil {
+		return nil
+	}
+	return ps.ReleaseRetiredServers(ctx, project) // those whose row the sync archived
 }

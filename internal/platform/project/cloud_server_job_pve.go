@@ -369,7 +369,11 @@ func serverCreateFailedRow(cr *cloud.CloudResource) bool {
 	return strAny(srv["status"]) == "ERROR"
 }
 
-// ServerJobRunner runs server and tenant load balancer creates, Workers at a time.
+// imageWorkers run the image creates of a process. Each holds its worker for a full copy of the server's disks, so they have
+// workers of their own: on the shared ones a few large images would keep everybody's new servers waiting.
+const imageWorkers = 2
+
+// ServerJobRunner runs server and tenant load balancer creates, Workers at a time, and image creates, imageWorkers at a time.
 type ServerJobRunner struct {
 	Jobs    *durablejobs.Store
 	Handler *Handler
@@ -427,10 +431,14 @@ func (r *ServerJobRunner) Run(ctx context.Context) {
 			}
 		})
 	}
-	for range r.Workers {
+	for i := range r.Workers + imageWorkers {
+		once := r.RunOnce
+		if i >= r.Workers {
+			once = r.RunImageOnce
+		}
 		workers.Go(func() {
 			for ctx.Err() == nil {
-				did, err := r.RunOnce(ctx)
+				did, err := once(ctx)
 				if err != nil && ctx.Err() == nil {
 					r.Log.Warn("server create runner", "err", err)
 				}
@@ -449,13 +457,21 @@ func (r *ServerJobRunner) Run(ctx context.Context) {
 	workers.Wait()
 }
 
-// RunOnce claims at most one create of a server, a tenant load balancer or an image and runs it; did reports whether one
-// was claimed.
+// RunOnce claims at most one create of a server or a tenant load balancer and runs it; did reports whether one was claimed.
 func (r *ServerJobRunner) RunOnce(ctx context.Context) (did bool, err error) {
+	return r.runOnce(ctx, durablejobs.ServerCreate, durablejobs.LoadBalancerCreate)
+}
+
+// RunImageOnce is RunOnce for the create of an image.
+func (r *ServerJobRunner) RunImageOnce(ctx context.Context) (did bool, err error) {
+	return r.runOnce(ctx, durablejobs.ImageCreate)
+}
+
+func (r *ServerJobRunner) runOnce(ctx context.Context, kinds ...string) (did bool, err error) {
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
-	j, err := r.Jobs.ClaimKinds(ctx, r.Lease, []string{durablejobs.ServerCreate, durablejobs.LoadBalancerCreate, durablejobs.ImageCreate})
+	j, err := r.Jobs.ClaimKinds(ctx, r.Lease, kinds)
 	if err != nil || j == nil {
 		return false, err
 	}

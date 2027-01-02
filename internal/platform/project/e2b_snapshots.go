@@ -579,7 +579,7 @@ func (h *Handler) failSnapshot(ctx context.Context, projectID, templateID, build
 	_, reason := e2bError(cause)
 	_, _, err := h.finishBuild(ctx, projectID, templateID, buildID, func(_ *sandboxTemplateDoc, b *templateBuild) {
 		b.Status, b.Reason = sandbox.BuildError, reason
-	})
+	}, nil)
 	return err
 }
 
@@ -616,7 +616,7 @@ func (h *Handler) awaitSnapshot(ctx context.Context, c *e2bCaller, templateID, s
 }
 
 // finishSnapshot records a snapshot build once its assembly pod has finished (done = recorded, by this call or another
-// one). Until StartSnapshot returns or the capture expires, the pod may still be about to start.
+// one), together with its storage row: a snapshot is never ready without being billed. Until StartSnapshot returns or the capture expires, the pod may still be about to start.
 func (h *Handler) finishSnapshot(ctx context.Context, c *e2bCaller, t *sandboxTemplateDoc, b *templateBuild, started bool) (bool, error) {
 	st, err := c.ss.BuildPodState(ctx, t.ProjectID, b.BuildID)
 	switch {
@@ -634,7 +634,7 @@ func (h *Handler) finishSnapshot(ctx context.Context, c *e2bCaller, t *sandboxTe
 	capture := terminalBuildCapture(ctx, c, t, b, st)
 	h.dropLayer(ctx, c.ss.Config(), t.ProjectID, t.ID, b.BuildID)
 	reg := strings.TrimRight(c.ss.Config().TemplateRegistry, "/")
-	ft, changed, err := h.finishBuild(ctx, t.ProjectID, t.ID, b.BuildID, func(ft *sandboxTemplateDoc, fb *templateBuild) {
+	_, _, err = h.finishBuild(ctx, t.ProjectID, t.ID, b.BuildID, func(ft *sandboxTemplateDoc, fb *templateBuild) {
 		capture(fb)
 		if st.Status == sandbox.BuildReady {
 			fb.Status = sandbox.BuildReady
@@ -646,49 +646,51 @@ func (h *Handler) finishSnapshot(ctx context.Context, c *e2bCaller, t *sandboxTe
 		} else {
 			fb.Status, fb.Reason, fb.Step = sandbox.BuildError, st.Reason, st.Step
 		}
-	})
-	if err != nil {
-		return false, err
-	}
-	if changed {
-		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		if st.Status == sandbox.BuildReady {
-			h.snapshotStorageRow(dctx, c, ft)
+	}, func(tc context.Context, ft *sandboxTemplateDoc) error {
+		if st.Status != sandbox.BuildReady {
+			return nil
 		}
-		// The terminal worker survives until its bounded prefix archive is stable.
-	}
-	return true, nil
+		return h.billSnapshot(tc, c, t, ft)
+	})
+	// The terminal worker survives until its bounded prefix archive is stable.
+	return err == nil, err
 }
 
-// snapshotStorageRow bills the stored snapshot by size (SANDBOX_SNAPSHOT, hourly per GB) from the moment it is ready.
+// billSnapshot writes the storage row of cur, the template read under its row lock. The build can finish while discard runs:
+// never publish a charge after deleteTemplate has frozen the owner and begun to archive its row.
+func (h *Handler) billSnapshot(ctx context.Context, c *e2bCaller, t, cur *sandboxTemplateDoc) error {
+	if cur.Deleting || cur.ProjectID != t.ProjectID || cur.ServiceID != t.ServiceID {
+		return nil
+	}
+	return h.writeSnapshotStorageRow(ctx, c, cur)
+}
+
+// snapshotStorageRow writes the storage row of a snapshot that is ready already: one that an older version recorded without
+// its row, or with the size from before it was taken again.
+func (h *Handler) snapshotStorageRow(ctx context.Context, c *e2bCaller, t *sandboxTemplateDoc) error {
+	return h.sbTemplates.DB().WithTx(ctx, func(tc context.Context) error {
+		var cur sandboxTemplateDoc
+		found, err := h.sbTemplates.GetForUpdate(tc, t.ID, &cur)
+		if err != nil || !found {
+			return err
+		}
+		return h.billSnapshot(tc, c, t, &cur)
+	})
+}
+
+func snapshotSizeGB(t *sandboxTemplateDoc) float64 { return float64(templateStoredSize(t)) / (1 << 30) }
+
+// writeSnapshotStorageRow bills the stored snapshot by size (SANDBOX_SNAPSHOT, hourly per GB) from the moment it is ready.
 // A retaken named snapshot keeps successful history and its original storage-row
 // start. Exact duplicate immutable images count once (max captured layer bytes);
 // distinct retained digests remain additive. Physical registry pruning stays HOLD.
-func (h *Handler) snapshotStorageRow(ctx context.Context, c *e2bCaller, t *sandboxTemplateDoc) {
-	// The build can finish while discard runs. Never publish a charge after
-	// deleteTemplate has frozen the owner and begun to archive its row.
-	err := h.sbTemplates.DB().WithTx(ctx, func(tc context.Context) error {
-		var cur sandboxTemplateDoc
-		found, err := h.sbTemplates.GetForUpdate(tc, t.ID, &cur)
-		if err != nil || !found || cur.Deleting || cur.ProjectID != t.ProjectID || cur.ServiceID != t.ServiceID {
-			return err
-		}
-		return h.writeSnapshotStorageRow(tc, c, &cur)
-	})
-	if err != nil {
-		slog.Error("e2b: snapshot storage row could not be saved", "template", t.ID)
-	}
-}
-
 func (h *Handler) writeSnapshotStorageRow(ctx context.Context, c *e2bCaller, t *sandboxTemplateDoc) error {
 	kind := "snapshot"
 	if t.Internal {
 		kind = "pause"
 	}
 	now := time.Now().UTC()
-	size := templateStoredSize(t) // retained build history may name one physical digest repeatedly
-	data := map[string]any{"name": t.Name, "kind": kind, "sizeGB": float64(size) / (1 << 30), "createdAt": now.Format(time.RFC3339)}
+	data := map[string]any{"name": t.Name, "kind": kind, "sizeGB": snapshotSizeGB(t), "createdAt": now.Format(time.RFC3339)}
 	cr, err := h.cloud.FindByServiceIDAndExternalID(ctx, c.es.ID, t.ID)
 	if err != nil {
 		return err
@@ -701,7 +703,10 @@ func (h *Handler) writeSnapshotStorageRow(ctx context.Context, c *e2bCaller, t *
 			data["createdAt"] = prev
 		}
 		cr.Data, cr.UpdatedAt = data, &now
-		_, err := h.cloud.Update(ctx, cr)
+		saved, err := h.cloud.Update(ctx, cr)
+		if err == nil && saved == nil {
+			err = errors.New("snapshot usage row changed meanwhile")
+		}
 		return err
 	}
 	region := c.proj.ServiceRegion(c.es.ID)

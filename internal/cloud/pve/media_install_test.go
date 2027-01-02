@@ -40,6 +40,14 @@ func (f *discFake) BuildDiscs(context.Context, string, string) ([]media.Row, err
 	return []media.Row{f.row}, nil
 }
 
+func (f *discFake) RetiredClaims(context.Context, string, string) (map[string][]media.Row, error) {
+	return nil, nil
+}
+
+func (f *discFake) ServerGone(ctx context.Context, service, project, server string, _ ...string) error {
+	return f.Ejected(ctx, service, project, server)
+}
+
 func (f *discFake) ReleaseExcept(ctx context.Context, service, project, server string, keep []string) error {
 	if slices.Contains(keep, f.row.ID) {
 		return nil
