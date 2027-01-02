@@ -1654,7 +1654,7 @@ func TestGPUQuotaAfterAFailedClusterCreate(t *testing.T) {
 	}
 	counts("no row yet", 1)
 	expire()
-	r.h.SweepClusterGPUClaims(ctx)
+	r.h.SweepGPUClaims(ctx)
 	counts("no row yet, after the maintenance job", 1)
 
 	var id string
@@ -1671,7 +1671,7 @@ func TestGPUQuotaAfterAFailedClusterCreate(t *testing.T) {
 	}
 	hold := pgdoc.M{"_id": "again", "serviceId": "pve", "projectId": "p1", "gpuModel": "nvidia-3090", "gpuCount": 2, "dispatched": true,
 		"clusterClaim": pgdoc.M{"generation": "g", "clusterId": id, "serviceId": "k8s"}, "createdAt": "2026-01-01T00:00:00Z", "expiresAt": "2026-01-01T00:00:00Z"}
-	r.h.SweepClusterGPUClaims(ctx)
+	r.h.SweepGPUClaims(ctx)
 	counts("after the maintenance job", 0)
 
 	// The answer about a registered cluster was lost: its row stays unconfirmed, and its Application counts all the same.
@@ -1688,7 +1688,7 @@ func TestGPUQuotaAfterAFailedClusterCreate(t *testing.T) {
 	r.set("cloudResource", row.ID, pgdoc.M{"data.cluster.status": "CREATE_UNCONFIRMED"})
 	mustInsert(t, r.db, "pveQuotaReservation", hold)
 	counts("beside a cluster that is not confirmed", 1)
-	r.h.SweepClusterGPUClaims(ctx)
+	r.h.SweepGPUClaims(ctx)
 	counts("not confirmed, after the maintenance job", 0)
 	delete(annotations, "proxcloud.io/cluster-create-operation")
 	r.h.SetKamaji(plain)
@@ -1709,16 +1709,16 @@ func TestGPUQuotaAfterAFailedClusterCreate(t *testing.T) {
 	// cluster, and not while its create may still run.
 	hold["expiresAt"] = "2999-01-01T00:00:00Z"
 	mustInsert(t, r.db, "pveQuotaReservation", hold)
-	r.h.SweepClusterGPUClaims(ctx)
+	r.h.SweepGPUClaims(ctx)
 	counts("a create that may still run", 1)
 	expire()
 	r.h.SetKamaji(func(*externalservice.ExternalService) (*kamaji.Service, error) { return nil, errors.New("away") })
-	r.h.SweepClusterGPUClaims(ctx)
+	r.h.SweepGPUClaims(ctx)
 	if n := r.gpuHolds(); n != 1 {
 		t.Errorf("%d holds left without a look at the management cluster", n)
 	}
 	r.h.SetKamaji(plain)
-	r.h.SweepClusterGPUClaims(ctx)
+	r.h.SweepGPUClaims(ctx)
 	if n := r.gpuHolds(); n != 0 {
 		t.Errorf("%d holds of a cluster that is not there", n)
 	}

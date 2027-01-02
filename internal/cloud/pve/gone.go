@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
@@ -91,4 +92,39 @@ func (s *Service) RowsGone(ctx context.Context, pool string, rows []cloud.CloudR
 		errs = append(errs, s.VMGone(ctx, vms, id, v.uuid))
 	}
 	return errors.Join(errs...)
+}
+
+// BuildGone is nil once nothing can be left of the create that ended under buildName: it is older than any create
+// (ErrBuildBusy until then), listed, a list of the cluster's VMs, has none of that name, and the number that its clone got
+// (vmid, 0: none is known) is free or another guest's (VMGone). uuid is recorded when the clone is done and before the VM gets
+// its server's name, so without one a VM of another name is not the clone. One without a name can be: a clone cut off.
+func (s *Service) BuildGone(ctx context.Context, listed []ClusterResource, buildName string, vmid int, uuid string) error {
+	if since, ok := buildingSince(buildName); !ok || time.Since(since) < buildingGrace {
+		return ErrBuildBusy
+	}
+	if listed == nil {
+		return errors.New("pve: the VM list came back without data")
+	}
+	for _, r := range listed {
+		if r.Type == "qemu" && r.Name == buildName {
+			return fmt.Errorf("pve: the unfinished server is still there as VM %d on node %s (lock %q)", r.VMID, r.Node, r.Lock)
+		}
+	}
+	if vmid == 0 {
+		return nil
+	}
+	for _, r := range listed {
+		if uuid != "" || r.Type != "qemu" || r.VMID != vmid {
+			continue
+		}
+		cfg, err := s.C.GetVMConfigCurrent(ctx, r.Node, vmid)
+		if err != nil {
+			return err
+		}
+		if name := cfg.Str("name"); name == "" || name == buildName {
+			return fmt.Errorf("pve: VM %d on node %s can be a clone that was cut off. If no task works on it, remove it there (qm unlock %[1]d, then qm destroy %[1]d)", vmid, r.Node)
+		}
+		return nil
+	}
+	return s.VMGone(ctx, listed, vmid, uuid)
 }

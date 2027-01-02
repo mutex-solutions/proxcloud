@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
@@ -117,5 +118,51 @@ func TestInventoryNamesTheVMsMissingFromThePage(t *testing.T) {
 	_, err := s.readVMInventory(t.Context(), "p1", cloud.TypeServer, nil, false)
 	if err == nil || !strings.Contains(err.Error(), "pool pc-p1 contains a VM missing from the page: 102, 103 (") {
 		t.Fatalf("%v", err)
+	}
+}
+
+// A failed create gives back what it holds only once it is older than any create and nothing of it can be left.
+func TestABuildIsGoneOnlyWithAProof(t *testing.T) {
+	const ours, other = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+	old, young := newBuildName(nowUTC().Add(-buildingGrace-time.Minute)), NewBuildName()
+	vm := func(vmid int, name string) string {
+		return fmt.Sprintf(`{"type":"qemu","vmid":%d,"node":"pve1","name":%q}`, vmid, name)
+	}
+	for _, tc := range []struct {
+		name, build, list, uuid string
+		vmid                    int
+		config                  string // of the guest under 101
+		held, gone              bool
+	}{
+		{name: "the number is free", build: old, vmid: 101, uuid: ours, gone: true},
+		{name: "no number is known", build: old, gone: true},
+		{name: "a create can still be at work", build: young, vmid: 101, uuid: ours},
+		{name: "no build name", vmid: 101, uuid: ours},
+		{name: "the clone is there under a number that is not known", build: old, list: vm(102, old)},
+		{name: "a hidden guest has the number", build: old, vmid: 101, uuid: ours, held: true},
+		{name: "the VM got its server's name", build: old, list: vm(101, "web"), vmid: 101, uuid: ours, config: `"name":"web","smbios1":"uuid=` + ours + `"`, held: true},
+		{name: "another VM has the number", build: old, list: vm(101, "web"), vmid: 101, uuid: ours, config: `"name":"web","smbios1":"uuid=` + other + `"`, held: true, gone: true},
+		{name: "another VM has the number of a clone that did not end", build: old, list: vm(101, "web"), vmid: 101, config: `"name":"web"`, held: true, gone: true},
+		{name: "a clone that was cut off has the number", build: old, list: vm(101, ""), vmid: 101, config: `"lock":"clone"`, held: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, c := fakePVE(t, fakeRoutes{
+				"GET /api2/json/cluster/resources":           say(`{"data":[` + tc.list + `]}`),
+				"GET /api2/json/cluster/nextid":              nextIDOf(tc.held),
+				"GET /api2/json/nodes/pve1/qemu/101/config":  say(`{"data":{` + tc.config + `}}`),
+				"GET /api2/json/nodes/pve1/qemu/101/pending": say(`{"data":[]}`),
+			})
+			rows, err := c.ClusterResources(t.Context(), "vm")
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := &Service{C: c, PoolPrefix: "pc-"}
+			if err := s.BuildGone(t.Context(), rows, tc.build, tc.vmid, tc.uuid); (err == nil) != tc.gone {
+				t.Errorf("%v, want gone %v", err, tc.gone)
+			}
+			if s.BuildGone(t.Context(), nil, old, 0, "") == nil {
+				t.Error("no list at all counts as a proof")
+			}
+		})
 	}
 }

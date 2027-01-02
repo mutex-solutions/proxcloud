@@ -878,6 +878,7 @@ func (h *Handler) pveRunPlan(ctx context.Context, ps *pve.Service, es *externals
 			} else if left.Named {
 				return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, serverCreateUnproven).WithCause(cerr)
 			}
+			return nil, pveVolumeErr(cerr).WithCause(cerr) // a job asks it whether a VM is left
 		} else if holder != 0 && (ap == nil || ap.assignIP == nil) {
 			h.releaseBuild(context.WithoutCancel(ctx), ps, es, proj.ID, plan, holder, last)
 		}
