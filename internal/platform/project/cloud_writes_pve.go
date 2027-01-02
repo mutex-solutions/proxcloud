@@ -700,8 +700,13 @@ func (h *Handler) gatewayServerPool(ctx context.Context, ps *pve.Service, servic
 	if err != nil {
 		return nil, err
 	}
-	if slices.ContainsFunc(held, func(a PublicIP) bool { return a.IP == clientPool.Gateway }) {
-		return nil, gatewayTaken()
+	if i := slices.IndexFunc(held, func(a PublicIP) bool { return a.IP == clientPool.Gateway }); i >= 0 {
+		if !held[i].VMGone {
+			return nil, gatewayTaken()
+		}
+		if err := h.publicIPs.releaseGone(ctx, serviceID, held[i].ProjectID, privateNIC); err != nil {
+			return nil, pveVolumeErr(err)
+		}
 	}
 	return pool, nil
 }
@@ -797,6 +802,10 @@ func (h *Handler) pveRunPlan(ctx context.Context, ps *pve.Service, es *externals
 			var err error
 			if ap != nil && ap.assignIP != nil {
 				a, err = ap.assignIP(ctx, vmid, pool)
+			} else if req.Gateway { // its one address may wait for the release of a build that was undone
+				if err = h.publicIPs.releaseGone(ctx, es.ID, proj.ID, privateNIC); err == nil {
+					a, err = h.publicIPs.Allocate(ctx, es.ID, proj.ID, strconv.Itoa(vmid), privateNIC, pool)
+				}
 			} else {
 				a, err = h.publicIPs.Allocate(ctx, es.ID, proj.ID, strconv.Itoa(vmid), "net0", pool)
 			}
@@ -1296,6 +1305,7 @@ func (h *Handler) pveDeleteServerResource(ctx context.Context, es *externalservi
 	var kept []pve.KeptVolume
 	// A reused number can already belong to a new server by the time we release its old records.
 	var began time.Time
+	gone := false // the VM is destroyed: what it held is given back, whatever fails after that
 	retire := func(ctx context.Context) error {
 		if guard || !deleteVolumes { // what is kept is picked by the disks' names
 			if err := h.settleVolumeRestore(ctx, ps, cr); err != nil {
@@ -1391,11 +1401,10 @@ func (h *Handler) pveDeleteServerResource(ctx context.Context, es *externalservi
 		if err != nil {
 			return err
 		}
+		gone = true
 		h.pveReleaseSeed(ctx, ps, es.ID, cr.ExternalID, began)
 		if h.mediaRepo != nil && cr.ID != "" {
-			if err := h.mediaRepo.ServerGone(ctx, es.ID, proj.ID, cr.ID); err != nil {
-				return err
-			}
+			err = h.mediaRepo.ServerGone(ctx, es.ID, proj.ID, cr.ID)
 		}
 		h.forgetStaleEgress(ctx, es.ID, cr.ExternalID, began)
 		if h.pveReservations != nil {
@@ -1403,7 +1412,7 @@ func (h *Handler) pveDeleteServerResource(ctx context.Context, es *externalservi
 				slog.Warn("release the GPUs of a deleted server", "server", cr.ExternalID, "err", err)
 			}
 		}
-		return nil
+		return err
 	}
 	if guard && ps.HolderOperations == nil {
 		// Without the holder journal (tools and tests) only the claim keeps a destroy whose end nobody saw from being sent
@@ -1416,17 +1425,24 @@ func (h *Handler) pveDeleteServerResource(ctx context.Context, es *externalservi
 		h.pveFollowKept(work, ps, es, proj, cr.ExternalID, kept, marked, false) // also after failure: moved disks are on the holder
 		h.pveUnmarkKept(work, proj, marked)
 	}
-	if err != nil {
+	if !gone {
 		return err
 	}
-	// A failure to release addresses only leaks them until teardown; it cannot undo the VM destruction.
+	// The VM is gone whatever becomes of its addresses and discs. Only a disc that is still claimed, and addresses that
+	// could not even be marked for a later release, keep the server's row, to delete it again by.
+	held := err
 	if h.publicIPs != nil {
-		if err := h.publicIPs.ReleaseServerBefore(work, es.ID, proj.ID, cr.ExternalID, began); err != nil {
-			slog.Error("pve delete: release public IPs", "project", proj.ID, "server", cr.ExternalID, "err", err)
+		if err := h.publicIPs.ReleaseServerBefore(work, es.ID, proj.ID, cr.ExternalID, began); errors.Is(err, errReleaseLater) {
+			slog.Warn("pve delete: the addresses of a deleted server, trying again with the next sample", "project", proj.ID, "server", cr.ExternalID, "err", err)
+		} else if err != nil {
+			held = errors.Join(held, fmt.Errorf("release the addresses of the deleted server: %w", err))
 		}
 	}
 	h.pveArchiveServerVolumes(work, es, proj, cr)
 	h.pveSyncVolumes(work, es, proj)
+	if held != nil {
+		return held
+	}
 	if archive != nil {
 		return archive(work)
 	}

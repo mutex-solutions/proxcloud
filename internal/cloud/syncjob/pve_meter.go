@@ -262,6 +262,12 @@ func (j *Job) samplePVE(ctx context.Context, es *externalservice.ExternalService
 				incidentServers(observation, serverProvider, ctx, refs)
 			}
 		}
+		if j.publicIPs != nil && j.ipInventory != nil {
+			// What cannot go yet stays marked in the table. It says nothing against the table, so the rows below still follow it.
+			if err := j.ipInventory.ReleaseGone(ctx, es.ID, p.ID); err != nil {
+				j.log.Warn("syncjob: the addresses of deleted servers, trying again with the next sample", "project", p.ID, "serviceId", es.ID, "err", err)
+			}
+		}
 		if err := j.releaseOrphanIPs(ctx, ps, es.ID, p.ID, page, byExt, now); err != nil {
 			// A conservative IP hold is not a stale VM state sample. Keep its
 			// derived rows, but do not stop unrelated healthy VM billing.
@@ -338,11 +344,12 @@ func (j *Job) releaseOrphanIPs(ctx context.Context, ps *pve.Service, serviceID, 
 // pmxcfs grace), or, for a public NIC, its row is younger than the allocation, which means the vmid
 // was reused, since a public NIC is normally attached to a VM that already has a row. A net0 address,
 // and a public NIC plugged during the VM's build (BeforeRow), do not get that second check: they are
-// allocated before the row exists. A load balancer pair's VIP has no VM to judge it by and is never an orphan here.
+// allocated before the row exists. A load balancer pair's VIP has no VM to judge it by and is never an orphan here,
+// and an address of a VM the portal destroyed (VMGone) needs no such proof: ReleaseGone frees it.
 func orphanIPs(allocs []project.PublicIP, listed map[string]bool, rows map[string]*cloud.CloudResource, now time.Time) []project.PublicIP {
 	var out []project.PublicIP
 	for _, a := range allocs {
-		if a.CreatedAt == nil || a.NIC == project.ReservedNIC || a.OwnedByLB() || a.OwnedByMetal() || a.NIC == project.RunnerNIC || a.IsHold() {
+		if a.CreatedAt == nil || a.VMGone || a.NIC == project.ReservedNIC || a.OwnedByLB() || a.OwnedByMetal() || a.NIC == project.RunnerNIC || a.IsHold() {
 			continue
 		}
 		row := rows[a.ServerID]
@@ -538,7 +545,8 @@ func (j *Job) floatingIPProvider(region, projectID, serviceID string) *floatingI
 }
 
 // floatingIPProvider: the allocation table is the truth, the row is derived from it
-// (project.FloatingIPRow, which a cluster's balancer also writes for its own addresses as it takes them).
+// (project.FloatingIPRow, which a cluster's balancer also writes for its own addresses as it takes them). An address
+// that only waits for its release is not billed: the customer deleted its server.
 type floatingIPProvider struct {
 	list                         PublicIPLister
 	region, projectID, serviceID string
@@ -563,7 +571,7 @@ func (p *floatingIPProvider) List(ctx context.Context) ([]cloud.CloudResource, e
 	}
 	out := make([]cloud.CloudResource, 0, len(allocs))
 	for _, a := range allocs {
-		if !a.IsPublic() {
+		if !a.IsPublic() || a.VMGone {
 			continue
 		}
 		row := project.FloatingIPRow(a, p.region)

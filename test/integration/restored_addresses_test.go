@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -47,7 +48,9 @@ type netPVE struct {
 	booting bool
 	waiting map[string]string
 	// onConfig, when set, is asked about each write of a config, without the lock held. True refuses the write.
-	onConfig          func(form url.Values) bool
+	onConfig func(form url.Values) bool
+	// noSets: the cluster's IP sets cannot be read.
+	noSets            atomic.Bool
 	sdn               *sdnSite
 	beforeConfigWrite func(int, map[string]string)
 	unreadable        int
@@ -76,6 +79,11 @@ func (f *netPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/nodes":
 		write([]any{map[string]any{"node": "n1", "status": "online", "maxcpu": 16, "maxmem": int64(48 << 30)}})
 		return
+	case "/cluster/firewall/ipset":
+		if f.noSets.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 	case "/cluster/firewall/options":
 		write(map[string]any{"enable": 1})
 		return

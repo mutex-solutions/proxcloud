@@ -834,6 +834,7 @@ An older version of the portal leaves the row as it is and does not give the add
 | `serverId` | string | the server's `externalId` (VMID); `dns` for a hold |
 | `nic` | string | the VM NIC holding it (`net1`); `dns-hold` for a hold |
 | `rowId` | string | optional: the `SERVER` row it was allocated for; stays true when the number is another VM's |
+| `vmGone` | bool | the portal destroyed the VM and the address still waits to go back to the pool; the minute sample tries again. Until then nobody gets the address, a new server with the same VMID does not hold it, and it has no `FLOATING_IP` row. Never set on an address that an app has on record: the app's delete frees that one. Without meaning on a hold, absent otherwise |
 | `createdAt` | time | |
 
 ### `networkPeering`

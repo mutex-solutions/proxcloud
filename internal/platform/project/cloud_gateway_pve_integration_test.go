@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -130,8 +131,13 @@ func TestCustomerGatewayServerCreate(t *testing.T) {
 	writeSteps := map[int][]string{}
 	rules := map[int][]pve.FirewallRule{}
 	failAt := ""
+	var noSets atomic.Bool // the cluster's IP sets cannot be read
 	fake.set(func(f *buildFake) {
+		f.reads["/api2/json/cluster/firewall/ipset"] = []pve.IPSet{}
 		f.gate = func(r *http.Request) bool {
+			if noSets.Load() && r.URL.Path == "/api2/json/cluster/firewall/ipset" {
+				return false
+			}
 			m := fakeVMPath.FindStringSubmatch(r.URL.Path)
 			if m == nil || r.Method == http.MethodGet {
 				return true
@@ -226,6 +232,33 @@ func TestCustomerGatewayServerCreate(t *testing.T) {
 		if !slices.Contains(writeSteps[500], step) || slices.Contains(writeSteps[500], "start") || len(fake.pool("pc-p1")) != 0 || len(leases()) != 0 {
 			t.Fatalf("failure at %s: want this step attempted, no start, VM or address; writes %v", step, writeSteps)
 		}
+	}
+	// The address of an undone build cannot go at once, and the database refuses the first note of it: the next create
+	// that was let in before takes it back itself.
+	if _, err := db.Pool.Exec(ctx, `CREATE SEQUENCE notes; CREATE FUNCTION once() RETURNS trigger LANGUAGE plpgsql AS
+		$$ BEGIN IF nextval('notes') = 1 THEN RAISE EXCEPTION 'no'; END IF; RETURN NEW; END $$;
+		CREATE TRIGGER once BEFORE UPDATE ON "pvePublicIp" FOR EACH ROW EXECUTE FUNCTION once()`); err != nil {
+		t.Fatal(err)
+	}
+	fake.set(func(*buildFake) { failAt = "options" })
+	queue(h)
+	next := queue(h)
+	h.publicIPs.leave = h.leaveMemberSets
+	noSets.Store(true)
+	if err := h.runServerJob(ctx, jobs, claim(jobs)); err != nil {
+		t.Fatal(err)
+	}
+	if held := leases(); len(held) != 1 || !held[0].VMGone {
+		t.Fatalf("leases of an undone build: %+v", held)
+	}
+	noSets.Store(false)
+	fake.set(func(*buildFake) { clear(writeSteps) })
+	if err := h.runServerJob(ctx, jobs, claim(jobs)); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(writeSteps[500], "net0=0.0.0.0/1") || len(leases()) != 0 {
+		got, _ := h.cloud.FindByID(ctx, next.ID)
+		t.Fatalf("the next create did not get the address: row %v, writes %v, leases %v", got, writeSteps, leases())
 	}
 	fake.set(func(*buildFake) { failAt = ""; clear(writeSteps) })
 	a, b := queue(h), queue(h2)
