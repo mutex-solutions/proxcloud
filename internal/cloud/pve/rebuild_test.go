@@ -64,8 +64,8 @@ type busyStore struct {
 	busy chan struct{}
 }
 
-func (b busyStore) Acquire(ctx context.Context, n string, ttl time.Duration) (*lock.Lease, error) {
-	x, err := b.memHolderStore.Acquire(ctx, n, ttl)
+func (b busyStore) Acquire(ctx context.Context, n, owner string, ttl time.Duration) (*lock.Lease, error) {
+	x, err := b.memHolderStore.Acquire(ctx, n, owner, ttl)
 	if x == nil && err == nil {
 		select {
 		case b.busy <- struct{}{}:

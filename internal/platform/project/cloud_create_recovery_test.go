@@ -78,10 +78,14 @@ func TestBusyVolumeCreateFreesItsKey(t *testing.T) {
 	if he := pveVolumeErr(fmt.Errorf("%w: %w", pve.ErrVolumeNotMade, storage)); he.Status != http.StatusConflict || !strings.Contains(he.Msg, "storage is busy") {
 		t.Errorf("answer %d %q", he.Status, he.Msg)
 	}
+	busy := fmt.Errorf("add: %w", pve.ErrHoldersBusy)
+	if he := pveVolumeErr(busy); he.Status != http.StatusConflict || he.RetryAfter != 60 || !strings.HasSuffix(he.Msg, "still running. Try again in a minute") {
+		t.Errorf("answer %d %q, Retry-After %d", he.Status, he.Msg, he.RetryAfter)
+	}
 	for _, tc := range []struct {
 		err  error
 		free bool
-	}{{fmt.Errorf("%w: %w", pve.ErrVolumeNotMade, storage), true}, {storage, false}} {
+	}{{busy, true}, {fmt.Errorf("%w: %w", pve.ErrVolumeNotMade, storage), true}, {storage, false}} {
 		a := &createAttempt{}
 		ctx := context.WithValue(t.Context(), createAttemptKey{}, a)
 		markCreateDispatch(ctx, "svc", cloud.TypeVolume, "")

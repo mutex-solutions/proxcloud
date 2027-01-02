@@ -35,7 +35,7 @@ func newMemHolder() *memHolderStore {
 func (m *memHolderStore) valid(x lock.Lease) bool {
 	return m.lease != nil && *m.lease == x && m.now.Before(m.until)
 }
-func (m *memHolderStore) Acquire(_ context.Context, n string, ttl time.Duration) (*lock.Lease, error) {
+func (m *memHolderStore) Acquire(_ context.Context, n, _ string, ttl time.Duration) (*lock.Lease, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.lease != nil && m.now.Before(m.until) {
@@ -47,6 +47,7 @@ func (m *memHolderStore) Acquire(_ context.Context, n string, ttl time.Duration)
 	m.until = m.now.Add(ttl)
 	return &x, nil
 }
+func (m *memHolderStore) Leave(context.Context, string, string) error { return nil }
 func (m *memHolderStore) Renew(_ context.Context, x lock.Lease, ttl time.Duration) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -223,6 +224,64 @@ func TestHolderUnknownNeverCompensates(t *testing.T) {
 			}
 			if calls != 0 || dispatches != 1 {
 				t.Fatal("recovery mutated PVE")
+			}
+		})
+	}
+}
+
+// stuckStore is a database that answers no acquire.
+type stuckStore struct {
+	*memHolderStore
+	asked chan struct{}
+	left  int
+}
+
+func (s *stuckStore) Acquire(ctx context.Context, _, _ string, _ time.Duration) (*lock.Lease, error) {
+	close(s.asked)
+	<-ctx.Done()
+	return nil, fmt.Errorf("timeout: %w", ctx.Err())
+}
+func (s *stuckStore) Leave(ctx context.Context, _, _ string) error { s.left++; return ctx.Err() }
+
+func TestEndOfTheHolderWait(t *testing.T) {
+	held := newMemHolder()
+	if x, err := held.Acquire(t.Context(), "pve-holders/svc/tp-p1", "other", time.Minute); x == nil || err != nil {
+		t.Fatal(x, err)
+	}
+	const short, long = 20 * time.Millisecond, time.Minute
+	for _, tc := range []struct {
+		name          string
+		stuck, cancel bool
+		acquire, db   time.Duration
+		want          error
+	}{
+		{"in the pause", false, false, short, long, ErrHoldersBusy},
+		{"in the database", true, false, short, long, ErrHoldersBusy},
+		{"the client left", true, true, long, long, context.Canceled},
+		{"the client left in the pause", false, true, long, long, context.Canceled},
+		{"the database does not answer", true, false, long, short, context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			stuck := &stuckStore{memHolderStore: held, asked: make(chan struct{})}
+			s := &Service{ServiceID: "svc", PoolPrefix: "tp-", HolderOperations: held, HolderBudgets: HolderBudgets{Acquire: tc.acquire, DB: tc.db}}
+			if tc.stuck {
+				s.HolderOperations = stuck
+			}
+			if tc.cancel {
+				go func() {
+					if tc.stuck {
+						<-stuck.asked
+					}
+					cancel()
+				}()
+			}
+			if _, _, err := s.beginHolders(ctx, "p1"); !errors.Is(err, tc.want) {
+				t.Fatalf("%v, want %v", err, tc.want)
+			}
+			if tc.stuck && stuck.left != 1 {
+				t.Fatalf("gave its place up %d times", stuck.left)
 			}
 		})
 	}

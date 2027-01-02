@@ -29,7 +29,9 @@ type HolderOperation struct {
 }
 
 type HolderOperationStore interface {
-	Acquire(context.Context, string, time.Duration) (*lock.Lease, error)
+	// Acquire is one try for owner, which keeps its place in the queue when it gets nil; Leave gives the place up.
+	Acquire(ctx context.Context, scope, owner string, ttl time.Duration) (*lock.Lease, error)
+	Leave(ctx context.Context, scope, owner string) error
 	Renew(context.Context, lock.Lease, time.Duration) error
 	Check(context.Context, lock.Lease) error
 	Release(context.Context, lock.Lease) error
@@ -90,8 +92,11 @@ func (r *HolderOperationRepo) Ensure(ctx context.Context) error {
 		WHERE settled_at IS NULL`)
 	return err
 }
-func (r *HolderOperationRepo) Acquire(ctx context.Context, n string, ttl time.Duration) (*lock.Lease, error) {
-	return r.leases.Acquire(ctx, n, ttl)
+func (r *HolderOperationRepo) Acquire(ctx context.Context, n, owner string, ttl time.Duration) (*lock.Lease, error) {
+	return r.leases.Acquire(ctx, n, owner, ttl)
+}
+func (r *HolderOperationRepo) Leave(ctx context.Context, n, owner string) error {
+	return r.leases.Leave(ctx, n, owner)
 }
 func (r *HolderOperationRepo) Renew(ctx context.Context, x lock.Lease, ttl time.Duration) error {
 	return r.leases.Renew(ctx, x, ttl)

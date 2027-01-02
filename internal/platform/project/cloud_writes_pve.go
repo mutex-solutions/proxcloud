@@ -3310,7 +3310,11 @@ func pveVolumeErr(err error) *httpx.HTTPError {
 	}
 	var ce *pve.ConflictError
 	if errors.As(err, &ce) {
-		return httpx.NewError(http.StatusConflict, http.StatusConflict, ce.Msg)
+		he := httpx.NewError(http.StatusConflict, http.StatusConflict, ce.Msg)
+		if errors.Is(err, pve.ErrHoldersBusy) { // the project's lock comes before the first write
+			he = he.WithRetryAfter(60)
+		}
+		return he
 	}
 	var nf *pve.NotFoundError
 	if errors.As(err, &nf) {
@@ -3347,7 +3351,7 @@ func securityGroupCreateRefusal(ctx context.Context, err error) {
 
 // volumeCreateRefusal frees the create's Idempotency-Key when its disk is known not to be made: the same request may come again.
 func volumeCreateRefusal(ctx context.Context, err error) {
-	if a, _ := ctx.Value(createAttemptKey{}).(*createAttempt); a != nil && a.kind == cloud.TypeVolume && errors.Is(err, pve.ErrVolumeNotMade) {
+	if a, _ := ctx.Value(createAttemptKey{}).(*createAttempt); a != nil && a.kind == cloud.TypeVolume && (errors.Is(err, pve.ErrVolumeNotMade) || errors.Is(err, pve.ErrHoldersBusy)) {
 		a.dispatched = false
 	}
 }

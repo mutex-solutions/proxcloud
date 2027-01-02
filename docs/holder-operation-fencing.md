@@ -15,6 +15,11 @@ The holder paths couple two mechanisms:
    release and operation admission compare this exact acquisition. They lock a row
    in a short transaction and evaluate the DB clock *after* acquiring that lock.
    Each database call is bounded to5seconds; acquisition waits at most60seconds.
+   Those who wait get the lease in the order they asked, also across API replicas: a try that finds it taken keeps a
+   place in `operationLeaseQueue`, and nobody passes an earlier place. The wait is a row that the tries (four a second)
+   keep alive, so it holds no database connection, and the place of a process that died ends after 5 seconds. When the
+   60 seconds are over the answer is `409` "Other changes of this project's servers and volumes are still running. Try
+   again in a minute", with `Retry-After: 60` for the customer. Nothing was changed then.
 2. **Nonexpiring dispatch intent**: `pveHolderOperation`, unique unsettled operation
    per provider/project pool. `DISPATCHING` commits **before** the mutation request;
    the actual UPID is appended only after receiving and saving the response.

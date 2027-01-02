@@ -273,7 +273,7 @@ func TestSyncEndsWhatADeadProcessLeftOpen(t *testing.T) {
 		s.sync()
 		s.want(row, oldVol, true)
 		s.running = []any{}
-		lease, err := s.ops.Acquire(t.Context(), opScope, time.Minute) // a request is at work on the project's volumes
+		lease, err := s.ops.Acquire(t.Context(), opScope, uuid.NewString(), time.Minute) // a request is at work on the project's volumes
 		if err != nil || lease == nil {
 			t.Fatal(err)
 		}
