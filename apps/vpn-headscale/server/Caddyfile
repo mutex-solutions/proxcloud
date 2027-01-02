@@ -1,0 +1,41 @@
+{
+    auto_https off
+    log {
+        output discard
+    }
+    servers {
+        protocols h1 h2
+    }
+}
+
+https://@HOST@ {
+    tls /etc/caddy/@PAIR@/fullchain.pem /etc/caddy/@PAIR@/privkey.pem
+
+    @control path /key /ts2021 /register/* /auth/* /oidc/callback /machine/ping-response /derp /derp/probe /derp/latency-check /bootstrap-dns
+    handle @control {
+        reverse_proxy headscale:8080 {
+            # Let existing control and DERP streams drain after a certificate reload.
+            stream_close_delay 5m
+        }
+    }
+
+    @dex path /dex /dex/*
+    handle @dex {
+        reverse_proxy dex:5556
+    }
+
+    handle /connect {
+        root * /srv
+        rewrite * /connect.html
+        file_server
+    }
+
+    @dashboard path /admin /admin/*
+    handle @dashboard {
+        @DASHBOARD@
+    }
+
+    handle {
+        respond 404
+    }
+}

@@ -46,6 +46,7 @@ type Field struct {
 	Default  any      `json:"default,omitempty"`
 	Required bool     `json:"required,omitempty"`
 	Fixed    bool     `json:"fixed,omitempty"`
+	Advanced bool     `json:"advanced,omitempty"`
 	Pattern  string   `json:"pattern,omitempty"`
 	Options  []string `json:"options,omitempty"`
 	For      []string `json:"for,omitempty"`
@@ -88,9 +89,10 @@ type Opening struct {
 }
 
 type Record struct {
-	Name  string `json:"name"`
-	Type  string `json:"type"`
-	Value string `json:"value"`
+	Name   string  `json:"name"`
+	Type   string  `json:"type"`
+	Value  string  `json:"value"`
+	ShowIf *ShowIf `yaml:"showIf" json:"showIf,omitempty"`
 }
 
 type Finish struct {
@@ -171,6 +173,10 @@ func (m *Manifest) validate() error {
 			return fmt.Errorf("needs: capability %q is not granted to %s", need, m.Name)
 		}
 	}
+	vpn := VPN(m.Name)
+	if vpn && (!m.has(VPNNetworks) || !slices.ContainsFunc(m.Form, func(f Field) bool { return f.Type == "networks" })) {
+		return fmt.Errorf("needs: %s requires the %s capability and a networks field", m.Name, VPNNetworks)
+	}
 	roles := map[string]bool{}
 	// Only public inputs enter this dictionary, even for validation.
 	vars := bindings{}
@@ -246,8 +252,14 @@ func (m *Manifest) validate() error {
 		if err := field.validate(vars); err != nil {
 			return fmt.Errorf("form %s: %w", field.Key, err)
 		}
+		if field.Type == "networks" && !vpn {
+			return fmt.Errorf("form %s: a networks field requires the %s capability", field.Key, VPNNetworks)
+		}
+		if vpn && field.Key == "prepared" && field.Type != "boolean" {
+			return errors.New("form prepared: expected a boolean")
+		}
 		switch field.Type {
-		case "secret", "note":
+		case "secret", "note", "networks":
 			continue
 		case "url":
 			vars["form."+field.Key] = "https://example.org/"
@@ -257,11 +269,19 @@ func (m *Manifest) validate() error {
 			vars["form."+field.Key] = "example.org"
 		}
 	}
+	vars["app.id"] = "0123456789ab"
 	for i, d := range m.Records {
+		if err := d.ShowIf.validate(vars); err != nil {
+			return fmt.Errorf("dns[%d]: %w", i, err)
+		}
+		if d.ShowIf != nil && slices.ContainsFunc(m.Roles, func(r Role) bool { return r.Certificate && d.pointsAt(r.Name) }) {
+			return fmt.Errorf("dns[%d]: an A record for a certificate cannot have showIf", i)
+		}
 		if _, err := m.record(d, vars); err != nil {
 			return fmt.Errorf("dns[%d]: %w", i, err)
 		}
 	}
+	delete(vars, "app.id")
 	for i, l := range m.Result.Links {
 		url, ok := vars.expand(l.URL)
 		if !ok || !webURL(url) || !vars.valid(l.Label) {

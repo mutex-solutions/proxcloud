@@ -14,7 +14,7 @@ package project
 // checked and registered under the same lock (CSIDiskQuota). What else grows a project (a volume's create and extend, a
 // server's resize, restore and rollback, a network, an imported image) holds what it adds until its row is written
 // (holdPVEGrowth).
-// A public address is checked and taken in one step (pveTakePublicIP).
+// A public address is checked and taken in one step (pveTakePublicIP, appTakeAddresses).
 
 import (
 	"context"
@@ -464,13 +464,18 @@ type addressOverQuota struct{ *httpx.HTTPError }
 
 func (e *addressOverQuota) Unwrap() error { return e.HTTPError }
 
+// floatingIPLock is held while public addresses of a project are checked against its quota and taken.
+func floatingIPLock(svcID, projectID string) string {
+	return "pve-floating-ips:" + svcID + ":" + projectID
+}
+
 // pveTakePublicIP takes one more address of pn for owner's public NIC, if the project's floatingIps quota has room for
 // it. allocate is PublicIPRepo's Allocate or AllocateBeforeRow. The check and the allocation are one step per project:
 // two clusters' first Services, or a server's attach beside one, would each see the same room.
 func (h *Handler) pveTakePublicIP(ctx context.Context, proj *Project, es *externalservice.ExternalService, owner string, pn *externalservice.PVEPublicNetwork,
 	allocate func(ctx context.Context, serviceID, projectID, serverID, nic string, pn externalservice.PVEPublicNetwork) (*PublicIP, error)) (ip *PublicIP, err error) {
 	var refused *httpx.HTTPError
-	_, err = h.cloud.DB().WithAdvisoryLock(ctx, "pve-floating-ips:"+es.ID+":"+proj.ID, false, func() error {
+	_, err = h.cloud.DB().WithAdvisoryLock(ctx, floatingIPLock(es.ID, proj.ID), false, func() error {
 		if refused = h.enforcePVEQuota(ctx, proj, es, pveQuotaDemand{FloatingIPs: 1}); refused != nil {
 			return nil
 		}

@@ -1304,7 +1304,7 @@ func vmRuleKey(r FirewallRule) string {
 // writtenRule is r as it reads back once it is written: ruleForm sends these fields, and every rule switched on.
 func writtenRule(r FirewallRule) FirewallRule {
 	return FirewallRule{Type: r.Type, Action: r.Action, Proto: r.Proto, Source: r.Source, Dest: r.Dest,
-		SPort: r.SPort, DPort: r.DPort, Comment: r.Comment, Enable: 1}
+		SPort: r.SPort, DPort: r.DPort, Comment: r.Comment, Enable: 1, Iface: r.Iface}
 }
 
 // SetLBRules makes the VM's load balancer rules (comment lbListenerComment or lbVRRPComment) exactly want (setVMRules).
@@ -1340,10 +1340,17 @@ func (s *Service) setVMRules(ctx context.Context, node string, vmid int, still f
 			have[k] = true
 		}
 	}
+	return s.trimVMRules(ctx, node, vmid, still, key, want, true, comments...)
+}
+
+// trimVMRules only removes rules. Before adding grants a VPN permits a subset;
+// after all writes every wanted rule must also have been read back.
+func (s *Service) trimVMRules(ctx context.Context, node string, vmid int, still func() error, key func(FirewallRule) string, want []FirewallRule, complete bool, comments ...string) error {
 	// A new rule lands on top and moves the others down, and a delete moves up what is below it: so one delete per
 	// read, with that list's digest. Somebody else's change in between is an error, never another rule deleted.
 	for {
-		if rules, err = s.C.ListVMFirewallRules(ctx, node, vmid); err != nil {
+		rules, err := s.C.ListVMFirewallRules(ctx, node, vmid)
+		if err != nil {
 			return err
 		}
 		keep := map[string]bool{}
@@ -1361,7 +1368,7 @@ func (s *Service) setVMRules(ctx context.Context, node string, vmid int, still f
 			}
 			delete(keep, k)
 		}
-		if extra < 0 && len(keep) > 0 {
+		if extra < 0 && complete && len(keep) > 0 {
 			return fmt.Errorf("pve: %d firewall rules of VM %d are missing after they were written: its rules were changed at the same time", len(keep), vmid)
 		}
 		if extra < 0 {

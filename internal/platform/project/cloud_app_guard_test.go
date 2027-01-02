@@ -75,10 +75,17 @@ func appServerActions(t *testing.T) map[string]bool {
 	return actions
 }
 
+// Written out: what reaches the server of a VPN is decided here and not taken from the guard.
+var vpnServerActions = strings.Fields(`GET_PROTECTION GET_CONSOLE_STATE LIST_EVENTS LIST_SECURITY_GROUPS LIST_ATTACH_TARGETS
+	LIST_SNAPSHOTS LIST_BACKUPS LIST_RULES START STOP SHUTOFF SHUTDOWN REBOOT REBOOT_HARD REBOOT_SOFT SOFTREBOOT HARDREBOOT`)
+
 func TestAppServerActions(t *testing.T) {
 	for name, allow := range appServerActions(t) {
 		if appActionAllowed(cloud.TypeServer, name) != allow {
 			t.Errorf("%s: want allowed=%t", name, allow)
+		}
+		if vpn := slices.Contains(vpnServerActions, name); vpnActionAllowed(name) != vpn || vpn && !allow {
+			t.Errorf("%s on the server of a VPN: want allowed=%t", name, vpn)
 		}
 	}
 }

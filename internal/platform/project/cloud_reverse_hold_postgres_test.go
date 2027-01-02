@@ -190,6 +190,44 @@ func TestReleaseRetiresManualReverseRequest(t *testing.T) {
 	}
 }
 
+// Mail and the old reverse name hold one address: it is free when both have let it go, whoever is first.
+func TestAddressHeldForItsNameAndForMail(t *testing.T) {
+	for _, mailFirst := range []bool{true, false} {
+		s, ctx := newReverseSite(t), t.Context()
+		s.h.mailAddresses = s.db.C("app_mail_address")
+		s.must(s.h.mailAddresses.Ensure(ctx))
+		s.zone(&oneZone{})
+		s.forward = true
+		s.send("alice", 200, "PUT", reverseMine, `{"name":"a.example.org"}`)
+		was := s.address()
+		_, err := s.h.mailAddresses.InsertOne(ctx, mailAddress{ID: "app-gateway", AddressID: was.ID, ProjectID: "p1", ServiceID: "svc", AppID: "app",
+			NetworkID: was.NetworkID, IP: was.IP, CreatedAt: *was.CreatedAt})
+		s.must(err)
+		s.must(s.h.publicIPs.ReleaseServer(ctx, "svc", "101"))
+		is := func(nic string) {
+			t.Helper()
+			if a := s.address(); a == nil && nic != "" || a != nil && (a.NIC != nic || a.ProjectID != "") {
+				t.Fatalf("mail first %t: %+v, want %q", mailFirst, a, nic)
+			}
+		}
+		is(HoldNIC)
+		if held, err := s.h.HeldAddresses(ctx); err != nil || len(held) != 1 {
+			t.Fatalf("held for mail: %+v, %v", held, err)
+		}
+		endName := func() { s.pass(false); s.pass(true) }
+		if mailFirst {
+			s.must(s.h.FreeHeldAddress(ctx, "app-gateway"))
+			is(HoldNIC)
+			endName()
+		} else {
+			endName()
+			is(mailHoldNIC)
+			s.must(s.h.FreeHeldAddress(ctx, "app-gateway"))
+		}
+		is("")
+	}
+}
+
 // Only a name that may stand in a zone of the portal holds its address.
 func TestWhatHoldsAReleasedAddress(t *testing.T) {
 	for name, tc := range map[string]struct {

@@ -75,7 +75,7 @@ class ClassifyTests(unittest.TestCase):
 
     def test_docs_that_tests_read_run_those_tests_and_no_image(self):
         for path, jobs in (("CHANGELOG.md", {"installer"}), ("SECURITY.md", {"installer"}),
-                           ("docs/releases/v0.9.0.md", {"installer", "go_guest"}),  # a release pull request
+                           ("docs/releases/v0.9.0.md", {"installer", "go_guest", "mail_guest"}),  # a release pull request
                            ("docs/proxmox-permissions.md", {"go_test", "go_guest"}),
                            ("docs/vm-artifact-publishing.md", {"go_test", "go_guest"}),
                            ("docs/billing.md", {"go_test", "go_guest"})):
@@ -125,6 +125,13 @@ class ClassifyTests(unittest.TestCase):
             got = run(path)
             self.assertEqual(got["jobs"], {"go_test", "go_guest", "installer", "template_images"})
             self.assertEqual(got["scan"], ["filesystem", "api", "sandbox-proxy", "sandbox-runtime", "sandbox-import", "function-fetch"])
+
+    def test_mail_guests_are_not_part_of_every_go_change(self):
+        for path in ("apps/mail/app.yaml", "apps/mail/gateway/apply", "test/integration/mail_together_test.go",
+                     "internal/apps/render.go", ".github/workflows/test.yml", ".github/scripts/ci_changes.py", "Makefile"):
+            self.assertIn("mail_guest", run(path)["jobs"], path)
+        for path in ("web/admin/src/main.tsx", "internal/platform/project/e2b.go", "apps/valkey/server/apply"):
+            self.assertNotIn("mail_guest", run(path)["jobs"], path)
 
     def test_guest_tests_follow_the_go_tests_on_a_pull_request(self):
         # On a pull request the real-guest tests (job go-guest) run whenever go-test does, whatever Go
@@ -446,6 +453,7 @@ class DetectTests(unittest.TestCase):
         head = self.git("rev-parse", "HEAD").strip()
         for event in ("push", "schedule", "workflow_dispatch", "pull_request_target", ""):
             out = self.detect(head, head, event)
+            self.assertEqual(out["mail_guest"], "true", event)
             self.assertEqual((out["full"], out["not_run"]), ("true", ""), event)
             self.assertEqual([leg["image"] for leg in json.loads(out["images"])], PUBLISHED)
 
@@ -457,6 +465,7 @@ class DetectTests(unittest.TestCase):
         self.assertEqual((out["spa_smoke"], out["template_images"]), ('["client"]', "false"))
         self.assertEqual([leg["image"] for leg in json.loads(out["scan"])], ["filesystem", "web-client"])
         self.assertIn("the merge queue runs every Go test", out["reason"])
+        self.assertEqual(out["mail_guest"], "true")
         # The same diff on a pull request selects no Go job.
         pull = self.detect(base, head)
         self.assertEqual((pull["go_test"], pull["go_guest"]), ("false", "false"))

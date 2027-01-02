@@ -3,6 +3,8 @@ package apps
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,6 +19,9 @@ type Facts struct {
 	Values     map[string]any
 	Generated  Secrets
 	Roles      map[string]RoleFacts
+	// Prepared holds FORM_NETWORKS and FORM_PREPARED of a VPN, as the portal checked them for this run.
+	// They take the place of what the customer entered in those fields.
+	Prepared map[string]string
 }
 
 type bindings map[string]string
@@ -62,7 +67,7 @@ func (m *Manifest) bindings(f Facts) bindings {
 		}
 	}
 	for _, field := range m.Form {
-		if field.Type != "secret" && field.Type != "note" && field.shown(vars) {
+		if field.Type != "secret" && field.Type != "note" && field.Type != "networks" && field.ShowIf.shown(vars) {
 			if v, ok := f.Values[field.Key]; ok {
 				vars["form."+field.Key] = text(v)
 			} else if field.runtimeDefault() {
@@ -78,9 +83,41 @@ func (m *Manifest) bindings(f Facts) bindings {
 
 func envKey(key string) string { return strings.ToUpper(strings.ReplaceAll(key, "-", "_")) }
 
+// prepared checks what stands in for the form of a VPN. A run that renews a certificate changes no routes and gets none.
+func (m *Manifest) prepared(f Facts) error {
+	vpn := VPN(m.Name)
+	for key := range f.Prepared {
+		if !vpn || key != "FORM_NETWORKS" && key != "FORM_PREPARED" {
+			return errors.New("env: unexpected prepared value")
+		}
+	}
+	if !vpn || f.Reason == "certificate" && len(f.Prepared) == 0 {
+		return nil
+	}
+	networks, ok := f.Prepared["FORM_NETWORKS"]
+	prefixes := strings.Fields(networks)
+	if !ok || len(prefixes) > 64 || strings.Join(prefixes, " ") != networks {
+		return errors.New("FORM_NETWORKS: expected at most 64 prepared networks")
+	}
+	for _, s := range prefixes {
+		if p, err := netip.ParsePrefix(s); err != nil || !p.Addr().Is4() || p.Masked().String() != s {
+			return errors.New("FORM_NETWORKS: expected IPv4 networks in CIDR notation")
+		}
+	}
+	rule, ok := f.Prepared["FORM_PREPARED"]
+	asks := slices.ContainsFunc(m.Form, func(f Field) bool { return f.Key == "prepared" })
+	if ok != asks || ok && rule != "true" && rule != "false" {
+		return errors.New("FORM_PREPARED: expected true or false for a form that asks for it")
+	}
+	return nil
+}
+
 func (m *Manifest) Env(role string, f Facts) (string, error) {
 	if !slices.ContainsFunc(m.Roles, func(r Role) bool { return r.Name == role }) {
 		return "", errors.New("env: unknown role")
+	}
+	if err := m.prepared(f); err != nil {
+		return "", err
 	}
 	var b strings.Builder
 	var err error
@@ -98,7 +135,8 @@ func (m *Manifest) Env(role string, f Facts) (string, error) {
 	put("APP_REASON", f.Reason)
 	vars := m.bindings(f)
 	for _, field := range m.Form {
-		if field.Type == "secret" || field.Type == "note" || !field.shown(vars) || !targets(field.For, role) {
+		if field.Type == "secret" || field.Type == "note" || !field.ShowIf.shown(vars) || !targets(field.For, role) ||
+			field.Type == "networks" || VPN(m.Name) && field.Key == "prepared" {
 			continue
 		}
 		v, ok := vars["form."+field.Key]
@@ -106,6 +144,9 @@ func (m *Manifest) Env(role string, f Facts) (string, error) {
 			return "", fmt.Errorf("%s: cannot resolve the default from the supplied facts", field.Key)
 		}
 		put("FORM_"+envKey(field.Key), v)
+	}
+	for _, key := range slices.Sorted(maps.Keys(f.Prepared)) {
+		put(key, f.Prepared[key])
 	}
 	for _, r := range m.Roles {
 		prefix := "ROLE_" + envKey(r.Name) + "_"
@@ -156,7 +197,7 @@ func (m *Manifest) OnceKeys(role string) []string {
 	return keys
 }
 
-var recordName = regexp.MustCompile(`^([a-zA-Z0-9_.-]*\.)?\$\{form\.([a-zA-Z0-9-]+)\}$`)
+var recordName = regexp.MustCompile(`^((?:[a-zA-Z0-9_.-]|\$\{app\.id\})*\.)?\$\{form\.([a-zA-Z0-9-]+)\}$`)
 
 func (r Record) pointsAt(role string) bool {
 	return r.Type == "A" && r.Value == "${role."+role+".publicIp}"
@@ -180,7 +221,7 @@ func (m *Manifest) CertificateNames(role string, values map[string]any) []string
 	vars := m.bindings(Facts{Values: values})
 	var names []string
 	for _, d := range m.Records {
-		if d.pointsAt(role) {
+		if d.pointsAt(role) && d.ShowIf.shown(vars) {
 			if name, ok := vars.expand(d.Name); ok {
 				names = append(names, strings.ToLower(name))
 			}
@@ -201,7 +242,11 @@ func (m *Manifest) record(d Record, vars bindings) (dnsnames.Want, error) {
 	}
 	raw := vars["form."+match[2]]
 	base, valid := hostname(raw)
-	prefix := strings.ToLower(match[1])
+	prefix, ok := vars.expand(match[1])
+	if !ok {
+		return want, errors.New("name: missing app.id")
+	}
+	prefix = strings.ToLower(prefix)
 	if !valid || !strings.EqualFold(raw, base) || slices.Contains(strings.Split(prefix, "."), "_acme-challenge") {
 		return want, errors.New("name: stay within the supplied domain and outside _acme-challenge")
 	}
@@ -215,7 +260,7 @@ func (m *Manifest) record(d Record, vars bindings) (dnsnames.Want, error) {
 			return want, errors.New("value: an A record must point at a public role's publicIp")
 		}
 	case "CNAME", "SRV", "TXT", "MX":
-		if (d.Type == "MX" || d.Type == "TXT" && mailPolicy(value)) && !m.has("mail") {
+		if (d.Type == "MX" || d.Type == "TXT" && mailPolicy(value) != "") && !m.has("mail") {
 			return want, errors.New("MX and mail policy TXT records require the mail capability")
 		}
 	default:
@@ -230,17 +275,27 @@ func (m *Manifest) record(d Record, vars bindings) (dnsnames.Want, error) {
 
 func (m *Manifest) DNS(f Facts) ([]dnsnames.Want, error) {
 	vars := m.bindings(f)
+	if f.ID != "" {
+		vars["app.id"] = f.ID
+	}
+	spf := map[string]bool{}
 	var wants []dnsnames.Want
 	for i, d := range m.Records {
-		if slices.ContainsFunc(m.Form, func(field Field) bool {
+		if !d.ShowIf.shown(vars) || slices.ContainsFunc(m.Form, func(field Field) bool {
 			ref := "${form." + field.Key + "}"
-			return !field.shown(vars) && (strings.Contains(d.Name, ref) || strings.Contains(d.Value, ref))
+			return !field.ShowIf.shown(vars) && (strings.Contains(d.Name, ref) || strings.Contains(d.Value, ref))
 		}) {
 			continue
 		}
 		want, err := m.record(d, vars)
 		if err != nil {
 			return nil, fmt.Errorf("dns[%d]: %w", i, err)
+		}
+		if want.Type == "TXT" && mailPolicy(want.Values[0]) == "v=spf1" {
+			if spf[want.FQDN] {
+				return nil, fmt.Errorf("dns[%d]: more than one SPF record for %s", i, want.FQDN)
+			}
+			spf[want.FQDN] = true
 		}
 		wants = append(wants, want)
 	}

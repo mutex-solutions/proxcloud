@@ -23,7 +23,7 @@ export function TodoItems({ items, extra }: { items: TodoItem[]; extra?: (item: 
             <Icon className={ready ? "mt-0.5 size-4 text-success-text" : optional ? "mt-0.5 size-4 text-muted-foreground" : "mt-0.5 size-4 text-warning-text"} aria-hidden="true" />
             <div className="grid min-w-0 grid-cols-1 gap-2">
               <div>
-                <p className="font-medium wrap-anywhere">{item.title}{optional && <span className="font-normal text-muted-foreground"> (optional)</span>}</p>
+                <p className="font-medium wrap-anywhere">{item.title}{ready && <span className="sr-only">, done</span>}{optional && <span className="font-normal text-muted-foreground"> (optional)</span>}</p>
                 {item.message && <p className="text-muted-foreground wrap-anywhere">{item.message}</p>}
               </div>
               {item.kind === "dns-token" ? !!item.values?.length && (

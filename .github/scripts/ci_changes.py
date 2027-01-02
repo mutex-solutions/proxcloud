@@ -39,7 +39,7 @@ IMAGES = {
     "controlled-base-prototype": ("deploy/templates/base/Dockerfile.controlled", "deploy/templates", "", None),
 }
 SPA = ("client", "admin")
-JOBS = ("go_test", "go_guest", "installer", "template_images", "base_images", "sso_drill")
+JOBS = ("go_test", "go_guest", "mail_guest", "installer", "template_images", "base_images", "sso_drill")
 EVERYTHING = frozenset(JOBS) | {"filesystem"} | frozenset(IMAGES) | {"spa:" + app for app in SPA}
 
 GO_IMAGES = ("api", "sandbox-proxy", "sandbox-runtime")
@@ -75,14 +75,15 @@ RULES = (
     ("docs", r"docs/releases/|(CHANGELOG|SECURITY)\.md$", ("installer",)),
     # deploy/tests/test_monitoring.py wants an entry for each alert in it.
     ("docs", r"docs/monitoring\.md$", ("installer",)),
-    # A release pull request (it adds docs/releases/vX.Y.Z.md) always runs the real-guest load balancer tests.
-    ("docs", r"docs/releases/", ("go_guest",)),
+    # A release pull request (it adds docs/releases/vX.Y.Z.md) always runs both guest jobs.
+    ("docs", r"docs/releases/", ("go_guest", "mail_guest")),
     # Go. The installer job runs too: its script tests read Go sources (images/tests, release policy).
     ("go", r"(cmd|internal|pkg)/|go\.(mod|sum)$", TESTS + GO_IMAGES),
     ("go", r"cmd/sandbox-import/|internal/sandboximport/|internal/cloud/registry/|go\.(mod|sum)$", ("sandbox-import",)),
     ("go", r"cmd/function-fetch/|internal/functionarchive/|go\.(mod|sum)$", ("function-fetch",)),
     ("go", r"test/", TESTS),
     ("apps", r"apps/", ("go_test", "go_guest", "api", "filesystem")),
+    ("apps", r"apps/mail/|internal/apps/|test/integration/mail_", ("mail_guest",)),
     # deploy/: Go embeds (deploy/embed.go), charts rendered by Go tests, files read by the script tests.
     # The image rows are the COPY sources of each Dockerfile (test_dockerfile_copy_sources_select_their_image
     # fails when a Dockerfile copies a path that does not select its image) and the Dockerfile itself,
@@ -219,7 +220,7 @@ def detect(env, git=None, root=ROOT):
     if event == "merge_group":
         # The queue tests the tree that lands on main: every Go test, whatever the diff selects. Scans and image
         # builds follow the diff, as on the pull request.
-        out.update(go_test="true", go_guest="true", reason=out["reason"] + "; the merge queue runs every Go test")
+        out.update(go_test="true", go_guest="true", mail_guest="true", reason=out["reason"] + "; the merge queue runs every Go test")
     return {**out, "bom_upstream": release_bom(root)}
 
 

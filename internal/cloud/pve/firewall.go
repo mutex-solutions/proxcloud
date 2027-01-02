@@ -59,7 +59,7 @@ type FirewallRule struct {
 
 	// Read only: a rule made in Proxmox may carry it, one made through the API never does.
 	Macro string `json:"macro,omitempty"`
-	// Iface is the network device a rule is limited to. Read only, but for a group rule that a restore puts back.
+	// Iface limits a VM rule to a network device.
 	Iface string `json:"iface,omitempty"`
 	// ICMPType is Proxmox's name of an ICMP type (icmp.go). Read on every rule; written into a group's rule only
 	// (AddFirewallRule).
@@ -363,7 +363,11 @@ func (c *Client) SetVMFirewallOptions(ctx context.Context, node string, vmid int
 
 // AddVMFirewallRule puts a rule on top of the VM's own rules (PVE ignores a position on a create).
 func (c *Client) AddVMFirewallRule(ctx context.Context, node string, vmid int, r FirewallRule) error {
-	return c.post(ctx, vmFirewallPath(node, vmid)+"/rules", ruleForm(r), nil)
+	form := ruleForm(r)
+	if r.Iface != "" {
+		form.Set("iface", r.Iface)
+	}
+	return c.post(ctx, vmFirewallPath(node, vmid)+"/rules", form, nil)
 }
 
 // AddVMGroupRule references a security group from the VM's rules.

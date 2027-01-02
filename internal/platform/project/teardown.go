@@ -801,7 +801,9 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	}
 	// The sealed settings of its apps go with their servers, and before DELETED, after which no pass comes back for them.
 	if h.appInstances != nil && !appsLeft && !pveTeardownFailed && len(networksWait) == 0 {
-		if _, err := h.appInstances.DeleteMany(ctx, pgdoc.M{"projectId": p.ID}); err != nil {
+		if err := h.appForget(ctx, p.ID, nil); err != nil { // it says why in the log
+			appsLeft = true
+		} else if _, err := h.appInstances.DeleteMany(ctx, pgdoc.M{"projectId": p.ID}); err != nil {
 			slog.Error("teardown: app instances", "project", p.ID, "err", err)
 			appsLeft = true
 		}

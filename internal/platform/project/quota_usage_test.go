@@ -63,7 +63,13 @@ func TestQuotaAddressesNameTheirHolder(t *testing.T) {
 			Services: []lbClusterSvc{{UID: "u1", Namespace: "default", Name: "web", VIP: "10.91.0.10"}, {UID: "u2", Namespace: "shop", Name: "api"}},
 			Kept:     []string{"10.91.0.12"}, Releasing: []string{"10.91.0.13"}}}),
 	}
+	app := cloud.CloudResource{ID: "row", ExternalID: "app-a1", ServiceID: "pve", Type: cloud.TypeApp}
+	if err := setAppRow(&app, &appRow{ID: "a1", Name: "Mail", Roles: []appRole{{Name: "mailbox"}, {Name: "gateway"}}}); err != nil {
+		t.Fatal(err)
+	}
+	rows = append(rows, app)
 	allocs := []PublicIP{
+		{IP: "10.91.0.102", NetworkID: "vmbr1", ServerID: appAddressOwner("a1", "gateway"), NIC: publicNIC}, // its server is not built yet
 		{IP: "10.91.0.14", NetworkID: "vmbr1", ServerID: "127", NIC: publicNIC},
 		{IP: "10.91.0.13", NetworkID: "vmbr1", ServerID: LBAddressOwner("k8s"), NIC: publicNIC},
 		{IP: "10.91.0.12", NetworkID: "vmbr1", ServerID: LBAddressOwner("k8s"), NIC: publicNIC},
@@ -82,6 +88,7 @@ func TestQuotaAddressesNameTheirHolder(t *testing.T) {
 		{IP: "10.91.0.14", NetworkID: "vmbr1", Kind: "loadBalancer", Name: "one", ResourceID: "lb-one"},
 		{IP: "10.91.0.100", NetworkID: "vmbr1", Kind: "server", Name: "bastion", ResourceID: "130"},
 		{IP: "10.91.0.101", NetworkID: "vmbr1", Kind: "server", ResourceID: "999"},
+		{IP: "10.91.0.102", NetworkID: "vmbr1", Kind: "app", Name: "Mail", ResourceID: "row"},
 	}
 	got := quotaAddresses(rows, "pve", allocs)
 	if len(got) != len(allocs) {

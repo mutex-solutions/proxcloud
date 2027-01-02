@@ -1,0 +1,66 @@
+schema: 1
+name: vpn-headscale
+version: 1.0.0
+title: Host it yourself (Headscale)
+summary: Run your own VPN and relay on one server to reach selected private networks.
+stability: preview
+needs: [vpn-networks]
+licences:
+  - {name: Headscale, licence: BSD-3-Clause, url: https://github.com/juanfont/headscale}
+  - {name: Headplane, licence: MIT, url: https://github.com/tale/headplane}
+  - {name: Dex, licence: Apache-2.0, url: https://github.com/dexidp/dex}
+  - {name: Caddy, licence: Apache-2.0, url: https://caddyserver.com/}
+  - {name: Tailscale client, licence: BSD-3-Clause, url: https://github.com/tailscale/tailscale}
+  - {name: docker.io, licence: Apache-2.0, url: https://packages.debian.org/trixie/docker.io}
+  - {name: docker-cli, licence: Apache-2.0, url: https://packages.debian.org/trixie/docker-cli}
+  - {name: docker-compose, licence: Apache-2.0, url: https://packages.debian.org/trixie/docker-compose}
+  - {name: iproute2, licence: GPL-2.0-or-later, url: https://packages.debian.org/trixie/iproute2}
+  - {name: nftables, licence: GPL-2.0-or-later, url: https://packages.debian.org/trixie/nftables}
+  - {name: python3, licence: PSF-2.0, url: https://www.python.org/}
+  - {name: python3-bcrypt, licence: Apache-2.0, url: https://packages.debian.org/trixie/python3-bcrypt}
+  - {name: curl, licence: curl, url: https://curl.se/}
+  - {name: openssl, licence: Apache-2.0, url: https://openssl-library.org/}
+  - {name: jq, licence: MIT, url: https://jqlang.org/}
+  - {name: unattended-upgrades, licence: GPL-2.0-or-later, url: https://packages.debian.org/trixie/unattended-upgrades}
+downloads: [deb.debian.org, security.debian.org, auth.docker.io, registry-1.docker.io, production.cloudflare.docker.com, ghcr.io, pkg-containers.githubusercontent.com]
+form:
+  - {key: hostname, type: hostname, label: VPN hostname, required: true, fixed: true}
+  - {key: networks, type: networks, label: Networks people can reach, required: true}
+  - {key: signIn, type: choice, label: Sign-in provider, options: [none, google, microsoft, github, oidc], default: none, required: true, fixed: true}
+  - {key: clientId, type: text, label: Client ID, required: true, pattern: '^[!-~]{1,256}$', showIf: &external {key: signIn, equals: [google, microsoft, github, oidc]}}
+  - {key: clientSecret, type: secret, label: Client secret, for: [server], required: true, pattern: '^[!-~]{1,1000}$', showIf: *external}
+  - {key: tenant, type: text, label: Tenant ID, required: true, pattern: '^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$', showIf: {key: signIn, equals: microsoft}}
+  - {key: issuer, type: url, label: Issuer URL, required: true, showIf: {key: signIn, equals: oidc}}
+  - {key: hostedDomain, type: domain, label: Google hosted domain, showIf: {key: signIn, equals: google}}
+  - {key: githubOrg, type: text, label: GitHub organization, pattern: '^[A-Za-z0-9](-?[A-Za-z0-9]){0,38}$', showIf: {key: signIn, equals: github}}
+  - {key: who, type: choice, label: Who may join, options: [list, domain], default: list, required: true, showIf: *external}
+  - {key: people, type: emails, label: Allowed email addresses, required: true, showIf: {key: who, equals: list}}
+  - {key: mailDomain, type: domain, label: Allowed email domain, required: true, showIf: {key: who, equals: domain}}
+  - {key: adminEmail, type: email, label: Administrator email, required: true}
+  - {key: expiryDays, type: number, label: Sign in again after (days), default: 90, required: true, advanced: true, pattern: '^([1-9][0-9]?|[12][0-9]{2}|3[0-5][0-9]|36[0-5])$'}
+generated:
+  - {key: adminPassword, type: password, for: [server]}
+  - {key: headscaleSecret, type: token, for: [server]}
+  - {key: headplaneSecret, type: token, for: [server]}
+  - {key: cookieSecret, type: key32, for: [server]}
+roles:
+  - name: server
+    image: debian-13
+    size: {vcpu: 2, memoryMiB: 2048, diskGiB: 20}
+    public: true
+    certificate: true
+    timeoutMinutes: 20
+    allow:
+      - {from: any, protocol: tcp, port: 443}
+      - {from: any, protocol: udp, port: 3478}
+      - {from: any, protocol: udp, port: 41641}
+dns:
+  - {name: "${form.hostname}", type: A, value: "${role.server.publicIp}"}
+finish:
+  links:
+    - {label: Dashboard, url: "https://${form.hostname}/admin"}
+    - {label: Connect, url: "https://${form.hostname}/connect"}
+  logins: [{label: Administrator, user: "${form.adminEmail}", password: adminPassword}]
+  notes:
+    - The server runs both the VPN and the router. While it is off, nobody can reach the networks through this VPN.
+    - Deleting the server loses devices and policy. Container security fixes ship with app releases.

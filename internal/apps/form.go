@@ -61,6 +61,28 @@ func text(v any) string {
 	return fmt.Sprint(v)
 }
 
+var networkID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+
+// networkIDs checks the shape only. Who owns the networks is checked where they are used.
+func networkIDs(v any) (any, string) {
+	list, ok := v.([]any)
+	if !ok || len(list) == 0 || len(list) > 16 {
+		return nil, "Choose 1 to 16 networks"
+	}
+	seen := map[string]bool{}
+	for _, item := range list {
+		id, ok := item.(string)
+		if !ok || !networkID.MatchString(id) {
+			return nil, "Choose networks by their ID, not by address range"
+		}
+		if seen[id] {
+			return nil, "Choose each network only once"
+		}
+		seen[id] = true
+	}
+	return slices.Clone(list), ""
+}
+
 func (c *ShowIf) options() []any {
 	if list, ok := c.Equals.([]any); ok {
 		return list
@@ -68,17 +90,36 @@ func (c *ShowIf) options() []any {
 	return []any{c.Equals}
 }
 
-func (f Field) shown(vars bindings) bool {
-	if f.ShowIf == nil {
+func (c *ShowIf) shown(vars bindings) bool {
+	if c == nil {
 		return true
 	}
-	v, ok := vars["form."+f.ShowIf.Key]
-	return ok && slices.ContainsFunc(f.ShowIf.options(), func(option any) bool { return text(option) == v })
+	v, ok := vars["form."+c.Key]
+	return ok && slices.ContainsFunc(c.options(), func(option any) bool { return text(option) == v })
+}
+
+func (c *ShowIf) validate(vars bindings) error {
+	if c == nil {
+		return nil
+	}
+	if _, ok := vars["form."+c.Key]; !ok || len(c.options()) == 0 {
+		return errors.New("showIf needs an earlier public field and an equals value or list")
+	}
+	for _, option := range c.options() {
+		if !scalar(option) || strings.Contains(text(option), "${") {
+			return errors.New("showIf.equals expects literal values")
+		}
+	}
+	return nil
 }
 
 func (f Field) validate(vars bindings) error {
 	switch f.Type {
 	case "text", "secret", "number", "boolean", "choice", "email", "emails", "domain", "hostname", "url", "cidr", "note":
+	case "networks":
+		if f.Key != "networks" || !f.Required || f.Default != nil || f.Pattern != "" || f.ShowIf != nil || f.Advanced || len(f.For) != 0 {
+			return errors.New("the networks field is always required and shown, and takes only a label, help and fixed")
+		}
 	default:
 		return errors.New("unknown field type")
 	}
@@ -106,15 +147,11 @@ func (f Field) validate(vars bindings) error {
 			return errors.New("options must be safe literal values")
 		}
 	}
-	if c := f.ShowIf; c != nil {
-		if _, ok := vars["form."+c.Key]; !ok || len(c.options()) == 0 {
-			return errors.New("showIf needs an earlier public field and an equals value or list")
-		}
-		for _, option := range c.options() {
-			if !scalar(option) || strings.Contains(text(option), "${") {
-				return errors.New("showIf.equals expects literal values")
-			}
-		}
+	if err := f.ShowIf.validate(vars); err != nil {
+		return err
+	}
+	if f.Advanced && f.Required && (f.Default == nil || f.Default == "") {
+		return errors.New("a required advanced field needs a default")
 	}
 	if f.Default != nil && f.Default != "" {
 		s := text(f.Default)
@@ -131,6 +168,9 @@ func (f Field) validate(vars bindings) error {
 }
 
 func (f Field) check(v any) (any, string) {
+	if f.Type == "networks" {
+		return networkIDs(v)
+	}
 	if !scalar(v) {
 		return nil, "Enter a single value"
 	}
@@ -214,7 +254,7 @@ func (m *Manifest) CheckForm(in map[string]any, kept Secrets) (values map[string
 		}
 	}
 	for _, field := range m.Form {
-		if field.Type == "note" || !field.shown(vars) {
+		if field.Type == "note" || !field.ShowIf.shown(vars) {
 			continue
 		}
 		key := field.Key
@@ -248,7 +288,9 @@ func (m *Manifest) CheckForm(in map[string]any, kept Secrets) (values map[string
 			secrets[key] = checked.(string)
 		} else {
 			values[key] = checked
-			vars["form."+key] = text(checked)
+			if field.Type != "networks" {
+				vars["form."+key] = text(checked)
+			}
 		}
 	}
 	return

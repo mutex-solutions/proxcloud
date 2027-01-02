@@ -567,6 +567,7 @@ func (h *Handler) Routes(r chi.Router) {
 		h.routeProviderAttach(r)
 		h.routeMigrations(r)
 		h.routeApps(r)
+		h.routeOutboundMail(r)
 		// Platform setup: the defaults of a new install (setupdefaults.go).
 		h.routeSetup(r)
 		// The managed-services platform (platform.go).

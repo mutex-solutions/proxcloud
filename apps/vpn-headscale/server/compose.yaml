@@ -1,0 +1,91 @@
+name: proxcloud-vpn
+
+x-service: &service
+  restart: unless-stopped
+  # Callback URLs, keys and protocol errors must never enter the guest journal.
+  logging: {driver: none}
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+
+networks:
+  default:
+    ipam:
+      config: [{subnet: 198.18.0.0/24, gateway: 198.18.0.1}]
+
+services:
+  caddy:
+    <<: *service
+    # 2.11.9
+    image: caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    cap_add: [NET_BIND_SERVICE]
+    ports: ["${ROLE_SERVER_PUBLIC_IP:?}:443:443/tcp"]
+    networks:
+      default:
+        ipv4_address: 198.18.0.2
+        aliases: ["${FORM_HOSTNAME:?}"]
+    environment:
+      XDG_DATA_HOME: /var/lib/caddy/data
+      XDG_CONFIG_HOME: /var/lib/caddy/config
+    volumes:
+      - ${VPN_DIR:?}/config/caddy:/etc/caddy:ro
+      - ${VPN_DIR:?}/caddy:/var/lib/caddy
+      - ${VPN_DIR:?}/connect.html:/srv/connect.html:ro
+
+  dex:
+    <<: *service
+    # 2.46.1
+    image: ghcr.io/dexidp/dex@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab
+    entrypoint: [/usr/local/bin/dex, serve, /etc/dex/config.yaml]
+    networks:
+      default: {ipv4_address: 198.18.0.3}
+    volumes:
+      - ${VPN_DIR:?}/config/dex:/etc/dex:ro
+      - ${VPN_DIR:?}/dex:/var/dex
+
+  headscale:
+    <<: *service
+    # 0.29.9
+    image: headscale/headscale@sha256:283bc78297214ae91da36c90ac0ee71c81a98afc2d47e0f4bd1eecde049ae1c8
+    command: [serve]
+    tmpfs: [/var/run/headscale]
+    ports: ["${ROLE_SERVER_PUBLIC_IP:?}:3478:3478/udp"]
+    networks:
+      default: {ipv4_address: 198.18.0.4}
+    volumes:
+      - ${VPN_DIR:?}/config/headscale:/etc/headscale:ro
+      - ${VPN_DIR:?}/headscale:/var/lib/headscale
+
+  headplane:
+    <<: *service
+    # 0.8.3
+    image: ghcr.io/tale/headplane@sha256:47ce50f6e8fe91431166083a0f0b57310a111d0a76472b4a7ecb8a662fb0e6d6
+    networks:
+      default: {ipv4_address: 198.18.0.5}
+    volumes:
+      - ${VPN_DIR:?}/config/headplane:/etc/headplane:ro
+      - ${VPN_DIR:?}/headplane:/var/lib/headplane
+
+  router:
+    <<: *service
+    # 1.106.6. Install the filter before the TUN exists, including on reboot.
+    image: tailscale/tailscale@sha256:b6f00ab1c0a8423591e587847c58ac21f64c043fc644a161a7f85791dbd94f45
+    cap_add: [NET_ADMIN, NET_RAW]
+    devices: [/dev/net/tun:/dev/net/tun]
+    sysctls: {net.ipv4.ip_forward: "1"}
+    entrypoint: [/bin/sh, -ec]
+    command:
+      - |
+        iptables-nft-restore < /etc/router/filter
+        ip6tables-nft -P FORWARD DROP
+        ip6tables-nft -A INPUT -i tailscale0 -j DROP
+        iptables-nft -t nat -A POSTROUTING -s 100.64.0.0/10 -o eth0 -j MASQUERADE
+        # The private hostname points at Caddy, not STUN. Advertise the published UDP endpoint.
+        ip addr add "${ROLE_SERVER_PUBLIC_IP:?}/32" dev eth0
+        exec tailscaled --no-logs-no-support --tun=tailscale0 --port=41641 --statedir=/var/lib/tailscale
+    ports: ["${ROLE_SERVER_PUBLIC_IP:?}:41641:41641/udp"]
+    networks:
+      default: {ipv4_address: 198.18.0.6}
+    volumes:
+      - ${VPN_DIR:?}/config/router:/etc/router:ro
+      - ${VPN_DIR:?}/router:/var/lib/tailscale
+      - /run/proxcloud-app/enroll:/run/enroll:ro

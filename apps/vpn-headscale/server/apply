@@ -1,0 +1,132 @@
+#!/bin/sh
+set -eu
+umask 077
+# Only fixed stages reach the app log, even if a provider prints a callback URL.
+exec 3>&1 >/dev/null 2>&1
+stage='reading VPN settings'
+trap 'printf "Failed while %s.\n" "$stage" >&3' EXIT
+cd "$(dirname "$0")"
+# Keep the dashboard key timer out of install, settings and certificate work.
+exec 9>>/run/proxcloud-app/vpn-maintenance.lock
+flock -w 10 9
+set -a
+# shellcheck disable=SC1091
+. /etc/proxcloud-app/env
+set +a
+export VPN_DIR=/var/lib/proxcloud-vpn
+
+# The bundle gives supporting files mode 0600. Only run the shipped helpers.
+test -s vpn-maintain
+chmod 700 vpn-maintain
+if [ "$APP_REASON" = certificate ]; then
+    stage='delivering the VPN certificate'
+    ./vpn-maintain tls
+    trap - EXIT
+    exit 0
+fi
+stage='checking the VPN software and data version'
+test -s vpn-auth && test -s vpn-policy || exit 1
+chmod 700 vpn-auth vpn-policy
+./vpn-maintain version
+
+stage='installing Debian packages'
+# Avoid Docker allocating part of a project network before the first start.
+mkdir -p /etc/docker
+if [ ! -e /etc/docker/daemon.json ]; then
+    printf '%s\n' '{"bip":"198.19.0.1/24"}' > /etc/docker/daemon.json.new
+    mv /etc/docker/daemon.json.new /etc/docker/daemon.json
+fi
+export DEBIAN_FRONTEND=noninteractive
+set -- docker.io docker-cli docker-compose iproute2 nftables python3 python3-bcrypt jq curl openssl unattended-upgrades
+for package do
+    if [ "$(dpkg-query -W -f='${Status}' "$package")" != 'install ok installed' ]; then
+        n=0
+        until apt-get update; do
+            n=$((n+1))
+            [ "$n" -lt 30 ] || exit 1
+            sleep 10
+        done
+        apt-get -o DPkg::Lock::Timeout=600 install -y "$@"
+        break
+    fi
+done
+jq -e '.bip == "198.19.0.1/24"' /etc/docker/daemon.json
+printf '%s\n' 'APT::Periodic::Update-Package-Lists "1";' 'APT::Periodic::Unattended-Upgrade "1";' > /etc/apt/apt.conf.d/52proxcloud-vpn
+systemctl enable --now apt-daily.timer apt-daily-upgrade.timer docker
+
+stage='setting the private routes'
+# Tear down the forwarding namespace, including established flows, before
+# changing either the routes or the allowed users. Never remove its state.
+docker compose stop router
+for service in headscale headplane caddy dex router; do
+    install -d -m 700 "$VPN_DIR/$service" "$VPN_DIR/config/$service"
+done
+chmod 700 "$VPN_DIR" "$VPN_DIR/config"
+install -d -m 700 /run/proxcloud-app/enroll
+# A systemd upgrade can restart networkd without restarting Docker. Keep the
+# routes installed by the router, including on networkd-managed private NICs.
+networkd=/etc/systemd/networkd.conf.d/proxcloud-vpn.conf
+if [ ! -e "$networkd" ]; then
+    printf '[Network]\nManageForeignRoutes=no\n' | install -D -m 644 /dev/stdin "$networkd.new"
+    mv "$networkd.new" "$networkd"
+    systemctl try-restart systemd-networkd.service
+fi
+python3 router configure
+mkdir -p /etc/systemd/system/docker.service.d
+cat > /etc/systemd/system/docker.service.d/proxcloud-vpn.conf <<'EOF'
+[Service]
+ExecStartPre=/usr/bin/python3 /opt/proxcloud-app/current/server/vpn-maintain check-version
+ExecStartPre=/usr/bin/python3 /opt/proxcloud-app/current/server/router routes
+EOF
+systemctl daemon-reload
+
+stage='configuring the VPN and sign-in provider'
+# vpn-auth adds the OIDC section to this base in /etc/headscale/config.yaml.
+jq -n --arg url "https://$FORM_HOSTNAME" '{
+    server_url: $url, listen_addr: "0.0.0.0:8080",
+    noise: {private_key_path: "/var/lib/headscale/noise.key"},
+    database: {type: "sqlite", sqlite: {path: "/var/lib/headscale/db.sqlite"}},
+    prefixes: {v4: "100.64.0.0/10"}, policy: {mode: "database"},
+    dns: {magic_dns: false, override_local_dns: false},
+    derp: {urls: [], auto_update_enabled: false, server: {
+        enabled: true, region_id: 999, region_code: "local", region_name: "Local",
+        stun_listen_addr: "0.0.0.0:3478", private_key_path: "/var/lib/headscale/derp.key",
+        automatically_add_embedded_derp_region: true}}
+}' > "$VPN_DIR/config/headscale/base.json"
+sed "s/@HOST@/$FORM_HOSTNAME/g" connect.html > "$VPN_DIR/connect.html"
+./vpn-auth config
+chown 1001:1001 "$VPN_DIR/dex" "$VPN_DIR/config/dex" "$VPN_DIR/config/dex/config.yaml"
+
+wait_for() {
+    n=0
+    until "$@"; do
+        n=$((n+1))
+        [ "$n" -lt 30 ] || exit 1
+        sleep 1
+    done
+}
+
+stage='starting TLS and sign-in'
+# Start Caddy with the public dashboard closed. Discovery uses its private alias.
+./vpn-maintain tls
+docker compose up -d --force-recreate dex
+wait_for curl -fsS --max-time 3 --noproxy '*' --resolve "$FORM_HOSTNAME:443:198.18.0.2" "https://$FORM_HOSTNAME/dex/.well-known/openid-configuration"
+stage='starting Headscale'
+docker compose up -d --force-recreate headscale
+wait_for docker compose exec -T headscale /ko-app/headscale health
+stage='revoking removed users and checking access rules'
+./vpn-auth revoke
+./vpn-policy seed
+stage='checking the local dashboard owner'
+./vpn-maintain key
+docker compose up -d --force-recreate headplane
+./vpn-auth owner
+./vpn-maintain open
+
+stage='joining the VPN router and checking advertised routes'
+docker compose up -d router
+python3 router join
+./vpn-policy approve
+python3 router health
+trap - EXIT
+printf '%s\n' 'VPN services and private routes configured.' >&3

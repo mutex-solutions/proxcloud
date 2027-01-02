@@ -1,0 +1,298 @@
+#!/bin/bash
+# The guest agent starts both scripts with /bin/sh.
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
+set -euo pipefail
+. /etc/proxcloud-app/env
+role=/opt/proxcloud-app/current/gateway
+marker='# Managed by the ProxCloud mail gateway'
+
+# Write changes atomically, except for the network files that Docker bind
+# mounts into the container guest.
+write_file() {
+    local path=$1 mode=$2 tmp
+    shift 2
+    tmp=$(mktemp "${path%/*}/.mail-gateway.XXXXXX")
+    if ! ( cat "$@" > "$tmp" && chmod "$mode" "$tmp" &&
+        if [ ! -L "$path" ] && cmp -s "$tmp" "$path"; then
+            [ "$(stat -c %a "$path")" = "$mode" ] || chmod "$mode" "$path"
+        elif [[ "$path" =~ ^/etc/(hostname|hosts|resolv\.conf)$ ]] && mountpoint -q "$path"; then
+            cp -- "$tmp" "$path"
+        else
+            mv -T -- "$tmp" "$path"
+        fi ); then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    rm -f -- "$tmp"
+}
+
+owned_file() {
+    local path=$1 mode=${2:-644}
+    if [ -L "$path" ] || { [ -e "$path" ] && ! grep -Fxq "$marker" "$path"; }; then
+        printf 'Mail gateway will not replace unmanaged file: %s\n' "$path" >&2
+        exit 1
+    fi
+    { printf '%s\n' "$marker"; cat; } | write_file "$path" "$mode"
+}
+
+certificate() {
+    # Postfix reads both PEMs from this file. Never stage either in a public directory.
+    test -s /etc/proxcloud-app/tls/fullchain.pem
+    test -s /etc/proxcloud-app/tls/privkey.pem
+    write_file /etc/pmg/pmg-tls.pem 600 /etc/proxcloud-app/tls/{fullchain,privkey}.pem
+    postfix reload
+}
+if [ "$APP_REASON" = certificate ]; then
+    certificate
+    exit
+fi
+
+short=${FORM_MXHOST%%.*}
+suffix=${FORM_MXHOST#*.}
+mailbox=$ROLE_MAILBOX_PRIVATE_IP
+private=$ROLE_GATEWAY_PRIVATE_IP
+# Values go into templates, shell here-documents and a SpamAssassin regex.
+label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+octet='(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
+if ! [[ "$FORM_MXHOST" =~ ^$label(\.$label)+$ && "$FORM_DOMAIN" =~ ^$label(\.$label)+$ &&
+    ${#FORM_MXHOST} -le 253 && ${#FORM_DOMAIN} -le 253 ]]; then
+    printf '%s\n' 'Invalid mail gateway host or domain.' >&2
+    exit 1
+fi
+if ! [[ "$mailbox" =~ ^$octet(\.$octet){3}$ && "$private" =~ ^$octet(\.$octet){3}$ && "$mailbox" != "$private" ]]; then
+    printf '%s\n' 'The mail gateway and mailbox need distinct private IPv4 addresses.' >&2
+    exit 1
+fi
+
+# The image gets manage_etc_hosts=true from its cloud-init seed on every boot.
+# Keep the entry in the Debian template too, not just in its rendered output.
+set_hosts() {
+    awk -v entry="$private $FORM_MXHOST $short $marker" -v marker="$marker" '
+        NR == 1 && /^## template:/ { print; next }
+        !inserted++ { print entry }
+        !index($0, marker)
+        END { if (!inserted) print entry }
+    ' "$1" | write_file "$1" 644
+}
+if [ -d /etc/cloud/cloud.cfg.d ]; then
+    owned_file /etc/cloud/cloud.cfg.d/99-proxcloud-mail-gateway.cfg <<'EOF'
+preserve_hostname: true
+EOF
+fi
+if [ -f /etc/cloud/templates/hosts.debian.tmpl ]; then
+    set_hosts /etc/cloud/templates/hosts.debian.tmpl
+fi
+printf '%s\n' "$short" | write_file /etc/hostname 644
+hostname "$short"
+set_hosts /etc/hosts
+
+export DEBIAN_FRONTEND=noninteractive
+apt_update() {
+    # The dpkg timeout does not cover the package list lock held by apt-daily.
+    local n=0
+    until apt-get -o APT::Update::Error-Mode=any update; do
+        n=$((n + 1))
+        [ "$n" -lt 30 ] || return 1
+        sleep 10
+    done
+}
+apt_install() { apt-get -o DPkg::Lock::Timeout=600 install -y "$@"; }
+installed() { [ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null)" = 'install ok installed' ]; }
+
+# These source names and the enterprise stanza belong to the PMG package.
+# Change only its Enabled field, not any other source or APT preferences.
+enterprise=/etc/apt/sources.list.d/pmg-enterprise.sources
+free=/etc/apt/sources.list.d/proxcloud-mail-gateway.sources
+repo_enable() {
+    local path=$1 flag=$2
+    [ -e "$path" ] || return 0
+    test ! -L "$path"
+    if [ "$path" = "$enterprise" ]; then
+        grep -Fxq 'URIs: https://enterprise.proxmox.com/debian/pmg' "$path"
+        grep -Fxq 'Components: pmg-enterprise' "$path"
+        [ "$(grep -ic '^Types:' "$path")" = 1 ]
+    else
+        grep -Fxq "$marker" "$path"
+    fi
+    { grep -vi '^Enabled:' "$path" || [ "$?" -eq 1 ]; printf 'Enabled: %s\n' "$flag"; } | write_file "$path" 644
+}
+subscription() {
+    if ! perl "$role/subscription.pl" >/dev/null 2>&1; then
+        printf '%s\n' 'Proxmox Mail Gateway did not accept the subscription key.' >&2
+        exit 1
+    fi
+    if [ -s /etc/proxcloud-app/secrets/subscriptionKey ]; then
+        repo_enable "$enterprise" yes
+        repo_enable "$free" no
+    else
+        repo_enable "$enterprise" no
+        repo_enable "$free" yes
+    fi
+}
+
+package=proxmox-mailgateway-container
+if installed "$package"; then
+    subscription
+fi
+for dependency in unbound nftables unattended-upgrades curl; do
+    if ! installed "$dependency"; then
+        apt_update
+        apt_install unbound nftables unattended-upgrades curl
+        break
+    fi
+done
+# Keep any split DNS configuration. The image's systemd-resolved stub/link
+# would otherwise take its search domain from cloud-init's network seed.
+systemctl enable --now unbound.service
+printf 'search %s\nnameserver 127.0.0.1\n' "$suffix" | write_file /etc/resolv.conf 644
+
+# PMG grants SMTP relay to the local subnet by default. Enforce the peer
+# boundary before PMG starts and independently of the site's firewall.
+owned_file /etc/proxcloud-mail-gateway.nft <<EOF
+add table inet proxcloud_mail_gateway
+flush table inet proxcloud_mail_gateway
+table inet proxcloud_mail_gateway {
+    chain input {
+        type filter hook input priority filter; policy accept;
+        ip saddr $mailbox tcp dport 26 accept
+        tcp dport { 26, 8006 } drop
+    }
+}
+EOF
+owned_file /etc/systemd/system/proxcloud-mail-gateway.service <<'EOF'
+[Unit]
+Description=Mail gateway SMTP and management port restrictions
+DefaultDependencies=no
+After=local-fs.target nftables.service
+Wants=network-pre.target
+Before=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/proxcloud-mail-gateway.nft
+ExecReload=/usr/sbin/nft -f /etc/proxcloud-mail-gateway.nft
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable proxcloud-mail-gateway.service
+systemctl reload-or-restart proxcloud-mail-gateway.service
+
+if ! installed "$package"; then
+    # Bootstrap from the public repository, then enable enterprise only after
+    # PMG has accepted the key. The keyring has its own path, not dpkg's.
+    keyring=/usr/share/keyrings/proxcloud-mail-gateway.gpg
+    key=$(mktemp)
+    trap 'rm -f -- "$key"' EXIT
+    curl --fail --silent --show-error --location --retry 3 --max-time 60 \
+        https://enterprise.proxmox.com/debian/proxmox-archive-keyring-trixie.gpg -o "$key"
+    printf '%s  %s\n' 136673be77aba35dcce385b28737689ad64fd785a797e57897589aed08db6e45 "$key" | sha256sum --check --status
+    write_file "$keyring" 644 < "$key"
+    owned_file "$free" <<EOF
+Types: deb
+URIs: http://download.proxmox.com/debian/pmg
+Suites: trixie
+Components: pmg-no-subscription
+Signed-By: $keyring
+EOF
+    # On a retry dpkg may already have unpacked its default repository.
+    repo_enable "$enterprise" no
+    apt_update
+    apt_install "$package"
+    repo_enable "$enterprise" no
+    subscription
+elif [ "$APP_REASON" = update ]; then
+    apt_update
+    # The metapackage's version can stay unchanged across PMG API updates.
+    apt-get -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confold \
+        --no-remove --with-new-pkgs -y upgrade
+    subscription
+fi
+
+install -d -m 755 /etc/pmg/templates
+# Start from the currently installed template. Retain 550 for a confirmed
+# unknown mailbox, but not for a lookup that could not reach the mailbox.
+{ sed "s/^mynetworks = .*/mynetworks = 127.0.0.0\/8, [::1]\/128, $mailbox\/32/" /var/lib/pmg/templates/main.cf.in;
+  printf '\n%s\n' 'address_verify_positive_refresh_time = 30m' 'address_verify_positive_expire_time = 1h' \
+      'address_verify_negative_refresh_time = 1m' 'address_verify_negative_expire_time = 5m' \
+      'unverified_recipient_defer_code = 450'; } | owned_file /etc/pmg/templates/main.cf.in
+
+# PMG reloads Postfix when mail settings change. Repair its rendered config
+# and start it first if an earlier boot or run left it down.
+if ! systemctl is-active --quiet postfix.service; then
+    pmgconfig sync
+    systemctl reset-failed postfix.service || :
+    systemctl start postfix.service
+fi
+python3 "$role/configure.py" "$FORM_DOMAIN" "$mailbox" "${FORM_ACCEPT:-}"
+
+domain_re=${FORM_DOMAIN//./\\.}
+mailbox_re=${mailbox//./\\.}
+spam_dir=/etc/mail/spamassassin
+owned_file "$spam_dir/proxcloud-mail-from.pm" < "$role/mail-from.pm"
+# PMG ships an empty custom.cf for local policy. Preserve unrelated rules.
+custom=$spam_dir/custom.cf
+{
+    if [ -e "$custom" ]; then
+        awk -v start="$marker" '
+            $0 == start { managed=1; next }
+            $0 == "# End ProxCloud mail gateway" { managed=0; next }
+            !managed
+            END { if (managed) exit 1 }
+        ' "$custom" || exit 1
+    fi
+    cat <<EOF
+$marker
+loadplugin ProxCloud::MailFrom $spam_dir/proxcloud-mail-from.pm
+clear_trusted_networks
+clear_internal_networks
+trusted_networks $mailbox/32
+internal_networks $mailbox/32
+# Never take a sender-supplied Received-SPF header as proof.
+ignore_received_spf_header 1
+header __PC_FROM_US From:addr =~ /\@$domain_re\$/im
+header __PC_ENV_US EnvelopeFrom:addr =~ /[\@.]$domain_re\$/i
+header __PC_AMBIGUOUS eval:proxcloud_ambiguous_from()
+header __PC_LIST exists:List-Id
+# A submission from the mailbox server need not prove itself via public DNS.
+header __PC_MAILBOX X-Spam-Relays-Trusted =~ /^\[ ip=$mailbox_re /
+meta PC_AMBIGUOUS_FROM __PC_FROM_US && __PC_AMBIGUOUS
+score PC_AMBIGUOUS_FROM 100
+meta __PC_UNPROVEN __PC_FROM_US && !__PC_MAILBOX && !DKIM_VALID_AU && !(SPF_PASS && __PC_ENV_US)
+meta PC_NOT_US __PC_UNPROVEN && !__PC_LIST && !T_SPF_TEMPERROR
+score PC_NOT_US 100
+meta PC_SUSPECT __PC_UNPROVEN && (__PC_LIST || T_SPF_TEMPERROR)
+score PC_SUSPECT 5
+# End ProxCloud mail gateway
+EOF
+} | write_file "$custom" 644
+pmgconfig sync --restart 1
+systemctl reload-or-restart pmg-smtp-filter.service
+certificate
+
+# freshclam updates continuously; PMG's daily timer updates SpamAssassin rules.
+# Never pull packages from either Proxmox repository in a Debian security run.
+owned_file /etc/apt/apt.conf.d/99-proxcloud-mail-gateway <<'EOF'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+#clear Unattended-Upgrade::Allowed-Origins;
+#clear Unattended-Upgrade::Origins-Pattern;
+Unattended-Upgrade::Origins-Pattern { "origin=Debian,label=Debian-Security,codename=${distro_codename}-security"; };
+EOF
+systemctl enable --now pmg-daily.timer clamav-freshclam.service apt-daily.timer apt-daily-upgrade.timer
+# The daemon and its socket both need the main and daily databases.
+for ((n = 0; ; n++)); do
+    if compgen -G '/var/lib/clamav/main.c[lv]d' >/dev/null &&
+       compgen -G '/var/lib/clamav/daily.c[lv]d' >/dev/null; then
+        break
+    fi
+    if ((n == 120)); then
+        printf '%s\n' 'Timed out waiting for the ClamAV main and daily signature databases.' >&2
+        exit 1
+    fi
+    sleep 5
+done
+systemctl start clamav-daemon.service
+clamdscan --ping 10:1 >/dev/null

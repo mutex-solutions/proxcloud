@@ -36,7 +36,7 @@ func ask(ctx context.Context, resolver, name, typ string) (found []string, last 
 	if err != nil {
 		return nil, "", err
 	}
-	at := name + "."
+	at, asked := name+".", name+"."
 	for range maxAliases {
 		next := ""
 		for _, a := range answers {
@@ -52,6 +52,15 @@ func ask(ctx context.Context, resolver, name, typ string) (found []string, last 
 			}
 		}
 		if len(found) > 0 || next == "" {
+			if typ == "A" && len(found) == 0 && at != asked {
+				// Some resolvers return the alias without its terminal A records.
+				asked = at
+				answers, err = powerdns.Query(ctx, resolver, asked, questions[typ])
+				if err != nil {
+					return nil, "", err
+				}
+				continue
+			}
 			return found, strings.TrimSuffix(at, "."), nil
 		}
 		if !hostName.MatchString(next) {
@@ -184,6 +193,42 @@ type Hosted struct {
 }
 
 var errNoAnswer = errors.New("no DNS resolver answers")
+
+// Resolve returns distinct values from every resolver that answers. A negative
+// answer counts; a timeout, refusal or malformed response does not.
+func Resolve(ctx context.Context, resolvers []string, name, typ string) ([]string, error) {
+	name, err := cleanName(name)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := questions[typ]; !ok {
+		return nil, errors.New("unsupported DNS question type")
+	}
+	type answer struct {
+		values []string
+		err    error
+	}
+	answers := make(chan answer, len(resolvers))
+	for _, resolver := range resolvers {
+		go func() {
+			values, _, err := ask(ctx, resolver, name, typ)
+			answers <- answer{values, err}
+		}()
+	}
+	var values []string
+	answered := false
+	for range resolvers {
+		if a := <-answers; a.err == nil {
+			answered = true
+			values = append(values, a.values...)
+		}
+	}
+	if !answered {
+		return nil, errNoAnswer
+	}
+	slices.Sort(values)
+	return slices.Compact(values), nil
+}
 
 // maxLabels is how deep a name may lie below the domain that holds it.
 const maxLabels = 10

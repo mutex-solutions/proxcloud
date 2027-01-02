@@ -66,6 +66,16 @@ class GateWiringTests(unittest.TestCase):
                 self.assertEqual([step["run"] for step in runs], ["python3 .github/scripts/ci_changes.py gate"])
                 self.assertEqual(runs[0]["env"], {"NEEDS": "${{ toJSON(needs) }}"})
 
+    def test_mail_guest_must_pass_when_its_inputs_change(self):
+        jobs = workflow("test.yml")["jobs"]
+        self.assertIn("mail-guest", needs_of(jobs["test-gate"]))
+        self.assertEqual(jobs["changes"]["outputs"]["mail_guest"], "${{ steps.classify.outputs.mail_guest }}")
+        for path, selected in (("apps/mail/mailbox/apply", True), ("web/client/src/main.tsx", False)):
+            changes = {"result": "success", "outputs": ci.classify([path])}
+            for result in ("success", "failure", "cancelled", "skipped"):
+                ok, _ = ci.gate({"changes": changes, "mail-guest": {"result": result}})
+                self.assertEqual(ok, result == "success" or (result == "skipped" and not selected), (path, result))
+
     def test_a_lint_warning_in_a_console_fails_its_job(self):
         steps = [step.get("run") for step in workflow("test.yml")["jobs"]["spa-smoke"]["steps"]]
         self.assertIn("npm run lint", steps)

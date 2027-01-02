@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Connect to the VPN</title>
+<style>
+  body { font: 1rem/1.6 system-ui,sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem; }
+  code { overflow-wrap: anywhere; } button { font: inherit; }
+</style>
+<main>
+  <h1>Connect to the VPN</h1>
+  <p>Install the <a href="https://tailscale.com/download">Tailscale client</a>. Use this address instead of the default login server:</p>
+  <p><code id="server">https://@HOST@</code> <button type="button" onclick="navigator.clipboard.writeText(document.getElementById('server').textContent).then(() => this.textContent = 'Copied')">Copy address</button></p>
+  <h2>Windows</h2>
+  <p>Open PowerShell and run <code>tailscale up --login-server=https://@HOST@</code>.</p>
+  <h2>macOS</h2>
+  <p>Open the Tailscale menu, hold Option, then choose <strong>Accounts / Add Account</strong> and enter the server address.</p>
+  <h2>Linux</h2>
+  <p>Accept subnet routes to reach private networks:</p>
+  <p><code>sudo tailscale up --login-server=https://@HOST@ --accept-routes</code></p>
+  <h2>iOS and Android</h2>
+  <p>On the sign-in screen, choose the option to use a custom server and paste the address.</p>
+  <p>Follow the sign-in prompts. If you need an invitation, contact your VPN administrator privately.</p>
+  <small>ProxCloud is not affiliated with Tailscale Inc.</small>
+</main>
+</html>

@@ -29,12 +29,16 @@ SHARDS = WORKFLOW["jobs"]["go-guest"]["strategy"]["matrix"]["include"]
 
 
 def guest_files():
-    """Every Go file whose build constraint names the tag `guest`."""
+    """Guest tests for go-guest. mail-guest runs the tests with the extra mail tag."""
     found = []
     for path in sorted(ROOT.glob("**/*.go")):
         if "node_modules" in path.relative_to(ROOT).parts:
             continue
         build = re.search(r"(?m)^//go:build (.+)$", path.read_text(encoding="utf-8", errors="replace"))
+        if (build and build.group(1) == "integration && guest && mail"
+                and path.relative_to(ROOT).match("test/integration/mail_*_test.go")
+                and all(name.startswith("TestMail") for name in tests_in(path))):
+            continue
         if build and re.search(r"\bguest\b", build.group(1)):
             found.append(path)
     return found
@@ -67,6 +71,17 @@ class GuestShardTests(unittest.TestCase):
             self.assertRegex(path.read_text(encoding="utf-8"), r"(?m)^//go:build integration && guest$", rel)
             for name in tests_in(path):
                 self.assertTrue(name.startswith(("TestLB", "TestApp")), f"{rel}: {name} has the guest tag and no shard runs it")
+
+    def test_mail_guest_runs_every_mail_fixture_once(self):
+        job = WORKFLOW["jobs"]["mail-guest"]
+        names = [name for path in (ROOT / "test/integration").glob("mail_*_test.go")
+                 if path.read_text().startswith("//go:build integration && guest && mail\n") for name in tests_in(path)]
+        self.assertIn("TestMailTogether", names)
+        self.assertCountEqual(names, [name for leg in job["strategy"]["matrix"]["include"] for name in leg["expect"].split()])
+        step = job["steps"][-1]
+        self.assertEqual(step["env"]["EXPECT"], "${{ matrix.expect }}")
+        for part in ("-tags=integration,guest,mail", '-run "^(${EXPECT// /|})$"', '--expect "$EXPECT"'):
+            self.assertIn(part, step["run"])
 
     def test_every_guest_test_is_in_exactly_one_shard_and_on_its_list(self):
         guests = {name for path in guest_files() for name in tests_in(path)}
@@ -239,7 +254,7 @@ class DownloadTests(unittest.TestCase):
                 want += ["docker pull -q postgres:17-alpine", "docker pull -q testcontainers/ryuk:"]
             for command in want:
                 self.assertIn(retry + command, "\n".join(runs[:first]), f"job {name}")
-        self.assertEqual(jobs, 7)
+        self.assertEqual(jobs, 8)
 
     def test_the_pulled_postgresql_is_the_one_the_tests_start(self):
         images = {image for path in ROOT.glob("**/*_test.go") if "node_modules" not in path.parts

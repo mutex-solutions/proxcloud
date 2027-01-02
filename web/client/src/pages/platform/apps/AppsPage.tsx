@@ -11,7 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { timeAgo } from "@/lib/format"
 import { useLocations, useProjectId } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
-import { MANAGE, appOf, useAppOffers, useAppRight, useAppRows } from "./apps"
+import { MANAGE, VPN, VPN_LABELS, appOf, isVpn, useAppOffers, useAppRight, useAppRows, vpnOffers } from "./apps"
 import { AppIcon, WhyNot } from "./AppParts"
 
 export default function AppsPage() {
@@ -21,6 +21,9 @@ export default function AppsPage() {
   const rows = useAppRows(pid, true)
   const places = useLocations(pid).data
   const canManage = useAppRight(pid, "manage")
+  const orderedVpn = vpnOffers(offers.data?.apps ?? [])
+  const hasVpn = orderedVpn.length > 0 || rows.data?.some((r) => isVpn(appOf(r).app))
+  const ordinary = (offers.data?.apps ?? []).filter((o) => !orderedVpn.includes(o))
   const columns = useMemo<ColumnDef<CloudResource, any>[]>(() => [
     {
       id: "name", accessorFn: (r) => appOf(r).name, header: sortableHeader("Name"),
@@ -46,11 +49,26 @@ export default function AppsPage() {
             onRowClick={(r) => navigate(`/p/${pid}/apps/${r.id}`)} />
         )}
       </section>
-      {!!offers.data?.apps.length && (
+      {(hasVpn || ordinary.length > 0) && (
         <section aria-labelledby="apps-offered">
           <h2 id="apps-offered" className="mb-3 text-base font-semibold">Install an app</h2>
           <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {offers.data.apps.map((o) => (
+            {hasVpn && <li>
+              <Card className="h-full gap-4">
+                <CardHeader><CardTitle><h3>VPN</h3></CardTitle><Badge variant="outline">Preview</Badge></CardHeader>
+                <CardContent className="grid gap-3 text-sm">
+                  <p className="text-muted-foreground">Reach selected project networks from outside this cloud.</p>
+                  {VPN.map((name) => {
+                    const offer = orderedVpn.find((o) => o.name === name)
+                    return <div key={name}><p>{VPN_LABELS[name]}</p>{offer ? <WhyNot offer={offer} places={places} />
+                      : <p className="text-muted-foreground">Not enabled by your operator.</p>}</div>
+                  })}
+                  {canManage && orderedVpn.some((o) => o.locations.some((l) => l.ready)) &&
+                    <Button asChild size="sm" className="w-fit"><Link to={`/p/${pid}/apps/new/vpn`} aria-label="Install VPN">Install</Link></Button>}
+                </CardContent>
+              </Card>
+            </li>}
+            {ordinary.map((o) => (
               <li key={o.name}>
                 <Card className="h-full gap-4">
                   <CardHeader className="grid-cols-[auto_minmax(0,1fr)] items-center">

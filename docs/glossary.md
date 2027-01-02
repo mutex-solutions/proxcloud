@@ -96,6 +96,10 @@ the organization's billing profile.
   and scripts. It is not a member's permission set.
 - **App bundle** — the manifest and files of one version of an app, packed
   together and identified by the SHA-256 digest of that archive.
+- **Mail gateway** — the server named in a domain's MX record. It filters
+  incoming mail before forwarding it to the mailbox server.
+- **Relay** — a server that accepts outgoing mail from the mailbox server and
+  delivers it on the sender's behalf instead of the site sending it directly.
 - **Sandbox** (`SANDBOX`) — a short-lived gVisor container on the platform's own
   sandbox cluster, created per project through the sandbox provider, billed per
   minute while running. See [managed-sandbox.md](managed-sandbox.md).

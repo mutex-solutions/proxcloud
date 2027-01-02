@@ -223,6 +223,18 @@ type pveServerPlan struct {
 	Credential       string `json:"credential,omitempty"`
 }
 
+type serverNodeKey struct{}
+
+// Only a placement conflict warrants trying the group on another node, not
+// other 409s such as a quota refusal.
+var errServerNode = errors.New("server cannot be placed on the requested node")
+
+// withServerNode keeps a server on the same simple-zone bridge as its peers.
+// Only the platform chooses a node, never the server request.
+func withServerNode(ctx context.Context, node string) context.Context {
+	return context.WithValue(ctx, serverNodeKey{}, node)
+}
+
 // pvePlanServer checks a server create, places it and holds its quota: everything before the clone, a few reads of
 // the cluster. release gives the hold back (once the rows are written, or the create failed); it is held only when err
 // is nil.
@@ -436,12 +448,26 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	if herr != nil {
 		return nil, nil, nil, herr
 	}
-	if ap != nil && ap.node != "" {
-		if pl.allowed == nil || pl.allowed[ap.node] {
-			pl.allowed = map[string]bool{ap.node: true}
-		} else {
-			return nil, nil, nil, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("Image %q cannot be created on node %s, where this appliance must run: its network is a simple zone, whose traffic stays on one node", tpl.Name, ap.node))
+	pin, _ := ctx.Value(serverNodeKey{}).(string)
+	kind := "server"
+	if ap != nil {
+		pin, kind = ap.node, "appliance"
+	}
+	placementConflict := func(msg string) error {
+		if pin != "" {
+			msg += fmt.Sprintf(" on node %s, where this %s must run: its network is a simple zone, whose traffic stays on one node", pin, kind)
 		}
+		he := httpx.NewError(http.StatusConflict, http.StatusConflict, msg)
+		if ap == nil && pin != "" {
+			return errors.Join(he, errServerNode)
+		}
+		return he
+	}
+	if pin != "" {
+		if pl.allowed != nil && !pl.allowed[pin] {
+			return nil, nil, nil, placementConflict(fmt.Sprintf("Image %q cannot be created", tpl.Name))
+		}
+		pl.allowed = map[string]bool{pin: true}
 	}
 	// Scheduler: capacity-ranked node pick over the live cluster snapshot, one decision at a time on the provider: from
 	// this read to the node on the reservation, which the next one counts.
@@ -515,12 +541,10 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 			return nil, nil, nil, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("Every node that can host this server already runs a member of spread group %q", spreadGroup))
 		}
 		msg := "No capacity available for this flavor (CPU, RAM, GPU or free disk space)"
-		if ap != nil && ap.node != "" {
-			msg += fmt.Sprintf(" on node %s, where this appliance must run: its network is a simple zone, whose traffic stays on one node", ap.node)
-		} else if len(pl.allowed) == 1 && pl.allowed[tpl.Node] {
+		if pin == "" && len(pl.allowed) == 1 && pl.allowed[tpl.Node] {
 			msg += fmt.Sprintf(" on node %s, the only node image %q can be created on", tpl.Node, tpl.Name)
 		}
-		return nil, nil, nil, httpx.NewError(http.StatusConflict, http.StatusConflict, msg)
+		return nil, nil, nil, placementConflict(msg)
 	}
 	gpus := gpuSets[target]
 	// The chosen cards once more: the ones above were read before the wait for the lock, and all of the model.

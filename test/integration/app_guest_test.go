@@ -31,14 +31,26 @@ func TestAppGuest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"web-server", "wordpress", "valkey"} {
+	for _, name := range []string{"web-server", "wordpress", "valkey", "vpn-tailscale"} {
 		if catalog[name] == nil {
 			t.Fatalf("%s is missing from the embedded app catalog", name)
 		}
 	}
+	// Only apps with their own guest tests belong here.
+	separate := map[string]string{
+		"mail": "TestMailTogether in mail-guest runs two servers, nested Docker and several GiB of downloads",
+	}
 	for name, bundle := range catalog {
+		if reason := separate[name]; reason != "" {
+			t.Logf("%s: %s", name, reason)
+			continue
+		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			if name == "vpn-tailscale" {
+				appGuestTailscale(t, bundle)
+				return
+			}
 			appGuest(t, bundle)
 		})
 	}
@@ -65,6 +77,9 @@ func appGuest(t *testing.T, bundle *apps.Bundle) {
 		}
 	case "valkey":
 		unit, port = "valkey-server", "6379/tcp"
+	case "vpn-headscale":
+		headscaleGuest(t, bundle)
+		return
 	default:
 		t.Fatalf("add an end-to-end guest fixture for %s", m.Name)
 	}

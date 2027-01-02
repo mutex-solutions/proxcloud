@@ -229,11 +229,12 @@ export type QuotaMetric = {
 }
 
 // One public address the floatingIps quota counts, with what holds it: a server's public NIC, a load balancer's
-// own address, a Service of a Kubernetes cluster, an address a cluster keeps, or one on its way back to the pool.
+// own address, a Kubernetes Service address (including kept or releasing addresses),
+// an app whose server is not built yet, or a mail address held for DNS.
 export type QuotaAddress = {
   ip: string
   networkId?: string
-  kind: "server" | "loadBalancer" | "service" | "kept" | "releasing"
+  kind: "server" | "loadBalancer" | "service" | "app" | "kept" | "releasing" | "held"
   name?: string
   resourceId?: string
   cluster?: string

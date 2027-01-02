@@ -22,6 +22,8 @@ GET /project/{id}/apps 404 404 in in in 404 404
 POST /project/{id}/apps/check 404 404 403 in in 404 404
 GET /project/{id}/apps/{rid} 404 404 in in in 404 404
 POST /project/{id}/apps/{rid}/reveal 404 404 403 403 in 404 404
+POST /project/{id}/apps/{rid}/vpn/sign-in 404 404 403 in in 404 404
+GET /project/{id}/apps/{rid}/vpn/status 404 404 in in in 404 404
 GET /project/{id}/baremetal 404 404 in in in 404 404
 POST /project/{id}/baremetal 404 404 403 in in 404 404
 GET /project/{id}/baremetal/offers 404 404 in in in 404 404

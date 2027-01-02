@@ -1,0 +1,329 @@
+#!/usr/bin/python3
+import hashlib
+import json
+import os
+import re
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+VPN_DIR = Path(os.environ.setdefault("VPN_DIR", "/var/lib/proxcloud-vpn"))
+CADDY = VPN_DIR / "config/caddy"
+CADDYFILE = CADDY / "Caddyfile"
+TLS = CADDY / "tls"
+STAGING = Path("/etc/proxcloud-app/tls")
+LOCAL_TLS = "198.18.0.2:443"
+DASHBOARD_CLOSED = "handle @dashboard {\n        respond 404\n"
+DASHBOARD_OPEN = "handle @dashboard {\n        reverse_proxy headplane:3000\n"
+HEADSCALE_VERSION = b"0.29.9\n"
+KEY = VPN_DIR / "config/headplane/api-key"
+PREVIOUS_KEY = KEY.with_name("api-key.previous")
+KEY_FORMAT = re.compile(r"hskey-api-([A-Za-z0-9_-]{12})-[A-Za-z0-9_-]{64}")
+PEM = re.compile(rb"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----")
+PAIR_PATH = re.compile(r"^    tls /etc/caddy/tls/([a-f0-9]{64})/fullchain.pem /etc/caddy/tls/\1/privkey.pem$", re.M)
+
+
+def run(*command, timeout=15):
+    return subprocess.check_output(command, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
+
+
+def compose(*command, timeout=15):
+    return run("docker", "compose", *command, timeout=timeout)
+
+
+def put(path, data, mode=0o600):
+    # Publish each owned file whole; the directory is mounted, not the file.
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as file:
+            os.fchmod(file.fileno(), mode)
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def version(initialize=False):
+    data = VPN_DIR / "headscale"
+    marker = data / ".proxcloud-version"
+    if VPN_DIR.is_symlink() or data.is_symlink() or marker.is_symlink():
+        raise ValueError()
+    if marker.exists():
+        if not marker.is_file() or marker.read_bytes() != HEADSCALE_VERSION:
+            raise ValueError()
+        return
+    if not initialize or (data.exists() and any(data.iterdir())):
+        raise ValueError()
+    data.mkdir(parents=True, exist_ok=True)
+    put(marker, HEADSCALE_VERSION)
+    directory = os.open(data, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def pair(path):
+    chain, key = path / "fullchain.pem", path / "privkey.pem"
+    if any(file.is_symlink() or not file.is_file() for file in (chain, key)):
+        raise ValueError()
+    return chain.read_bytes(), key.read_bytes()
+
+
+def pair_hash(chain, key):
+    return hashlib.sha256(chain + b"\0" + key).hexdigest()
+
+
+def caddy_pair(config):
+    return PAIR_PATH.search(config)[1]
+
+
+def staged_pair():
+    chain, key = pair(STAGING)
+    digest = pair_hash(chain, key)
+    path = TLS / digest
+    TLS.mkdir(exist_ok=True)
+    if path.exists() or path.is_symlink():
+        if path.is_symlink() or pair(path) != (chain, key):
+            raise ValueError()
+        return digest, False
+    with tempfile.TemporaryDirectory(dir=TLS) as tmp:
+        stage = Path(tmp) / digest
+        stage.mkdir()
+        (stage / "fullchain.pem").write_bytes(chain)
+        (stage / "privkey.pem").write_bytes(key)
+        stage.rename(path)
+    return digest, True
+
+
+def der_chain(data):
+    return [ssl.PEM_cert_to_DER_cert(block.decode("ascii")) for block in PEM.findall(data)]
+
+
+def verify_tls(host, digest):
+    expected = der_chain((TLS / digest / "fullchain.pem").read_bytes())
+    if not expected:
+        raise ValueError()
+    for _ in range(4):
+        try:
+            served = run("openssl", "s_client", "-showcerts", "-connect", LOCAL_TLS, "-servername", host,
+                         "-verify_hostname", host, "-verify_return_error", timeout=3)
+            if der_chain(served) == expected:
+                return
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            pass
+        time.sleep(0.25)
+    raise ValueError()
+
+
+def caddy(command, name, *flags):
+    compose("exec", "-T", "caddy", "caddy", command, "--adapter", "caddyfile", "--config", "/etc/caddy/" + name, *flags)
+
+
+def install_tls(host, config, prior):
+    digest = caddy_pair(config)
+    with tempfile.NamedTemporaryFile(dir=CADDY, prefix="candidate-") as candidate:
+        candidate.write(config.encode())
+        candidate.flush()
+        name = Path(candidate.name).name
+        if prior is None:
+            # The first boot needs a validated file before Caddy can start.
+            compose("run", "--rm", "--no-deps", "-T", "--entrypoint", "caddy", "caddy", "validate",
+                    "--adapter", "caddyfile", "--config", "/etc/caddy/" + name, timeout=180)
+            put(CADDYFILE, config.encode())
+            try:
+                compose("up", "-d", "--no-deps", "caddy", timeout=30)
+                verify_tls(host, digest)
+            except Exception:
+                CADDYFILE.unlink()
+                compose("stop", "caddy")
+                raise
+            return
+
+        if not compose("ps", "--status", "running", "-q", "caddy").strip():
+            compose("up", "-d", "--no-deps", "caddy", timeout=30)
+        caddy("validate", name)
+        try:
+            caddy("reload", name)
+            verify_tls(host, digest)
+            put(CADDYFILE, config.encode())
+        except Exception:
+            # Until the live check passes, the on-disk file is still the last good one.
+            try:
+                caddy("reload", CADDYFILE.name, "--force")
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                compose("restart", "caddy")
+            raise
+
+
+def prune_pairs(keep):
+    for path in TLS.iterdir():
+        if path.name in keep or path.is_symlink() or not re.fullmatch(r"[a-f0-9]{64}", path.name) or not path.is_dir():
+            continue
+        files = list(path.iterdir())
+        if {f.name for f in files} != {"fullchain.pem", "privkey.pem"} or any(f.is_symlink() or not f.is_file() for f in files):
+            continue
+        if pair_hash(*pair(path)) == path.name:
+            for file in files:
+                file.unlink()
+            path.rmdir()
+
+
+def tls(operation):
+    host = os.environ["FORM_HOSTNAME"]
+    if not re.fullmatch(r"[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+", host):
+        raise ValueError()
+    if any(path.is_symlink() for path in (CADDY, CADDYFILE, TLS)):
+        raise ValueError()
+    prior = CADDYFILE.read_text() if CADDYFILE.exists() else None
+    old = caddy_pair(prior) if prior is not None else None
+    if operation == "health":
+        verify_tls(host, old)
+        return
+    if operation == "open":
+        install_tls(host, prior.replace(DASHBOARD_CLOSED, DASHBOARD_OPEN), prior)
+        return
+
+    if os.environ["APP_REASON"] == "certificate" and prior is None:
+        raise ValueError()
+    digest, created = staged_pair()
+    if os.environ["APP_REASON"] == "certificate":
+        config = prior.replace("/etc/caddy/tls/" + old + "/", "/etc/caddy/tls/" + digest + "/")
+    else:
+        config = (Path("Caddyfile").read_text().replace("@HOST@", host)
+                  .replace("@PAIR@", "tls/" + digest).replace("@DASHBOARD@", "respond 404"))
+    try:
+        install_tls(host, config, prior)
+    except Exception:
+        # The failed hash is not a last-good pair.
+        if created:
+            path = TLS / digest
+            (path / "fullchain.pem").unlink()
+            (path / "privkey.pem").unlink()
+            path.rmdir()
+        raise
+    if digest != old:
+        prune_pairs({digest, old})
+
+
+def read_key(path):
+    if path.is_symlink():
+        raise ValueError()
+    key = path.read_text().strip()
+    if not KEY_FORMAT.fullmatch(key):
+        raise ValueError()
+    return key
+
+
+def headscale(*args):
+    return compose("exec", "-T", "headscale", "/ko-app/headscale", "apikeys", *args)
+
+
+def issue():
+    key = json.loads(headscale("create", "--expiration", "90d", "--output", "json"))
+    if not isinstance(key, str) or not KEY_FORMAT.fullmatch(key):
+        raise ValueError()
+    return key
+
+
+def expire(key):
+    # Only the public identifier, not the API credential, goes to the local CLI.
+    headscale("expire", "--prefix", KEY_FORMAT.fullmatch(key)[1])
+
+
+def start_headplane():
+    compose("up", "-d", "--no-deps", "--force-recreate", "headplane", timeout=30)
+
+
+def check_replacement(key, previous):
+    try:
+        start_headplane()
+        run("/usr/bin/python3", "./vpn-auth", "owner", timeout=50)
+    except Exception:
+        if previous:
+            os.replace(PREVIOUS_KEY, KEY)
+        else:
+            KEY.unlink()
+        try:
+            if previous:
+                start_headplane()
+            else:
+                compose("stop", "headplane")
+        finally:
+            expire(key)
+        raise
+    if previous:
+        expire(previous)
+        PREVIOUS_KEY.unlink()
+
+
+def key(operation):
+    version()
+    active = read_key(KEY) if KEY.exists() or KEY.is_symlink() else None
+    if operation == "key":
+        if active is None:
+            put(KEY, issue().encode())
+        for unit in ("headplane-key.service", "headplane-key.timer"):
+            path = Path("/etc/systemd/system") / unit
+            content = Path(unit).read_bytes()
+            if path.is_symlink() or (path.exists() and path.read_bytes() != content):
+                raise ValueError()
+            if not path.exists():
+                put(path, content, mode=0o644)
+        run("systemctl", "daemon-reload")
+        run("systemctl", "enable", "--now", "headplane-key.timer")
+        return
+
+    if PREVIOUS_KEY.exists() or PREVIOUS_KEY.is_symlink():
+        previous = read_key(PREVIOUS_KEY)
+        if active != previous:
+            check_replacement(active, previous)
+            return
+        PREVIOUS_KEY.unlink()  # Interrupted before the file switch.
+    if active and time.time() - KEY.stat().st_mtime < 30 * 24 * 60 * 60:
+        return
+    successor = issue()
+    try:
+        if active:
+            os.link(KEY, PREVIOUS_KEY)
+        put(KEY, successor.encode())
+    except Exception:
+        expire(successor)
+        raise
+    check_replacement(successor, active)
+
+
+def main(operation):
+    if operation == "version":
+        version(initialize=True)
+    elif operation == "check-version":
+        version()
+    elif operation in ("tls", "open", "health"):
+        tls(operation)
+    elif operation in ("key", "rotate"):
+        key(operation)
+    else:
+        raise ValueError()
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    messages = {
+        "version": "The VPN data does not match the installed Headscale version.",
+        "check-version": "The VPN data does not match the installed Headscale version.",
+        "tls": "Could not apply the VPN certificate.",
+        "open": "Could not open the VPN dashboard.",
+        "health": "The VPN is not serving its installed certificate.",
+        "key": "Could not prepare the VPN dashboard key.",
+        "rotate": "Could not rotate the VPN dashboard key. The timer will retry.",
+    }
+    operation = sys.argv[1] if len(sys.argv) == 2 else ""
+    try:
+        main(operation)
+    except Exception:
+        sys.exit(messages.get(operation, "Unknown VPN maintenance operation."))

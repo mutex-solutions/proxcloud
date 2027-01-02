@@ -1,0 +1,133 @@
+#!/bin/sh
+set -eu
+umask 077
+# shellcheck source=/dev/null
+. /etc/proxcloud-app/env
+# shellcheck source=SCRIPTDIR/common
+. /opt/proxcloud-app/current/router/common
+
+advertise=$(routes)
+mkdir -p "$data"
+
+# A reader sees the whole old or new file.
+publish() {
+    cat > "$1.new"
+    chmod "${2:-0600}" "$1.new"
+    mv -fT "$1.new" "$1"
+}
+
+# Only the chosen networks are reachable from the VPN, and only in answer to it. Both directions name the networks, so
+# that connections to a network that was taken out end with the next packet. Nothing from the VPN reaches the router itself.
+{
+    printf '%s\n' 'table inet proxcloud_vpn' 'delete table inet proxcloud_vpn' 'table inet proxcloud_vpn {' \
+        '    set networks {' '        type ipv4_addr' '        flags interval' '        auto-merge'
+    if [ -n "$advertise" ]; then printf '        elements = { %s }\n' "$advertise"; fi
+    cat <<'RULES'
+    }
+    chain forward {
+        type filter hook forward priority -10; policy drop;
+        iifname "tailscale0" oifname != "tailscale0" ip daddr @networks accept
+        iifname != "tailscale0" oifname "tailscale0" ct direction reply ct state established,related ip saddr @networks accept
+    }
+    chain input {
+        type filter hook input priority -10; policy accept;
+        iifname "tailscale0" drop
+    }
+}
+RULES
+} | publish /etc/proxcloud-vpn.nft
+if command -v nft >/dev/null; then nft -f /etc/proxcloud-vpn.nft; fi
+
+say 'Installing packages.'
+export DEBIAN_FRONTEND=noninteractive
+# The dpkg timeout does not cover the package list lock held by apt-daily. Updates come by unattended-upgrades:
+# an update here would restart the daemon, which forgets an open sign-in link.
+packages() {
+    n=0
+    until apt-get -q update && apt-get -q -o DPkg::Lock::Timeout=600 install -y --no-upgrade "$@"; do
+        n=$((n + 1))
+        [ "$n" -lt 30 ] || fail 'The packages could not be installed. The router needs a way out to its package sources.'
+        sleep 10
+    done
+}
+packages ca-certificates nftables jq unattended-upgrades
+
+# The rules come before the daemon at every start. Its own log has sign-in links in it. None is kept: not in the journal,
+# and not in the files in which the daemon collects what it sends to Tailscale, which the variable turns off.
+mkdir -p /etc/systemd/system/tailscaled.service.d
+publish /etc/systemd/system/tailscaled.service.d/proxcloud.conf 0644 <<'EOT'
+[Service]
+ExecStartPre=/usr/sbin/nft -f /etc/proxcloud-vpn.nft
+Environment=TS_NO_LOGS_NO_SUPPORT=true
+StandardOutput=null
+StandardError=null
+EOT
+publish /etc/sysctl.d/90-proxcloud-vpn.conf 0644 <<'EOT'
+net.ipv4.ip_forward = 1
+EOT
+nft -f /etc/proxcloud-vpn.nft
+sysctl -q -p /etc/sysctl.d/90-proxcloud-vpn.conf
+
+# The publisher's key comes with this app. A signature by any other key is refused.
+publish /etc/apt/keyrings/proxcloud-tailscale.asc 0644 < /opt/proxcloud-app/current/router/tailscale.asc
+publish /etc/apt/sources.list.d/proxcloud-tailscale.sources 0644 <<'EOT'
+Types: deb
+URIs: https://pkgs.tailscale.com/stable/debian
+Suites: trixie
+Components: main
+Signed-By: /etc/apt/keyrings/proxcloud-tailscale.asc
+EOT
+publish /etc/apt/apt.conf.d/52proxcloud-vpn 0644 <<'EOT'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+Unattended-Upgrade::Origins-Pattern { "origin=Tailscale,codename=trixie"; };
+EOT
+packages tailscale
+
+# From here on not together with a sign-in.
+exec 9>/run/proxcloud-vpn.lock
+flock -w 120 9 || fail 'A sign-in is still at work.'
+systemctl daemon-reload
+systemctl enable --now tailscaled >/dev/null 2>&1 || fail 'The Tailscale service did not start.'
+settled 30 || fail 'The Tailscale service does not answer.'
+
+virgin='.state == "NeedsLogin" and (.hasNodeKey or .linkPending | not)'
+if ! is "$virgin"; then
+    # It has joined, or somebody is about to sign in. Change what it offers, never how it joined.
+    say 'Updating the networks.'
+    timeout -k 5 30 tailscale set --accept-dns=false --accept-routes=false --snat-subnet-routes=true \
+        --advertise-exit-node=false --advertise-routes="$advertise" >/dev/null 2>&1 || fail 'The networks could not be updated.'
+    say 'Done.'
+    exit 0
+fi
+
+once=/run/proxcloud-app/once/key
+if [ "$FORM_JOIN" = key ] && [ -s $once ]; then
+    say 'Joining with the key.'
+    # The copy is beside the key, where the platform also removes it after a run that was cut.
+    trap 'rm -f $once.client' EXIT
+    trap 'exit 1' HUP INT TERM
+    IFS= read -r key < $once || [ -n "$key" ]
+    case "$key" in
+        tskey-auth-*) (up --timeout=60s --auth-key=file:$once) || :;;
+        tskey-client-*)
+            # Without these, the machine would be removed when it is off for a while, or wait for an approval.
+            printf '%s?ephemeral=false&preauthorized=true\n' "$key" > $once.client
+            (up --timeout=60s --auth-key=file:$once.client --advertise-tags=tag:proxcloud) || :;;
+        *) say 'This kind of key is not accepted.';;
+    esac
+    unset key
+    rm -f $once.client
+    settled 30 || fail 'The Tailscale service does not answer.'
+    if ! is '.state == "NeedsLogin" and (.hasNodeKey | not)'; then
+        say 'The router has used the key.'
+        exit 0
+    fi
+    say 'The key was not accepted. Sign in at Tailscale instead.'
+    if ! is "$virgin"; then
+        # The attempt itself left a link open. Another "up" would replace it.
+        say 'Ready to sign in at Tailscale.'
+        exit 0
+    fi
+fi
+if ask; then say 'Ready to sign in at Tailscale.'; else say 'Tailscale gave no sign-in link. The router needs a way out to login.tailscale.com and controlplane.tailscale.com.'; fi

@@ -15,9 +15,9 @@ import (
 // and archived expectedServer. Neither a timestamp nor the VMID alone is proof.
 // The external-id lock also used by cloud.Upsert/InsertIfAbsent keeps a new cache
 // generation from appearing between the absence check and allocation deletion.
-// A public address that becomes a hold (HoldNIC) is released too.
+// A public address that becomes a hold (IsHold) is released too.
 func (r *PublicIPRepo) ReleaseIfUnchanged(ctx context.Context, expected PublicIP, expectedServer *cloud.CloudResource) (bool, error) {
-	if expectedServer == nil || expectedServer.ID == "" || expectedServer.ServiceID != expected.ServiceID || expectedServer.ProjectID != expected.ProjectID || expectedServer.ExternalID != expected.ServerID || expected.BeforeRow || expected.NIC == ReservedNIC || expected.OwnedByLB() || expected.OwnedByMetal() {
+	if expectedServer == nil || expectedServer.ID == "" || expectedServer.ServiceID != expected.ServiceID || expectedServer.ProjectID != expected.ProjectID || expectedServer.ExternalID != expected.ServerID || expected.BeforeRow || expected.NIC == ReservedNIC || expected.IsHold() || expected.OwnedByLB() || expected.OwnedByMetal() {
 		return false, nil
 	}
 	if held, err := r.appHolds(ctx, expected.ProjectID); err != nil || expected.in(held) {

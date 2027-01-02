@@ -21,7 +21,7 @@ branch](#the-release-procedure-on-a-release-branch).
 
 | Workflow | Triggers | Effect / runner |
 |---|---|---|
-| `test.yml` | PRs targeting `main` (only the jobs the changed files can affect: [What runs when](#what-runs-when)); the merge queue (`merge_group`); pushes to `main`; nightly schedule, or the same nightly run started by hand (`workflow_dispatch`) | Hosted Go unit/integration tests, both SPA build/smoke tests, installer syntax/tests, credential-free Packer validation and offline image-pipeline tests, naming gates; required check `test-gate`. The nightly run loops every real-guest test 20 times ([The nightly run](#the-nightly-run)). Not triggered by release tags. |
+| `test.yml` | PRs targeting `main` (only the jobs the changed files can affect: [What runs when](#what-runs-when)); the merge queue (`merge_group`); pushes to `main`; nightly schedule, or the same nightly run started by hand (`workflow_dispatch`) | Hosted Go unit/integration tests, both SPA build/smoke tests, installer syntax/tests, credential-free Packer validation and offline image-pipeline tests, naming gates; required check `test-gate`. Nightly tests run `mail-guest` once and `go-guest` 20 times ([The nightly run](#the-nightly-run)). Not triggered by release tags. |
 | `security-scan.yml` | PRs targeting `main` (only the scans the changed files can affect: [What runs when](#what-runs-when)); the merge queue (the same, for the group's changes); pushes to `main`; daily schedule, which then starts a manual run on the newest release branch; manual dispatch | Exact-head Trivy 0.76.2 scans of lockfiles, seven local product images, twelve non-GPU template outputs, sixteen raw upstream and standalone-site-package bases (report-only, the last two are the digests the standalone Ironic package pins; of the engine image Trivy reads only the Python packages, its OS (RPM) packages are not scanned) and a nondefault controlled-base prototype; required `security-gate` job and a PR summary comment. Nothing is pushed. Not triggered by release tags. |
 | `docker.yml` | PRs to `main`, the merge queue, `main` pushes, `v*` tags, manual dispatch | Job `bom-verify` runs first; on a tag it is the [platform BOM release gate](#platform-bom-verification-and-release-gate), [the nightly gate](#the-nightly-run) and [the upstream gate](#upstream-versions-and-fixes), and the builds wait for it. Required check `docker-gate`; a merge queue run builds like a PR and pushes nothing. PRs build, without pushing, the images whose sources they change ([What runs when](#what-runs-when)). Image-relevant `main` pushes publish `dev-<7-char-sha>`; docs/chart-only changes can skip. On a tag each image goes up under a tag of the run, the job `attest` signs the digests, the job `tag-images` then sets the release's tag on them, and the Release follows ([The images of a release](#the-images-of-a-release)); after the Release the job `release-issues` comments on the issues it fixes ([What a release does to issues](#what-a-release-does-to-issues)); manual dispatch pushes `dev-<sha>` or `dev-<suffix>`, and refuses a suffix that reads like a commit (7 to 40 hexadecimal digits, in either case). Every image is scanned with the gate of `security-scan.yml` before it is pushed ([the build cache](#the-build-cache-of-the-product-images)). Hosted runner. |
 | `helm.yml` | PRs that change a chart, the Ironic render fixture, the platform BOM or this workflow; app or managed-chart tags | PR lint/render, and the services gateway on its pinned HAProxy image in front of the BOM's RustFS image, with a browser for the pages in buckets (`test_runtime.py`, about 105 s and the pull of the browser's image) and the container registry's Zot with the Docker client (its `test_runtime.py`, about four minutes); no publication. App `v*` publishes `proxcloud`; each [managed chart](../deploy/charts/README.md#publishing), including opt-in Vault and Ironic, publishes only on its own tag. A chart version already published is skipped when its content is the same and fails the job when it differs. Before the registry login a job checks the tagged commit, the Helm binary and, for the app chart, the bundled charts ([What goes into a chart](#what-goes-into-a-chart)); the job `attest-chart` signs the digest of the app chart. Hosted runner; no publication on ordinary merge. |
@@ -64,7 +64,7 @@ counts under both names and a deleted file under its own) and matches them again
 | Documentation: `docs/**/*.md`, root `*.md`, `LICENSE` | `rebrand-gate` | none | none |
 | Brand images: `docs/assets/brand/*.svg`, `docs/assets/brand/*.png` | `rebrand-gate` | none | none |
 | Documentation a test reads: `CHANGELOG.md`, `SECURITY.md`, `docs/monitoring.md` | `installer`, `rebrand-gate` | none | none |
-| `docs/releases/**` (a release pull request) | `installer`, `go-guest`, `rebrand-gate` | none | none |
+| `docs/releases/**` (a release pull request) | `installer`, `go-guest`, `mail-guest`, `rebrand-gate` | none | none |
 | `docs/managed-services.md`, `docs/proxmox-permissions.md`, `docs/vm-artifact-publishing.md`, `docs/billing.md`, `docs/update-check.md` | `go-test`, `rebrand-gate` | none | none |
 | `docs/examples/vault-kubernetes-eso.yaml` (a Go test reads it) | `go-test`, `rebrand-gate` | none | none |
 | Go: `cmd/**`, `internal/**`, `pkg/**` | `go-test`, `installer` | api, sandbox-proxy, sandbox-runtime | filesystem, api, sandbox-proxy, sandbox-runtime (`template-images` for `cmd/mcp-gateway/**`) |
@@ -81,6 +81,7 @@ counts under both names and a deleted file under its own) and matches them again
 | `installer/**` | `go-test`, `installer` | none | filesystem |
 | `images/**` | `installer` | none | filesystem |
 | `apps/**` (embedded app manifests and guest scripts) | `go-test` | api | filesystem, api |
+| `apps/mail/**`, `internal/apps/**`, `test/integration/mail_*` | also `mail-guest` | same as the parent directory | same as the parent directory |
 | `web/client/**` (its bundled Markdown under `src/docs/content` included) | `spa-smoke (client)` | web | filesystem, web-client |
 | of which `web/client/src/lib/menu-url-placeholders.json` (a Go test reads it) | also `go-test` | as above | as above |
 | `web/admin/**` (the same) | `spa-smoke (admin)` | admin | filesystem, web-admin |
@@ -118,7 +119,7 @@ Rules behind the table:
 - **`go-test` in the table stands for the four Go jobs** `go-test`, `go-integration`, `go-platform` and `go-guest`:
   one output of `changes` (`go_test`) selects the first three, and on a pull request `go_guest` is set
   whenever `go_test` is ([The Go test jobs](#the-go-test-jobs)).
-- **`go-guest` (the ten real-guest tests, nine of load balancers and one of apps, five shards of at most about 11 minutes) runs on
+- **`go-guest` (load balancers and the apps shard) runs on
   every pull request that runs `go-test`**, and on a release pull request (a file under
   `docs/releases/`). It always runs in the merge queue, on `main`, in a full run and every night
   (20 times, [The nightly run](#the-nightly-run)). Running it on a pull request only for the files
@@ -126,6 +127,12 @@ Rules behind the table:
   and guest images, the Go modules) waits for the owner's condition: the merge queue on, which then
   runs every guest test before a change lands. The list stays in `ci_changes.py`
   (`LB_GUEST_PATHS`), unused until then.
+- **`mail-guest` runs once** for the mail paths above, releases (`docs/releases/`), the merge queue,
+  pushes, nightly and manual runs. A change to `.github/` (including workflows and classifier scripts)
+  or an unknown path selects everything, including this job. This costs three runners and several GiB
+  of downloads: the guests install packages, virus definitions and nested Docker images. An unrelated
+  Go or console change on a pull request does not pay that cost. As for other jobs, `test-gate` blocks
+  a failure, cancellation or skipped required run. A red night goes to `nightly-issue`.
 - **`rebrand-gate` always runs**: it reads every file, documentation included, in about 10 seconds.
   `bom-verify` of `docker.yml` always runs too (off a tag: its unit tests, 5 seconds).
 - **`template-images`** builds and scans the twelve sandbox templates in about 15 minutes. On a
@@ -327,7 +334,7 @@ database, so a new CVE in a sandbox template showed up on the next pull request 
 
 ### The Go test jobs
 
-The Go tests of `test.yml` run in four jobs side by side, so that a round waits for the longest
+The Go tests of `test.yml` run in five jobs side by side, so that a round waits for the longest
 of them and not for their sum (until 2026-12 one job, `go-test`, ran them one after the other in
 about 41 minutes, 30 of them the ten real-guest tests):
 
@@ -335,10 +342,11 @@ about 41 minutes, 30 of them the ten real-guest tests):
 |---|---|
 | `go-test` | `gofmt`, `govulncheck` (with the release toolchain), the unit tests (`go test ./...`) with a PostgreSQL for the ones that ask for it (`TEMPLATEUPDATES_TEST_POSTGRES` and the variables like it), the Compose install test and the prepull policy module |
 | `go-integration` | the integration tests of `test/integration` that start no load balancer guest, with `cmd/api`. |
-| `go-guest (udp-stop-start)`, `go-guest (udp-a)`, `go-guest (udp-b)`, `go-guest (other-a)`, `go-guest (other-b)` | the ten real-guest tests, nine of load balancers and one of apps (build tags `integration && guest`), each shard on its own runner, with the four guest images (below) |
+| `go-guest (udp-stop-start)`, `go-guest (udp-a)`, `go-guest (udp-b)`, `go-guest (other-a)`, `go-guest (other-b)`, `go-guest (apps)` | load balancer and app guests (build tags `integration && guest`), each shard on its own runner |
+| `mail-guest` | [Mail guest tests](testing.md#mail-guests) (`integration && guest && mail`), in parallel on separate runners: mailbox, gateway and both together. A failed download is not a reason to skip a test. |
 | `go-platform (race)`, `go-platform (project)`, `go-platform (packages)` | every test behind the build tag `integration` outside `test/integration` and `cmd/api`, each part on its own runner: the function and certificate tests of `internal/platform/project` under `-race`, the other tests of that package, and the other packages (below). The part `packages` then runs all of `internal/platform/project` once more against a disposable PostgreSQL 17 on a Unix socket (`KAMAJI_GPU_LEASE_TEST_SOCKET`): its tests that need one skip in `go-test`, and one of those that skips fails this job (`go_test_report.py --no-skip KAMAJI_GPU_LEASE_TEST_SOCKET`). One of them, `TestNodeLeg` (`node_leg_test.go`), runs the node leg command in a privileged container and builds its image, `test/integration/images/node-leg.Dockerfile`, in every run (`TestWireScript` runs the wire command of a Metal node in the same image): it needs the Debian mirror and `download.proxmox.com`, which it reaches over the network of the machine itself (a Docker host may have no NAT for its containers). When one of them does not answer in three tries the job is red and the build says `mirror:`. The test takes about 1 to 2 minutes. To run it many times at once, give each copy a virtual machine: all its nodes change networks under one lock of the kernel, which every other container of a shared machine needs too |
 
-- **Every guest test runs in exactly one shard, by construction.** The shards are `-run` / `-skip`
+- **Every guest test runs in exactly one shard.** The load balancer shards are `-run` / `-skip`
   pairs over the names that start with `TestLB`:
 
   | Shard | `-run` | `-skip` | Tests (seconds on 2026-12-07) |
@@ -355,9 +363,9 @@ about 41 minutes, 30 of them the ten real-guest tests):
   three shards (`udp`, `other`, `udp-stop-start`) and the round waited for `udp`, about 12.5
   minutes; with five it waits for `udp-stop-start`, about 10.
   `.github/scripts/tests/test_go_test_split.py` (job `installer`) fails when a
-  file with the `guest` tag holds a test whose name does not start with `TestLB` (no shard would
-  run it), when a guest test or a name that does not exist yet matches no shard or two, and when
-  the list `expect` of a shard is not exactly the guest tests it runs. The plain
+  `go-guest` test is outside `TestLB` and `TestApp`, when a guest test matches no shard or two, or when
+  the list `expect` of a shard is not exactly the guest tests it runs. The `apps` shard runs `^TestApp`.
+  The extra `mail` tag has its own check that every fixture is on exactly one `mail-guest` list. The plain
   `TestLBCertificateRoutes` also matches the pattern of `other-b` and runs there as well as in
   `go-integration`.
 - **Every database test runs, by construction.** No job names the tests of `go-platform`:
@@ -514,7 +522,7 @@ v0.14.0-rc.1 waited for it. The same run can be started by hand
 push to `main` does, and `go-guest` runs every test of its shards 20 times: each shard on four
 runners (the matrix value `rep`, jobs named `go-guest (<shard> <rep>/4)`), each runner running
 every test of the shard 5 times in one `go test` (`-count=5`). That is about 140 runs of every
-guest test a week. That loop adds a sized loop to what the guest tests on every pull request
+`go-guest` test a week. That loop adds a sized loop to what the guest tests on every pull request
 round do by chance (the stop/start race of v0.11.1 failed one run in 20). Until 2026-12 one
 runner per shard ran `-count=20`, and the run took about 4 hours (on 2026-12-10: 235 minutes for
 `other`, 228 for `udp`, 175 for `udp-stop-start`); a replica takes about a quarter of a shard's
@@ -528,7 +536,7 @@ shortened.
   `test-gate` judges the matrix as one result: it is green only when every replica of every
   shard is, each with every test on its `expect` list passing all 5 times. A run green on its
   first attempt (what `release_policy.py nightly` reads) therefore still stands for 20 passes of
-  every guest test on one commit. `test_go_test_split.py` fails when the replicas times `COUNT`
+  each `go-guest` test on one commit. `test_go_test_split.py` fails when the replicas times `COUNT`
   is not 20, or when a shard of the matrix has no `expect` list.
 
 - **A red night opens one issue.** When `test-gate` of a nightly run of `main` or of a release

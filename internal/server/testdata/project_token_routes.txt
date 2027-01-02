@@ -205,6 +205,9 @@
 /api/v1/admin/organizations/{id}/members GET
 /api/v1/admin/organizations/{organizationId}/roles GET POST
 /api/v1/admin/organizations/{organizationId}/roles/{roleId} DELETE GET PUT
+/api/v1/admin/outbound-mail GET
+/api/v1/admin/outbound-mail/held/{id} DELETE
+/api/v1/admin/outbound-mail/{appId} PUT
 /api/v1/admin/pdf-templates GET POST
 /api/v1/admin/pdf-templates/by-type/{type} GET
 /api/v1/admin/pdf-templates/placeholders/{type} GET
@@ -543,6 +546,8 @@
 /api/v1/project/{id}/apps/check POST:manage
 /api/v1/project/{id}/apps/{rid} GET:read
 /api/v1/project/{id}/apps/{rid}/reveal POST:full
+/api/v1/project/{id}/apps/{rid}/vpn/sign-in POST:manage
+/api/v1/project/{id}/apps/{rid}/vpn/status GET:read
 /api/v1/project/{id}/baremetal GET:read POST:manage
 /api/v1/project/{id}/baremetal/offers GET:read
 /api/v1/project/{id}/baremetal/{server} DELETE:manage GET:read

@@ -32,6 +32,7 @@ type appRow struct {
 	Roles           []appRole       `json:"roles"`
 	Todo            []dnsnames.Item `json:"todo"`
 	Installed       bool            `json:"installed"`
+	VPN             *vpnRow         `json:"vpn,omitempty"`
 	UpdatedAt       time.Time       `json:"updatedAt"`
 }
 
@@ -76,8 +77,10 @@ type appInstance struct {
 	ByName           string              `json:"byName"`
 	ByServiceAccount bool                `json:"byServiceAccount,omitempty"`
 	Credential       string              `json:"credential,omitempty"`
-	Renew            map[string]appRenew `json:"renew,omitempty"` // one attempt per role
+	Renew            map[string]appRenew `json:"renew,omitempty"`  // one attempt per role
+	Opened           bool                `json:"opened,omitempty"` // all roles have their public and project rules
 	Run              appRun              `json:"run"`
+	VPN              *vpnRuntime         `json:"vpn,omitempty"`
 }
 
 type appApplied struct {
@@ -113,15 +116,20 @@ type appRun struct {
 	TLSFile      string `json:"tlsFile,omitempty"`      // the chain pushed for Attempt, not the current certificate
 	ApplyExit    *int   `json:"applyExit,omitempty"`    // sealed result; only guest cleanup remains
 	RetryTimeout bool   `json:"retryTimeout,omitempty"` // this attempt may have timed out during a hold
-}
 
-type appHook struct{}
+	VPN *vpnRun `json:"vpn,omitempty"`
+}
 
 func (h *Handler) SetApps(ctx context.Context, catalog map[string]*apps.Bundle, db *pgdoc.DB, keys *textcrypt.BlobKeys) error {
 	h.SetCertificateWriter("app", CertificateWriter{Deliver: h.appDeliverCertificate})
-	h.appCatalog, h.appKeys, h.appHooks = catalog, keys, map[string]appHook{}
+	h.appCatalog, h.appKeys, h.appHooks, h.appPasses = catalog, keys, map[string]appHook{}, nil
 	h.appInstances, h.appBundles, h.appOffer = db.C("app_instance"), db.C("app_bundle"), db.C("app_offer")
-	for _, table := range []*pgdoc.Store{h.appInstances, h.appBundles, h.appOffer} {
+	h.mailAddresses, h.mailGrants = db.C("app_mail_address"), db.C("app_mail_grant")
+	h.registerMail()
+	h.registerVPNTailscale()
+	h.registerVPNHeadscale()
+	h.appPasses = append(h.appPasses, h.vpnQueueDrift)
+	for _, table := range []*pgdoc.Store{h.appInstances, h.appBundles, h.appOffer, h.mailAddresses, h.mailGrants} {
 		if err := table.Ensure(ctx); err != nil {
 			return err
 		}

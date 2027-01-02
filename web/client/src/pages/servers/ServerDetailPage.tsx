@@ -121,6 +121,7 @@ export function ServerDetailPage() {
   const machineOf = server && cluster(server)
   // The server of an app: the API refuses what would change it under the app, so none of that is offered.
   const ofApp = useServerApp(pid)(resourceId)
+  const vpn = ofApp?.vpn === true
   const mediaServiceId = server?.serviceId ?? ""
   const onProxmox = useLocations(pid).data?.some((l) => l.serviceId === mediaServiceId && l.provider === "proxmox") ?? false
   const mediaCaps = useMediaCapabilities(pid, mediaServiceId, onProxmox && !machineOf && !ofApp)
@@ -313,9 +314,9 @@ export function ServerDetailPage() {
         }
         actions={canManage &&
           <>
-            <Button size="sm" onClick={openConsole}>
+            {!vpn && <Button size="sm" onClick={openConsole}>
               <SquareTerminal className="size-4" /> Console
-            </Button>
+            </Button>}
             <Button
               variant="outline"
               size="sm"
@@ -402,7 +403,7 @@ export function ServerDetailPage() {
                     Set password
                   </DropdownMenuItem>
                 )}
-                <DropdownMenuItem onClick={openConsole}>Console</DropdownMenuItem>
+                {!vpn && <DropdownMenuItem onClick={openConsole}>Console</DropdownMenuItem>}
                 {/* For a guest that hangs: Reboot asks the guest to restart and waits for it; this resets the VM. */}
                 <DropdownMenuItem
                   disabled={status !== "ACTIVE"}
@@ -446,7 +447,7 @@ export function ServerDetailPage() {
 
       <FirewallNotEnforcingBanner pid={pid} />
 
-      {(fromISO || showEject || canUseISO) && <section aria-label="Installation media" className="mb-4 grid gap-3 rounded-md border p-3 text-sm">
+      {!vpn && (fromISO || showEject || canUseISO) && <section aria-label="Installation media" className="mb-4 grid gap-3 rounded-md border p-3 text-sm">
         <h2 className="font-semibold">Installation media</h2>
         <p>{attachedISO ? fromISO ? "Open the graphical console to install the operating system. After installing, stop the server, eject the ISO, then start it from disk."
             : "An ISO is attached. When you are done with it, stop the server, eject the ISO, then start it from disk."
@@ -504,7 +505,7 @@ export function ServerDetailPage() {
       {ofApp ? (
         <p className="mb-4 border border-border bg-muted p-3 text-sm">
           App: <Link className="underline underline-offset-4" to={`/p/${pid}/apps/${ofApp.id}`}>{ofApp.name}</Link>. Change or delete the app on
-          its page. Here you can start, stop and back up the server, and add security groups.
+          its page. {vpn ? "Here you can start, stop or reboot the server." : "Here you can start, stop and back up the server, and add security groups."}
         </p>
       ) : null}
       {status === "BUILD" ? (
@@ -564,7 +565,7 @@ export function ServerDetailPage() {
             {features.has("serverDiskSnapshots") && !ofApp && <TabsTrigger value="disk-snapshots">Snapshots</TabsTrigger>}
             {features.has("serverBackups") && <TabsTrigger value="backups">Backups</TabsTrigger>}
             {features.has("serverSnapshots") && !ofApp && <TabsTrigger value="snapshots">Images</TabsTrigger>}
-            {features.has("consoleLog") && <TabsTrigger value="logs">Console log</TabsTrigger>}
+            {!vpn && features.has("consoleLog") && <TabsTrigger value="logs">Console log</TabsTrigger>}
           </TabsList>
         </div>
 
@@ -616,7 +617,7 @@ export function ServerDetailPage() {
         </TabsContent>
 
         <TabsContent value="network" className="mt-4">
-          {features.has("ports") ? (
+          {!vpn && features.has("ports") ? (
             <NetworkTab pid={pid} resourceId={resourceId} ext={ext} scope={scope} />
           ) : (
             <div className="grid gap-4">
@@ -633,7 +634,7 @@ export function ServerDetailPage() {
             {gateway ? (
               <p className="text-sm text-muted-foreground">Manage outbound filtering in your gateway's firewall software.</p>
             ) : !ofApp && <OutboundCard pid={pid} resourceId={resourceId} scope={scope} server={server} />}
-            <SecurityTab pid={pid} resourceId={resourceId} scope={scope} />
+            <SecurityTab pid={pid} resourceId={resourceId} scope={scope} readOnly={vpn} />
           </div>
         </TabsContent>
 
@@ -657,7 +658,7 @@ export function ServerDetailPage() {
 
         {features.has("serverBackups") && (
           <TabsContent value="backups" className="mt-4">
-            <BackupsTab pid={pid} resourceId={resourceId} scope={scope} canCreate={features.has("serverBackupCreate")} canRestore={!machineOf && !ofApp} />
+            <BackupsTab pid={pid} resourceId={resourceId} scope={scope} readOnly={vpn} canCreate={features.has("serverBackupCreate")} canRestore={!machineOf && !ofApp} />
           </TabsContent>
         )}
 
@@ -667,9 +668,9 @@ export function ServerDetailPage() {
           </TabsContent>
         )}
 
-        <TabsContent value="logs" className="mt-4">
+        {!vpn && <TabsContent value="logs" className="mt-4">
           <ConsoleLog pid={pid} resourceId={resourceId} />
-        </TabsContent>
+        </TabsContent>}
       </Tabs>
 
       <WhileMayManage pid={pid}>
@@ -1244,8 +1245,8 @@ function OutboundCard({
 // ── Security tab: the server's security groups (LIST_SECURITY_GROUPS action) + add/remove by NAME
 // (clusterAction ADD/REMOVE_SECURITY_GROUP read firstStr(data, "name", ...)). ──
 function SecurityTab({
-  pid, resourceId, scope,
-}: { pid: string; resourceId: string; scope?: CloudScope }) {
+  pid, resourceId, scope, readOnly,
+}: { pid: string; resourceId: string; scope?: CloudScope; readOnly: boolean }) {
   const qc = useQueryClient()
   const [addName, setAddName] = useState("")
   useLocationForm(!!addName)
@@ -1288,7 +1289,7 @@ function SecurityTab({
 
   return (
     <div className="grid gap-4">
-      <div className="flex flex-wrap items-center gap-2">
+      {!readOnly && <div className="flex flex-wrap items-center gap-2">
         <Select value={addName} onValueChange={setAddName}>
           <SelectTrigger className="w-72" aria-label="Security group to add">
             <SelectValue placeholder={addable.length ? "Select a security group" : "No security groups to add"} />
@@ -1304,7 +1305,7 @@ function SecurityTab({
         <Button size="sm" disabled={!addName || add.isPending} onClick={() => add.mutate(addName)}>
           <Plus className="size-4" /> Add group
         </Button>
-      </div>
+      </div>}
 
       {attached.isLoading ? (
         <Skeleton className="h-40" />
@@ -1328,14 +1329,14 @@ function SecurityTab({
                 <TableRow key={sg.id}>
                   <TableCell className="font-medium">{sgName(sg)}</TableCell>
                   <TableCell className="text-right">
-                    <Button
+                    {!readOnly && <Button
                       variant="ghost"
                       size="sm"
                       disabled={remove.isPending}
                       onClick={() => remove.mutate(sgName(sg))}
                     >
                       <X className="size-4" /> Remove
-                    </Button>
+                    </Button>}
                   </TableCell>
                 </TableRow>
               ))}
@@ -1668,7 +1669,7 @@ type ServerBackup = { id: string; createdAt?: number; sizeBytes?: number }
 const backupUnavailable = (canRestore: boolean) =>
   `Ask your operator to check the backup storage. You can still ${canRestore ? "restore or delete" : "delete"} backups listed here.`
 
-function BackupsTab({ pid, resourceId, scope, canCreate, canRestore }: { pid: string; resourceId: string; scope?: CloudScope; canCreate: boolean; canRestore: boolean }) {
+function BackupsTab({ pid, resourceId, scope, canCreate, canRestore, readOnly }: { pid: string; resourceId: string; scope?: CloudScope; canCreate: boolean; canRestore: boolean; readOnly: boolean }) {
   const qc = useQueryClient()
   const key = ["server-action", pid, resourceId, "LIST_BACKUPS"]
   const backups = useQuery({
@@ -1696,7 +1697,7 @@ function BackupsTab({ pid, resourceId, scope, canCreate, canRestore }: { pid: st
   const rows = backups.data ?? []
   return (
     <div className="grid gap-4">
-      <div className="flex flex-wrap items-center gap-3">
+      {!readOnly && <div className="flex flex-wrap items-center gap-3">
         <Button size="sm" disabled={!canCreate || run.isPending} onClick={() => setPending({ action: "CREATE_BACKUP", id: "" })}>
           <Archive className="size-4" /> {run.isPending && !pending ? "Backing up…" : "Create backup"}
         </Button>
@@ -1705,7 +1706,7 @@ function BackupsTab({ pid, resourceId, scope, canCreate, canRestore }: { pid: st
             ? "A backup can take minutes. It is deleted with the server; to keep a server's state longer, create an image."
             : backupUnavailable(canRestore)}
         </p>
-      </div>
+      </div>}
       {backups.isPending ? (
         <Skeleton className="h-40" />
       ) : backups.isError && !rows.length ? (

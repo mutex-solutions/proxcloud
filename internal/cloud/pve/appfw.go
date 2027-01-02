@@ -46,7 +46,7 @@ func AppRule(dir, protocol, port, peer string) FirewallRule {
 }
 
 // AppDeny lists the networks an app's server never reaches, on top of the private ranges: the nodes' management networks
-// and every address of a node, the provider's blocked networks and its address pool. A node that does not report is an
+// and every address of a node, the provider's blocked networks and, last, its address pool. A node that does not report is an
 // error: a list without its networks would open them.
 func (s *Service) AppDeny(ctx context.Context, blocked []string, pool string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, appCallTimeout)
@@ -84,6 +84,11 @@ func appInternet(deny []string) (name string, entries []IPSet, err error) {
 	return appSetPrefix + hex.EncodeToString(sum[:4]), entries, nil
 }
 
+func appInternetRules(set string) []FirewallRule {
+	peer := "+guest/" + set
+	return []FirewallRule{AppRule("out", "tcp", sandboxInternetTCP, peer), AppRule("out", "udp", "", peer), AppRule("out", "icmp", "", peer)}
+}
+
 // SetAppRules makes the platform's rules of an app's server exactly these: out to the internet without deny (AppDeny)
 // by TCP but port 25, UDP and ICMP, and want, rules of AppRule. Rules of anyone else stay. The server may be off. Rules
 // are added before others go, and a set is read back whole before a rule names it. Each write is sent only after one more
@@ -109,16 +114,8 @@ func (s *Service) setAppRules(ctx context.Context, g AppGuest, deny []string, wa
 	if err != nil {
 		return err
 	}
-	still := func() error {
-		now, err := s.appVM(ctx, g)
-		if err == nil && now.Node != vm.Node { // it moved: the next pass finds it there
-			err = ErrAppGuestAway
-		}
-		return err
-	}
-	rules := append([]FirewallRule{
-		AppRule("out", "tcp", sandboxInternetTCP, AppInternet), AppRule("out", "udp", "", AppInternet), AppRule("out", "icmp", "", AppInternet),
-	}, want...)
+	still := s.appStill(ctx, g, vm.Node)
+	rules := append(appInternetRules(set), want...)
 	if keepIngress {
 		live, err := s.C.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
 		if err != nil {
@@ -167,6 +164,16 @@ func (s *Service) setAppRules(ctx context.Context, g AppGuest, deny []string, wa
 		}
 	}
 	return nil
+}
+
+func (s *Service) appStill(ctx context.Context, g AppGuest, node string) func() error {
+	return func() error {
+		now, err := s.appVM(ctx, g)
+		if err == nil && now.Node != node { // it moved: the next pass finds it there
+			return ErrAppGuestAway
+		}
+		return err
+	}
 }
 
 func namesSet(set string) func(FirewallRule) bool {

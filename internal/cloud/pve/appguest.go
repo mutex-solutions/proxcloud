@@ -40,6 +40,8 @@ type AppGuest struct{ ProjectID, ServerID, UUID string }
 // answer. Nothing was found wrong: ask again later.
 var ErrAppGuestAway = errors.New("pve app: the server is off, busy or does not answer")
 
+var errAppGuestStopped = fmt.Errorf("%w: stopped", ErrAppGuestAway)
+
 // AppPush is all that a role's scripts find in the guest. A secret, a once file or a certificate that is not in it is
 // taken away.
 type AppPush struct {
@@ -215,8 +217,13 @@ type appShell struct {
 // vm is the record's VM (appVM), and it runs.
 func (v appShell) vm(ctx context.Context) (*ClusterResource, error) {
 	vm, err := v.s.appVM(ctx, v.g)
-	if err == nil && (vm.Status != "running" || vm.Lock != "") {
-		return nil, ErrAppGuestAway
+	if err == nil {
+		if vm.Status == "stopped" && vm.Lock == "" {
+			return nil, errAppGuestStopped
+		}
+		if vm.Status != "running" || vm.Lock != "" {
+			return nil, ErrAppGuestAway
+		}
 	}
 	return vm, err
 }
@@ -232,11 +239,15 @@ func (v appShell) write(ctx context.Context, step, path, content string) error {
 
 // run runs one of the scripts above. step says in an error what was being done.
 func (v appShell) run(ctx context.Context, step, script string, args ...string) (exit int, out string, err error) {
+	return v.runFor(ctx, guestTimeout, step, script, args...)
+}
+
+func (v appShell) runFor(ctx context.Context, limit time.Duration, step, script string, args ...string) (exit int, out string, err error) {
 	vm, err := v.vm(ctx)
 	if err != nil {
 		return 0, "", err
 	}
-	exit, out, _, err = v.s.C.GuestRun(ctx, vm.Node, vm.VMID, guestTimeout, append([]string{"sh", "-c", script, "sh"}, args...)...)
+	exit, out, _, err = v.s.C.GuestRun(ctx, vm.Node, vm.VMID, limit, append([]string{"sh", "-c", script, "sh"}, args...)...)
 	return exit, out, appCallError(step, err)
 }
 

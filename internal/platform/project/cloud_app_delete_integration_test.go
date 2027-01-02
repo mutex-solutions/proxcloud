@@ -1164,6 +1164,29 @@ func TestProjectDeletionTakesItsApps(t *testing.T) {
 	left(app)
 	ended(app)
 
+	// Nor does a hook lose the instances that still name its records.
+	app = start("records")
+	broken, calls := true, 0
+	x.h.appHooks["mail"] = appHook{Forget: func(_ context.Context, projectID, appID string) error {
+		if calls++; projectID != "p1" || appID != "" {
+			t.Errorf("forget %q of %q", appID, projectID)
+		}
+		if broken {
+			return errors.New("database")
+		}
+		return nil
+	}}
+	if err := x.h.TeardownProject(x.ctx, "p1"); err == nil || !strings.Contains(err.Error(), "apps") || calls != 1 {
+		t.Fatalf("with records that stay: %v, %d calls", err, calls)
+	}
+	left(app)
+	broken = false
+	ended(app)
+	if calls != 2 {
+		t.Fatalf("%d calls", calls)
+	}
+	delete(x.h.appHooks, "mail")
+
 	// A failed create left a VM that is not in the project's pool, and the sync never gave it a row: it may use the address.
 	x.set("project", "p1", pgdoc.M{"status": StatusEnabled})
 	app = x.renamed("moved")

@@ -1,0 +1,288 @@
+#!/usr/bin/python3
+"""Sign-in: who may join the VPN, the one local administrator, and the people who left.
+
+Headscale and the dashboard know only Dex. The dashboard takes only its local account, the VPN only the provider chosen
+in the form. Nothing here prints an address, a page, a code or a command's output."""
+import base64
+import http.client
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+from contextlib import closing
+from ipaddress import IPv4Address, IPv4Network
+from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
+
+root = Path(os.environ.get("VPN_DIR", "/var/lib/proxcloud-vpn"))
+config = root / "config"
+fence = config / "dex.nft"
+secrets = Path("/etc/proxcloud-app/secrets")
+bridge, caddy, dex, headplane = "198.18.0.1", "198.18.0.2", "198.18.0.3", "198.18.0.5"
+# The account keeps this ID when its address or password changes, so the dashboard's Owner stays the same user.
+# Dex gives out the ID and the source of an account as one subject.
+account = b"administrator"
+subject = base64.urlsafe_b64encode(
+    b"\n" + bytes([len(account)]) + account + b"\x12\x05local").rstrip(b"=").decode()
+# Everything that is not the Internet. The networks and addresses of this VM are added.
+private = """0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24
+    192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 224.0.0.0/3""".split()
+
+
+def require(ok):
+    if not ok:
+        raise SystemExit(1)
+
+
+def form(name):
+    return os.environ.get("FORM_" + name, "")
+
+
+def secret(name):
+    value = (secrets / name).read_text()
+    require(value)
+    return value
+
+
+def run(*args):
+    return subprocess.check_output(args, stderr=subprocess.DEVNULL, timeout=45, text=True)
+
+
+def write(path, text):
+    new = path.with_name(path.name + ".new")
+    new.write_text(text)
+    new.replace(path)
+
+
+def allowed():
+    """Who may join, as Headscale has it. It reads an empty list as everybody, so there is always an entry."""
+    provider, who = form("SIGNIN"), form("WHO")
+    if provider != "none" and who == "domain":
+        # Microsoft's addresses prove the tenant, not the mailbox.
+        require(provider != "microsoft" and form("MAILDOMAIN"))
+        return {"allowed_domains": [form("MAILDOMAIN").lower()]}
+    require(provider == "none" or who == "list")
+    people = form("ADMINEMAIL" if provider == "none" else "PEOPLE").split(",")
+    for person in people:
+        require(re.fullmatch(r"[^@\s]+@[^@\s]+", person))
+        require(provider != "microsoft" or "#ext#" not in person.lower())
+    # Headscale compares capitals too.
+    return {"allowed_users": sorted({*people, *(person.lower() for person in people)})}
+
+
+def connector(host):
+    provider = form("SIGNIN")
+    settings = {"clientID": form("CLIENTID"), "clientSecret": secret("clientSecret"),
+                "redirectURI": f"https://{host}/dex/callback"}
+    require(settings["clientID"])
+    if provider == "google":
+        if form("HOSTEDDOMAIN"):
+            settings["hostedDomains"] = [form("HOSTEDDOMAIN")]
+    elif provider == "microsoft":
+        # Without a tenant, or with "common", Dex lets in every Microsoft account.
+        require(re.fullmatch(r"[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", form("TENANT")))
+        settings |= {"tenant": form("TENANT"), "emailToLowercase": True}
+    elif provider == "github":
+        if form("GITHUBORG"):
+            settings["orgs"] = [{"name": form("GITHUBORG")}]
+    else:
+        issuer = urlsplit(form("ISSUER"))
+        require(provider == "oidc" and issuer.scheme == "https" and issuer.port in (None, 443) and issuer.hostname)
+        require(not issuer.username and not issuer.query and not issuer.fragment and issuer.hostname != host)
+        # Some providers keep the address out of the ID token.
+        settings |= {"issuer": form("ISSUER"), "getUserInfo": True}
+    return {"type": provider, "id": provider, "name": {"google": "Google", "microsoft": "Microsoft", "github": "GitHub",
+                                                       "oidc": "Single sign-on"}[provider], "config": settings}
+
+
+def resolvers():
+    """The name servers Docker asks for a container: those behind systemd's stub when that is the only one."""
+    def read(path):
+        found = re.findall(r"^\s*nameserver\s+([0-9.]+)\s*$", Path(path).read_text(), re.M)
+        return [IPv4Address(a) for a in found]
+    found = read("/etc/resolv.conf")
+    if found == [IPv4Address("127.0.0.53")]:
+        found = read("/run/systemd/resolve/resolv.conf")
+    # Docker itself asks one on a loopback address.
+    return sorted({str(a) for a in found if not a.is_loopback})
+
+
+def set_fence():
+    """A provider's discovery document names the next addresses Dex asks. Keep it to the Internet, whatever a name or a
+    document says. The bridge's own hook also sees what goes to another container or to this VM. The file is loaded
+    before Docker starts, so there is no moment without it after a restart."""
+    own = [form("NETWORKS").split(), [os.environ["ROLE_SERVER_PRIVATE_IP"], os.environ["ROLE_SERVER_PUBLIC_IP"]]]
+    closed = [str(IPv4Network(net)) for net in private + own[0] + own[1]]
+    names = resolvers()
+    dns = "".join(f"\n        ip saddr {dex} ip daddr {{ {', '.join(names)} }} {proto} dport 53 accept"
+                  for proto in ("udp", "tcp") if names)
+    new = fence.with_name("dex.nft.new")
+    new.write_text(f"""table bridge proxcloud_vpn
+delete table bridge proxcloud_vpn
+table bridge proxcloud_vpn {{
+    set closed {{
+        type ipv4_addr
+        flags interval
+        auto-merge
+        elements = {{ {', '.join(closed)} }}
+    }}
+    chain dex {{
+        type filter hook prerouting priority -300; policy accept;
+        ip saddr {dex} ip daddr {{ {bridge}, {caddy} }} tcp sport 5556 accept{dns}
+        ip saddr {dex} ip daddr @closed drop
+    }}
+}}
+""")
+    run("nft", "-f", str(new))
+    new.replace(fence)
+    unit = Path("/etc/systemd/system/docker.service.d/proxcloud-vpn-sign-in.conf")
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    write(unit, f"[Service]\nExecStartPre=/usr/sbin/nft -f {fence}\n")
+    run("systemctl", "daemon-reload")
+
+
+def configure():
+    import bcrypt  # Debian's package: the password never becomes an argument
+
+    host, provider = form("HOSTNAME"), form("SIGNIN")
+    require(len(host) <= 253 and re.fullmatch(r"(?:[a-z0-9][a-z0-9-]{0,62}\.)+[a-z0-9-]+", host))
+    url, people, days = f"https://{host}", allowed(), int(form("EXPIRYDAYS"))
+    require(1 <= days <= 365)
+    connectors = [] if provider == "none" else [connector(host)]
+    password = secret("adminPassword").encode()
+    require(len(password) <= 72)  # bcrypt looks at no more
+    set_fence()
+
+    def client(name, redirect, source):
+        return {"id": name, "name": name.capitalize(), "secret": secret(name + "Secret"), "redirectURIs": [url + redirect],
+                "allowedConnectors": [source]}
+
+    write(config / "dex/config.yaml", json.dumps({
+        "issuer": url + "/dex", "storage": {"type": "sqlite3", "config": {"file": "/var/dex/dex.db"}},
+        "web": {"http": "0.0.0.0:5556"}, "oauth2": {"grantTypes": ["authorization_code"], "skipApprovalScreen": True},
+        "enablePasswordDB": True,
+        "staticPasswords": [{"email": form("ADMINEMAIL"), "username": "administrator", "userID": account.decode(),
+                             "hash": bcrypt.hashpw(password, bcrypt.gensalt()).decode()}],
+        "connectors": connectors,
+        "staticClients": [client("headplane", "/admin/oidc/callback", "local"),
+                          client("headscale", "/oidc/callback", "local" if provider == "none" else provider)]}))
+    server = json.loads((config / "headscale/base.json").read_text())
+    server["node"] = {"expiry": f"{days * 24}h"}
+    server["oidc"] = {"only_start_if_oidc_is_available": True, "issuer": url + "/dex", "client_id": "headscale",
+                      "client_secret": secret("headscaleSecret"), "scope": ["openid", "profile", "email"],
+                      "email_verified_required": True, "pkce": {"enabled": True, "method": "S256"}, **people}
+    write(config / "headscale/config.yaml", json.dumps(server))
+    write(config / "headplane/config.yaml", json.dumps({
+        "server": {"host": "0.0.0.0", "port": 3000, "base_url": url, "cookie_secure": True,
+                   "cookie_secret": secret("cookieSecret")[:32], "data_path": "/var/lib/headplane"},
+        # vpn-maintain writes the key and renews it.
+        "headscale": {"url": "http://headscale:8080", "public_url": url, "api_key_path": "/etc/headplane/api-key"},
+        "oidc": {"issuer": url + "/dex", "client_id": "headplane", "client_secret": secret("headplaneSecret"),
+                 "use_pkce": True, "disable_api_key_login": True}}))
+
+
+def headscale(*args):
+    return json.loads(run("docker", "compose", "exec", "-T", "headscale", "/ko-app/headscale", *args, "--output", "json"))
+
+
+def left():
+    """The devices that somebody who may not join any more signed in, and that still work. A device with a tag belongs to
+    nobody, and one enrolled with a key was let in by the administrator."""
+    who = allowed()
+    gone = []
+    for node in headscale("nodes", "list") or []:
+        user, expiry = node.get("user") or {}, (node.get("expiry") or {}).get("seconds")
+        if node.get("tags") or node["register_method"] != 3 or expiry is not None and 0 < expiry <= time.time():
+            continue
+        email = user.get("email", "")
+        if email not in who.get("allowed_users", []) and email.rpartition("@")[2] not in who.get("allowed_domains", []):
+            gone.append(node["id"])
+    return gone
+
+
+def revoke():
+    # With the local account alone nobody else ever signed in, and its address may change.
+    if form("SIGNIN") == "none":
+        return
+    for node in left():
+        headscale("nodes", "expire", "--identifier", str(node))
+    require(not left())
+
+
+def check_owner():
+    with closing(sqlite3.connect(f"file:{root}/headplane/hp_persist.db?mode=ro", uri=True, timeout=10)) as db:
+        require(db.execute("SELECT sub FROM users WHERE role = 'owner'").fetchall() == [(subject,)])
+
+
+def sign_in(host):
+    """The dashboard makes the first person who signs in its Owner. It is still closed to the outside."""
+    cookies = {}
+
+    def ask(url, fields=None):
+        u = urlsplit(url)
+        require(u.netloc in ("", host))
+        ours = u.path.startswith("/admin")
+        require(ours or u.path.startswith("/dex/"))
+        headers = {"Host": host, "X-Forwarded-Proto": "https"}
+        if ours and cookies:
+            headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
+        if fields:
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        with closing(http.client.HTTPConnection(headplane if ours else dex, 3000 if ours else 5556, timeout=10)) as c:
+            c.request("POST" if fields else "GET", u.path + ("?" + u.query if u.query else ""),
+                      urlencode(fields) if fields else None, headers)
+            answer = c.getresponse()
+            answer.read()
+        if ours:
+            for line in answer.headers.get_all("Set-Cookie", []):
+                name, _, value = line.partition(";")[0].partition("=")
+                cookies[name] = value
+        return answer.status, urljoin(url, answer.headers["Location"]) if answer.status in (302, 303, 307) else ""
+
+    url = "/admin/oidc/start"
+    for _ in range(10):
+        path = urlsplit(url).path
+        if path == "/dex/auth/local/login":
+            _, url = ask(url, {"login": form("ADMINEMAIL"), "password": secret("adminPassword")})
+        elif path.startswith("/admin") and not path.startswith("/admin/oidc/"):
+            # The list of devices takes the session and the dashboard's own key for Headscale.
+            return "s" not in parse_qs(urlsplit(url).query) and ask("/admin/machines")[0] == 200
+        else:
+            _, url = ask(url)
+        if not url:
+            return False
+    return False
+
+
+def owner():
+    for _ in range(30):
+        try:
+            if sign_in(form("HOSTNAME")):
+                check_owner()
+                return
+        except (OSError, http.client.HTTPException):
+            pass  # the dashboard is starting
+        time.sleep(1)
+    require(False)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        action = sys.argv[1]
+        if action == "config":
+            configure()
+        elif action == "revoke":
+            revoke()
+        elif action == "owner":
+            owner()
+        elif action == "health":
+            check_owner()
+            require("drop" in run("nft", "list", "chain", "bridge", "proxcloud_vpn", "dex"))
+        else:
+            require(False)
+    except Exception:
+        sys.exit(1)

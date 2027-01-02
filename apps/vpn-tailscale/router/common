@@ -1,0 +1,103 @@
+# Shared by the scripts of this directory. What the tailscale command prints is never passed on: it can hold a sign-in link.
+
+data=/var/lib/proxcloud-vpn
+
+say() { printf '%s\n' "$*"; }
+fail() { say "$*" >&2; exit 1; }
+
+# The one reader of the daemon. It gives a whole answer of a command that succeeded in time, or nothing, which counts as
+# unknown: what comes before a failure or the limit can look complete.
+daemon() {
+    answer=$({ timeout -k 2 8 tailscale status --json --peers=false 2>/dev/null && printf end; } | head -c 262144)
+    case "$answer" in *end) printf '%s\n' "${answer%end}";; *) return 1;; esac
+}
+
+# What a status may say of an answer of the daemon: that a sign-in link is open, never which one.
+report() {
+    jq -ces '
+        def bounded($n): if type == "string" and length <= $n then . else "" end;
+        select(length == 1) | .[0] | select(type == "object")
+        | (if (.Self | type) == "object" then .Self else {} end) as $self
+        | select(.BackendState | IN("NoState", "NeedsLogin", "NeedsMachineAuth", "Stopped", "Starting", "Running"))
+        | {
+            state: .BackendState,
+            hasNodeKey: (.HaveNodeKey == true),
+            linkPending: (.BackendState == "NeedsLogin" and (.AuthURL | type) == "string" and .AuthURL != ""),
+            controlError: ([.Health[]? | strings | select(test("control key|coordination server"; "i"))] != []),
+            online: ($self.Online == true),
+            selfValid: ((.Self | type) == "object"),
+            nodeId: ($self.ID | bounded(64)),
+            machine: ($self.DNSName | bounded(253) | split(".")[0] // ""),
+            address: ([$self.TailscaleIPs[]? | strings | select(test("\\A[0-9.]{7,15}\\z"))][0] // ""),
+            account: (.CurrentTailnet.Name? | bounded(64)),
+            routes: ($self.AllowedIPs | if type == "array" and length <= 128 and
+                all(.[]; if type == "string" then test("\\A[0-9A-Fa-f:.]{2,45}/[0-9]{1,3}\\z") else false end)
+                then . else null end),
+            keyExpiry: (if $self | has("KeyExpiry") then ($self.KeyExpiry | bounded(40)) else null end)
+          }' 2>/dev/null || printf '%s\n' '{"state":"unknown"}'
+}
+
+# One answer for the state, the node key and the link, so that a link that could not be read never counts as none.
+look() {
+    seen=$(daemon) || seen=
+    status=$(printf '%s\n' "$seen" | report)
+    state=$(printf '%s' "$status" | jq -r .state)
+}
+is() { [ "$(printf '%s' "$status" | jq "$1")" = true ]; }
+
+settled() {
+    n=0
+    look
+    while [ "$state" = unknown ] || [ "$state" = NoState ]; do
+        n=$((n + 1))
+        [ "$n" -lt "$1" ] || return 1
+        sleep 1
+        look
+    done
+}
+
+# The link of the last look: exactly those that Tailscale makes, and only while the daemon waits for a login.
+link() {
+    printf '%s\n' "$seen" | jq -ers 'select(length == 1) | .[0] | select(.BackendState == "NeedsLogin") | .AuthURL | strings
+        | select(test("\\Ahttps://login\\.tailscale\\.com/a/[A-Za-z0-9]{8,64}\\z"))' 2>/dev/null || :
+}
+
+routes() {
+    list=
+    for network in $FORM_NETWORKS; do
+        case "$network" in *[!0-9./]*|*/0) fail 'A network to forward is not valid.';; esac
+        list=$list${list:+,}$network
+    done
+    printf '%s' "$list"
+}
+
+# Only for a daemon without a membership, or one whose membership has ended: "up" starts the connection anew.
+# It takes the place of the shell it runs in, so that a signal to that shell reaches it.
+up() {
+    exec timeout -k 5 90 tailscale up --reset --accept-dns=false --accept-routes=false --snat-subnet-routes=true \
+        --advertise-routes="$(routes)" "$@" >/dev/null 2>&1 9>&-
+}
+
+# ask [ARGUMENT...]: ask for another link than that of the last look and wait for it. The daemon keeps the login open after
+# the command has gone. The caller has just looked and seen that the daemon waits for a login.
+# The account's rule needs the tag. Somebody it was refused to has signed in without it, and that stays.
+ask() {
+    old=$(link)
+    if [ "${FORM_PREPARED:-false}" = true ] && [ ! -e "$data/without-rule" ]; then set -- --advertise-tags=tag:proxcloud "$@"; fi
+    up --timeout=15s "$@" &
+    asked=$!
+    n=0
+    new=
+    while [ "$n" -lt 16 ]; do
+        look
+        new=$(link)
+        if [ -n "$new" ] && [ "$new" != "$old" ]; then break; fi
+        new=
+        kill -0 "$asked" 2>/dev/null || break
+        n=$((n + 1))
+        sleep 1
+    done
+    kill "$asked" 2>/dev/null || :
+    wait "$asked" 2>/dev/null || :
+    [ -n "$new" ]
+}

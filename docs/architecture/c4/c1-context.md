@@ -112,6 +112,8 @@ flowchart LR
 | Tenant IdPs | Per-organization OIDC/SAML IdPs brokered through Keycloak. | Implemented |
 | Stripe | Deposits, saved cards, off-session collect, refunds. | Implemented |
 | Airwallex | Second card gateway, chosen per integration. Deposits and saved cards through the browser Elements SDK, off-session collect, refunds. | Implemented |
+| Mail app software sources | The gateway downloads packages from the Proxmox repository. The mailbox VM pulls digest-pinned images from GitHub Container Registry and Docker Hub. Neither server is bundled with the portal. | Preview; opt-in |
+| Internet mail servers and customer relay | Exchange mail with the project's gateway. The mailbox VM can instead submit outgoing mail to the customer's authenticated STARTTLS relay. | Preview; opt-in |
 | SMTP relay | Bills, reminders, invites, suspension notices. Keycloak sends its password reset mail through the same relay (with per-org SSO on, the API sets it in the customer realm of the Keycloak ProxCloud installs). | Implemented |
 | S3 store: Ceph RGW | Tenant buckets on sites with Ceph: RGW Admin Ops for per-project users, keys and quotas, S3 for bucket and object operations. | Implemented |
 | S3 store: RustFS | Tenant buckets and internal backups on sites without Ceph. | Implemented |

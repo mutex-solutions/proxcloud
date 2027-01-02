@@ -610,6 +610,19 @@ Each request has `id`, `revision`, `ip`, `action` (`SET` or `REMOVE`), `name`, `
 
 Preview and create take `{block, zone, dnsServiceId, serviceId, networkId}`. `zone` may be omitted for the default reverse zone name. Zone views include the block, provider and network IDs, `state` (`WAITING` or `LIVE`), `delegated`, `total`, and any `message` or `error`, plus the delegation instructions and current PTR sets. `names` entries contain `ip`, `names` and, for held addresses, the operator-only `projectId` and `projectName`. `incomplete` entries contain `ip` and `message`.
 
+### Operator consent to direct mail
+
+The gateway of a [mail app](#project-apps-proxmox) sends directly to other mail servers only after an operator allows it. These routes list the requests and the public addresses held back after a mail app is deleted.
+
+- `GET /api/v1/admin/outbound-mail` (`admin:service:read`) returns `{requests, held}` in `data`, undecided requests first. Both lists are empty without apps.
+  - Each request has `id` (the app), `state` (`ASKED`, `ALLOWED` or `REFUSED`), `wanted` (false when the app uses a relay), `projectId`, `projectName`, `serviceId`, `serviceName`, `appName`, `domain`, `serverId`, `uuid`, `publicIp` (the gateway), `mailboxIp`, `hostName` (the reverse name the address should have), `pointer` (the last reverse lookup, possibly empty), `note`, `by`, `askedAt` and `decidedAt`.
+  - `applied` is false while the decision is not in the gateway's firewall yet. `open` is what the last completed firewall write left. With `state: "REFUSED"`, `applied: false` and `open: true`, TCP port 25 is still open.
+  - Each held address has `id`, `ip`, `networkId`, `serviceId`, `serviceName`, `projectId`, `domain`, `points` (what still leads to it, `no answer` when DNS did not answer), `heldSince` and, once nothing leads to it, `clearSince`. It returns to the pool after 24 clear hours.
+- `PUT /api/v1/admin/outbound-mail/{appId}` (`admin:service:manage`) takes `{state, uuid, note?}` and returns the request. `state` is `ALLOWED` or `REFUSED`; `uuid` is the one of the request. The customer sees `note`, at most 300 characters without control characters; it replaces the earlier note. The decision is stored first. If the server's host does not answer, the response is `200` with `applied: false` and the portal tries again every minute. Taking back closes new connections only. An unknown field, state or invalid note returns `400`, an unknown app `404`, and a gateway that was replaced meanwhile `409`: read the list again.
+- `DELETE /api/v1/admin/outbound-mail/held/{id}` (`admin:service:manage`) returns a held address to the pool at once and answers with an empty object. Mail still sent to the old domain would then reach the next owner of the address. An unknown address, or one that is not held, returns `404`.
+
+Both writes are audited with the app and state, or with the address given free. A decision is stored together with its audit event, so it is in the audit log also when the response is an error.
+
 ### Operator disk migrations
 
 For setup, rollback and the beta status of ESXi, see [Move a VM from another site](cloud-integration.md#move-a-vm-from-another-site).
@@ -1171,8 +1184,16 @@ A conflicting record is a task, not a refusal. To consent, send `data.replace` k
 with its exact `replace` array as the value. Without consent the existing record stays in place.
 
 Create accepts `Idempotency-Key` and returns `202` with the `APP` row. `400` includes validation problems
-in `errors.details.problems`; `404` means the app is not offered, `409` includes a version change or
-several roles on a simple network, and `503` includes a missing portal key. The app has no separate fee.
+in `errors.details.problems`; `404` means the app is not offered. On a simple zone the portal places all
+roles on one node. Create returns `409` if no node can host them together or the app version changed.
+Create takes the public addresses of all roles at once, or none. If the public network has too few free addresses, or
+the project's `floatingIps` quota has no room for all of them, it returns `409` with the network and how many are missing,
+and nothing was created. Check reports the quota in `problems`; a create with other problems too returns `400` with all of
+them. `409` also asks to try again when an address of the pool changed hands at that moment, and it refuses a public
+network that was withdrawn, or lost its gateway, since the check. The addresses count towards the quota and are billed
+from the create on. A role's `publicIp` stays empty until the address is on its server.
+Check and create return `503` if the network zone cannot be read or the portal key is missing.
+The app has no separate fee.
 
 `GET /apps/{rid}` takes the row's `id` and requires read access. It returns `resource`, `todo`, `links`
 (only after installation), `notes`, login labels and users in `logins`, `update` (a newer version or `""`),
@@ -1184,6 +1205,17 @@ of the version in `update`. An installed app keeps its settings and updates when
 `POST /apps/{rid}/reveal` requires `project:cloud_resource:api_access`. Send `{"what":"logins"}` to get
 `data.logins` with passwords or `{"what":"log"}` to get `data.log`. The response is `no-store` and the
 audit event records the caller and the selection, not the contents. Form secrets are never returned.
+
+**Mail apps.** Check and create refuse a gateway or webmail name that would redirect existing mail.
+The DKIM preview shows `pxc…._domainkey.<domain>` because the install assigns the final selector.
+For an installed app using direct delivery, `GET /apps/{rid}` adds two items to `todo`:
+
+- `outbound-mail` waits for the operator's decision and the firewall write. It becomes `READY` when
+  direct sending is open, or `ERROR` on refusal. The operator's note, if present, is plain text in `values`.
+- `ptr` shows the gateway address and expected reverse name. It is `READY` only when that name is the
+  sole PTR answer. The check caches results for one minute and never writes a reverse record.
+
+Neither item delays installation or incoming mail. A relay needs neither item.
 
 **Actions on the app.** Send `{"action":"SET_VALUES","data":{"values":{"hostname":"new.example.org"}}}`
 to `POST /cloud/{rid}/action` using the app row ID. All three actions require the same rights as creation
@@ -1218,6 +1250,10 @@ On a disk you can also use `EXTEND`. Other changes return `409`, including `REST
 `SET_EGRESS_POLICY`, creating an image from the server and creating or attaching a disk on it.
 `INVOKEACTION` follows the same rules as the action it wraps. Direct deletion also returns `409`,
 even with `ifNoBackups=true` on the server. Change or delete the app instead.
+
+`ADD_SECURITY_GROUP` on either server of a mail app returns `409` because the app manages its firewall.
+The server of a [VPN app](#vpn-apps-preview) allows only the power actions of this list and read actions, except
+`SHOW_CONSOLE_OUTPUT`. Its disks cannot be extended. A VPN is ordered without `keyName`.
 
 `DELETE /cloud/{rid}` of an `APP` row requires `project:cloud_resource:manage` and also works in a suspended
 project. It removes the DNS records the portal wrote for the app, its certificates' use, its servers with their
@@ -1330,6 +1366,37 @@ mapping has another card by then, a create that was answered `202` ends with the
 looks at the server's own cards before it copies the new disk, after that, and once more when the server has stopped: if it is
 refused only then, the server is started again with its old disk. A flavor without a GPU, every other image and the project's own
 images are never refused for this.
+
+### VPN apps (preview)
+
+VPNs use the project app API. Paths below are relative to `/api/v1`; `read`, `manage` and `api_access` refer to `project:cloud_resource` permissions. See the [VPN guide](../web/client/src/docs/content/guides/vpn.md) for enrollment and the [operator guide](cloud-integration.md#vpn-apps-preview) for location prerequisites.
+
+| Method and path | Permission and response |
+|---|---|
+| `GET /project/{id}/apps` | `read`. Enabled offers only. The VPN offers are named `vpn-tailscale` and `vpn-headscale`, with `group: "vpn"`. Check `locations[].ready` and `why` for each offer. Both need an eligible private network and enforced isolation. Tailscale needs no public address. Headscale also needs a private network with static addresses, a public IPv4 network that the project may use, and a publicly trusted ACME authority as the site's default. Without that authority a check reports the problem `certificate` and a create is refused. |
+| `POST /project/{id}/apps/check` | `manage` (and `api_access` for Headscale). Body `{serviceId,data}`. Advisory only: read `problems`, DNS/certificate items and `vpn` with eligible network IDs/names/CIDRs, stranded nodes, and the auto-approver rule or redirect URI when applicable. |
+| `POST /project/{id}/cloud?serviceId=<location>` | Same permissions as check. Body `{type:"APP",data}`. `202` returns the new row. Disabled offers cannot be installed. |
+| `GET /project/{id}/apps/{rid}` | `read`. Read `resource.data.app.status` for install state, separate from Tailscale join. The `vpn` object reports mode, applied CIDRs/version, external cleanup, sign-in availability, firewall warnings and, for Headscale, route policy (`ready`, `no_rule`, `unknown`). The policy is `unknown` while the app is being changed or its project is suspended. |
+| `POST /project/{id}/cloud/{rid}/action` | Same permissions as create. `RETRY` and `SET_VALUES` use the app action envelope `{action,data}`. For `SET_VALUES`, start from `resource.data.app.values` and send the complete set of non-secret values in `data.values`, including unchanged required and fixed fields. Omitted secrets are kept if still stored. To keep a cloud-assigned hostname, send its current `values.hostname` and omit `data.cloudName`. `202` queues work; busy runs can return `409`. `UPDATE` needs a shipped newer bundle; v0.20.0 has no Headscale stack upgrade. |
+| `POST /project/{id}/apps/{rid}/reveal` | `api_access`. `{what:"logins"}` reveals the generated Headscale administrator; `{what:"log"}` reveals sanitized stages. Audited with `Cache-Control: no-store`. |
+| `DELETE /project/{id}/cloud/{rid}` | `manage`, including during project suspension. Retry after resolving any DNS release error. |
+
+Create `data` contains `app`, offered `version`, `name`, attachment `networkId`, and `values`. Set `publicNetworkId` only for Headscale when choosing a public pool. `values.networks` is a nonempty list of at most 16 distinct project NETWORK **row IDs**, not CIDRs or provider IDs. Tailscale defaults to `join: "signIn"`; `join: "key"` takes a write-only, one-attempt `key` (auth key or scoped OAuth client secret, not an account API key). Headscale uses `signIn: "none" | "google" | "microsoft" | "github" | "oidc"`, `adminEmail`, and its selected identity provider fields. For `none`, optionally use `cloudName: true` in `data` instead of supplying a `values.hostname`. External sign-in needs your own DNS-only hostname and the callback shown by check. An `issuer` whose host name has no public IPv4 address is a problem of the field `issuer` in check, create and a settings change that replaces it. The generated administrator password is not a form input. DNS problems and missing route rules are separate to-dos. Headscale Dashboard and Connect links are hidden when DNS does not safely point to this VM.
+
+The attachment and targets must have live, project-owned IPv4 subnets inside the location's enforced tenant pool and in the same supported SDN zone. Customer-gateway networks are not eligible. On Simple, only the attachment can be advertised; a new router goes on the node with the most running members of that network (ties by node name). With no running members, normal placement applies. On VLAN, the site router must route and isolate the selected networks. If scope or placement changes while creating the VPN, check the settings and retry on `409`.
+
+Deleting a selected network or removing any of its subnets returns `409` while the network is desired or still applied by a VPN, including after failed settings. Remove the target and wait for the change to apply, or delete the VPN. Tailscale `RETRY` can omit a consumed one-time key; after installation, use interactive sign-in.
+
+**Tailscale status:** `GET /project/{id}/apps/{rid}/vpn/status` requires `read` and returns `Cache-Control: no-store`. `state` is `needs_login`, `needs_device_approval`, `joined`, `unreachable`, `unknown` or `stopped`; `routes[]` has `{cidr,state}` with `approved`, `pending` or `unknown`. `expiry` has `state` (`enabled`, `disabled` or `unknown`) and `at` when enabled. `machinesUrl` goes to the official Tailscale console. `nodeId` is only shown to managers. Approval does not imply traffic is permitted by the tailnet. Poll only while waiting for a relevant state or route change, not for expiry alone.
+
+**Tailscale sign-in:** `POST /project/{id}/apps/{rid}/vpn/sign-in` requires `manage` and an installed, idle Tailscale app in an active project. Send `{mode,operationId,expectedNodeId?}` with a UUID for each intentional operation; reuse it when retrying the same operation after an ambiguous response. Modes:
+
+- `open`: get the pending link or start sign-in.
+- `renew`: replace the link when login is needed.
+- `without-rule`: explicitly drop the prepared account rule/tag and sign in without it.
+- `other-account`: confirm the account change and send the current `expectedNodeId` from status.
+
+An ineligible state returns `409`. If no link arrives, `503` includes HTTPS egress guidance. An account change interrupts the VPN; remove the old device in Tailscale yourself. A retry with the same operation ID does not log out a running device again. Success returns `{url}` with `Cache-Control: no-store` over HTTPS. Accept only `https://login.tailscale.com/a/` followed by 8–64 ASCII alphanumeric characters. Open the URL transiently, without an opener or referrer; never log it, store it, relay it or put it in diagnostics. These operations are not exposed through MCP. A resource in another project, or an app of the wrong type for a VPN-specific route, returns `404`.
 
 ### A sandbox create that does not fit answers `409`
 
@@ -3020,9 +3087,11 @@ physical servers that are being installed or erased. It counts as in use too.
 addresses, so the list is always as long as `used`: each has `ip`, `networkId`, `since`, a `kind` and what holds
 it. `server`: a server's public NIC (`name`, `resourceId` = the server). `loadBalancer`: a load balancer's own
 address (`name`, `resourceId` = the balancer). `service`: a Service of a Kubernetes cluster (`name` =
-`namespace/name`, `cluster`, `clusterName`, `resourceId` = the cluster's balancer). `kept`: an address a cluster
+`namespace/name`, `cluster`, `clusterName`, `resourceId` = the cluster's balancer). `app`: an address that the create of
+an app took for a server that is not built yet (`name`, `resourceId` = the id of the app's row); later it is the `server`'s. `kept`: an address a cluster
 keeps after its Service went. `releasing`: a Service's address on its way back to the pool, which counts until the
-appliances have let go of it. A refusal such as `Quota exceeded for floatingIps: 5 in use, 1 requested, limit 5`
+appliances have let go of it. `held`: a former mail app address kept out of the pool while DNS may still point to it.
+It counts against the project quota while held, but is not billed. A refusal such as `Quota exceeded for floatingIps: 5 in use, 1 requested, limit 5`
 names the same five. `network.networks` is the networks figure. When the allocations cannot be read the answer
 carries no `network` and a line in `warnings`.
 

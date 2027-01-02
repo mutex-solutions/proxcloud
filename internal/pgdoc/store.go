@@ -489,6 +489,9 @@ func (s *Store) query(ctx context.Context, filter M, o findOpts) (pgx.Rows, erro
 	if o.skip > 0 {
 		sql += fmt.Sprintf(" OFFSET %d", o.skip)
 	}
+	if o.forUpdate {
+		sql += " FOR UPDATE"
+	}
 	return s.rawQuery(ctx, sql, args...)
 }
 
@@ -642,9 +645,10 @@ type SortKey struct {
 }
 
 type findOpts struct {
-	sort  []SortKey
-	limit int64
-	skip  int64
+	sort      []SortKey
+	limit     int64
+	skip      int64
+	forUpdate bool
 }
 
 type FindOpt func(*findOpts)
@@ -656,6 +660,9 @@ func AscK(field string, k Kind) SortKey  { return SortKey{Field: field, Kind: k}
 func DescK(field string, k Kind) SortKey { return SortKey{Field: field, Desc: true, Kind: k} }
 func Limit(n int64) FindOpt              { return func(o *findOpts) { o.limit = n } }
 func Skip(n int64) FindOpt               { return func(o *findOpts) { o.skip = n } }
+
+// ForUpdate row-locks the matching documents. Use inside WithTx.
+func ForUpdate() FindOpt { return func(o *findOpts) { o.forUpdate = true } }
 
 func applyOpts(opts []FindOpt) findOpts {
 	var o findOpts

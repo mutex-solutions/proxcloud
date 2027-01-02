@@ -122,7 +122,7 @@ func projectTokenRoute(r *http.Request, match *chi.Context) (string, string) {
 	id := match.URLParam("id")
 	switch r.Method + " " + suffix {
 	case "GET /metrics", "GET /resources/counts", "GET /resource-types", "GET /quota-usage", "GET /gpu-capacity", "GET /public-networks", "GET /public-addresses",
-		"GET /apps", "GET /apps/{rid}",
+		"GET /apps", "GET /apps/{rid}", "GET /apps/{rid}/vpn/status",
 		"GET /certificates", "GET /certificates/{certId}", "GET /certificate-options", "GET /dns-credentials", "GET /dns-names",
 		"GET /functions", "GET /functions/{fn}", "GET /functions/{fn}/deployments", "GET /functions/{fn}/logs", "GET /functions/{fn}/domain",
 		"GET /registry", "GET /registry/repositories", "GET /registry/tags", "GET /registry/mirrors",
@@ -132,7 +132,7 @@ func projectTokenRoute(r *http.Request, match *chi.Context) (string, string) {
 		"GET /network-peerings", "POST /resource", "POST /cloud/action":
 		return id, rbac.ProjectCloudResourceRead
 	case "POST /cloud", "DELETE /cloud/{resourceId}", "POST /cloud/{resourceId}/action", "POST /cloud/{resourceId}/upload-bucket-file", "POST /cloud/{resourceId}/upload-server-disk/{slot}",
-		"POST /apps/check", "POST /certificates", "POST /certificates/check", "POST /certificates/{certId}/renew", "PUT /certificates/{certId}", "DELETE /certificates/{certId}",
+		"POST /apps/check", "POST /apps/{rid}/vpn/sign-in", "POST /certificates", "POST /certificates/check", "POST /certificates/{certId}/renew", "PUT /certificates/{certId}", "DELETE /certificates/{certId}",
 		"POST /functions", "PATCH /functions/{fn}", "DELETE /functions/{fn}", "POST /functions/{fn}/rollback", "POST /functions/{fn}/action", "DELETE /functions/{fn}/domain",
 		"GET /sandbox-paused", "POST /sandbox-paused/{sandboxID}/resume", "DELETE /sandbox-paused/{sandboxID}", "DELETE /registry/tags", "PUT /registry/lifecycle",
 		"PUT /registry/mirrors/{host}", "DELETE /registry/mirrors/{host}",

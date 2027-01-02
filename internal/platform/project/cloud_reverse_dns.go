@@ -59,12 +59,18 @@ func (r *PublicIPRepo) HoldsAddress(ctx context.Context, a reversedns.Address) (
 	return err == nil && found && p.IsPublic() && p.ProjectID == a.ProjectID && p.reverseAddress().AllocatedAt.Equal(a.AllocatedAt), err
 }
 
-// holdAddress is PublicIPRepo.hold over the reverse names.
+// holdAddress is PublicIPRepo.hold over the reverse names and the mail of apps. Both are asked: a name ends with the release
+// whatever else holds the address. Of an address that both hold, the row is the name's until Lift.
 func (h *Handler) holdAddress(ctx context.Context, a PublicIP) (bool, error) {
-	if h.reverseDNS == nil {
-		return false, nil
+	named := false
+	if h.reverseDNS != nil {
+		var err error
+		if named, err = h.reverseDNS.Release(ctx, a.reverseAddress()); err != nil {
+			return false, err
+		}
 	}
-	return h.reverseDNS.Release(ctx, a.reverseAddress())
+	mail, err := h.holdMailAddress(ctx, a, named)
+	return named || mail, err
 }
 
 // Hold makes the row of a released address a hold (HoldNIC). With Holding and Lift it is reversedns.Service.Holds.
@@ -79,9 +85,25 @@ func (r *PublicIPRepo) Holding(ctx context.Context, a reversedns.Address) (bool,
 	return n > 0, err
 }
 
-// Lift gives a held address back to the pool. An allocation is never touched.
+// Lift gives a held address back to the pool, or leaves it to the mail that still holds it. An allocation is never touched.
 func (r *PublicIPRepo) Lift(ctx context.Context, a reversedns.Address) error {
-	_, err := r.col.DeleteMany(ctx, pgdoc.M{"serviceId": a.ServiceID, "ip": a.IP, "nic": HoldNIC})
+	held := pgdoc.M{"serviceId": a.ServiceID, "ip": a.IP, "nic": HoldNIC}
+	if r.mailHolds != nil {
+		var rows []PublicIP
+		if err := r.col.Find(ctx, held, &rows, pgdoc.Sort(pgdoc.Asc("_id")), pgdoc.ForUpdate()); err != nil {
+			return err
+		}
+		for _, row := range rows {
+			appID, err := r.mailHolds(ctx, row)
+			if err == nil && appID != "" {
+				_, err = r.col.SetByID(ctx, row.ID, mailHold(appID), nil)
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
+	_, err := r.col.DeleteMany(ctx, held)
 	return err
 }
 

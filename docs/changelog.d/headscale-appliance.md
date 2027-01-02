@@ -1,0 +1,3 @@
+### Added
+
+- Operators can enable `vpn-headscale` in **System / Apps**. It is off by default and does not depend on `vpn-tailscale`. Project members with `api_access` can then install a VPN of their own from the console or API. One Debian 13 VM runs the control server, relay, dashboard, sign-in service and subnet router. It opens only TCP 443 and UDP 3478 and 41641, and only after its own health check passes. A location needs publicly trusted certificates from Let's Encrypt; a test authority alone is refused before anything is created. Turning the offer off stops new installs without interrupting existing servers.

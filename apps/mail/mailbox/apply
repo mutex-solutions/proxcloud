@@ -1,0 +1,202 @@
+#!/bin/bash
+# Installs and configures Mailu. May run again at any time and after any failure.
+# Never use `set -x` here: secrets are in variables.
+# The portal starts this file with /bin/sh, which does not know all that is used below.
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
+set -euo pipefail
+. /etc/proxcloud-app/env
+here=$(dirname "$0")
+in=/etc/proxcloud-app
+umask 077
+
+# put FILE: write standard input to FILE in one step, when it differs.
+put() {
+    cat > "$1.new"
+    if cmp -s "$1.new" "$1"; then
+        rm "$1.new"
+    else
+        chmod "${2:-600}" "$1.new"
+        mv -T "$1.new" "$1"
+    fi
+}
+
+# Written in place: `front` watches these files, and a new file makes it write its
+# own settings again at the moment of our reload.
+certificate() {
+    mkdir -p /mailu/certs
+    cmp -s $in/tls/fullchain.pem /mailu/certs/cert.pem || cat $in/tls/fullchain.pem > /mailu/certs/cert.pem
+    cmp -s $in/tls/privkey.pem /mailu/certs/key.pem || cat $in/tls/privkey.pem > /mailu/certs/key.pem
+}
+
+reload() {
+    docker compose exec -T front sh -c 'nginx -t -q && nginx -s reload && doveadm reload'
+}
+
+if [ "$APP_REASON" = certificate ]; then
+    certificate
+    cd /mailu
+    reload
+    exit
+fi
+
+export DEBIAN_FRONTEND=noninteractive
+# The dpkg timeout does not cover the package list lock held by apt-daily.
+n=0
+until apt-get update; do
+    n=$((n + 1))
+    [ "$n" -lt 30 ] || exit 1
+    sleep 10
+done
+apt-get -o DPkg::Lock::Timeout=600 install -y docker.io docker-cli docker-compose curl jq openssl iproute2 unattended-upgrades
+systemctl enable --now docker
+
+# Nobody but root passes /mailu. The containers see the directories below it, with
+# users of their own, so those are open.
+mkdir -p /mailu
+chmod 700 /mailu
+cd /mailu
+(umask 022; mkdir -p overrides/dovecot overrides/postfix overrides/rspamd resolver.d)
+certificate
+
+# The key must be there before the first start, or Mailu makes one that is not in DNS.
+# Its directory belongs to the one service that reads it.
+mkdir -p dkim
+put "dkim/$FORM_DOMAIN.pxc$APP_ID.key" < $in/secrets/dkim
+chown --reference=dkim "dkim/$FORM_DOMAIN.pxc$APP_ID.key"
+
+gateway() { sed "s/@GATEWAY@/$ROLE_GATEWAY_PRIVATE_IP/" "$here/$1"; }
+put compose.yaml < "$here/compose.yaml"
+put unbound.conf 644 < "$here/unbound.conf"
+put overrides/dovecot/dovecot.conf 644 < "$here/dovecot.conf"
+gateway postfix.cf | put overrides/postfix/postfix.cf 644
+gateway rspamd-settings.conf | put overrides/rspamd/settings.conf 644
+put overrides/rspamd/multimap.conf 644 < "$here/rspamd-multimap.conf"
+put overrides/rspamd/regexp.conf 644 < "$here/rspamd-regexp.conf"
+
+# The containers' network must not hide a network of the server. Once chosen it
+# stays: its own route is there from then on.
+subnet=
+[ ! -e .env ] || subnet=$(sed -n 's/^SUBNET=//p' .env)
+if [ -z "$subnet" ]; then
+    for s in 192.168.203.0/24 172.31.203.0/24 10.203.203.0/24; do
+        # A route inside it, or a route around it other than the default one.
+        taken=$(ip -4 route show root "$s"; ip -4 route show match "$s" | grep -v '^default' || true)
+        [ -n "$taken" ] || { subnet=$s; break; }
+    done
+    [ -n "$subnet" ] || { echo "No free network for the containers." >&2; exit 1; }
+fi
+resolver=${subnet%.0/24}.254
+mtu=$(ip -o link show | awk '$2 !~ /^(lo|docker|br-|veth)/ { for (i = 3; i < NF; i++) if ($i == "mtu" && (!m || $(i+1) < m)) m = $(i+1) } END { print m ? m : 1500 }')
+
+# A container restarts when its settings change. Compose does not see a change inside
+# a file, so their sums are labels.
+sum() { sha256sum "$@" | sha256sum | cut -c1-16; }
+{
+    echo "PRIVATE_IP=$ROLE_MAILBOX_PRIVATE_IP"
+    echo "SUBNET=$subnet"
+    echo "RESOLVER_IP=$resolver"
+    echo "MTU=$mtu"
+    echo "RESOLVER_CONFIG=$(sum unbound.conf)"
+    echo "DOVECOT_CONFIG=$(sum overrides/dovecot/*)"
+    echo "POSTFIX_CONFIG=$(sum overrides/postfix/*)"
+    echo "RSPAMD_CONFIG=$(sum overrides/rspamd/*)"
+    if [ "$FORM_OUTGOING" = relay ]; then
+        # The login leaves only after the relay has shown a certificate for its name.
+        echo "RELAYHOST=[$FORM_RELAYHOST]:$FORM_RELAYPORT"
+        echo "RELAYUSER=$FORM_RELAYUSER"
+        echo "OUTBOUND_TLS_LEVEL=secure"
+    else
+        echo "RELAYHOST=[$ROLE_GATEWAY_PRIVATE_IP]:26"
+        echo "OUTBOUND_TLS_LEVEL=may"
+    fi
+} | put .env
+
+# Both webmail settings: with one alone a login ends in 403.
+# 26 MiB: the gateway accepts 25 and adds headers.
+put mailu.env <<END
+DOMAIN=$FORM_DOMAIN
+HOSTNAMES=$FORM_WEBHOST
+POSTMASTER=postmaster
+TLS_FLAVOR=cert
+SUBNET=$subnet
+ADMIN=true
+API=false
+DISABLE_STATISTICS=true
+WEBMAIL=roundcube
+WEB_WEBMAIL=/webmail
+WEBROOT_REDIRECT=/webmail
+WEB_ADMIN=/admin
+WEBDAV=none
+ANTIVIRUS=none
+SCAN_MACROS=true
+FETCHMAIL_ENABLED=false
+DKIM_SELECTOR=pxc$APP_ID
+DEFAULT_QUOTA=10737418240
+MESSAGE_RATELIMIT=200/day
+MESSAGE_SIZE_LIMIT=27262976
+LOG_LEVEL=WARNING
+END
+
+SECRET_KEY=$(<$in/secrets/secretKey)
+export SECRET_KEY
+if [ "$FORM_OUTGOING" = relay ]; then
+    RELAYPASSWORD=$(<$in/secrets/relayPassword)
+    export RELAYPASSWORD
+fi
+
+# What this app's containers run now. The list is a file until its images are gone, so
+# that a run after a failed one still knows them.
+docker ps -aq --filter label=com.docker.compose.project=mailu |
+    xargs -r docker inspect -f '{{.Config.Image}}' >> images.used
+
+# Everything is here before anything stops.
+n=0
+until docker compose pull -q --policy missing; do
+    n=$((n + 1))
+    if [ "$n" -eq 3 ]; then
+        echo "Registry download failed after 3 tries. Check access to GitHub Container Registry and Docker Hub." >&2
+        exit 1
+    fi
+    sleep 10
+done
+docker compose up -d --wait --wait-timeout 900 --remove-orphans
+reload
+
+# The first administrator, only by an installation and only in an empty Mailu. After that the
+# accounts are the customer's: a changed password, a deleted account and a right taken away
+# stay so, also when no administrator or no domain is left. No clear answer ends this run.
+state=$(docker compose exec -T admin flask mailu config-export --json domain user 2> /dev/null |
+    jq -er 'if (.domain | type) != "array" or (.user | type) != "array" then error
+        elif .domain != [] then "used" elif .user == [] then "empty" else error end' 2> /dev/null) || {
+    echo "Mailu did not say whether it has accounts." >&2
+    exit 1
+}
+if [ "$state" = empty ]; then
+    # A retry of a failed installation has the reason `install` too.
+    if [ "$APP_REASON" != install ]; then
+        echo "Mailu has no domain and no account. Only an installation creates the first ones." >&2
+        exit 1
+    fi
+    # On standard input: `flask mailu admin` takes the password as an argument, which
+    # everybody in the server can read. What the import prints can quote its input.
+    code=0
+    jq -n --arg domain "$FORM_DOMAIN" --arg mailbox "$FORM_MAILBOX" --rawfile password $in/secrets/adminPassword '{
+        domain: [{name: $domain}],
+        alias: [("postmaster", "abuse") | select(. != $mailbox) | {email: "\(.)@\($domain)", destination: ["\($mailbox)@\($domain)"]}],
+        user: [{
+            email: "\($mailbox)@\($domain)", password: ($password | rtrimstr("\n")), hash_password: true,
+            global_admin: true, quota_bytes: 10737418240
+        }]
+    }' | docker compose exec -T admin flask mailu config-import --update --quiet > /dev/null 2>&1 || code=$?
+    if [ "$code" != 0 ]; then
+        echo "Mailu did not take the first mailbox: exit code $code." >&2
+        exit 1
+    fi
+fi
+
+# The images that only earlier versions of this app used. Others in the server stay.
+images=$(docker compose config --images)
+sort -u images.used | while read -r image; do
+    grep -Fxq "$image" <<< "$images" || docker rmi "$image" > /dev/null || true
+done
+rm images.used

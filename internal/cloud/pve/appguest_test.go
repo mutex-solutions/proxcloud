@@ -207,6 +207,7 @@ func everyCall(s *Service, g AppGuest, push AppPush) map[string]func() error {
 		"health": func() error { _, err := s.AppHealth(ctx, g, "server"); return err },
 		"mark":   func() error { return s.MarkAppTLS(ctx, g, "v1") },
 		"tls":    func() error { _, err := s.AppTLSVersion(ctx, g); return err },
+		"policy": func() error { _, err := s.AppVPNPolicy(ctx, g); return err },
 	}
 }
 
@@ -269,10 +270,13 @@ func TestAppCallsHaveALimit(t *testing.T) {
 func TestAppCallsStopWhenTheVMIsReplaced(t *testing.T) {
 	digest, archive := bundle(t, "true", "true", 90<<10)
 	push := AppPush{Digest: digest, Archive: archive, Env: "1", Secrets: map[string]string{"k": "1"}, Once: map[string]string{"o": "1"}}
-	for call, looks := range map[string]int{"booted": 2, "push": 10, "start": 1, "poll": 1, "end": 1, "health": 1, "mark": 1, "tls": 1} {
+	for call, looks := range map[string]int{"booted": 2, "push": 10, "start": 1, "poll": 1, "end": 1, "health": 1, "mark": 1, "tls": 1, "policy": 1} {
 		for after := 1; ; after++ {
 			f, s := newAppSite(t)
 			f.takenAfter = after
+			if call == "policy" {
+				f.policy("[]")
+			}
 			err := everyCall(s, theApp, push)[call]()
 			if f.reads <= after {
 				if err != nil || after != looks {
