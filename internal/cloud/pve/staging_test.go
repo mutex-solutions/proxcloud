@@ -499,7 +499,11 @@ func TestStagingRecheckAfterIntent(t *testing.T) {
 			case "start":
 				err = f.Start(t.Context())
 			}
-			if err == nil || f.saved.Task.Action != action || len(f.writes) != 0 {
+			want := action
+			if action == "start" { // not sent, so the copy is as before it
+				want = "configure"
+			}
+			if err == nil || f.saved.Task.Action != want || len(f.writes) != 0 {
 				t.Fatalf("stale write: %v, %v", f.writes, err)
 			}
 		})
@@ -671,6 +675,17 @@ func TestStagingUnsentRequests(t *testing.T) {
 			}
 		})
 	}
+	t.Run("start", func(t *testing.T) {
+		f := newStage(t)
+		f.lose = "dial"
+		if err := f.Start(t.Context()); !Unanswered(err) || errors.Is(err, ErrStagingUnresolved) || f.saved.Task != (StagingTask{Action: "configure", Result: "ok"}) {
+			t.Fatal(err, f.saved.Task)
+		}
+		f.VM, f.lose = f.saved, ""
+		if err := f.Start(t.Context()); err != nil || len(f.writes) != 1 || f.saved.Task.Result != "ok" {
+			t.Fatal(err, f.writes, f.saved.Task)
+		}
+	})
 	t.Run("create", func(t *testing.T) {
 		f := newStage(t)
 		lock := f.Service.FirewallLock

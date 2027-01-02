@@ -283,6 +283,11 @@ func (m *Staging) finish(ctx context.Context, result string, cfg VMConfig, slots
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
+		// Nothing was started. Go back to the configured VM in one save, so the
+		// next start goes through every check before it again.
+		if v.Task.Action == "start" {
+			v.Task = StagingTask{Action: "configure", Result: "ok"}
+		}
 	}
 	if len(slots) > 0 {
 		v.Disks = maps.Clone(v.Disks)
@@ -317,15 +322,13 @@ func (m *Staging) begin(ctx context.Context, v StagedVM, checked VMConfig) error
 		err = conflictf("The staged VM changed before dispatch")
 	}
 	action := v.Task.Action
-	tool := action == "tools" || strings.HasPrefix(action, "tool-")
-	needStopped := action == "remove" || action == "tag" || action == "configure" || tool && action != "tool-stop"
-	if err == nil && needStopped {
+	if err == nil && action != "tool-stop" && action != "copy" && action != "start" {
 		err = m.stopped(ctx)
 	}
-	if err != nil && (needStopped || action == "tool-stop" || action == "copy") {
+	if err != nil {
 		return errors.Join(err, m.finish(ctx, "not-sent", nil))
 	}
-	return err
+	return nil
 }
 
 // An intent without its own returned UPID is never matched to a task from a list.
@@ -340,8 +343,7 @@ func (m *Staging) submitted(ctx context.Context, up UPID, err error) error {
 		}
 		return err
 	}
-	// Start settles its own intent by observing the VM.
-	if v.Task.Action != "start" && NeverSent(err) {
+	if NeverSent(err) {
 		return errors.Join(err, m.finish(ctx, "not-sent", nil))
 	}
 	if err != nil || !v.validTask(up) {
