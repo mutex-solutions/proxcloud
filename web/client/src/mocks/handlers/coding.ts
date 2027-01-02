@@ -133,7 +133,7 @@ on("POST /project/:pid/coding/keys", ({ params, opts }) => {
   enabled()
   const body = opts.body as { name: string; kind: string; value: string }
   // A sign-in token of a person is not an API key.
-  if (body.value.startsWith("sk-ant-oat")) refuse(400, "value: this is a sign-in token. Make an API key at the vendor and enter that")
+  if (body.value.startsWith("sk-ant-oat")) refuse(400, "The key was not accepted: use an API key instead of a sign-in token")
   const key: CodingKey = { id: db.nextId("ck"), name: body.name, kind: body.kind, createdAt: new Date().toISOString() }
   list(keys, params.pid).push(key)
   return { data: key }

@@ -225,3 +225,42 @@ test("does not load private task detail on a disabled project", async ({ page })
   await expect(page.getByText("Coding tasks is not available in this project")).toBeVisible()
   expect(await page.evaluate(() => ((globalThis as { __mockCalls?: string[] }).__mockCalls ?? []).filter((call) => call.includes("/coding/")))).toEqual([])
 })
+
+for (const read of ["options", "keys"]) {
+  test(`asks for no model key while the ${read} are not read`, async ({ page }) => {
+    await page.addInitScript((end) => {
+      const hooks = globalThis as { __mockFail?: unknown; __mockLatency?: unknown }
+      hooks.__mockFail = (call: string) => call === `GET /project/prj-aurora/coding/${end}` ? 503 : undefined
+      hooks.__mockLatency = (call: string) => call === `GET /project/prj-aurora/coding/${end}` ? 1_000 : undefined
+    }, read)
+    await page.goto(task)
+    const ask = page.getByText(/Add a compatible model key/)
+    await expect(page.getByText("Loading model keys…")).toBeVisible()
+    await expect(ask).toHaveCount(0)
+    await expect(page.getByText("The model keys could not be loaded.")).toBeVisible()
+    await expect(ask).toHaveCount(0)
+    await page.evaluate(() => { (globalThis as { __mockFail?: unknown }).__mockFail = undefined })
+    await page.getByRole("button", { name: "Retry", exact: true }).click()
+    await expect(page.getByLabel("Model key")).toHaveValue("ck-1")
+    await expect(page.getByText("The model keys could not be loaded.")).toHaveCount(0)
+  })
+}
+
+test("has no heading over an empty list of messages, counts one file as one, and keeps words of a warning whole", async ({ page }) => {
+  await page.addInitScript(() => Object.assign(globalThis, { __mockCodingSeed: { "ct-1": { messages: [] } } }))
+  await page.goto("/p/prj-staging/databases")
+  await expect(page.getByRole("heading", { name: "Databases", exact: true })).toBeVisible()
+  await page.evaluate(async (path) => {
+    const apiPath = "/src/lib/api.ts", routerPath = "/src/mocks/router.ts"
+    const [{ setMockHandler }, { dispatch }] = await Promise.all([import(/* @vite-ignore */ apiPath), import(/* @vite-ignore */ routerPath)])
+    setMockHandler(async (call: string, options: object) => {
+      const answer = await dispatch(call, options)
+      return call.endsWith("/ct-1/change") ? { ...answer, data: { ...answer.data, files: answer.data.files.slice(0, 1) } } : answer
+    })
+    history.pushState({}, "", path)
+    dispatchEvent(new PopStateEvent("popstate"))
+  }, task)
+  await expect(page.getByText("Change from turn 1 · 1 file", { exact: true })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Messages" })).toHaveCount(0)
+  await expect(page.getByRole("heading", { name: "Warnings" }).locator("xpath=following-sibling::ul")).toHaveCSS("word-break", "normal")
+})

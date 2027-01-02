@@ -1,6 +1,5 @@
 // Coding tasks (/project/{pid}/coding): what the pages of the feature read, and the words of a task's state.
 // A key's value and a task's text are never part of a query key: they stay in the form that holds them.
-import { useRef } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { ApiError, apiFetch } from "@/lib/api"
 import type { ProjectService } from "@/lib/types"
@@ -101,18 +100,6 @@ export function pullUrl(task: CodingTask): string | undefined {
   try {
     return new URL(url).origin === "https://github.com" ? url : undefined
   } catch { return undefined }
-}
-
-// For a DialogContent: a dialog opened without a DialogTrigger gives the focus back to what opened it.
-export function useReturnFocus() {
-  const opener = useRef<HTMLElement | null>(null)
-  return {
-    onOpenAutoFocus: () => {
-      const at = document.activeElement as HTMLElement | null
-      if (!at?.closest("[role=dialog]")) opener.current = at
-    },
-    onCloseAutoFocus: () => opener.current?.focus(),
-  }
 }
 
 export function useCodingOptions(pid: string) {

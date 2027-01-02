@@ -594,3 +594,202 @@ test("the server of an app links to it and offers only what the app allows", asy
   await expect(page.getByRole("tab", { name: "Protection" })).toBeVisible()
   await expect(page.getByText("Change or delete the app on its page.")).toHaveCount(0)
 })
+
+// Calls that start with one of the keys fail with 503 or wait that long.
+const failing = (page: Page, ...calls: string[]) => page.addInitScript((list) => { (globalThis as Hooks).__mockFail = (call) => (list.some((c) => call === c || (c.endsWith("*") && call.startsWith(c.slice(0, -1)))) ? 503 : undefined) }, calls)
+const slowly = (page: Page, call: string, ms: number) => page.addInitScript(([start, wait]) => { (globalThis as Hooks).__mockLatency = (c) => (c.startsWith(start as string) ? wait as number : undefined) }, [call, ms])
+const count = (page: Page, call: string) => page.evaluate((c) => (globalThis as Hooks).__mockCalls!.filter((x) => x === c).length, call)
+const OFFERS = "GET /project/prj-aurora/apps", ROWS = "POST /project/prj-aurora/resource?type=APP"
+const CREATE = "POST /project/prj-aurora/cloud", DELETE = "DELETE /project/prj-aurora/cloud/res-app-001"
+
+for (const [what, path, name] of [["list", `${SITE}/apps`, "link"], ["page", WIKI, "heading"]] as const) {
+  test(`while the offers cannot be read, the ${what} of an installed app stays and does not ask without end`, async ({ page }) => {
+    await failing(page, OFFERS)
+    await page.goto(path)
+    const app = page.getByRole(name, { name: "team-wiki", exact: true })
+    await expect(app).toBeVisible()
+    await page.waitForTimeout(3_000) // the page's own read, with its one retry, is over
+    const before = await count(page, OFFERS)
+    await app.evaluate((el) => Object.assign(el, { kept: true }))
+    await page.waitForTimeout(3_000)
+    expect(await count(page, OFFERS)).toBe(before)
+    expect(await app.evaluate((el) => (el as unknown as { kept?: boolean }).kept)).toBe(true)
+  })
+}
+
+test("a page stays while the locations of the project cannot be read", async ({ page }) => {
+  await failing(page, "GET /project/prj-aurora/resource-types")
+  await page.goto(`${SITE}/networks`)
+  const title = page.getByRole("heading", { name: "Networks", exact: true })
+  await expect(title).toBeVisible()
+  await title.evaluate((el) => Object.assign(el, { kept: true }))
+  await page.waitForTimeout(4_000)
+  expect(await title.evaluate((el) => (el as unknown as { kept?: boolean }).kept)).toBe(true)
+})
+
+for (const [what, project, calls] of [
+  ["neither read succeeds", "prj-aurora", [OFFERS, ROWS]], ["the offers fail in a project without an app", "prj-staging", ["GET /project/prj-staging/apps"]],
+] as const) {
+  test(`when ${what}, the page says that Apps could not be loaded, and Retry loads it`, async ({ page }) => {
+    await failing(page, ...calls)
+    await page.goto(`/p/${project}/apps`)
+    await expect(page.getByText("Apps could not be loaded")).toBeVisible()
+    await expect(page.getByText(/Your operator has not enabled it/)).toHaveCount(0)
+    await page.evaluate(() => { (globalThis as Hooks).__mockFail = undefined })
+    await page.getByRole("button", { name: "Retry" }).click()
+    await expect(project === "prj-aurora" ? page.getByRole("heading", { name: "Installed" }) : page.getByText(/Your operator has not enabled it/)).toBeVisible()
+  })
+}
+
+test("a page that waits for its reads shows a skeleton", async ({ page }) => {
+  await slowly(page, OFFERS, 3_000)
+  await page.goto(`${SITE}/apps`)
+  await expect(page.getByRole("main").last().locator('[data-slot="skeleton"]').first()).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Installed" })).toBeVisible()
+})
+
+test("the first click after typing in the last field counts", async ({ page }) => {
+  await page.goto(`${SITE}/apps/new/web-server`)
+  await expect(page.getByRole("region", { name: "What will be made" })).toContainText(/Total/)
+  await page.evaluate(() => { (globalThis as Hooks).__mockLatency = (call) => (call.includes("/apps/check") ? 500 : undefined) })
+  const field = page.getByLabel("Site address"), button = page.getByRole("button", { name: "Install", exact: true })
+  await field.click()
+  await page.keyboard.type("www.example.org")
+  const at = (await button.boundingBox())!
+  await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2)
+  await page.mouse.down()
+  await page.waitForTimeout(150)
+  expect(await field.getAttribute("aria-invalid")).not.toBe("true") // now, and not once the new answer is there
+  expect(Math.abs((await button.boundingBox())!.y - at.y)).toBeLessThan(4) // a pressed button goes down by one
+  await page.mouse.up()
+  await expect(page.getByText(/Nothing is made yet/)).toBeVisible()
+})
+
+test("size and disk stand beside each other or below, never over each other", async ({ page }) => {
+  await page.goto(`${SITE}/apps/new/web-server`)
+  await page.getByText("Advanced").click()
+  for (const width of [390, 1024, 1100, 1280]) {
+    await page.setViewportSize({ width, height: 900 })
+    await expect(async () => {
+      const [size, disk] = [(await page.getByLabel(/^Size of/).boundingBox())!, (await page.getByLabel(/^Disk of/).boundingBox())!]
+      expect(size.x + size.width <= disk.x || size.y + size.height <= disk.y, `${width} px`).toBe(true)
+    }).toPass({ timeout: 3_000 })
+  }
+})
+
+test("a problem in the summary is high enough for a finger, and its bullet is at the first line", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 })
+  await install(page, "web-server", "example")
+  await send(page)
+  const link = page.getByRole("alert").getByRole("button", { name: /Site address/ })
+  expect((await link.boundingBox())!.height).toBeGreaterThanOrEqual(24)
+  await expect(link).toHaveCSS("vertical-align", "top")
+})
+
+test("the copy button does not cover a long DNS value", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 })
+  await install(page, "web-server", "www.a-long-customer-domain-name.example.net")
+  const box = page.getByRole("region", { name: "DNS records and certificate" }).getByRole("region", { name: "Name", exact: true }).first()
+  const copy = page.getByRole("button", { name: "Copy Name", exact: true }).first()
+  const [text, button] = [(await box.boundingBox())!, (await copy.boundingBox())!]
+  expect(text.x + text.width).toBeLessThanOrEqual(button.x)
+})
+
+test("an app without a public address and a certificate has no card for DNS records", async ({ page }) => {
+  await page.goto("/p/prj-staging/databases")
+  await expect(page.getByRole("heading", { name: "Databases", exact: true })).toBeVisible()
+  await page.evaluate(async () => {
+    const apiPath = "/src/lib/api.ts", routerPath = "/src/mocks/router.ts"
+    const [{ setMockHandler }, { dispatch }] = await Promise.all([import(/* @vite-ignore */ apiPath), import(/* @vite-ignore */ routerPath)])
+    const cache = {
+      name: "cache", version: "1.0.0", title: "Cache", summary: "", stability: "stable", form: [], cloudNameField: "", locations: [{ serviceId: "svc-proxmox-1", ready: true, why: "" }],
+      roles: [{ name: "server", public: false, certificate: false, size: { vcpu: 1, memoryMiB: 1024, diskGiB: 10 } }],
+    }
+    const answers: Record<string, unknown> = {
+      "GET /project/prj-aurora/apps": { apps: [cache], cloudEnding: "" },
+      "POST /project/prj-aurora/apps/check": { problems: [], items: [], roles: [{ name: "server", flavorId: "flv-small", diskGiB: 12, minDiskGiB: 12, storage: null }] },
+    }
+    setMockHandler(async (call: string, options: { method?: string }) => {
+      const own = answers[`${options.method ?? "GET"} ${call}`]
+      return own ? { data: structuredClone(own) } : dispatch(call, options)
+    })
+  })
+  await open(page, `${SITE}/apps/new/cache`)
+  await expect(page.getByRole("region", { name: "What will be made" })).toContainText("12 GiB")
+  await expect(page.getByText("DNS records and certificate")).toHaveCount(0)
+})
+
+test("a dialog stays open while its request runs, and shows the failure", async ({ page }) => {
+  await page.addInitScript(() => {
+    const change = (call: string) => call.startsWith("DELETE ") || call.endsWith("/action")
+    Object.assign(globalThis, { __mockFail: (call: string) => (change(call) ? 503 : undefined), __mockLatency: (call: string) => (change(call) ? 800 : undefined) })
+  })
+  await page.goto(WIKI)
+  const dialog = page.getByRole("dialog")
+  await page.getByRole("button", { name: "Delete", exact: true }).click()
+  await dialog.getByLabel("Type team-wiki to confirm").fill("team-wiki")
+  await dialog.getByRole("button", { name: "Delete", exact: true }).click()
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeDisabled()
+  await page.keyboard.press("Escape")
+  await expect(dialog.getByRole("alert")).toHaveText("Mock failure")
+  await page.keyboard.press("Escape")
+  await expect(dialog).toHaveCount(0)
+
+  await page.getByRole("button", { name: "Settings" }).click()
+  await dialog.getByRole("button", { name: "Save" }).click()
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeDisabled()
+  await page.keyboard.press("Escape")
+  await expect(dialog.getByRole("alert")).toHaveText("Mock failure")
+})
+
+test("a finished install or delete does not pull the customer back from another page", async ({ page }) => {
+  await install(page, "web-server", "www.example.org")
+  await page.evaluate(([create, remove]) => { (globalThis as Hooks).__mockLatency = (call) => (call === create || call === remove ? 1_000 : undefined) }, [CREATE, DELETE])
+  await send(page)
+  await expect(page.getByRole("button", { name: "Installing…" })).toBeVisible()
+  await open(page, `${SITE}/networks`)
+  await expect(page.getByText("Web server with HTTPS is being installed")).toBeVisible()
+  await page.waitForTimeout(300)
+  await expect(page).toHaveURL(/\/networks/)
+
+  await open(page, WIKI)
+  await page.getByRole("button", { name: "Delete", exact: true }).click()
+  await page.getByLabel("Type team-wiki to confirm").fill("team-wiki")
+  await page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click()
+  await expect(page.getByRole("button", { name: "Deleting…" })).toBeVisible()
+  await open(page, `${SITE}/networks`)
+  await expect(page.getByText("team-wiki is deleted")).toBeVisible()
+  await page.waitForTimeout(300)
+  await expect(page).toHaveURL(/\/networks/)
+})
+
+test("Escape gives the focus back to what opened the dialog", async ({ page }) => {
+  await hook(page, { __mockAppVersion: "2.0.0" })
+  for (const [path, name] of [[WIKI, "Settings"], [WIKI, "Delete"], [WIKI, "Update to 2.0.0"], [`${SITE}/coding/ct-1`, "Delete task"], [`${SITE}/coding`, "New coding task"], [`${SITE}/networks`, "Create network"]]) {
+    await page.goto(path)
+    const opener = page.getByRole("button", { name, exact: true }).first()
+    await expect(opener).toBeEnabled()
+    await opener.focus()
+    await page.keyboard.press("Enter")
+    await expect(page.getByRole("dialog")).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+    await expect(opener, name).toBeFocused()
+  }
+  // The entry of a menu is gone with its menu: the focus goes to the button of the menu.
+  const menu = page.getByRole("button", { name: "Actions for net-private" })
+  await menu.click()
+  await page.getByRole("menuitem", { name: "Delete" }).click()
+  await expect(page.getByRole("dialog")).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(menu).toBeFocused()
+})
+
+test("an update does not offer to keep a secret that is used once", async ({ page }) => {
+  await hook(page, { __mockAppVersion: "2.0.0" })
+  await page.goto(WIKI)
+  const update = { name: "Update to 2.0.0" }, dialog = page.getByRole("dialog")
+  await page.getByRole("button", update).click()
+  await dialog.getByRole("button", update).click()
+  await expect(dialog.getByLabel("Import token")).toHaveAccessibleDescription("Reads the pages of your old wiki once.")
+})

@@ -129,7 +129,7 @@ function InstallForm({ pid, offer, cloudEnding, vpn }: { pid: string; offer: App
       setAsked(request)
       try {
         const answer = await apiFetch<{ problems: AppProblem[]; items: TodoItem[]; roles: AppSize[]; vpn?: VpnCheck }>(`/project/${pid}/apps/check`, { method: "POST", cloud: scope, body: { serviceId, data } })
-        return { ...answer, order, attachment, hostname }
+        return { ...answer, order, attachment, hostname, sent: data }
       } catch (e) {
         // The app can have a new version since the page was opened: the form then follows it.
         if (e instanceof ApiError && e.status === 409) void qc.invalidateQueries({ queryKey: [...appsKey(pid), "offers"] })
@@ -153,13 +153,18 @@ function InstallForm({ pid, offer, cloudEnding, vpn }: { pid: string; offer: App
   const reviewed = current && !check.data.problems.length
   // Do not flag untouched inputs before Install, except for populated Advanced fields the customer would not see.
   const typedFields = new Set(["name", ...fields.filter((f) => !(current && f.advanced && f.value !== "")).map((f) => f.key), ...(turn ? [] : ["networkId", "publicNetworkId"])])
-  const visible = problems.filter((p) => pressed || !typedFields.has(p.field) || left.includes(p.field))
+  // What the last check said of a value is no answer to the one that was typed since. Shown when the field is left, it would
+  // also move the button that is being pressed.
+  const valueIn = (form: typeof data | undefined, field: string) => JSON.stringify(field === "name" ? form?.name : form?.values[field])
+  const visible = problems.filter((p) => pressed || !typedFields.has(p.field) ||
+    (left.includes(p.field) && valueIn(check.data?.sent, p.field) === valueIn(data, p.field)))
   const problem = (field: string) => visible.find((p) => p.field === field)?.message
   const labels: Record<string, string> = {
     ...ONE_OF_EACH, ...Object.fromEntries(fields.map((f) => [f.key, f.label])),
     ...Object.fromEntries(offer.roles.flatMap((r) => [[`roles.${r.name}.flavorId`, `Size of ${r.name}`], [`roles.${r.name}.diskGiB`, `Disk of ${r.name}`]])),
   }
   const summarized = pressed ? problems : visible.filter((p) => !Object.hasOwn(labels, p.field))
+  const needsRecords = offer.roles.some((r) => r.public || r.certificate)
   const sizingProblem = offer.roles.some((r) => problem(`roles.${r.name}.flavorId`) || problem(`roles.${r.name}.diskGiB`)) || !!problem("keyName")
 
   const vpnCheck = networkId && check.data?.attachment === attachment ? check.data.vpn : undefined
@@ -172,10 +177,9 @@ function InstallForm({ pid, offer, cloudEnding, vpn }: { pid: string; offer: App
       method: "POST", cloud: scope, body: { type: "APP", data: { ...data, ...(Object.keys(agreement).length ? { replace: agreement } : {}) } },
     }),
     gcTime: 0,
-    onSuccess: (row) => {
+    onSuccess: () => {
       toast.success(`${offer.title} is being installed`)
       void qc.invalidateQueries({ queryKey: ["cloud", pid, "APP"] })
-      navigate(`/p/${pid}/apps/${row.id}`)
     },
     onError: (e) => {
       const found = problemsOf(e)
@@ -186,7 +190,8 @@ function InstallForm({ pid, offer, cloudEnding, vpn }: { pid: string; offer: App
   const answerDue = useRef(false)
   const submit = () => {
     setPressed(true)
-    if (reviewed) return install.mutate()
+    // Given to this call, so it does not run once the customer has gone to another page.
+    if (reviewed) return install.mutate(undefined, { onSuccess: (row) => navigate(`/p/${pid}/apps/${row.id}`) })
     install.reset()
     answerDue.current = true
     if (!check.isFetching || asked !== request) recheck()
@@ -282,16 +287,16 @@ function InstallForm({ pid, offer, cloudEnding, vpn }: { pid: string; offer: App
         <p role="status" className="text-sm text-muted-foreground">
           {!pressed || install.isPending || install.error ? "" : check.isFetching ? "Checking the form…"
             : reviewed && tailscale ? "Review the selected networks and price, then press Install."
-              : reviewed ? `Nothing is made yet. Look at the DNS records and the price${items.some((i) => i.replace?.length) ? ", choose whether to replace what stands there" : ""}, then press Install.` : ""}
+              : reviewed ? `Nothing is made yet. Look at the ${needsRecords ? "DNS records and the " : ""}price${items.some((i) => i.replace?.length) ? ", choose whether to replace what stands there" : ""}, then press Install.` : ""}
         </p>
       </div>
 
       <aside className="grid min-w-0 gap-5" aria-label="Summary">
         <Made pid={pid} offer={offer} scope={scope} sizes={check.data?.order === order ? check.data.roles : []} publicNetworkId={publicNetworkId} publicName={publicNetworks.find((n) => n.id === publicNetworkId)?.name} />
-        {tailscale && check.error && <p role="alert" className="text-destructive-text">{check.error.message}</p>}
-        {(!tailscale || items.length > 0) && <section className="grid gap-3 border bg-card p-4 text-sm" aria-labelledby="app-dns" aria-busy={check.isFetching}>
+        {!needsRecords && check.error && <p role="alert" className="text-destructive-text">{check.error.message}</p>}
+        {(needsRecords || items.length > 0) && <section className="grid gap-3 border bg-card p-4 text-sm" aria-labelledby="app-dns" aria-busy={check.isFetching}>
           <h2 id="app-dns" className="font-semibold">{tailscale ? "Network prerequisites" : "DNS records and certificate"}</h2>
-          {!tailscale && check.error && <p role="alert" className="text-destructive-text">{check.error.message}</p>}
+          {needsRecords && check.error && <p role="alert" className="text-destructive-text">{check.error.message}</p>}
           <Records items={items} agreed={agreement} cloudName={cloudName} checked={current}
             onAgree={(item, yes) => setAgreed((a) => ({ ...a, [item.id]: yes ? JSON.stringify(item.replace) : "" }))} />
         </section>}

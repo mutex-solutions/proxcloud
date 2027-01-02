@@ -63,9 +63,9 @@ export function AppChangeDialog({ action, title, text, app, form: fullForm, name
   }
   const labels = Object.fromEntries(fields.map((f) => [f.key, f.label]))
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && !change.isPending && onClose()}>
       <DialogContent className="max-h-[90vh] overflow-y-auto">
-        <form className="grid gap-4" autoComplete="off" noValidate onSubmit={(e) => { e.preventDefault(); change.mutate() }}>
+        <form className="grid gap-4" autoComplete="off" noValidate onSubmit={(e) => { e.preventDefault(); if (!change.isPending) change.mutate() }}>
           <DialogHeader>
             <DialogTitle>{title}</DialogTitle>
             <DialogDescription>{text}</DialogDescription>
@@ -94,7 +94,7 @@ export function AppChangeDialog({ action, title, text, app, form: fullForm, name
             </div>
           )}
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
+            <Button type="button" variant="outline" disabled={change.isPending} onClick={onClose}>Cancel</Button>
             <Button type="submit" disabled={change.isPending}>{change.isPending ? "Sending…" : settings ? "Save" : title}</Button>
           </DialogFooter>
         </form>

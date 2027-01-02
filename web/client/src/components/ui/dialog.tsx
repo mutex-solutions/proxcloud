@@ -8,6 +8,17 @@ import { cn } from "@/lib/utils"
 import { DialogEdit, DialogGate, LocationContext, useLocationForm } from "@/lib/hooks"
 import { Button } from "@/components/ui/button"
 
+// What opened the dialog when there is no DialogTrigger: it gets the focus back.
+const DialogOpener = React.createContext<HTMLElement | null>(null)
+function focused() {
+  if (typeof document === "undefined") return null // rendered to text, in tests
+  const at = document.activeElement
+  // An entry of a menu goes away with its menu: the button of the menu stays.
+  const menu = at?.closest("[role=menu]")?.getAttribute("aria-labelledby")
+  const from = menu ? document.getElementById(menu) : at
+  return from instanceof HTMLElement && from !== document.body ? from : null
+}
+
 function Dialog({
   hasDraft, ...props
 }: React.ComponentProps<typeof DialogPrimitive.Root> & {
@@ -18,10 +29,15 @@ function Dialog({
   const [edited, setEdited] = React.useState(false)
   if (!props.open && edited) setEdited(false)
   useLocationForm(!!props.open && (edited || !!hasDraft))
+  // Read while rendering: an autoFocus in the dialog takes the focus before any effect runs.
+  const [opened, setOpened] = React.useState(() => ({ open: !!props.open, by: props.open ? focused() : null }))
+  if (opened.open !== !!props.open) setOpened({ open: !!props.open, by: props.open ? focused() : opened.by })
   return (
-    <DialogEdit.Provider value={location && props.open ? () => setEdited(true) : undefined}>
-      <DialogPrimitive.Root data-slot="dialog" {...props} />
-    </DialogEdit.Provider>
+    <DialogOpener.Provider value={opened.by}>
+      <DialogEdit.Provider value={location && props.open ? () => setEdited(true) : undefined}>
+        <DialogPrimitive.Root data-slot="dialog" {...props} />
+      </DialogEdit.Provider>
+    </DialogOpener.Provider>
   )
 }
 
@@ -63,17 +79,25 @@ function DialogContent({
   className,
   children,
   showCloseButton = true,
+  onCloseAutoFocus,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
 }) {
   const gate = React.useContext(DialogGate)
+  const opener = React.useContext(DialogOpener)
   return (
     <DialogPortal data-slot="dialog-portal">
       <DialogOverlay />
       <DialogPrimitive.Content
         data-slot="dialog-content"
         onChangeCapture={React.useContext(DialogEdit)}
+        onCloseAutoFocus={(event) => {
+          onCloseAutoFocus?.(event)
+          if (event.defaultPrevented || !opener?.isConnected) return
+          event.preventDefault()
+          opener.focus()
+        }}
         className={cn(
           "fixed top-[50%] left-[50%] z-50 grid w-full grid-cols-1 max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-lg border border-border-strong bg-popover p-6 shadow-modal duration-200 outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 sm:max-w-lg",
           className

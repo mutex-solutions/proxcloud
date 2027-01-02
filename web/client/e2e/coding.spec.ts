@@ -444,7 +444,7 @@ test("a key's value is gone after it was sent, and is in no storage and no addre
   await field(add, "Key name").fill("second")
   await field(add, "API key").fill("sk-ant-oat-fixture")
   await button(add, "Save key").click()
-  await expect(add.getByRole("alert")).toContainText("Make an API key at the vendor")
+  await expect(add.getByRole("alert")).toHaveText("The key was not accepted: use an API key instead of a sign-in token. Enter the key again.")
   await expect(field(add, "API key")).toHaveValue("")
   const held = await mutations(page)
   expect(held).toContain('"error"') // the refused request is still there, without the value
@@ -568,3 +568,46 @@ for (const width of [1280, 390]) {
     await expect(open).toBeFocused()
   })
 }
+
+test("a wrong model name is marked and says what is wrong", async ({ page }) => {
+  const form = await openForm(page)
+  await fill(page, form)
+  const model = form.getByLabel(/^Model \(optional\)/)
+  await expect(model).toHaveAttribute("aria-invalid", "false")
+  await model.fill("two words")
+  await expect(model).toHaveAttribute("aria-invalid", "true")
+  await expect(model).toHaveAccessibleDescription("The name of a model has no spaces.")
+  await expect(button(form, "Start")).toBeDisabled()
+})
+
+test("what fails after its dialog was to be closed is still said", async ({ page }) => {
+  await page.addInitScript(() => {
+    const change = (call: string) => /^(POST|DELETE) .*\/coding\/(tasks|keys)/.test(call)
+    Object.assign(globalThis, { __mockFail: (call: string) => (change(call) ? 503 : undefined), __mockLatency: (call: string) => (change(call) ? 800 : undefined) })
+  })
+  const form = await openForm(page)
+  await fill(page, form)
+  await button(form, "Start").click()
+  await expect(button(form, "Cancel")).toBeDisabled()
+  await page.keyboard.press("Escape")
+  await expect(form.getByRole("alert")).toHaveText("Mock failure")
+  await button(form, "Cancel").click()
+
+  await button(page, "Delete key team-deepseek").click()
+  const ask = page.getByRole("dialog", { name: "Delete key?" })
+  await button(ask, "Delete").click()
+  await expect(button(ask, "Cancel")).toBeDisabled()
+  await page.keyboard.press("Escape")
+  await expect(ask.getByRole("alert")).toHaveText("Mock failure")
+  await button(ask, "Cancel").click()
+
+  await button(page, "Add key").click()
+  const add = page.getByRole("dialog", { name: "Add a model key" })
+  await choose(page, add, "Kind of key", "Anthropic API key")
+  await field(add, "Key name").fill("late")
+  await field(add, "API key").fill(SECRET)
+  await button(add, "Save key").click()
+  await page.keyboard.press("Escape")
+  await expect(add).toHaveCount(0)
+  await expect(page.locator("[data-sonner-toast]")).toContainText("Mock failure")
+})

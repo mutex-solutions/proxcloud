@@ -252,6 +252,9 @@ func TestCodingTasks(t *testing.T) {
 	if !strings.Contains(s.out.String(), "use an API key instead of a sign-in token") {
 		t.Fatal("a sign-in token is not refused with a hint")
 	}
+	if strings.Contains(s.out.String(), "value: ") {
+		t.Fatal("the refusal of a key names a field of the request, which the customer never sees")
+	}
 	addKey(codingOwner, "p", "claude-token", codingKeyMark, 400)
 	s.do(codingOwner, "POST", codingBase+"/keys", `{"name":"team","kind":"anthropic","value":"`+codingKeyMark+`","personal":true}`, 400)
 	s.do(codingOwner, "POST", codingBase+"/keys", `{"name":"`+strings.Repeat("n", 61)+`","kind":"anthropic","value":"`+codingKeyMark+`"}`, 400)

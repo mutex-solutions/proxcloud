@@ -2,6 +2,7 @@
 import { useId, useMemo, useRef, useState, type FormEvent } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
+import { toast } from "sonner"
 import { Plus, Trash2 } from "lucide-react"
 import { DataTable } from "@/components/data-table"
 import { sortableHeader } from "@/components/data-table-headers"
@@ -14,7 +15,7 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { apiFetch } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
-import { codingKeysKey, codingPath, useCodingKeys, useReturnFocus, type CodingKey, type CodingKeyKind } from "./useCoding"
+import { codingKeysKey, codingPath, useCodingKeys, type CodingKey, type CodingKeyKind } from "./useCoding"
 
 // Used by the dialog of this list and inside the form of a new task, there with only the kinds that fit its agent.
 export function AddKeyForm({ pid, kinds, onSaved, onCancel }: {
@@ -40,6 +41,7 @@ export function AddKeyForm({ pid, kinds, onSaved, onCancel }: {
       return apiFetch<CodingKey>(`${codingPath(pid)}/keys`, { method: "POST", body })
     },
     onSuccess: () => { void qc.invalidateQueries({ queryKey: codingKeysKey(pid) }) }, // not waited for: a read does wait for the connection
+    onError: (e) => toast.error(e.message), // the form may be closed by now
   })
   const ready = !!kind && !!name.trim() && !!value.trim() && !save.isPending
   const submit = (e: FormEvent) => {
@@ -93,8 +95,6 @@ export function CodingKeys({ pid, kinds, adding, onAdding }: {
 }) {
   const qc = useQueryClient()
   const keys = useCodingKeys(pid)
-  const addFocus = useReturnFocus()
-  const deleteFocus = useReturnFocus()
   const [toDelete, setToDelete] = useState<CodingKey | null>(null)
   const [deleted, setDeleted] = useState("")
   const del = useMutation({
@@ -130,7 +130,7 @@ export function CodingKeys({ pid, kinds, adding, onAdding }: {
       <DataTable columns={columns} data={keys.data} isLoading={keys.isLoading} error={keys.error} empty="No keys yet. An agent needs an API key of its model vendor." />
 
       <Dialog open={adding} onOpenChange={onAdding}>
-        <DialogContent {...addFocus} className="max-h-[90dvh] grid-cols-1 overflow-y-auto">
+        <DialogContent className="max-h-[90dvh] grid-cols-1 overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Add a model key</DialogTitle>
             <DialogDescription>Everyone who can manage this project can start tasks with it.</DialogDescription>
@@ -139,8 +139,8 @@ export function CodingKeys({ pid, kinds, adding, onAdding }: {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!toDelete} onOpenChange={(open) => !open && closeDelete()}>
-        <DialogContent {...deleteFocus}>
+      <Dialog open={!!toDelete} onOpenChange={(open) => !open && !del.isPending && closeDelete()}>
+        <DialogContent>
           <DialogHeader>
             <DialogTitle>Delete key?</DialogTitle>
             <DialogDescription>
@@ -149,7 +149,7 @@ export function CodingKeys({ pid, kinds, adding, onAdding }: {
           </DialogHeader>
           {del.error && <p role="alert" className="text-sm text-destructive-text wrap-anywhere">{del.error.message}</p>}
           <DialogFooter>
-            <Button variant="outline" onClick={closeDelete}>Cancel</Button>
+            <Button variant="outline" disabled={del.isPending} onClick={closeDelete}>Cancel</Button>
             <Button
               variant="destructive" disabled={del.isPending}
               onClick={() => toDelete && del.mutate(toDelete, { onSuccess: () => { setDeleted(`"${toDelete.name}"`); setToDelete(null) } })}

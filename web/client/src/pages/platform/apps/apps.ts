@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { ApiError, apiFetch } from "@/lib/api"
 import { retry } from "@/lib/baremetal"
-import { useCloudRight, useUIMenu } from "@/lib/hooks"
+import { unanswered, useCloudRight, useUIMenu } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
 import { orWhenOlder, type TodoItem } from "@/pages/network/certificates"
 import { isCustomerGatewayNetwork, isPrivateNetwork } from "@/pages/network/networkFields"
@@ -120,9 +120,14 @@ export function useAppRows(pid: string, enabled: boolean) {
 export function useAppAccess(pid: string) {
   const offers = useAppOffers(pid)
   const offered = !!offers.data?.apps.length
-  const ask = (!!offers.data || offers.isError) && !offered
+  const ask = !unanswered(offers) && offers.data !== null && !offered
   const rows = useAppRows(pid, ask)
-  return { allowed: offered || (ask && !!rows.data?.length), pending: offers.isPending || (ask && rows.isPending) }
+  return {
+    allowed: offered || (ask && !!rows.data?.length), pending: unanswered(offers) || (ask && unanswered(rows)),
+    // Nothing says that the project has no apps: a read never succeeded.
+    failed: ask && (offers.data === undefined || rows.data === undefined),
+    retry: () => void (offers.data === undefined ? offers : rows).refetch(),
+  }
 }
 
 export const appQuery = (pid: string, id: string) => ({
