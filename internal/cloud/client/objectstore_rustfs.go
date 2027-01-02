@@ -583,8 +583,11 @@ func (r *rustfsBackend) DeleteChildKey(ctx context.Context, uid string) error {
 }
 
 // RotateKey issues a new secret under the same access key (RGW issues a new pair). The old secret stops
-// working at once; grants and policies are untouched.
-func (r *rustfsBackend) RotateKey(ctx context.Context, uid string) (string, string, error) {
+// working at once; grants and policies are untouched. RustFS never gives a secret back, so a cut between its change and
+// save is ErrKeyUnsure: only another rotation helps.
+// ponytail: after an API that was killed in between, the customer learns it from the next refusal of the stored key. A
+// pending secret on the row, set again later, would close that.
+func (r *rustfsBackend) RotateKey(ctx context.Context, uid string, save func(access, secret string) error) (string, string, error) {
 	if uid != r.uid {
 		if err := r.assertOwnedUID(uid); err != nil {
 			return "", "", err
@@ -592,7 +595,14 @@ func (r *rustfsBackend) RotateKey(ctx context.Context, uid string) (string, stri
 	}
 	secret, err := r.setUserSecret(ctx, uid)
 	if err != nil {
-		return "", "", err
+		var refused *adminError
+		if errors.As(err, &refused) && refused.Status < http.StatusInternalServerError {
+			return "", "", err // the store took nothing
+		}
+		return "", "", fmt.Errorf("%w: %w", ErrKeyUnsure, err)
+	}
+	if err := save(uid, secret); err != nil {
+		return "", "", fmt.Errorf("%w: %w", ErrKeyUnsure, err)
 	}
 	return uid, secret, nil
 }

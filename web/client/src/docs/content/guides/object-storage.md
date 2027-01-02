@@ -26,7 +26,7 @@ The project dashboard lists the S3 endpoint and signing region for each availabl
 
 Under **Storage → S3 access keys** you'll find your project's **S3 credentials** — an access key, a secret key, an endpoint, and a region. Use them with any S3 client: [Connect a client](#connect-a-client) has working settings for the AWS CLI, boto3 and rclone.
 
-The project credentials have full access to every bucket in the project. Treat the secret key like a password. You can **rotate** it at any time — a new key is issued and the previous one stops working immediately, so update anything that used it.
+The project credentials have full access to every bucket in the project. Treat the secret key like a password. You can **rotate** it at any time — a new key is issued and the previous one stops working immediately, so update anything that used it. If a rotation ends with an error that asks you to rotate once more, the old key may already have stopped working: rotate again and use the key you get then.
 
 ### Additional keys for apps and teammates
 

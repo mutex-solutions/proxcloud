@@ -607,6 +607,20 @@ A create that fails runs the same release at once (`AbandonCluster`), with the
 same look at the pool, for the token it had just minted and the addresses it
 had reserved.
 
+**A cluster that runs for a deleted project.** A create that was cut by the end
+of its API process can leave a cluster that has no row in the portal. A deletion
+of its project finds it on the management cluster and deletes it like the
+others, and the project stays in deletion until it is gone. Before, such a
+project could end as deleted while its cluster went on. The portal does not
+delete one of those by itself: the sweep writes `a cluster or database still
+runs for a project that is deleted or unknown` to the API's log, with the id
+(`application`) and the `project`. A portal that was restored from an older
+backup writes it for projects that are only newer than the backup, so make sure
+first that the project is really gone. Then delete the cluster with everything
+in it, `kubectl -n argocd delete application <clusterId> --wait=false`. Its
+workers went with the project's pool, so the objects of the Cluster API can wait
+for machines that are gone ("Delete hangs" under Troubleshooting).
+
 **How long a deleted cluster's Proxmox token lives.** With the release job: until
 the first look after the cascade, so seconds to a few minutes after the last
 worker is gone, on every install. A lab delete on 2026-11-17 had its worker VM

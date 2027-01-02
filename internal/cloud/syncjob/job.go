@@ -1322,6 +1322,25 @@ func (j *Job) sweepKamajiOrphans(ctx context.Context) {
 		if err != nil {
 			j.log.Warn("syncjob: kamaji orphan sweep", "serviceId", es.ID, "pending", pending, "err", err)
 		}
+		pins, err := ks.ListClusterPins(ctx)
+		if err != nil {
+			j.log.Warn("syncjob: list the clusters of deleted projects", "serviceId", es.ID, "err", err)
+		}
+		for _, pin := range pins {
+			j.tellLeftRunning(ctx, es, pin.ProjectID, pin.ID, "docs/managed-k8s.md")
+		}
+	}
+}
+
+// tellLeftRunning names a cluster or database that runs on for a project that is gone: a deletion could once end beside
+// one that had no row. Nothing is deleted here, since a portal restored from an older backup does not know every project.
+func (j *Job) tellLeftRunning(ctx context.Context, es *externalservice.ExternalService, projectID, id, doc string) {
+	p, err := j.projects.FindByID(ctx, projectID)
+	if err != nil {
+		j.log.Warn("syncjob: read the project of a running Application", "serviceId", es.ID, "application", id, "project", projectID, "err", err)
+	} else if p == nil || p.Status == project.StatusDeleted {
+		j.log.Warn("syncjob: a cluster or database still runs for a project that is deleted or unknown, and nobody is billed for it. Look at it and delete it by hand",
+			"serviceId", es.ID, "application", id, "project", projectID, "doc", doc)
 	}
 }
 
@@ -1372,6 +1391,13 @@ func (j *Job) SweepDatabases(ctx context.Context) {
 	j.eachDbaas(ctx, func(es *externalservice.ExternalService, ds *dbaas.Service) {
 		if pending, err := ds.FinalizeAllOrphans(ctx); err != nil {
 			j.log.Warn("syncjob: dbaas orphan sweep", "serviceId", es.ID, "pending", pending, "err", err)
+		}
+		pins, err := ds.ListDatabasePins(ctx)
+		if err != nil {
+			j.log.Warn("syncjob: list the databases of deleted projects", "serviceId", es.ID, "err", err)
+		}
+		for _, pin := range pins {
+			j.tellLeftRunning(ctx, es, pin.ProjectID, pin.ID, "docs/managed-dbaas.md")
 		}
 	})
 }

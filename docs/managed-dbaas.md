@@ -732,6 +732,31 @@ with its machine lost.
 
 Of the other engines only opensearch has objects that wait like this (users, roles and index policies). Nothing was changed for it.
 
+### A database that runs for a deleted project
+
+A create that was cut can leave a database that has no row in the portal. A deletion of its project now finds it on the cluster and
+deletes it like the others. While a database of the project is left, the project stays in deletion, and its page for operators
+names the Application.
+
+Before, such a project could end as deleted and its database went on, billed to nobody. The portal does not delete one of those by
+itself. Each sweep writes `a cluster or database still runs for a project that is deleted or unknown` to the API's log, with the id
+(`application`) and the `project`. A portal that was restored from an older backup writes it for projects that are only newer than the
+backup, so make sure first that the project is really gone. Then look at the database:
+
+```bash
+kubectl -n argocd get application <id> -o custom-columns='ID:.metadata.name,CREATED:.metadata.creationTimestamp,ENGINE:.spec.source.helm.valuesObject.engine,NAMESPACE:.spec.destination.namespace'
+```
+
+**These two commands delete its data for good.** The first one is the order to delete the volumes and, on the platform's own store, the
+files of the backups after 30 days. Copy what somebody still needs first:
+
+```bash
+kubectl -n pc-db-<project> annotate secret <id>-marker proxcloud.io/delete-requested-at=$(date -u +%FT%TZ)
+kubectl -n argocd delete application <id> --wait=false
+```
+
+The sweep removes the Secrets and the namespace after it.
+
 ### A deleted database after a restore of the portal
 
 After a [restore of an older portal database](portal-database-backup.md#after-a-restore-of-an-older-database), a delete that was under way

@@ -78,8 +78,12 @@ func (s *keyStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusConflict)
 	case r.Method == http.MethodDelete:
 		s.mu.Lock()
+		_, known := s.keys[uid]
 		delete(s.keys, uid)
 		s.mu.Unlock()
+		if !known {
+			w.WriteHeader(http.StatusNotFound)
+		}
 	default:
 		w.WriteHeader(http.StatusBadRequest)
 	}

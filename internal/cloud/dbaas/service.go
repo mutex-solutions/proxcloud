@@ -1132,11 +1132,24 @@ func (s *Service) deleteSiblingSecrets(ctx context.Context, ns, dbID, markerName
 
 // RemoveProjectNamespace deletes the namespace of a project being torn down, which its bootstrap made whether or not it
 // ever held any databases. finalizeNamespace leaves that one alone on purpose, since a live project keeps it. The caller has
-// seen FinalizeOrphans report nothing pending. An Application still there keeps the namespace.
+// seen FinalizeOrphans report nothing pending. A database of this provider that still has its Application is an error, since the
+// project must not end before it. An Application of another provider only keeps the namespace.
 func (s *Service) RemoveProjectNamespace(ctx context.Context, projectID string) error {
 	apps, err := s.api.ListApplications(ctx, s.cfg.ArgoNamespace, LabelProject+"="+projectID+","+LabelManagedBy+"="+ManagedByValue)
-	if err != nil || len(apps) > 0 {
+	if err != nil {
 		return err
+	}
+	var left []string
+	for _, app := range apps {
+		if digStr(app, "metadata", "labels", LabelService) == s.serviceID {
+			left = append(left, digStr(app, "metadata", "name"))
+		}
+	}
+	if len(left) > 0 {
+		return fmt.Errorf("applications of the project are left in the namespace %s: %s", s.cfg.ArgoNamespace, strings.Join(left, ", "))
+	}
+	if len(apps) > 0 {
+		return nil
 	}
 	return s.gcNamespace(ctx, NamespaceFor(projectID))
 }

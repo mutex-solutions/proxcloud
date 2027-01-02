@@ -162,6 +162,17 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	if p, err = h.teardownGone(ctx, p); err != nil {
 		return err
 	}
+	// The legs delete databases and clusters by their rows, and a create that was cut after it applied its Application has
+	// none. Nobody else adds it: the sync walks enabled projects only. What this cannot read, RemoveProjectNamespace finds.
+	for _, svcID := range p.ServiceIDs() {
+		es, err := h.esSvc.Get(ctx, svcID)
+		if err != nil || es == nil {
+			continue // said below
+		}
+		if err := h.addMissingRows(ctx, p.ID, es); err != nil {
+			slog.Warn("teardown: look for databases and clusters without a row", "project", p.ID, "serviceId", svcID, "err", err)
+		}
+	}
 	resources, err := h.cloud.FindAllByProjectID(ctx, projectID)
 	if err != nil {
 		return err
@@ -401,7 +412,9 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 		} else if pending == 0 && !slices.ContainsFunc(remaining, func(row cloud.CloudResource) bool {
 			return row.ServiceID == svcID && row.Type == cloud.TypeKubernetesCluster
 		}) {
-			if nerr := ks.RemoveProjectNamespace(ctx, p.ID); nerr != nil {
+			nerr := ks.RemoveProjectNamespace(ctx, p.ID)
+			h.noteNotDeleted(ctx, p, svcID, nerr)
+			if nerr != nil {
 				slog.Warn("teardown: kamaji namespace", "project", p.ID, "serviceId", svcID, "err", nerr)
 				kamajiPending++
 				kamajiFailed = true
@@ -465,7 +478,9 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 			dbaasPending++
 			dbaasFailed = true
 		} else if pending == 0 && len(live) == 0 {
-			if nerr := ds.RemoveProjectNamespace(ctx, p.ID); nerr != nil {
+			nerr := ds.RemoveProjectNamespace(ctx, p.ID)
+			h.noteNotDeleted(ctx, p, svcID, nerr)
+			if nerr != nil {
 				slog.Warn("teardown: dbaas namespace", "project", p.ID, "serviceId", svcID, "err", nerr)
 				dbaasPending++
 				dbaasFailed = true
@@ -568,7 +583,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 			// Prefer the uid that was actually PROVISIONED (stored on the credential, else on the binding)
 			// over re-deriving it from current service config — a uidPrefix change between provision and
 			// teardown would otherwise target a user that never existed and leave the real one
-			// undeprovisioned. RustFS answers the purge of an unknown user as done, so a credential that
+			// undeprovisioned. The purge of a user that the store does not know is done, so a credential that
 			// cannot be read ends this leg: what it names may still be there.
 			cred := &cephcred.Credential{}
 			if h.cephCreds != nil { // Ceph deletes locked objects with the project's own key alone
@@ -883,6 +898,41 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	return nil
 }
 
+// listedRows lists what a provider runs for one project.
+type listedRows interface {
+	providers.Provider
+	providers.ProjectScoped
+	providers.VanishGrace
+}
+
+// addOnly keeps the rows that the list does not show: a teardown deletes those itself, with all that belongs to them.
+type addOnly struct{ listedRows }
+
+func (addOnly) KeepUnread(*cloud.CloudResource) (keep, changed bool) { return true, false }
+
+// addMissingRows gives the databases or clusters that run for the project on the provider, and have no row, their row.
+func (h *Handler) addMissingRows(ctx context.Context, projectID string, es *externalservice.ExternalService) error {
+	var listed listedRows
+	switch {
+	case es.IsKamaji() && h.kamajiFor != nil:
+		ks, err := h.kamajiFor(es)
+		if err != nil {
+			return err
+		}
+		listed = ks.SyncProvider(es.KamajiRegion(), projectID)
+	case es.IsDbaas() && h.dbaasFor != nil:
+		ds, err := h.dbaasFor(es)
+		if err != nil {
+			return err
+		}
+		listed = ds.SyncProvider(es.DbaasRegion(), projectID)
+	default:
+		return nil
+	}
+	_, err := providers.Reconcile(ctx, addOnly{listed}, h.cloud, es.ID, time.Now().UTC())
+	return err
+}
+
 // teardownGone answers the project without its bindings to providers whose data is gone for good
 // (externalservice.DataGoneSince): the legs would ask them for ever. Their rows ended when the data went; what is left here
 // are the keys stored for the project. A provider that is only away stays: its legs fail, and the deletion job retries.
@@ -969,11 +1019,10 @@ func (h *Handler) closeS3Keys(ctx context.Context, p *Project) {
 			if err != nil {
 				return err
 			}
-			access, secret, err := cc.RotateKey(ctx, cred.RGWUID)
-			if access != "" { // also when the old key could not be removed: the new one is the project's now
+			_, _, err = cc.RotateKey(ctx, cred.RGWUID, func(access, secret string) error {
 				cred.AccessKey, cred.SecretKey = access, secret
-				err = errors.Join(err, h.cephCreds.Save(ctx, cred))
-			}
+				return h.cephCreds.Save(ctx, cred)
+			})
 			return errors.Join(err, h.deleteExtraS3Keys(ctx, cc, p.ID, svcID))
 		})
 		if err != nil {

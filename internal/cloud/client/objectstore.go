@@ -30,7 +30,9 @@ type objectBackend interface {
 	ChildUID(name string) string
 	CreateChildKey(ctx context.Context, uid, displayName string) (access, secret string, err error)
 	DeleteChildKey(ctx context.Context, uid string) error
-	RotateKey(ctx context.Context, uid string) (access, secret string, err error)
+	// RotateKey replaces the key of uid and hands the new pair to save, which keeps it. access is "" when there is no new
+	// pair that is kept.
+	RotateKey(ctx context.Context, uid string, save func(access, secret string) error) (access, secret string, err error)
 	Endpoints() (s3Endpoint, websiteEndpoint, region string)
 
 	// Buckets.
@@ -135,8 +137,11 @@ func checkBucketQuota(maxSizeBytes, maxObjects int64, enabled bool) error {
 	return nil
 }
 
+// ErrKeyUnsure says that a rotation was cut where the store may have replaced the secret already, and nobody has the new one.
+var ErrKeyUnsure = errors.New("the S3 key may have been replaced already, and the new secret is not known")
+
 // StoreRefusal is the HTTP status and the text for a request that the store itself refused with a 4xx because of what was
-// asked. Status 0 is any other error, also the store's refusal of the project's key or clock: nothing the caller sent.
+// asked, or because it does not know the project's stored key. Status 0 is any other error, also its refusal of our clock.
 func StoreRefusal(err error) (status int, msg string) {
 	var reply *smithyhttp.ResponseError
 	var api smithy.APIError
@@ -151,6 +156,9 @@ func StoreRefusal(err error) (status int, msg string) {
 		return http.StatusConflict, "The storage limit of this bucket or project is reached. Delete objects or raise the quota"
 	case code == "NoSuchKey", code == "NotFound": // the second: a HEAD, whose answer has no body with a code
 		return http.StatusNotFound, "The bucket has no object of this name"
+	case code == "InvalidAccessKeyId", code == "SignatureDoesNotMatch":
+		return http.StatusConflict, "The object store does not accept the stored S3 key of this project. Rotate the project's S3 key under " +
+			"Storage > S3 access keys. If that does not help, contact your operator"
 	case status == http.StatusUnauthorized, status == http.StatusForbidden && code != "AccessDenied" && code != "Forbidden":
 		return 0, ""
 	case status != http.StatusForbidden && status != http.StatusNotFound && status != http.StatusConflict:
