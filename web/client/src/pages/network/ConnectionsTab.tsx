@@ -124,9 +124,7 @@ export function ConnectionsTab({ pid, network }: { pid: string; network: CloudRe
       if (row) setDialog({ kind: "accept", row })
       setReview({
         ready: !!row,
-        message: fresh.error?.message ?? (row
-          ? "Review the address ranges below and confirm again."
-          : "This request is no longer available to accept."),
+        message: fresh.error?.message ?? (row ? "" : "This request is no longer available to accept."),
       })
     },
   })

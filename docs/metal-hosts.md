@@ -60,7 +60,8 @@ The list and the server's page show the reason. Remove the cause, then choose **
 | The chassis serial does not match, or the data MAC is missing | The BMC belongs to another machine, or there is a typing error. Compare at the server, cancel, and add it again |
 | A disk shows no serial, or a serial shows twice | The installer could not name the disk safely. Give the RAID volume a name of its own in the controller, or remove the disk |
 | The name, address or a disk belongs to a Proxmox member | Check the identity and storage mapping. Never disconnect a member's live disk. If a shared volume is visible on the new server, remove its mapping from the new server only. If membership cannot be ruled out, the portal leaves power alone. |
-| A member is not online, or a provider could not be read | The portal must see all members of all providers. Bring the node back, or [take it out of the cluster](install.md#remove-a-node) |
+| A member is not online | The portal must see all members of all providers. Bring the node back, or [take it out of the cluster](install.md#remove-a-node) |
+| A provider could not be read | Restore access to the provider. At ISO insertion or boot, the portal keeps the approval and retries within that step's time limit (2 hours or 15 minutes, respectively) |
 | The engine refused its record of the server | The engine package is older than chart `0.1.2` |
 | The install image is missing, changed or has no unique answer marker | Run `make server-media` again, and put the printed path and digest into the site file together |
 | The BMC does not insert the ISO | The engine must reach `hosts.baseURL` (`isoServer`), and the BMC must allow virtual media. The engine's log has the cause |
@@ -72,9 +73,24 @@ The list and the server's page show the reason. Remove the cause, then choose **
 | `prepare failed: Upgrade packages with pve-manager pinned to the member version` | Package output is hidden because it may contain source credentials. Run `apt-get update` and `apt-cache policy pve-manager` as root on the new node. Check that the sources work and offer the exact version from the member used for the join, then choose **Try again**. Do not share raw output that contains credentials. |
 | A reason with `prepare failed`, `add-node failed`, `test failed` or `open failed` after the node name | Check `journalctl -u proxcloud-servers.service` on the installer host. A node that is only half in the cluster is not repaired by another installation: take it out with `make remove-node`, cancel, and start again. |
 | From a customer network on the node, an address answered or did not answer | The sentence names each address. `8006` open: check the host firewall and EVPN of the node. The test target closed: check the node's way out and that the target accepts connections |
-| The test did not end: the portal was restarted | Check **Left by the test**. A clone interrupted before tagging may remain in `pc-templates`. Before deleting it, verify on the new node that it is the interrupted test VM. A name match alone does not prove ownership. The retry cleans up leftovers it can identify; it does not remove an untagged VM from an earlier test or an unverified SDN zone. |
+| Network changes are paused, or another network change is being applied | Follow the pause reason shown by the test. If another change is being applied, wait for it to finish and retry |
+| The test did not end: the portal was restarted | Check **Left by the test**. A clone interrupted before tagging may remain in `pc-templates`. Before deleting it, verify on the new node that it is the interrupted test VM. A name match alone does not prove ownership. The retry cleans up leftovers it can identify; it does not remove an untagged VM from an earlier test or an unverified SDN zone. Remove a zone left without its network by hand only after confirming it belongs to the test. |
 | The node stays closed, with a list | Each part names what is missing: quorum, the nftables host firewall, the default storage on this node, or a virtual machine that is on it already |
 | On hold: a database was restored | See [below](#after-a-restored-database) |
+
+<details>
+<summary>Tiếng Việt: Thử lại khi cài đặt hoặc kiểm tra máy chủ</summary>
+
+Nếu không đọc được dữ liệu của một nhà cung cấp ngay trước khi gắn ISO hoặc khởi động trình cài đặt, cổng quản trị
+vẫn giữ phê duyệt và tự thử lại trong thời hạn của bước đó (lần lượt là 2 giờ và 15 phút). Nếu phép kiểm tra báo
+thay đổi mạng đang bị tạm dừng, hãy xử lý theo lý do hiển thị. Nếu một thay đổi mạng khác đang được áp dụng, hãy
+đợi thay đổi đó hoàn tất rồi thử lại.
+
+Nếu cổng quản trị khởi động lại trong lúc kiểm tra, hãy xem những tài nguyên còn sót lại trước khi thử lại. Lần kiểm
+tra tiếp theo chỉ dọn các VM thử nghiệm có thẻ và các mạng mà cổng quản trị xác định được. Chỉ xóa thủ công VM
+không có thẻ hoặc vùng SDN còn lại mà không có mạng sau khi xác nhận chúng thuộc về phép kiểm tra.
+
+</details>
 
 While the server is `joining` you cannot cancel it: `make servers` may be adding it to the cluster right now. Let it finish. If nothing moves in **Installed**, **Joining** or **Tested**, check the timer and its journal. An inventory conflict before the join appears in the journal, not in the console.
 

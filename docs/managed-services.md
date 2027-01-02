@@ -2593,6 +2593,19 @@ Without a GitHub integration, it also checks access to each image that still nee
 upgrade. If it fails, the API returns `409 preflight_failed` and no run starts. The first stage of a run
 repeats all the checks.
 
+The CPU warnings distinguish a failed VM inventory read from a failed read of a VM's CPU history. The warning gives
+the cause, such as Proxmox returning `401` or `403`, a timeout, or a failed TLS certificate check, without including
+the raw response.
+
+<details>
+<summary>Tiếng Việt: Cảnh báo khi không đọc được số liệu CPU</summary>
+
+Mục **Check** cho biết không đọc được danh sách VM hay lịch sử CPU của một VM, kèm lý do như mã `401` hoặc
+`403` từ Proxmox, hết thời gian chờ, hoặc lỗi xác minh chứng chỉ TLS. Cảnh báo không hiển thị phản hồi gốc
+và không chặn quá trình cài đặt hay nâng cấp.
+
+</details>
+
 | Check | Fails when | What to do |
 |---|---|---|
 | `flags` | Template updates are off | `--managed-services` |

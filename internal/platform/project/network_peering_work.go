@@ -163,6 +163,10 @@ func (h *Handler) peeringPath(ctx context.Context, a, b peering.Side) (peeringPl
 				return plan, errPeeringPathRead
 			}
 			if err := ps.CheckIsolation(ctx, cfg.pool, cfg.blocked, cfg.sandbox, cfg.allowed...); err != nil {
+				if errors.Is(err, pve.ErrFirewallRead) {
+					slog.WarnContext(ctx, "network peering: could not read the cluster firewall rule list", "serviceId", side.ServiceID, "err", peeringCause(err))
+					return plan, errPeeringPathRead
+				}
 				return plan, peeringConflict("The location cannot confirm its network isolation").WithCause(peeringCause(err))
 			}
 			if err := ps.C.PeeringEnforced(ctx); err != nil {
@@ -235,8 +239,12 @@ func (h *Handler) peeringPath(ctx context.Context, a, b peering.Side) (peeringPl
 	}
 	// Check the rules without our ACCEPT, only once both sides are authorized.
 	if len(sides) == 2 {
-		for _, ps := range clients {
-			if ps.CheckPeerSeparation(ctx, a.CIDRs, b.CIDRs) != nil {
+		for serviceID, ps := range clients {
+			if err := ps.CheckPeerSeparation(ctx, a.CIDRs, b.CIDRs); err != nil {
+				slog.WarnContext(ctx, "network peering: could not confirm firewall separation", "serviceId", serviceID, "err", err)
+				if errors.Is(err, pve.ErrFirewallRead) {
+					return plan, errPeeringPathRead
+				}
 				return plan, peeringConflict("Cannot confirm that the firewall can end the connection. Ask your provider to check the firewall rules")
 			}
 		}

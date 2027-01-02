@@ -1,6 +1,7 @@
 package project
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
+	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
@@ -38,7 +40,8 @@ type peeringCluster struct {
 	subs                                           map[string][]pve.SDNSubnet
 	rules                                          []pve.FirewallRule
 	writes                                         []string
-	ruleReads, vmRuleReads                         int
+	ruleReads, vmRuleReads, failRuleRead           int
+	failRead                                       string
 	vms                                            []pve.ClusterResource
 	vmRuleDelay                                    time.Duration
 	away, legacy, frozen, failMarker, refuseDelete bool
@@ -56,14 +59,24 @@ func (c *peeringCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var data any
 	if r.Method == http.MethodGet {
+		if path == c.failRead {
+			http.Error(w, `{"errors":{"firewall":"upstream-secret"}}`, http.StatusInternalServerError)
+			return
+		}
 		switch path {
 		case "/cluster/status":
 			data = []any{}
 			if c.offline {
 				data = []any{map[string]any{"type": "node", "name": "node", "online": 1}, map[string]any{"type": "node", "name": "second", "online": 0}}
 			}
-		case "/nodes/node/network", "/cluster/firewall/groups", "/cluster/firewall/ipset", "/nodes/node/firewall/rules", "/nodes/second/firewall/rules":
+		case "/nodes/node/network", "/cluster/firewall/groups", "/cluster/firewall/aliases", "/cluster/firewall/ipset", "/nodes/node/firewall/rules", "/nodes/second/firewall/rules":
 			data = []any{}
+		case "/cluster/firewall/ipset/gone":
+			http.Error(w, `{"errors":{"firewall":"no such IPSet 'gone' (upstream-secret)"}}`, http.StatusInternalServerError)
+			return
+		case "/cluster/firewall/groups/gone":
+			http.Error(w, `{"errors":{"firewall":"no such security group 'gone' (upstream-secret)"}}`, http.StatusInternalServerError)
+			return
 		case "/cluster/resources":
 			data = []pve.ClusterResource{}
 			if r.URL.Query().Get("type") == "vm" {
@@ -91,6 +104,10 @@ func (c *peeringCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			data = []any{map[string]string{"Package": "pve-manager", "CurrentState": "Installed", "Version": "9.3.1"}}
 		case "/cluster/firewall/rules":
 			c.ruleReads++
+			if c.ruleReads == c.failRuleRead {
+				http.Error(w, `{"errors":{"firewall":"upstream-secret"}}`, http.StatusServiceUnavailable)
+				return
+			}
 			for i := range c.rules {
 				c.rules[i].Pos, c.rules[i].Digest = i, "fixture"
 			}
@@ -645,6 +662,88 @@ func TestPeeringIsolationDiagnostic(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	if err := f.SettlePeering(ctx, p.ID); err == nil || !strings.Contains(logs.String(), why) || strings.Contains(f.get(p.ID).LastError, why) {
 		t.Error("settlement must log the isolation failure without copying it to peering state")
+	}
+}
+
+func TestPeeringAcceptFirewallRefusals(t *testing.T) {
+	f := newPeeringFixture(t, false)
+	f.policy = NewPolicy(nil)
+	f.audit = audit.NewService(audit.NewRepo(f.db), nil)
+	f.orgSvc = org.NewService(org.NewRepo(f.db), nil, nil)
+	f.must(f.db.C("organization").Ensure(t.Context()))
+	pending := f.request(f.a, f.b)
+	router := chi.NewRouter()
+	f.peeringRoutes(router)
+	ctx := httpx.WithRC(t.Context(), &httpx.RequestContext{Sub: "fixture", ProjectToken: &httpx.ProjectToken{
+		ProjectID: f.b.ProjectID, Level: "manage",
+		ServiceAccount: &httpx.ServiceAccount{ID: "fixture", OrganizationID: "org-" + f.b.ProjectID, Level: "manage"},
+	}})
+	body, err := json.Marshal(peeringConsent{LocalNetworkID: f.b.NetworkID, LocalCIDRs: f.b.CIDRs, PeerNetworkID: f.a.NetworkID, PeerCIDRs: f.a.CIDRs})
+	f.must(err)
+	accept := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodPost,
+			"/project/"+f.b.ProjectID+"/network-peerings/"+pending.ID+"/accept", bytes.NewReader(body)))
+		return w
+	}
+	var log bytes.Buffer
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	t.Cleanup(func() { slog.SetDefault(before) })
+
+	cluster := f.clusters[f.a.ServiceID]
+	forward := pve.FirewallRule{Type: "forward", Action: "ACCEPT", Enable: 1, Proto: "icmp", Comment: "private-rule-comment"}
+	alias, set, missingSet := forward, forward, forward
+	alias.Source, set.Source, missingSet.Source = "dc/office", "+dc/office", "+dc/gone"
+	for _, tc := range []struct {
+		name, path, reason string
+		rule               pve.FirewallRule
+		read, status       int
+	}{
+		{"broad ICMP", "", "still connects the networks", forward, 0, 409},
+		{"missing alias", "", "could not resolve the addresses", alias, 0, 409},
+		{"missing IP set", "", "could not resolve the addresses", missingSet, 0, 409},
+		{"missing group", "", "missing group of datacenter firewall rule", pve.FirewallRule{Type: "group", Action: "gone", Enable: 1}, 0, 409},
+		{"isolation rule list read", "", "rule list", forward, 1, 503},
+		{"separation rule list read", "", "rule list", forward, 2, 503},
+		{"group read", "/cluster/firewall/groups/office", "group of datacenter firewall rule at position", pve.FirewallRule{Type: "group", Action: "office", Enable: 1}, 0, 503},
+		{"alias read", "/cluster/firewall/aliases", "alias list", alias, 0, 503},
+		{"IP set read", "/cluster/firewall/ipset/office", "IP set entries", set, 0, 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster.mu.Lock()
+			pos, writes := len(cluster.rules), len(cluster.writes)
+			cluster.rules = append(cluster.rules, tc.rule)
+			cluster.failRead, cluster.failRuleRead = tc.path, cluster.ruleReads+tc.read
+			cluster.mu.Unlock()
+			log.Reset()
+			w := accept()
+			customer := "Ask your provider"
+			if tc.status == 503 {
+				customer = "Try again in a moment"
+			}
+			if w.Code != tc.status || !strings.Contains(w.Body.String(), customer) || strings.Contains(w.Body.String(), "position") {
+				t.Errorf("accept: %d %s, want %d and %q", w.Code, w.Body, tc.status, customer)
+			}
+			if got := log.String(); !strings.Contains(got, "serviceId="+f.a.ServiceID) || !strings.Contains(got, tc.reason) ||
+				tc.status == 409 && !strings.Contains(got, "position "+strconv.Itoa(pos)) {
+				t.Errorf("operator log: %s", got)
+			}
+			for _, private := range []string{"private-rule-comment", "upstream-secret"} {
+				if strings.Contains(log.String(), private) || strings.Contains(w.Body.String(), private) {
+					t.Error("firewall refusal exposed private details")
+				}
+			}
+			cluster.mu.Lock()
+			defer cluster.mu.Unlock()
+			cluster.rules, cluster.failRead = cluster.rules[:pos], ""
+			if len(cluster.writes) != writes || f.get(pending.ID).State != peering.Pending {
+				t.Error("a refused request changed firewall rules or state")
+			}
+		})
+	}
+	if w := accept(); w.Code != http.StatusOK || f.get(pending.ID).State != peering.Active {
+		t.Fatalf("accept after recovery: %d %s", w.Code, w.Body)
 	}
 }
 

@@ -1230,9 +1230,9 @@ func (s *Service) checkIsolation(ctx context.Context, pendingOK bool, pool strin
 	if !on {
 		return errors.New("pve isolation: the datacenter firewall is off, so no isolation rule is enforced")
 	}
-	rules, err := s.C.ListClusterFirewallRules(ctx)
+	rules, err := s.listedRules(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: rule list: %w", ErrFirewallRead, err)
 	}
 	var mine []FirewallRule
 	for _, r := range rules {

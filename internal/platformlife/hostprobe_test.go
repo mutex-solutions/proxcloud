@@ -112,6 +112,14 @@ func TestHostProbeFails(t *testing.T) {
 		"target refused":            {func(e *probeEnv, _ *HostProbe) { e.guest[hostTarget] = "refused" }, ProbeFailed, hostTarget + " refused the connection", false},
 		"own management port":       {func(e *probeEnv, _ *HostProbe) { e.guest["192.0.2.11:8006"] = "open" }, ProbeFailed, "192.0.2.11:8006 answered", false},
 		"management port of member": {func(e *probeEnv, _ *HostProbe) { e.guest["192.0.2.13:8006"] = "refused" }, ProbeFailed, "192.0.2.13:8006 refused the connection", false},
+		"apply paused": {func(e *probeEnv, _ *HostProbe) {
+			e.pve.editedNode = "pve3"
+		}, ProbeError, "node pve3 has a network edit that was saved and not applied", true},
+		"SDN busy": {func(_ *probeEnv, h *HostProbe) {
+			h.SDNLock = func(ctx context.Context) (context.Context, func(), bool, error) {
+				return ctx, nil, false, nil
+			}
+		}, ProbeError, "another network change is being applied on this site; try again in a moment", true},
 		"clone refused": {func(e *probeEnv, _ *HostProbe) {
 			e.pve.failOnce["POST /nodes/pve1/qemu/9200/clone"] = `{"errors":{"storage":"no space left"}}`
 		}, ProbeError, "cloning the test VM", false},
