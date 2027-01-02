@@ -2675,7 +2675,7 @@ first name server and apply, then run `pdnsutil increase-serial example.org`: th
 
 | Row | What it says |
 |---|---|
-| `api` | The API answers, accepts the key and knows the server id; the version. When it does not, the test ends there with the reason |
+| `api` | The API answers, accepts the key and knows the server id; the version. When it does not, the test ends there with the reason: connection refused, no such host, no answer in time, what is wrong with the certificate, the HTTP status, or an answer that is not from the PowerDNS API. The sync and failed requests log the same reason. The server's own text is never shown or logged: read that in its log |
 | `soa-default` | `warn` while `default-soa-content` is the placeholder: zones you make by hand still get it. `warn` also when the server does not give out its settings; `fail` when it does not answer for them, which refuses creates too |
 | `name-server:<host>` | The portal asks each configured name server over TCP port 53 for the serial of the customers' zone with the highest serial. `ok`: the same serial as the server has. `warn`: another serial, no address, or no answer from where the portal runs. `fail`: the name server answers but does not serve the zone |
 | `name-servers` | `warn`: no customer has a zone yet, so there is nothing to ask for |

@@ -127,12 +127,14 @@ func (s *Service) do(ctx context.Context, method, path string, in, out any) erro
 	}
 	req, err := http.NewRequestWithContext(ctx, method, s.URL+"/api/v1/servers/"+s.ServerID+path, body)
 	if err != nil {
+		failure.Reason = "the API address is not valid"
 		return failure
 	}
 	req.Header.Set("X-API-Key", s.APIKey)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.HTTP.Do(req)
 	if err != nil {
+		failure.Reason = transportReason(err)
 		if op, ok := errors.AsType[*net.OpError](err); ok && op.Op == "dial" && method == http.MethodPatch {
 			return fmt.Errorf("%w: %w", ErrNotSent, failure)
 		}
@@ -147,7 +149,12 @@ func (s *Service) do(ctx context.Context, method, path string, in, out any) erro
 		return nil
 	}
 	data, err := io.ReadAll(resp.Body)
-	if err != nil || bytes.Equal(bytes.TrimSpace(data), []byte("null")) || json.Unmarshal(data, out) != nil {
+	if err != nil {
+		failure.Reason = "the answer broke off"
+		return failure
+	}
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) || json.Unmarshal(data, out) != nil {
+		failure.Reason = "the answer is not from the PowerDNS API"
 		return failure
 	}
 	return nil
@@ -266,7 +273,7 @@ func (s *Service) postZone(ctx context.Context, projectID, name string, sets []R
 	case http.StatusConflict:
 		return nil, zonef("zone %s is already taken", name)
 	case http.StatusUnprocessableEntity:
-		return nil, zonef("the DNS server refused the zone or its records")
+		return nil, zonef("the DNS server refused zone %s or its records", name)
 	}
 	if err != nil {
 		return nil, err
@@ -325,7 +332,7 @@ func (s *Service) get(ctx context.Context, projectID, name string) (*Zone, error
 		return nil, err
 	}
 	if NormalizeZone(z.Name) != NormalizeZone(name) {
-		return nil, Failure{Op: http.MethodGet, ProviderID: s.ProviderID}
+		return nil, Failure{Op: http.MethodGet, ProviderID: s.ProviderID, Reason: "the answer is for another zone"}
 	}
 	if z.Account != accountPrefix+projectID {
 		return nil, zonef("zone not found")
@@ -527,7 +534,11 @@ func (s *Service) patch(ctx context.Context, zone string, sets ...RRSet) error {
 	err := s.do(ctx, http.MethodPatch, zonePath(zone), map[string]any{"rrsets": sets}, nil)
 	status := apiError(err)
 	if status == http.StatusUnprocessableEntity || status == http.StatusConflict {
-		return zonef("the DNS server refused the record change; check the record values and any conflicting records")
+		names := make([]string, len(sets))
+		for i, set := range sets {
+			names[i] = set.Name + " (" + set.Type + ")"
+		}
+		return zonef("the DNS server refused the change of %s; check the record values and any conflicting records", strings.Join(names, ", "))
 	}
 	if status/100 == 4 {
 		return fmt.Errorf("%w: %w", ErrNotSent, err)
