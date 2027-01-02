@@ -7243,7 +7243,7 @@ provider runs, `images.capmox`: `ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2
 upstream source of its release tag with the two commits of that pull request, from `-pc.2` on the check before a
 delete that is described below, from `-pc.3` on the second try of a clone that found its storage locked, and from `-pc.4` on
 the way past [a disk that a failed clone left](#a-disk-that-a-failed-clone-left), from `-pc.5` on GPU cards and from `-pc.6` on a
-control plane on [several nodes with local templates](#control-plane-of-the-platform) (`deploy/capmox`, built, scanned, published and attested by `.github/workflows/capmox.yml`,
+control plane on [several nodes with local templates](#presets-and-the-control-plane-count) (`deploy/capmox`, built, scanned, published and attested by `.github/workflows/capmox.yml`,
 [ci-release.md](ci-release.md)). The provider version stays v0.9.2 everywhere: in `capi.seed.infrastructure` and
 `capi.workload.infrastructure`, in the clusterctl inventory, and in what an upgrade compares.
 

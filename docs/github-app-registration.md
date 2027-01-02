@@ -254,7 +254,8 @@ the languages and the files each needs.
 1. Upgrade all portal replicas before enabling Buildpacks. Finish [Activate builds](#activate-builds) with a Dockerfile
    build that reached `DEPLOYED` and the executor set to `true`. With the executor off no location offers Buildpacks.
 2. Check that the installed platform release pins `images.buildpacksBuilder` and `images.buildpacksRun`. If it does not,
-   the option is greyed out: [upgrade the platform](managed-services.md#how-to-upgrade) first. Use only a pair that
+   the option is greyed out: [upgrade the platform](managed-services.md#how-to-upgrade) first. The platform BOM of this
+   release does not pin the two images yet, so no site can offer Buildpacks with it. Use only a pair that
    [passed on a site](function-build-qualification.md#qualifying-a-release-for-buildpacks).
 3. In the admin console open **Managed services**, the location's **Functions** settings, and under **GitHub Builds**
    tick **Allow Buildpacks (no Dockerfile)**. Save. With the API, send the request of step 4 above with

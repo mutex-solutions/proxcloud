@@ -9,6 +9,9 @@ Only offline rendering has been checked for this package; it is not qualified fo
 The Helm chart is published as `oci://ghcr.io/mutex-solutions/charts/proxcloud-ironic`, version `0.1.1`, digest
 `sha256:e27b43964dd38e61f361f59dddccf2261dd15cdb9d1f64ef691c1719e25a3e72`. You install it yourself: no platform run does.
 
+For [new Proxmox servers](metal-hosts.md) you need chart `0.1.2`. Until it is published, install
+`deploy/charts/proxcloud-ironic` from a checkout of this release: `0.1.1` accepts `networks.hosts` and ignores it.
+
 ## What runs
 
 | Role | Runtime | Reach |
