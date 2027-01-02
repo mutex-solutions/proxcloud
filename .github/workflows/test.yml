@@ -19,7 +19,7 @@ on:
       - "release/**"
   merge_group:
     types: [checks_requested]
-  # The nightly run: every job, and every real-guest test 20 times (job go-guest). A red one of main or of a release
+  # The nightly run: every job, and the tests of go-guest 20 times. A red one of main or of a release
   # line opens an issue (job nightly-issue). GitHub runs a schedule on the default branch only, and may start it late
   # or skip it; `gh workflow run test.yml --ref <branch>` starts the same run by hand (workflow_dispatch).
   # A v* tag is judged by the runs started by hand on its release line while the tagged commit was the head: at
@@ -51,6 +51,7 @@ jobs:
     outputs:
       go_test: ${{ steps.classify.outputs.go_test }}
       go_guest: ${{ steps.classify.outputs.go_guest }}
+      mail_guest: ${{ steps.classify.outputs.mail_guest }}
       go_platform: ${{ steps.classify.outputs.go_test }}
       go_integration: ${{ steps.classify.outputs.go_test }}
       installer: ${{ steps.classify.outputs.installer }}
@@ -259,7 +260,7 @@ jobs:
           - shard: apps
             run: '^TestApp'
             skip: ''
-            expect: TestAppGuest
+            expect: TestAppGuest TestAppHeadscaleFence TestAppHeadscaleSignIn
     # The UDP tests fail instead of skipping when the guest has no IPVS.
     env:
       LB_UDP_REQUIRE_IPVS: "1"
@@ -412,6 +413,43 @@ jobs:
           SKIP: ${{ matrix.skip }}
           EXPECT: ${{ matrix.expect }}
         run: go test -json -count="$COUNT" -tags=integration,guest -timeout "$GO_TIMEOUT" -run "$RUN" -skip "$SKIP" ./test/integration 2>&1 | python3 .github/scripts/go_test_report.py --expect "$EXPECT"
+
+  # Each leg gets its own runner. Only the joined test needs both servers at once.
+  mail-guest:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.mail_guest == 'true') }}
+    runs-on: *runner
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: mailbox
+            expect: TestMailMailbox TestMailMailboxRelay TestMailMailboxControls
+          - part: gateway
+            expect: TestMailGuest TestMailSMTPSink TestMailGateway
+          - part: together
+            expect: TestMailTogether
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: true
+      - *gomods
+      - *testimages
+      - name: Debian guest image
+        run: |
+          docker image inspect debian:trixie > /dev/null 2>&1 || bash .github/scripts/retry.sh docker pull -q debian:trixie
+      - name: Mail guests (${{ matrix.part }})
+        env:
+          EXPECT: ${{ matrix.expect }}
+        run: go test -json -count=1 -tags=integration,guest,mail -parallel=1 -timeout 35m -run "^(${EXPECT// /|})$" ./test/integration 2>&1 | python3 .github/scripts/go_test_report.py --expect "$EXPECT"
 
   # The tests behind the build tag `integration` of every package outside test/integration and cmd/api, each with a PostgreSQL
   # of its own. tagged_tests.sh reads their names from the files, so a new test runs without a list to add it to; the tests
@@ -721,7 +759,7 @@ jobs:
   test-gate:
     name: test-gate
     if: always()
-    needs: [changes, go-test, go-integration, go-guest, go-platform, sso-drill, spa-smoke, installer, rebrand-gate, base-check, bom-upstream]
+    needs: [changes, go-test, go-integration, go-guest, mail-guest, go-platform, sso-drill, spa-smoke, installer, rebrand-gate, base-check, bom-upstream]
     runs-on: *runner
     timeout-minutes: 5
     steps:

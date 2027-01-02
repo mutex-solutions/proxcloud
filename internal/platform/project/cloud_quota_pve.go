@@ -38,7 +38,7 @@ type pveQuotaDemand struct {
 	Servers  int
 	Networks int
 	DiskGb   int
-	// FloatingIPs counts public-NIC addresses (pvePublicIp rows, not cache rows).
+	// FloatingIPs counts public-NIC addresses and mail holds, not cache rows.
 	FloatingIPs int
 }
 
@@ -73,13 +73,22 @@ func hasPVEQuota(q map[string]any) bool {
 func (h *Handler) enforcePVEQuota(ctx context.Context, proj *Project, es *externalservice.ExternalService, d pveQuotaDemand) *httpx.HTTPError {
 	return checkPVEQuota(pveQuotaLimits(proj, es), d,
 		func() (pveQuotaDemand, error) { return h.pveQuotaUsage(ctx, proj.ID, es.ID) },
-		func() (int, error) {
-			if h.publicIPs == nil {
-				return 0, nil
-			}
-			n, err := h.publicIPs.CountForProject(ctx, es.ID, proj.ID)
-			return int(n), err
-		})
+		func() (int, error) { return h.floatingIPsUsed(ctx, es.ID, proj.ID) })
+}
+
+// floatingIPsUsed is the usage that the floatingIps quota is checked against.
+func (h *Handler) floatingIPsUsed(ctx context.Context, svcID, projectID string) (int, error) {
+	if h.publicIPs == nil {
+		return 0, nil
+	}
+	n, err := h.publicIPs.CountForProject(ctx, svcID, projectID)
+	if err != nil || h.mailAddresses == nil {
+		return int(n), err
+	}
+	// Read active allocations first: turnover between reads can only
+	// overcount, never make a held address disappear from quota.
+	held, err := h.mailAddresses.Count(ctx, heldMailOfProject(svcID, projectID))
+	return int(n + held), err
 }
 
 // securityGroupLimited runs write, a tenant's Proxmox write into the firewall file every project shares, if the

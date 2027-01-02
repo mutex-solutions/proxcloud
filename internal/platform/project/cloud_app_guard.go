@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 
+	"github.com/mutex-solutions/proxcloud/internal/apps"
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -38,9 +39,12 @@ func (h *Handler) appGuard(ctx context.Context, es *externalservice.ExternalServ
 			return errAppsUnreadable
 		}
 		for _, role := range a.Roles {
-			if server != nil && role.ServerRowID == server.ID || server == nil && vm != "" && role.ServerID == vm ||
+			if server != nil && role.ServerRowID == server.ID || server == nil && vm != "" && (role.ServerID == vm || vm == appAddressOwner(a.ID, role.Name)) ||
 				cr.Type == cloud.TypeFloatingIP && slices.ContainsFunc(role.Addresses, func(a appAddress) bool { return a.hasRow(es.ID, cr) }) {
-				if appActionAllowed(cr.Type, action) {
+				if action == "ADD_SECURITY_GROUP" && slices.Contains(apps.Granted(a.App), "mail") {
+					return httpx.NewError(409, 409, "The firewall of a mail server belongs to the app")
+				}
+				if appActionAllowed(cr.Type, action) && (!apps.VPN(a.App) || vpnActionAllowed(action)) {
 					return nil
 				}
 				return httpx.NewError(409, 409, "This belongs to app "+a.Name+". Change or delete the app instead")
@@ -68,4 +72,16 @@ func appActionAllowed(kind, action string) bool {
 		return action == "EXTEND"
 	}
 	return false
+}
+
+// The server of a VPN leads into the customer's networks. Nobody gets into it, no other firewall rule reaches it, and no
+// copy of its keys is made: of what an app's server allows, only reads and power are left.
+func vpnActionAllowed(action string) bool {
+	switch action {
+	case "START", "STOP", "SHUTOFF", "SHUTDOWN", "REBOOT", "SOFTREBOOT", "REBOOT_SOFT", "HARDREBOOT", "REBOOT_HARD":
+		return true
+	case "SHOW_CONSOLE_OUTPUT":
+		return false
+	}
+	return cloudReadAction(action)
 }

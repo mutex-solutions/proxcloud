@@ -1,0 +1,8 @@
+#!/bin/sh
+# The router works when its rules are in force and the daemon answers. Whether it has joined an account is another matter.
+set -eu
+# shellcheck source=SCRIPTDIR/common
+. /opt/proxcloud-app/current/router/common
+nft list table inet proxcloud_vpn >/dev/null 2>&1
+look
+[ "$state" != unknown ] && [ "$state" != NoState ]

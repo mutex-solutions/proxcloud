@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+exec >/dev/null 2>&1
+cd "$(dirname "$0")"
+set -a
+# shellcheck disable=SC1091
+. /etc/proxcloud-app/env
+set +a
+export VPN_DIR=/var/lib/proxcloud-vpn
+./vpn-maintain health
+docker compose exec -T headscale /ko-app/headscale health
+python3 router health
+./vpn-auth health
+local_https() {
+    curl --silent --max-time 3 --noproxy '*' --resolve "$FORM_HOSTNAME:443:198.18.0.2" "$@"
+}
+local_https -f "https://$FORM_HOSTNAME/dex/.well-known/openid-configuration"
+local_https -f "https://$FORM_HOSTNAME/connect" | cmp - "$VPN_DIR/connect.html"
+[ "$(local_https -o /dev/null -w '%{http_code}' "https://$FORM_HOSTNAME/api/v1/node")" = 404 ]

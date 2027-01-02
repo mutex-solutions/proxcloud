@@ -168,10 +168,14 @@ function addressHolder(a: QuotaAddress): string {
       return `Load balancer ${a.name || a.resourceId || ""}`.trim()
     case "service":
       return `Service ${a.name || ""} of cluster ${cluster}`.replace("  ", " ")
+    case "app":
+      return `App ${a.name || a.resourceId || ""}`.trim()
     case "kept":
       return `Kept by cluster ${cluster}`
     case "releasing":
       return `Being given back by cluster ${cluster}`
+    case "held":
+      return "Held until no DNS record leads to it"
     default:
       return `Server ${a.name || a.resourceId || ""}`.trim()
   }

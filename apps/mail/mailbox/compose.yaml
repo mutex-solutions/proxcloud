@@ -1,0 +1,150 @@
+# The mailbox server of the mail app. `apply` copies this file to /mailu and
+# writes /mailu/.env (the names in ${...}) and /mailu/mailu.env beside it.
+#
+# SECRET_KEY and RELAYPASSWORD stand here without a value: Compose takes them
+# from the environment of `apply`, so neither is in a file of this project.
+name: mailu
+
+x-service: &service
+  restart: always
+  dns: ["${RESOLVER_IP}"]
+  # Ask often while a container starts, so that an installation does not wait
+  # for the normal interval of 30 seconds.
+  healthcheck: &starting
+    start_period: 10m
+    start_interval: 3s
+  # The journal has a size limit. Docker's own log files have none.
+  logging:
+    driver: journald
+    options:
+      tag: "{{.Name}}"
+
+services:
+  front:
+    <<: *service
+    # 2024.06.85
+    image: ghcr.io/mailu/nginx@sha256:868c1f3912068fa1ca31f916824c1e5a0ba6bf72d653950aa12cfca02c12f054
+    env_file: mailu.env
+    depends_on: [resolver]
+    networks: [default, webmail]
+    ports:
+      # Port 25 is for the gateway only, so it is not on the public address.
+      - "${PRIVATE_IP}:25:25"
+      - "80:80"
+      - "443:443"
+      - "465:465"
+      - "993:993"
+    volumes:
+      - ./certs:/certs:ro
+
+  # Mailu does not start with a resolver that does not check DNSSEC.
+  resolver:
+    <<: *service
+    # 2024.06.85
+    image: ghcr.io/mailu/unbound@sha256:e6743b32bb69f85b0e33b932d3c69d1f5c22a94adb7b1108b3cc6e07758008ff
+    env_file: mailu.env
+    dns: []
+    labels:
+      proxcloud.config: ${RESOLVER_CONFIG}
+    networks:
+      default:
+        ipv4_address: ${RESOLVER_IP}
+    volumes:
+      - ./unbound.conf:/unbound.conf:ro
+      - ./resolver.d:/mailu-resolver.d:ro
+
+  admin:
+    <<: *service
+    # 2024.06.85
+    image: ghcr.io/mailu/admin@sha256:c68220a74d1b26f618807edc25e61f5e54a6d398b4f657759d55fc963b710c52
+    env_file: mailu.env
+    environment: [SECRET_KEY]
+    depends_on: [resolver, redis]
+    volumes:
+      - ./data:/data
+      - ./dkim:/dkim
+
+  imap:
+    <<: *service
+    # 2024.06.85
+    image: ghcr.io/mailu/dovecot@sha256:0c3f296801f117c95bc6dd666c683568cf7f2ccbb22db6e5fbd7eedc9199da76
+    env_file: mailu.env
+    labels:
+      proxcloud.config: ${DOVECOT_CONFIG}
+    depends_on: [resolver]
+    volumes:
+      - ./mail:/mail
+      - ./overrides/dovecot:/overrides:ro
+
+  smtp:
+    <<: *service
+    # 2024.06.85
+    image: ghcr.io/mailu/postfix@sha256:8ccbeb35ed979eea67081fdda4d945aa5583b128518a5e757d388659be5c6193
+    env_file: mailu.env
+    # Only this container knows the way out, so a change of it restarts no other.
+    environment: [RELAYHOST, RELAYUSER, RELAYPASSWORD, OUTBOUND_TLS_LEVEL]
+    labels:
+      proxcloud.config: ${POSTFIX_CONFIG}
+    depends_on: [resolver]
+    volumes:
+      - ./mailqueue:/queue
+      - ./overrides/postfix:/overrides:ro
+      # The directory, not the file: an update of the authorities replaces the file.
+      - /etc/ssl/certs:/server-authorities:ro
+
+  # Finds macros in Office files. Without it such a mail lands in the inbox.
+  oletools:
+    <<: *service
+    # 2024.06.85
+    image: ghcr.io/mailu/oletools@sha256:ab18d49133d0a5e7421c2315e8cf1450b4adf13ecaf357340f114654a425bebf
+    hostname: oletools
+    networks: [oletools]
+
+  antispam:
+    <<: *service
+    # 2024.06.85
+    image: ghcr.io/mailu/rspamd@sha256:4bfe81e8fa21ea1f3471c1910f352bc1fea5a78081567c50bf46dc480b54d592
+    env_file: mailu.env
+    hostname: antispam
+    labels:
+      proxcloud.config: ${RSPAMD_CONFIG}
+    depends_on: [resolver, redis, oletools]
+    networks: [default, oletools]
+    volumes:
+      - ./filter:/var/lib/rspamd
+      - ./overrides/rspamd:/overrides:ro
+
+  webmail:
+    <<: *service
+    # 2024.06.85
+    image: ghcr.io/mailu/webmail@sha256:77e8000eb5ddfbca00466e1dc2388f1fc7b412824be4fc45e1836f6bbe87de70
+    env_file: mailu.env
+    environment: [SECRET_KEY]
+    dns: []
+    networks: [webmail]
+    volumes:
+      - ./webmail:/data
+
+  redis:
+    <<: *service
+    # 8.12.2-alpine3.23
+    image: redis@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
+    healthcheck:
+      <<: *starting
+      test: [CMD, redis-cli, ping]
+    volumes:
+      - ./redis:/data
+
+# A network of the site can have an MTU below 1500, and Docker does not look.
+networks:
+  default:
+    driver_opts: &mtu
+      com.docker.network.driver.mtu: "${MTU}"
+    ipam:
+      config:
+        - subnet: ${SUBNET}
+  webmail:
+    driver_opts: *mtu
+  oletools:
+    internal: true
+    driver_opts: *mtu

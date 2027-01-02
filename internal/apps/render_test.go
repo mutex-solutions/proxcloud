@@ -123,6 +123,113 @@ func TestMail(t *testing.T) {
 	}
 }
 
+func TestMailApp(t *testing.T) {
+	manifest, err := appfiles.FS.ReadFile("mail/app.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parse([]byte(strings.Replace(string(manifest), "name: mail\n", "name: other\n", 1))); err == nil || !strings.Contains(err.Error(), "not granted") {
+		t.Fatalf("mail under another name: %v", err)
+	}
+	m, err := parse(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Stability != "preview" || len(m.Roles) != 2 || m.Roles[0].Name != "mailbox" || m.Roles[1].Name != "gateway" {
+		t.Fatal("expected the preview mail app with the mailbox installed before the gateway")
+	}
+	for _, field := range m.Form {
+		advanced := slices.Contains([]string{"mxHost", "webHost", "dmarc", "accept", "subscriptionKey"}, field.Key)
+		if field.Advanced != advanced {
+			t.Errorf("wrong advanced setting on %s", field.Key)
+		}
+	}
+	if _, _, p := m.CheckForm(map[string]any{"domain": "example.org", "mailbox": "a'b"}, nil); len(p) != 1 || p[0].Field != "mailbox" {
+		t.Error("mailbox with quote accepted")
+	}
+	in := map[string]any{"domain": "example.org", "mailbox": "admin"}
+	values, _, p := m.CheckForm(in, nil)
+	if len(p) != 0 || values["mxHost"] != "mx.example.org" || values["webHost"] != "mail.example.org" || m.CloudNameField() != "" {
+		t.Fatalf("mail defaults: %v", p)
+	}
+	if !slices.Equal(m.CertificateNames("gateway", values), []string{"mx.example.org"}) || !slices.Equal(m.CertificateNames("mailbox", values), []string{"mail.example.org"}) {
+		t.Fatal("wrong certificate names")
+	}
+	generated, err := m.Generate(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := Facts{Values: values, Generated: generated, Roles: map[string]RoleFacts{"gateway": {PublicIP: "192.0.2.1"}, "mailbox": {PublicIP: "192.0.2.2"}}}
+	if _, err := m.DNS(f); err == nil {
+		t.Fatal("rendered a DKIM selector without an app id")
+	}
+	public := publicKey(generated["dkim"])
+	if public == "" {
+		t.Fatal("missing public key")
+	}
+	check := func(id, sender string) {
+		t.Helper()
+		f.ID = id
+		records, err := m.DNS(f)
+		if err != nil || len(records) != 6 {
+			t.Fatalf("expected six records: %v", err)
+		}
+		if records[2].FQDN != "example.org" || !slices.Equal(records[2].Values, []string{"v=spf1 " + sender + " ~all"}) {
+			t.Error("wrong SPF line")
+		}
+		if records[3].FQDN != "pxc"+id+"._domainkey.example.org" || !slices.Equal(records[3].Values, []string{"v=DKIM1; k=rsa; p=" + public}) {
+			t.Error("wrong DKIM selector or key")
+		}
+	}
+	check("123456abcdef", "ip4:192.0.2.1")
+	in["outgoing"], in["relayHost"], in["relayUser"], in["relaySpf"] = "relay", "relay.example.org", "user", "include:relay.example.org"
+	if _, _, p := m.CheckForm(in, nil); len(p) != 1 || p[0].Field != "relayPassword" {
+		t.Error("expected relay password requirement")
+	}
+	in["relayPassword"], in["subscriptionKey"] = "relay-secret", "subscription"
+	values, secrets, p := m.CheckForm(in, nil)
+	if len(p) != 0 || values["relayPort"] != "587" {
+		t.Fatalf("relay: %v", p)
+	}
+	f.Values = values
+	check("123456abcdee", "include:relay.example.org")
+	gateway, _ := m.SecretFiles("gateway", secrets, generated)
+	mailbox, _ := m.SecretFiles("mailbox", secrets, generated)
+	if !maps.Equal(gateway, Secrets{"subscriptionKey": "subscription"}) || mailbox["subscriptionKey"] != "" || mailbox["relayPassword"] != "relay-secret" || len(mailbox) != 4 {
+		t.Error("secrets sent to wrong role")
+	}
+	in["relayPort"] = "465"
+	if _, _, p := m.CheckForm(in, nil); len(p) != 1 || p[0].Field != "relayPort" {
+		t.Error("accepted a relay without STARTTLS")
+	}
+}
+
+func TestConditionalRecords(t *testing.T) {
+	catalog, err := Load(appfiles.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := catalog["mail"].Manifest
+	m.Records = []Record{
+		{Name: "${form.domain}", Type: "TXT", Value: "v=spf1 -all"},
+		{Name: "${form.domain}", Type: "TXT", Value: `"v=Sp" "F1 mx -all"`, ShowIf: &ShowIf{Key: "outgoing", Equals: []any{"relay"}}},
+		{Name: "other.${form.domain}", Type: "TXT", Value: "v=spf1 mx -all"},
+		{Name: "${form.domain}", Type: "TXT", Value: "id=${app.id}"},
+	}
+	f := Facts{ID: "abcdef012345", Values: map[string]any{"domain": "example.org", "outgoing": "direct"}}
+	if records, err := m.DNS(f); err != nil || len(records) != 3 || records[2].Values[0] != "id="+f.ID {
+		t.Fatalf("conditional records: %v", err)
+	}
+	f.Values["outgoing"] = "relay"
+	if _, err := m.DNS(f); err == nil || !strings.Contains(err.Error(), "dns[1]") || !strings.Contains(err.Error(), "example.org") {
+		t.Fatalf("expected duplicate SPF error naming the record: %v", err)
+	}
+	m.Records = []Record{{Name: "${form.domain}", Type: "A", Value: "${role.gateway.publicIp}", ShowIf: &ShowIf{Key: "outgoing", Equals: "direct"}}}
+	if len(m.CertificateNames("gateway", f.Values)) != 0 {
+		t.Error("hidden A record used for certificate")
+	}
+}
+
 func TestNumberFieldsStayDecimal(t *testing.T) {
 	m, err := parse([]byte(`schema: 1
 name: sizes
@@ -226,7 +333,7 @@ func TestDNSAfterReplacement(t *testing.T) {
 	}
 	f.Values["hostname"] = "example.org"
 	m.Form = append(m.Form, Field{Key: "value", Type: "text", Label: "Record"})
-	m.Records = append(m.Records, Record{"${form.hostname}", "TXT", "${form.value}"})
+	m.Records = append(m.Records, Record{Name: "${form.hostname}", Type: "TXT", Value: "${form.value}"})
 	if err := m.validate(); err != nil {
 		t.Fatal(err)
 	}

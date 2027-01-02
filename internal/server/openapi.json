@@ -1104,6 +1104,49 @@
    "NetworkPeeringResult": {
     "type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/NetworkPeering"}}
    },
+   "OutboundMailRequest": {
+    "type": "object",
+    "required": ["id", "state", "wanted", "applied", "open", "projectId", "projectName", "serviceId", "serviceName", "appName", "domain", "serverId", "uuid", "publicIp", "mailboxIp", "hostName", "pointer", "note", "by", "askedAt", "decidedAt"],
+    "properties": {
+     "id": {"type": "string"},
+     "state": {"type": "string", "enum": ["ASKED", "ALLOWED", "REFUSED"]},
+     "wanted": {"type": "boolean", "description": "The app sends directly, not through a relay."},
+     "applied": {"type": "boolean"},
+     "open": {"type": "boolean"},
+     "projectId": {"type": "string"},
+     "projectName": {"type": "string"},
+     "serviceId": {"type": "string"},
+     "serviceName": {"type": "string"},
+     "appName": {"type": "string"},
+     "domain": {"type": "string"},
+     "serverId": {"type": "string"},
+     "uuid": {"type": "string"},
+     "publicIp": {"type": "string"},
+     "mailboxIp": {"type": "string", "description": "Address of the mailbox server, which never sends directly."},
+     "hostName": {"type": "string", "description": "Reverse name the address should have."},
+     "pointer": {"type": "array", "items": {"type": "string"}},
+     "note": {"type": "string"},
+     "by": {"type": "string"},
+     "askedAt": {"type": "string", "format": "date-time"},
+     "decidedAt": {"type": ["string", "null"], "format": "date-time"}
+    }
+   },
+   "HeldMailAddress": {
+    "type": "object",
+    "required": ["id", "ip", "networkId", "serviceId", "serviceName", "projectId", "domain", "points", "heldSince"],
+    "properties": {
+     "id": {"type": "string"},
+     "ip": {"type": "string"},
+     "networkId": {"type": "string"},
+     "serviceId": {"type": "string"},
+     "serviceName": {"type": "string"},
+     "projectId": {"type": "string"},
+     "domain": {"type": "string"},
+     "points": {"type": "string", "description": "What still leads to the address; `no answer` when DNS did not answer. Empty: nothing found, or not checked yet."},
+     "heldSince": {"type": "string", "format": "date-time"},
+     "clearSince": {"type": "string", "format": "date-time", "description": "Since when no record has led to the address."}
+    }
+   },
    "ProjectMedia": {
     "type": "object",
     "required": ["id", "name", "state", "sizeBytes", "offset", "source", "catalog"],
@@ -1887,7 +1930,7 @@
      "network": {"type": "object", "required": ["networks", "floatingIps", "addresses"], "properties": {
       "networks": {"$ref": "#/components/schemas/ProjectUsageMetric"}, "floatingIps": {"$ref": "#/components/schemas/ProjectUsageMetric"},
       "addresses": {"type": "array", "items": {"type": "object", "required": ["ip", "networkId", "kind"], "properties": {
-       "ip": {"type": "string"}, "networkId": {"type": "string"}, "kind": {"type": "string", "enum": ["server", "loadBalancer", "service", "kept", "releasing"]},
+       "ip": {"type": "string"}, "networkId": {"type": "string"}, "kind": {"type": "string", "enum": ["server", "loadBalancer", "service", "app", "kept", "releasing", "held"], "description": "app: taken by the create of an app whose server is not built yet. A held mail address still counts toward quota while waiting for DNS to clear."},
        "name": {"type": "string"}, "resourceId": {"type": "string"}, "cluster": {"type": "string"}, "clusterName": {"type": "string"},
        "since": {"type": "string", "format": "date-time"}
       }}}
@@ -2692,7 +2735,7 @@
      "type": "object", "required": ["app", "version", "name", "networkId"],
      "properties": {
       "app": {"type": "string"}, "version": {"type": "string"}, "name": {"type": "string", "maxLength": 255},
-      "networkId": {"type": "string"}, "publicNetworkId": {"type": "string", "description": "Required for public roles."},
+      "networkId": {"type": "string", "description": "Only a single private role can use DHCP. On a simple zone all roles must fit on one node or creation returns 409. Check and create return 503 if the zone cannot be read."}, "publicNetworkId": {"type": "string", "description": "Required for public roles."},
       "keyName": {"type": "string", "description": "Optional account SSH key; unavailable to project tokens."},
       "roles": {"type": "object", "additionalProperties": {"type": "object", "properties": {"flavorId": {"type": "string"}, "diskGiB": {"type": "integer", "minimum": 1}}}},
       "values": {"type": "object", "description": "Form fields, including write-only secret inputs."},
@@ -2709,7 +2752,11 @@
      "properties": {
       "problems": {"type": "array", "items": {"type": "object", "required": ["field", "message"], "properties": {"field": {"type": "string"}, "message": {"type": "string"}}}},
       "items": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectDNSTodoItem"}},
-      "roles": {"type": "array", "description": "What a create would order. A role is absent while its image or flavor is not resolved.", "items": {"type": "object", "required": ["name", "flavorId", "diskGiB", "minDiskGiB", "storage"], "properties": {"name": {"type": "string"}, "flavorId": {"type": "string"}, "diskGiB": {"type": "integer"}, "minDiskGiB": {"type": "integer"}, "storage": {"type": ["object", "null"], "description": "What the disk is billed as. Null while only the placement can decide it.", "required": ["profile", "class"], "properties": {"profile": {"type": "string"}, "class": {"type": "string"}}}}}}
+      "roles": {"type": "array", "description": "What a create would order. A role is absent while its image or flavor is not resolved.", "items": {"type": "object", "required": ["name", "flavorId", "diskGiB", "minDiskGiB", "storage"], "properties": {"name": {"type": "string"}, "flavorId": {"type": "string"}, "diskGiB": {"type": "integer"}, "minDiskGiB": {"type": "integer"}, "storage": {"type": ["object", "null"], "description": "What the disk is billed as. Null while only the placement can decide it.", "required": ["profile", "class"], "properties": {"profile": {"type": "string"}, "class": {"type": "string"}}}}}},
+      "vpn": {"type": "object", "description": "Only for a VPN app. Eligible target networks are owned by the project on the same provider and zone as the attachment, are not customer-gateway networks and use in-pool IPv4. On Simple, only the attachment can be selected; strandedNodes lists nodes with running members other than the chosen node.", "required": ["networks", "strandedNodes"], "properties": {
+       "networks": {"type": "array", "description": "The networks that values.networks can name.", "items": {"type": "object", "required": ["id", "name", "cidrs"], "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "cidrs": {"type": "array", "items": {"type": "string"}}}}},
+       "strandedNodes": {"type": "array", "items": {"type": "string"}}, "autoApproverRule": {"type": "string"}, "redirectUri": {"type": "string"}
+      }}
      }
     },
     "AppOffers": {
@@ -2718,6 +2765,7 @@
       "cloudEnding": {"type": "string"},
       "apps": {"type": "array", "items": {"type": "object", "required": ["name", "version", "title", "roles", "locations"], "properties": {
        "schema": {"type": "integer"}, "name": {"type": "string"}, "version": {"type": "string"}, "title": {"type": "string"}, "summary": {"type": "string"},
+       "group": {"type": "string", "description": "vpn for the VPN apps, absent for other apps."},
        "stability": {"enum": ["preview", "stable"]}, "icon": {"type": "string", "contentEncoding": "base64"}, "cloudNameField": {"type": "string"},
        "form": {"type": ["array", "null"], "items": {"type": "object", "properties": {"key": {"type": "string"}, "type": {"type": "string"}, "label": {"type": "string"}, "required": {"type": "boolean"}}}},
        "roles": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "image": {"type": "string"}, "public": {"type": "boolean"}, "certificate": {"type": "boolean"}, "size": {"type": "object", "properties": {"vcpu": {"type": "integer"}, "memoryMiB": {"type": "integer"}, "diskGiB": {"type": "integer"}}}}}},
@@ -2732,11 +2780,16 @@
       "form": {"type": "array", "description": "The form of the installed version.", "items": {"type": "object", "properties": {"key": {"type": "string"}, "type": {"type": "string"}, "label": {"type": "string"}, "required": {"type": "boolean"}}}},
       "updateForm": {"type": "array", "description": "The form of the version in update, empty without one.", "items": {"type": "object", "properties": {"key": {"type": "string"}, "type": {"type": "string"}, "label": {"type": "string"}, "required": {"type": "boolean"}}}},
       "cloudNameField": {"type": "string"}, "cloudEnding": {"type": "string"},
-      "todo": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectDNSTodoItem"}},
+      "todo": {"type": "array", "description": "Installed mail apps using direct delivery include outbound-mail (operator decision and firewall status) and ptr (the gateway's reverse name). Neither blocks installation.", "items": {"$ref": "#/components/schemas/ProjectDNSTodoItem"}},
       "links": {"type": "array", "items": {"type": "object", "properties": {"label": {"type": "string"}, "url": {"type": "string"}}}},
       "logins": {"type": "array", "items": {"type": "object", "additionalProperties": false, "properties": {"label": {"type": "string"}, "user": {"type": "string"}}}},
-      "notes": {"type": "array", "items": {"type": "string"}}, "onceNeeded": {"type": "array", "items": {"type": "string"}, "description": "Required one-time fields consumed by an unfinished installation. Empty after the first successful run."},
-      "elsewhere": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "type": {"type": "string"}, "values": {"type": "array", "items": {"type": "string"}}, "elsewhere": {"type": "boolean"}}}}
+      "notes": {"type": "array", "items": {"type": "string"}}, "onceNeeded": {"type": "array", "items": {"type": "string"}, "description": "Required one-time fields consumed by an unfinished installation. Does not include a consumed Tailscale key: retry without one and sign in interactively after installation. Empty after the first successful run."},
+      "elsewhere": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "type": {"type": "string"}, "values": {"type": "array", "items": {"type": "string"}}, "elsewhere": {"type": "boolean"}}}},
+      "vpn": {"type": "object", "description": "Only for a VPN app whose state can be read.", "required": ["mode", "appliedCidrs", "appliedVersion", "externalCleanup", "canSignIn"], "properties": {
+       "mode": {"enum": ["tailscale", "headscale"]}, "appliedCidrs": {"type": "array", "items": {"type": "string"}}, "appliedVersion": {"type": "string"},
+       "firewallWarning": {"type": "string"}, "externalCleanup": {"type": "string", "description": "What to remove outside this cloud after the app is deleted."}, "canSignIn": {"type": "boolean"},
+       "policy": {"type": "array", "items": {"type": "object", "required": ["cidr", "state"], "properties": {"cidr": {"type": "string"}, "state": {"enum": ["ready", "no_rule", "unknown"]}}}}
+      }}
      }
     },
     "AppReveal": {"type": "object", "required": ["what"], "properties": {"what": {"enum": ["logins", "log"]}}},
@@ -2835,6 +2888,29 @@
       "listeners": {"type": ["array", "null"], "items": {"$ref": "#/components/schemas/LoadBalancerListener"}, "description": "null on a new load balancer."},
       "pools": {"type": ["array", "null"], "items": {"$ref": "#/components/schemas/LoadBalancerPool", "required": ["name", "protocol", "algorithm", "members"]}, "description": "null on a new load balancer."}
      }
+    },
+    "TailscaleStatus": {
+     "type": "object", "additionalProperties": false, "required": ["state", "routes", "expiry", "machinesUrl", "canSignIn"],
+     "properties": {
+      "state": {"enum": ["needs_login", "needs_device_approval", "joined", "unreachable", "unknown", "stopped"]},
+      "routes": {"type": "array", "items": {"type": "object", "required": ["cidr", "state"], "properties": {"cidr": {"type": "string"}, "state": {"enum": ["approved", "pending", "unknown"]}}}},
+      "expiry": {"type": "object", "required": ["state"], "properties": {"state": {"enum": ["enabled", "disabled", "unknown"]}, "at": {"type": "string", "format": "date-time", "description": "Present only when expiry is enabled."}}},
+      "account": {"type": "string", "maxLength": 64}, "machine": {"type": "string", "maxLength": 64},
+      "nodeId": {"type": "string", "pattern": "^[A-Za-z0-9]{1,64}$", "description": "Returned only to callers with project:cloud_resource:manage."},
+      "machinesUrl": {"type": "string", "format": "uri", "description": "Official Tailscale machines page, or the router page for a validated overlay IPv4 address."},
+      "canSignIn": {"type": "boolean"}
+     }
+    },
+    "TailscaleSignIn": {
+     "type": "object", "additionalProperties": false, "required": ["mode", "operationId"],
+     "properties": {
+      "mode": {"enum": ["open", "renew", "without-rule", "other-account"], "description": "While login is needed: open reuses or creates a link, renew replaces it, and without-rule drops the prepared tag before requesting a link. other-account confirms a running node, logs it out and starts a new sign-in; remove the old device at Tailscale yourself."},
+      "operationId": {"type": "string", "format": "uuid", "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$", "description": "Nonzero lowercase UUID. Reuse for a retry of the same operation."},
+      "expectedNodeId": {"type": "string", "pattern": "^[A-Za-z0-9]{1,64}$", "description": "Required only for other-account. Use the current node ID from status."}
+     },
+     "if": {"properties": {"mode": {"const": "other-account"}}},
+     "then": {"required": ["expectedNodeId"]},
+     "else": {"not": {"required": ["expectedNodeId"]}}
     },
     "CloudResource": {
      "type": "object",
@@ -11623,7 +11699,7 @@
   "/api/v1/project/{id}/apps": {
    "get": {
     "operationId": "getProjectByIdApps",
-    "description": "List enabled apps, their manifests without scripts and project locations. Requires project:cloud_resource:read.",
+    "description": "List enabled apps, their manifests without scripts and project locations. Requires project:cloud_resource:read. For vpn-tailscale, location readiness includes an eligible private network and enforced tenant isolation. No public IPv4 pool is required. vpn-headscale also needs a private network with static addresses, a public IPv4 network that the project may use and a publicly trusted ACME authority.",
     "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}],
     "responses": {
      "200": {"description": "List enabled apps, their manifests without scripts and project locations.", "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}}, "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/AppOffers"}}}}}},
@@ -11687,6 +11763,42 @@
      "404": {"$ref": "#/components/responses/Error"},
      "413": {"$ref": "#/components/responses/Error"},
      "429": {"$ref": "#/components/responses/Error"},
+     "503": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
+    },
+    "tags": ["project"]
+   }
+  },
+  "/api/v1/project/{id}/apps/{rid}/vpn/sign-in": {
+   "post": {
+    "operationId": "postProjectByIdAppsByRidVpnSignIn",
+    "description": "Requires HTTPS and project:cloud_resource:manage. Project tokens need manage level. Use an installed, idle Tailscale app in an active project. A retry after an ambiguous response must reuse the operation UUID. This operation is not exposed through MCP.",
+    "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}, {"in": "path", "name": "rid", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TailscaleSignIn"}}}},
+    "responses": {
+     "200": {"description": "Transient sign-in link. Do not log, relay or store it.", "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}, "Cache-Control": {"schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "additionalProperties": false, "required": ["url"], "properties": {"url": {"type": "string", "pattern": "^https://login\\.tailscale\\.com/a/[A-Za-z0-9]{8,64}$"}}}}}}}},
+     "400": {"description": "Invalid request or transport is not HTTPS.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"description": "No scoped Tailscale app or the runtime is unavailable.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
+     "409": {"description": "Project, app, or Tailscale state does not allow the requested operation.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
+     "503": {"description": "The router did not answer or no link arrived. The latter includes HTTPS egress guidance.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
+     "default": {"$ref": "#/components/responses/Error"}
+    },
+    "tags": ["project"]
+   }
+  },
+  "/api/v1/project/{id}/apps/{rid}/vpn/status": {
+   "get": {
+    "operationId": "getProjectByIdAppsByRidVpnStatus",
+    "description": "Read sanitized router status, applied-route approval and key expiry. Requires project:cloud_resource:read. Project tokens need read level. No guest status call is made while the project or app is inactive or applying changes. This operation is not exposed through MCP.",
+    "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}, {"in": "path", "name": "rid", "required": true, "schema": {"type": "string"}}],
+    "responses": {
+     "200": {"description": "Status observed within five seconds or a fixed unavailable state. No sign-in link.", "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}, "Cache-Control": {"schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/TailscaleStatus"}}}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"description": "No scoped Tailscale app or the runtime is unavailable.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
+     "409": {"description": "The app lock is busy. Try again.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
      "503": {"$ref": "#/components/responses/Error"},
      "default": {"$ref": "#/components/responses/Error"}
     },
@@ -12535,7 +12647,7 @@
   },
   "/api/v1/project/{id}/cloud": {
    "post": {
-    "description": "KUBERNETES_CLUSTER requires a node group without NoSchedule or NoExecute taints. Each <cluster ID>-<group>-<image host> label must fit in 63 characters (400). For APP on Proxmox, use the checked settings. Requires project:cloud_resource:manage and also project:cloud_resource:api_access for certificate roles. Invalid settings return 400 with errors.details.problems; unavailable apps return 404 and stale versions return 409. On Proxmox, creating a KEYPAIR with an account key name already in use returns 409 without replacing its public key. A NETWORK create returns 409 at the limit of 128 project subnets on the cluster. Creating an IMAGE from an app's server or a VOLUME on it returns 409. For IMAGE on Proxmox, data.name and data.serverId queue a private template and return 202. Follow data.image.status from pending to active or error on the same resource. Imports with data.url remain synchronous. For SERVER, a location offering serverImport accepts data.import instead of imageId: disks (1 to 16 items, each with format qcow2 or vmdk, url or uploadBytes, optional checksum), firmware (bios or uefi) and start (default true). Upload files to the returned server id in disk order. For DATABASE_CLUSTER create and restore, data.allowedCidrs takes only customer CIDRs. An empty list stays open; otherwise the location adds maintenance access separately. Platform fields are read-only (400). New empty PostgreSQL 18 clusters may opt into cluster-wide pg_stat_statements with data.queryStatistics: true if offered by the provider. The choice cannot be changed later; physical restores inherit it.",
+    "description": "For APP on Proxmox, use the checked settings. Requires project:cloud_resource:manage and also project:cloud_resource:api_access for certificate roles. Invalid settings return 400 with errors.details.problems; unavailable apps return 404, and stale versions or a VPN network or placement change during create return 409. KUBERNETES_CLUSTER requires a node group without NoSchedule or NoExecute taints. Each <cluster ID>-<group>-<image host> label must fit in 63 characters (400). On Proxmox, creating a KEYPAIR with an account key name already in use returns 409 without replacing its public key. A NETWORK create returns 409 at the limit of 128 project subnets on the cluster. Creating an IMAGE from an app's server or a VOLUME on it returns 409. For IMAGE on Proxmox, data.name and data.serverId queue a private template and return 202. Follow data.image.status from pending to active or error on the same resource. Imports with data.url remain synchronous. For SERVER, a location offering serverImport accepts data.import instead of imageId: disks (1 to 16 items, each with format qcow2 or vmdk, url or uploadBytes, optional checksum), firmware (bios or uefi) and start (default true). Upload files to the returned server id in disk order. For DATABASE_CLUSTER create and restore, data.allowedCidrs takes only customer CIDRs. An empty list stays open; otherwise the location adds maintenance access separately. Platform fields are read-only (400). New empty PostgreSQL 18 clusters may opt into cluster-wide pg_stat_statements with data.queryStatistics: true if offered by the provider. The choice cannot be changed later; physical restores inherit it.",
     "operationId": "postProjectByIdCloud",
     "requestBody": {
      "required": true,
@@ -12691,7 +12803,7 @@
   },
   "/api/v1/project/{id}/cloud/{resourceId}": {
    "delete": {
-     "description": "Delete a resource by its row ID, not its provider ID. The row must belong to this project, except that an account caller may delete its own account SSH key. For a hosted Cloudflare zone, this disconnects the zone; it does not delete the zone from Cloudflare. Direct deletion of an app's server, disk or public address returns 409, including server deletion with ifNoBackups. For an APP row, this deletes the app with its servers and the DNS records the portal wrote; 409 means that the app is still there, and the request can be sent again. Ordinary Proxmox server deletion removes backups. Before using ifNoBackups, verify support on all API replicas: older servers can ignore the parameter and the API level alone does not indicate support.",
+     "description": "Delete a resource by its row ID, not its provider ID. The row must belong to this project, except that an account caller may delete its own account SSH key. For a hosted Cloudflare zone, this disconnects the zone; it does not delete the zone from Cloudflare. Direct deletion of an app's server, disk or public address returns 409, including server deletion with ifNoBackups. Deleting a network desired or still applied by a VPN returns 409 until the VPN applies a selection without it or is deleted. For an APP row, this deletes the app with its servers and the DNS records the portal wrote; 409 means that the app is still there, and the request can be sent again. Ordinary Proxmox server deletion removes backups. Before using ifNoBackups, verify support on all API replicas: older servers can ignore the parameter and the API level alone does not indicate support.",
     "operationId": "deleteProjectByIdCloudByResourceId",
     "parameters": [
      {
@@ -12824,7 +12936,7 @@
   },
   "/api/v1/project/{id}/cloud/{resourceId}/action": {
    "post": {
-    "description": "KUBERNETES_CLUSTER: SET_NODE_GROUPS requires a group without NoSchedule or NoExecute taints (400). SET_NODE_GROUPS and UPGRADE return 400 if a <cluster ID>-<group>-<image host> label exceeds 63 characters. UPGRADE returns 409 until the control plane has observed the current generation and is Ready on the desired version, or 503 if it cannot be read. On Proxmox, an app's server allows reads, console access, power actions, security group membership changes and backup creation or deletion. Its disks allow reads and EXTEND, its public address only reads. Other changes, including RESTORE_BACKUP, SET_EGRESS_POLICY and attaching another volume, return 409. ADD_SUBNET returns 409 at the limit of 128 project subnets on the cluster. Starting a server, changing its security groups, or enabling or disabling protection returns 409 while a backup restore remains unsettled. A stop racing an in-progress start (including a pending HA start) may return 409; retry after the server has started. If the stop cannot be recorded, retry on 503. BUCKET DELETE_OBJECT deletes exactly the object in data.objectName; a name that ends in / deletes the folder with everything under it. DELETE_OBJECT, UPDATE_OBJECT and DOWNLOAD without data.objectName and CREATE_FOLDER without data.folderName are refused (400). Successful SECURITY_GROUP ADD_RULE, UPDATE_RULE and DELETE_RULE actions include result.rules: the firewall rule list after the write, in LIST_RULES format, or \"unavailable\" if the list could not be read. Do not replay the write on a failed readback. DATABASE_CLUSTER and KUBERNETES_CLUSTER SET_ALLOWED_CIDRS replaces only customer data.allowedCidrs; an empty list allows every source address, and an entry that is empty or not a CIDR is refused (400). For DATABASE_CLUSTER and KUBERNETES_CLUSTER, platform fields are refused (400). An earlier change or running sync returns 409. If UPDATE_SYSTEM_IMAGE cannot connect (409), the operator checks Platform addresses. For PostgreSQL, LIST_EXTENSIONS takes an optional data.database. ENABLE_EXTENSION and DISABLE_EXTENSION require data.database and data.name. To also enable missing prerequisites, list their exact names in data.dependencies. Disable uses RESTRICT. Each returns result.database, result.databases and result.extensions (API level 5). GET_QUERY_STATISTICS on an opted-in PostgreSQL 18 cluster takes only data.database and returns up to ten writer statement counters for that logical database, without SQL text. LIST_UNMANAGED_USERS takes no data and returns result.users: the roles of a PostgreSQL database that can sign in and are not in its list of users. REMOVE_UNMANAGED_USER takes data.username, one of them, takes its login away and ends its connections; its objects stay. Both answer 503 when the portal cannot reach the database. SET_POSTGRESQL_OPTIONS changes the startup options of a running PostgreSQL 18 database: data.options (queryStatistics, pgaudit, postgis, pg_cron, each true or false; unnamed ones stay), data.cronDatabase, and data.cronPaused, which needs data.jobsReviewed=true to resume. Every change except cronPaused restarts all instances and needs data.confirm=true, all instances ready and a completed backup. An option that did not come up can be taken out without either. An unchanged request does not restart. A package in use is not removed (409). Read database.postgresql_options on the resource and result.options of LIST_EXTENSIONS for the state. SET_MARIADB_PLUGINS takes only data.plugins (the complete array of qualified MariaDB startup profiles) and data.confirm=true, and restarts all instances. An unchanged request does not restart. An empty array removes all profiles. While a profile is not verified, plugins can only be taken out. Read database.mariadb_plugins on the resource to see requested and all-instance verified status. Incompatible or unsafe changes return 409. From API level 6 SET_NODE_GROUPS and UPDATE_CONFIG accept data.expected. An invalid baseline returns 400; a stale one returns 409 without replacing the configuration. From API level 12 UPDATE_CONFIG takes ordered HTTP rules and cookie sessions where the location says lbHttpRouting. Both are part of the one configuration and start no job of their own. They need data.expected (409 without it). A rule or cookie of the wrong form, or a named host that no usable certificate covers, returns 400 with the number of the listener, rule or pool and without the value sent. An addition, edit or move while the offer is closed returns 409. 503 means the site has no certificate key or cannot reach its compute service. See docs/api.md. For DNS_ZONE SET_RECORD, unquoted TXT text is literal, including backslashes; quote DNS zone-file strings to use escapes. A null MX value (0 .) must be the only MX at its name. SET_RECORD returns 400 when a record set would grow past 100 values, including values kept by the portal, or when adding a set to a zone that already has 5,000 sets. Existing sets can be replaced without further growth or deleted.",
+    "description": "KUBERNETES_CLUSTER: SET_NODE_GROUPS requires a group without NoSchedule or NoExecute taints (400). SET_NODE_GROUPS and UPGRADE return 400 if a <cluster ID>-<group>-<image host> label exceeds 63 characters. UPGRADE returns 409 until the control plane has observed the current generation and is Ready on the desired version, or 503 if it cannot be read. On Proxmox, an app's server allows reads, console access, power actions, security group membership changes and backup creation or deletion. ADD_SECURITY_GROUP on either server of a mail app returns 409. Its disks allow reads and EXTEND, its public address only reads. Other changes, including RESTORE_BACKUP, SET_EGRESS_POLICY and attaching another volume, return 409. ADD_SUBNET returns 409 at the limit of 128 project subnets on the cluster. REMOVE_SUBNET returns 409 if the parent network is desired or still applied by a VPN. Starting a server, changing its security groups, or enabling or disabling protection returns 409 while a backup restore remains unsettled. A stop racing an in-progress start (including a pending HA start) may return 409; retry after the server has started. If the stop cannot be recorded, retry on 503. BUCKET DELETE_OBJECT deletes exactly the object in data.objectName; a name that ends in / deletes the folder with everything under it. DELETE_OBJECT, UPDATE_OBJECT and DOWNLOAD without data.objectName and CREATE_FOLDER without data.folderName are refused (400). Successful SECURITY_GROUP ADD_RULE, UPDATE_RULE and DELETE_RULE actions include result.rules: the firewall rule list after the write, in LIST_RULES format, or \"unavailable\" if the list could not be read. Do not replay the write on a failed readback. DATABASE_CLUSTER and KUBERNETES_CLUSTER SET_ALLOWED_CIDRS replaces only customer data.allowedCidrs; an empty list allows every source address, and an entry that is empty or not a CIDR is refused (400). For DATABASE_CLUSTER and KUBERNETES_CLUSTER, platform fields are refused (400). An earlier change or running sync returns 409. If UPDATE_SYSTEM_IMAGE cannot connect (409), the operator checks Platform addresses. For PostgreSQL, LIST_EXTENSIONS takes an optional data.database. ENABLE_EXTENSION and DISABLE_EXTENSION require data.database and data.name. To also enable missing prerequisites, list their exact names in data.dependencies. Disable uses RESTRICT. Each returns result.database, result.databases and result.extensions (API level 5). GET_QUERY_STATISTICS on an opted-in PostgreSQL 18 cluster takes only data.database and returns up to ten writer statement counters for that logical database, without SQL text. LIST_UNMANAGED_USERS takes no data and returns result.users: the roles of a PostgreSQL database that can sign in and are not in its list of users. REMOVE_UNMANAGED_USER takes data.username, one of them, takes its login away and ends its connections; its objects stay. Both answer 503 when the portal cannot reach the database. SET_POSTGRESQL_OPTIONS changes the startup options of a running PostgreSQL 18 database: data.options (queryStatistics, pgaudit, postgis, pg_cron, each true or false; unnamed ones stay), data.cronDatabase, and data.cronPaused, which needs data.jobsReviewed=true to resume. Every change except cronPaused restarts all instances and needs data.confirm=true, all instances ready and a completed backup. An option that did not come up can be taken out without either. An unchanged request does not restart. A package in use is not removed (409). Read database.postgresql_options on the resource and result.options of LIST_EXTENSIONS for the state. SET_MARIADB_PLUGINS takes only data.plugins (the complete array of qualified MariaDB startup profiles) and data.confirm=true, and restarts all instances. An unchanged request does not restart. An empty array removes all profiles. While a profile is not verified, plugins can only be taken out. Read database.mariadb_plugins on the resource to see requested and all-instance verified status. Incompatible or unsafe changes return 409. From API level 6 SET_NODE_GROUPS and UPDATE_CONFIG accept data.expected. An invalid baseline returns 400; a stale one returns 409 without replacing the configuration. From API level 12 UPDATE_CONFIG takes ordered HTTP rules and cookie sessions where the location says lbHttpRouting. Both are part of the one configuration and start no job of their own. They need data.expected (409 without it). A rule or cookie of the wrong form, or a named host that no usable certificate covers, returns 400 with the number of the listener, rule or pool and without the value sent. An addition, edit or move while the offer is closed returns 409. 503 means the site has no certificate key or cannot reach its compute service. See docs/api.md. For DNS_ZONE SET_RECORD, unquoted TXT text is literal, including backslashes; quote DNS zone-file strings to use escapes. A null MX value (0 .) must be the only MX at its name. SET_RECORD returns 400 when a record set would grow past 100 values, including values kept by the portal, or when adding a set to a zone that already has 5,000 sets. Existing sets can be replaced without further growth or deleted.",
     "operationId": "postProjectByIdCloudByResourceIdAction",
     "parameters": [
      {
@@ -12853,7 +12965,7 @@
        {"if": {"properties": {"action": {"const": "CREATE_SNAPSHOT"}}},
         "then": {"description": "Proxmox: 32 customer snapshots per server. Each counts against diskGb at the provisioned disk size. Returns 409 at the limit, over quota or without room for the attached disks plus headroom on each store. Existing snapshots remain readable and deletable."}},
        {"if": {"properties": {"action": {"const": "RETRY"}}},
-        "then": {"description": "APP: retry an install or repair an installed app. Supply only one-time secrets, including any keys in onceNeeded.", "properties": {"data": {"additionalProperties": false, "properties": {"values": {"type": "object", "additionalProperties": {"type": "string", "writeOnly": true}}}}}}},
+        "then": {"description": "APP: retry an install or repair an installed app. Supply only one-time secrets, including any keys in onceNeeded. Tailscale can retry after its key was consumed without sending a replacement.", "properties": {"data": {"additionalProperties": false, "properties": {"values": {"type": "object", "additionalProperties": {"type": "string", "writeOnly": true}}}}}}},
        {"if": {"properties": {"action": {"const": "SET_VALUES"}}},
         "then": {"description": "APP: change settings. Keep omitted secrets and fixed fields. To leave a cloud name, set cloudName to false and provide a host name. To get a new cloud name, set it to true and omit the host name.", "required": ["data"], "properties": {"data": {"required": ["values"], "additionalProperties": false, "properties": {
          "values": {"type": "object"}, "cloudName": {"type": "boolean"},
@@ -12932,7 +13044,7 @@
        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/CloudResourceActionResponse"}}}
      },
      "202": {
-      "description": "APP: RETRY, SET_VALUES or UPDATE queued. Returns the updated app row. Requires cloud resource manage and, for roles with certificates, api_access. A suspended project, deletion or an active run returns 409, except that a run WAITING for a certificate can be replaced.",
+      "description": "APP: RETRY, SET_VALUES or UPDATE queued. Returns the updated app row. Requires cloud resource manage and, for roles with certificates, api_access. A suspended project, deletion or an active run returns 409, except that a run WAITING for a certificate can be replaced. VPN actions revalidate the selected networks before queueing; changed or unavailable scope can also return 409.",
       "headers": {"X-Proxcloud-Api-Level": {"$ref":"#/components/headers/ApiLevel"}},
       "content": {"application/json":{"schema":{"allOf":[{"$ref":"#/components/schemas/CloudResourceResponse"}, {"properties":{"data":{"required":["id", "type"], "properties":{"type":{"const":"APP"}}}}}]}}}
      },
@@ -22807,6 +22919,50 @@
      "type": "object", "additionalProperties": false, "required": ["revision"], "properties": {"revision": {"type": "integer", "minimum": 1}}
     }}}},
     "responses": {"202": {"$ref": "#/components/responses/Success"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/admin/outbound-mail": {
+   "get": {
+    "summary": "List mail servers that ask to send mail directly, and held addresses (admin:service:read)",
+    "description": "Undecided requests first. `applied` is false until the gateway's firewall has the decision. `open` is what the last completed firewall write left, so a refusal with `applied: false` and `open: true` has not closed TCP port 25 yet. `pointer` is the last reverse lookup of `publicIp`; empty means no name was found or none was looked up. Without apps both lists are empty.",
+    "responses": {
+     "200": {"description": "Requests and held addresses", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {
+      "type": "object", "required": ["requests", "held"], "properties": {
+       "requests": {"type": "array", "items": {"$ref": "#/components/schemas/OutboundMailRequest"}},
+       "held": {"type": "array", "items": {"$ref": "#/components/schemas/HeldMailAddress"}}
+      }
+     }}}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/admin/outbound-mail/{appId}": {
+   "put": {
+    "summary": "Allow or refuse direct outgoing mail of one mail gateway (admin:service:manage)",
+    "description": "The decision is stored first and then written to the gateway's firewall. If its host does not answer, the response has `applied: false` and the portal tries again every minute. The customer sees the note.",
+    "parameters": [{"name": "appId", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["state", "uuid"], "properties": {
+     "state": {"type": "string", "enum": ["ALLOWED", "REFUSED"]},
+     "uuid": {"type": "string", "description": "`uuid` of the request. Another gateway needs a decision of its own."},
+     "note": {"type": "string", "maxLength": 300, "description": "No control characters. Replaces the earlier note."}
+    }}}}},
+    "responses": {
+     "200": {"description": "Decision stored", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/OutboundMailRequest"}}}}}},
+     "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/admin/outbound-mail/held/{id}": {
+   "delete": {
+    "summary": "Return a held address to the pool now (admin:service:manage)",
+    "description": "Mail that is still sent to the old domain would reach the next owner of the address. Without this call an address returns after 24 hours in which no DNS record led to it.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "responses": {
+     "200": {"description": "Address is free", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EmptySuccess"}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}
+    }
    }
   }
  }

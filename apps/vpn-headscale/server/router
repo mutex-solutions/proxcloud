@@ -1,0 +1,192 @@
+#!/usr/bin/python3
+"""Host-side routing, enrollment and checks. The container starts only tailscaled."""
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from ipaddress import IPv4Address, IPv4Network
+from pathlib import Path
+
+root = Path(os.environ.get("VPN_DIR", "/var/lib/proxcloud-vpn"))
+config = root / "config/router"
+scope = config / "routes.json"
+key = Path("/run/proxcloud-app/enroll/authkey")
+overlay = "100.64.0.0/10"
+bridge_pool = IPv4Network("198.18.0.0/15")
+
+
+def require(ok):
+    if not ok:
+        raise SystemExit(1)
+
+
+def run(*args):
+    return subprocess.check_output(args, stderr=subprocess.DEVNULL, timeout=45, text=True)
+
+
+def ip(*args):
+    return json.loads(run("ip", "-j", "-4", *args))
+
+
+def routes(facts, action):
+    # Interface names vary between Debian images. Identify net0 by the static
+    # private address and leave the directly connected subnet and WAN alone.
+    addr, gateway, public, targets = facts
+    interfaces = {a["local"]: link["ifname"] for link in ip("addr", "show")
+                  for a in link["addr_info"]}
+    dev, wan = interfaces[addr], interfaces[public]
+    table = ip("route", "show")
+    require(dev != wan and any(r["dst"] == "default" and r["dev"] == wan for r in table))
+    connected = {r["dst"] for r in table if r.get("dev") == dev and r.get("scope") == "link"}
+    want = set(targets) - connected
+    require(not want or gateway)
+
+    def ours(rows):
+        return {str(IPv4Network(r["dst"])) for r in rows if r.get("protocol") == "242"
+                and r.get("metric") == 41641 and r.get("dev") == dev
+                and r.get("gateway") == gateway and r.get("prefsrc") == addr}
+
+    def change(verb, cidr):
+        run("ip", "-4", "route", verb, cidr, "via", gateway, "dev", dev, "src", addr,
+            "proto", "242", "metric", "41641")
+
+    have = ours(table)
+    if action == "configure":
+        # Delete only routes recorded by this appliance, with all attributes intact.
+        old = json.loads(scope.read_text())[3] if scope.exists() else []
+        for cidr in (have - want).intersection(old):
+            change("del", cidr)
+        scope.with_suffix(".new").write_text(json.dumps(facts))
+        scope.with_suffix(".new").replace(scope)
+    if action != "health":
+        for cidr in want - have:
+            change("add", cidr)
+        table = ip("route", "show")
+    require(ours(table) == want)
+    # An existing more specific route (or a better metric) must not divert a
+    # selected range onto the WAN or another bridge.
+    for row in table:
+        if row["dst"] != "default" and row.get("dev") != dev:
+            require(not any(IPv4Network(row["dst"]).subnet_of(IPv4Network(cidr)) for cidr in targets))
+
+
+def filter_rules(facts):
+    addr, gateway, public, targets = facts
+    rules = ["-A INPUT -i tailscale0 -j DROP"]
+    for local in (addr, gateway, public):
+        if local:
+            rules.append(f"-A FORWARD -d {local}/32 -j DROP")
+    for net in targets:
+        rules.append(f"-A FORWARD -s {overlay} -d {net} -i tailscale0 -o eth0 -j ACCEPT")
+        # No unconditional ESTABLISHED accept: both directions lose reach on shrink.
+        rules.append(f"-A FORWARD -s {net} -d {overlay} -i eth0 -o tailscale0 "
+                     "-m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT")
+    return rules
+
+
+def configure():
+    host = os.environ["FORM_HOSTNAME"]
+    require(len(host) <= 253 and re.fullmatch(r"(?:[a-z0-9][a-z0-9-]{0,62}\.)+[a-z0-9-]+", host))
+    addr = str(IPv4Address(os.environ["ROLE_SERVER_PRIVATE_IP"]))
+    public = str(IPv4Address(os.environ["ROLE_SERVER_PUBLIC_IP"]))
+    gateway = os.environ["ROLE_SERVER_PRIVATE_GATEWAY"]
+    if gateway:
+        gateway = str(IPv4Address(gateway))
+    targets = os.environ["FORM_NETWORKS"].split()
+    require(len(targets) <= 64 and len(set(targets)) == len(targets))
+    for cidr in targets:
+        net = IPv4Network(cidr)
+        require(str(net) == cidr and not net.overlaps(IPv4Network(overlay)) and not net.overlaps(bridge_pool))
+    facts = [addr, gateway, public, targets]
+    routes(facts, "configure")
+    rules = ["*filter", ":INPUT ACCEPT [0:0]", ":FORWARD DROP [0:0]", ":OUTPUT ACCEPT [0:0]",
+             *filter_rules(facts), "COMMIT", ""]
+    (config / "filter").write_text("\n".join(rules))
+
+
+def router(*args):
+    return run("docker", "compose", "exec", "-T", "router", *args)
+
+
+def headscale(*args):
+    return run("docker", "compose", "exec", "-T", "headscale", "/ko-app/headscale", *args)
+
+
+def status():
+    return json.loads(router("tailscale", "status", "--json", "--peers=false"))
+
+
+def enroll(url, advertise):
+    require(run("findmnt", "-n", "-o", "FSTYPE", "-T", key.parent).strip() == "tmpfs")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    issued = json.loads(headscale("preauthkeys", "create", "--tags", "tag:router",
+                                  "--expiration", "5m", "--output", "json"))
+    try:
+        key.write_text(issued["key"])
+        router("tailscale", "up", "--auth-key=file:/run/enroll/authkey", "--login-server=" + url,
+               "--hostname=router", "--timeout=30s", "--netfilter-mode=off", "--accept-dns=false",
+               "--accept-routes=false", "--ssh=false", advertise)
+    finally:
+        key.unlink(missing_ok=True)
+        headscale("preauthkeys", "expire", "--id", str(int(issued["id"])))
+
+
+def join(targets):
+    url = "https://" + os.environ["FORM_HOSTNAME"]
+    advertise = "--advertise-routes=" + ",".join(targets)
+    for _ in range(45):
+        try:
+            state = status()
+        except subprocess.CalledProcessError:
+            state = {}
+        if state.get("BackendState") == "Running":
+            router("tailscale", "set", advertise)
+            return
+        if state.get("BackendState") == "NeedsLogin":
+            # A pending, expired or lost identity is not a new router.
+            require(not state.get("AuthURL") and not state["Self"]["ID"])
+            require(json.loads(router("tailscale", "switch", "--list", "--json")) == [])
+            nodes = json.loads(headscale("nodes", "list", "--output", "json"))
+            # Headscale encodes an empty node list as JSON null.
+            require(nodes is None or isinstance(nodes, list) and not any(
+                "tag:router" in (n.get("tags") or []) for n in nodes))
+            enroll(url, advertise)
+            return
+        time.sleep(1)
+    raise SystemExit(1)
+
+
+def health(facts):
+    if "FORM_NETWORKS" in os.environ:
+        require(facts[3] == os.environ["FORM_NETWORKS"].split())
+    routes(facts, "health")
+    state = status()
+    require(state["BackendState"] == "Running" and state["Self"]["ID"])
+    prefs = json.loads(router("tailscale", "debug", "prefs"))
+    require(prefs["ControlURL"] == "https://" + os.environ["FORM_HOSTNAME"] and not prefs["RunSSH"]
+            and prefs["NetfilterMode"] == 0 and sorted(prefs["AdvertiseRoutes"] or []) == sorted(facts[3]))
+    require(router("iptables-nft", "-S").splitlines() == ["-P INPUT ACCEPT", "-P FORWARD DROP",
+            "-P OUTPUT ACCEPT", *filter_rules(facts)])
+    router("iptables-nft", "-t", "nat", "-C", "POSTROUTING", "-s", overlay, "-o", "eth0", "-j", "MASQUERADE")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        action = sys.argv[1]
+        if action == "configure":
+            configure()
+        elif action == "routes":
+            routes(json.loads(scope.read_text()), action)
+        elif action == "join":
+            join(json.loads(scope.read_text())[3])
+        elif action == "health":
+            health(json.loads(scope.read_text()))
+        else:
+            raise SystemExit(1)
+    except Exception:
+        # Also used by Docker's ExecStartPre. Never journal command output.
+        sys.exit(1)

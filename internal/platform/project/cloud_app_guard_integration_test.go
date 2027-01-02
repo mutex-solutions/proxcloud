@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -81,6 +82,7 @@ func TestAppGuard(t *testing.T) {
 	}
 	disk := add(cloud.TypeVolume, "disk", map[string]any{"volume": pgdoc.M{"vmid": 101}})
 	address := add(cloud.TypeFloatingIP, "ip", map[string]any{"floatingIp": pgdoc.M{"server_id": "101"}})
+	waiting := add(cloud.TypeFloatingIP, "waiting", map[string]any{"floatingIp": pgdoc.M{"server_id": appAddressOwner(a.ID, "server")}})
 	other := add(cloud.TypeServer, "102", map[string]any{"server": pgdoc.M{}})
 	loose := add(cloud.TypeVolume, "loose", map[string]any{"volume": pgdoc.M{"vmid": 103}})
 	check := func(row *cloud.CloudResource, action string, allowed bool) {
@@ -96,8 +98,31 @@ func TestAppGuard(t *testing.T) {
 	}
 	check(disk, "EXTEND", true)
 	check(disk, "DETACH", false)
+	rename := func(name string) {
+		t.Helper()
+		a.App = name
+		if err := setAppRow(app, a); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.cloud.Insert(ctx, app); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"vpn-tailscale", "vpn-headscale"} {
+		rename(name)
+		for action := range appServerActions(t) {
+			check(server, action, slices.Contains(vpnServerActions, action))
+			check(other, action, true)
+		}
+		check(disk, "EXTEND", false)
+		check(disk, "LIST_ATTACH_TARGETS", true)
+		check(disk, "START", false)
+		check(address, "DETACH", false)
+	}
+	rename("")
 	check(address, "GET_ADDRESS", true)
 	check(address, "DETACH", false)
+	check(waiting, "", false)
 	if err := h.appGuard(ctx, es, &Project{ID: "p2"}, server, ""); err != nil {
 		t.Fatal("another project was told of the app")
 	}
@@ -117,7 +142,7 @@ func TestAppGuard(t *testing.T) {
 			t.Fatalf("%s %s %s: %d %s", method, path, body, w.Code, w.Body)
 		}
 	}
-	for _, row := range []*cloud.CloudResource{server, disk, address} {
+	for _, row := range []*cloud.CloudResource{server, disk, address, waiting} {
 		refused("DELETE", "/"+row.ID, "")
 	}
 	refused("DELETE", "/"+server.ID+"?type=SERVER&ifNoBackups=true", "")
@@ -130,11 +155,23 @@ func TestAppGuard(t *testing.T) {
 	if w.Code != 403 {
 		t.Fatalf("console for a project token: %d", w.Code)
 	}
-	for _, ref := range []string{server.ID, "101", "0101"} {
-		refused("POST", "", fmt.Sprintf(`{"type":"VOLUME","data":{"sizeGiB":4,"serverId":%q}}`, ref))
-		refused("POST", "", fmt.Sprintf(`{"type":"IMAGE","data":{"name":"copy","serverId":%q}}`, ref))
-		refused("POST", "/"+loose.ID+"/action", fmt.Sprintf(`{"action":"ATTACH","data":{"serverId":%q}}`, ref))
+	refusedRefs := func() {
+		t.Helper()
+		for _, ref := range []string{server.ID, "101", "0101"} {
+			refused("POST", "", fmt.Sprintf(`{"type":"VOLUME","data":{"sizeGiB":4,"serverId":%q}}`, ref))
+			refused("POST", "", fmt.Sprintf(`{"type":"IMAGE","data":{"name":"copy","serverId":%q}}`, ref))
+			refused("POST", "/"+loose.ID+"/action", fmt.Sprintf(`{"action":"ATTACH","data":{"serverId":%q}}`, ref))
+		}
 	}
+	refusedRefs()
+	rename("vpn-tailscale")
+	refusedRefs()
+	for _, action := range []string{"remotecontrol", "serial_console", "show_console_output", "create_backup", "create_snapshot", "restore_backup",
+		"enable_protection", "add_security_group", "remove_security_group", "set_password", "rename", "rebuild", "attach_media"} {
+		refused("POST", "/"+server.ID+"/action", fmt.Sprintf(`{"action":%q}`, strings.ToUpper(action)))
+		refused("POST", "/"+server.ID+"/action", fmt.Sprintf(`{"action":"INVOKEACTION","data":{"action":%q}}`, action))
+	}
+	refused("POST", "/"+disk.ID+"/action", `{"action":"EXTEND","data":{"size":40}}`)
 }
 
 type appSiteZone struct{ sets []powerdns.RRSet }

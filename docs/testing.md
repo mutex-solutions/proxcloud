@@ -80,6 +80,25 @@ reach. Representative areas (one file each, `test/integration/`):
   `suspension_test.go`, `savings_test.go`, `reminder_test.go`,
   `mail_jobs_test.go`, `metricsjob_test.go`, `billingjob_test.go`).
 
+### Mail guests
+
+`mail-guest` runs separately from `go-guest`. Use Linux with privileged systemd guests, nested Docker,
+working IPv4 forwarding on Docker bridges, public DNS including DNSSEC, and access to the
+[download hosts](../apps/mail/app.yaml). Allow space for several GiB of downloads. No public mail
+server or real credentials are needed. From the repository root, run each line on its own runner:
+
+```sh
+go test -count=1 -tags=integration,guest,mail -timeout 35m -parallel=1 -run '^TestMailMailbox' ./test/integration
+go test -count=1 -tags=integration,guest,mail -timeout 35m -run '^TestMail(Guest|SMTPSink|Gateway)$' ./test/integration
+go test -count=1 -tags=integration,guest,mail -timeout 35m -run '^TestMailTogether$' ./test/integration
+```
+
+The joined test installs both roles on shared private and public bridges. It uses local DNS records
+and SMTP sinks to check filtering, delivery, signatures, queueing during outages, certificate renewal,
+relay changes and an update. The separate `TestMailAppInstall` and `TestMailAppNames` tests in
+`internal/platform/project` use `-tags=integration` and a fake Proxmox API to check the order,
+operator decisions, DNS conflicts, project boundaries and address holds without installing mail software.
+
 ## Frontend, installer and image-pipeline checks
 
 Each frontend has `npm run build`, `npm run lint` and Playwright scripts; use

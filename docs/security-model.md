@@ -37,6 +37,18 @@ To report a vulnerability, follow the [security policy](../SECURITY.md).
   internet and what its app names. The internet leaves out the private ranges, the nodes' management networks and
   addresses, the configured blocked networks, the provider's address pool and TCP port 25. While a node does not report
   its networks, the rules stay as they are.
+- **Mailbox isolation.** The [mail app](cloud-integration.md#mail-server) gives the first administrator
+  password, session key, private DKIM key and any relay password only to the mailbox VM. Only the
+  gateway gets a Proxmox subscription key. The gateway checks recipients before accepting mail;
+  the mailbox sends suspicious mail to Junk instead of bouncing it to an unverified sender. Private
+  TCP 25 goes from gateway to mailbox, TCP 26 in the other direction. The gateway also blocks access
+  to its management port 8006. A customer relay must authenticate its name with STARTTLS before login.
+- **Direct mail delivery.** Only the mail app's gateway can get an exception for outbound TCP port 25
+  to the internet. It must use direct delivery and the operator must allow that VM's UUID. Using a relay
+  closes the port but preserves the decision; a replacement gateway needs a new decision. Neither mail
+  server accepts an added security group. The portal retries a pending firewall change every minute,
+  even for a suspended project. Once applied, revocation blocks new connections; existing connections
+  can finish. This restriction does not change outbound access for ordinary servers or Kubernetes workers.
 - **Project traffic.** ProxCloud assigns non-overlapping private subnets and maintains Proxmox cluster
   firewall rules. The rules allow traffic between a project's own subnets, block cross-project
   traffic within the configured tenant range except for [agreed network connections](#connected-private-networks),
@@ -117,6 +129,15 @@ WireGuard authenticates the gateway, not each workload. A compromised gateway ca
 address in its location's tenant pool. The other location still applies its own range and security group
 rules: only its connected tenant networks are reachable over the tunnel, and traffic must match an
 agreed source range to get through. Treat the remote gateway as trusted for source addresses in its pool.
+
+## Public addresses after mail app removal
+
+External DNS can keep directing mail to an address after the app is gone. To prevent a new tenant from
+receiving that mail, the allocator keeps the exact released address out of the pool without keeping the
+app, project, or organization alive. The release does not wait for DNS. The hold ends after 24 hours of
+clear checks of the gateway, webmail, and current MX targets, or when an operator frees it. A DNS lookup
+with no responding resolver interrupts the clear period. Before installation, the portal also checks for
+existing MX targets and refuses to move their addresses as part of preparing the new app.
 
 ## Sandbox placement
 

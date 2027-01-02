@@ -19,7 +19,8 @@ import { TodoItems } from "@/pages/network/TodoItems"
 import { openItems } from "@/pages/network/certificates"
 import { AppChangeDialog, type AppChange } from "./AppChangeDialog"
 import { AppCrumbs } from "./AppParts"
-import { API_ACCESS, appBusy, appOf, appSteps, appsKey, useApp, useAppOffers, useAppRight, useReveal, type App, type AppLogin, type AppOffer, type AppRead } from "./apps"
+import { VpnDetail } from "./VpnDetail"
+import { API_ACCESS, appBusy, appOf, appQuery, appSteps, appsKey, follow, formValues, isVpn, shownFields, useApp, useAppOffers, useAppRight, useReveal, type App, type AppLogin, type AppOffer, type AppRead } from "./apps"
 
 export default function AppDetailPage() {
   const pid = useProjectId()
@@ -36,9 +37,14 @@ export default function AppDetailPage() {
       </>
     )
   }
+  // Links of a Headscale VPN that could not be checked again can lead to a server of somebody else.
+  const read = app.isError && appOf(app.data.resource).app === "vpn-headscale" ? { ...app.data, links: [] } : app.data
   // Another app starts with no dialog open and no secret shown.
-  return <AppDetail key={`${pid} ${resourceId}`} pid={pid} read={app.data} />
+  return <AppDetail key={`${pid} ${resourceId}`} pid={pid} read={read} />
 }
+
+const webLinks = (read: AppRead) => read.links.filter((l) => /^https?:\/\//i.test(l.url))
+const LINK = "inline-flex items-center gap-1.5 font-medium underline underline-offset-4 wrap-anywhere"
 
 const Section = ({ title, children }: { title: string; children: React.ReactNode }) => (
   <section aria-label={title} className="grid min-w-0 gap-3 border bg-card p-4 text-sm">
@@ -67,13 +73,18 @@ function AppDetail({ pid, read }: { pid: string; read: AppRead }) {
   }
   const act = useMutation({ mutationFn: send, gcTime: 0, onError: (e) => toast.error(e.message) })
 
+  const vpn = isVpn(app.app)
+  const vpnLocation = vpn && resource.serviceId ? { pid, serviceId: resource.serviceId } : undefined
+  const tailscale = app.app === "vpn-tailscale"
   const atRest = app.status === "RUNNING" || app.status === "FAILED"
   const again = app.installed ? "Repair" : "Try again"
   const retry = () => (read.onceNeeded.length ? setDialog("retry") : act.mutate({ action: "RETRY", data: {} }))
   const hasSettings = read.form.some((f) => f.type !== "note" && !f.fixed && !f.once)
   const todo = openItems(read.todo)
-  const links = read.links.filter((l) => /^https?:\/\//i.test(l.url))
-  const values = app.values ?? {}
+  const checklist = read.todo.filter((i) => i.state !== "READY" || i.kind === "outbound-mail" || i.kind === "ptr")
+  const links = tailscale ? [] : webLinks(read)
+  const stored = app.values ?? {}
+  const values = formValues(shownFields(read.form, stored), stored)
 
   return (
     <>
@@ -90,12 +101,14 @@ function AppDetail({ pid, read }: { pid: string; read: AppRead }) {
         )}
       />
       <div className="grid gap-5">
-        <Progress app={app} offer={offer} />
-        {app.status === "FAILED" && <Log pid={pid} id={resource.id} allowed={canReveal} />}
+        <Progress app={app} offer={offer} unfinished={todo.length > 0} />
+        {(app.status === "FAILED" || (vpn && app.installed)) && <Log pid={pid} id={resource.id} allowed={canReveal} />}
 
-        {todo.length > 0 && app.status !== "DELETING" && (
-          <Section title="Left for you to do">
-            <TodoItems items={todo} extra={(i) => i.replace?.length && canManage ? (
+        {read.vpn && <VpnDetail pid={pid} read={read} canManage={canManage} />}
+
+        {checklist.length > 0 && app.status !== "DELETING" && (
+          <Section title={todo.length ? "Left for you to do" : "Done"}>
+            <TodoItems items={checklist} extra={(i) => i.replace?.length && canManage ? (
               <Button variant="outline" size="sm" className="w-fit" disabled={appBusy(app) || act.isPending}
                 onClick={() => act.mutate({ action: "SET_VALUES", data: { values, replace: { [i.id]: i.replace } } })}>
                 Replace<span className="sr-only"> the {i.title}</span>
@@ -106,7 +119,7 @@ function AppDetail({ pid, read }: { pid: string; read: AppRead }) {
 
         {read.update && canManage && (
           <Section title={`Version ${read.update} is available`}>
-            <p className="text-muted-foreground">Make a backup of the server first: the portal cannot go back to the version before.</p>
+            <p className="text-muted-foreground">{vpn ? "The VPN can be unavailable during the update. The portal cannot go back to the version before." : "Make a backup of the server first: the portal cannot go back to the version before."}</p>
             <Button size="sm" className="w-fit" disabled={!atRest} onClick={() => setDialog("update")}>Update to {read.update}</Button>
           </Section>
         )}
@@ -116,16 +129,16 @@ function AppDetail({ pid, read }: { pid: string; read: AppRead }) {
             <ul className="grid gap-2">
               {links.map((l) => (
                 <li key={`${l.label} ${l.url}`}>
-                  <a className="inline-flex items-center gap-1.5 font-medium underline underline-offset-4 wrap-anywhere" href={l.url} target="_blank" rel="noreferrer noopener">
-                    {l.label} <ExternalLink className="size-3.5" aria-hidden="true" /><span className="sr-only">(opens in a new tab)</span>
-                  </a>
+                  {app.app === "vpn-headscale" ? <CheckedLink pid={pid} id={resource.id} label={l.label} /> : (
+                    <a className={LINK} href={l.url} target="_blank" rel="noreferrer noopener"><LinkText label={l.label} /></a>
+                  )}
                   <span className="block text-xs text-muted-foreground wrap-anywhere">{l.url}</span>
                 </li>
               ))}
             </ul>
           </Section>
         )}
-        {read.logins.length > 0 && <Logins pid={pid} id={resource.id} logins={read.logins} allowed={canReveal} />}
+        {!tailscale && read.logins.length > 0 && <Logins pid={pid} id={resource.id} logins={read.logins} allowed={canReveal} />}
         {read.notes.length > 0 && <Section title="Good to know"><ul className="grid gap-2 wrap-anywhere">{read.notes.map((n) => <li key={n}>{n}</li>)}</ul></Section>}
 
         <Section title="Servers">
@@ -140,15 +153,39 @@ function AppDetail({ pid, read }: { pid: string; read: AppRead }) {
         </Section>
       </div>
 
-      {dialog === "settings" && <AppChangeDialog action="SET_VALUES" title="Settings" text="The app is set up again with these values. It can be away for a moment." app={app} form={read.form} nameField={read.cloudNameField} once={[]}
+      {dialog === "settings" && <AppChangeDialog action="SET_VALUES" title="Settings" text="The app is set up again with these values. It can be away for a moment." app={app} form={read.form} vpnLocation={vpnLocation} nameField={read.cloudNameField} once={[]}
         cloudEnding={read.cloudEnding} send={send} onClose={() => setDialog(undefined)} />}
-      {dialog === "update" && <AppChangeDialog action="UPDATE" title={`Update to ${read.update}`} text="Make a backup of the server first. The app can be away while it is updated, and the portal cannot go back to the version before."
-        app={app} form={read.updateForm} version={read.update} once={[]} cloudEnding="" send={send} onClose={() => setDialog(undefined)} />}
-      {dialog === "retry" && <AppChangeDialog action="RETRY" title={again} text={`The portal does not keep a one-time secret after it was used. ${app.installed ? "Leave it empty if the app does not need it again." : "Enter it again."}`} app={app} form={read.form} once={read.onceNeeded}
+      {dialog === "update" && <AppChangeDialog action="UPDATE" title={`Update to ${read.update}`} text={vpn ? "The VPN can be unavailable during the update. The portal cannot go back to the version before." : "Make a backup of the server first. The app can be away while it is updated, and the portal cannot go back to the version before."}
+        app={app} form={read.updateForm} vpnLocation={vpnLocation} version={read.update} once={[]} cloudEnding="" send={send} onClose={() => setDialog(undefined)} />}
+      {dialog === "retry" && <AppChangeDialog action="RETRY" title={again} text={`The portal does not keep a one-time secret after it was used. ${tailscale ? "Leave it empty to sign in at Tailscale after the install." : app.installed ? "Leave it empty if the app does not need it again." : "Enter it again."}`} app={app} form={read.form} once={read.onceNeeded}
         cloudEnding="" send={send} onClose={() => setDialog(undefined)} />}
-      {dialog === "delete" && <DeleteDialog pid={pid} read={read} onClose={() => { setDialog(undefined); refresh() }} />}
+      {dialog === "delete" && <DeleteDialog pid={pid} read={read} offer={offer} onClose={() => { setDialog(undefined); refresh() }} />}
     </>
   )
+}
+
+const LinkText = ({ label }: { label: string }) => <>{label} <ExternalLink className="size-3.5" aria-hidden="true" /><span className="sr-only">(opens in a new tab)</span></>
+
+// The name can point elsewhere since the page was read. A button and no <a>, so that every way to open it asks the API first.
+function CheckedLink({ pid, id, label }: { pid: string; id: string; label: string }) {
+  const qc = useQueryClient()
+  const [pending, setPending] = useState(false)
+  const open = async () => {
+    // Opened during the click: after the wait a browser takes it for a pop-up.
+    const tab = window.open("about:blank", "_blank")
+    if (!tab) return void toast.error("Allow pop-ups from this console, then try again.")
+    tab.opener = null
+    setPending(true)
+    // Not fetchQuery: it would share a request that began before this click. That one is dropped here, and its answer with it.
+    const options = qc.defaultQueryOptions({ ...appQuery(pid, id), retry: false })
+    const read = await qc.getQueryCache().build(qc, options).fetch(options, { cancelRefetch: true }).catch(() => undefined)
+    setPending(false)
+    const url = read && webLinks(read).find((l) => l.label === label)?.url
+    if (url && !tab.closed) return follow(tab, url)
+    tab.close()
+    if (!url) toast.error(`${label} was not opened: the portal could not confirm that its address points only to this VPN.`)
+  }
+  return <button type="button" className={`${LINK} cursor-pointer disabled:opacity-50`} disabled={pending} onClick={() => void open()}><LinkText label={label} /></button>
 }
 
 const STATUS: Record<App["status"], string> = {
@@ -157,7 +194,7 @@ const STATUS: Record<App["status"], string> = {
 }
 
 // The sentence is read out when it changes. The steps are for a run: a running app has none.
-function Progress({ app, offer }: { app: App; offer?: AppOffer }) {
+function Progress({ app, offer, unfinished }: { app: App; offer?: AppOffer; unfinished: boolean }) {
   const run = app.status === "INSTALLING" || app.status === "WAITING" || app.status === "UPDATING" || app.status === "FAILED"
   const steps = run ? appSteps(app, offer && offer.roles.some((r) => r.certificate)) : []
   const now = steps.find((s) => s.state === "current")
@@ -166,7 +203,7 @@ function Progress({ app, offer }: { app: App; offer?: AppOffer }) {
     <section aria-label="Status" className="grid gap-3 border bg-card p-4 text-sm">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <StatusBadge status={app.status} />
-        <p role="status">{STATUS[app.status] ?? app.status}{now && `: ${now.label.toLowerCase()}`}.</p>
+        <p role="status">{STATUS[app.status] ?? app.status}{app.status === "RUNNING" && unfinished && ", with things left to do"}{now && `: ${now.label.toLowerCase()}`}.</p>
       </div>
       {app.message && <p className={failed ? "text-destructive-text wrap-anywhere" : "text-muted-foreground wrap-anywhere"} role={failed ? "alert" : undefined}>{app.message}</p>}
       {now && (
@@ -230,7 +267,7 @@ function Log({ pid, id, allowed }: { pid: string; id: string; allowed?: boolean 
   )
 }
 
-function DeleteDialog({ pid, read, onClose }: { pid: string; read: AppRead; onClose: () => void }) {
+function DeleteDialog({ pid, read, offer, onClose }: { pid: string; read: AppRead; offer?: AppOffer; onClose: () => void }) {
   const app = appOf(read.resource)
   const navigate = useNavigate()
   const qc = useQueryClient()
@@ -245,6 +282,7 @@ function DeleteDialog({ pid, read, onClose }: { pid: string; read: AppRead; onCl
     },
   })
   const elsewhere = read.elsewhere ?? []
+  const hasMX = offer?.dns?.some((r) => r.type === "MX") || elsewhere.some((r) => r.type === "MX")
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-h-[90vh] overflow-y-auto">
@@ -258,8 +296,16 @@ function DeleteDialog({ pid, read, onClose }: { pid: string; read: AppRead; onCl
               <li key={r.name}>the server{app.roles!.length > 1 && ` ${r.name}`} with its disk, its data and its backups{r.publicIp && `, and its public address ${r.publicIp}`}</li>
             ))}
             <li>the logins and the settings of the app</li>
+            {app.app === "vpn-headscale" && <li>all enrolled devices and the access policy</li>}
             <li>its certificates and the DNS records that the portal wrote for it</li>
+            {hasMX && <li>all mailboxes and all their mail</li>}
           </ul>
+          {isVpn(app.app) && <p className="text-sm">Access through this VPN ends immediately. {read.vpn?.externalCleanup || (app.app === "vpn-tailscale"
+            ? "Remove the old device and revoke any OAuth client credential you no longer need in Tailscale."
+            : "Remove external identity-provider registrations and any DNS records you manage yourself.")}</p>}
+          {hasMX && (
+            <p className="text-sm">Remove any MX record pointing here if your DNS is managed elsewhere. Otherwise senders will still try to deliver mail to an address that is no longer yours. The address is held until no DNS record points to it.</p>
+          )}
           {elsewhere.length > 0 && (
             <div className="grid gap-2 border border-border-strong p-3 text-sm">
               <p className="font-medium">Remove these records yourself, where your domain is:</p>

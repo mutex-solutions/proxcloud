@@ -209,6 +209,40 @@ func TestLookup(t *testing.T) {
 	}
 }
 
+func TestResolve(t *testing.T) {
+	first := dnsServer(t, map[string][]string{
+		"mx.example.org CNAME": {"actual.example.org."}, "actual.example.org A": {"192.0.2.1"},
+		"example.org MX": {"10 MX.Example.Org."},
+	}, func(q dnsmessage.Question, m *dnsmessage.Message) {
+		if q.Name.String() == "mx.example.org." {
+			m.Answers = m.Answers[:1] // resolver did not follow the alias
+		}
+	})
+	second := dnsServer(t, map[string][]string{
+		"mx.example.org A": {"192.0.2.1", "192.0.2.2"}, "example.org MX": {"10 mx.example.org."},
+	}, nil)
+	negative := dnsServer(t, nil, func(_ dnsmessage.Question, m *dnsmessage.Message) { m.RCode = dnsmessage.RCodeNameError })
+	unavailable := dnsServer(t, nil, func(_ dnsmessage.Question, m *dnsmessage.Message) { m.RCode = dnsmessage.RCodeServerFailure })
+	for _, tt := range []struct {
+		resolvers []string
+		name, typ string
+		want      []string
+	}{
+		{[]string{first, negative}, "MX.Example.ORG.", "A", []string{"192.0.2.1"}},
+		{[]string{first, unavailable, second}, "mx.example.org", "A", []string{"192.0.2.1", "192.0.2.2"}},
+		{[]string{first, second}, "example.org", "MX", []string{"10 mx.example.org."}},
+		{[]string{unavailable, negative}, "fresh.example.org", "A", nil},
+	} {
+		got, err := Resolve(t.Context(), tt.resolvers, tt.name, tt.typ)
+		if err != nil || !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("%s %s = %v, %v; want %v", tt.name, tt.typ, got, err, tt.want)
+		}
+	}
+	if _, err := Resolve(t.Context(), []string{unavailable}, "example.org", "MX"); err != errNoAnswer {
+		t.Fatalf("no resolver answered: %v", err)
+	}
+}
+
 // What a resolver sends beside the question counts for nothing, and an alias that goes round ends.
 func TestHostileAnswers(t *testing.T) {
 	r := dnsServer(t, map[string][]string{

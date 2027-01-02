@@ -43,7 +43,7 @@ type PublicIP struct {
 	ProjectID string `json:"projectId"`
 	ServerID  string `json:"serverId"`
 	NIC       string `json:"nic"`
-	// BeforeRow: taken while its VM was still being built (a load balancer's), so a row younger than this
+	// BeforeRow: taken while its VM was still being built (a load balancer's, an app's), so a row younger than this
 	// allocation says nothing about the vmid being reused.
 	BeforeRow bool `json:"beforeRow,omitempty"`
 	// RowID is the SERVER row the address was taken for (allocateFor), which stays true when the number is another VM's.
@@ -68,9 +68,12 @@ type PublicIPRepo struct {
 	// shown is what the VMs of the provider have on the network by Proxmox's own word. A free row is not enough to give
 	// an address out: after a restore of the portal's database the table can be older than the VMs. nil: rows alone.
 	shown func(ctx context.Context, serviceID, networkID string) ([]pve.GuestAddress, error)
-	// hold keeps a public address that is being released as a hold (HoldNIC) while its old reverse name may still be
-	// answered, and says whether it did. It runs in the transaction of the release, with the row locked. nil: never.
+	// hold keeps a public address that is being released as a hold while its old reverse name may still be answered
+	// (HoldNIC) or mail may still go to it (mailHoldNIC), and says whether it did. It runs in the transaction of the
+	// release, with the row locked. nil: never.
 	hold func(ctx context.Context, a PublicIP) (bool, error)
+	// mailHolds is the app whose mail still holds the address of a row, "" for none (Lift). nil: none.
+	mailHolds func(ctx context.Context, a PublicIP) (appID string, err error)
 }
 
 func NewPublicIPRepo(db *pgdoc.DB) *PublicIPRepo { return &PublicIPRepo{col: db.C("pvePublicIp")} }
@@ -83,6 +86,7 @@ func (h *Handler) SetPublicIPs(r *PublicIPRepo) {
 		r.leave = h.leaveMemberSets
 		r.shown = h.shownAddresses
 		r.hold = h.holdAddress
+		r.mailHolds = h.mailHoldOf
 	}
 }
 
@@ -312,8 +316,14 @@ const HoldNIC = "dns-hold"
 // holdOwner stands for the server of a hold.
 const holdOwner = "dns"
 
-// IsHold: see HoldNIC.
-func (p PublicIP) IsHold() bool { return p.NIC == HoldNIC }
+// IsHold: nobody has the address and nobody gets it yet, for its old reverse name (HoldNIC) or for mail (mailHoldNIC).
+func (p PublicIP) IsHold() bool { return p.NIC == HoldNIC || p.OwnedByMailHold() }
+
+// takenNICs are those of a public address that nobody else may be given.
+var takenNICs = []string{publicNIC, HoldNIC, mailHoldNIC}
+
+// keptNICs are those that no release takes: each of them has an end of its own.
+var keptNICs = []string{metal.AddressNIC, RunnerNIC, HoldNIC, mailHoldNIC}
 
 // FloatingIPRow is the FLOATING_IP row of public allocation a: what lists the address for the tenant and bills it.
 // The allocation is the truth and the row is derived from it (platform_derived). The provider sync makes one of
@@ -373,7 +383,7 @@ func (r *PublicIPRepo) PublicForProject(ctx context.Context, serviceID, projectI
 // PublicOfService lists the public addresses of a provider that nobody else may be given, whatever its config says now:
 // those its servers and balancers have, and the holds.
 func (r *PublicIPRepo) PublicOfService(ctx context.Context, serviceID string) ([]PublicIP, error) {
-	return r.find(ctx, pgdoc.M{"serviceId": serviceID, "nic": pgdoc.M{"$in": []string{publicNIC, HoldNIC}}})
+	return r.find(ctx, pgdoc.M{"serviceId": serviceID, "nic": pgdoc.M{"$in": takenNICs}})
 }
 
 // onTheInternet says whether only one server in the world can have the address.
@@ -398,7 +408,7 @@ func (r *PublicIPRepo) takenOnInternet(ctx context.Context, serviceID string) ([
 
 // elsewhere selects what has the address of the internet on another network of the provider (takenOnInternet).
 func elsewhere(serviceID, networkID, ip string) pgdoc.M {
-	return pgdoc.M{"serviceId": serviceID, "ip": ip, "networkId": pgdoc.M{"$ne": networkID}, "nic": pgdoc.M{"$in": []string{publicNIC, HoldNIC}}}
+	return pgdoc.M{"serviceId": serviceID, "ip": ip, "networkId": pgdoc.M{"$ne": networkID}, "nic": pgdoc.M{"$in": takenNICs}}
 }
 
 // HasHolds says whether released addresses of a provider still wait for their old reverse names (HoldNIC). In a transaction it
@@ -410,7 +420,7 @@ func (r *PublicIPRepo) HasHolds(ctx context.Context, serviceID string) (bool, er
 	}
 	for _, row := range rows {
 		var now PublicIP
-		if _, err := r.col.GetForUpdate(ctx, row.ID, &now); err != nil || now.IsHold() {
+		if _, err := r.col.GetForUpdate(ctx, row.ID, &now); err != nil || now.NIC == HoldNIC {
 			return err == nil, err
 		}
 	}
@@ -545,7 +555,7 @@ func (r *PublicIPRepo) ReleaseExact(ctx context.Context, projectID, serverID str
 		if serverID != "" {
 			filter["serverId"] = serverID
 		}
-		errs = append(errs, r.releaseAny(ctx, filter))
+		errs = append(errs, r.releaseAny(ctx, filter, false))
 	}
 	return errors.Join(errs...)
 }
@@ -559,8 +569,10 @@ func (r *PublicIPRepo) purgeClusterRows(ctx context.Context, serviceID, networkI
 
 // ReleaseProject frees every address the project holds on the service (teardown).
 func (r *PublicIPRepo) ReleaseProject(ctx context.Context, serviceID, projectID string) error {
-	return r.releaseAny(ctx, pgdoc.M{"serviceId": serviceID, "projectId": projectID})
+	return r.releaseAny(ctx, pgdoc.M{"serviceId": serviceID, "projectId": projectID}, true)
 }
+
+var errAddressReleaseChanged = httpx.NewError(http.StatusConflict, http.StatusConflict, "IP allocations changed during release. Try again")
 
 // release frees the matching rows but those that an app has on record (appHolds).
 func (r *PublicIPRepo) release(ctx context.Context, filter pgdoc.M) error {
@@ -568,7 +580,11 @@ func (r *PublicIPRepo) release(ctx context.Context, filter pgdoc.M) error {
 	if err != nil {
 		return err
 	}
-	return r.releaseRows(ctx, rows)
+	free, err := r.withoutAppHolds(ctx, rows)
+	if err != nil {
+		return err
+	}
+	return r.releaseExactly(ctx, free, filter, false)
 }
 
 // releaseRows is release for allocations that were read before.
@@ -577,7 +593,7 @@ func (r *PublicIPRepo) releaseRows(ctx context.Context, rows []PublicIP) error {
 	if err != nil {
 		return err
 	}
-	return r.releaseExactly(ctx, free)
+	return r.releaseExactly(ctx, free, nil, false)
 }
 
 // withoutAppHolds are the rows that no app has on record (appHolds).
@@ -600,11 +616,12 @@ func (r *PublicIPRepo) withoutAppHolds(ctx context.Context, rows []PublicIP) ([]
 	return free, nil
 }
 
-// exactly selects these very allocations: the address, whose it is and the time it was made.
+// exactly selects these very allocations: the address, whose it is, its kind and the time it was made. The server is not
+// among them: an app's run puts the number of the server in the place of the app (appClaimAddress).
 func exactly(rows []PublicIP) pgdoc.M {
 	exact := make([]pgdoc.M, len(rows))
 	for i, row := range rows {
-		exact[i] = pgdoc.M{"_id": row.ID, "projectId": row.ProjectID, "serverId": row.ServerID, "createdAt": nil}
+		exact[i] = pgdoc.M{"_id": row.ID, "projectId": row.ProjectID, "nic": row.NIC, "createdAt": nil}
 		if row.CreatedAt != nil { // as text, which keeps the nanoseconds
 			exact[i]["createdAt"] = row.CreatedAt.Format(time.RFC3339Nano)
 		}
@@ -612,13 +629,14 @@ func exactly(rows []PublicIP) pgdoc.M {
 	return pgdoc.M{"$or": exact}
 }
 
-// releaseAny frees the matching rows, those of an app too.
-func (r *PublicIPRepo) releaseAny(ctx context.Context, filter pgdoc.M) error {
+// releaseAny frees the matching rows, those of an app too. With all, the release is for everything that matches: an
+// allocation made meanwhile undoes it with errAddressReleaseChanged, and the caller tries again.
+func (r *PublicIPRepo) releaseAny(ctx context.Context, filter pgdoc.M, all bool) error {
 	rows, err := r.find(ctx, filter)
 	if err != nil {
 		return err
 	}
-	return r.releaseExactly(ctx, rows)
+	return r.releaseExactly(ctx, rows, filter, all)
 }
 
 // releaseExactly frees these allocations, the one way an address gets back to the pool (ReleaseIfUnchanged is the sampler's,
@@ -627,16 +645,15 @@ func (r *PublicIPRepo) releaseAny(ctx context.Context, filter pgdoc.M) error {
 // reallocated. A net0 row has nothing to guard: the export lists the subnet, which network delete guards. Whether a
 // cluster address can be on an export takes the project's providers to tell, so the guard decides that.
 //
-// Only these allocations are deleted, never what a filter matches by then: leave and the guard wait for other systems, and
-// meanwhile the number of a VM that is gone can be a new server's, with addresses of its own.
-func (r *PublicIPRepo) releaseExactly(ctx context.Context, rows []PublicIP) error {
-	rows = slices.DeleteFunc(slices.Clone(rows), func(a PublicIP) bool {
-		return a.NIC == metal.AddressNIC || a.NIC == RunnerNIC || a.NIC == HoldNIC
-	})
+// Only these allocations are deleted, and only while filter still matches them, never what else it matches by then: leave
+// and the guard wait for other systems, and meanwhile the number of a VM that is gone can be a new server's, with addresses
+// of its own. all: see releaseAny.
+func (r *PublicIPRepo) releaseExactly(ctx context.Context, rows []PublicIP, filter pgdoc.M, all bool) error {
+	rows = slices.DeleteFunc(slices.Clone(rows), func(a PublicIP) bool { return slices.Contains(keptNICs, a.NIC) })
 	if len(rows) == 0 {
 		return nil
 	}
-	del := func() error { return r.free(ctx, exactly(rows)) }
+	del := func() error { return r.free(ctx, rows, filter, all) }
 	if err := r.leaveSets(ctx, rows); err != nil {
 		return err
 	}
@@ -656,42 +673,31 @@ func (r *PublicIPRepo) releaseExactly(ctx context.Context, rows []PublicIP) erro
 	return del()
 }
 
-// free deletes the matching rows, but for the public ones that hold keeps, in one transaction. A public row that appears
-// meanwhile stays, because hold was not asked about it: the sync makes such a row, and releases it itself (Claim).
-func (r *PublicIPRepo) free(ctx context.Context, filter pgdoc.M) error {
-	if r.hold == nil {
-		_, err := r.col.DeleteMany(ctx, filter)
-		return err
-	}
-	public, err := r.find(ctx, pgdoc.M{"$and": []pgdoc.M{filter, {"nic": publicNIC}}})
-	if err != nil {
-		return err
-	}
-	rest := pgdoc.M{"$and": []pgdoc.M{filter, {"nic": pgdoc.M{"$ne": publicNIC}}}}
-	if len(public) == 0 {
-		_, err := r.col.DeleteMany(ctx, rest)
-		return err
-	}
-	slices.SortFunc(public, func(a, b PublicIP) int { return strings.Compare(a.ID, b.ID) }) // two releases lock in one order
+// free deletes the rows that filter still matches, but for the public ones that hold keeps, in one transaction. A public row
+// that appears meanwhile stays, because hold was not asked about it: the sync makes such a row, and releases it itself
+// (Claim). all: see releaseAny.
+func (r *PublicIPRepo) free(ctx context.Context, rows []PublicIP, filter pgdoc.M, all bool) error {
+	found := pgdoc.M{"$and": []pgdoc.M{filter, exactly(rows)}}
 	return r.col.DB().WithTx(ctx, func(ctx context.Context) error {
-		for _, a := range public {
-			var now PublicIP
-			id, found, err := r.col.FindOneForUpdate(ctx, pgdoc.M{"$and": []pgdoc.M{filter, {"_id": a.ID}}}, &now)
-			if err != nil {
+		if r.hold != nil {
+			var public []PublicIP
+			if err := r.col.Find(ctx, pgdoc.M{"$and": []pgdoc.M{found, {"nic": publicNIC}}}, &public,
+				pgdoc.Sort(pgdoc.Asc("_id")), pgdoc.ForUpdate()); err != nil { // two releases lock in one order
 				return err
 			}
-			if !found {
-				continue
-			}
-			held, err := r.hold(ctx, now)
-			if err == nil && !held {
-				_, err = r.col.DeleteByID(ctx, id)
-			}
-			if err != nil {
-				return err
+			for _, a := range public {
+				if _, err := r.hold(ctx, a); err != nil { // a held row has another nic, so found does not match it any more
+					return err
+				}
 			}
 		}
-		_, err := r.col.DeleteMany(ctx, rest)
+		if _, err := r.col.DeleteMany(ctx, found); err != nil || !all {
+			return err
+		}
+		left, err := r.col.Count(ctx, pgdoc.M{"$and": []pgdoc.M{filter, {"nic": pgdoc.M{"$nin": keptNICs}}}})
+		if err == nil && left > 0 {
+			err = errAddressReleaseChanged
+		}
 		return err
 	})
 }
@@ -739,8 +745,7 @@ func (r *PublicIPRepo) allocate(ctx context.Context, serviceID, projectID, serve
 					return err
 				}
 			}
-			_, err := r.col.InsertOne(tc, a)
-			return err
+			return r.insertFree(tc, a)
 		})
 		return a, err
 	}
@@ -750,6 +755,26 @@ func (r *PublicIPRepo) allocate(ctx context.Context, serviceID, projectID, serve
 		}
 	}
 	return allocatePublicIP(pn, used, insert)
+}
+
+var errAddressTaken = errors.New("the address is allocated")
+
+// insertFree writes a, or answers errAddressTaken when its address is allocated. A duplicate key would end the transaction
+// the allocation may be a part of, and allocatePublicIP could not try the next address.
+func (r *PublicIPRepo) insertFree(tc context.Context, a *PublicIP) error {
+	tx, err := r.col.DB().Tx(tc)
+	if err != nil {
+		return err
+	}
+	doc, id, err := pgdoc.Marshal(a)
+	if err != nil {
+		return err
+	}
+	tag, err := tx.Exec(tc, `INSERT INTO "pvePublicIp" (id, doc) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`, id, doc)
+	if err == nil && tag.RowsAffected() == 0 {
+		err = errAddressTaken
+	}
+	return err
 }
 
 // takenAddresses includes both live guests and leases that are not on a VM yet.
@@ -893,8 +918,13 @@ func freeAddresses(pn externalservice.PVEPublicNetwork, used []string, n int) ([
 // publicIPAllocAttempts bounds the pick-insert loop under insert collisions.
 const publicIPAllocAttempts = 5
 
+// noFreeAddress is the refusal of a pool that has no address left, told apart from the others.
+type noFreeAddress struct{ *httpx.HTTPError }
+
+func (e *noFreeAddress) Unwrap() error { return e.HTTPError }
+
 // allocatePublicIP picks the first free address and inserts it; a duplicate-key
-// insert means a concurrent attach took it first, so re-read and pick again.
+// insert or errAddressTaken means a concurrent attach took it first, so re-read and pick again.
 func allocatePublicIP(pn externalservice.PVEPublicNetwork, used func() ([]string, error), insert func(ip string, prefix int) (*PublicIP, error)) (*PublicIP, error) {
 	for i := 0; i < publicIPAllocAttempts; i++ {
 		taken, err := used()
@@ -903,13 +933,16 @@ func allocatePublicIP(pn externalservice.PVEPublicNetwork, used func() ([]string
 		}
 		ip, prefix, herr := pickPublicIP(pn, taken)
 		if herr != nil {
+			if herr.Status == http.StatusConflict {
+				return nil, &noFreeAddress{herr}
+			}
 			return nil, herr
 		}
 		a, err := insert(ip, prefix)
 		if err == nil {
 			return a, nil
 		}
-		if !pgdoc.IsDup(err) && !errors.Is(err, errTakenElsewhere) {
+		if !pgdoc.IsDup(err) && !errors.Is(err, errTakenElsewhere) && !errors.Is(err, errAddressTaken) {
 			return nil, err
 		}
 	}

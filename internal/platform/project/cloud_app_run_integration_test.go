@@ -368,10 +368,10 @@ func runFiles(name string, records bool, roles ...string) fstest.MapFS {
 	var y strings.Builder
 	files := fstest.MapFS{}
 	first, _, _ := strings.Cut(roles[0], ":")
-	public := ""
+	var public []string
 	for _, r := range roles {
 		if role, ok := strings.CutSuffix(r, ":public"); ok {
-			public = role
+			public = append(public, role)
 		}
 	}
 	fmt.Fprintf(&y, `schema: 1
@@ -383,8 +383,16 @@ stability: preview
 form:
   - {key: setup, type: secret, label: Setup, required: true, for: [%s], once: true}
 `, name, first)
+	if apps.VPN(name) {
+		y.WriteString("  - {key: networks, type: networks, label: Networks, required: true}\n  - {key: prepared, type: boolean, label: Rule, default: true}\n")
+	}
 	if records {
 		y.WriteString("  - {key: hostname, type: hostname, label: Address, required: true}\n")
+	}
+	if name == "mail" {
+		y.WriteString("needs: [mail]\n")
+	} else if apps.VPN(name) {
+		y.WriteString("needs: [vpn-networks]\n")
 	}
 	fmt.Fprintf(&y, "generated: [{key: password, type: password, for: [%s]}]\nroles:\n", first)
 	for _, r := range roles {
@@ -401,7 +409,15 @@ form:
 		files[name+"/"+role+"/health"] = &fstest.MapFile{Data: []byte("#!/bin/sh\nexit $(cat stub/health-exit 2>/dev/null || echo 0)\n")}
 	}
 	if records {
-		fmt.Fprintf(&y, "dns: [{name: \"${form.hostname}\", type: A, value: \"${role.%s.publicIp}\"}]\nfinish:\n  links: [{label: Site, url: \"https://${form.hostname}/\"}]\n", public)
+		y.WriteString("dns:\n")
+		for i, role := range public { // the last one has the name of the form, each other one a name below it
+			name := "${form.hostname}"
+			if i < len(public)-1 {
+				name = role + "." + name
+			}
+			fmt.Fprintf(&y, "  - {name: \"%s\", type: A, value: \"${role.%s.publicIp}\"}\n", name, role)
+		}
+		y.WriteString("finish:\n  links: [{label: Site, url: \"https://${form.hostname}/\"}]\n")
 	}
 	files[name+"/app.yaml"] = &fstest.MapFile{Data: []byte(y.String())}
 	return files
@@ -1157,9 +1173,9 @@ func TestAppRunLeavesUnownedAddress(t *testing.T) {
 	app := x.order(runSiteValues, false)
 	x.phase(app, "address")
 	server := x.app(app).Roles[0].ServerID
-	const id = "svc/internet/203.0.113.10"
+	const id = "svc/internet/203.0.113.99"
 	at := time.Now().Add(-time.Hour)
-	x.must(x.db.C("pvePublicIp").Upsert(x.ctx, id, PublicIP{ID: id, ServiceID: "svc", NetworkID: "internet", IP: "203.0.113.10", ProjectID: "p1", ServerID: server, NIC: publicNIC, CreatedAt: &at}))
+	x.must(x.db.C("pvePublicIp").Upsert(x.ctx, id, PublicIP{ID: id, ServiceID: "svc", NetworkID: "internet", IP: "203.0.113.99", ProjectID: "p1", ServerID: server, NIC: publicNIC, CreatedAt: &at}))
 	before := x.px.count()
 	if a := x.failed(app); a.Message != appOperatorSays || a.Roles[0].PublicIP != "" {
 		t.Fatalf("a legacy allocation was taken over: %s", a.Message)
@@ -1185,10 +1201,12 @@ func TestAppRunServerFailed(t *testing.T) {
 	}
 	x.fake.set(func(f *buildFake) { f.lose = nil })
 	x.change(app, "RETRY", nil, 202)
+	held := x.held("p1")
 	a := x.running(app)
 	if len(x.fake.pool("pc-p1")) != 1 || x.maxVMs != 1 || !a.Installed {
 		t.Fatalf("%d VMs", len(x.fake.pool("pc-p1")))
 	}
+	x.same(held) // the second server got the address that the create took
 }
 
 // The answer to a clone was lost: while the first VM may exist there is no second one.

@@ -1,10 +1,13 @@
 // The fields of an app's form, for the install and for the settings. Their texts come from the app and are shown as text.
-import type { ReactNode } from "react"
+import { Fragment, useEffect, useRef, type ReactNode } from "react"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { FIELD, type AppProblem, type ShownField } from "./apps"
+import { FIELD, type AppProblem, type ShownField, type VpnCheck } from "./apps"
+import { PreparedRule, VpnNetworks } from "./VpnFields"
+
+const JOIN_LABELS: Record<string, string> = { signIn: "Sign in at Tailscale", key: "Use an auth key or OAuth client secret" }
 
 // A control with its label, its help and what is wrong with it, tied together for a screen reader.
 export function Field({ id, label, optional, help, problem, children }: {
@@ -22,17 +25,47 @@ export function Field({ id, label, optional, help, problem, children }: {
   )
 }
 
-export function AppFields({ fields, problems, installed, onChange, onChoice }: {
+type FieldsProps = {
   fields: ShownField[]
   problems: AppProblem[]
+  tailscale?: boolean
+  vpnCheck?: VpnCheck
+  redirect?: ReactNode // above the client ID, which is registered with it
   installed?: boolean // the app is there: a fixed field cannot be changed, and a secret that is left empty stays
   onChange: (key: string, value: unknown) => void
   onChoice?: () => void // after a control that has nothing to leave: a choice or a box
-}) {
+}
+
+export function AppFields({ fields, advanced, advancedProblem, ...props }: FieldsProps & { advanced?: ReactNode; advancedProblem?: boolean }) {
+  const extra = fields.filter((f) => f.advanced)
+  const wrong = advancedProblem || props.problems.some((p) => extra.some((f) => f.key === p.field))
+  const details = useRef<HTMLDetailsElement>(null)
+  useEffect(() => {
+    if (wrong && details.current) details.current.open = true
+  }, [wrong])
+  return (
+    <>
+      <Fields {...props} fields={fields.filter((f) => !f.advanced)} />
+      {(extra.length > 0 || advanced) && (
+        <details ref={details} className="border p-4">
+          <summary className="w-fit cursor-pointer text-sm font-medium">Advanced</summary>
+          <div className="mt-4 grid gap-5">
+            <Fields {...props} fields={extra} />
+            {advanced}
+          </div>
+        </details>
+      )}
+    </>
+  )
+}
+
+function Fields({ fields, problems, installed, onChange, onChoice, tailscale, vpnCheck, redirect }: FieldsProps) {
   return fields.map((f) => {
     const id = FIELD + f.key
     const problem = problems.find((p) => p.field === f.key)?.message
     const disabled = installed && f.fixed
+    if (f.type === "networks") return <VpnNetworks key={id} field={f} check={vpnCheck} problem={problem}
+      onChange={(ids) => { onChange(f.key, ids); onChoice?.() }} />
     if (f.type === "note") {
       return (
         <div key={f.key} className="border-l-2 border-border-strong pl-3 text-sm wrap-anywhere">
@@ -50,18 +83,21 @@ export function AppFields({ fields, problems, installed, onChange, onChoice }: {
             <Label htmlFor={id}>{f.label}</Label>
           </div>
           <p id={`${id}-help`} className="text-xs text-muted-foreground">{f.help}{problem && <span className="block text-destructive-text">{problem}</span>}</p>
+          {tailscale && !installed && f.key === "prepared" && String(f.value) === "true" && <PreparedRule check={vpnCheck} />}
         </div>
       )
     }
     const secret = f.type === "secret"
-    const help = [f.help, disabled ? "This cannot be changed after the install." : installed && secret ? "Leave it empty to keep the one that is stored." : ""]
+    const help = [tailscale && f.key === "key"
+      ? "Use a non-reusable auth key, or an OAuth client secret with Auth Keys: Write restricted to tag:proxcloud. That OAuth client can enroll more devices until revoked. Account API keys are not accepted."
+      : f.help, disabled ? "This cannot be changed after the install." : installed && secret ? "Leave it empty to keep the one that is stored." : ""]
       .filter(Boolean).join(" ")
-    return (
-      <Field key={f.key} id={id} label={f.label} optional={!f.required} help={help} problem={problem}>
+    const control = (
+      <Field id={id} label={f.label} optional={!f.required} help={help} problem={problem}>
         {(props) => f.type === "choice" ? (
           <Select value={String(f.value)} disabled={disabled} onValueChange={(v) => { onChange(f.key, v); onChoice?.() }}>
-            <SelectTrigger {...props} className="w-full"><SelectValue placeholder="Choose one" /></SelectTrigger>
-            <SelectContent>{f.options?.map((o) => <SelectItem key={o} value={o}>{o}</SelectItem>)}</SelectContent>
+            <SelectTrigger {...props} aria-required={f.required || undefined} className="w-full"><SelectValue placeholder="Choose one" /></SelectTrigger>
+            <SelectContent>{f.options?.map((o) => <SelectItem key={o} value={o}>{tailscale && f.key === "join" ? JOIN_LABELS[o] ?? o : f.optionLabels?.[o] ?? o}</SelectItem>)}</SelectContent>
           </Select>
         ) : (
           <Input {...props} type={secret ? "password" : "text"} value={String(f.value)} disabled={disabled} aria-required={f.required || undefined}
@@ -73,6 +109,7 @@ export function AppFields({ fields, problems, installed, onChange, onChoice }: {
         )}
       </Field>
     )
+    return <Fragment key={f.key}>{f.key === "clientId" && redirect}{control}</Fragment>
   })
 }
 
@@ -84,10 +121,15 @@ export function ProblemSummary({ title, problems, labels }: { title: string; pro
       <ul className="mt-1 list-disc pl-5">
         {problems.map((p) => {
           const text = `${labels[p.field] ? `${labels[p.field]}: ` : ""}${p.message}`
-          const field = () => document.getElementById(FIELD + p.field) ?? document.getElementById(`app-${p.field}`)
+          const focus = () => {
+            const field = document.getElementById(FIELD + p.field) ?? document.getElementById(`app-${p.field}`)
+            const details = field?.closest("details")
+            if (details) details.open = true
+            field?.focus()
+          }
           return (
             <li key={`${p.field} ${p.message}`}>
-              {labels[p.field] ? <button type="button" className="text-left underline underline-offset-4" onClick={() => field()?.focus()}>{text}</button> : text}
+              {labels[p.field] ? <button type="button" className="text-left underline underline-offset-4" onClick={focus}>{text}</button> : text}
             </li>
           )
         })}

@@ -154,6 +154,9 @@ func (h *Handler) pveDeleteApp(ctx context.Context, es *externalservice.External
 			return err
 		}
 	}
+	if err := h.appForget(ctx, proj.ID, a); err != nil {
+		return err
+	}
 	return h.appInstances.DB().WithTx(ctx, func(tc context.Context) error {
 		if _, err := h.appInstances.DeleteOne(tc, pgdoc.M{"_id": a.ID, "projectId": proj.ID}); err != nil {
 			return err
@@ -184,8 +187,9 @@ func (h *Handler) appDeleteServer(ctx context.Context, ps *pve.Service, es *exte
 			case !gone:
 				return appConflict("It is not known yet whether an unfinished server of this app is left. Delete the app again in an hour. If that does not help, an operator has to look at this server")
 			}
-			if archived {
-				return nil
+			// The create of the app took a public address that this server never had.
+			if err := h.appRelease(ctx, es, proj, role.Addresses); err != nil || archived {
+				return err
 			}
 			return h.cloud.DeleteAndArchive(ctx, server, time.Now().UTC())
 		}

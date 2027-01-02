@@ -90,9 +90,9 @@ func TestAppRunReplacementOffer(t *testing.T) {
 	}
 }
 
-func TestAppCreate(t *testing.T) {
+func newAppTestSite(t *testing.T) (*Handler, *buildFake) {
+	t.Helper()
 	ctx := t.Context()
-	logs := logged(t)
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -115,19 +115,13 @@ func TestAppCreate(t *testing.T) {
 		"/api2/json/cluster/sdn/vnets/net1/subnets":  []pve.SDNSubnet{{CIDR: "198.51.100.0/24", Gateway: "198.51.100.1"}},
 	}}
 	srv := httptest.NewServer(fake)
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	h := serverJobHandler(ctx, t, db, jobs, srv.URL)
 	powerReadHandler(t, ctx, db, h)
-	set := func(table, id string, fields pgdoc.M) {
-		t.Helper()
-		ok, err := db.C(table).SetByID(ctx, id, fields, nil)
-		must(err)
-		if !ok {
-			t.Fatal(table, id)
-		}
-	}
-	set("project", "p1", pgdoc.M{"services": []pgdoc.M{{"serviceId": "svc"}}})
-	set("externalService", "svc", pgdoc.M{"config.network": pgdoc.M{"publicNetworks": []pgdoc.M{{"id": "internet", "gateway": "203.0.113.1"}}}})
+	_, err := db.C("project").SetByID(ctx, "p1", pgdoc.M{"services": []pgdoc.M{{"serviceId": "svc"}}}, nil)
+	must(err)
+	_, err = db.C("externalService").SetByID(ctx, "svc", pgdoc.M{"config.network": pgdoc.M{"publicNetworks": []pgdoc.M{{"id": "internet", "cidr": "203.0.113.0/24", "gateway": "203.0.113.1"}}}}, nil)
+	must(err)
 	for _, net := range []string{"net1", "net2"} {
 		_, err := h.cloud.Insert(ctx, &cloud.CloudResource{ProjectID: "p" + net[3:], ServiceID: "svc", ExternalID: net, Type: cloud.TypeNetwork, Data: map[string]any{"network": pgdoc.M{"vnet": net}}})
 		must(err)
@@ -147,6 +141,23 @@ func TestAppCreate(t *testing.T) {
 		return []dnsnames.Place{{Key: "zone", Name: "example.org.", Backend: appZone{}}}, nil
 	}, nil)
 	catalog, err := apps.Load(fstest.MapFS{
+		"pair/app.yaml": {Data: []byte(`schema: 1
+name: pair
+version: 1.0.0
+title: Two servers
+summary: A pair of private servers.
+stability: preview
+roles:
+  - name: web
+    image: debian
+    size: {vcpu: 1, memoryMiB: 1024, diskGiB: 10}
+    timeoutMinutes: 15
+  - name: db
+    image: debian
+    size: {vcpu: 1, memoryMiB: 512, diskGiB: 10}
+    timeoutMinutes: 15
+`)}, "pair/web/apply": {Data: []byte("#!/bin/sh\n")}, "pair/web/health": {Data: []byte("#!/bin/sh\n")},
+		"pair/db/apply": {Data: []byte("#!/bin/sh\n")}, "pair/db/health": {Data: []byte("#!/bin/sh\n")},
 		"site/app.yaml": {Data: []byte(`schema: 1
 name: site
 version: 1.0.0
@@ -172,6 +183,170 @@ finish:
 	})
 	must(err)
 	must(h.SetApps(ctx, catalog, db, keys))
+	return h, fake
+}
+
+func TestAppServerPlacement(t *testing.T) {
+	ctx := t.Context()
+	h, fake := newAppTestSite(t)
+	db := h.cloud.DB()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.SetAppRuns(true)
+	must(h.appOffer.Upsert(ctx, "pair", pgdoc.M{"enabled": true}))
+	_, err := db.C("project").SetByID(ctx, "p1", pgdoc.M{"quota.servers": 16}, nil)
+	must(err)
+	router := chi.NewRouter()
+	h.Routes(router)
+	post := func(status int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest("POST", "/project/p1/cloud", strings.NewReader(`{"type":"APP","data":{
+			"app":"pair","version":"1.0.0","name":"Pair","networkId":"net1","node":"absent","targetNode":"absent",
+			"roles":{"web":{"node":"absent"},"db":{"flavorId":"big","targetNode":"absent"}}}}`))
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r.WithContext(httpx.WithRC(ctx, &httpx.RequestContext{Sub: "alice"})))
+		if w.Code != status {
+			t.Fatalf("got %d, want %d: %s", w.Code, status, w.Body)
+		}
+		return w
+	}
+	checkRows := func(apps int64) {
+		t.Helper()
+		for table, want := range map[string]int64{"cloudResource": 2 + 3*apps, "app_instance": apps, "pveServerBuild": 2 * apps, "pveQuotaReservation": 2 * apps} {
+			got, err := db.C(table).Count(ctx, nil)
+			must(err)
+			if got != want {
+				t.Fatalf("%s: got %d, want %d", table, got, want)
+			}
+		}
+	}
+	const zones = "/api2/json/cluster/sdn/zones"
+	nodes := []pve.Node{{Node: "pve1", Status: "online", MaxCPU: 1, MaxMem: 64 << 30}, {Node: "pve2", Status: "online", MaxCPU: 1, MaxMem: 64 << 30}}
+	fake.set(func(f *buildFake) {
+		f.reads["/api2/json/nodes"] = nodes
+		f.reads["/api2/json/nodes/pve2/firewall/options"] = pgdoc.M{"nftables": 1}
+		f.reads["/api2/json/storage"] = []pgdoc.M{{"storage": "local", "shared": 1}}
+		f.reads[zones] = []pve.SDNZone{{Zone: "zone", Type: "simple", DHCP: "dnsmasq"}}
+	})
+	post(400) // Even two private roles need platform addresses.
+	fake.set(func(f *buildFake) { f.reads[zones] = []pve.SDNZone{{Zone: "zone", Type: "simple"}} })
+	// Each node fits four vCPUs, not five. Return the refusal on the last node.
+	w := post(409)
+	for _, want := range []string{"net1", "pve2", "this server"} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Fatal(w.Body)
+		}
+	}
+	checkRows(0)
+	create := func(web, database string) *appRow {
+		t.Helper()
+		var result struct{ Data cloud.CloudResource }
+		must(json.Unmarshal(post(202).Body.Bytes(), &result))
+		a, err := appOfRow(&result.Data)
+		must(err)
+		if len(a.Roles) != 2 || a.Roles[0].Name != "web" || a.Roles[1].Name != "db" {
+			t.Fatal("manifest order changed")
+		}
+		var held [2]PVEReservation
+		for i, want := range []string{web, database} {
+			server, err := h.cloud.FindByID(ctx, a.Roles[i].ServerRowID)
+			must(err)
+			var b pveServerBuild
+			found, err := h.serverBuilds.Get(ctx, server.ExternalID, &b)
+			must(err)
+			req := b.Plan.Req
+			if !found || req.TargetNode != want || req.Name != "pair-"+a.Roles[i].Name || !req.EgressDeny || len(req.SecurityGroups) != 0 {
+				t.Fatalf("role %s: got %q on %q, want %s", a.Roles[i].Name, req.Name, req.TargetNode, want)
+			}
+			_, err = h.pveReservations.col.Get(ctx, b.Plan.ReservationID, &held[i])
+			must(err)
+		}
+		if held[1].CreatedAt.Before(held[0].CreatedAt) != (web == database) {
+			t.Fatal("only a simple zone should plan the larger database flavor first")
+		}
+		return a
+	}
+	fake.set(func(*buildFake) { nodes[1].MaxCPU = 16 })
+	create("pve2", "pve2") // The first role fits on either node, the second only here.
+	checkRows(1)
+	fake.set(func(*buildFake) { nodes[0].MaxCPU = 16 })
+	a := create("pve1", "pve1")
+	for _, node := range []string{"pve1", "pve2", "pve1", "pve2"} {
+		create(node, node)
+	}
+	fake.set(func(f *buildFake) { f.reads[zones] = []pve.SDNZone{{Zone: "zone", Type: "evpn"}} })
+	create("pve1", "pve2")
+	checkRows(7)
+
+	// The web server now stands on pve2. The scheduler would prefer pve1.
+	p, err := h.svc.GetProjectByID(ctx, "p1")
+	must(err)
+	es, err := h.esSvc.Get(ctx, "svc")
+	must(err)
+	_, err = db.C("cloudResource").SetByID(ctx, a.Roles[0].ServerRowID, pgdoc.M{"externalId": "501"}, nil)
+	must(err)
+	fake.set(func(f *buildFake) {
+		nodes[0].MaxMem = 128 << 30
+		f.reads[zones] = []pve.SDNZone{{Zone: "zone", Type: "simple"}}
+		f.reads["/api2/json/cluster/resources?type=vm"] = []pve.ClusterResource{{Type: "qemu", Pool: "pc-p1", Node: "pve2", VMID: 501}}
+		f.reads["/api2/json/nodes/pve2/qemu/501/status/current"] = pgdoc.M{"status": "running"}
+	})
+	data := map[string]any{"name": "ordinary", "imageId": "debian", "flavorId": "big", "networkIds": []any{"net1"}, "node": "pve2", "targetNode": "pve2"}
+	plan, _, give, err := h.pvePlanServer(ctx, nil, p, es, data, nil)
+	must(err)
+	give()
+	if plan.Req.TargetNode != "pve1" {
+		t.Fatal("ordinary server accepted a node from the request")
+	}
+	a.Roles = a.Roles[1:]
+	replace := func() ([]*pveServerPlan, func(), error) {
+		return h.appPlanServers(ctx, nil, p, es, a, &h.appCatalog["pair"].Manifest, "")
+	}
+	plans, release, err := replace()
+	must(err)
+	release()
+	if len(plans) != 1 || plans[0].Req.TargetNode != "pve2" {
+		t.Fatal("replacement did not follow the live peer")
+	}
+	// A live cluster listing is not enough if the node itself cannot answer.
+	fake.set(func(f *buildFake) { f.reads["/api2/json/nodes/pve2/qemu/501/status/current"] = pgdoc.M{} })
+	if plans, _, err := replace(); err == nil || len(plans) != 0 {
+		t.Fatal("placed a replacement without a live status")
+	}
+	fake.set(func(f *buildFake) {
+		f.reads["/api2/json/cluster/resources?type=node"] = []pve.ClusterResource{{Type: "node", Node: "pve2", Status: "offline"}}
+	})
+	if plans, _, err := replace(); err == nil || len(plans) != 0 {
+		t.Fatal("placed a replacement while the other host was down")
+	}
+	checkRows(7)
+}
+
+func TestAppCreate(t *testing.T) {
+	ctx := t.Context()
+	logs := logged(t)
+	h, fake := newAppTestSite(t)
+	db, keys, catalog := h.cloud.DB(), h.appKeys, h.appCatalog
+	const fw = "/api2/json/cluster/firewall/options"
+	const zones = "/api2/json/cluster/sdn/zones"
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	set := func(table, id string, fields pgdoc.M) {
+		t.Helper()
+		ok, err := db.C(table).SetByID(ctx, id, fields, nil)
+		must(err)
+		if !ok {
+			t.Fatal(table, id)
+		}
+	}
 	router := chi.NewRouter()
 	h.Routes(router)
 	const marker = "secret-marker-do-not-record"
@@ -256,7 +431,13 @@ finish:
 	post(400)
 	m.Roles[0].Image = "debian"
 	m.Roles = append(m.Roles, apps.Role{Name: "db", Image: "debian"})
-	post(409)
+	if w := call("p1/apps/check", check, 200, ""); !strings.Contains(w.Body.String(), `"problems":[]`) {
+		t.Fatal(w.Body)
+	}
+	fake.set(func(f *buildFake) { f.reads[zones] = []pve.SDNZone{} })
+	call("p1/apps/check", check, 503, "")
+	post(503)
+	fake.set(func(f *buildFake) { f.reads[zones] = []pve.SDNZone{{Zone: "zone", Type: "simple"}} })
 	m.Roles = m.Roles[:1]
 	for _, tc := range []struct {
 		path  string
@@ -279,9 +460,9 @@ finish:
 	data["publicNetworkId"], rc.ProjectToken = "internet", nil
 	fake.set(func(f *buildFake) { f.reads[zones] = []pve.SDNZone{{Zone: "zone", Type: "simple"}} })
 	m.Roles[0], m.Records = role, records
-	for _, q := range []string{"floatingIps", "servers"} {
+	for q, status := range map[string]int{"floatingIps": 409, "servers": 400} {
 		set("project", "p1", pgdoc.M{"quota": pgdoc.M{q: 0}})
-		post(400)
+		post(status)
 	}
 	set("project", "p1", pgdoc.M{"quota": pgdoc.M{"servers": 6}})
 	data["cloudName"] = true
@@ -330,7 +511,7 @@ finish:
 	set("externalService", "svc", pgdoc.M{"config.defaultStorageProfile": "", "config.storageProfiles": pgdoc.M{}})
 	counts := func(n int) {
 		t.Helper()
-		for table, want := range map[string]int{"app_instance": n, "app_bundle": min(n, 1), "durable_job": 2 * n, "cloudResource": 2 + 2*n, "pveServerBuild": n, "pveQuotaReservation": n, "create_keys": min(n, 1)} {
+		for table, want := range map[string]int{"app_instance": n, "app_bundle": min(n, 1), "durable_job": 2 * n, "cloudResource": 2 + 3*n, "pvePublicIp": n, "pveServerBuild": n, "pveQuotaReservation": n, "create_keys": min(n, 1)} {
 			var got int
 			must(db.Pool.QueryRow(ctx, `SELECT count(*) FROM `+pgx.Identifier{table}.Sanitize()).Scan(&got))
 			if got != want {
@@ -342,7 +523,7 @@ finish:
 	counts(0)
 	// Make each insert fail in turn, including each child job and row, and the final key binding.
 	for _, tc := range []struct{ table, when string }{
-		{"app_bundle", "true"}, {"cloudResource", `NEW.doc->>'type'='SERVER'`}, {"cloudResource", `NEW.doc->>'type'='APP'`},
+		{"app_bundle", "true"}, {"pvePublicIp", "true"}, {"cloudResource", `NEW.doc->>'type'='FLOATING_IP'`}, {"cloudResource", `NEW.doc->>'type'='SERVER'`}, {"cloudResource", `NEW.doc->>'type'='APP'`},
 		{"durable_job", `NEW.kind='` + durablejobs.ServerCreate + `'`}, {"durable_job", `NEW.kind='` + durablejobs.AppRun + `'`},
 		{"pveServerBuild", "true"}, {"app_instance", "true"}, {"create_keys", `NEW.doc->>'state'='DONE'`},
 	} {
@@ -363,7 +544,7 @@ finish:
 	row := &made.Data
 	a, err := appOfRow(row)
 	must(err)
-	if a.Status != "INSTALLING" || len(a.Roles) != 1 || a.Roles[0].FlavorID != "fit" || a.Values["setup"] != nil {
+	if a.Status != "INSTALLING" || len(a.Roles) != 1 || a.Roles[0].PublicIP != "" || len(a.Roles[0].Addresses) != 1 || a.Roles[0].FlavorID != "fit" || a.Values["setup"] != nil {
 		t.Fatal("invalid app row")
 	}
 	w = call("p1/cloud", create, 202, "same")

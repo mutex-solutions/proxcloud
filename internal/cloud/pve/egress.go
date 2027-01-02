@@ -259,9 +259,13 @@ func (s *Service) ReadEgress(ctx context.Context, node string, vmid int) (Egress
 	}
 	return EgressState{
 		UUID:       vmConfigUUID(cfg),
-		Enforced:   fmt.Sprint(opts["enable"]) == "1" && fmt.Sprint(opts["policy_out"]) == "DROP" && len(nicFirewallParams(cfg)) == 0,
+		Enforced:   egressEnforced(cfg, opts),
 		RulesMatch: egressRulesMatch(rules, egressRules(resolvers)),
 	}, nil
+}
+
+func egressEnforced(cfg VMConfig, opts map[string]any) bool {
+	return fmt.Sprint(opts["enable"]) == "1" && fmt.Sprint(opts["policy_out"]) == "DROP" && len(nicFirewallParams(cfg)) == 0
 }
 
 // GroupServers lists the vmids of the project's servers (not images) whose firewall references the group: the

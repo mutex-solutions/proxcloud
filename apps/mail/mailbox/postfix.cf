@@ -1,0 +1,11 @@
+# The gateway has accepted the mail already, so its address skips the tests of the
+# sender's domain. It is not in mynetworks: it may not send mail to others.
+smtpd_client_restrictions = permit_mynetworks, check_client_access inline:{@GATEWAY@=OK}, reject_non_fqdn_sender, reject_unknown_sender_domain, reject_unknown_recipient_domain, permit
+# All mail leaves through one host. What DANE or MTA-STS say about it must not replace
+# the level in OUTBOUND_TLS_LEVEL, which for a relay is "secure".
+smtp_tls_policy_maps =
+# The authorities of this server, not those of the image.
+smtp_tls_CApath =
+smtp_tls_CAfile = /server-authorities/ca-certificates.crt
+# Mailu tells the sender after 5 minutes, and the sender may be a stranger.
+delay_warning_time = 4h

@@ -579,6 +579,12 @@ certificate. It applies and checks each role in order. Only then does it open
 inbound ports, reconcile customer DNS and publish the app's links. Runs wait
 without using a worker when a project is suspended or an external step is pending.
 
+The optional [Mail server](cloud-integration.md#mail-server) app uses this runner,
+not the portal's mail outbox. The order reserves both public addresses together.
+The mailbox VM starts first so the gateway can verify recipients. After both
+health checks the DNS engine publishes the address and policy records before
+MX. The operator's decision on outbound TCP 25 is independent of receiving mail.
+
 **Why replace the broker:** billing already requires PostgreSQL. Keeping durable
 work alongside its authoritative finance state removes a separate broker/operator,
 its credentials and readiness coupling without discarding failed work at process

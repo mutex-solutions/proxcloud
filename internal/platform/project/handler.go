@@ -165,9 +165,12 @@ type Handler struct {
 	appCatalog     map[string]*apps.Bundle
 	appOffer       *pgdoc.Store
 	appInstances   *pgdoc.Store
+	mailAddresses  *pgdoc.Store
+	mailGrants     *pgdoc.Store
 	appBundles     *pgdoc.Store
 	appKeys        *textcrypt.BlobKeys
 	appHooks       map[string]appHook
+	appPasses      []func(context.Context) // once a minute, by the app runner of every replica
 	appRuns        bool
 	imageBuilds    *pgdoc.Store
 	serverRebuilds *pgdoc.Store
@@ -657,6 +660,8 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/project/{id}/apps/check", h.checkApp)
 	r.Get("/project/{id}/apps/{rid}", h.getApp)
 	r.Post("/project/{id}/apps/{rid}/reveal", h.revealApp)
+	r.Get("/project/{id}/apps/{rid}/vpn/status", h.appTailscale)
+	r.Post("/project/{id}/apps/{rid}/vpn/sign-in", h.appTailscale)
 	r.Get("/project/{id}/media", h.listMedia)
 	r.Get("/project/{id}/media/capabilities", h.mediaCapabilities)
 	r.Post("/project/{id}/media", h.createMedia)

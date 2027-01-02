@@ -7,6 +7,7 @@ import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { apiFetch } from "@/lib/api"
 import { hasPermission, useAdminMe } from "@/lib/auth"
+import { OutboundMailRequests } from "./OutboundMailRequests"
 
 type AppOffer = {
   name: string
@@ -107,6 +108,7 @@ export default function AppsPage() {
           </TableBody>
         </Table>
       )}
+      <OutboundMailRequests />
       <Dialog open={!!turnOff} onOpenChange={(shown) => { if (!shown) setTurnOff(null) }}>
         <DialogContent>
           <DialogHeader>

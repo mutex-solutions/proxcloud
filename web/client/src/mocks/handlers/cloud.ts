@@ -10,6 +10,7 @@ import {
   quotaUsage, s3Credentials, volumeTypes,
 } from "../fixtures/cloud"
 import { locations, publicNetworks } from "../fixtures/platform"
+import type { VpnHooks } from "../fixtures/vpnApp"
 import { actOnApp, deleteApp, makeApp } from "./apps"
 
 const ok = (result: unknown = null) => ({ data: { result } })
@@ -24,7 +25,7 @@ on("GET /project/:pid/resource-types", () => ({
   data: (globalThis as { __mockLocations?: typeof locations }).__mockLocations ?? locations,
 }))
 // prj-staging is a site that serves less (handlers/platform.ts): its operator gave the project no public network.
-on("GET /project/:pid/public-networks", ({ params }) => ({ data: params.pid === "prj-staging" ? [] : publicNetworks }))
+on("GET /project/:pid/public-networks", ({ params }) => ({ data: params.pid === "prj-staging" || (globalThis as VpnHooks).__mockNoPublicNetwork ? [] : publicNetworks }))
 // Reverse names: no address takes one, as on a site whose operator has not switched them on. __mockPublicAddresses: a spec's
 // rows, which it may change while its page is open. __mockReverseNames: what the page sent.
 const reverseHooks = globalThis as { __mockPublicAddresses?: PublicAddress[]; __mockReverseNames?: unknown[] }

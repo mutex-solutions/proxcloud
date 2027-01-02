@@ -760,11 +760,36 @@ price or quota of its own. Its servers, disks and public addresses count as usua
 - `app_instance`, keyed by the app ID, links `projectId`, `serviceId`, `rowId` and `bundle`. It keeps the
   caller, run and certificate renewal progress, DNS replacement choices and consumed one-time keys.
   `form` (secret fields), `generated` and `log` are sealed separately with `keyId` and authenticated
-  against the project, app and field. They never enter the cloud row or its history.
+  against the project, app and field. They never enter the cloud row or its history. The runner sets
+  `opened` after writing the public and project firewall rules for every role, before publishing DNS.
+  An already installed app without this field counts as opened.
+- `app_mail_grant`, keyed by app ID, links the project, service, app row and name, mail domain, gateway
+  host name, VM number and UUID, and both public addresses. `wanted` means direct delivery. `state` is
+  `ASKED`, `ALLOWED` or `REFUSED`, with `askedAt` and the operator's `by`, `note` and `decidedAt`.
+  A change to `wanted`, `state` or `uuid` increments `rev`. `doneRev`, `doneUuid` and `open` record the
+  last completed write to the gateway's firewall, even if the mailbox server is missing. A revision or
+  UUID mismatch means a write is pending.
+  `ptr` and `ptrAt` cache the reverse lookup for one minute. Deletion removes the grant, not the address holds.
+- `app_mail_address`, keyed by `<app id>-<role>`, records the allocation ID and exact `createdAt`, project,
+  service, network, IP, mail domain, gateway and webmail names, and the resolver endpoints chosen by the
+  operator. A replaced allocation keeps its old note under an ID with a timestamp suffix. On release, the
+  matching `pvePublicIp` becomes `nic: mail-hold`, `serverId: mail:<app id>`, with an empty `projectId`.
+  The note records `heldSince`, the most recent DNS check (`checkedAt`), and either what still points to it
+  (`points`) or when checks started finding it clear (`clearSince`). The note keeps the original project for
+  quota; the hold outlives app and project deletion and is not billed.
 
 `data.app.roles` names each server by its row ID and, once a run has read them, by VM number (`serverId`), SMBIOS
 `uuid` and exact address allocations (`addresses`: allocation ID and `createdAt`). A delete goes by these, never by
-the number alone, and takes a role out of the list only when its server, disks and addresses are gone.
+the number alone, and takes a role out of the list only when its server, disks and addresses are gone. The public
+address of a role is in `addresses` from the create on, and in `publicIp` only once it is on the server.
+
+A VPN app has three more fields, each absent in other apps:
+
+- `data.app.vpn`: what the last good run left in effect, as `appliedNetworkIds`, `appliedCidrs`, `appliedVersion` and
+  `preparedOverride`. What the customer wants is in `data.app.values`.
+- `app_instance.run.vpn`: what one run works with, as `networkIds`, `cidrs` and `node`.
+- `app_instance.vpn`: the last known state between two requests, as `status`, `statusAt`, `device`, `account` and
+  `signIn` (`operationId`, `mode`, `result`). It never holds a sign-in link, a credential or guest output.
 
 ### A `SERVER` row whose create failed
 
@@ -824,6 +849,10 @@ network of the provider, and the provider cannot be deleted. A hold is in no quo
 with the next one after a failed try ([reverse names of released addresses](cloud-integration.md#reverse-names-of-released-addresses)).
 An older version of the portal leaves the row as it is and does not give the address out on that network.
 
+An address that mail still goes to is held too, with `nic` `mail-hold` (`app_mail_address` above says how long). If both reasons
+hold one address, its row is a `dns-hold` until the name is gone and a `mail-hold` after that, and it goes back to the pool when
+neither is left. A `mail-hold` counts in the quota of its old project and does not keep the provider from being deleted.
+
 | Field | Type | Meaning |
 |---|---|---|
 | `_id` | string | `serviceId/networkId/ip` |
@@ -831,8 +860,9 @@ An older version of the portal leaves the row as it is and does not give the add
 | `networkId` | string | the public network id (`config.network.publicNetworks[].id`) |
 | `ip`, `prefix` | string, int | the address and its prefix length |
 | `projectId` | string FK → `project` | empty for a hold |
-| `serverId` | string | the server's `externalId` (VMID); `dns` for a hold |
-| `nic` | string | the VM NIC holding it (`net1`); `dns-hold` for a hold |
+| `serverId` | string | the server's `externalId` (VMID). `lb:<id>`: the public address of a load balancer pair. `app:<app id>/<role>`: taken by the create of an app whose server is not built yet; the app's run puts the VMID in its place before it plugs the address. `dns` or `mail:<app id>` for a hold |
+| `nic` | string | the VM NIC holding it (`net1`); `dns-hold` or `mail-hold` for a hold |
+| `beforeRow` | bool | optional: taken before its server was built, so a younger `SERVER` row does not mean that the VMID was used again |
 | `rowId` | string | optional: the `SERVER` row it was allocated for; stays true when the number is another VM's |
 | `vmGone` | bool | the portal destroyed the VM and the address still waits to go back to the pool; the minute sample tries again. Until then nobody gets the address, a new server with the same VMID does not hold it, and it has no `FLOATING_IP` row. Never set on an address that an app has on record: the app's delete frees that one. Without meaning on a hold, absent otherwise |
 | `createdAt` | time | |

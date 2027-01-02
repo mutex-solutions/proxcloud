@@ -71,7 +71,8 @@ func TestFloatingIPProvider(t *testing.T) {
 	hold := project.PublicIP{NetworkID: "vmbr1", IP: "203.0.113.8", ServerID: "dns", NIC: project.HoldNIC, CreatedAt: &first}
 	gone := alloc(first) // its server was deleted in the portal, and the address waits for its release
 	gone.VMGone = true
-	a, err := list(alloc(first), vnet, hold, gone).List(context.Background())
+	mail := project.PublicIP{NetworkID: "public", IP: "203.0.113.8", ServerID: "mail:app", NIC: "mail-hold", CreatedAt: &first}
+	a, err := list(alloc(first), vnet, hold, gone, mail).List(context.Background())
 	if err != nil || len(a) != 1 {
 		t.Fatalf("%v %+v", err, a)
 	}
@@ -113,6 +114,8 @@ func TestOrphanIPs(t *testing.T) {
 		{ServerID: "105", NIC: "net1", BeforeRow: true, CreatedAt: at(-time.Minute)},
 		// A load balancer pair's VIP: owned by the balancer, no VM lists it, never an orphan (C1).
 		{ServerID: project.LBAddressOwner("abc"), NIC: "net1", CreatedAt: at(-time.Hour)},
+		// An app's address while its server is built: the app holds it, and no VM does yet.
+		{ServerID: "app:0123456789ab/gateway", NIC: "net1", BeforeRow: true, CreatedAt: at(-time.Hour)},
 		// No VM or missing-VM sample can release a Metal hold, even if one owner field is damaged.
 		alloc("metal:lease", "metal", time.Hour), alloc("metal:lease", "net0", time.Hour), alloc("101", "metal", time.Hour),
 		// A runner VM is not in the project's pool: its address is its slot's, whatever the project's inventory shows.
@@ -121,6 +124,7 @@ func TestOrphanIPs(t *testing.T) {
 		alloc("dns", project.HoldNIC, time.Hour),
 		// The portal destroyed the VM: ReleaseGone frees the address, without a proof and whoever has the number now.
 		{ServerID: "101", NIC: "net0", VMGone: true, CreatedAt: at(-time.Hour)},
+		alloc("mail:app", "mail-hold", time.Hour),
 	}
 	listed := map[string]bool{"100": true, "103": true, "104": true, "105": true}
 	rows := map[string]*cloud.CloudResource{

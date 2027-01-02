@@ -12,6 +12,7 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ApiError, apiFetch } from "@/lib/api"
+import { useAuth } from "@/lib/auth"
 import { createOnce } from "@/lib/create-key"
 import { fmtMiB, fmtMoney } from "@/lib/format"
 import { sameService, useCloudList, useLocations, useProjectId, usePublicNetworks } from "@/lib/hooks"
@@ -26,27 +27,38 @@ import {
 } from "@/pages/servers/serverFields"
 import { AppFields, Field, ProblemSummary } from "./AppFields"
 import { AppCrumbs, WhyNot } from "./AppParts"
-import { API_ACCESS, FIELD, MANAGE, appsKey, formValues, problemsOf, shownFields, useAppOffers, useAppRight, type AppOffer, type AppProblem, type AppSize } from "./apps"
+import { RedirectAddress, VpnWays } from "./VpnFields"
+import { API_ACCESS, FIELD, MANAGE, appsKey, externalSignIn, formValues, headscaleFields, isVpnNetwork, problemsOf, shownFields, useAppOffers, useAppRight, type AppOffer, type AppProblem, type AppSize, type VpnCheck, vpnOffers } from "./apps"
 
 export default function AppInstallPage() {
   const pid = useProjectId()
   const { app } = useParams()
   const offers = useAppOffers(pid)
-  const offer = offers.data?.apps.find((o) => o.name === app)
+  const [picked, pick] = useState<string>()
+  const places = useLocations(pid).data
+  const ways = vpnOffers(offers.data?.apps ?? [])
+  const vpn = app === "vpn" && ways.length > 0
   // The API asks for both before it looks at the form of an app with a certificate.
   const rights: Record<string, boolean | undefined> = { [MANAGE]: useAppRight(pid, "manage"), [API_ACCESS]: useAppRight(pid, "api_access") }
+  const usable = ways.filter((o) => o.locations.some((l) => l.ready) && (o.name !== "vpn-headscale" || rights[API_ACCESS] !== false))
+  const offer = vpn ? usable.find((o) => o.name === picked) ?? usable[0]
+    : offers.data?.apps.find((o) => o.name === app && !ways.includes(o))
   const needed = offer?.roles.some((r) => r.certificate) ? [MANAGE, API_ACCESS] : [MANAGE]
   const missing = needed.find((key) => rights[key] === false)
-  const title = offer ? `Install ${offer.title}` : "Install an app"
+  const title = vpn ? "Install VPN" : offer ? `Install ${offer.title}` : "Install an app"
   return (
     <>
-      <PageHeader title={title} breadcrumb={<AppCrumbs page={title} />} description={offer?.summary} />
-      {offers.isLoading || (offer && !missing && needed.some((key) => !rights[key])) ? <Skeleton className="h-64" />
+      <PageHeader title={title} breadcrumb={<AppCrumbs page={title} />} description={vpn ? undefined : offer?.summary} />
+      {offers.isLoading || ((vpn || offer) && !missing && needed.some((key) => !rights[key])) ? <Skeleton className="h-64" />
         : offers.error ? <p role="alert" className="text-sm text-destructive-text">{offers.error.message}</p>
-        : !offer ? <EmptyState title="This app is not offered" hint="Your operator has not switched it on." action={<Button asChild variant="outline"><Link to={`/p/${pid}/apps`}>All apps</Link></Button>} />
-        : missing ? <EmptyState title="You cannot install this app in this project" hint={`It needs the permission ${missing}.`} />
-        : !offer.locations.some((l) => l.ready) ? <WhyNotAnywhere pid={pid} offer={offer} />
-        : <InstallForm key={`${pid} ${offer.name}`} pid={pid} offer={offer} cloudEnding={offers.data?.cloudEnding ?? ""} />}
+        : missing && (vpn || offer) ? <EmptyState title="You cannot install this app in this project" hint={`It needs the permission ${missing}.`} />
+        : !vpn && !offer ? <EmptyState title="This app is not offered" hint="Your operator has not switched it on." action={<Button asChild variant="outline"><Link to={`/p/${pid}/apps`}>All apps</Link></Button>} />
+        : <>
+          {vpn && <VpnWays offers={ways} places={places} selected={offer?.name} canUseHeadscale={rights[API_ACCESS]} onSelect={pick} />}
+          {offer && (offer.locations.some((l) => l.ready)
+            ? <InstallForm key={`${pid} ${offer.name}`} pid={pid} offer={offer} cloudEnding={offers.data?.cloudEnding ?? ""} vpn={vpn} />
+            : <WhyNotAnywhere pid={pid} offer={offer} />)}
+        </>}
     </>
   )
 }
@@ -55,7 +67,7 @@ const WhyNotAnywhere = ({ pid, offer }: { pid: string; offer: AppOffer }) => <Wh
 
 const ONE_OF_EACH = { name: "Name", serviceId: "Location", networkId: "Network", publicNetworkId: "Public network", keyName: "SSH key" }
 
-function InstallForm({ pid, offer, cloudEnding }: { pid: string; offer: AppOffer; cloudEnding: string }) {
+function InstallForm({ pid, offer, cloudEnding, vpn }: { pid: string; offer: AppOffer; cloudEnding: string; vpn: boolean }) {
   const navigate = useNavigate()
   const qc = useQueryClient()
   const places = useLocations(pid).data
@@ -65,23 +77,32 @@ function InstallForm({ pid, offer, cloudEnding }: { pid: string; offer: AppOffer
   const [pickedPublic, setPublic] = useState("")
   const [keyName, setKeyName] = useState("")
   const [sizes, setSizes] = useState<Record<string, { flavorId?: string; diskGiB?: string }>>({})
-  const [typed, setTyped] = useState<Record<string, unknown>>({})
-  const [cloudName, setCloudName] = useState(false)
+  const tailscale = vpn && offer.name === "vpn-tailscale"
+  const headscale = vpn && offer.name === "vpn-headscale"
+  const email = useAuth().user?.profile.email
+  const [typed, setTyped] = useState<Record<string, unknown>>(headscale && email ? { adminEmail: email } : {})
+  const [wantsCloudName, setCloudName] = useState(false)
   const [agreed, setAgreed] = useState<Record<string, string>>({}) // to replace exactly these values, by the record's id
 
   const region = places?.find((p) => p.serviceId === serviceId)?.region
   const scope = region ? { serviceId, region } : undefined
   const allNetworks = useCloudList(pid, "NETWORK")
-  const networks = (allNetworks.data ?? []).filter((n) => n.externalId && isPrivateNetwork(n) && sameService(n, { serviceId }))
-  const allPublic = usePublicNetworks(pid, scope)
+  const networks = (allNetworks.data ?? []).filter((n) => sameService(n, { serviceId }) && (vpn ? isVpnNetwork(n) && !(headscale && n.data?.network?.dhcp === true) : n.externalId && isPrivateNetwork(n)))
+  const needsPublic = offer.roles.some((r) => r.public)
+  const allPublic = usePublicNetworks(pid, vpn && !needsPublic ? undefined : scope)
   const publicNetworks = allPublic.data ?? []
   const keys = (useCloudList(pid, "KEYPAIR").data ?? []).filter((k) => sameService(k, { serviceId })).map((k) => String(k.data?.keypair?.name ?? k.name))
-  const needsPublic = offer.roles.some((r) => r.public)
-  const networkId = networks.length === 1 ? networks[0].externalId! : pickedNetwork
+  const networkId = networks.length === 1 ? networks[0].externalId! : vpn && !networks.some((n) => n.externalId === pickedNetwork) ? "" : pickedNetwork
   const publicNetworkId = publicNetworks.length === 1 ? publicNetworks[0].id : pickedPublic
 
-  const named = !!cloudEnding && !!offer.cloudNameField
-  const fields = shownFields(offer.form ?? [], typed).filter((f) => !(cloudName && f.key === offer.cloudNameField))
+  const shown = shownFields(offer.form ?? [], typed)
+  // A provider is registered with the host name, and the name of this cloud is only known after the install.
+  const external = headscale && externalSignIn(shown.find((f) => f.key === "signIn")?.value)
+  const named = !!cloudEnding && !!offer.cloudNameField && !external
+  const cloudName = wantsCloudName && named
+  const own = shown.filter((f) => !(cloudName && f.key === offer.cloudNameField))
+  const fields = headscale ? headscaleFields(own) : own
+  const hostname = fields.find((f) => f.key === offer.cloudNameField)?.value
   const data = {
     app: offer.name, version: offer.version, name: name.trim(), networkId,
     ...(needsPublic ? { publicNetworkId } : {}),
@@ -98,6 +119,7 @@ function InstallForm({ pid, offer, cloudEnding }: { pid: string; offer: AppOffer
   // password.
   const request = JSON.stringify([serviceId, data])
   const order = JSON.stringify([serviceId, offer.version, data.roles])
+  const attachment = JSON.stringify([serviceId, networkId])
   const [turn, setTurn] = useState(0)
   const [asked, setAsked] = useState("") // the form that the newest check was about
   const recheck = () => setTurn((n) => n + 1)
@@ -106,8 +128,8 @@ function InstallForm({ pid, offer, cloudEnding }: { pid: string; offer: AppOffer
     queryFn: async () => {
       setAsked(request)
       try {
-        const answer = await apiFetch<{ problems: AppProblem[]; items: TodoItem[]; roles: AppSize[] }>(`/project/${pid}/apps/check`, { method: "POST", cloud: scope, body: { serviceId, data } })
-        return { ...answer, order }
+        const answer = await apiFetch<{ problems: AppProblem[]; items: TodoItem[]; roles: AppSize[]; vpn?: VpnCheck }>(`/project/${pid}/apps/check`, { method: "POST", cloud: scope, body: { serviceId, data } })
+        return { ...answer, order, attachment, hostname }
       } catch (e) {
         // The app can have a new version since the page was opened: the form then follows it.
         if (e instanceof ApiError && e.status === 409) void qc.invalidateQueries({ queryKey: [...appsKey(pid), "offers"] })
@@ -129,16 +151,19 @@ function InstallForm({ pid, offer, cloudEnding }: { pid: string; offer: AppOffer
   // The records, the price and the problems on the page are those of the form as it is now.
   const current = check.isSuccess && !check.isFetching && !check.isPlaceholderData && asked === request
   const reviewed = current && !check.data.problems.length
-  const typedFields = new Set(["name", ...fields.map((f) => f.key), ...(turn ? [] : ["networkId", "publicNetworkId"])])
-  // A field that nobody has been in yet is not called wrong before Install is pressed.
+  // Do not flag untouched inputs before Install, except for populated Advanced fields the customer would not see.
+  const typedFields = new Set(["name", ...fields.filter((f) => !(current && f.advanced && f.value !== "")).map((f) => f.key), ...(turn ? [] : ["networkId", "publicNetworkId"])])
   const visible = problems.filter((p) => pressed || !typedFields.has(p.field) || left.includes(p.field))
   const problem = (field: string) => visible.find((p) => p.field === field)?.message
   const labels: Record<string, string> = {
     ...ONE_OF_EACH, ...Object.fromEntries(fields.map((f) => [f.key, f.label])),
     ...Object.fromEntries(offer.roles.flatMap((r) => [[`roles.${r.name}.flavorId`, `Size of ${r.name}`], [`roles.${r.name}.diskGiB`, `Disk of ${r.name}`]])),
   }
-  const unplaced = visible.filter((p) => !labels[p.field])
+  const summarized = pressed ? problems : visible.filter((p) => !Object.hasOwn(labels, p.field))
+  const sizingProblem = offer.roles.some((r) => problem(`roles.${r.name}.flavorId`) || problem(`roles.${r.name}.diskGiB`)) || !!problem("keyName")
 
+  const vpnCheck = networkId && check.data?.attachment === attachment ? check.data.vpn : undefined
+  const redirectUri = check.data?.hostname === hostname ? check.data?.vpn?.redirectUri : undefined
   const items = check.data?.items ?? []
   const agreement = Object.fromEntries(items.filter((i) => i.replace?.length && agreed[i.id] === JSON.stringify(i.replace)).map((i) => [i.id, i.replace]))
 
@@ -189,16 +214,16 @@ function InstallForm({ pid, offer, cloudEnding }: { pid: string; offer: AppOffer
     >
       <div className="grid min-w-0 gap-5">
         <div ref={summary} className="empty:hidden">
-          {pressed && problems.length > 0 ? <ProblemSummary title="This app cannot be installed yet" problems={problems} labels={labels} />
+          {summarized.length > 0 ? <ProblemSummary title="This app cannot be installed yet" problems={summarized} labels={labels} />
             : install.error && !problemsOf(install.error).length && <p role="alert" className="border border-destructive/40 bg-destructive/10 p-3 text-sm">{install.error.message}</p>}
         </div>
         <Field id="app-name" label="Name" help="What the app is called in this project." problem={problem("name")}>
           {(props) => <Input {...props} value={name} autoComplete="off" onChange={(e) => setName(e.target.value)} />}
         </Field>
-        {offer.locations.length > 1 && (
+        {(vpn || offer.locations.length > 1) && (
           <Field id="app-serviceId" label="Location" problem={problem("serviceId")}>
             {(props) => (
-              <Select value={serviceId} onValueChange={(v) => { setServiceId(v); setNetwork(""); setPublic(""); setKeyName(""); recheck() }}>
+              <Select value={serviceId} onValueChange={(v) => { setServiceId(v); setNetwork(""); setPublic(""); setKeyName(""); if (vpn) setTyped((t) => ({ ...t, networks: [] })); recheck() }}>
                 <SelectTrigger {...props} className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   {offer.locations.map((l) => <SelectItem key={l.serviceId} value={l.serviceId} disabled={!l.ready}>{places?.find((p) => p.serviceId === l.serviceId)?.displayName ?? l.serviceId}</SelectItem>)}
@@ -207,12 +232,13 @@ function InstallForm({ pid, offer, cloudEnding }: { pid: string; offer: AppOffer
             )}
           </Field>
         )}
-        <WhyNot offer={offer} places={places} />
-        {(networks.length !== 1 || problem("networkId")) && (
-          <Field id="app-networkId" label="Network" problem={problem("networkId")}
-            help={networks.length ? undefined : <>The app's servers need a network of this project. <Link className="underline underline-offset-4" to={`/p/${pid}/networks`}>Create one</Link> first.</>}>
+        {!vpn && <WhyNot offer={offer} places={places} />}
+        {(vpn || networks.length !== 1 || problem("networkId")) && (
+          <Field id="app-networkId" label={vpn ? "Attached private network" : "Network"} problem={problem("networkId")}
+            help={networks.length ? headscale && "The platform must assign the addresses of this network. Networks with DHCP are not listed."
+              : <>{headscale ? "Headscale needs a network of this project where the platform assigns the addresses, without DHCP." : "The app's servers need a network of this project."} <Link className="underline underline-offset-4" to={`/p/${pid}/networks`}>Create one</Link> first.</>}>
             {(props) => (
-              <Select value={networkId} disabled={!networks.length} onValueChange={(v) => { setNetwork(v); recheck() }}>
+              <Select value={networkId} disabled={!networks.length} onValueChange={(v) => { setNetwork(v); if (vpn) setTyped((t) => ({ ...t, networks: [] })); recheck() }}>
                 <SelectTrigger {...props} className="w-full"><SelectValue placeholder="Choose a network" /></SelectTrigger>
                 <SelectContent>{networks.map((n) => <SelectItem key={n.id} value={n.externalId!}>{networkName(n)}</SelectItem>)}</SelectContent>
               </Select>
@@ -239,28 +265,36 @@ function InstallForm({ pid, offer, cloudEnding }: { pid: string; offer: AppOffer
             <p id="app-cloudName-help" className="text-xs text-muted-foreground">For when you have no domain of your own. The app gets a name that ends in {cloudEnding}, and you have no DNS record to add.</p>
           </div>
         )}
-        <AppFields fields={fields} problems={visible} onChange={(key, value) => setTyped((t) => ({ ...t, [key]: value }))} onChoice={recheck} />
-        <Advanced pid={pid} offer={offer} scope={scope} sizes={sizes} resolved={check.data?.roles} keys={keys} keyName={keyName} problem={problem}
-          onSize={(role, size) => setSizes((s) => ({ ...s, [role]: { ...s[role], ...size } }))} onKey={setKeyName} onChoice={recheck} />
+        <AppFields fields={fields} problems={visible} tailscale={tailscale} vpnCheck={vpnCheck} redirect={external && <RedirectAddress uri={redirectUri} />} onChoice={recheck}
+          onChange={(key, value) => setTyped((t) => ({
+            ...t, [key]: value, ...(tailscale && key === "join" ? { key: "" } : {}),
+            // What one provider gave, the secret first of all, is never sent to another.
+            ...(headscale && key === "signIn" ? Object.fromEntries((offer.form ?? []).filter((f) => f.showIf?.key === "signIn").map((f) => [f.key, undefined])) : {}),
+          }))}
+          advancedProblem={sizingProblem} advanced={
+            <ServerOptions pid={pid} offer={offer} vpn={vpn} scope={scope} sizes={sizes} resolved={check.data?.roles} keys={keys} keyName={keyName} problem={problem}
+              onSize={(role, size) => setSizes((s) => ({ ...s, [role]: { ...s[role], ...size } }))} onKey={setKeyName} onChoice={recheck} />
+          } />
         <div className="flex flex-wrap items-center gap-3">
           <Button type="submit" disabled={!scope || install.isPending}>{install.isPending ? "Installing…" : "Install"}</Button>
           <Button asChild variant="outline"><Link to={`/p/${pid}/apps`}>Cancel</Link></Button>
         </div>
         <p role="status" className="text-sm text-muted-foreground">
           {!pressed || install.isPending || install.error ? "" : check.isFetching ? "Checking the form…"
-            : reviewed ? `Nothing is made yet. Look at the DNS records and the price${items.some((i) => i.replace?.length) ? ", choose whether to replace what stands there" : ""}, then press Install.` : ""}
+            : reviewed && tailscale ? "Review the selected networks and price, then press Install."
+              : reviewed ? `Nothing is made yet. Look at the DNS records and the price${items.some((i) => i.replace?.length) ? ", choose whether to replace what stands there" : ""}, then press Install.` : ""}
         </p>
       </div>
 
       <aside className="grid min-w-0 gap-5" aria-label="Summary">
         <Made pid={pid} offer={offer} scope={scope} sizes={check.data?.order === order ? check.data.roles : []} publicNetworkId={publicNetworkId} publicName={publicNetworks.find((n) => n.id === publicNetworkId)?.name} />
-        <section className="grid gap-3 border bg-card p-4 text-sm" aria-labelledby="app-dns" aria-busy={check.isFetching}>
-          <h2 id="app-dns" className="font-semibold">DNS records and certificate</h2>
-          {check.error && <p role="alert" className="text-destructive-text">{check.error.message}</p>}
-          {unplaced.map((p) => <p key={`${p.field} ${p.message}`} role="alert" className="text-destructive-text">{p.message}</p>)}
+        {tailscale && check.error && <p role="alert" className="text-destructive-text">{check.error.message}</p>}
+        {(!tailscale || items.length > 0) && <section className="grid gap-3 border bg-card p-4 text-sm" aria-labelledby="app-dns" aria-busy={check.isFetching}>
+          <h2 id="app-dns" className="font-semibold">{tailscale ? "Network prerequisites" : "DNS records and certificate"}</h2>
+          {!tailscale && check.error && <p role="alert" className="text-destructive-text">{check.error.message}</p>}
           <Records items={items} agreed={agreement} cloudName={cloudName} checked={current}
             onAgree={(item, yes) => setAgreed((a) => ({ ...a, [item.id]: yes ? JSON.stringify(item.replace) : "" }))} />
-        </section>
+        </section>}
       </aside>
     </form>
   )
@@ -321,52 +355,47 @@ function useRoleFlavors(pid: string, scope: Scope) {
 }
 const flavorLabel = (f: Flavor) => `${f.data?.name ?? f.externalId}, ${f.data?.vcpus} vCPU · ${fmtMiB(f.data?.ram)}`
 
-function Advanced({ pid, offer, scope, sizes, resolved, keys, keyName, problem, onSize, onKey, onChoice }: {
-  pid: string; offer: AppOffer; scope: Scope; sizes: Sizes; resolved?: AppSize[]; keys: string[]; keyName: string; problem: (field: string) => string | undefined
+function ServerOptions({ pid, offer, vpn, scope, sizes, resolved, keys, keyName, problem, onSize, onKey, onChoice }: {
+  pid: string; offer: AppOffer; vpn: boolean; scope: Scope; sizes: Sizes; resolved?: AppSize[]; keys: string[]; keyName: string; problem: (field: string) => string | undefined
   onSize: (role: string, size: Sizes[string]) => void; onKey: (name: string) => void; onChoice: () => void
 }) {
   const fitting = useRoleFlavors(pid, scope)
-  const wrong = offer.roles.some((r) => problem(`roles.${r.name}.flavorId`) || problem(`roles.${r.name}.diskGiB`)) || !!problem("keyName")
-  const [open, setOpen] = useState(false)
   return (
-    <details className="border p-4" open={open || wrong} onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary className="w-fit cursor-pointer text-sm font-medium">Advanced</summary>
-      <div className="mt-4 grid gap-5">
-        {offer.roles.map((r) => {
-          const list = fitting(r)
-          const size = resolved?.find((s) => s.name === r.name)
-          const least = size?.minDiskGiB ?? r.size.diskGiB
-          return (
-            <fieldset key={r.name} className="grid gap-4 sm:grid-cols-2">
-              <legend className="mb-2 text-sm text-muted-foreground">Server{offer.roles.length > 1 && ` ${r.name}`}</legend>
-              <Field id={`app-roles.${r.name}.flavorId`} label={`Size of ${r.name}`} problem={problem(`roles.${r.name}.flavorId`)}>
-                {(props) => (
-                  <Select value={sizes[r.name]?.flavorId ?? size?.flavorId ?? ""} onValueChange={(flavorId) => { onSize(r.name, { flavorId }); onChoice() }}>
-                    <SelectTrigger {...props} className="w-full"><SelectValue placeholder={list.length ? "The smallest that fits" : "No size is large enough"} /></SelectTrigger>
-                    <SelectContent>{list.map((f) => <SelectItem key={f.externalId} value={f.externalId!}>{flavorLabel(f)}</SelectItem>)}</SelectContent>
-                  </Select>
-                )}
-              </Field>
-              <Field id={`app-roles.${r.name}.diskGiB`} label={`Disk of ${r.name} (GiB)`} help={`At least ${least} GiB.`} problem={problem(`roles.${r.name}.diskGiB`)}>
-                {(props) => <Input {...props} type="number" min={least} value={sizes[r.name]?.diskGiB ?? least} onChange={(e) => onSize(r.name, { diskGiB: e.target.value })} />}
-              </Field>
-            </fieldset>
-          )
-        })}
-        <Field id="app-keyName" label="SSH key" optional problem={problem("keyName")}
-          help="To log in to the server yourself. The app does not open SSH: add a security group that does.">
-          {(props) => (
-            <Select value={keyName || "none"} onValueChange={(v) => { onKey(v === "none" ? "" : v); onChoice() }}>
-              <SelectTrigger {...props} className="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="none">No SSH key</SelectItem>
-                {keys.map((k) => <SelectItem key={k} value={k}>{k}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          )}
-        </Field>
-      </div>
-    </details>
+    <>
+      {offer.roles.map((r) => {
+        const list = fitting(r)
+        const size = resolved?.find((s) => s.name === r.name)
+        const least = size?.minDiskGiB ?? r.size.diskGiB
+        return (
+          <fieldset key={r.name} className="grid gap-4 sm:grid-cols-2">
+            <legend className="mb-2 text-sm text-muted-foreground">Server{offer.roles.length > 1 && ` ${r.name}`}</legend>
+            <Field id={`app-roles.${r.name}.flavorId`} label={`Size of ${r.name}`} problem={problem(`roles.${r.name}.flavorId`)}>
+              {(props) => (
+                <Select value={sizes[r.name]?.flavorId ?? size?.flavorId ?? ""} onValueChange={(flavorId) => { onSize(r.name, { flavorId }); onChoice() }}>
+                  <SelectTrigger {...props} className="w-full"><SelectValue placeholder={list.length ? "The smallest that fits" : "No size is large enough"} /></SelectTrigger>
+                  <SelectContent>{list.map((f) => <SelectItem key={f.externalId} value={f.externalId!}>{flavorLabel(f)}</SelectItem>)}</SelectContent>
+                </Select>
+              )}
+            </Field>
+            <Field id={`app-roles.${r.name}.diskGiB`} label={`Disk of ${r.name} (GiB)`} help={`At least ${least} GiB.`} problem={problem(`roles.${r.name}.diskGiB`)}>
+              {(props) => <Input {...props} type="number" min={least} value={sizes[r.name]?.diskGiB ?? least} onChange={(e) => onSize(r.name, { diskGiB: e.target.value })} />}
+            </Field>
+          </fieldset>
+        )
+      })}
+      {!vpn && <Field id="app-keyName" label="SSH key" optional problem={problem("keyName")}
+        help="To log in to the server yourself. The app does not open SSH: add a security group that does.">
+        {(props) => (
+          <Select value={keyName || "none"} onValueChange={(v) => { onKey(v === "none" ? "" : v); onChoice() }}>
+            <SelectTrigger {...props} className="w-full"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="none">No SSH key</SelectItem>
+              {keys.map((k) => <SelectItem key={k} value={k}>{k}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        )}
+      </Field>}
+    </>
   )
 }
 

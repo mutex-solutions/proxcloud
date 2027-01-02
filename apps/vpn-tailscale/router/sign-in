@@ -1,0 +1,69 @@
+#!/bin/sh
+# sign-in OPERATION MODE [NODE]: prints the link at which somebody signs the router in, and nothing else.
+# OPERATION is a UUID, the same one for a request that is sent again. MODE is
+#   open           the link that is open, or a new one
+#   renew          a new link
+#   without-rule   a new link without tag:proxcloud, now and later
+#   other-account  leave the account in which the router is NODE, then a new link
+# Exit codes: 2 wrong arguments, 3 not possible in this state, 4 no link came, 5 another run is at work.
+set -eu
+umask 077
+# shellcheck source=/dev/null
+. /etc/proxcloud-app/env
+# shellcheck source=SCRIPTDIR/common
+. /opt/proxcloud-app/current/router/common
+
+operation=${1:-} mode=${2:-} node=${3:-}
+printf '%s' "$operation" | tr '\n' ' ' | grep -Eqx '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' || exit 2
+case "$mode" in
+    open|renew|without-rule) [ -z "$node" ] || exit 2;;
+    other-account) case "$node" in ''|*[!A-Za-z0-9]*) exit 2;; esac;;
+    *) exit 2;;
+esac
+
+exec 9>/run/proxcloud-vpn.lock
+flock -w 5 9 || exit 5
+settled 5 || exit 3
+
+last=$(cat "$data/sign-in" 2>/dev/null || :)
+again=false made=false
+case "$last" in
+    "$operation $mode") again=true;;
+    "$operation $mode made") again=true made=true;;
+    "$operation "*) exit 3;;
+esac
+note() {
+    printf '%s\n' "$*" > "$data/sign-in.new"
+    sync "$data/sign-in.new"
+    mv -fT "$data/sign-in.new" "$data/sign-in"
+    sync "$data"
+}
+
+if [ "$mode" = other-account ] && [ "$again" = false ]; then
+    [ "$state" = Running ] && [ "$(printf '%s' "$status" | jq -r .nodeId)" = "$node" ] || exit 3
+    # On disk before the router leaves, so that the same request never takes it out twice.
+    note "$operation $mode"
+    timeout -k 2 10 tailscale logout >/dev/null 2>&1 9>&- || :
+    n=0
+    look
+    while [ "$state" != NeedsLogin ] && [ "$n" -lt 5 ]; do
+        n=$((n + 1))
+        sleep 1
+        look
+    done
+fi
+# From here to "up" all comes from this one look. Somebody who has signed in stays in the account.
+[ "$state" = NeedsLogin ] || exit 3
+
+if [ "$mode" = open ] || [ "$made" = true ]; then
+    open=$(link)
+    if [ -n "$open" ]; then
+        printf '%s\n' "$open"
+        exit 0
+    fi
+fi
+if [ "$mode" = without-rule ]; then : > "$data/without-rule"; fi
+if is .hasNodeKey; then set -- --force-reauth; else set --; fi
+ask "$@" || exit 4
+note "$operation $mode made"
+printf '%s\n' "$new"

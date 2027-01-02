@@ -507,6 +507,65 @@ Before offering an app, set up the locations where customers will install it:
 
 Turning an offer off stops new orders. Queued installs continue, and customers can still change, repair, update or delete installed apps. Updates use the version shipped with the release and keep the existing servers. Ask customers to back up their servers first: an update does not take a snapshot or roll back on failure. If you restore an app server in Proxmox, have the customer choose **Repair** on their app page to reapply its settings. If a failed install says an operator has to look, find the VM named in the failed server's row and verify its identity before touching it. Decide whether to remove it in Proxmox, then delete the app from the project.
 
+## Mail server
+
+**Preview, off by default.** Finish upgrading all API replicas before enabling **Mail server** under **System → Apps**. Turning it off prevents new orders, not direct delivery by existing gateways. This app serves a customer's domain. It does not change the portal's own SMTP settings.
+
+### Prepare a location
+
+- Meet the [app prerequisites](#one-click-apps), including `debian-13`, the Proxmox firewall and a certificate authority for both names. Provide an active flavor with 2 vCPU and 4 GiB RAM. Each order needs **two** such servers, a 40 GiB disk for Mailu and a 20 GiB disk for Proxmox Mail Gateway, two private addresses on one managed network and two free, routed public IPv4 addresses. Both public addresses are allocated and billed at order time or the order fails without reserving either.
+- Use real public addresses. Apart from explicit peer rules and DNS, the servers cannot reach private destinations. Allow public DNS resolution (UDP and TCP 53, including DNSSEC) and HTTP/HTTPS downloads from the hosts listed in [the manifest](../apps/mail/app.yaml) and their download mirrors. The guests install software on demand. Without a subscription key the gateway uses the free Proxmox repository, which Proxmox does not recommend for production.
+- Allow inbound TCP 25 to the gateway and 80, 443, 465 and 993 to the mailbox server. Do not publish gateway ports 26 or 8006. On a Simple zone both servers must stay on the same node: plan capacity for both, and move both together.
+
+Ask the customer to check their existing MX first. If it points to the proposed gateway or webmail name, choose an unused name under **Advanced** rather than moving the live mail destination. The portal checks both servers before opening them, then publishes DNS, with MX last. For an external zone, have the customer copy the records in that order.
+
+### Decide on direct delivery
+
+Open **System → Apps → Outgoing mail**. The app requests direct delivery automatically. Incoming mail and webmail work while the request waits. Check the customer and domain, the gateway address against mail blocklists, and whether your upstream provider permits outbound TCP 25. At the provider that owns the address range, set the gateway address's PTR to the requested gateway name, not the webmail name. Check both directions with `dig -x ADDRESS +short` and `dig GATEWAY_NAME A +short`. The portal reports the reverse lookup but cannot write it.
+
+**Allow** opens new outbound TCP 25 connections from this gateway only. **Refuse** or **Take back** closes them; an established connection may finish. Leave a note suggesting a public authenticated STARTTLS relay on 587 or 2525. Check that the change has been applied: if the host is unavailable, the old rule may remain until the next successful retry. A replacement gateway needs a new decision. A relay closes the port without erasing the decision; **Show all** includes these apps. Ordinary servers can still send as before.
+
+Test delivery to an outside mailbox. If nothing arrives within ten minutes, check the queue and upstream filtering. Direct mail waits on the gateway for up to five days, with a delay warning after four hours. Selecting a relay routes **new** mail, not messages already in that queue.
+
+### Operate and recover
+
+Run these as root on the indicated guest. Queue and log entries may identify correspondents; keep them private.
+
+```sh
+# Gateway: queue, recent log, then retry after fixing the cause
+postqueue -p
+journalctl --since '15 minutes ago' -u pmg-smtp-filter.service
+journalctl --since '15 minutes ago' -t postfix/smtp -t postfix/smtpd
+postqueue -f
+
+# Mailbox server
+cd /mailu
+docker compose exec -T smtp postqueue -p
+docker compose logs --since 15m smtp imap antispam
+```
+
+When the mailbox server is down, the gateway queues mail for recipients verified within the last hour. For others it replies `450` so the sending server can retry. Back up the mailbox VM manually, including before an update. To recover, restore **only the mailbox VM** in Proxmox and select **Repair** on the app. Never restore an old gateway queue: it could redeliver mail. Repair reapplies gateway settings but cannot recover a lost queue. Mailu updates arrive as new app versions in portal releases; customers choose **Update**. There is no scheduled daily backup or automatic rollback.
+
+### Release held addresses
+
+Deleting the app ends billing. Stale DNS at another provider could still send mail to the next customer, so the portal holds both published addresses. Each counts against the project's public address quota while the project exists. **Held addresses** shows which record still points there. Remove stale records at their provider. Hourly checks must find no gateway, webmail or current MX destination pointing to the address for 24 uninterrupted hours. No answer resets that period. Use **Give free** only after independently verifying that no mail will reach the address, including through cached records.
+
+### Going back to an older portal
+
+An older portal may treat mail VMs as ordinary servers and release their addresses. **If the router cannot filter outbound traffic, delete the mail apps before downgrading.** Otherwise follow these steps in order:
+
+1. Let all mail installations finish or delete them. From `GET /admin/outbound-mail` record every `publicIp` and `mailboxIp`, including apps using a relay. Already held addresses remain allocated without a project; leave them alone.
+2. On the router before the public network, block outgoing TCP 25 from those addresses except gateways allowed to send directly (`ALLOWED` and `wanted`). For example, insert this rule before any accept rule in an existing nftables forward chain, replacing the example addresses with the mailbox addresses and unapproved gateway addresses. Keep it in effect across router restarts and note its handle.
+
+   ```sh
+   nft 'insert rule inet filter forward ip saddr { 192.0.2.10, 192.0.2.11 } tcp dport 25 drop comment "mail downgrade"'
+   nft -a list chain inet filter forward
+   ```
+
+3. Add **all** recorded addresses, including allowed gateways, to `exclude` on their public networks. This prevents reassignment even if the older portal releases them.
+4. Stop **every** replica of the current API before starting the older version. Do not run both versions together while a mail app exists.
+5. After upgrading again, run **Repair** on each mail app. Verify the firewall decisions, remove only the exclusions added for apps still running, then remove the temporary router rule by its handle. Keep unused addresses excluded until DNS is clear.
+
 ---
 
 ## Move a VM from another site
@@ -1334,6 +1393,9 @@ point (`proxmox.go` header):
   missing simple zone with DHCP, or without when its config says `"dhcp": false`; a zone that
   exists is never changed. Tenant Kubernetes clusters and load balancers need a network without
   DHCP.
+- An app with several servers also needs a network without DHCP. In a `simple` zone the portal places
+  them on one node so they can reach each other. If you migrate an app server in Proxmox, move all
+  servers of that app to the same node. The portal does not move the others for you.
 - A network in a `vlan` zone is a bare VLAN: Proxmox holds no gateway address there and does
   no DHCP and no SNAT. The subnet is written without a DHCP range and without SNAT, the network
   answers `dhcp: false` and `snat: false` (also one made before this rule, whatever its subnet
@@ -2975,6 +3037,8 @@ address is held back (`PublicIPRepo.release`, `reversedns.Service.Release`):
 - **The hold ends by itself.** The job `reverseNames` takes the name out of the zone, waits for the TTL that the record had,
   and looks whether the public DNS still shows the name. Only a clear answer without it gives the address back. A DNS server
   that is away or an unclear answer keeps the hold, and the job tries again.
+- **Mail can hold the same address.** If mail for an app still goes to it, the end of the name leaves the address held for the
+  mail, and the end of the mail's hold leaves it held for the name. It is free when both have ended.
 - **Removing the reverse zone does not end a hold early.** If the name was taken out of the zone before, the rest of its TTL is
   still waited. If not, the TTL counts from the first clear public answer without the name.
 - **A DNS server that is gone for good keeps its holds**, and its zone cannot be deleted without an answer from it. Restore the
@@ -3536,6 +3600,33 @@ Tenant `http` and `https` listeners use the first matching host/path rule, then 
 Closing the offer does not rewrite running configurations. Customers can keep existing rules, remove any individual rule without changing the remaining rules or their relative order, and remove cookie sessions. They cannot add, edit or reorder rules or add or change cookie sessions. Ordinary load balancer orders, reconciliation and certificate rotation are unaffected. Closing is not a kill switch or a barrier to a save already in flight.
 
 Before downgrading, close the offer and pause unrelated edits. Move traffic off the affected listeners or make their default pools safe before removing rules. Export nonsecret desired configuration for reference, then use the new version and fresh `expected` baselines to remove every HTTP rule and cookie session. Check all projects (resolve suspended rows under isolation) and verify convergence on both appliances of each pair and on each single. Drain the upgraded writers before starting the older version. Older writers may drop rules on a rewrite and expose the default pool; do not downgrade with policy still configured.
+
+## VPN apps (preview)
+
+Upgrade both API replicas before enabling an offer. In **System / Apps**, enable `vpn-tailscale` and `vpn-headscale` independently. Both default off on upgrade. Disabling an offer stops new installs; it does not stop, hide or delete installed VPNs. Check the location's readiness reason before advertising it. The [customer guide](../web/client/src/docs/content/guides/vpn.md) covers enrollment, permissions and client setup; the [nested drill](../test/e2e/vpn-drill.md) covers verification.
+
+- Both ways need compute, the `debian-13` image with QEMU guest agent, suitable flavor, storage and quota, the portal's data encryption key, and public download egress. Proxmox firewall must be readable and enforcing on the datacenter and nodes. The location must have the active tenant-pool isolation rules. A firewall check failure refuses a new install before creating a VM. If enforcement later degrades, stop affected VPNs until it is restored.
+- Use only in-pool IPv4 on supported SDN zones. EVPN targets need platform gateways in the attachment's zone; VLAN needs a site router that routes the selected networks and enforces project isolation. On Simple, only the attached network can be advertised; new routers are placed on the node with the most running members of that network, breaking ties by node name. With no running members, normal placement applies. Settings do not move an installed router. Customer-gateway VNets, cross-zone or peered targets, and out-of-pool ranges are not supported.
+- **Tailscale** uses one private VM, including on Simple DHCP with NAT. It needs outbound access for signed packages and Tailscale, but no public IPv4 pool, hosted zone or ACME authority. After enabling `vpn-tailscale`, check **Platform / Apps / VPN** in the project. A location needs at least one eligible private network before the form can open. The form checks the selected attachment and routes again. Project managers can install and sign in without `api_access`; revealing the installation log still requires it. The portal does not approve devices or routes in the customer's account.
+- **Headscale** also needs platform-managed private addressing, a routed public IPv4 pool, DNS-only A records and ACME. After enabling `vpn-headscale`, check **Platform / Apps / VPN** in the project. A location is ready when the site gets publicly trusted certificates ([Let's Encrypt is on](configuration.md#certificates-the-portal-gets)), the project may use a public IPv4 network with a gateway and usable addresses, the image is there, and one eligible private network has platform-assigned static addresses. Otherwise the page names what is missing. A test authority alone is not enough, because the server refuses its certificates, and customers cannot upload one for this app. Installing, changing settings and revealing the login or log require `api_access`. Before you offer it in production, run the drill's Headscale case on a lab for routing on the one VM and for each identity provider you will support. If it fails, leave this offer off; Tailscale does not depend on it. Supply a site zone for cloud names if wanted; external IdPs require a customer hostname. Allow TCP 443 and UDP 3478/41641 on the WAN path. The public proxy does not expose the raw API, gRPC or metrics. Certificate delivery verifies the new served leaf and chain; a failed pair leaves the last good pair in use. There is no Headscale stack update in this release.
+
+Headscale uses one Debian 13 VM (2 vCPU, 2 GiB RAM, 20 GiB disk). Allow downloads from Debian, Docker Hub and GitHub Container Registry as listed in the [manifest](../apps/vpn-headscale/app.yaml). Debian security updates run automatically. Headscale, Headplane, Dex, Caddy and the Tailscale router use pinned images; their fixes require a new app release. Keep `198.18.0.0/15` clear for the appliance bridges and `100.64.0.0/10` for the VPN. The router advertises the VM's public IPv4 address on UDP 41641 for direct connections. The VM restores private gateway routes before Docker starts and keeps them when `systemd-networkd` restarts. The public default route stays in place.
+
+Dex, which talks to the customer's identity provider, reaches only public addresses and the server's name servers. An nftables rule on the bridge drops everything else, such as private ranges, the selected networks, metadata addresses, other containers and the server itself. An identity provider with a private address therefore does not work. The app form refuses an OpenID Connect issuer when the project's DNS verification resolvers answer without a public IPv4 address for it. If no resolver answers, the form accepts it and the firewall still applies. The rules are loaded before Docker starts. If `/etc/resolv.conf` names other servers later, save the app's settings again so that the rules follow.
+
+The VPN databases and router identity stay under `/var/lib/proxcloud-vpn` across settings changes and reboots. Headscale refuses populated data without a matching version marker. Do not edit the marker or substitute old data. If the VM is lost, delete the app and reinstall it; users must rejoin and recreate policy. A settings change interrupts forwarding, including existing sessions. While this single VM is down, both the relay and access to the selected networks are unavailable. The public `/connect` page gives client instructions, not credentials.
+
+The guest checks the age of its 90-day dashboard API key daily and rotates it when it is at least 30 days old. Missed checks run after boot, even if the previous key expired. A failed rotation retries locally without a portal job. If certificate delivery remains behind, check that the VM is running and that the certificate source has a valid chain for the VPN hostname. The last good certificate stays in service only until it expires; delivery retries automatically.
+
+The app uses ordinary VM, disk and address rows for quota, teardown and billing. There is no app fee. Only Headscale allocates a public IPv4 address and bills its public interface traffic, including relay traffic, once through the existing meter. Project traffic is forwarded with the VPN VM's private source address and still meets target security-group rules.
+
+Delete from the app, project or organization; do not delete appliance resources directly in Proxmox. If managed DNS prevents cleanup, restore DNS access and retry. The associated address is held until the name is released. External device records, account credentials and IdP registrations must be cleaned up separately. Preview appliances have no supported backup, restore or automatic replacement; lose the Headscale guest and you lose its devices and policy.
+
+### Downgrade with VPNs installed
+
+Stop all new-version API writers before starting the previous release on the same database. Do not roll back the schema, drain VPNs or delete their VMs as a prerequisite. The appliances keep running as ordinary servers. The old API does not enforce the app's VM and target-network guards, serve VPN routes or deliver new appliance certificates. Leave the appliance configuration alone, keep tenant SDN firewall enforcement on, and finish the rollback window before the current certificate expires. Do not run mixed-version writers while VPNs are enabled.
+
+Removing a selected network while down-level ends reach to that network. After upgrading again, check that the VPN reconciles the surviving **network IDs**, not a reused range, and that the removed target is not reachable. This protection relies on enforced isolation of the configured tenant pool; it is not a promise for out-of-pool routes or an unenforced firewall.
 
 ## Managed Kubernetes and databases (Kamaji and DBaaS providers)
 

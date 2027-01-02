@@ -978,6 +978,44 @@ func (e *Engine) Items(ctx context.Context, projectID, owner string) ([]Item, er
 	return items, err
 }
 
+// ForeignRecordsAt reports whether a portal zone has any record at name that
+// the named owner did not write. An equal value alone is not proof of ownership.
+func (e *Engine) ForeignRecordsAt(ctx context.Context, projectID, owner, name string) (bool, error) {
+	name, err := cleanName(name)
+	if err != nil {
+		return false, err
+	}
+	places, err := e.Places(ctx, projectID)
+	if err != nil {
+		return false, err
+	}
+	p := placeOf(places, projectID, name)
+	if p.Name == "" {
+		return false, nil
+	}
+	a, err := e.open(ctx, p, projectID, true)
+	if err != nil {
+		return false, err
+	}
+	if a.err != nil {
+		return false, a.err
+	}
+	for _, set := range a.live {
+		if !strings.EqualFold(set.Name, name+".") {
+			continue
+		}
+		for _, r := range set.Records {
+			value := powerdns.Canonical(set.Type, r.Content)
+			if r.Disabled || owner == "" || !slices.ContainsFunc(a.rows, func(n *Name) bool {
+				return n.ProjectID == projectID && n.Owner == owner && n.FQDN == name && n.Type == set.Type && n.wrote(value)
+			}) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 // Check answers what Ensure would, and writes nothing.
 func (e *Engine) Check(ctx context.Context, projectID, owner string, wants []Want) ([]Item, error) {
 	return e.settle(ctx, projectID, owner, wants, true)

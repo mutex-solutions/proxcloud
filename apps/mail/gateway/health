@@ -1,0 +1,49 @@
+#!/bin/bash
+# The guest agent starts both scripts with /bin/sh.
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
+set -euo pipefail
+. /etc/proxcloud-app/env
+
+# is-active succeeds if *any* named unit is active. Check all five states.
+states=$(timeout 2 systemctl is-active unbound.service postfix.service pmg-smtp-filter.service clamav-daemon.service proxcloud-mail-gateway.service)
+[ "$states" = $'active\nactive\nactive\nactive\nactive' ]
+timeout 2 clamdscan --ping 1 >/dev/null
+grep -q '^loadplugin Mail::SpamAssassin::Plugin::SPF$' /etc/mail/spamassassin/init.pre
+
+# Mail DNS isn't published yet. Ask the mailbox directly for the known local
+# recipient and use a different domain to exercise the gateway's relay policy.
+exec timeout 14 python3 - "$FORM_MXHOST" "$FORM_DOMAIN" "$ROLE_GATEWAY_PRIVATE_IP" "$ROLE_GATEWAY_PUBLIC_IP" "$ROLE_MAILBOX_PRIVATE_IP" <<'PY'
+import pathlib
+import smtplib
+import ssl
+import sys
+
+host, domain, gateway, public, mailbox = sys.argv[1:]
+with smtplib.SMTP(mailbox, 25, local_hostname=host, timeout=3) as smtp:
+    # mail() does not greet by itself, and the mailbox server wants a greeting.
+    smtp.ehlo_or_helo_if_needed()
+    if smtp.mail('')[0] != 250 or smtp.rcpt('postmaster@' + domain)[0] != 250:
+        sys.exit('The mailbox server did not accept postmaster.')
+
+with smtplib.SMTP(local_hostname=host, source_address=(public, 0), timeout=10) as smtp:
+    code, greeting = smtp.connect(gateway, 25)
+    # Connecting separately to check the greeting leaves the TLS server name unset.
+    smtp._host = host
+    if code != 220 or greeting.split(maxsplit=1)[:1] != [host.encode()]:
+        sys.exit('The mail gateway greeting does not match its host name.')
+    # Authenticate by the delivered leaf, not by the private IP or system CAs.
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    tls.check_hostname = False
+    tls.verify_mode = ssl.CERT_NONE
+    smtp.starttls(context=tls)
+    pem = pathlib.Path('/etc/proxcloud-app/tls/fullchain.pem').read_text()
+    leaf = pem.split('-----END CERTIFICATE-----', 1)[0] + '-----END CERTIFICATE-----'
+    if smtp.sock.getpeercert(binary_form=True) != ssl.PEM_cert_to_DER_cert(leaf):
+        sys.exit('The mail gateway is not serving the delivered certificate.')
+    smtp.ehlo()
+    if smtp.mail('')[0] != 250:
+        sys.exit('The mail gateway did not accept the SMTP probe sender.')
+    code, reply = smtp.rcpt('recipient@relay-probe.invalid')
+    if code not in (454, 554) or b'relay access denied' not in reply.lower():
+        sys.exit('The mail gateway did not refuse external relay.')
+PY

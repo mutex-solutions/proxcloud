@@ -4,6 +4,8 @@ An app is ready-made software on a server of your own. You fill in one form and 
 
 Find them under **Platform → Apps**. The entry shows when your operator offers an app, and stays for as long as your project has one. If it is missing, ask your operator.
 
+See [Mail server](/docs/guides/mail) for setting up mailboxes or moving an existing mail domain.
+
 ## Install an app
 
 ![The form to install an app, with what will be made and its price](/docs-img/app-install.png)

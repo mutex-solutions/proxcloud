@@ -1,0 +1,117 @@
+#!/usr/bin/python3
+"""The access rules of the VPN and the routes of its router. The rules belong to the administrator: what is not as it was
+written here is left alone."""
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import time
+from contextlib import closing
+from ipaddress import IPv4Network
+from pathlib import Path
+
+root = Path(os.environ.get("VPN_DIR", "/var/lib/proxcloud-vpn"))
+seeded = root / "policy.json"  # the rules written here, by any run that may have got as far as Headscale
+
+
+def require(ok):
+    if not ok:
+        raise SystemExit(1)
+
+
+def run(*args, **more):
+    return subprocess.check_output(args, stderr=subprocess.DEVNULL, timeout=10, text=True, **more)
+
+
+def compose(service, *args, **more):
+    return run("docker", "compose", "exec", "-T", service, *args, **more)
+
+
+def headscale(*args, **more):
+    return compose("headscale", "/ko-app/headscale", *args, **more)
+
+
+def networks(nets):
+    require(len(nets) <= 64 and all(str(IPv4Network(n)) == n for n in nets))
+    return sorted(nets)
+
+
+def rules(nets):
+    # An empty list lets nobody in; without one Headscale lets everybody reach everything.
+    acls = [{"action": "accept", "src": ["autogroup:member"], "dst": [net + ":*" for net in nets]}] if nets else []
+    return {"tagOwners": {"tag:router": []}, "acls": acls}
+
+
+def stored():
+    """The rules in effect, None before the first. The command says "not found" in the words of any other error."""
+    with closing(sqlite3.connect(f"file:{root}/headscale/db.sqlite?mode=ro", uri=True, timeout=10)) as db:
+        row = db.execute("SELECT data FROM policies ORDER BY id DESC LIMIT 1").fetchone()
+    return row and row[0]
+
+
+def ours(text, known):
+    try:
+        return json.loads(text) in known
+    except ValueError:  # comments: written by hand
+        return False
+
+
+def record(known):
+    new = seeded.with_suffix(".new")
+    new.write_text(json.dumps(known))
+    new.replace(seeded)
+
+
+def seed():
+    want, now = rules(networks(os.environ["FORM_NETWORKS"].split())), stored()
+    known = json.loads(seeded.read_text()) if seeded.exists() else []
+    if now is not None and not ours(now, known):
+        return
+    record([*known, want])
+    headscale("policy", "set", "--file", "/dev/stdin", input=json.dumps(want))
+    require(ours(stored(), [want]))
+    record([want])
+
+
+def approve():
+    nets = networks(os.environ["FORM_NETWORKS"].split())
+    me = json.loads(compose("router", "tailscale", "status", "--json", "--peers=false"))["Self"]["PublicKey"]
+
+    def router():
+        found = [n for n in json.loads(headscale("nodes", "list", "--output", "json")) if n["node_key"] == me]
+        require(len(found) == 1 and found[0].get("tags") == ["tag:router"])
+        return found[0]
+
+    headscale("nodes", "approve-routes", "--identifier", str(router()["id"]), "--routes", ",".join(nets))
+    for _ in range(30):
+        node = router()
+        if sorted(node.get("approved_routes") or []) == nets == sorted(node.get("subnet_routes") or []):
+            return
+        time.sleep(1)
+    require(False)
+
+
+def status():
+    """Says of each network whether the filter the router received lets anybody in. Without a signed-in device there is
+    nobody to let in, and only rules nobody changed are known to do so. The networks are those the router was set up with:
+    the environment has none after the delivery of a certificate."""
+    nets = networks(json.loads((root / "config/router/routes.json").read_text())[3])
+    accepted = [IPv4Network(d["Net"]) for m in json.loads(compose("router", "tailscale", "debug", "netmap"))["PacketFilter"] or []
+                if m.get("Srcs") for d in m.get("Dsts") or [] if ":" not in d["Net"]]
+    missing, state = [n for n in nets if not any(IPv4Network(n).overlaps(a) for a in accepted)], "no_rule"
+    if missing:
+        now = time.time()
+        devices = [n for n in json.loads(headscale("nodes", "list", "--output", "json")) or [] if not n.get("tags")
+                   and not 0 < (n.get("expiry") or {}).get("seconds", 0) <= now]
+        if not devices:
+            state = "ready" if ours(stored(), [rules(nets)]) else "unknown"
+    print(json.dumps([{"cidr": n, "state": state if n in missing else "ready"} for n in nets]))
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        {"seed": seed, "approve": approve, "status": status}[sys.argv[1]]()
+    except Exception:
+        sys.exit(1)

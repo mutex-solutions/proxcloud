@@ -1,0 +1,53 @@
+schema: 1
+name: vpn-tailscale
+version: 1.0.0
+title: VPN through Tailscale
+summary: Reach your private networks from anywhere through your own account at Tailscale. Needs no public address.
+stability: preview
+needs: [vpn-networks]
+licences:
+  - {name: tailscale, licence: BSD-3-Clause, url: https://github.com/tailscale/tailscale/blob/main/LICENSE}
+  - {name: nftables, licence: GPL-2.0, url: https://www.netfilter.org/projects/nftables/}
+  - {name: iptables, licence: GPL-2.0-or-later, url: https://www.netfilter.org/projects/iptables/}
+  - {name: jq, licence: MIT, url: https://jqlang.org/}
+  - {name: unattended-upgrades, licence: GPL-2.0-or-later, url: https://packages.debian.org/trixie/unattended-upgrades}
+downloads: [deb.debian.org, security.debian.org, pkgs.tailscale.com, login.tailscale.com, controlplane.tailscale.com, api.tailscale.com]
+form:
+  - {key: networks, type: networks, label: Networks people can reach, required: true}
+  - key: join
+    type: choice
+    label: How the router joins your account
+    help: With signIn, you open a sign-in link after the install and paste nothing here. With key, the router joins with a key from your account. An account that has network flow logs turned on does not work with this router, because the router sends no logs to Tailscale.
+    options: [signIn, key]
+    default: signIn
+    fixed: true
+  - key: key
+    type: secret
+    label: Auth key
+    help: >-
+      Create a non-reusable auth key at Tailscale. It can add this one machine and nothing else. If your account approves devices by hand, make the key pre-approved.
+      An OAuth client secret with the Auth Keys write scope, limited to tag:proxcloud, also works. It can add more machines with that tag until you revoke it at Tailscale.
+      An API access token is refused. If the field is empty or the key is not accepted, sign in after the install.
+    pattern: ^tskey-(auth|client)-[A-Za-z0-9-]+$
+    for: [router]
+    once: true
+    showIf: {key: join, equals: key}
+  - key: prepared
+    type: boolean
+    label: My account already approves these networks for tag:proxcloud
+    help: >-
+      Choose this only if the rule for tag:proxcloud is in your access controls at Tailscale before the router joins. A rule added later does not approve networks that are already waiting.
+      With an auth key, also give the key this tag when you create it.
+    default: false
+    fixed: true
+roles:
+  - name: router
+    image: debian-13
+    size: {vcpu: 1, memoryMiB: 1024, diskGiB: 10}
+    timeoutMinutes: 20
+finish:
+  notes:
+    - Only the router's server and disk are charged here. Tailscale may charge for your account there.
+    - Installed does not mean joined. Sign in at Tailscale if the router has not joined yet, then approve its networks there unless your account does so by itself.
+    - People install the Tailscale client and sign in to the same account. On Linux they also need "tailscale set --accept-routes".
+    - The machine, its keys and OAuth clients at Tailscale stay there when you delete this app. Remove them in your account.

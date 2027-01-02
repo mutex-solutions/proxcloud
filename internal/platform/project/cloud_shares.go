@@ -18,6 +18,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/providers"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/truenas"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
@@ -158,19 +159,7 @@ func (p PublicIP) onExport(sharedPools map[string]bool) bool {
 
 // networkCIDRs lists every subnet of a NETWORK row.
 func networkCIDRs(cr *cloud.CloudResource) []string {
-	net, _ := cr.Data["network"].(map[string]any)
-	var out []string
-	if c, _ := net["cidr"].(string); c != "" {
-		out = append(out, c)
-	}
-	if subs, ok := net["subnets"].([]any); ok {
-		for _, v := range subs {
-			if c, _ := v.(string); c != "" {
-				out = append(out, c)
-			}
-		}
-	}
-	return out
+	return pve.NetworkCIDRs(cr)
 }
 
 // shareAccessLockMaxFor bounds a crashed holder. The longest holder is a share create (SMB user + a permission job).

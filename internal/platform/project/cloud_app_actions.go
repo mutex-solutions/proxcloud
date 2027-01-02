@@ -2,6 +2,7 @@ package project
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -91,7 +92,7 @@ func (h *Handler) pveAppAction(ctx context.Context, u *user.User, p *Project, cr
 		}
 	case "UPDATE":
 		reason = "update"
-		o.bundle = h.appCatalog[a.App]
+		o.bundle = h.appShipped(a.App)
 		if o.bundle == nil || input.Version != o.bundle.Manifest.Version || !apps.Newer(input.Version, a.Version) {
 			return nil, appConflict("Choose the newer app version in this release.")
 		}
@@ -104,20 +105,37 @@ func (h *Handler) pveAppAction(ctx context.Context, u *user.User, p *Project, cr
 	default:
 		return nil, httpx.BadRequest("Unknown app action.")
 	}
-	// Capture the working inputs before appChangeValues replaces the sealed blobs.
-	// A retry or a correction to a pending change must not replace them again.
-	if a.Status == "RUNNING" {
-		last := &appApplied{}
-		last.Links, _, _ = current.Manifest.Finish(a.facts(nil))
-		if appUsesCertificates(current) {
-			last.Bundle, last.Values = in.Bundle, a.Values
-			last.KeyID, last.Form, last.Generated = in.KeyID, in.Form, in.Generated
-		}
-		in.Applied = last
-	}
+	in.captureApplied(a, current)
 	fields, err := h.appChangeValues(ctx, a, in, o, &current.Manifest, action, input)
 	if err != nil {
 		return nil, err
+	}
+	if apps.VPN(a.App) {
+		w := appWork{Handler: h, app: a, in: *in}
+		if in.Run.JobID == "" && w.vpnGone(ctx) {
+			a.Status, a.Message = "FAILED", vpnGone
+			if err := h.appSave(ctx, row, a); err != nil {
+				return nil, err
+			}
+			return nil, appConflict(vpnGone)
+		}
+		var unlock func()
+		ctx, unlock, err = h.lockSDN(ctx, ctx, SDNRequestWait)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+		es, err := h.esSvc.Get(ctx, row.ServiceID)
+		if err != nil {
+			return nil, errVPNInventory
+		}
+		checked, err := h.appRunCheck(ctx, appHookCheck{Project: p, Service: es, Manifest: &o.bundle.Manifest, Bridge: a.NetworkID, Values: o.app.Values})
+		if err != nil {
+			return nil, err
+		}
+		if len(checked.Problems) != 0 {
+			return nil, httpx.NewError(409, 409, "Check the VPN networks.").WithDetails(map[string]any{"problems": checked.Problems})
+		}
 	}
 	// Keep live DNS checks outside the database transaction. Recheck the
 	// project under its write lock before committing the entire new order.
@@ -180,6 +198,21 @@ func (h *Handler) pveAppAction(ctx context.Context, u *user.User, p *Project, cr
 	return row, err
 }
 
+// Capture the working inputs before a change can replace the sealed blobs.
+// A retry or a correction to a pending change must not replace them again.
+func (in *appInstance) captureApplied(a *appRow, current *apps.Bundle) {
+	if a.Status != "RUNNING" {
+		return
+	}
+	last := &appApplied{}
+	last.Links, _, _ = current.Manifest.Finish(a.facts(nil))
+	if appUsesCertificates(current) {
+		last.Bundle, last.Values = in.Bundle, a.Values
+		last.KeyID, last.Form, last.Generated = in.KeyID, in.Form, in.Generated
+	}
+	in.Applied = last
+}
+
 // Scripts run in manifest order. Keep each server with its role even if the
 // new bundle changes that order. An update cannot add or remove servers.
 func (o *appOrder) updateRoles() error {
@@ -216,7 +249,7 @@ func (h *Handler) appChangeValues(ctx context.Context, old *appRow, in *appInsta
 		// including a new required secret or a field fixed from then on.
 		if action == "UPDATE" && !slices.ContainsFunc(current.Form, func(prev apps.Field) bool { return prev.Key == f.Key }) {
 			m.Form[i].Fixed = false
-		} else if old.Installed && f.Once {
+		} else if old.Installed && f.Once || action == "RETRY" && vpnOnceOptional(old, in, f) {
 			m.Form[i].Required = false
 		}
 		// CheckForm protects a fixed secret with a saved value. An optional
@@ -236,6 +269,13 @@ func (h *Handler) appChangeValues(ctx context.Context, old *appRow, in *appInsta
 	a.Values, o.form, problems = m.CheckForm(values, form)
 	o.Problems = append(o.Problems, problems...)
 	o.Problems = append(o.Problems, m.CheckChange(old.Values, a.Values)...)
+	if len(o.Problems) == 0 && slices.Contains(m.Needs, "mail") {
+		o.Problems = append(o.Problems, mailFormProblems(a.Values)...)
+	}
+	// Only a new issuer: a provider that moved must not keep anybody from taking a person off the list.
+	if strAny(a.Values["issuer"]) != strAny(old.Values["issuer"]) && h.vpnIssuerUnreachable(ctx, in.ProjectID, m.Name, a.Values) {
+		o.problem("issuer", vpnIssuerAway)
+	}
 	host := strAny(a.Values[m.CloudNameField()])
 	if a.CloudName != "" && host != a.CloudName || old.CloudName != "" && a.CloudName == "" && (host == "" || host == old.CloudName) {
 		o.problem("cloudName", "Turn off the cloud name and enter a host name of your own.")
@@ -263,7 +303,7 @@ func (h *Handler) appChangeValues(ctx context.Context, old *appRow, in *appInsta
 	in.OnceGone = slices.DeleteFunc(in.OnceGone, func(key string) bool { return o.form[key] != "" })
 	var fields []string
 	for _, f := range m.Form {
-		if a.Values[f.Key] != old.Values[f.Key] || o.form[f.Key] != form[f.Key] {
+		if !reflect.DeepEqual(a.Values[f.Key], old.Values[f.Key]) || o.form[f.Key] != form[f.Key] {
 			fields = append(fields, f.Key)
 		}
 	}

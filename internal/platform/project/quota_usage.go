@@ -72,12 +72,12 @@ type quotaAddress struct {
 	IP        string `json:"ip"`
 	NetworkID string `json:"networkId"`
 	// Kind: "server" (a server's public NIC), "loadBalancer" (a balancer's own address), "service" (a Service of a
-	// Kubernetes cluster), "kept" (an address a cluster keeps after its Service went), "releasing" (a Service's
-	// address on its way back to the pool: it counts until the appliances have let go of it).
+	// Kubernetes cluster), "app" (an app's, until its server is built), "kept" (an address a cluster keeps after its
+	// Service went), "releasing" (a Service's address on its way back to the pool), "held" (a mail address held for DNS).
 	Kind string `json:"kind"`
-	// Name: the server's or the balancer's name, a Service's namespace/name.
+	// Name: the server's, the balancer's or the app's name, a Service's namespace/name.
 	Name string `json:"name,omitempty"`
-	// ResourceID: the server's or the balancer's id in this project's lists.
+	// ResourceID: the server's or the balancer's id in this project's lists, the id of the app's row.
 	ResourceID  string     `json:"resourceId,omitempty"`
 	Cluster     string     `json:"cluster,omitempty"` // of a Service's, a kept or a releasing address: the cluster's id
 	ClusterName string     `json:"clusterName,omitempty"`
@@ -93,6 +93,7 @@ func quotaAddresses(rows []cloud.CloudResource, svcID string, allocs []PublicIP)
 	}
 	var lbs []balancer
 	servers, clusters := map[string]string{}, map[string]string{}
+	apps := map[string]quotaAddress{} // by the owner of an address that waits for its server
 	for i := range rows {
 		cr := &rows[i]
 		switch {
@@ -107,12 +108,23 @@ func quotaAddresses(rows []cloud.CloudResource, svcID string, allocs []PublicIP)
 		case cr.Type == cloud.TypeServer:
 			srv, _ := cr.Data["server"].(map[string]any)
 			servers[cr.ExternalID] = strAny(srv["name"])
+		case cr.Type == cloud.TypeApp:
+			if a, err := appOfRow(cr); err == nil {
+				for _, role := range a.Roles {
+					apps[appAddressOwner(a.ID, role.Name)] = quotaAddress{Name: a.Name, ResourceID: cr.ID}
+				}
+			}
 		}
 	}
 	out := make([]quotaAddress, 0, len(allocs))
 	for _, a := range allocs {
 		q := quotaAddress{IP: a.IP, NetworkID: a.NetworkID, Kind: "server", Name: servers[a.ServerID], ResourceID: a.ServerID, Since: a.CreatedAt}
-		if i := slices.IndexFunc(lbs, func(b balancer) bool { return b.lb.owns(a.ServerID) }); i >= 0 {
+		if a.OwnedByMailHold() {
+			q.Kind, q.Name, q.ResourceID = "held", "", ""
+		} else if a.OwnedByApp() {
+			app := apps[a.ServerID]
+			q.Kind, q.Name, q.ResourceID = "app", app.Name, app.ResourceID
+		} else if i := slices.IndexFunc(lbs, func(b balancer) bool { return b.lb.owns(a.ServerID) }); i >= 0 {
 			lb := lbs[i].lb
 			q.Kind, q.Name, q.ResourceID = "loadBalancer", lb.Name, lbs[i].ext
 			if c := lb.Cluster; c != nil {
@@ -153,6 +165,17 @@ func (h *Handler) pveNetworkQuota(ctx context.Context, projectID, svcID string, 
 		var err error
 		if allocs, err = h.publicIPs.PublicForProject(ctx, svcID, projectID); err != nil {
 			return nil, err
+		}
+	}
+	if h.mailAddresses != nil {
+		var holds []mailAddress
+		if err := h.mailAddresses.Find(ctx, heldMailOfProject(svcID, projectID), &holds); err != nil {
+			return nil, err
+		}
+		// Turnover can commit between these reads; report the hold only once.
+		for _, a := range holds {
+			allocs = slices.DeleteFunc(allocs, a.matches)
+			allocs = append(allocs, PublicIP{IP: a.IP, NetworkID: a.NetworkID, NIC: mailHoldNIC, CreatedAt: a.HeldSince})
 		}
 	}
 	return &networkQuota{

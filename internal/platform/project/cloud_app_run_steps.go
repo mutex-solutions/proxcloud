@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/apps"
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
@@ -22,7 +23,7 @@ func (w *appWork) server(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if r.UUID != "" {
+	if r.UUID != "" || w.app.Installed && apps.VPN(w.app.App) {
 		if archived || !r.matchesServer(row, w.proj.ID, w.es.ID) {
 			return pve.ErrOtherVM
 		}
@@ -88,7 +89,21 @@ func (w *appWork) replaceServer(ctx context.Context, old *cloud.CloudResource, a
 	}
 	a := *w.app
 	a.Roles = []appRole{w.app.Roles[w.in.Run.Role]}
-	plans, release, err := w.appPlanServers(ctx, w.in.actor(), w.proj, w.es, &a, &w.b.Manifest, "")
+	place := ctx
+	var checked appHookChecked
+	if apps.VPN(w.app.App) { // its networks can have changed since the order, and with them the node
+		checked, err = w.appRunCheck(ctx, appHookCheck{Project: w.proj, Service: w.es, Manifest: &w.b.Manifest, Bridge: w.app.NetworkID, Values: w.app.Values})
+		if err != nil {
+			return err
+		}
+		if len(checked.Problems) != 0 {
+			return w.end(ctx, "The networks of this VPN have changed. Delete it and install it again.")
+		}
+		if checked.Node != "" {
+			place = withServerNode(ctx, checked.Node)
+		}
+	}
+	plans, release, err := w.appPlanServers(place, w.in.actor(), w.proj, w.es, &a, &w.b.Manifest, "")
 	if err != nil {
 		return err
 	}
@@ -97,7 +112,17 @@ func (w *appWork) replaceServer(ctx context.Context, old *cloud.CloudResource, a
 	if plan.Seed != nil {
 		plan.Seed.SSHKeys = w.in.SSHKey
 	}
-	err = w.jobs.Checkpoint(ctx, w.job, func(tc context.Context) error {
+	work := ctx
+	if apps.VPN(a.App) {
+		var unlock func()
+		work, unlock, err = w.vpnLockPlan(ctx, w.proj, w.es, &a, &w.b.Manifest, checked, plans, SDNRequestWait)
+		if err != nil {
+			release()
+			return err
+		}
+		defer unlock()
+	}
+	err = w.jobs.Checkpoint(work, w.job, func(tc context.Context) error {
 		return w.save(tc, func(tc context.Context) error {
 			live, err := w.svc.repo.findForUpdate(tc, w.proj.ID)
 			if err != nil {
@@ -133,7 +158,10 @@ func (w *appWork) replaceServer(ctx context.Context, old *cloud.CloudResource, a
 // Each guest command and VM write uses the identity captured from the create,
 // never one learned later from the pool. This also fences other portal actions.
 func (w *appWork) vm(ctx context.Context, fn func(context.Context, pve.AppGuest) error) error {
-	r := w.app.Roles[w.in.Run.Role]
+	return w.roleVM(ctx, w.app.Roles[w.in.Run.Role], fn)
+}
+
+func (w *appWork) roleVM(ctx context.Context, r appRole, fn func(context.Context, pve.AppGuest) error) error {
 	row, err := w.cloud.FindByID(ctx, r.ServerRowID)
 	if err != nil {
 		return err
@@ -158,17 +186,115 @@ func (w *appWork) firewall(ctx context.Context) error {
 }
 
 func (w *appWork) rules(ctx context.Context) error {
-	if err := w.firewall(ctx); err != nil {
+	opening := w.in.Run.Phase == "open"
+	// On an update, keep the old public ingress until the new version passes health.
+	refresh := !opening && w.app.Installed && !slices.Contains(w.b.Manifest.Needs, "mail")
+	if err := w.writeRules(ctx, opening || w.in.Opened, refresh); err != nil {
 		return err
 	}
-	network := w.es.PVENetworkConfig()
-	deny, err := w.ps.AppDeny(ctx, network.BlockedCIDRs, network.CIDRPool)
+	if opening {
+		w.in.Opened = true
+		w.phase("dns", 0)
+	} else {
+		w.phase("boot", 0)
+	}
+	return w.saved(ctx, 0)
+}
+
+// appWriteRules reuses the runner's rule writer outside a job. The caller holds
+// appLock and supplies the opening from the last successful checkpoint.
+func (h *Handler) appWriteRules(ctx context.Context, a *appRow, in *appInstance, open bool) error {
+	b, err := h.appBundle(ctx, in)
 	if err != nil {
 		return err
 	}
-	run, manifest := &w.in.Run, &w.b.Manifest
-	role := manifest.Roles[run.Role]
-	open := run.Phase == "open"
+	w := appWork{Handler: h, app: a, in: *in, b: b, proj: &Project{ID: in.ProjectID}}
+	if err := w.provider(ctx); err != nil {
+		return err
+	}
+	return w.writeRules(ctx, open, false)
+}
+
+// A run needs every role, but a grant depends only on its own server.
+type appRuleWriteError struct {
+	error
+	written []string
+}
+
+func (e *appRuleWriteError) Unwrap() error { return e.error }
+
+func (w *appWork) appDeny(ctx context.Context) ([]string, error) {
+	network := w.es.PVENetworkConfig()
+	blocked := network.BlockedCIDRs
+	if w.in.Run.VPN != nil {
+		if err := w.ps.CheckIsolation(ctx, network.CIDRPool, blocked, network.SandboxCIDRs, w.es.PVESandboxEndpoints()...); err != nil {
+			return nil, errAppFirewall
+		}
+		blocked = slices.Concat(blocked, network.SandboxCIDRs)
+	} else if err := w.firewall(ctx); err != nil {
+		return nil, err
+	}
+	return w.ps.AppDeny(ctx, blocked, network.CIDRPool)
+}
+
+func (w *appWork) writeRules(ctx context.Context, open, refresh bool) error {
+	if w.app.Status == "DELETING" || len(w.app.Roles) != len(w.b.Manifest.Roles) {
+		return cloud.ErrRowGone
+	}
+	snapshot := w.in.Run.VPN
+	network := w.es.PVENetworkConfig()
+	var err error
+	// Resolve every hook before the first write. An unreadable decision must
+	// neither grant access nor remove an existing rule.
+	wants := make([][]pve.FirewallRule, len(w.app.Roles))
+	for i, role := range w.b.Manifest.Roles {
+		if role.Name != w.app.Roles[i].Name {
+			return pve.ErrOtherVM
+		}
+		wants[i], err = w.roleRules(ctx, role, network.CIDRPool, open && !refresh)
+		if err != nil {
+			return err
+		}
+	}
+	if snapshot == nil && w.in.Run.VPN != nil {
+		if err := w.checkpoint(ctx); err != nil {
+			return err
+		}
+	}
+	deny, err := w.appDeny(ctx)
+	if err != nil {
+		return err
+	}
+	write := w.ps.SetAppRules
+	if refresh {
+		write = w.ps.RefreshAppRules
+	}
+	var errs []error
+	var written []string
+	for i, role := range w.app.Roles {
+		if err := w.roleVM(ctx, role, func(ctx context.Context, guest pve.AppGuest) error {
+			if w.in.Run.VPN != nil {
+				f, err := w.vpnFirewall(ctx)
+				if err != nil {
+					return err
+				}
+				return w.ps.SetAppVPNRules(ctx, guest, deny, wants[i], f, w.in.Run.Phase == "open", refresh)
+			}
+			return write(ctx, guest, deny, wants[i])
+		}); err != nil {
+			errs = append(errs, err)
+		} else {
+			written = append(written, role.Name)
+		}
+	}
+	if len(errs) != 0 {
+		return &appRuleWriteError{errors.Join(errs...), written}
+	}
+	return nil
+}
+
+func (w *appWork) roleRules(ctx context.Context, role apps.Role, pool string, open bool) ([]pve.FirewallRule, error) {
+	manifest := &w.b.Manifest
 	peers := w.app.facts(nil).Roles
 	var want []pve.FirewallRule
 	for _, allow := range role.Allow {
@@ -179,14 +305,14 @@ func (w *appWork) rules(ctx context.Context) error {
 				continue
 			}
 		case "project":
-			if !open || network.CIDRPool == "" {
+			if !open || pool == "" {
 				continue
 			}
-			source = network.CIDRPool
+			source = pool
 		default:
 			source = peers[allow.From].PrivateIP
 			if source == "" {
-				return pve.ErrOtherVM
+				return nil, pve.ErrOtherVM
 			}
 		}
 		want = append(want, pve.AppRule("in", allow.Protocol, strconv.Itoa(allow.Port), source))
@@ -196,24 +322,20 @@ func (w *appWork) rules(ctx context.Context) error {
 			if allow.From == role.Name {
 				dest := peers[to.Name].PrivateIP
 				if dest == "" {
-					return pve.ErrOtherVM
+					return nil, pve.ErrOtherVM
 				}
 				want = append(want, pve.AppRule("out", allow.Protocol, strconv.Itoa(allow.Port), dest))
 			}
 		}
 	}
-	if err := w.vm(ctx, func(ctx context.Context, guest pve.AppGuest) error {
-		if !open && w.app.Installed {
-			return w.ps.RefreshAppRules(ctx, guest, deny, want)
+	if rules := w.appHookOf(manifest).Rules; rules != nil {
+		more, err := rules(ctx, w.app, &w.in, role.Name)
+		if err != nil {
+			return nil, err
 		}
-		return w.ps.SetAppRules(ctx, guest, deny, want)
-	}); err != nil {
-		return err
+		want = append(want, more...)
 	}
-	if open {
-		return w.nextRole(ctx, "dns")
-	}
-	return w.nextRole(ctx, "boot")
+	return want, nil
 }
 
 func (w *appWork) boot(ctx context.Context) error {
@@ -230,6 +352,9 @@ func (w *appWork) boot(ctx context.Context) error {
 			return pve.ErrAppGuestAway
 		}
 		if vm.Status == "stopped" || vm.Status == "paused" {
+			if w.in.Run.Action == vpnNetworksAction {
+				return pve.ErrAppGuestAway // Only the customer may restart a stopped VPN.
+			}
 			_, err := w.ps.PowerAction(ctx, guest.ProjectID, guest.ServerID, "START")
 			if err != nil {
 				return err
@@ -266,6 +391,9 @@ func (w *appWork) address(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
+			if err := w.appClaimAddress(ctx, w.es, w.app, r.Name); err != nil {
+				return err
+			}
 			a, err := w.appAttachPublic(ctx, w.ps, w.es, w.proj, row, *r, w.app.PublicNetworkID)
 			if err != nil {
 				return err
@@ -274,7 +402,9 @@ func (w *appWork) address(ctx context.Context) error {
 				return pve.ErrOtherVM
 			}
 			r.PublicIP = a.IP
-			r.Addresses = append(r.Addresses, appAddress{a.ID, *a.CreatedAt})
+			if !a.in(r.Addresses) { // an app from before its create took the addresses
+				r.Addresses = append(r.Addresses, appAddress{a.ID, *a.CreatedAt})
+			}
 			return w.saved(ctx, 0)
 		}
 		ready := false
@@ -313,6 +443,11 @@ func (w *appWork) address(ctx context.Context) error {
 		}
 		if !ready {
 			return w.pause(ctx, 10*time.Second, "app_address_pending")
+		}
+	}
+	if run.Role == len(w.app.Roles)-1 {
+		if err := w.beforeNames(ctx); err != nil {
+			return err
 		}
 	}
 	if run.Role == len(w.app.Roles)-1 && w.app.CloudName == "" && len(w.b.Manifest.Records) != 0 {
@@ -463,6 +598,11 @@ func (w *appWork) push(ctx context.Context, guest pve.AppGuest, boot string) err
 	}
 	facts := w.app.facts(generated)
 	facts.Reason = run.Reason
+	if prepare := w.appHookOf(&w.b.Manifest).BeforeApply; prepare != nil {
+		if facts.Prepared, err = prepare(ctx, w.row, w.app, &w.in); err != nil {
+			return err
+		}
+	}
 	env, err := w.b.Manifest.Env(role.Name, facts)
 	if err != nil {
 		return err
@@ -556,7 +696,21 @@ func (w *appWork) wants() ([]dnsnames.Want, error) {
 	return w.b.Manifest.DNS(w.app.facts(generated))
 }
 
+func (w *appWork) beforeNames(ctx context.Context) error {
+	if before := w.appHookOf(&w.b.Manifest).BeforeNames; before != nil {
+		return before(ctx, w.row, w.app, &w.in)
+	}
+	return nil
+}
+
 func (w *appWork) dns(ctx context.Context) error {
+	if !w.in.Opened { // a first install that reached dns on an older replica
+		w.phase("open", 0)
+		return w.saved(ctx, 0)
+	}
+	if err := w.beforeNames(ctx); err != nil {
+		return err
+	}
 	var wants []dnsnames.Want
 	if w.app.CloudName == "" {
 		var err error
@@ -601,6 +755,9 @@ func (w *appWork) dns(ctx context.Context) error {
 	}
 	w.in.Replace = nil // Consent for this change must not carry over to a later repair.
 	w.app.Todo = items
+	if err := w.appAfterRun(ctx); err != nil {
+		return err
+	}
 	w.phase("done", 0)
 	return w.saved(ctx, 0)
 }

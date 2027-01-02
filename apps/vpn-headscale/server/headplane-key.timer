@@ -1,0 +1,10 @@
+[Unit]
+Description=Check whether the Headplane API key is due for its 30-day rotation
+
+[Timer]
+# Check elapsed key age daily so calendar month lengths do not change the interval.
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target

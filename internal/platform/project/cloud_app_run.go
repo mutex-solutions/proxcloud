@@ -50,7 +50,7 @@ func (r *AppRunner) Run(ctx context.Context) {
 			}
 		})
 	}
-	work(time.Minute, r.CleanupDead)
+	work(time.Minute, r.maintain)
 	for range r.Workers {
 		work(r.Poll, r.RunOnce)
 	}
@@ -63,6 +63,18 @@ func (r *AppRunner) RunOnce(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	return true, r.run(ctx, j, false)
+}
+
+// maintain ends the dead jobs first, then makes the passes of the apps.
+func (r *AppRunner) maintain(ctx context.Context) (bool, error) {
+	did, err := r.CleanupDead(ctx)
+	if did && err == nil {
+		return true, nil // there may be another
+	}
+	for _, pass := range r.Handler.appPasses {
+		pass(ctx)
+	}
+	return false, err
 }
 
 // CleanupDead finishes one exhausted acquisition. Busy apps and held projects
@@ -153,6 +165,7 @@ func (h *Handler) runApp(ctx context.Context, jobs *durablejobs.Store, j *durabl
 	if w.app.Status == "DELETING" {
 		return jobs.Complete(ctx, j, nil)
 	}
+	w.in.Opened = w.in.Opened || w.app.Installed // installed before opened was recorded
 	w.proj, err = h.svc.repo.FindByID(ctx, w.in.ProjectID)
 	if err != nil {
 		return err
@@ -216,13 +229,7 @@ func (h *Handler) runApp(ctx context.Context, jobs *durablejobs.Store, j *durabl
 	}
 
 	if phase.provider {
-		w.es, err = h.esSvc.Get(ctx, w.in.ServiceID)
-		if err == nil {
-			w.ps, err = h.pveFor(w.es)
-			if w.ps == nil && err == nil {
-				err = errLocationOff
-			}
-		}
+		err = w.provider(ctx)
 	}
 	if err == nil {
 		err = phase.step(&w, ctx)
@@ -236,6 +243,19 @@ func (h *Handler) runApp(ctx context.Context, jobs *durablejobs.Store, j *durabl
 		return w.recordApply(ctx, pve.AppResult{Exit: 124})
 	}
 	return w.stepError(ctx, err, phase)
+}
+
+func (w *appWork) provider(ctx context.Context) error {
+	var err error
+	w.es, err = w.esSvc.Get(ctx, w.in.ServiceID)
+	if err != nil {
+		return err
+	}
+	w.ps, err = w.pveFor(w.es)
+	if w.ps == nil && err == nil {
+		return errLocationOff
+	}
+	return err
 }
 
 type appPhase struct {
@@ -266,8 +286,16 @@ func (w *appWork) stepError(ctx context.Context, err error, phase appPhase) erro
 	if errors.Is(err, durablejobs.ErrLeaseLost) {
 		return err
 	}
+	if (errors.Is(err, pve.ErrOtherVM) || errors.Is(err, pve.ErrNotInProject)) && w.vpnGone(ctx) {
+		return w.end(ctx, vpnGone)
+	}
 	if errors.Is(err, pve.ErrOtherVM) {
 		return w.end(ctx, appOperatorSays)
+	}
+	var conflict errMailName
+	if errors.As(err, &conflict) {
+		w.app.Todo = nil // discard even the earlier preview if the name changed hands
+		return w.end(ctx, conflict.Error())
 	}
 	code := "app_step_retry"
 	if errors.Is(err, errAppFirewall) {
@@ -352,6 +380,10 @@ func (in *appInstance) runEvent(p *Project, row *cloud.CloudResource) audit.Audi
 		action = "CLOUD_RESOURCE_ACTION"
 	}
 	ev := newCloudResourceEvent(in.actor(), p, action, in.Run.Action, row)
+	if in.Run.Action == vpnNetworksAction {
+		system := audit.SystemEvent()
+		ev.Actor, ev.RequestInterface = system.Actor, system.RequestInterface
+	}
 	ev.ResourceMetadata["jobId"] = in.Run.JobID
 	if len(in.Run.Fields) > 0 {
 		ev.ResourceMetadata["fields"] = in.Run.Fields
@@ -361,12 +393,12 @@ func (in *appInstance) runEvent(p *Project, row *cloud.CloudResource) audit.Audi
 
 func (w *appWork) end(ctx context.Context, fault string) error {
 	ev := w.in.runEvent(w.proj, w.row)
-	w.in.Run.JobID = ""
+	w.in.Run.JobID, w.in.Run.VPN = "", nil
 	if fault == "" {
 		w.in.Applied = nil
 		w.app.Status, w.app.Step, w.app.Message, w.app.Installed = "RUNNING", "", appReadySays, true
 	} else {
-		if w.app.Installed {
+		if w.app.Installed && fault != vpnGone {
 			fault += " The app may still run with its old settings."
 		}
 		w.app.Status, w.app.Message = "FAILED", fault

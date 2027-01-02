@@ -25,6 +25,7 @@ type appLocation struct {
 
 type appListing struct {
 	apps.Manifest
+	Group          string        `json:"group,omitempty"` // "vpn": one card for the ways to a VPN
 	Icon           string        `json:"icon,omitempty"`
 	CloudNameField string        `json:"cloudNameField"`
 	Locations      []appLocation `json:"locations"`
@@ -48,8 +49,12 @@ func (h *Handler) listApps(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, name := range slices.Sorted(maps.Keys(on)) {
-			if b := h.appCatalog[name]; b != nil {
-				offers = append(offers, appListing{b.Manifest, b.Icon, b.Manifest.CloudNameField(), []appLocation{}})
+			if b := h.appShipped(name); b != nil {
+				o := appListing{Manifest: b.Manifest, Icon: b.Icon, CloudNameField: b.Manifest.CloudNameField(), Locations: []appLocation{}}
+				if apps.VPN(name) {
+					o.Group = "vpn"
+				}
+				offers = append(offers, o)
 			}
 		}
 	}
@@ -81,7 +86,11 @@ func (h *Handler) listApps(w http.ResponseWriter, r *http.Request) {
 					if reason != "" {
 						break
 					}
-					if !slices.ContainsFunc(images, func(t externalservice.PVETemplate) bool { return t.Slug == role.Image }) {
+					if o.Name == tailscaleApp {
+						reason = h.vpnLocation(ctx, p, es, role.Image, images, false)
+					} else if o.Name == headscaleApp {
+						reason = h.headscaleLocation(ctx, p, es, role.Image, images)
+					} else if !slices.ContainsFunc(images, func(t externalservice.PVETemplate) bool { return t.Slug == role.Image }) {
 						reason = "Missing image: " + role.Image
 					} else if role.Certificate && h.certOrders != nil && len(h.certAuthorities()) == 0 {
 						reason = certNoAuthority
@@ -166,6 +175,7 @@ func (h *Handler) appRead(ctx context.Context, projectID, rid string) (*cloud.Cl
 	if !found || in.ProjectID != projectID || in.RowID != row.ID || in.ServiceID != row.ServiceID {
 		return nil, nil, nil, errNoApp
 	}
+	in.Opened = in.Opened || a.Installed // installed before opened was recorded
 	return row, a, &in, nil
 }
 
@@ -227,23 +237,27 @@ func (h *Handler) appView(w http.ResponseWriter, r *http.Request, reveal bool) {
 		}
 	}
 	links, logins, notes := b.Manifest.Finish(a.facts(nil))
+	view := h.appRunView(ctx, u, p, &b.Manifest, row, a, in)
 	once := []string{}
 	if !a.Installed {
 		links = nil
 		for _, f := range b.Manifest.Form {
-			if f.Once && f.Required && slices.Contains(in.OnceGone, f.Key) {
+			if f.Once && f.Required && slices.Contains(in.OnceGone, f.Key) && !vpnOnceOptional(a, in, f) {
 				once = append(once, f.Key)
 			}
 		}
 	} else if in.Applied != nil {
 		links = in.Applied.Links
 	}
+	if view.HideLinks {
+		links = nil
+	}
 	for i := range logins {
 		logins[i].Password = ""
 	}
 	// Settings follow the installed version, and an update the new one. An installed app keeps both when it is not offered any more.
 	update, updateForm := "", []apps.Field{}
-	if next := h.appCatalog[a.App]; next != nil && apps.Newer(next.Manifest.Version, a.Version) {
+	if next := h.appShipped(a.App); next != nil && apps.Newer(next.Manifest.Version, a.Version) {
 		on, err := h.appOffers(ctx)
 		if err != nil {
 			h.fail(w, err)
@@ -253,9 +267,13 @@ func (h *Handler) appView(w http.ResponseWriter, r *http.Request, reveal bool) {
 			update, updateForm = next.Manifest.Version, append(updateForm, next.Manifest.Form...)
 		}
 	}
-	httpx.OK(w, map[string]any{"resource": row, "todo": append([]dnsnames.Item{}, todo...), "links": append([]apps.Link{}, links...),
+	answer := map[string]any{"resource": row, "todo": append(append([]dnsnames.Item{}, todo...), view.Todo...), "links": append([]apps.Link{}, links...),
 		"notes": append([]string{}, notes...), "logins": append([]apps.Login{}, logins...), "update": update, "elsewhere": elsewhere, "onceNeeded": once,
-		"form": append([]apps.Field{}, b.Manifest.Form...), "updateForm": updateForm, "cloudNameField": b.Manifest.CloudNameField(), "cloudEnding": h.appCloudEnding(ctx)})
+		"form": append([]apps.Field{}, b.Manifest.Form...), "updateForm": updateForm, "cloudNameField": b.Manifest.CloudNameField(), "cloudEnding": h.appCloudEnding(ctx)}
+	if view.VPN != nil {
+		answer["vpn"] = view.VPN
+	}
+	httpx.OK(w, answer)
 }
 
 func (h *Handler) appReveal(w http.ResponseWriter, ctx context.Context, u *user.User, p *Project, row *cloud.CloudResource, a *appRow, in *appInstance, what string) {

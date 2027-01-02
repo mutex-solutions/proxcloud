@@ -60,6 +60,9 @@ func (h *Handler) AppCatalogue(ctx context.Context) ([]AppAdminView, error) {
 	slices.SortFunc(providers, func(a, b externalservice.ExternalService) int { return strings.Compare(a.ID, b.ID) })
 	needed := map[string]bool{}
 	for _, name := range slices.Sorted(maps.Keys(h.appCatalog)) {
+		if h.appShipped(name) == nil {
+			continue
+		}
 		m := &h.appCatalog[name].Manifest
 		view := AppAdminView{
 			Name: name, Title: m.Title, Summary: m.Summary, Version: m.Version, Stability: m.Stability,
@@ -109,7 +112,7 @@ func (h *Handler) AppCatalogue(ctx context.Context) ([]AppAdminView, error) {
 
 // SetAppOffer changes only new orders. Upsert gives concurrent operators last-write-wins semantics.
 func (h *Handler) SetAppOffer(ctx context.Context, name string, enabled bool, by string) error {
-	if h.appCatalog[name] == nil {
+	if h.appShipped(name) == nil {
 		return errNoApp
 	}
 	return h.appOffer.Upsert(ctx, name, pgdoc.M{"enabled": enabled, "updatedAt": time.Now().UTC(), "by": by})

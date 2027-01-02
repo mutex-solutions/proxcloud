@@ -29,19 +29,27 @@ RUN set -eu; export DEBIAN_FRONTEND=noninteractive; \
     { echo "refresh $REFRESH"; dpkg-query -W -f='${Package} ${Version}\n' $pkgs systemd; echo "downloaded, not installed:"; ls /var/cache/apt/archives | grep '\.deb$'; } | tee /etc/proxcloud-lb-test-image
 
 # Target "apps": leave the app packages uninstalled. The tests exercise the real apt install from the
-# signed indexes and archives saved here, with the guest's mirror unavailable.
+# signed indexes and archives saved here, with the guest's mirror unavailable. The key of Tailscale's
+# repository is fetched only to save its signed index: the test checks that index with the key that the app carries.
 FROM distro AS apps
 ARG REFRESH=local
 STOPSIGNAL SIGRTMIN+3
 RUN set -eu; export DEBIAN_FRONTEND=noninteractive; \
     rm -f /etc/apt/apt.conf.d/docker-clean; \
-    base="systemd-sysv procps iproute2"; product="wordpress nginx php php-fpm php-cli mariadb-server curl valkey-server unattended-upgrades"; \
+    base="systemd-sysv procps iproute2 ca-certificates"; product="wordpress nginx php php-fpm php-cli mariadb-server curl valkey-server unattended-upgrades nftables jq python3-bcrypt"; \
     n=1; until apt-get update -qq && apt-get install -y -qq $base >/dev/null && apt-get clean \
         && fpm=$(LC_ALL=C apt-cache depends php-fpm | awk '/Depends: php[0-9.]+-fpm$/ { print $2; exit }') \
         && test -n "$fpm" && apt-get install -y -qq --download-only $product "libapache2-mod-${fpm%-fpm}-" >/dev/null; do \
       [ "$n" -lt 3 ] || { echo "mirror: could not prepare app test packages (refresh $REFRESH)" >&2; exit 1; }; \
       n=$((n+1)); sleep 10; \
     done; \
+    echo 'deb [signed-by=/usr/share/keyrings/tailscale.gpg] https://pkgs.tailscale.com/stable/debian trixie main' > /etc/apt/sources.list.d/tailscale.list; \
+    n=1; until /usr/lib/apt/apt-helper download-file https://pkgs.tailscale.com/stable/debian/trixie.gpg /usr/share/keyrings/tailscale.gpg >/dev/null \
+        && apt-get update -qq && apt-get install -y -qq --download-only tailscale >/dev/null; do \
+      [ "$n" -lt 3 ] || { echo "mirror: could not download tailscale (refresh $REFRESH)" >&2; exit 1; }; \
+      n=$((n+1)); sleep 10; \
+    done; \
+    rm /etc/apt/sources.list.d/tailscale.list /usr/share/keyrings/tailscale.gpg; \
     printf '%s\n' 'Acquire::http::Proxy "http://127.0.0.1:9";' 'Acquire::https::Proxy "http://127.0.0.1:9";' 'Acquire::Retries "0";' > /etc/apt/apt.conf.d/99-app-test-offline
 
 # The default target: the guest of the other load balancer tests, with every package those tests would install from the

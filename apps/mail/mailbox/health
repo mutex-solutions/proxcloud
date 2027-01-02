@@ -1,0 +1,49 @@
+#!/bin/bash
+# Changes nothing. Ends within 20 seconds.
+# The portal starts this file with /bin/sh, which does not know all that is used below.
+[ -n "${BASH_VERSION:-}" ] || exec /bin/bash "$0" "$@"
+set -euo pipefail
+. /etc/proxcloud-app/env
+cd /mailu
+
+fail() {
+    echo "$1" >&2
+    exit 1
+}
+
+# All nine, the macro scanner among them: without it a mail with a macro lands in the inbox.
+services=$(docker compose config --services | sort)
+healthy=$(docker compose ps --format '{{.Service}} {{.Health}}' | sed -n 's/ healthy$//p' | sort)
+[ "$services" = "$healthy" ] || fail "Not all containers are healthy."
+
+want=$(openssl x509 -in /etc/proxcloud-app/tls/fullchain.pem -noout -fingerprint -sha256)
+for port in 443 465 993; do
+    got=$(timeout 3 openssl s_client -connect "127.0.0.1:$port" -servername "$FORM_WEBHOST" < /dev/null 2> /dev/null |
+        openssl x509 -noout -fingerprint -sha256 2> /dev/null) || got=
+    [ "$got" = "$want" ] || fail "Port $port does not show the certificate."
+done
+
+# The question of the gateway: who has a mailbox here? It ends before any mail.
+exec 3<> "/dev/tcp/$ROLE_MAILBOX_PRIVATE_IP/25" || fail "Port 25 does not answer."
+smtp() {
+    [ -z "$1" ] || printf '%s\r\n' "$1" >&3
+    while IFS= read -r -t 5 line <&3; do
+        [[ $line == [0-9][0-9][0-9]-* ]] || { code=${line:0:3}; return; }
+    done
+    fail "Port 25 does not answer."
+}
+unknown=proxcloud-health-$RANDOM$RANDOM@$FORM_DOMAIN
+smtp ""
+smtp "EHLO $FORM_WEBHOST"
+smtp "MAIL FROM:<>"
+smtp "RCPT TO:<postmaster@$FORM_DOMAIN>"
+[ "$code" = 250 ] || fail "postmaster is not known."
+smtp "RCPT TO:<$unknown>"
+known=$code
+smtp QUIT
+case $known in
+5*) ;;
+# The customer may have made an alias for every name.
+250) docker compose exec -T admin curl -fsS -m 3 -o /dev/null "http://127.0.0.1:8080/internal/postfix/alias/$unknown" || fail "An unknown name is accepted." ;;
+*) fail "An unknown name is not refused." ;;
+esac

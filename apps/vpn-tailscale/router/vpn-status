@@ -1,0 +1,8 @@
+#!/bin/sh
+# Prints one JSON object with fixed fields about the router, {"state":"unknown"} when the daemon's answer is not understood.
+# It says that a sign-in link is open, never which one.
+set -eu
+# shellcheck source=SCRIPTDIR/common
+. /opt/proxcloud-app/current/router/common
+
+daemon | report

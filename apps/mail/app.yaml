@@ -1,0 +1,61 @@
+schema: 1
+name: mail
+version: 1.0.0
+title: Mail server
+summary: Mailboxes and webmail for your domain, with a filtering gateway in front.
+stability: preview
+needs: [mail]
+licences:
+  - {name: Mailu, licence: MIT, url: https://github.com/Mailu/Mailu}
+  - {name: Proxmox Mail Gateway, licence: AGPL-3.0, url: https://www.proxmox.com/en/products/proxmox-mail-gateway}
+downloads: [deb.debian.org, security.debian.org, download.proxmox.com, enterprise.proxmox.com, shop.proxmox.com, ghcr.io,
+  pkg-containers.githubusercontent.com, registry-1.docker.io, auth.docker.io, production.cloudfront.docker.com,
+  production.cloudflare.docker.com, database.clamav.net, updates.spamassassin.org, maps.rspamd.com]
+form:
+  - {key: domain, type: domain, label: Domain, required: true, fixed: true}
+  - {key: mailbox, type: text, label: First mailbox, help: The part before the @. This person is also the administrator., default: admin, pattern: '^[a-z0-9][a-z0-9._-]{0,62}$', required: true, fixed: true}
+  - {key: outgoing, type: choice, label: Outgoing mail, help: Sent directly it needs the consent of your operator. The app asks for it., default: direct, options: [direct, relay]}
+  - {key: relayHost, type: text, label: Relay, pattern: '^[a-z0-9][a-z0-9.-]{2,252}$', required: true, showIf: {key: outgoing, equals: relay}}
+  - {key: relayPort, type: choice, label: Port of the relay, default: "587", options: ["587", "2525"], showIf: {key: outgoing, equals: relay}}
+  - {key: relayUser, type: text, label: User at the relay, pattern: '^[A-Za-z0-9._%+=@-]{1,254}$', required: true, showIf: {key: outgoing, equals: relay}}
+  - {key: relayPassword, type: secret, label: Password at the relay, for: [mailbox], required: true, showIf: {key: outgoing, equals: relay}}
+  - {key: relaySpf, type: text, label: SPF entry of the relay, help: "Your relay names it, such as include:spf.relay.example", pattern: '^(include|ip4):[A-Za-z0-9._/-]+( (include|ip4):[A-Za-z0-9._/-]+)*$', required: true, showIf: {key: outgoing, equals: relay}}
+  - {key: mxHost, type: hostname, label: Name of the mail gateway, default: "mx.${form.domain}", required: true, fixed: true, advanced: true}
+  - {key: webHost, type: hostname, label: Name of the webmail, default: "mail.${form.domain}", required: true, fixed: true, advanced: true}
+  - {key: dmarc, type: choice, label: DMARC policy, default: none, options: [none, quarantine, reject], advanced: true}
+  - {key: accept, type: text, label: Always accept mail from, help: Addresses or domains with a space between them, pattern: '^[A-Za-z0-9._+@-]+( [A-Za-z0-9._+@-]+)*$', advanced: true}
+  - {key: subscriptionKey, type: secret, label: Proxmox subscription key, help: Without a key the free repository is used. Proxmox does not recommend that one for production., for: [gateway], advanced: true}
+generated:
+  - {key: adminPassword, type: password, for: [mailbox]}
+  - {key: secretKey, type: token, for: [mailbox]}
+  - {key: dkim, type: rsa2048, for: [mailbox]}
+roles:
+  - name: mailbox
+    image: debian-13
+    size: {vcpu: 2, memoryMiB: 4096, diskGiB: 40}
+    public: true
+    certificate: true
+    timeoutMinutes: 30
+    allow: [{from: gateway, protocol: tcp, port: 25}, {from: any, protocol: tcp, port: 80}, {from: any, protocol: tcp, port: 443},
+            {from: any, protocol: tcp, port: 465}, {from: any, protocol: tcp, port: 993}]
+  - name: gateway
+    image: debian-13
+    size: {vcpu: 2, memoryMiB: 4096, diskGiB: 20}
+    public: true
+    certificate: true
+    timeoutMinutes: 30
+    allow: [{from: any, protocol: tcp, port: 25}, {from: mailbox, protocol: tcp, port: 26}]
+dns:
+  - {name: "${form.mxHost}", type: A, value: "${role.gateway.publicIp}"}
+  - {name: "${form.webHost}", type: A, value: "${role.mailbox.publicIp}"}
+  - {name: "${form.domain}", type: TXT, value: "v=spf1 ip4:${role.gateway.publicIp} ~all", showIf: {key: outgoing, equals: direct}}
+  - {name: "${form.domain}", type: TXT, value: "v=spf1 ${form.relaySpf} ~all", showIf: {key: outgoing, equals: relay}}
+  - {name: "pxc${app.id}._domainkey.${form.domain}", type: TXT, value: "v=DKIM1; k=rsa; p=${generated.dkim.public}"}
+  - {name: "_dmarc.${form.domain}", type: TXT, value: "v=DMARC1; p=${form.dmarc}; rua=mailto:postmaster@${form.domain}"}
+  - {name: "${form.domain}", type: MX, value: "10 ${form.mxHost}."}
+finish:
+  links: [{label: Webmail, url: "https://${form.webHost}/webmail/"}, {label: "Mailboxes and aliases", url: "https://${form.webHost}/admin/"}]
+  logins: [{label: First mailbox and administrator, user: "${form.mailbox}@${form.domain}", password: adminPassword}]
+  notes:
+    - "Mail programs: IMAP ${form.webHost} port 993 and SMTP ${form.webHost} port 465, both SSL/TLS. The user is the full address."
+    - "Change the password at the first login. It opens all mailboxes."

@@ -278,7 +278,7 @@ func (f *buildFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			rows = append(rows, map[string]any{"volid": volume, "vmid": id, "content": "images", "size": 4 << 20})
 		}
 		say(rows)
-	case r.Method == http.MethodGet && f.reads[p] != nil:
+	case f.reads[p] != nil && (r.Method == http.MethodGet || p == "/api2/json/cluster/sdn" && r.Method == http.MethodPut):
 		say(f.reads[p])
 	case p == "/api2/json/nodes/pve1/dns":
 		say(map[string]any{"dns1": "192.0.2.53"})

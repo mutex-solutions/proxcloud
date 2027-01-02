@@ -362,11 +362,14 @@ func (h *Handler) pveDeleteNetwork(ctx context.Context, w http.ResponseWriter, e
 		if err != nil {
 			return err
 		}
-		if now == nil {
+		if !resourceOwnedBy(now, proj.ID) || now.ServiceID != es.ID || now.Type != cloud.TypeNetwork || now.ExternalID != cr.ExternalID {
 			return httpx.NotFound("Resource not found")
 		}
 		*cr = *now
 		if err := h.checkPeeredNetwork(ctx, es.ID, cr.ID); err != nil {
+			return err
+		}
+		if err := h.vpnGuardNetwork(ctx, proj, es.ID, cr.ID); err != nil {
 			return err
 		}
 		if h.publicIPs != nil {
@@ -836,8 +839,11 @@ func (h *Handler) pvePlugPublic(ctx context.Context, ps *pve.Service, es *extern
 			}
 			return nil, false, httpx.NewError(409, 409, "The server is already attached to this public network, with address "+ip.IP)
 		}
-		if err := h.publicIPs.resume(ctx, ip); err != nil {
-			return nil, false, err
+		// An app has its allocation on record with its date (appClaimAddress), which also keeps a late mark off it (appHolds).
+		if !resume {
+			if err := h.publicIPs.resume(ctx, ip); err != nil {
+				return nil, false, err
+			}
 		}
 	}
 	nic, err := ps.NewNIC(ctx, proj.ID, vm.Node, vm.VMID, pve.MediaNIC(vm.Tags)+",bridge="+netID+",firewall=1")
@@ -878,7 +884,8 @@ func (h *Handler) pvePlugPublic(ctx context.Context, ps *pve.Service, es *extern
 		}
 		return ps.SetIPFilter(ctx, vm.Node, vm.VMID, nic, []string{ip + "/32"})
 	}
-	if err == nil && net0IP != nil && !pve.HasTag(vm.Tags, pve.TagGateway) { // pin ordinary servers to their address
+	// SecureVM widened net0 to its subnet. Pin ordinary servers to their address; a gateway server keeps its network.
+	if err == nil && net0IP != nil && !pve.HasTag(vm.Tags, pve.TagGateway) {
 		err = pin("net0", net0IP.IP)
 	}
 	if err == nil {
@@ -974,7 +981,7 @@ func (h *Handler) pveSubnetAction(client context.Context, w http.ResponseWriter,
 		if err != nil {
 			return err
 		}
-		if now == nil {
+		if !resourceOwnedBy(now, proj.ID) || now.ServiceID != es.ID || now.Type != cloud.TypeNetwork || now.ExternalID != cr.ExternalID {
 			return httpx.NotFound("Resource not found")
 		}
 		*cr = *now
@@ -1005,6 +1012,9 @@ func (h *Handler) pveSubnetAction(client context.Context, w http.ResponseWriter,
 			}
 			added = picked
 		case "REMOVE_SUBNET":
+			if err := h.vpnGuardNetwork(ctx, proj, es.ID, cr.ID); err != nil {
+				return err
+			}
 			if err := h.checkRunnerNetwork(ctx, es.ID, cr.ExternalID); err != nil {
 				return err
 			}

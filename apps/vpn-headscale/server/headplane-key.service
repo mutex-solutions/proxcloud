@@ -1,0 +1,12 @@
+[Unit]
+Description=Rotate the Headplane API key
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/proxcloud-app/current/server
+ExecStart=/bin/sh -ec 'umask 077; mkdir -p /run/proxcloud-app; exec 9>>/run/proxcloud-app/vpn-maintenance.lock; flock -w 30 9; set -a; . /etc/proxcloud-app/env; exec /usr/bin/python3 ./vpn-maintain rotate'
+TimeoutStartSec=3min
+Restart=on-failure
+RestartSec=5min
