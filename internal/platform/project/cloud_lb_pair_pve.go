@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"slices"
@@ -657,7 +658,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			return nil
 		}
 	}
-	lb.waiting = false
+	lb.waiting, lb.recheck = false, false
 	installing := false // an appliance no config ever reached still boots or installs
 	var running []*lbAppliance
 	for i := range lb.Appliances {
@@ -1101,20 +1102,6 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 				refuse(a, "udp", uerr)
 			}
 		}
-		// A reload cannot replace keepalived's executable. Wait for a natural handover, then update the idle
-		// standby only when the peer is seen serving. The guest checks its own role and addresses again.
-		if st.KeepalivedStale && st.State == "BACKUP" && !st.HoldsVIP && !pushed[a] && !lbReplacing(lb, time.Now().UTC()) {
-			peer := seen[lbPeerOf(lb, a)]
-			if peer.State == "MASTER" && (peer.HoldsVIP || vip == "") && peer.Serving && peer.HAProxy && (lvs == "" || peer.LVS) {
-				if err := h.lbStillEnabled(ctx, proj); err != nil {
-					return err
-				}
-				pushed[a] = true
-				if err := ps.RefreshStandby(ctx, a.Node, vmid, a.PublicIface); err != nil {
-					slog.Warn("load balancer: could not refresh standby after upgrade", "lb", lb.ID, "vm", a.ServerID)
-				}
-			}
-		}
 		tookHA, tookLVS := pushHAProxy && herr == nil, udp != "" && uerr == nil
 		// Either service can take a late removal alone. A different change supersedes it, but both
 		// narrowing and restoration can span passes. Keep the target until both services restore it.
@@ -1151,36 +1138,88 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		}
 	}
 	// What each appliance says now: read again after a push, which changed it, and again at once.
-	again := make([]*pve.VRRPState, len(running))
-	for i, a := range running {
-		if _, known := seen[a]; (a.State == lbAppBuilding && a.HAProxyHash == "") || (known && !pushed[a]) {
-			continue
-		}
-		vmid, _ := strconv.Atoi(a.ServerID)
-		reads.Go(func() {
-			defer lbRecover("state read", lb.ID, nil)
-			if st, err := readState(ctx, a.Node, vmid, vip); err == nil {
-				again[i] = &st
+	now := maps.Clone(seen) // without one that does not answer
+	readAgain := func(due func(a *lbAppliance) bool) {
+		got := make([]*pve.VRRPState, len(running))
+		for i, a := range running {
+			if (a.State == lbAppBuilding && a.HAProxyHash == "") || !due(a) {
+				continue
 			}
-		})
+			delete(now, a)
+			vmid, _ := strconv.Atoi(a.ServerID)
+			reads.Go(func() {
+				defer lbRecover("state read", lb.ID, nil)
+				if st, err := readState(ctx, a.Node, vmid, vip); err == nil {
+					got[i] = &st
+				}
+			})
+		}
+		reads.Wait()
+		for i, a := range running {
+			if got[i] != nil {
+				now[a] = *got[i]
+			}
+		}
 	}
-	reads.Wait()
-	var stale []string
+	readAgain(func(a *lbAppliance) bool { _, known := seen[a]; return !known || pushed[a] })
+	// A reload cannot replace keepalived's executable. The holder waits for a natural handover; the standby is
+	// restarted here when the peer is seen serving. After the pushes of both appliances, not instead of them: a pass
+	// that brought a change left the update to the next services sync. Both are judged by a read of after the pushes:
+	// a push can cost the holder its role, and then the standby is the one that takes the address. The guest checks
+	// its own role and addresses again.
+	took := whole && refused == nil && len(held) == 0
+	replacing := lbReplacing(lb, time.Now().UTC())
+	refresh := took && !replacing
+	var refreshed *lbAppliance
+	if refresh && slices.ContainsFunc(running, func(a *lbAppliance) bool { return now[a].KeepalivedStale }) {
+		if len(pushed) > 0 {
+			readAgain(func(a *lbAppliance) bool { return !pushed[a] })
+		}
+		for _, a := range running {
+			st, peer := now[a], now[lbPeerOf(lb, a)]
+			if !st.KeepalivedStale || st.State != "BACKUP" || st.HoldsVIP ||
+				peer.State != "MASTER" || (!peer.HoldsVIP && vip != "") || !peer.Serving || !peer.HAProxy || (lvs != "" && !peer.LVS) {
+				continue
+			}
+			if err := h.lbStillEnabled(ctx, proj); err != nil {
+				return err
+			}
+			vmid, _ := strconv.Atoi(a.ServerID)
+			if err := ps.RefreshStandby(ctx, a.Node, vmid, a.PublicIface); err != nil {
+				slog.Warn("load balancer: could not refresh standby after upgrade", "lb", lb.ID, "vm", a.ServerID)
+			}
+			refreshed = a
+			readAgain(func(a *lbAppliance) bool { return a == refreshed })
+			break // the other one holds the address
+		}
+	}
+	var staleHolders, staleOthers []string // whose keepalived or UDP service still runs replaced files
+	masters, standbys := 0, 0
 	filesMatch := true
 	drainReads := 0
-	for i, a := range running {
+	for _, a := range running {
 		if a.State == lbAppBuilding && a.HAProxyHash == "" {
 			continue
 		}
-		st, known := seen[a]
-		if !known || pushed[a] {
-			if again[i] == nil {
-				a.State, a.Reason = lbAppDown, lbReasonNoAnswer
-				continue
-			}
-			st = *again[i]
+		st, answers := now[a]
+		if !answers {
+			a.State, a.Reason = lbAppDown, lbReasonNoAnswer
+			// Its state after this pass is not known, a keepalived update that waits on it included. With every certificate in
+			// place the certificate loop does not come again (certDeliverBalancer).
+			lb.recheck = lb.recheck || took
+			continue
 		}
 		a.Role, a.HoldsVIP = st.State, st.HoldsVIP
+		// unclear: the appliance does not say its role, or its address says another one. That passes by itself (an
+		// election, a start), and nothing else may look again before the next services sync.
+		unclear := st.State == "UNKNOWN" || (vip != "" && st.HoldsVIP != (st.State == "MASTER"))
+		lb.recheck = lb.recheck || (took && unclear)
+		switch st.State {
+		case "MASTER":
+			masters++
+		case "BACKUP":
+			standbys++
+		}
 		if st.DrainCurrent && st.HAProxySum == hhash && st.KeepalivedSum != "" && st.KeepalivedSum == a.KeepalivedConfHash &&
 			((lvs == "" && st.LVSSum == "-") || (lvs != "" && st.LVSSum == lvsWant(a) && st.LVS && !st.LVSDiffers)) {
 			drainReads++
@@ -1189,8 +1228,15 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			differs(st.LVSSum, a.LVSHash) || (a.LVSHash == "" && st.LVSSum != "" && st.LVSSum != "-") {
 			filesMatch = false
 		}
-		if st.KeepalivedStale {
-			stale = append(stale, a.ServerID)
+		switch {
+		case !st.KeepalivedStale:
+		case unclear:
+			staleOthers = append(staleOthers, a.ServerID+", whose role is not clear now")
+		case st.State == "MASTER":
+			staleHolders = append(staleHolders, a.ServerID)
+		default:
+			staleOthers = append(staleOthers, a.ServerID+", which does not hold the address")
+			lb.recheck = lb.recheck || (refresh && lbPeerOf(lb, a) != nil)
 		}
 		if vip == "" { // a cluster's pair before its first Service, or after its last: the master holds the placeholder
 			a.HoldsVIP = st.State == "MASTER"
@@ -1250,7 +1296,10 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		if what := started[a]; what != "" && a.State != lbAppUp {
 			a.Reason += "; " + what + " did not run its configuration and the platform loaded it again"
 		}
+		lb.recheck = lb.recheck || (refreshed == a && a.State != lbAppUp) // it may still be starting
 	}
+	// A standby and no master: the address is on its way. Two masters: they may hear each other again.
+	lb.recheck = lb.recheck || (took && (masters > 1 || (masters == 0 && standbys > 0)))
 	// A push that is held is tried again by the platform itself (lbRetry), and the appliances behind it wait from
 	// the first pass that held one. A pass that was not whole starts no such window, or it would be over after a long
 	// fault, and the first good pass would give the holder the change ahead of a busy standby. One that runs goes on.
@@ -1269,7 +1318,6 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		built, perr := time.Parse(time.RFC3339, lb.Cluster.BuiltAt)
 		stuck = stuck && (perr != nil || time.Since(built) > lbBuildTimeout)
 	}
-	replacing := lbReplacing(lb, time.Now().UTC())
 	status, message := lbPairStatus(lb.Appliances, stuck, replacing)
 	switch {
 	case ok:
@@ -1290,9 +1338,16 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			lb.StatusMessage += " The last build failed: " + lb.Cluster.BuildFault + "."
 		}
 	}
-	if len(stale) != 0 {
-		lb.StatusMessage = strings.TrimSpace(lb.StatusMessage + " A keepalived update is pending on VM " + strings.Join(stale, ", ") +
-			". It takes effect on standby. If the address does not move, schedule maintenance to replace the appliances.")
+	if len(staleHolders) != 0 {
+		lb.StatusMessage = strings.TrimSpace(lb.StatusMessage + " A keepalived update is pending on VM " + strings.Join(staleHolders, ", ") +
+			", which holds the address. It takes effect after the address has moved to the other appliance. Changes of the load balancer do not wait for it.")
+	}
+	if len(staleOthers) != 0 {
+		lb.StatusMessage = strings.TrimSpace(lb.StatusMessage + " A keepalived update is pending on VM " + strings.Join(staleOthers, ", and on VM ") +
+			". The platform restarts keepalived on a VM that is on standby with no package work open when the other appliance is seen serving.")
+		if lb.recheck {
+			lb.StatusMessage += " Until then " + lbRetrySays() + "."
+		}
 	}
 	// The row's hash says that an appliance serves this config (a cluster's Services are ready by it). The status
 	// alone does not: both appliances holding the address is DEGRADED whatever they run, and an appliance that is up
@@ -1303,7 +1358,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 	}
 	lb.Converged = whole && filesMatch && fault == nil && refused == nil && lb.settled && len(held) == 0 && lbConfigurationCurrent(lb)
 	if lb.Cluster != nil && lb.Cluster.applying != nil && len(lb.Cluster.applying.DrainTargets) > 0 && !lb.Cluster.late &&
-		whole && filesMatch && drainReads == 2 && len(stale) == 0 && lb.settled && !lb.waiting && len(held) == 0 {
+		whole && filesMatch && drainReads == 2 && lb.settled && !lb.waiting && len(held) == 0 {
 		lb.Cluster.DrainReadAt = drainReadAt
 		lb.Cluster.DrainAck = lbDrainReceipt(lb, lb.Cluster.applying)
 		if lb.Cluster.DrainAck == "" {
@@ -1388,7 +1443,8 @@ func lbRetrySays() string {
 }
 
 // lbRetry queues the platform's own retries of a balancer's apply, by key one loop at a time: pass runs the apply
-// and says whether another one is due: a change still waits, or a tenant's balancer is not in order yet (lbApplyAgain).
+// and says whether another one is due: a change still waits, an update or a role is to be looked at again
+// (loadBalancer.recheck), or a tenant's balancer is not in order yet (lbApplyAgain).
 // It ends with the first pass that says no, after lbRetryTries of them, or with the process; the services sync stays the
 // backstop, as for everything else a pass leaves. A new change of a tenant's balancer renews the tries: its loop takes over
 // from the one that runs (lbApplyAgain). A cluster's pass asks for retries from inside its own loop, which goes on. Until

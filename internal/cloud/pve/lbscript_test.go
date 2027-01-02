@@ -394,6 +394,7 @@ func TestKeepalivedRefreshRequiresAnIdleStandby(t *testing.T) {
 	for _, shell := range lbguesttest.Shells() {
 		t.Run(shell, func(t *testing.T) {
 			ps, g, _ := scriptGuest(t, shell)
+			udp(g, "203.0.113.10 53")
 			g.Write("/run/proxcloud-lvs.pid", "41\n")
 			g.Write("/proc/41/maps", "0000 r-xp 0000 00:00 41 /usr/lib/libssl.so (deleted)\n")
 			refresh := func(want string) {
@@ -429,6 +430,15 @@ func TestKeepalivedRefreshRequiresAnIdleStandby(t *testing.T) {
 			refresh("")
 			g.Unstub("dpkg-keepalived")
 			refresh("try-restart proxcloud-lvs\n")
+			// The state read that follows must not meet keepalived between its stop and its start.
+			g.Remove("/proc/41/maps")
+			g.Write("/run/keepalived.pid", "42\n")
+			g.Write("/proc/42/maps", "0000 r-xp 0000 00:00 42 /usr/sbin/keepalived (deleted)\n")
+			g.Stub("restarts", "")
+			refresh("try-restart keepalived\n")
+			if got, _ := os.ReadFile(g.Path(lbStateFile)); string(got) != "BACKUP\n" {
+				t.Fatalf("the refresh returned while keepalived was %q", got)
+			}
 		})
 	}
 }

@@ -878,6 +878,51 @@ func TestCertificateLoopAndBalancers(t *testing.T) {
 		}
 	}
 	quiet("in order again")
+
+	// Every appliance takes the certificate, and the standby cannot restart keepalived for an update now: nothing is behind, so
+	// this loop does not come again. The platform looks at the standby by itself, as the status message says.
+	if x.f.guests["301"].box == nil {
+		t.Skip("the guest state script requires a POSIX shell")
+	}
+	lbStaleKeepalived(x.f, "301")
+	x.f.set("301", func(g *lbGuest) { g.keepsOld = true })
+	last = x.replace(cert.ID, lbcerttest.New(t, key, until.Add(4*time.Hour), "www.example.org"), 0)
+	x.h.certTried = nil
+	if pass(); !x.serves("301", last) || !x.serves("302", last) || !again() || !strings.Contains(x.row("abc").StatusMessage, lbRetrySays()) {
+		t.Fatalf("an update that waits on the standby: tried again: %v, %q", again(), x.row("abc").StatusMessage)
+	}
+	x.f.set("301", func(g *lbGuest) { g.keepsOld = false })
+	for end := time.Now().Add(20 * time.Second); x.row("abc").StatusMessage != "" || again(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("after the package work: %q, tried again: %v", x.row("abc").StatusMessage, again())
+		}
+	}
+
+	// The standby has the certificate and an update that waits, and stops answering while the holder catches up. Nothing is
+	// behind after that pass, so only the platform's own look finds the standby when it is back.
+	last = x.replace(cert.ID, lbcerttest.New(t, key, until.Add(5*time.Hour), "www.example.org"), 0)
+	x.f.set("302", func(g *lbGuest) { g.upgrading = true })
+	x.h.certTried = nil
+	if pass(); !x.serves("301", last) || x.serves("302", last) || again() {
+		t.Fatalf("the holder is busy again: %+v, tried again before five minutes are over: %v", x.row("abc").Appliances, again())
+	}
+	x.f.set("302", func(g *lbGuest) { g.upgrading = false })
+	lbStaleKeepalived(x.f, "301")
+	refreshes := x.f.count("301 refresh standby")
+	x.f.during = map[string]func(){"302": func() { x.f.set("301", func(g *lbGuest) { g.agentDown = true }) }}
+	x.h.certTried = nil
+	if pass(); !x.serves("302", last) || x.row("abc").Converged || x.f.count("301 refresh standby") != refreshes || !again() {
+		t.Fatalf("the standby went silent: %+v, tried again: %v", x.row("abc").Appliances, again())
+	}
+	x.f.set("301", func(g *lbGuest) { g.agentDown = false })
+	for end := time.Now().Add(20 * time.Second); !x.row("abc").Converged || again(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("after the standby is back: %+v, tried again: %v", x.row("abc").Appliances, again())
+		}
+	}
+	if x.f.count("301 refresh standby") != refreshes+1 || x.row("abc").StatusMessage != "" {
+		t.Fatalf("the update of the standby: %d restarts, %q", x.f.count("301 refresh standby")-refreshes, x.row("abc").StatusMessage)
+	}
 }
 
 // A pass that finds a balancer behind and then waits for its lock asks again once it has it: another replica may have brought

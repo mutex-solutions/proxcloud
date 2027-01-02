@@ -224,6 +224,9 @@ func TestLBUpgradesLeaveTheHolder(t *testing.T) {
 			const backup = "grep -qx BACKUP /run/proxcloud-lb.state && grep -qx MASTER /run/peer.state"
 			until("the former holder is not on standby", backup)
 			refresh()
+			if got := g.run(ctx, "cat /run/proxcloud-lb.state"); got != "BACKUP" { // the pass reads the state right after
+				t.Fatalf("the refresh returned while keepalived was %q", got)
+			}
 			until("the refreshed standby did not come back", backup)
 			now := g.run(ctx, pid)
 			if st, err := ps.ReadVRRPState(ctx, "n1", 100, vip); err != nil || st.KeepalivedStale || st.HoldsVIP || now == was {

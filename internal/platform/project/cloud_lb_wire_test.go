@@ -33,13 +33,14 @@ type lbGuest struct {
 	packages   string // "unpacked": the binaries exist, dpkg is not done; "installed"
 	aptRunning bool   // a package manager runs in the guest: the image's own apt timer, on packages that are not the appliance's
 	aptDNS     bool   // the preceding install reported a name resolution failure
+	keepsOld   bool   // a refresh of the standby finds a package still being configured and does nothing
 	upgrading  bool   // dpkg is at work on HAProxy's own package: its status is not "installed", and dpkg runs
 	haproxy    bool   // the unit is active: the master answers and has a worker
 	file       string // haproxy.cfg
 	pending    string // haproxy.cfg.new
 	loaded     string // the config the running HAProxy read; not file after the package's own first start
 	applyFails string // what an apply's proof says when it fails: the file is not taken
-	loseReload bool   // the agent stops answering after HAProxy loads the file, before exec-status
+	loseReload bool   // the agent stops answering after HAProxy loads the file or a refresh of the standby, before exec-status
 	keepalived bool
 	vrrpFails  string // what keepalived's apply says when it refuses its config: the file is not taken
 	role       string // MASTER or BACKUP while keepalived and HAProxy run
@@ -282,6 +283,15 @@ func (f *pairWire) exec(vm string, g *lbGuest, cmd string) lbRun {
 		return "\n" + g.certState()
 	}
 	switch {
+	case strings.Contains(cmd, "systemctl try-restart $units"): // first: its text holds the UDP service's check too
+		f.log = append(f.log, vm+" refresh standby")
+		if g.box != nil && !g.keepsOld {
+			g.box.Remove("/proc/42/maps")
+		}
+		if g.loseReload {
+			g.agentDown, g.loseReload = true, false
+		}
+		return lbRun{}
 	case strings.Contains(cmd, "is not a directory of root alone"): // the certificate directory, made private and proven
 		if g.disk == nil {
 			g.disk = map[string]string{}
@@ -355,9 +365,6 @@ func (f *pairWire) exec(vm string, g *lbGuest, cmd string) lbRun {
 		if g.packages == "" {
 			return lbRun{exit: 1}
 		}
-		return lbRun{}
-	case strings.Contains(cmd, "systemctl try-restart $units"):
-		f.log = append(f.log, vm+" refresh standby")
 		return lbRun{}
 	case strings.Contains(cmd, "keepalived -t"):
 		if g.vrrpFails != "" {

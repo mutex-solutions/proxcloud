@@ -1,0 +1,7 @@
+## 2026-12-31: A standby takes a keepalived update in the pass that brings a change
+
+**What changed:** `lbApplyPair` restarts a standby that still runs replaced keepalived files (`RefreshStandby`) after the pushes of both appliances, no longer only in a pass without a push to it. It decides by a read of both appliances made after the pushes, since a push can cost the holder its role. `RefreshStandby` returns once the restarted services are back. An update that is still open on an appliance that does not hold the address asks for the platform's own retries (`loadBalancer.recheck`), for a tenant's pair and a cluster's. So do roles that are not clear: an unknown one, one that contradicts the address, a standby beside no holder, two holders. So does an appliance that gives no answer at the end of a pass that brought everything. An apply of the certificate loop (`certDeliverBalancer`) asks for these retries too. An open update is no part of `converged`, of a cluster's settled state or of the drain acknowledgment.
+
+**Why:** A pass that pushed a listener skipped the restart and asked for no other pass, so the notice stayed until the next services sync. A holder can keep the address for months, and a worker's removal was not confirmed for all that time. A pass that met the seconds of an election left the row not converged until the next sync.
+
+**Diagrams updated:** none. The same component makes the same calls to the guests.

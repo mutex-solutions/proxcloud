@@ -189,6 +189,21 @@ func TestLBPairApplyOrderAndStatus(t *testing.T) {
 		}
 	}
 	ended("the platform goes on looking at a pair that is whole")
+	// A keepalived update the standby cannot take now: the change is ACTIVE and converged, and nobody calls again.
+	if box := f.guests["301"].box; box != nil {
+		box.Write("/run/keepalived.pid", "42\n")
+		box.Write("/proc/42/maps", "0000 r-xp 0000 00:00 42 /usr/sbin/keepalived (deleted)\n")
+		f.set("301", func(g *lbGuest) { g.keepsOld = true })
+		if status, err := h.pveLBApply(ctx, es, proj, "lb-abc"); err != nil || status != lbStatusActive {
+			t.Fatalf("the pass that meets an update on the standby: %s %v", status, err)
+		}
+		reads("an update that waits", func(lb *loadBalancer) bool {
+			return lb.Converged && strings.Contains(lb.StatusMessage, "pending on VM 301")
+		})
+		f.set("301", func(g *lbGuest) { g.keepsOld = false })
+		reads("the platform's own look refreshes the standby", func(lb *loadBalancer) bool { return lb.Converged && lb.StatusMessage == "" })
+		ended("the platform goes on looking at a standby that has the update")
+	}
 
 	// The standby's guest agent is silent, and the platform looks again. A change that comes when half of those tries are
 	// used has all of them: the holder waits one window for the standby (lbHoldWindow) and then gets the change, and nobody
