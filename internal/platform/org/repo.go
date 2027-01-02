@@ -32,6 +32,7 @@ type Repo struct {
 	registryTokens *pgdoc.Store
 
 	accessSwitches func(context.Context) (platformconfig.Access, error)
+	projectInvites ProjectInviteCleanup
 
 	tablesMu sync.Mutex
 	tablesOK bool

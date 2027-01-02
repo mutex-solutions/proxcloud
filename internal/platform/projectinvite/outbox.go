@@ -103,15 +103,16 @@ func (h *Handler) createDurableInvite(ctx context.Context, email, invitedBy stri
 	return doc, nil
 }
 
-// projectInvites selects what deleteInvites removes: every lapsed invite (expiredOnly), or a project's invites of one
+// projectInvites selects what deleteInvites removes: every lapsed invite (expiredOnly), or the projects' invites of one
 // address, narrowed to one row by onlyID (a revoke), or of every address (everyEmail, the project's teardown).
 type projectInvites struct {
-	projectID, email, onlyID string
-	everyEmail, expiredOnly  bool
+	projectIDs              []string
+	email, onlyID           string
+	everyEmail, expiredOnly bool
 }
 
 // decide runs fn, a decision about pending invites, in a transaction of its own that holds inviteDecisionLock.
-func (r *Repo) decide(ctx context.Context, fn func(tc context.Context, tx pgx.Tx) error) error {
+func (r *Repo) decide(ctx context.Context, fn func(tc context.Context) error) error {
 	if err := pgdoc.RejectInheritedTransaction(ctx); err != nil {
 		return err
 	}
@@ -124,29 +125,34 @@ func (r *Repo) decide(ctx context.Context, fn func(tc context.Context, tx pgx.Tx
 		if err = lockInvites(tc, db, tx); err != nil {
 			return err
 		}
-		return fn(tc, tx)
+		return fn(tc)
 	})
 }
 
 // deleteInvites is deleteInvitesTx as a decision of its own. It answers how many invites it removed.
 func (r *Repo) deleteInvites(ctx context.Context, of projectInvites) (n int, err error) {
-	err = r.decide(ctx, func(tc context.Context, tx pgx.Tx) (err error) {
-		n, err = r.deleteInvitesTx(tc, tx, of)
+	err = r.decide(ctx, func(tc context.Context) (err error) {
+		n, err = r.deleteInvitesTx(tc, of)
 		return err
 	})
 	return n, err
 }
 
-// deleteInvitesTx deletes invites and cancels their queued mail inside decide. Its
-// advisory lock also covers inserts (including legacy ones), so ALL matching
-// rows at this decision are removed, not an arbitrary capped first page. Core
+// deleteInvitesTx deletes invites and cancels their queued mail in the caller's
+// transaction, which holds inviteDecisionLock. That lock also covers inserts
+// (including legacy ones), so ALL matching rows at this decision are removed,
+// not an arbitrary capped first page. Core
 // workers lock outbox only and never call back into invites: invite -> outbox.
-func (r *Repo) deleteInvitesTx(tc context.Context, tx pgx.Tx, of projectInvites) (n int, err error) {
+func (r *Repo) deleteInvitesTx(tc context.Context, of projectInvites) (n int, err error) {
+	tx, err := r.invites.DB().Tx(tc)
+	if err != nil {
+		return 0, err
+	}
 	after := ""
 	for {
 		rows, err := tx.Query(tc, `SELECT id,doc FROM "projectInvite" WHERE id>$1
 			 AND (($4 AND pgdoc_ts(doc->>'expiresAt')<=clock_timestamp()) OR
-			 (NOT $4 AND ($6 OR doc->>'email'=$2) AND doc->>'projectId'=$3 AND ($5='' OR id=$5))) ORDER BY id LIMIT 128 FOR UPDATE`, after, of.email, of.projectID, of.expiredOnly, of.onlyID, of.everyEmail)
+			 (NOT $4 AND ($6 OR doc->>'email'=$2) AND doc->>'projectId'=ANY($3::text[]) AND ($5='' OR id=$5))) ORDER BY id LIMIT 128 FOR UPDATE`, after, of.email, of.projectIDs, of.expiredOnly, of.onlyID, of.everyEmail)
 		if err != nil {
 			return 0, errors.New("project invite cleanup unavailable")
 		}

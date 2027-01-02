@@ -81,6 +81,14 @@ func (k *KCAdmin) accessToken(ctx context.Context) (string, error) {
 	return k.token, nil
 }
 
+// kcStatusError is an answer of Keycloak that is no success.
+type kcStatusError struct {
+	status int
+	text   string
+}
+
+func (e *kcStatusError) Error() string { return e.text }
+
 // call performs one admin request. 404 comes back as found=false instead of an error. A null where out is asked for is an
 // error: it would read as an empty list, and an account without credentials may be deleted.
 func (k *KCAdmin) call(ctx context.Context, method, path, contentType string, body io.Reader, out any) (found bool, err error) {
@@ -106,7 +114,7 @@ func (k *KCAdmin) call(ctx context.Context, method, path, contentType string, bo
 	}
 	if resp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return false, fmt.Errorf("sso: keycloak %s %s: status %d: %s", method, path, resp.StatusCode, msg)
+		return false, &kcStatusError{status: resp.StatusCode, text: fmt.Sprintf("sso: keycloak %s %s: status %d: %s", method, path, resp.StatusCode, msg)}
 	}
 	if out == nil {
 		return true, nil
@@ -481,6 +489,11 @@ func (a *kcAccount) origin() string {
 	return v[0]
 }
 
+// errAccountRefused: Keycloak does not take the account's own representation back. It checks the whole profile at each write,
+// and a provider may have given a name that the realm does not allow.
+var errAccountRefused = errors.New("sso: keycloak refused the account")
+
+// putAccount writes the account back. Its errors name the account and Keycloak's status, not what Keycloak said.
 func (k *KCAdmin) putAccount(ctx context.Context, userID string, a *kcAccount) error {
 	if a.attributes != nil {
 		raw, err := json.Marshal(a.attributes)
@@ -490,7 +503,14 @@ func (k *KCAdmin) putAccount(ctx context.Context, userID string, a *kcAccount) e
 		a.rep["attributes"] = raw
 	}
 	if _, err := k.callJSON(ctx, http.MethodPut, "/users/"+url.PathEscape(userID), a.rep, nil); err != nil {
-		return errors.New("sso: keycloak could not change the account")
+		var answer *kcStatusError
+		switch {
+		case !errors.As(err, &answer):
+			return fmt.Errorf("sso: keycloak could not change the account %s", userID)
+		case answer.status == http.StatusBadRequest:
+			return fmt.Errorf("%w %s: status %d", errAccountRefused, userID, answer.status)
+		}
+		return fmt.Errorf("sso: keycloak could not change the account %s: status %d", userID, answer.status)
 	}
 	return nil
 }

@@ -47,6 +47,9 @@ func (h *Handler) pveSnapshotAction(w http.ResponseWriter, r *http.Request, u *u
 		return true
 	}
 	var err error
+	release := func() {} // what the action holds of the quota
+	defer func() { release() }()
+	ctx, written := pve.NoteWrites(ctx)
 	switch action {
 	case "CREATE_SNAPSHOT":
 		if !pve.ValidSnapshotName(name) {
@@ -69,8 +72,6 @@ func (h *Handler) pveSnapshotAction(w http.ResponseWriter, r *http.Request, u *u
 				delete(caps, storage)
 			}
 		}
-		release := func() {}
-		defer func() { release() }()
 		err = ps.CreateServerSnapshot(ctx, proj.ID, cr.ExternalID, name, description, caps, es.PVEStorageHeadroomPct(), func(size int) error {
 			held, herr := h.holdPVEGrowth(ctx, proj, es, pveQuotaDemand{DiskGb: size})
 			if herr != nil {
@@ -86,14 +87,12 @@ func (h *Handler) pveSnapshotAction(w http.ResponseWriter, r *http.Request, u *u
 			return true
 		}
 		request := pgdoc.NewID()
-		release := func() {} // what the rollback holds of the quota
-		defer func() { release() }()
 		defer h.settleGPUHold(ctx, ps, proj, es, cr, request) // as after a restore
 		ps.StartAgain, ps.MayStart = h.keepStartAgain(cr), h.stillWanted(proj.ID)
 		err = ps.RollbackServerSnapshot(ctx, proj.ID, cr.ExternalID, name, func(storage string) bool {
 			return caps[storage].Type == "zfspool" || caps[storage].Type == "zfs"
 		}, func(ctx context.Context, cur, target pve.VMConfig) error {
-			held, herr := h.pveRollbackQuota(ctx, proj, es, cur, target)
+			held, herr := h.pveRollbackQuota(ctx, proj, es, cr.ExternalID, cur, target)
 			if herr != nil {
 				return herr
 			}
@@ -104,6 +103,14 @@ func (h *Handler) pveSnapshotAction(w http.ResponseWriter, r *http.Request, u *u
 		err = ps.DeleteServerSnapshot(ctx, proj.ID, cr.ExternalID, name)
 	}
 	if err != nil {
+		if written() { // a rollback has brought the disks back before the steps that failed
+			if action == "ROLLBACK_SNAPSHOT" {
+				h.ReconcileVolumeRows(ctx, ps, es, proj)
+			}
+			if !h.pveCountedAfter(ctx, ps, es, proj, cr.ExternalID, cr) {
+				release = func() {} // it runs out by itself
+			}
+		}
 		var quota *httpx.HTTPError
 		if errors.As(err, &quota) {
 			h.fail(w, quota)
@@ -112,11 +119,13 @@ func (h *Handler) pveSnapshotAction(w http.ResponseWriter, r *http.Request, u *u
 		h.fail(w, pveVolumeErr(err))
 		return true
 	}
-	h.pveRefreshServerRow(ctx, ps, proj, cr)
 	if action == "ROLLBACK_SNAPSHOT" {
 		// The snapshot's config is back, devices too (RollbackServerSnapshot): the disks and sizes the rows hold may no
 		// longer be the server's.
 		h.ReconcileVolumeRows(ctx, ps, es, proj)
+	}
+	if !h.pveCounted(ctx, ps, es, proj, cr.ExternalID, cr) {
+		release = func() {} // it runs out by itself
 	}
 	h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
 	httpx.OK(w, map[string]any{"result": map[string]any{"name": name}})
@@ -125,8 +134,13 @@ func (h *Handler) pveSnapshotAction(w http.ResponseWriter, r *http.Request, u *u
 
 // pveRollbackQuota refuses a rollback that would take the project over its quota, like a restore: resize down, spend what
 // that freed, roll back. It adds no disk: a snapshot's disks are the server's own, and only one extended since gets smaller.
-// What it adds is held until release. Its GPUs are checked where they are held (holdGPUsBack).
-func (h *Handler) pveRollbackQuota(ctx context.Context, proj *Project, es *externalservice.ExternalService, cur, target pve.VMConfig) (release func(), herr *httpx.HTTPError) {
+// But it attaches the ones detached since again, and each snapshot then counts with them (pveSnapshotCharge). What it adds is
+// held until release. Its GPUs are checked where they are held (holdGPUsBack).
+func (h *Handler) pveRollbackQuota(ctx context.Context, proj *Project, es *externalservice.ExternalService, vmid string, cur, target pve.VMConfig) (release func(), herr *httpx.HTTPError) {
+	snapshots, herr := h.pveSnapshotsNow(ctx, proj, es, vmid)
+	if herr != nil {
+		return nil, herr
+	}
 	vcpus, ramMb, _ := pve.RestoreDemand(cur, target)
-	return h.holdPVEGrowth(ctx, proj, es, pveQuotaDemand{VCPUs: vcpus, RAMMb: ramMb})
+	return h.holdPVEGrowth(ctx, proj, es, pveQuotaDemand{VCPUs: vcpus, RAMMb: ramMb, DiskGb: pve.RollbackDiskGb(cur, target) * snapshots})
 }

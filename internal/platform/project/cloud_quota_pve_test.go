@@ -163,9 +163,13 @@ func TestPVEResizeDemand(t *testing.T) {
 	cr := &cloud.CloudResource{Data: map[string]any{"server": map[string]any{
 		"flavor": map[string]any{"vcpus": 2, "ram": int64(4096), "disk": float64(20)},
 	}}}
-	got := pveResizeDemand(cr, &pveflavor.Flavor{VCPUs: 4, RAMMb: 8192, DiskGb: 80})
+	got := pveResizeDemand(cr, &pveflavor.Flavor{VCPUs: 4, RAMMb: 8192, DiskGb: 80}, 0)
 	if want := (pveQuotaDemand{VCPUs: 2, RAMMb: 4096, DiskGb: 60}); got != want {
 		t.Fatalf("grow: got %+v, want %+v", got, want)
+	}
+	// Each snapshot of the server counts at the size of its disks, so it grows along.
+	if d := pveResizeDemand(cr, &pveflavor.Flavor{VCPUs: 4, RAMMb: 8192, DiskGb: 80}, 2); d.DiskGb != 3*60 {
+		t.Fatalf("grow with two snapshots: %+v, want 180 GB", d)
 	}
 	// The disk delta reaches the gate: 60 more GB over a 50 GB limit (20 in use) → 409.
 	usage := func() (pveQuotaDemand, error) { return pveQuotaDemand{DiskGb: 20}, nil }
@@ -173,7 +177,7 @@ func TestPVEResizeDemand(t *testing.T) {
 		t.Fatalf("disk growth over quota: got %v, want 409", herr)
 	}
 	// A smaller flavor never demands anything (negative deltas are skipped).
-	shrink := pveResizeDemand(cr, &pveflavor.Flavor{VCPUs: 1, RAMMb: 1024, DiskGb: 10})
+	shrink := pveResizeDemand(cr, &pveflavor.Flavor{VCPUs: 1, RAMMb: 1024, DiskGb: 10}, 0)
 	if herr := checkPVEQuota(map[string]any{"vcpus": float64(0), "ramMb": float64(0), "diskGb": float64(0)}, shrink, usage, nil); herr != nil {
 		t.Fatalf("shrink: got %v, want allowed", herr)
 	}

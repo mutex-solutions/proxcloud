@@ -26,7 +26,7 @@ To give someone a place in the organization itself, with an organization role, u
 
 Whoever may manage the organization's members also sees **Pending organization invitations** on the Members page: address, role, projects and expiry of each, with **Copy link** and **Revoke**. A revoked invitation's link stops working; you can invite the person again. Revoking follows the rule of removing a member: an invitation to the owner role is revoked by an owner only. Inviting the same address again replaces its pending invitation, so it follows the same rule.
 
-You can send 20 invitations a minute, and 10 an hour to one address. After that, wait or use **Copy link** of the pending invitation. When someone is removed from the organization, its pending invitations to their address go too: to bring them back, send a new one.
+You can send 20 invitations a minute, and 10 an hour to one address. After that, wait or use **Copy link** of the pending invitation. When someone is removed from the organization, its pending invitations to their address go too, and so do those to its projects: to bring them back, send a new one.
 
 Giving a role other than member needs the right to manage roles, and nobody can give a role with more rights than their own. The admin role is given by an owner or admin only, because it opens every project of the organization. If the person who sent an invitation loses the right to give its role before it is accepted, accepting it fails: ask for a new invitation.
 

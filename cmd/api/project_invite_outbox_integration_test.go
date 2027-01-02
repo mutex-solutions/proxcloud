@@ -397,7 +397,7 @@ func TestProjectInviteCompositionNonDeliveryAndLegacyOFF(t *testing.T) {
 }
 
 func TestProjectInviteCompositionAcceptDeclineAllMatchingKeylessAndRollback(t *testing.T) {
-	for _, action := range []string{"accept", "decline"} {
+	for _, action := range []string{"accept", "decline", "removal"} {
 		t.Run(action, func(t *testing.T) {
 			c := newInviteComposition(t)
 			ctx := t.Context()
@@ -422,8 +422,20 @@ func TestProjectInviteCompositionAcceptDeclineAllMatchingKeylessAndRollback(t *t
 			c.handler.Routes(router)
 			req := httptest.NewRequest("POST", "/project-invites/"+action+"/"+token, nil).WithContext(httpx.WithRC(ctx, &httpx.RequestContext{Sub: "recipient"}))
 			w := httptest.NewRecorder()
-			router.ServeHTTP(w, req)
-			if w.Code != 202 {
+			if action == "removal" { // from the organization, in the transaction of the removal
+				p, e := project.NewRepo(c.db).FindByID(ctx, c.pid)
+				if e != nil {
+					t.Fatal(e)
+				}
+				orgs := org.NewRepo(c.db)
+				orgs.SetProjectInviteCleanup(c.repo.DeleteOfPerson)
+				if _, e := orgs.AddMember(ctx, p.OrganizationID, "recipient", "MEMBER"); e != nil {
+					t.Fatal(e)
+				}
+				if e := orgs.RemoveMember(ctx, p.OrganizationID, "recipient"); e != nil {
+					t.Fatal(e)
+				}
+			} else if router.ServeHTTP(w, req); w.Code != 202 {
 				t.Fatalf("%s=%d %s", action, w.Code, w.Body.String())
 			}
 			var n int
@@ -557,6 +569,34 @@ func TestProjectInviteCompositionExpiryAndRepeatableReadQueuedWriter(t *testing.
 	peer := invitePeer(t, c.db, true)
 	repo := projectinvite.NewRepo(peer)
 	repo.SetInviteCanceler(mailoutbox.New(peer, nil))
+	p, e := project.NewRepo(c.db).FindByID(ctx, c.pid)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e := c.db.C("users").InsertOne(ctx, pgdoc.M{"sub": "recipient", "email": "recipient@example.invalid", "emailConfirmedAt": time.Now().UTC()}); e != nil {
+		t.Fatal(e)
+	}
+	orgs := org.NewRepo(peer)
+	orgs.SetProjectInviteCleanup(repo.DeleteOfPerson)
+	for name, remove := range map[string]func() error{
+		"delete":        func() error { return repo.DeleteByEmailAndProjectID(ctx, "recipient@example.invalid", c.pid) },
+		"removal":       func() error { return orgs.RemoveMember(ctx, p.OrganizationID, "recipient") },
+		"every removal": func() error { return orgs.LeaveAll(ctx, "recipient", project.EndPersonCredentials) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			if name != "delete" {
+				if _, e := orgs.AddMember(ctx, p.OrganizationID, "recipient", "MEMBER"); e != nil {
+					t.Fatal(e)
+				}
+			}
+			queuedInvite(t, c, remove)
+		})
+	}
+}
+
+// queuedInvite runs remove while another writer that holds the invitation lock commits an invitation: it goes too.
+func queuedInvite(t *testing.T, c *inviteComposition, remove func() error) {
+	ctx := t.Context()
 	block, e := c.db.Pool.Begin(ctx)
 	if e != nil {
 		t.Fatal(e)
@@ -566,7 +606,7 @@ func TestProjectInviteCompositionExpiryAndRepeatableReadQueuedWriter(t *testing.
 		t.Fatal(e)
 	}
 	done := make(chan error, 1)
-	go func() { done <- repo.DeleteByEmailAndProjectID(ctx, "queued@example.invalid", c.pid) }()
+	go func() { done <- remove() }()
 	waitInviteDB(t, c.db, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event='advisory' AND query LIKE 'SELECT pg_advisory_xact_lock%')`)
 	manual := pgdoc.NewID()
 	future := time.Now().UTC().Add(time.Hour)
@@ -575,7 +615,7 @@ func TestProjectInviteCompositionExpiryAndRepeatableReadQueuedWriter(t *testing.
 	// Reuse its actual transaction for both insert and typed core enqueue.
 	// pgdoc context is deliberately NOT forged: a separate committed producer
 	// under the already-held advisory lock is represented by direct fixture SQL.
-	in := mailoutbox.Invite{InviteID: manual, Date: future.Add(-time.Hour), ExpiresAt: future, Recipient: mailoutbox.Recipient{Key: "recipient-00", Address: "queued@example.invalid"}, From: "sender@example.invalid", Subject: "Queued", TextBody: "JOIN"}
+	in := mailoutbox.Invite{InviteID: manual, Date: future.Add(-time.Hour), ExpiresAt: future, Recipient: mailoutbox.Recipient{Key: "recipient-00", Address: "recipient@example.invalid"}, From: "sender@example.invalid", Subject: "Queued", TextBody: "JOIN"}
 	// Enqueue in an owned business TX before the waiting delete's fresh snapshot.
 	if e = c.db.WithTx(ctx, func(tc context.Context) error {
 		q, err := c.store.EnqueueInviteTx(tc, in)
@@ -586,7 +626,7 @@ func TestProjectInviteCompositionExpiryAndRepeatableReadQueuedWriter(t *testing.
 	}); e != nil {
 		t.Fatal(e)
 	}
-	doc, _ := json.Marshal(pgdoc.M{"email": "queued@example.invalid", "projectId": c.pid, "token": "QUEUED_TOKEN", "expiresAt": future, "deliveryMode": "project-invite-outbox/v1", "outboxIds": []string{outID}})
+	doc, _ := json.Marshal(pgdoc.M{"email": "recipient@example.invalid", "projectId": c.pid, "token": "QUEUED_TOKEN", "expiresAt": future, "deliveryMode": "project-invite-outbox/v1", "outboxIds": []string{outID}})
 	if _, e = block.Exec(ctx, `INSERT INTO "projectInvite" VALUES($1,$2)`, manual, doc); e != nil {
 		t.Fatal(e)
 	}
@@ -596,6 +636,7 @@ func TestProjectInviteCompositionExpiryAndRepeatableReadQueuedWriter(t *testing.
 	if e = <-done; e != nil {
 		t.Fatal(e)
 	}
+	var n int
 	if e = c.db.Pool.QueryRow(ctx, `SELECT count(*) FROM "projectInvite"`).Scan(&n); e != nil || n != 0 {
 		t.Fatal("queued RR delete missed freshly committed invite", e)
 	}

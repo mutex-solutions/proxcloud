@@ -50,6 +50,9 @@ type fakeKeycloak struct {
 	users       map[string]*fakeKCUser
 	userPutDeny bool            // user writes answer 403
 	onUserPut   func()          // runs at each user write
+	onRefused   func()          // runs at each user write that is refused
+	onUserDel   func()          // runs before a user is deleted
+	userDelDeny int             // the status that user deletes answer, 0: they work
 	noOrigin    bool            // the realm's user profile has no sso_origin: the realm job has not run
 	userReads   map[string]int  // the status of reads without an answer (the body is null), by kind: users (of a provider), federated-identity, credentials
 	onPage      func(first int) // runs before a page of a provider's users is read
@@ -75,6 +78,7 @@ type fakeKCUser struct {
 	origin    string // the attribute sso_origin
 	createdAt int64
 	attrs     map[string][]string
+	refused   bool // a write answers 400: the realm's user profile does not allow the name
 }
 
 type fakeIdPMapper struct {
@@ -184,6 +188,13 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 			u := f.users[id]
 			switch {
 			case r.Method == http.MethodDelete && rest == "":
+				if f.onUserDel != nil {
+					f.onUserDel()
+				}
+				if f.userDelDeny != 0 {
+					w.WriteHeader(f.userDelDeny)
+					return
+				}
 				delete(f.users, id)
 			case r.Method == http.MethodGet && rest == "":
 				attributes := map[string][]string{"entra_tid": {"kept"}}
@@ -195,6 +206,13 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 			case r.Method == http.MethodPut && rest == "":
 				if f.userPutDeny {
 					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				if u.refused {
+					if f.onRefused != nil {
+						f.onRefused()
+					}
+					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
 				var rep struct {

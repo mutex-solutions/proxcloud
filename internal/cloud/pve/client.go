@@ -28,6 +28,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/observability"
@@ -337,8 +338,20 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, o
 	}
 }
 
+type writesKey struct{}
+
+// NoteWrites returns a context under which written tells whether a request that may change something was sent. Without one,
+// an action that failed has changed nothing.
+func NoteWrites(ctx context.Context) (noted context.Context, written func() bool) {
+	seen := new(atomic.Bool)
+	return context.WithValue(ctx, writesKey{}, seen), seen.Load
+}
+
 // send performs one API call, failing over to another endpoint where that is safe.
 func (c *Client) send(ctx context.Context, method, path string, form url.Values, out any) (err error) {
+	if seen, _ := ctx.Value(writesKey{}).(*atomic.Bool); seen != nil && method != http.MethodGet {
+		seen.Store(true)
+	}
 	defer func() { noteUnanswered(ctx, err) }()
 	start := c.goodIndex()
 	for i := range c.bases {

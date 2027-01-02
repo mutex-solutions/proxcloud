@@ -707,6 +707,7 @@ func run() error {
 	}
 	inviteRepo.SetInviteCanceler(mailOutbox) // keyless and producer-independent
 	projectH.SetInviteCleanup(inviteRepo.DeleteForProject)
+	orgRepo.SetProjectInviteCleanup(inviteRepo.DeleteOfPerson)
 	inviteH := projectinvite.NewHandler(inviteRepo, users, projectSvc, orgRepo, auditSvc, mailSvc, cfg.Self.UIBaseURL)
 	orgH.SetInviteMail(mailSvc, cfg.Self.UIBaseURL)
 	if cfg.Mail.ProjectInviteOutboxEnabled {
@@ -806,6 +807,7 @@ func run() error {
 	adminH.SetMetalProviderHold(metalStore.BlockingProvider)
 	adminH.SetHmacEncryptor(enc)
 	adminH.SetMailOutbox(mailOutbox)
+	adminH.SetProjectInviteCleanup(inviteRepo.DeleteOfPerson)
 	adminH.SetValidationCanceler(mailOutbox) // keyless, even producer OFF
 	if cfg.Mail.ValidationApprovedOutboxEnabled {
 		if blobErr != nil {

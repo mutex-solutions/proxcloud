@@ -82,6 +82,8 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 	var err error
 	var archived map[string]string // slot to volid in the restored archive
 	var archivedAt time.Time
+	release := func() {} // what a restore holds of the quota
+	defer func() { release() }()
 	switch action {
 	case "CREATE_BACKUP":
 		caps, cerr := ps.C.DetectStorage(ctx)
@@ -109,8 +111,6 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 		}
 		request := pgdoc.NewID()
 		defer h.settleGPUHold(ctx, ps, proj, es, cr, request) // once the row says what the server has: the quota goes by one of the two
-		release := func() {}
-		defer func() { release() }() // what the restore holds of the quota
 		var replacing []cloud.VolumeMove
 		ps.FenceRestoreVolumes = func(tc context.Context, rec cloud.VolumeRestore, slotOf map[string]string) error {
 			return h.cloud.DB().WithTx(tc, func(tc context.Context) error {
@@ -161,11 +161,11 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 		if !archivedAt.IsZero() { // the disks are back, also when a later step failed
 			h.pveDateRestoredVolumes(ctx, es, proj, cr.ExternalID, archivedAt, archived)
 		}
+		if !h.pveCounted(ctx, ps, es, proj, cr.ExternalID, cr) && !archivedAt.IsZero() {
+			release = func() {} // it runs out by itself
+		}
 	}
 	if err != nil {
-		if action == "RESTORE_BACKUP" {
-			h.pveRefreshServerRow(ctx, ps, proj, cr)
-		}
 		var quota *httpx.HTTPError
 		if errors.As(err, &quota) {
 			h.fail(w, quota)
@@ -174,7 +174,9 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 		h.fail(w, pveVolumeErr(err))
 		return true
 	}
-	h.pveRefreshServerRow(ctx, ps, proj, cr)
+	if action != "RESTORE_BACKUP" {
+		h.pveRefreshServerRow(ctx, ps, proj, cr)
+	}
 	h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
 	httpx.OK(w, map[string]any{"result": map[string]any{"id": id}})
 	return true

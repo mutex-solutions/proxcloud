@@ -463,6 +463,15 @@ func TestDeletionWaitsKeepTheSweepsRhythm(t *testing.T) {
 			if got := logs.String(); strings.Count(got, "waits for the next sweep") != 3 || strings.Contains(got, `"level":"ERROR"`) {
 				t.Fatalf("the log of a wait: %s", got)
 			}
+			// One that goes on for hours is told to the operator, in the same rhythm.
+			logs.Reset()
+			now = now.Add(deletionWaitLimit)
+			if r := sweep(); r.NextAt != nil {
+				t.Fatalf("a long wait: next attempt %v", r.NextAt)
+			}
+			if got := logs.String(); !strings.Contains(got, `"level":"ERROR"`) || !strings.Contains(got, `"alert":"project_deletion_incomplete"`) || !strings.Contains(got, wait.Error()) {
+				t.Fatalf("the log of a long wait: %s", got)
+			}
 			result = errors.New("provider away")
 			if r := sweep(); r.NextAt == nil || !r.NextAt.Equal(now.Add(30*time.Minute)) || charges != 1 {
 				t.Fatalf("a failure after the waits: %+v, %d final charges", r, charges)

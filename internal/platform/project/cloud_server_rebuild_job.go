@@ -162,7 +162,7 @@ func (h *Handler) rebuildVMs(ctx context.Context, cr *cloud.CloudResource, targe
 		if row := h.projectRow(ctx, &Project{ID: cr.ProjectID}, cloud.TypeServer, target); row != nil {
 			target = row.ExternalID
 		}
-		refs = append(refs, target)
+		refs = append(refs, plainVMID(target))
 	}
 	return refs
 }
@@ -338,7 +338,7 @@ func (h *Handler) runRebuildJob(ctx context.Context, j *durablejobs.Job) error {
 			gone, _ = ps.C.VMIDFree(ctx, b.State.VMID)
 		} else if gone = len(cfg) > 0 && !b.State.Matches(cfg); !gone {
 			live = cfg
-			vm := h.pveRefreshServerRow(ctx, ps, proj, row)
+			vm, _ := h.pveRefreshServerRow(ctx, ps, proj, row)
 			if b.State.OldRemoved {
 				vs := ps.VolumeSyncProvider(h.pveRegion(proj, es), proj.ID, es.PVEVolumeProfileFunc())
 				replacement = vs.RebuiltBootVolume(vm, cfg, &b.State)

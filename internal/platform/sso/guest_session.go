@@ -2,6 +2,7 @@ package sso
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"time"
@@ -116,23 +117,45 @@ func (s *Service) originOf(ctx context.Context, account *kcAccount, sub string, 
 	return "", nil
 }
 
-// unseenAccounts runs fn for the Keycloak accounts with a link to the provider that have no row here.
+// unseenAccounts runs fn, which writes the account, for the Keycloak accounts with a link to the provider that have no row
+// here. One that Keycloak refuses to write back (errAccountRefused) is deleted when it holds nothing but that link: nobody
+// has used it, and it would stop the caller each time. One that gets its row meanwhile stays. When the answer to the delete is
+// lost, nobody gets in with that account until the caller's next try. An account that fails does not keep fn from the others.
 func (s *Service) unseenAccounts(ctx context.Context, alias string, fn func(ctx context.Context, sub string) error) error {
 	accounts, err := s.kc.UsersOfIdP(ctx, alias, true) // one that is missed is never looked at again
 	if err != nil {
 		return err
 	}
+	var failed []error
 	for _, a := range accounts {
 		if row, err := s.users.FindBySub(ctx, a.ID); err != nil {
-			return err
+			return errors.Join(append(failed, err)...)
 		} else if row != nil {
 			continue
 		}
-		if err := fn(ctx, a.ID); err != nil {
-			return err
+		err := fn(ctx, a.ID)
+		disposable := false
+		if refused := err; errors.Is(refused, errAccountRefused) {
+			var derr error
+			if disposable, derr = s.kc.IsDisposable(ctx, a.ID, alias); derr != nil {
+				err = errors.Join(err, derr)
+			} else if disposable {
+				err = s.users.EndUnseen(ctx, a.ID, func(ctx context.Context) (kept bool, err error) {
+					s.log.Warn("sso: deleting a keycloak account that was never used here and holds only its link", "alias", alias, "err", refused)
+					err = s.kc.DeleteUser(ctx, a.ID)
+					var answer *kcStatusError
+					return errors.As(err, &answer) && answer.status < 500, err
+				})
+			}
+		}
+		if err == nil && !disposable || errors.Is(err, errAccountRefused) { // it stays, whatever an earlier pass began
+			err = errors.Join(err, s.users.KeepUnseen(ctx, a.ID))
+		}
+		if err != nil {
+			failed = append(failed, err)
 		}
 	}
-	return nil
+	return errors.Join(failed...)
 }
 
 // markAccounts prepares a provider from before the mark: new accounts get it from the mapper, and those of before get it

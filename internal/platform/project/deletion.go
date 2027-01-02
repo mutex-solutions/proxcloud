@@ -32,6 +32,10 @@ func deletionWaits(err error) bool {
 	return errors.Is(err, errTeardownWaits) || errors.Is(err, errRegistryDraining) || errors.Is(err, errVaultRemoving) || errors.Is(err, errNetworkBusy)
 }
 
+// deletionWaitLimit is how long after its schedule a deletion may wait in silence. A release that hangs, on a finalizer or
+// a node that died, looks like one that is under way, so from then on every wait is an error with an alert.
+const deletionWaitLimit = 4 * time.Hour
+
 // ResourceDeleter cascades a project's cloud-resource deletion (per-provider delete). The
 // production impl deletes each CloudResource via the cloud WriteService; tests use a fake.
 // ⚠ This performs LIVE cloud DELETEs.
@@ -226,6 +230,11 @@ func (j *DeletionJob) deleteProject(ctx context.Context, p *Project) bool {
 		var incomplete *incompleteTeardown
 		switch {
 		case deletionWaits(err): // also after an incomplete attempt: its step stays for the next one that fails
+			if at := p.ScheduledForDeletionAt; at != nil && j.now().Sub(*at) > deletionWaitLimit {
+				j.log.Error("project deletion: still waits, see whether what it waits for hangs; the next sweep looks again",
+					"alert", "project_deletion_incomplete", "id", p.ID, "scheduledForDeletionAt", *at, "err", err)
+				return false
+			}
 			j.log.Info("project deletion: waits for the next sweep", "id", p.ID, "reason", err)
 		case errors.As(err, &incomplete), isHeld(err), p.DeletionRetry != nil:
 			j.recordIncomplete(ctx, p, incomplete, err)

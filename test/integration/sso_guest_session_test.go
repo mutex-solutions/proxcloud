@@ -445,6 +445,180 @@ func TestSSOBrokerOnlyProof(t *testing.T) {
 	}
 }
 
+// Keycloak checks an account's whole profile at each write, so it can refuse one whose name a provider gave. Such an account
+// without a row here, holding nothing but its link, goes; it does not stop the mark of the others, nor a removal of the
+// provider. One that holds more stays, and only a 400 is such a refusal.
+func TestSSOAccountThatKeycloakRefuses(t *testing.T) {
+	setup := func(t *testing.T) (*ssoEnv, string, *sso.Provider) {
+		e := newSSOEnv(t)
+		id := e.org(t, "Acme", "owner")
+		p := e.entraProvider(t, id, "")
+		e.verified(t, id, "acme.test")
+		if _, err := e.db.C("org_identity_provider").SetFields(t.Context(), pgdoc.M{"_id": p.ID}, pgdoc.M{}, []string{"marksAccounts"}); err != nil {
+			t.Fatal(err)
+		}
+		e.kc.mu.Lock()
+		defer e.kc.mu.Unlock()
+		for _, sub := range []string{"a-refused", "b-plain"} { // Keycloak lists the refused one first
+			e.kc.users[sub] = &fakeKCUser{email: sub + "@acme.test", links: []string{p.Alias}, verified: true, refused: sub == "a-refused"}
+		}
+		return e, id, p
+	}
+	there := func(e *ssoEnv, sub string) bool {
+		e.kc.mu.Lock()
+		defer e.kc.mu.Unlock()
+		return e.kc.users[sub] != nil
+	}
+	marks := func(t *testing.T, e *ssoEnv, id string) bool {
+		t.Helper()
+		p, err := e.repo.ProviderForOrg(t.Context(), id)
+		if err != nil || p == nil {
+			t.Fatal(p, err)
+		}
+		return p.MarksAccounts
+	}
+	t.Run("removal", func(t *testing.T) {
+		e, id, _ := setup(t)
+		if err := e.svc.Delete(t.Context(), &user.User{Sub: "owner"}, id); err != nil {
+			t.Fatal(err)
+		}
+		if there(e, "a-refused") || e.kcUser("b-plain").verified {
+			t.Error("the provider's proof outlived it")
+		}
+		if p, err := e.repo.ProviderForOrg(t.Context(), id); err != nil || p != nil {
+			t.Errorf("the provider is still there: %v", err)
+		}
+	})
+	t.Run("reconcile", func(t *testing.T) {
+		e, id, p := setup(t)
+		if err := e.svc.Reconcile(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if there(e, "a-refused") || e.kcUser("b-plain").origin != p.Alias || !marks(t, e, id) {
+			t.Error("the accounts are not marked")
+		}
+	})
+	t.Run("an account that holds more", func(t *testing.T) {
+		e, id, p := setup(t)
+		e.kc.mu.Lock()
+		e.kc.users["a-refused"].creds = 1
+		e.kc.mu.Unlock()
+		if err := e.svc.Reconcile(t.Context()); err == nil || !strings.Contains(err.Error(), "a-refused: status 400") {
+			t.Errorf("the error does not name the account and the status: %v", err)
+		}
+		if !there(e, "a-refused") || e.kcUser("b-plain").origin != p.Alias || marks(t, e, id) {
+			t.Error("the account with a password is gone, or it kept the mark from the other one")
+		}
+	})
+	// The person corrects the profile and comes in through another replica after Keycloak refused the write.
+	signIn := func(t *testing.T, e *ssoEnv, p *sso.Provider) error {
+		_, err := user.NewRepo(e.db).FromClaims(t.Context(), user.Claims{Sub: "a-refused", IdP: p.Alias, Email: "a-refused@acme.test", EmailVerified: true})
+		return err
+	}
+	t.Run("a first sign-in before the delete", func(t *testing.T) {
+		e, _, p := setup(t)
+		e.kc.onRefused = func() {
+			if err := signIn(t, e, p); err != nil {
+				t.Error(err)
+			}
+		}
+		if err := e.svc.Reconcile(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if row, err := e.users.FindBySub(t.Context(), "a-refused"); err != nil || row == nil || !there(e, "a-refused") {
+			t.Errorf("the account of somebody with a row is gone: %+v, %v", row, err)
+		}
+	})
+	t.Run("a first sign-in during the delete", func(t *testing.T) {
+		e, _, p := setup(t)
+		answer := make(chan error, 1)
+		e.kc.onUserDel = func() {
+			go func() { answer <- signIn(t, e, p) }()
+			time.Sleep(300 * time.Millisecond)
+		}
+		if err := e.svc.Reconcile(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-answer; !errors.Is(err, user.ErrDeleted) {
+			t.Errorf("a first sign-in to a deleted account: %v", err)
+		}
+		if row, err := e.users.FindBySub(t.Context(), "a-refused"); err != nil || row != nil || there(e, "a-refused") {
+			t.Errorf("a row without an account: %+v, %v", row, err)
+		}
+	})
+	// The sign-in of the deleted account passes every rule: its token is valid, and its provider is there.
+	first := func(t *testing.T, e *ssoEnv, p *sso.Provider) (*user.User, string) {
+		return e.firstSight(t.Context(), e.svc, brokered("a-refused", p.Alias, "a-refused@acme.test"))
+	}
+	deny := func(e *ssoEnv, status int) {
+		e.kc.mu.Lock()
+		defer e.kc.mu.Unlock()
+		e.kc.userDelDeny = status
+	}
+	t.Run("the answer to the delete is lost", func(t *testing.T) {
+		e, _, p := setup(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		e.kc.onUserDel = func() { cancel(); time.Sleep(200 * time.Millisecond) }
+		if err := e.svc.Reconcile(ctx); err == nil {
+			t.Fatal("no error")
+		}
+		if there(e, "a-refused") {
+			t.Fatal("the account is still there")
+		}
+		if u, got := first(t, e, p); u != nil || got != user.ErrDeleted.Error() {
+			t.Errorf("a first sign-in to a deleted account: %+v, %q", u, got)
+		}
+		e.kc.onUserDel = nil
+		if err := e.svc.Reconcile(t.Context()); err != nil {
+			t.Error(err)
+		}
+	})
+	for name, again := range map[string]func(e *ssoEnv){ // the delete is not known to have worked
+		"deleted at the next pass": func(*ssoEnv) {},
+		"written at the next pass": func(e *ssoEnv) { e.kc.users["a-refused"].refused = false },
+		"no longer disposable":     func(e *ssoEnv) { e.kc.users["a-refused"].creds = 1 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, _, p := setup(t)
+			deny(e, http.StatusServiceUnavailable)
+			if err := e.svc.Reconcile(t.Context()); err == nil {
+				t.Fatal("no error")
+			}
+			if u, got := first(t, e, p); u != nil || got != user.ErrDeleted.Error() {
+				t.Errorf("a first sign-in meanwhile: %+v, %q", u, got)
+			}
+			deny(e, 0)
+			e.kc.mu.Lock()
+			again(e)
+			e.kc.mu.Unlock()
+			_ = e.svc.Reconcile(t.Context()) // fails for the one with a password
+			if u, got := first(t, e, p); (u != nil) != there(e, "a-refused") || there(e, "a-refused") == (name == "deleted at the next pass") {
+				t.Errorf("account there %t, sign-in %q", there(e, "a-refused"), got)
+			}
+		})
+	}
+	t.Run("keycloak refuses the delete", func(t *testing.T) {
+		e, _, p := setup(t)
+		deny(e, http.StatusForbidden)
+		if err := e.svc.Reconcile(t.Context()); err == nil {
+			t.Fatal("no error")
+		}
+		if u, got := first(t, e, p); u == nil || !there(e, "a-refused") {
+			t.Errorf("the account is there, and its person is refused: %q", got)
+		}
+	})
+	t.Run("another failure", func(t *testing.T) {
+		e, id, _ := setup(t)
+		e.kc.mu.Lock()
+		e.kc.userPutDeny = true
+		e.kc.mu.Unlock()
+		wantStatus(t, e.svc.Delete(t.Context(), &user.User{Sub: "owner"}, id), http.StatusBadGateway)
+		if !there(e, "a-refused") || !there(e, "b-plain") {
+			t.Error("an account was deleted although Keycloak refused nothing about it")
+		}
+	})
+}
+
 // A guest's first request that passed every check while the provider is being removed makes no row, and a password session
 // afterwards cannot confirm the address.
 func TestSSOGuestFirstSightDuringRemoval(t *testing.T) {

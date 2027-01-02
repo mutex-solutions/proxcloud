@@ -391,7 +391,7 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 			}
 		case es.IsProxmox() && cr.Type == cloud.TypeServer:
 			if ps, perr := h.pveFor(es); perr == nil {
-				vm := h.pveRefreshServerRow(r.Context(), ps, proj, cr)
+				vm, _ := h.pveRefreshServerRow(r.Context(), ps, proj, cr)
 				networkIDs, securityGroupIDs = ps.ReadServerAttachments(r.Context(), cr, vm)
 				h.stampReservedMediaEject(r.Context(), cr, vm)
 			}

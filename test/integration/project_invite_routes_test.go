@@ -170,6 +170,9 @@ func TestProjectInviteListAndRevoke(t *testing.T) {
 	if err := repo.Revoke(ctx, same); err != nil {
 		t.Fatal(err)
 	}
+	if err := repo.Revoke(ctx, same); err == nil { // accepted or revoked since it was listed
+		t.Fatal("an invitation that is gone was revoked")
+	}
 	if rows, _, _ := list("alice"); len(rows) != 1 || rows[0].ID != created.ID {
 		t.Fatalf("after the member's revoke = %+v", rows)
 	}

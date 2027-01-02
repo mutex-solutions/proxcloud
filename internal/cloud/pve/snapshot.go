@@ -360,31 +360,50 @@ func snapshotWaitsForReplication(exitStatus string) bool {
 // "used" excludes its snapshots), so the metered size is the VM's provisioned disks.
 // ponytail: provisioned GiB per snapshot is a proxy for the blocks each one pins; real usage needs a node-side read
 // (zfs list -t snapshot, rbd du), add it if the price is ever to follow the actual delta.
-// Best effort: a failed read leaves data as it is. Without them they end on the bill, so data comes with what the row
-// had (cloud.CopyServerAddons).
-func (s *Service) StampSnapshots(ctx context.Context, r ClusterResource, data map[string]any) {
+// Best effort: a failed read answers false and leaves data as it is. Without them they end on the bill, so data comes with
+// what the row had (cloud.CopyServerAddons).
+func (s *Service) StampSnapshots(ctx context.Context, r ClusterResource, data map[string]any) bool {
 	srv, ok := data["server"].(map[string]any)
 	if !ok {
-		return
+		return false
 	}
 	rows, err := s.C.ListSnapshots(ctx, r.Node, r.VMID)
 	if err != nil {
-		return
+		return false
 	}
 	items, err := snapshotItems(rows)
 	if err != nil {
-		return
+		return false
 	}
 	if len(items) == 0 {
 		delete(srv, "snapshots")
-		return
+		return true
 	}
 	cfg, err := s.C.GetVMConfig(ctx, r.Node, r.VMID)
 	if err != nil || cfg == nil {
-		return
+		return false
 	}
 	srv["snapshots"] = map[string]any{"items": items, "diskGb": diskGbOf(cfg)}
+	return true
 }
+
+// CountSnapshots is how many tenant snapshots a pool VM has now.
+func (s *Service) CountSnapshots(ctx context.Context, projectID, externalID string) (int, error) {
+	vm, err := s.resolveOwned(ctx, projectID, externalID)
+	if err != nil {
+		return 0, err
+	}
+	rows, err := s.C.ListSnapshots(ctx, vm.Node, vm.VMID)
+	if err != nil {
+		return 0, err
+	}
+	rows, err = tenantSnapshots(rows)
+	return len(rows), err
+}
+
+// RollbackDiskGb is how much larger a rollback from cur to target makes each snapshot of the server count (StampSnapshots):
+// it attaches the disks again that were detached since. Negative when it gets smaller.
+func RollbackDiskGb(cur, target VMConfig) int { return diskGbOf(target) - diskGbOf(cur) }
 
 // tenantSnapshots filters in place. Only accept an inventory that can also be metered:
 // a snapshot's name and start time identify it on the bill.

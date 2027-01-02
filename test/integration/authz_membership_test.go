@@ -47,6 +47,7 @@ type authzFixture struct {
 	billing    *billing.Repo
 	projH      *project.Handler
 	invites    *projectinvite.Handler
+	inviteRepo *projectinvite.Repo
 	router     chi.Router
 	session    httpx.RequestContext // how do signs its callers in
 }
@@ -77,6 +78,8 @@ func newAuthzFixture(t *testing.T) *authzFixture {
 	if err := inviteRepo.EnsureIndexes(ctx); err != nil {
 		t.Fatal(err)
 	}
+	f.inviteRepo = inviteRepo
+	f.orgs.SetProjectInviteCleanup(inviteRepo.DeleteOfPerson)
 	f.invites = projectinvite.NewHandler(inviteRepo, users, f.projSvc, f.orgs, as, nil, "https://console.example.invalid")
 	f.router = chi.NewRouter()
 	orgH.Routes(f.router)

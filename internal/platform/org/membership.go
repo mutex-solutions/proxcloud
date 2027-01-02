@@ -414,8 +414,8 @@ func (r *Repo) RemoveMember(ctx context.Context, orgID, sub string) error {
 
 // RemoveMemberChecked removes sub from the organization and, in the same transaction, from every
 // project of the organization, with their tokens for it: a project membership must not outlive the
-// organization membership it came with. The organization's pending invitations of their address go too, so that only a
-// new one brings them back. It answers the membership as it was, nil when sub was not a member; the project
+// organization membership it came with. The pending invitations of their address to the organization and to its projects go
+// too, so that only a new one brings them back. It answers the membership as it was, nil when sub was not a member; the project
 // memberships are dropped in that case too, which clears what an earlier removal left behind. The
 // only owner cannot be removed (ErrLastOwner).
 func (r *Repo) RemoveMemberChecked(ctx context.Context, orgID, sub string, check MemberCheck) (*Member, error) {
@@ -426,6 +426,11 @@ func (r *Repo) RemoveMemberChecked(ctx context.Context, orgID, sub string, check
 			return err
 		}
 		was = m
+		if m != nil {
+			if err := r.dropProjectInvitesOf(ctx, sub, orgID); err != nil {
+				return err
+			}
+		}
 		if err := r.DropProjectMemberships(ctx, orgID, sub); err != nil {
 			return err
 		}
@@ -437,7 +442,8 @@ func (r *Repo) RemoveMemberChecked(ctx context.Context, orgID, sub string, check
 	return was, nil
 }
 
-// removeOrgMembership removes the organization membership, and the invitations that would bring the person back, under the caller's member lock.
+// removeOrgMembership removes the organization membership, and the organization's invitations that would bring the person
+// back, under the caller's member lock. Both callers then run dropProjectInvitesOf.
 // Both callers drop grants after project rows and tokens, in the same order as project.Repo.Delete.
 func (r *Repo) removeOrgMembership(ctx context.Context, orgID, sub string, check MemberCheck) (*Member, error) {
 	m, err := r.FindMember(ctx, orgID, sub)
@@ -516,6 +522,9 @@ func (r *Repo) leaveAll(ctx context.Context, sub string, keepProjectOwners bool,
 			}); err != nil {
 				return err
 			}
+		}
+		if err := r.dropProjectInvitesOf(ctx, sub, ids...); err != nil {
+			return err
 		}
 		if err := removeUserProjectMemberships(ctx, r.projects, sub, keepProjectOwners); err != nil {
 			return err

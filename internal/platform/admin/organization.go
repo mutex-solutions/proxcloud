@@ -581,6 +581,11 @@ func (h *Handler) organizationAddMember(w http.ResponseWriter, r *http.Request) 
 	httpx.OK(w, dto)
 }
 
+// SetProjectInviteCleanup is org.Repo's, for the removals of this console.
+func (h *Handler) SetProjectInviteCleanup(f orgpkg.ProjectInviteCleanup) {
+	h.repo.orgs.SetProjectInviteCleanup(f)
+}
+
 // organizationRemoveMember handles the remove-member endpoint (ADMIN_ORGANIZATION_UPDATE): load the org
 // (404 when absent) → owner check 400 "Cannot remove organization owner" → remove the member, their memberships of
 // the org's projects and their tokens there (org.Repo.RemoveMemberChecked) → return the dto.

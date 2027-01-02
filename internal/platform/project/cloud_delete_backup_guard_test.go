@@ -1113,7 +1113,7 @@ func p8FakeDB(t *testing.T, log *p8DeleteLog, dataVolume, keepVolume bool, audit
 				default:
 					return // termination closes the in-memory pipe
 				}
-				if sql == "begin" {
+				if strings.HasPrefix(sql, "begin") {
 					txStatus = 'T'
 				} else if sql == "commit" || sql == "rollback" {
 					txStatus = 'I'
@@ -1284,7 +1284,7 @@ func p8FakeDB(t *testing.T, log *p8DeleteLog, dataVolume, keepVolume bool, audit
 				case strings.HasPrefix(sql, `INSERT INTO "auditEvent"`):
 					log.add("SQL INSERT auditEvent")
 					tag, writeAudit = "INSERT 0 1", true
-				case sql == "begin", sql == "commit", sql == "rollback", sql == "-- ping":
+				case strings.HasPrefix(sql, "begin"), sql == "commit", sql == "rollback", sql == "-- ping":
 				default:
 					t.Errorf("unexpected fake database query %s", sql)
 					log.add("SQL unexpected " + tag)
