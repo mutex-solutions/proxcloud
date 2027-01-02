@@ -1834,7 +1834,8 @@ sequenceDiagram
   H->>R: one transaction: row in BUILD (externalId pc-build-…), job pve.server.create/v1, its record (pveServerBuild)
   H-->>SPA: 202 the row (the idempotency record keeps its id and the job's)
   J->>R: claim the job (lease renewed every third of it, each renewal bounded by a third; the build is cancelled 2/3 of a lease after the last renewal that held, or at a lost lease)
-  opt a run that stopped left something
+  opt a run that stopped, or lost its VM after the rename (VMLeftError.Named), left something
+    J->>PVE: no uuid yet: is the clone's task still running (yes or node down: Defer 15 s), one that was cut off is named in the log (RemoveStoppedClone)
     J->>PS: RemoveBuild: its clone still under the build name is destroyed (locked or node down: Defer 15 s), address, seed and egress record freed
     J->>PS: ResumedServer: its vmid holds the VM of the recorded uuid under the server's name: started if needed and StillWanted passes, read back, no new clone (node down: Defer 15 s)
     Note over J,PS: Build missing before publication: VMGone must prove absence before releasing that row's net0 allocation. The full sync checks failed creates again past the build grace period.
@@ -1845,7 +1846,7 @@ sequenceDiagram
     PS->>PVE: NextID, one create of the provider at a time (takeVMID)
     PS->>PVE: SourceOK: the image resolved again: same vmid and node, still a template (otherwise ERROR "Image … is no longer available")
     PS->>PVE: full clone (target node, profile storage) into project pool under the build name (refused for a taken vmid or a lock: again)
-    PS->>J: Cloned: Checkpoint the vmid, no uuid yet
+    PS->>J: CloneTask, Cloned: Checkpoint the vmid and the clone's task, no uuid yet
     PS->>PVE: wait for the clone's task (lost polls retried, another create has the vmid: again)
     Note over PS,PVE: again = NextID and the clone once more, after a jittered wait doubling to 15 s
     opt the task ended on a volume that is there already under the vmid (PassOver, ten times at most)

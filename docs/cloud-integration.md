@@ -2440,9 +2440,12 @@ matches the balancer tag and creation stamp. A free VMID ends cleanup; the next 
 Once the lease has run out (`PROXCLOUD_JOBS_LEASE_DURATION`, a minute), another process takes the job and looks at what the stopped run
 left:
 
-- a VM of the pool under the run's build name: still locked (PVE goes on with a clone task whatever became of the
-  process) the job waits, 15 s at a time, for up to an hour; then the VM is destroyed with its address, seed and egress record
-  (`RemoveBuild`), and the build runs again under a new build name;
+- the clone's task still running (PVE goes on with it whatever became of the process, and puts the VM into the pool, where
+  the token sees it, only at its end), or its node down: the job waits, 15 s at a time, for up to an hour
+  (`RemoveStoppedClone`). A clone that was cut off is not waited for: the log names it
+  ([a clone that was cut off](#a-clone-that-was-cut-off)) and the build runs again;
+- a VM of the pool under the run's build name: still locked, the job waits the same way; then the VM is destroyed with its
+  address, seed and egress record (`RemoveBuild`), and the build runs again under a new build name;
 - the vmid holding the VM of the recorded uuid, under the server's name with the `proxcloud` tag (the run stopped after
   the rename): that server is taken as it is, started if it is not running and the project still takes new usage (a project suspended or being
   deleted since keeps it stopped; `ResumedServer`); no second clone is made. A vmid on a node that is down is waited
@@ -2453,13 +2456,18 @@ left:
   (`build_unproven`); if the server was this create's, the sync gives it a row of its own;
 - nothing: the build runs again.
 
+The same look follows when the process lives on but loses the VM once it had begun to give it its name, for example because
+the node went down during the start (`VMLeftError.Named`, `server_left`). The create stays in `BUILD` until the node is back. When it
+stays away for an hour, the row shows `ERROR` and asks the tenant to look for the server in the list first, since the sync
+gives a finished server a row of its own once the node is back.
+
 Right before each clone, the first and each one made again, the image is resolved again (`SourceOK`): it must still name
 the same vmid on the same node, and that VM must be a template (`pveCloneSourceErr`). The request resolved the image minutes or an hour before; an image
 deleted since leaves its vmid free, and PVE hands it to the next VM, maybe another project's. Otherwise the create
 fails: its row shows `ERROR` with "Image … is no longer available". A queued rebuild whose image disappears before the clone keeps the original disk and records a fault. A cluster that does not answer is not an image that is gone: the job tries again later, with a
 new 15 minutes. A check during which the create's own 15 minutes end is neither: the create ends in `ERROR`.
 
-The row the create answered with becomes the server's in every case, so its id does not change. A build that fails is
+The row the create answered with becomes the server's in every case, so its id does not change. Any other build that fails is
 not run again: its row shows `ERROR` with the reason. The `Idempotency-Key` is released only when the portal knows
 that no server was made. An unproven build or import awaiting operator attention keeps its key `UNCERTAIN`.
 A job whose process stops ten times in a row is dead (`lease_expired`); the runner's dead-job pass (`CleanupDead`, once a

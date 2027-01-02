@@ -875,6 +875,8 @@ func (h *Handler) pveRunPlan(ctx context.Context, ps *pve.Service, es *externals
 			}
 			if ap != nil && !left.CloneOnly {
 				ap.left = left
+			} else if left.Named {
+				return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, serverCreateUnproven).WithCause(cerr)
 			}
 		} else if holder != 0 && (ap == nil || ap.assignIP == nil) {
 			h.releaseBuild(context.WithoutCancel(ctx), ps, es, proj.ID, plan, holder, last)

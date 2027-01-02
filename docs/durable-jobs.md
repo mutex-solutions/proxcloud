@@ -129,9 +129,15 @@ done (`Store.Checkpoint`): an accepted vmid can still be another create's, so a 
 is taken only by its uuid. A run that finds what a
 stopped run left removes a clone still under its build name, with its address and seed
 (`pve.Service.RemoveBuild`), and builds again, or takes a server that already has its
-name (`pve.Service.ResumedServer`). A clone that is still locked (PVE goes on with a
-clone whatever became of the process) returns the job to `pending` for 15 s through
-`Store.Defer` (`clone_busy`), for up to an hour (`clone_left_busy`). At the end the row
+name (`pve.Service.ResumedServer`). PVE goes on with a clone whatever became of the
+process, and shows its VM to the token only once it is done. So the record also has the
+clone's task: while that runs, or the VM is locked, the job returns to `pending` for 15 s
+through `Store.Defer` (`clone_busy`), for up to an hour (`clone_left_busy`). A clone that was
+cut off is not waited for: the build runs again, and the log names the unfinished VM
+([a clone that was cut off](cloud-integration.md#a-clone-that-was-cut-off)). A run that loses the
+VM once it had begun to give it its name does not fail the create either (`server_left`): the
+next run takes the server when the node is back, or removes an unfinished clone and builds
+again. Each such run spends an attempt. At the end the row
 moves to the vmid; a failed build leaves the row in `ERROR` (`build_failed`; an image
 whose template is gone or changed since the request, or while a clone waited to be made
 again, `image_gone`; a project that no longer exists, `project_gone`; a server of that name

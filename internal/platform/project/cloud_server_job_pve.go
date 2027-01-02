@@ -14,10 +14,12 @@ package project
 //   - a clone still under its build name: removes it, with its address, seed and egress record, then builds again;
 //   - the server already named (the run stopped between the rename and its row): takes it as it is, and starts it
 //     only if the project still takes new usage (StillWanted). It knows the server by the uuid; one that an earlier
-//     release's run may have named, with no uuid on record, is left alone and the create fails (build_unproven);
+//     release's run may have named, with no uuid on record, is left alone and the create fails (build_unproven). A run
+//     that lost its node once the VM was being named ends for a later one too (server_left);
 //   - nothing: builds again.
 //
-// A clone or a server that is locked, or whose node is down, is waited for (Defer), up to serverJobGiveUp.
+// A clone that is still at work, and a clone or a server that is locked or whose node is down, is waited for (Defer), up to
+// serverJobGiveUp.
 //
 // At the end the row moves to the vmid and takes the server's data. A build that fails leaves the row in ERROR with
 // what went wrong, frees the key only on a known pre-effect failure, and is not retried. Either way the
@@ -71,8 +73,8 @@ const (
 	serverCreateFailed = "The server could not be created. Create it again; if it fails again, contact support."
 	// serverCreateGPUGone is for a create whose cards were set apart for Kubernetes nodes before its VM was made.
 	serverCreateGPUGone = "The GPU chosen for this server is reserved for Kubernetes nodes now. Create the server again, or choose another flavor."
-	// serverCreateUnproven is for a create that may have made its server (pve.ErrBuildUnproven).
-	serverCreateUnproven = "The platform was updated while this server was created and cannot tell whether it was made. Look for a server of this name in the list before you create it again."
+	// serverCreateUnproven is for a create that may have made its server (pve.ErrBuildUnproven, pve.VMLeftError.Named).
+	serverCreateUnproven = "The platform cannot tell whether this server was made. Look for a server of this name in the list before you create it again."
 )
 
 // serverJobBusyWait is the wait for a stopped run's clone to come free. A var for the tests.
@@ -95,6 +97,7 @@ type pveServerBuild struct {
 	VMID       int       `json:"vmid,omitempty"`
 	UUID       string    `json:"uuid,omitempty"`
 	UUIDBuild  string    `json:"uuidBuild,omitempty"`
+	Task       pve.UPID  `json:"task,omitempty"`       // of the clone under VMID
 	Publishing bool      `json:"publishing,omitempty"` // install rename dispatched or about to be: never build again
 	ClaimedGPU bool      `json:"claimedGpu,omitempty"` // older queued jobs keep the legacy handoff
 	Started    time.Time `json:"started,omitzero"`
@@ -111,6 +114,15 @@ func (b *pveServerBuild) vmUUID() string {
 
 // noUUIDKept reports that an earlier release ran the build and got a vmid: whose VM that is, the record does not say.
 func (b *pveServerBuild) noUUIDKept() bool { return b.VMID != 0 && b.UUIDBuild != b.BuildName }
+
+// leftFault is the fault of a create that ends without a look at what its last run left: a run that knew its VM may have
+// made the server.
+func (b *pveServerBuild) leftFault() string {
+	if b.vmUUID() != "" {
+		return serverCreateUnproven
+	}
+	return serverCreateFailed
+}
 
 type serverJobPayload struct {
 	BuildID string `json:"buildId"`
@@ -548,7 +560,7 @@ func (r *ServerJobRunner) CleanupDead(ctx context.Context) (did bool, err error)
 		return false, err
 	}
 	slog.Warn("pve create job: end a create whose job died", "job", j.ID, "project", b.ProjectID)
-	return true, h.failServerJob(ctx, r.Jobs, j, &b, row, serverCreateFailed, "cleaned_up")
+	return true, h.failServerJob(ctx, r.Jobs, j, &b, row, b.leftFault(), "cleaned_up")
 }
 
 var errInstallDiscGone = errors.New("an installation disc of the create is gone")
@@ -582,7 +594,7 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 		if !found {
 			return jobs.Fail(ctx, j, 0, true, code)
 		}
-		return h.failServerJob(ctx, jobs, j, &b, row, serverCreateFailed, code)
+		return h.failServerJob(ctx, jobs, j, &b, row, b.leftFault(), code)
 	}
 	found, err := h.serverBuilds.Get(ctx, p.BuildID, &b)
 	if err != nil {
@@ -647,11 +659,13 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 	// What a run that stopped left.
 	if b.BuildName != "" {
 		began := time.Now().UTC()
-		clone := ctx
+		var vmid int
+		var err error
 		if uuid := b.vmUUID(); uuid != "" {
-			clone = pve.WithServerIdentity(ctx, uuid)
+			vmid, err = ps.RemoveBuild(pve.WithServerIdentity(ctx, uuid), b.ProjectID, b.BuildName, b.VMID)
+		} else {
+			vmid, err = ps.RemoveStoppedClone(ctx, b.ProjectID, b.BuildName, b.VMID, b.Task)
 		}
-		vmid, err := ps.RemoveBuild(clone, b.ProjectID, b.BuildName, b.VMID)
 		var cr *cloud.CloudResource
 		// The server gets its name after its uuid is recorded: with none, the run named no server, unless it was an
 		// earlier release's. Such a run's server cannot be told from another create's of the same name.
@@ -660,11 +674,12 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 			req.StillWanted = h.stillWanted(proj.ID) // a project suspended or deleted since gets its server stopped
 			cr, err = ps.ResumedServer(ctx, req, b.VMID, uuid)
 		}
+		busy := errors.Is(err, pve.ErrBuildBusy) || pve.IsNodeUnreachable(err)
 		switch {
-		case errors.Is(err, pve.ErrBuildBusy) && time.Since(b.Started) < serverJobGiveUp:
+		case busy && time.Since(b.Started) < serverJobGiveUp:
 			return jobs.Defer(ctx, j, serverJobBusyWait, "clone_busy")
-		case errors.Is(err, pve.ErrBuildBusy):
-			return h.failServerJob(ctx, jobs, j, &b, row, serverCreateFailed, "clone_left_busy")
+		case busy:
+			return h.failServerJob(ctx, jobs, j, &b, row, b.leftFault(), "clone_left_busy")
 		case errors.Is(err, pve.ErrBuildUnproven):
 			// Neither taken nor built a second time. If the server is this create's, the sync gives it a row of its own.
 			return h.failServerJob(ctx, jobs, j, &b, row, serverCreateUnproven, "build_unproven")
@@ -722,7 +737,7 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 	}
 
 	// A run: its clone is recorded before it is made.
-	b.BuildName, b.VMID, b.Started = pve.NewBuildName(), 0, time.Now().UTC()
+	b.BuildName, b.VMID, b.Task, b.Started = pve.NewBuildName(), 0, "", time.Now().UTC()
 	if err := jobs.Checkpoint(ctx, j, func(tc context.Context) error {
 		if err := h.gpuCheckpoint(tc, &b, "attempt"); err != nil {
 			return err
@@ -739,7 +754,7 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 				}
 			}
 		}
-		_, err := h.serverBuilds.SetByID(tc, b.ID, pgdoc.M{"buildName": b.BuildName, "vmid": 0, "started": b.Started}, nil)
+		_, err := h.serverBuilds.SetByID(tc, b.ID, pgdoc.M{"buildName": b.BuildName, "vmid": 0, "task": "", "started": b.Started}, nil)
 		return err
 	}); errors.Is(err, errInstallDiscGone) {
 		// The sweep freed the discs of a build this job left past its grace, and one was removed since.
@@ -762,13 +777,14 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 			})
 		}
 	}
+	plan.Req.CloneTask = func(up pve.UPID) { b.Task = up }
 	plan.Req.Cloned = func(ctx context.Context, vmid int, uuid string) error {
 		b.VMID, b.UUID, b.UUIDBuild = vmid, uuid, b.BuildName
 		return jobs.Checkpoint(ctx, j, func(tc context.Context) error {
 			if err := h.gpuCheckpoint(tc, &b, "identity"); err != nil {
 				return err
 			}
-			updated, err := h.serverBuilds.SetByID(tc, b.ID, pgdoc.M{"vmid": vmid, "uuid": uuid, "uuidBuild": b.BuildName}, nil)
+			updated, err := h.serverBuilds.SetByID(tc, b.ID, pgdoc.M{"vmid": vmid, "uuid": uuid, "uuidBuild": b.BuildName, "task": b.Task}, nil)
 			if plan.Req.Install != nil && err == nil && !updated {
 				return media.ErrState
 			}
@@ -807,6 +823,9 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 	}
 	if source != nil {
 		return h.failServerJob(ctx, jobs, j, &b, row, source.Msg, "image_gone")
+	}
+	if left := (*pve.VMLeftError)(nil); errors.As(backendCause(err), &left) && left.Named && j.Attempts < j.MaxAttempts {
+		return retry("server_left", err) // the next run takes the server, or removes what is no server yet and builds again
 	}
 	if err != nil {
 		msg := serverCreateFailed

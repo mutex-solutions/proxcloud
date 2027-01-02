@@ -41,7 +41,8 @@ import (
 // buildFakeVM is one VM of buildFake.
 type buildFakeVM struct {
 	name, pool, lock, tags, status string
-	uuid                           string // SMBIOS UUID: PVE gives every clone its own
+	joins                          [2]string // the name and the pool that a clone at work gets at its end
+	uuid                           string    // SMBIOS UUID: PVE gives every clone its own
 	template                       bool
 	cores, memMiB                  int            // a clone has its template's until its config write sets them
 	config                         map[string]any // of a VM made from nothing (POST /qemu); nil for a clone
@@ -56,7 +57,8 @@ func (vm *buildFakeVM) templateFlag() int {
 
 // buildFake is a Proxmox cluster with one node and template 9000, enough for CreateServer and its rollback. A clone
 // made while hold is set stays locked, its task running, until release: PVE goes on with a clone whatever became of
-// the process that started it.
+// the process that started it. Until its end it has no name and is in no pool, where the portal's token does not see it;
+// one that crash cuts off stays so.
 type buildFake struct {
 	mu      sync.Mutex
 	vms     map[int]*buildFakeVM
@@ -147,10 +149,38 @@ func (f *buildFake) release() {
 	f.hold = false
 	for upid, vmid := range f.tasks {
 		if vmid != 0 {
-			f.vms[vmid].lock = ""
+			vm := f.vms[vmid]
+			vm.lock, vm.name, vm.pool, vm.joins = "", vm.joins[0], vm.joins[1], [2]string{}
 			f.tasks[upid] = 0
 		}
 	}
+}
+
+// crash is the node's: it ends the clones at work where they are.
+func (f *buildFake) crash() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hold = false
+	if f.exits == nil {
+		f.exits = map[string]string{}
+	}
+	for upid, vmid := range f.tasks {
+		if vmid > 0 {
+			f.tasks[upid], f.exits[upid] = 0, "unexpected status"
+		}
+	}
+}
+
+// cloning are the clones at work or cut off, by vmid.
+func (f *buildFake) cloning() (out []int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for id, vm := range f.vms {
+		if vm.lock == "clone" {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func (f *buildFake) counts() (clones, deletes int) {
@@ -219,6 +249,9 @@ func (f *buildFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		rows := []any{}
 		for id, vm := range f.vms {
+			if vm.joins[0] != "" {
+				continue
+			}
 			rows = append(rows, map[string]any{"id": "qemu/" + strconv.Itoa(id), "type": "qemu", "vmid": id, "node": "pve1",
 				"pool": vm.pool, "name": vm.name, "lock": vm.lock, "status": vm.status, "tags": vm.tags, "template": vm.templateFlag(),
 				"maxcpu": vm.cores, "maxmem": int64(vm.memMiB) << 20})
@@ -304,7 +337,8 @@ func (f *buildFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.vms[id] = &buildFakeVM{name: r.PostForm.Get("name"), pool: r.PostForm.Get("pool"), status: "stopped",
 			uuid: fmt.Sprintf("00000000-0000-4000-8000-%012d", f.clones), cores: f.vms[9000].cores, memMiB: f.vms[9000].memMiB}
 		if f.hold {
-			f.vms[id].lock = "clone"
+			vm := f.vms[id]
+			vm.lock, vm.name, vm.pool, vm.joins = "clone", "", "", [2]string{vm.name, vm.pool}
 		}
 		say(f.task("qmclone", id, f.hold))
 	case fakeVMPath.MatchString(p):
@@ -313,6 +347,10 @@ func (f *buildFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		vm := f.vms[id]
 		if vm == nil {
 			http.Error(w, `{"data":null,"message":"Configuration file 'nodes/pve1/qemu-server/`+m[1]+`.conf' does not exist"}`, http.StatusInternalServerError)
+			return
+		}
+		if vm.joins[0] != "" {
+			http.Error(w, `{"data":null,"message":"Permission check failed"}`, http.StatusForbidden)
 			return
 		}
 		switch r.Method + " " + m[2] {
@@ -681,9 +719,8 @@ func TestServerCreateJobResumesAfterTheProcessStops(t *testing.T) {
 	})
 	stopA()
 	frontA.kill()
-	first := fake.pool(pool)
-	if len(first) != 1 {
-		t.Fatalf("pool before the restart: %+v", first)
+	if first := fake.cloning(); len(first) != 1 || len(fake.pool(pool)) != 0 {
+		t.Fatalf("clones before the restart: %v, pool %+v", first, fake.pool(pool))
 	}
 	frontB := &buildFakeFront{f: fake, gone: make(chan struct{})}
 	hB, stopB := newProcess(frontB)
@@ -700,6 +737,34 @@ func TestServerCreateJobResumesAfterTheProcessStops(t *testing.T) {
 		t.Fatalf("clones %d, deletes %d, pool %+v: want the stopped run's clone removed and one server", clones, deletes, fake.pool(pool))
 	}
 	stopB()
+
+	// 1b. The node goes down with the process that waits for its clone. The clone that was cut off never ends: the next
+	// process leaves it to the operator and makes the server under another number.
+	fake.set(func(f *buildFake) { f.hold = true })
+	hX, stopX := newProcess(&buildFakeFront{f: fake, gone: make(chan struct{})})
+	rowX, reservationX := queue(hX, "web-cut")
+	until("the clone that is cut off", func() bool {
+		var b pveServerBuild
+		found, _ := db.C("pveServerBuild").Get(ctx, rowX.ExternalID, &b)
+		return found && b.VMID != 0
+	})
+	stopX()
+	fake.crash()
+	hY, stopY := newProcess(&buildFakeFront{f: fake, gone: make(chan struct{})})
+	done(hY, rowX, reservationX, "web-cut")
+	cut := fake.cloning()
+	if clones, deletes := fake.counts(); clones != 4 || deletes != 1 || len(cut) != 1 || len(fake.pool(pool)) != 2 {
+		t.Fatalf("clones %d, deletes %d, cut off %v, pool %+v: want one more server beside the clone that was cut off", clones, deletes, cut, fake.pool(pool))
+	}
+	stopY()
+	fake.set(func(f *buildFake) { // the operator removes it, and the next part counts from one server
+		delete(f.vms, cut[0])
+		for id, vm := range f.vms {
+			if vm.name == "web-cut" {
+				delete(f.vms, id)
+			}
+		}
+	})
 
 	// 2. Killed after the server got its name, before it was started and had its row; the node that runs the server is
 	// down when the next process comes. It cannot tell whether the server is there, so it waits, and clones nothing.
@@ -852,6 +917,93 @@ func TestServerCreateJobResumesAfterTheProcessStops(t *testing.T) {
 		}
 		stopF()
 	}
+}
+
+// The node goes away once a server has its name, and the process lives on: the create waits for the node, takes the server
+// that it made, and never tells its customer to create it again. One whose node stays away says to look in the list first.
+func TestServerCreateJobWhoseNodeGoesAwayAfterTheName(t *testing.T) {
+	ctx := t.Context()
+	db, jobs := serverJobDB(ctx, t, map[string]int{"p1": 9})
+	var away atomic.Bool
+	fake := &buildFake{vms: map[int]*buildFakeVM{9000: {name: "debian", status: "stopped", template: true}}, tasks: map[string]int{}}
+	fake.gate = func(r *http.Request) bool {
+		m := fakeVMPath.FindStringSubmatch(r.URL.Path)
+		if m == nil || m[1] == "9000" {
+			return true
+		}
+		if m[2] == "/status/start" {
+			away.Store(true)
+		}
+		return !away.Load()
+	}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	h := serverJobHandler(ctx, t, db, jobs, srv.URL)
+	runner := &ServerJobRunner{Jobs: jobs, Handler: h, Workers: 1, Lease: time.Minute, Log: slog.Default()}
+	// run is the job's next run, and how it left the job and its row.
+	run := func(row *cloud.CloudResource, state, code, status, fault string) *cloud.CloudResource {
+		t.Helper()
+		if _, err := db.Pool.Exec(ctx, `UPDATE durable_job SET next_at=clock_timestamp() WHERE id::text=$1`, row.Data["jobId"]); err != nil {
+			t.Fatal(err)
+		}
+		if did, err := runner.RunOnce(ctx); !did || err != nil {
+			t.Fatalf("run: %v %v", did, err)
+		}
+		var gotState, gotCode string
+		if err := db.Pool.QueryRow(ctx, `SELECT state,coalesce(last_error,'') FROM durable_job WHERE id::text=$1`, row.Data["jobId"]).Scan(&gotState, &gotCode); err != nil {
+			t.Fatal(err)
+		}
+		got, err := h.cloud.FindByID(ctx, row.ID)
+		if err != nil || got == nil {
+			t.Fatalf("row: %v", err)
+		}
+		server := got.Data["server"].(map[string]any)
+		shown, _ := server["fault"].(map[string]any)
+		if msg, _ := shown["message"].(string); gotState != state || code != "" && gotCode != code || server["status"] != status || msg != fault {
+			t.Fatalf("job %s %s, row %v; want %s %s, %s %q", gotState, gotCode, server, state, code, status, fault)
+		}
+		return got
+	}
+	down := func(is bool) { fake.set(func(f *buildFake) { f.nodeDown = is }) }
+
+	row, _ := queueServerJob(ctx, t, h, "p1", "web-1")
+	run(row, "pending", "server_left", "BUILD", "")
+	down(true)
+	run(row, "pending", "clone_busy", "BUILD", "")
+	down(false)
+	fake.set(func(f *buildFake) { f.gate = nil })
+	got := run(row, "succeeded", "", "ACTIVE", "")
+	if clones, deletes := fake.counts(); clones != 1 || deletes != 0 || got.ExternalID != "500" || len(fake.pool("pc-p1")) != 1 {
+		t.Fatalf("server %s after %d clones and %d destroys, pool %+v: want the one server that was made", got.ExternalID, clones, deletes, fake.pool("pc-p1"))
+	}
+
+	// The waits end: the node stays away for longer than a create waits, or each run meets the same end.
+	gone := func(r *http.Request) bool {
+		m := fakeVMPath.FindStringSubmatch(r.URL.Path)
+		if m == nil || m[1] == "9000" || m[1] == "500" {
+			return true
+		}
+		if m[2] == "/status/start" {
+			away.Store(true)
+		}
+		return !away.Load()
+	}
+	fake.set(func(f *buildFake) { f.gate = gone })
+	away.Store(false)
+	row2, _ := queueServerJob(ctx, t, h, "p1", "web-2")
+	run(row2, "pending", "server_left", "BUILD", "")
+	down(true)
+	if _, err := db.C("pveServerBuild").SetByID(ctx, row2.ExternalID, pgdoc.M{"started": time.Now().UTC().Add(-serverJobGiveUp)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	run(row2, "dead", "clone_left_busy", "ERROR", serverCreateUnproven)
+	down(false)
+	away.Store(false)
+	row3, _ := queueServerJob(ctx, t, h, "p1", "web-3")
+	if _, err := db.Pool.Exec(ctx, `UPDATE durable_job SET attempts=max_attempts-1 WHERE id::text=$1`, row3.Data["jobId"]); err != nil {
+		t.Fatal(err)
+	}
+	run(row3, "dead", "build_failed", "ERROR", serverCreateUnproven)
 }
 
 // A create that does not make its server, for any reason, ends the same way: its row shows ERROR, its reservation,

@@ -80,6 +80,9 @@ type CreateServerReq struct {
 	// for the next one. Then once the clone's task is done, with the SMBIOS uuid PVE gave the VM: only that says which
 	// VM is this create's, should the job's run stop later. An error undoes the clone.
 	Cloned func(ctx context.Context, vmid int, uuid string) error `json:"-"`
+	// CloneTask hears the task of an accepted clone right before Cloned does (nil = nobody): with it the job's next run
+	// knows whether that clone is still at work (RemoveStoppedClone).
+	CloneTask func(UPID) `json:"-"`
 	// CloneIntent fences each dispatch, including a clone whose UPID reply is lost.
 	CloneIntent func(ctx context.Context, vmid int) error `json:"-"`
 	// SourceOK is asked right before each clone (nil = not asked): the wait for a vmid and the retries can take minutes,
@@ -178,9 +181,14 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 
 	// The clone is made under a build name and gets req.Name in the last write before the start (building.go).
 	buildName := cmp.Or(req.BuildName, NewBuildName())
-	var accepted func(int) error
+	var accepted func(int, UPID) error
 	if req.Cloned != nil {
-		accepted = func(id int) error { return req.Cloned(ctx, id, "") }
+		accepted = func(id int, up UPID) error {
+			if req.CloneTask != nil {
+				req.CloneTask(up)
+			}
+			return req.Cloned(ctx, id, "")
+		}
 	}
 	clone := CloneOpts{Name: buildName, Pool: pool, Target: req.TargetNode, Storage: req.Storage, Full: !req.Linked, beforeClone: req.CloneIntent}
 	sourceOK := req.SourceOK
@@ -415,6 +423,15 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 		}
 		undo = func(cause error) error { return &VMLeftError{VMID: vmid, Err: cause} }
 	}
+	unnamed := undo
+	undo = func(cause error) error {
+		err := unnamed(cause)
+		var left *VMLeftError
+		if errors.As(err, &left) {
+			left.Named = true
+		}
+		return err
+	}
 	waited := false
 	err = again(func() error {
 		if waited && req.StillWanted != nil { // the wait can be long
@@ -572,11 +589,13 @@ func (s *Service) growRootDisk(ctx context.Context, node string, vmid, gib int) 
 }
 
 // VMLeftError: a create failed and the VM it made is not known to be gone. Its addresses stay held, since the VM may
-// still be using them. The VM still has its build name, so no sync takes it for a server: RemoveStaleBuilds destroys
-// it once it is past buildingGrace, and the sync frees its addresses then.
+// still be using them. Unless Named, the VM still has its build name, so no sync takes it for a server: RemoveStaleBuilds
+// destroys it once it is past buildingGrace, and the sync frees its addresses then. Named: the create had begun to give the
+// VM its name, so it can be whole, and the sync then gives it a row. Only another look tells (RemoveBuild, ResumedServer).
 type VMLeftError struct {
-	VMID int
-	Err  error
+	VMID  int
+	Err   error
+	Named bool
 	// CloneOnly: the create ended at its clone. The VM has no address, no network and no tag of the create, and nothing
 	// has to wait for it: one that Proxmox finishes later comes into the pool under its build name.
 	CloneOnly bool
@@ -1766,7 +1785,7 @@ func (s *Service) takeVMIDRetry(ctx context.Context, o CloneOpts, lost map[int]b
 // before each clone whether vmid is still what is to be cloned: the lock and the retries can take minutes. accepted (nil =
 // none) hears each vmid PVE accepted a clone under, before the wait. An error with a task is the caller's to clean up
 // after (undoClone): that task's clone may be there, under the vmid answered. An error without one left nothing.
-func (s *Service) cloneRetry(ctx context.Context, node string, vmid int, o CloneOpts, sourceOK func(context.Context) error, accepted func(vmid int) error) (int, UPID, error) {
+func (s *Service) cloneRetry(ctx context.Context, node string, vmid int, o CloneOpts, sourceOK func(context.Context) error, accepted func(vmid int, up UPID) error) (int, UPID, error) {
 	left := 0
 	var away nodeGone
 	for attempt := 0; ; attempt++ {
@@ -1796,7 +1815,7 @@ func (s *Service) cloneRetry(ctx context.Context, node string, vmid int, o Clone
 			return 0, "", err
 		}
 		if accepted != nil {
-			if err := accepted(id); err != nil {
+			if err := accepted(id, up); err != nil {
 				return id, up, fmt.Errorf("record its vmid: %w", err)
 			}
 		}

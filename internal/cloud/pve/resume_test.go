@@ -1,10 +1,12 @@
 package pve
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -131,6 +133,69 @@ func TestRemoveBuild(t *testing.T) {
 		if wantDeleted := c.want != 0 && !c.busy; (b.deleted == 1) != wantDeleted {
 			t.Fatalf("%+v: %d destroys", c, b.deleted)
 		}
+	}
+}
+
+// A clone is in no pool, and hidden from the token, until its task ends: the next run waits for the task, and names a clone
+// that was cut off to the operator instead of waiting for it. It destroys only what the pool has under the build name.
+func TestRemoveStoppedClone(t *testing.T) {
+	const buildName = "pc-build-1700000000-0123456789ab"
+	const hidden, there, free = "hidden", "there", "free"
+	for name, c := range map[string]struct {
+		task   string // the answer of the task's status
+		code   int    // and its HTTP status (0 = 200)
+		vm     string // config of the vmid, or hidden, there (whole and in the pool), free
+		busy   bool
+		failed bool
+		left   bool
+		want   int
+	}{
+		"at work":                             {task: `{"data":{"status":"running"}}`, vm: hidden, busy: true},
+		"its node is down":                    {code: 595, vm: hidden, busy: true},
+		"not to be read":                      {code: 500, vm: hidden, failed: true},
+		"done":                                {task: `{"data":{"status":"stopped","exitstatus":"OK"}}`, vm: there, want: 500},
+		"cut off, not seen":                   {task: `{"data":{"status":"stopped","exitstatus":"unexpected status"}}`, vm: hidden, left: true},
+		"cut off, the task's log is lost":     {code: 400, task: `{"data":null,"errors":{"upid":"no such task"}}`, vm: hidden, left: true},
+		"cut off before its first disk":       {task: `{"data":{"status":"stopped","exitstatus":"unexpected status"}}`, vm: `{"lock":"clone"}`, left: true},
+		"cut off after its first disk":        {task: `{"data":{"status":"stopped","exitstatus":"unexpected status"}}`, vm: `{"lock":"clone","name":"` + buildName + `"}`, left: true},
+		"failed, and another clone has it":    {task: `{"data":{"status":"stopped","exitstatus":"clone failed"}}`, vm: `{"lock":"clone","name":"pc-build-1700000000-ffffffffffff"}`},
+		"failed, and another server has it":   {task: `{"data":{"status":"stopped","exitstatus":"clone failed"}}`, vm: `{"name":"web-2"}`},
+		"failed, its number was taken":        {task: `{"data":{"status":"stopped","exitstatus":"unable to create VM 500: config file already exists"}}`, vm: hidden},
+		"failed, and it removed what it made": {task: `{"data":{"status":"stopped","exitstatus":"clone failed"}}`, vm: free},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var log bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+			defer slog.SetDefault(prev)
+			b := &buildCluster{name: buildName}
+			routes := fakeRoutes{
+				"GET /api2/json/nodes/pve1/tasks/" + buildUPID + "/status": func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(cmp.Or(c.code, http.StatusOK))
+					fmt.Fprint(w, c.task)
+				},
+			}
+			if c.vm != there {
+				routes["GET /api2/json/cluster/resources"] = say(`{"data":[]}`)
+				routes["GET /api2/json/nodes/pve1/qemu/500/config"] = say(`{"data":` + c.vm + `}`)
+			}
+			if c.vm == hidden {
+				routes["GET /api2/json/nodes/pve1/qemu/500/config"] = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }
+			}
+			if c.vm != free {
+				routes["GET /api2/json/cluster/nextid"] = func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusBadRequest)
+					fmt.Fprint(w, `{"errors":{"vmid":"VM 500 already exists"}}`)
+				}
+			}
+			vmid, err := b.service(t, routes).RemoveStoppedClone(t.Context(), "p1", buildName, 500, buildUPID)
+			if errors.Is(err, ErrBuildBusy) != c.busy || (err != nil) != (c.busy || c.failed) || err == nil && vmid != c.want || (b.deleted == 1) != (c.want != 0) {
+				t.Fatalf("vmid %d, %v, %d destroys", vmid, err, b.deleted)
+			}
+			if got := strings.Contains(log.String(), "alert=pve_clone_left vmid=500"); got != c.left {
+				t.Fatalf("named to the operator: %v, want %v; log:\n%s", got, c.left, log.String())
+			}
+		})
 	}
 }
 
