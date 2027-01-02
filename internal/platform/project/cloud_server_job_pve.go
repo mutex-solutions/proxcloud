@@ -842,7 +842,10 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 	if err != nil {
 		msg := serverCreateFailed
 		var he *httpx.HTTPError
-		if errors.As(err, &he) && he.Status < http.StatusInternalServerError {
+		if errors.As(err, &he) && errors.Is(he.Cause, errAddressesUnread) {
+			return retry("addresses_unread", err)
+		}
+		if he != nil && he.Status < http.StatusInternalServerError {
 			msg = he.Msg
 		}
 		slog.Warn("pve create job: the build failed", "job", j.ID, "project", b.ProjectID, "err", backendCause(err))

@@ -3,12 +3,16 @@ package project
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -185,5 +189,37 @@ func TestCSIMigrationOnABusyCluster(t *testing.T) {
 	}
 	if name != "k8s-app-k8s-pc-c-1" {
 		t.Errorf("lock %q, want the cluster's k8s-app-k8s-pc-c-1", name)
+	}
+}
+
+// Another customer's VM that is destroyed while the migration reads who has which disk does not stop it.
+func TestCSIAdoptionWhileAnotherVMIsDestroyed(t *testing.T) {
+	destroyed := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api2/json/cluster/resources":
+			rows := `{"type":"qemu","vmid":101,"node":"pve1","pool":"pc-p1","tags":"pc-k8s-c1"}`
+			if !destroyed {
+				rows = `{"type":"qemu","vmid":100,"node":"pve1","pool":"pc-p2"},` + rows
+			}
+			fmt.Fprintf(w, `{"data":[%s]}`, rows)
+		case "/api2/json/nodes/pve1/qemu/100/config": // out of its pool already, so the token has no right on it
+			destroyed = true
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			fmt.Fprintf(w, `{"data":{"scsi1":"local-zfs:%s,size=1G"}}`, diskA)
+		}
+	}))
+	defer srv.Close()
+	cl, err := pve.New(pve.Config{APIURL: srv.URL, TokenID: "t", Secret: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := &csiAdoptInput{ClusterID: "c1", Storages: []string{"local-zfs"}, Attached: map[string][]int{}, Workers: map[int]bool{}}
+	if err := in.readVMs(t.Context(), cl, "pc-p1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := in.Attached[csiKey("local-zfs", diskA)]; !slices.Equal(got, []int{101}) || !in.Workers[101] {
+		t.Fatalf("the disk is at %v, workers %v, want VM 101", got, in.Workers)
 	}
 }

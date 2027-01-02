@@ -202,7 +202,7 @@ func (s *Service) groupRefs(ctx context.Context, projectID string) (map[string][
 	}
 	refs := map[string][]ClusterResource{}
 	for _, vm := range vms {
-		rules, err := s.C.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
+		rules, err := s.C.listedVMRules(ctx, vm)
 		if err != nil {
 			return nil, err
 		}

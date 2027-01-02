@@ -351,28 +351,40 @@ func (s *Service) gpuUses(ctx context.Context, nodes map[string]bool, holds func
 			silent[r.Node] = true
 			continue
 		}
-		read, cancel := context.WithTimeout(ctx, gpuReadTimeout)
-		cfg, err := s.C.GetVMConfig(read, r.Node, r.VMID)
-		var cur VMConfig
-		if err == nil {
-			cur, err = s.C.GetVMConfigCurrent(read, r.Node, r.VMID)
-		}
-		if err == nil && (cfg == nil || cur == nil) { // null: it says nothing of the cards
-			err = fmt.Errorf("pve: node %s answered no configuration for VM %d", r.Node, r.VMID)
-		}
-		// Only a VM that runs keeps a card its config no longer has. One that went down by itself (a power-off in the
-		// guest, a crash) still has the change pending, and its next start applies it before it takes a card. The list's
-		// status lags by seconds, so the node is asked, after the config: no start since then takes the card back.
-		if err == nil && !reflect.DeepEqual(hostPCI(cur), hostPCI(cfg)) {
-			var st *VMStatus
-			if st, err = s.C.GetVMStatus(read, r.Node, r.VMID); err == nil && st.Status == "stopped" {
-				cur = nil
+		var cfg, cur VMConfig
+		late := false
+		gone, err := s.C.ReadListed(ctx, r, func(now ClusterResource) error {
+			r = now
+			read, cancel := context.WithTimeout(ctx, gpuReadTimeout)
+			defer cancel()
+			defer func() { late = read.Err() != nil && ctx.Err() == nil }()
+			named, err := s.C.GetVMConfig(read, r.Node, r.VMID)
+			if err != nil {
+				return err
 			}
-		}
-		late := read.Err() != nil && ctx.Err() == nil
-		cancel()
+			cfg = named
+			if cur, err = s.C.GetVMConfigCurrent(read, r.Node, r.VMID); err != nil {
+				return err
+			}
+			if cfg == nil || cur == nil { // null: it says nothing of the cards
+				return fmt.Errorf("pve: node %s answered no configuration for VM %d", r.Node, r.VMID)
+			}
+			// Only a VM that runs keeps a card its config no longer has. One that went down by itself (a power-off in the
+			// guest, a crash) still has the change pending, and its next start applies it before it takes a card. The list's
+			// status lags by seconds, so the node is asked, after the config: no start since then takes the card back.
+			if !reflect.DeepEqual(hostPCI(cur), hostPCI(cfg)) {
+				st, err := s.C.GetVMStatus(read, r.Node, r.VMID)
+				if err != nil {
+					return err
+				}
+				if st.Status == "stopped" {
+					cur = nil
+				}
+			}
+			return nil
+		})
 		switch {
-		case IsNotFound(err): // gone since the list, or since the first read: what that one named stays held in this answer
+		case gone: // since the list, or since the first read: what that one named stays held in this answer
 			hold(r.Node, hostPCI(cfg), GPUHolder{VMID: r.VMID, Name: r.Name})
 		case IsNodeUnreachable(err), err != nil && late:
 			silent[r.Node] = true

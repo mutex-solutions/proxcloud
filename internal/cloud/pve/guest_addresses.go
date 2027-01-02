@@ -47,15 +47,19 @@ func (s *Service) GuestAddresses(ctx context.Context, network string) ([]GuestAd
 		g.Go(func() error {
 			var out []GuestAddress
 			for _, r := range vms {
-				read, cancel := context.WithTimeout(gctx, gpuReadTimeout)
-				cfg, err := s.C.GetVMConfig(read, r.Node, r.VMID)
 				var list []GuestAddress
-				if err == nil {
-					list, err = s.vmAddresses(read, r, cfg)
-				}
-				late := read.Err() != nil && gctx.Err() == nil
-				cancel()
-				if IsNotFound(err) { // gone since the list
+				late := false
+				gone, err := s.C.ReadListed(gctx, r, func(r ClusterResource) error {
+					read, cancel := context.WithTimeout(gctx, gpuReadTimeout)
+					defer cancel()
+					cfg, err := s.C.GetVMConfig(read, r.Node, r.VMID)
+					if err == nil {
+						list, err = s.vmAddresses(read, r, cfg)
+					}
+					late = read.Err() != nil && gctx.Err() == nil
+					return err
+				})
+				if gone {
 					continue
 				}
 				if IsNodeUnreachable(err) || err != nil && late {
