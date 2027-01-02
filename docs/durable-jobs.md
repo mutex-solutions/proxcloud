@@ -146,7 +146,9 @@ under the vmid of a build an earlier release ran, which recorded no uuid to know
 set to last as long as the row may stay pending (24 hours). A store or provider that
 cannot be read, and a build that could not compare its address with those of the other VMs
 (`addresses_unread`), retries after 30 s and spends an attempt (10): the last one fails the
-create. A run stops changing the cluster before another process may take its job: when
+create. Each retry builds again. For a server from an ISO that needs the proof that the VM of the
+last run is gone: the job then takes that VM off its record. Without the proof the create ends as
+`media_build_unsettled` and keeps its quota hold and its claim on the ISO. A run stops changing the cluster before another process may take its job: when
 a renewal finds the lease lost, and two thirds of a lease after the last renewal that held,
 even while a renewal hangs (each one gets a third of a lease). It leaves its clone and what
 that holds (address, seed, egress record) to the next run. A process that stops
