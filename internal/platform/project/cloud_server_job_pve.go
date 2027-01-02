@@ -118,9 +118,9 @@ func (b *pveServerBuild) vmUUID() string {
 func (b *pveServerBuild) noUUIDKept() bool { return b.VMID != 0 && b.UUIDBuild != b.BuildName }
 
 // leftFault is the fault of a create that ends without a look at what its last run left: a run that knew its VM may have
-// made the server.
+// made the server, unless it saw that VM go (gone).
 func (b *pveServerBuild) leftFault() string {
-	if b.vmUUID() != "" {
+	if !b.gone && b.vmUUID() != "" {
 		return serverCreateUnproven
 	}
 	return serverCreateFailed
@@ -827,8 +827,15 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 			return retry("media_build_unsettled", err)
 		}
 		// No CD was written, or undo confirmed the VM gone. Only terminal
-		// failure may give back the claims; a retry keeps them.
-		b.VMID = 0
+		// failure may give back the claims; a retry keeps them, and builds again
+		// only if the record names no VM either.
+		b.VMID, b.UUID, b.UUIDBuild, b.Task = 0, "", "", ""
+		if err := jobs.Checkpoint(ctx, j, func(tc context.Context) error {
+			_, err := h.serverBuilds.SetByID(tc, b.ID, pgdoc.M{"vmid": 0, "uuid": "", "uuidBuild": "", "task": ""}, nil)
+			return err
+		}); err != nil {
+			return err
+		}
 	}
 	if source != nil && source.Status >= http.StatusInternalServerError {
 		return retry("provider_unavailable", source)

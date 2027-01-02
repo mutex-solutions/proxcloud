@@ -1541,38 +1541,67 @@ func TestServerCreateJobGoesPastALeftVolume(t *testing.T) {
 
 // A create compares its address with those of all the VMs of the cluster. Another customer's server that is destroyed
 // meanwhile does not fail it, one that cannot be read for a moment makes it try again, and one that the token may not read
-// ends it: its address would count as free.
+// ends it: its address would count as free. A create from an ISO tries again too, once its VM is proven gone.
 func TestServerCreateWhileAnotherServerCannotBeRead(t *testing.T) {
+	const other, nodes = "/api2/json/nodes/pve1/qemu/117/config", "/api2/json/nodes"
+	never := func(string) bool { return false }
+	otherOnly := func(path string) bool { return path == other }
 	for name, tc := range map[string]struct {
-		read        func(vm *buildFakeVM) bool // at the first read of the other server; false: the read fails
-		first, last string                     // the job's state and code after its first run, and at its end
+		iso         bool
+		theirs      func(vm *buildFakeVM)  // at the first read of the other server
+		fails       func(path string) bool // from that read on, until the first run ended
+		first, last string                 // the job's state and code after its first run, and at its end
 	}{
-		"its destroy runs":        {func(vm *buildFakeVM) bool { vm.dying = true; return true }, "succeeded ", "succeeded "},
-		"a read fails once":       {func(vm *buildFakeVM) bool { return false }, "pending addresses_unread", "succeeded "},
-		"the token has no rights": {func(vm *buildFakeVM) bool { vm.denied = true; return true }, "dead build_failed", "dead build_failed"},
+		"its destroy runs":                    {false, func(vm *buildFakeVM) { vm.dying = true }, never, "succeeded ", "succeeded "},
+		"a read fails once":                   {false, nil, otherOnly, "pending addresses_unread", "succeeded "},
+		"no read works any more":              {false, nil, otherOnly, "pending addresses_unread", "dead addresses_unread"},
+		"nothing answers, the undo neither":   {false, nil, func(string) bool { return true }, "pending addresses_unread", "succeeded "},
+		"the token has no rights":             {false, func(vm *buildFakeVM) { vm.denied = true }, never, "dead build_failed", "dead build_failed"},
+		"from an ISO, a read fails once":      {true, nil, otherOnly, "pending addresses_unread", "succeeded "},
+		"from an ISO, no read works any more": {true, nil, otherOnly, "pending addresses_unread", "dead addresses_unread"},
+		"from an ISO, its source is not read": {true, nil, func(path string) bool { return path == nodes }, "pending provider_unavailable", "succeeded "},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			ctx := context.Background()
-			db, jobs := serverJobDB(ctx, t, map[string]int{"p1": 1})
+			ctx := t.Context()
+			var db *pgdoc.DB
+			var jobs *durablejobs.Store
+			var fake *buildFake
+			var h *Handler
+			if tc.iso {
+				db, jobs, fake, h, _ = newServerJobISO(t, 1)
+			} else {
+				db, jobs = serverJobDB(ctx, t, map[string]int{"p1": 1})
+				fake = &buildFake{vms: map[int]*buildFakeVM{9000: {name: "debian", status: "stopped", template: true}}, tasks: map[string]int{}}
+				srv := httptest.NewServer(fake)
+				defer srv.Close()
+				h = serverJobHandler(ctx, t, db, jobs, srv.URL)
+			}
 			theirs := &buildFakeVM{name: "theirs", pool: "pc-p2", status: "running", uuid: "22222222-2222-4222-8222-222222222222",
 				config: map[string]any{"net0": "virtio=BC:24:11:00:00:01,bridge=vnet1", "ipconfig0": "ip=10.9.0.10/24"}}
-			fake := &buildFake{vms: map[int]*buildFakeVM{9000: {name: "debian", status: "stopped", template: true}, 117: theirs}, tasks: map[string]int{}}
+			var failing, healed atomic.Bool
 			var once sync.Once
-			fake.gate = func(r *http.Request) bool {
-				ok := true
-				if r.URL.Path == "/api2/json/nodes/pve1/qemu/117/config" {
-					once.Do(func() { fake.set(func(*buildFake) { ok = tc.read(theirs) }) })
+			fake.set(func(f *buildFake) {
+				f.vms[117] = theirs
+				f.gate = func(r *http.Request) bool {
+					if r.URL.Path == other {
+						once.Do(func() {
+							failing.Store(true)
+							if tc.theirs != nil {
+								fake.set(func(*buildFake) { tc.theirs(theirs) })
+							}
+						})
+					}
+					return !failing.Load() || healed.Load() || !tc.fails(r.URL.Path)
 				}
-				return ok
-			}
-			srv := httptest.NewServer(fake)
-			defer srv.Close()
-			h := serverJobHandler(ctx, t, db, jobs, srv.URL)
+			})
 			h.publicIPs.shown = h.shownAddresses
 			runner := &ServerJobRunner{Jobs: jobs, Handler: h, Workers: 1, Poll: 50 * time.Millisecond, Lease: time.Second, Log: slog.Default()}
-			row, _ := queueServerJob(ctx, t, h, "p1", "web-1", func(p *pveServerPlan) {
+			row, reservation := queueServerJob(ctx, t, h, "p1", "web-1", func(p *pveServerPlan) {
 				p.Pool = &externalservice.PVEPublicNetwork{ID: "vnet1", CIDR: "10.9.0.0/24", Gateway: "10.9.0.1", Ranges: []string{"10.9.0.10-10.9.0.20"}}
+				if tc.iso {
+					planFromISO(ctx, t, db, p)
+				}
 			})
 			run := func(want string) {
 				t.Helper()
@@ -1587,9 +1616,12 @@ func TestServerCreateWhileAnotherServerCannotBeRead(t *testing.T) {
 					t.Fatalf("job %q, want %q", got, want)
 				}
 			}
+			ends := strings.HasPrefix(tc.last, "dead")
 			run(tc.first)
+			healed.Store(!ends)
 			if tc.first != tc.last {
-				if _, err := db.Pool.Exec(ctx, `UPDATE durable_job SET next_at=now() WHERE id::text=$1`, row.Data["jobId"]); err != nil {
+				if _, err := db.Pool.Exec(ctx, `UPDATE durable_job SET next_at=now(), attempts=CASE WHEN $2 THEN max_attempts-1 ELSE attempts END WHERE id::text=$1`,
+					row.Data["jobId"], ends); err != nil {
 					t.Fatal(err)
 				}
 				run(tc.last)
@@ -1598,13 +1630,23 @@ func TestServerCreateWhileAnotherServerCannotBeRead(t *testing.T) {
 			if err != nil || got == nil {
 				t.Fatal(got, err)
 			}
+			server := got.Data["server"].(map[string]any)
 			var ips []PublicIP
 			if err := db.C("pvePublicIp").Find(ctx, pgdoc.M{}, &ips); err != nil {
 				t.Fatal(err)
 			}
-			if strings.HasPrefix(tc.last, "dead") {
-				if got.Data["server"].(map[string]any)["status"] != "ERROR" || len(ips) != 0 {
-					t.Fatalf("row %+v with addresses %+v, want ERROR without one", got.Data, ips)
+			if n, err := db.C("pveQuotaReservation").Count(ctx, pgdoc.M{"_id": reservation}); err != nil || n != 0 {
+				t.Fatalf("%d quota holds are left: %v", n, err)
+			}
+			vms := fake.pool("pc-p1")
+			if ends {
+				if fault, _ := server["fault"].(map[string]any); server["status"] != "ERROR" || fault["message"] != serverCreateFailed || len(ips) != 0 || len(vms) != 0 {
+					t.Fatalf("row %+v with addresses %+v and VMs %+v, want ERROR without one", got.Data, ips, vms)
+				}
+				if tc.iso {
+					if disc, err := h.mediaRepo.Get(ctx, "svc", "p1", serverJobDisc); err != nil || disc.HasClaims() || len(disc.BuildClaims) != 0 {
+						t.Fatalf("the ISO stays claimed: %+v %v", disc, err)
+					}
 				}
 				return
 			}
@@ -1612,10 +1654,10 @@ func TestServerCreateWhileAnotherServerCannotBeRead(t *testing.T) {
 			if !theirs.dying {
 				want = "10.9.0.11"
 			}
-			if got.Data["server"].(map[string]any)["status"] != "ACTIVE" || len(ips) != 1 || ips[0].IP != want {
+			if server["status"] != "ACTIVE" || len(ips) != 1 || ips[0].IP != want {
 				t.Fatalf("row %+v with addresses %+v, want ACTIVE with %s", got.Data, ips, want)
 			}
-			if vms := fake.pool("pc-p1"); len(vms) != 1 {
+			if len(vms) != 1 {
 				t.Fatalf("the project has %+v, want its one server", vms)
 			}
 		})
@@ -2211,6 +2253,17 @@ func newServerJobISO(t *testing.T, quota int) (*pgdoc.DB, *durablejobs.Store, *b
 	return db, jobs, fake, h, srv.URL
 }
 
+// planFromISO makes p the plan of a UEFI server from newServerJobISO's disc.
+func planFromISO(ctx context.Context, t *testing.T, db *pgdoc.DB, p *pveServerPlan) {
+	t.Helper()
+	p.Req.TemplateVMID, p.Req.TemplateNode, p.Req.ImageSlug = 0, "", ""
+	p.Req.Storage, p.Req.Spec.StorageProfile, p.Req.Bridge = "local", "fast", "private"
+	p.Req.Install = &pve.MediaInstall{Profile: pve.MediaUEFI, Discs: []pve.InstallDisc{{ID: serverJobDisc, Owner: "p1", Volume: serverJobDiscVolume}}}
+	if _, err := db.C("pveQuotaReservation").SetByID(ctx, p.ReservationID, pgdoc.M{"node": "pve1", "diskGb": 11}, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A UEFI server from the project's own ISO, on a cluster that gives the portal the documented rights only. A create
 // Proxmox refuses says why in the log and not to the tenant. A run cut off between the create and the first write
 // leaves an untagged VM with a firmware disk: its quota stays held, and the next run removes it with its disks and
@@ -2218,17 +2271,9 @@ func newServerJobISO(t *testing.T, quota int) (*pgdoc.DB, *durablejobs.Store, *b
 func TestServerCreateJobFromAnISOWithUEFI(t *testing.T) {
 	ctx := t.Context()
 	db, jobs, fake, h, _ := newServerJobISO(t, 1)
-	const disc, volume = serverJobDisc, serverJobDiscVolume
 	queue := func() (*cloud.CloudResource, string) {
 		t.Helper()
-		return queueServerJob(ctx, t, h, "p1", "web-1", func(p *pveServerPlan) {
-			p.Req.TemplateVMID, p.Req.TemplateNode, p.Req.ImageSlug = 0, "", ""
-			p.Req.Storage, p.Req.Spec.StorageProfile, p.Req.Bridge = "local", "fast", "private"
-			p.Req.Install = &pve.MediaInstall{Profile: pve.MediaUEFI, Discs: []pve.InstallDisc{{ID: disc, Owner: "p1", Volume: volume}}}
-			if _, err := db.C("pveQuotaReservation").SetByID(ctx, p.ReservationID, pgdoc.M{"node": "pve1", "diskGb": 11}, nil); err != nil {
-				t.Fatal(err)
-			}
-		})
+		return queueServerJob(ctx, t, h, "p1", "web-1", func(p *pveServerPlan) { planFromISO(ctx, t, db, p) })
 	}
 	run := func(ctx context.Context, lease time.Duration) error {
 		t.Helper()
