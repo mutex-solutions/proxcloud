@@ -1313,8 +1313,8 @@ The row answered with keeps its `id`. Until the server exists:
   `data.createBuild` (`name`, `vmid`, `uuid`, `started`) names the unfinished VM an operator has to look for.
   Such a row may only be deleted (`DELETE` removes the row; there is no VM); an action on it answers `409` "The create
   of this server failed. Delete it and create it again". It is kept for 24 hours. One reason leaves a server that may
-  be this create's: "The platform was updated while this server was created and cannot tell whether it was made. Look for
-  a server of this name in the list before you create it again."
+  be this create's, for example when its host stayed down for an hour: "The platform cannot tell whether this server was
+  made. Look for a server of this name in the list before you create it again."
 - The create's audit event (`CLOUD_RESOURCE_CREATE`) is written when the job ends, in the name of who asked:
   `SUCCESS` under the vmid, or `FAILURE` with the reason the row shows. A refusal of the request itself is audited at
   once, as for any create.

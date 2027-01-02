@@ -360,7 +360,7 @@ func TestACloneGoesPastALeftVolume(t *testing.T) {
 				var accepted []int
 				f.clones = nil
 				id, _, err := s.cloneRetry(t.Context(), "pve1", 9000, CloneOpts{Name: NewBuildName(), Full: true}, nil,
-					func(id int) error { accepted = append(accepted, id); return nil })
+					func(id int, _ UPID) error { accepted = append(accepted, id); return nil })
 				if err != nil || !slices.Equal(accepted, f.clones) {
 					t.Fatalf("VM %d, %v; clones under %v, recorded %v", id, err, f.clones, accepted)
 				}

@@ -126,6 +126,43 @@ func (s *Service) RemoveBuildInPool(ctx context.Context, pool, buildName string,
 	return 0, nil
 }
 
+// RemoveStoppedClone is RemoveBuild for a create that stopped before it knew its clone whole: task is the clone's ("" = not
+// recorded). PVE puts a clone into its pool, and so in the token's sight, only at the end of the task. Until then
+// RemoveBuild finds nothing, and the answer here is ErrBuildBusy. A clone that was cut off, by a crash of its node for
+// example, never gets there, and only root can remove it: it is named to the operator and not waited for.
+func (s *Service) RemoveStoppedClone(ctx context.Context, projectID, buildName string, vmid int, task UPID) (int, error) {
+	cut := false    // the task ended without a whole clone
+	if task != "" { // asked first: a clone that ends after the look at the pool would be missed
+		st, err := s.C.TaskStatus(ctx, task)
+		switch {
+		case noSuchTask(err):
+			cut = true
+		case IsNodeUnreachable(err):
+			return vmid, ErrBuildBusy
+		case err != nil:
+			return vmid, err
+		case st.Status != "stopped":
+			return vmid, ErrBuildBusy
+		default:
+			// One that found its number taken made nothing: the VM there is another create's, maybe still a clone at work.
+			cut = !TaskOK(st.ExitStatus) && !vmidTaken(&TaskFailedError{UPID: task, ExitStatus: st.ExitStatus}, vmid)
+		}
+	}
+	removed, err := s.RemoveBuild(ctx, projectID, buildName, vmid)
+	if err != nil || removed != 0 || !cut {
+		return removed, err
+	}
+	if free, err := s.C.VMIDFree(ctx, vmid); err != nil || free {
+		return 0, err
+	}
+	cfg, err := s.C.GetVMConfigCurrent(ctx, task.Node(), vmid)
+	// No name: cut off before its first disk. Any other VM that is seen has taken the number since.
+	if IsForbidden(err) || err == nil && cfg.Str("lock") == "clone" && (cfg.Str("name") == "" || cfg.Str("name") == buildName) {
+		reportLeftClone(task.Node(), vmid, buildName)
+	}
+	return 0, nil
+}
+
 // RemoveLBCreateSlot settles a recorded appliance without touching a different VM that reused its ID.
 // On a dead job it may also remove a fully configured appliance that was never attached to the balancer.
 func (s *Service) RemoveLBCreateSlot(ctx context.Context, req CreateServerReq, buildName string, vmid int, uuid string, dead bool) error {
