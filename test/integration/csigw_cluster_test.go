@@ -38,6 +38,9 @@ type fakeStore struct {
 	offline map[string]bool
 	creates int
 	nodes   string // the answer's data for the nodes, "" = pve1 and pve2
+	// members: the answer's data for the cluster's status, "" = a quorate cluster of pve1 and pve2. The portal's token alone
+	// may read it.
+	members string
 	task    string // the answer for a task's status, "" = stopped and OK
 	// noRight: the gateway's token has no right on any store. blind: the portal's has none either. defs: the answer's data
 	// for the stores the portal sees, "" = both.
@@ -46,6 +49,12 @@ type fakeStore struct {
 }
 
 const fakePortalToken = "proxcloud@pve!platform"
+
+// What /cluster/status answers once pve1 was removed, and on a pve2 that is not connected to its cluster (or stands alone).
+const (
+	statusWithoutPVE1 = `[{"type":"cluster","name":"c","quorate":1,"nodes":1},{"type":"node","name":"pve2","online":1,"local":1}]`
+	statusAlone       = `[{"type":"node","name":"pve2","online":1,"local":1}]`
+)
 
 func (f *fakeStore) server() *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -63,6 +72,12 @@ func (f *fakeStore) server() *httptest.Server {
 			fmt.Fprintf(w, `{"data":{%q:{%s}}}`, r.URL.Query().Get("path"), privs)
 		case strings.HasSuffix(p, "/api2/json/storage"):
 			fmt.Fprintf(w, `{"data":%s}`, cmp.Or(f.defs, `[{"storage":"local-zfs"},{"storage":"nfs"}]`))
+		case strings.HasSuffix(p, "/cluster/status"):
+			if !strings.Contains(r.Header.Get("Authorization"), fakePortalToken) {
+				w.WriteHeader(403)
+				return
+			}
+			fmt.Fprintf(w, `{"data":%s}`, cmp.Or(f.members, `[{"type":"cluster","name":"c","quorate":1,"nodes":2},{"type":"node","name":"pve1","online":1},{"type":"node","name":"pve2","online":1,"local":1}]`))
 		case strings.HasSuffix(p, "/cluster/resources"):
 			fmt.Fprint(w, `{"data":[{"type":"storage","storage":"local-zfs","node":"pve1","status":"available","shared":0},
 				{"type":"storage","storage":"nfs","node":"pve1","status":"available","shared":1}]}`)

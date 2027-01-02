@@ -164,6 +164,12 @@ func (s *Service) OnClusterGone(f func(ctx context.Context, computeServiceID, pr
 	s.onClusterGone = f
 }
 
+type machinesGone struct{}
+
+// MachinesGone reports that the caller of OnClusterGone's function listed the cluster's Machines and found none. It is false
+// for a create that failed, and where an older ClusterRole does not let the portal list them.
+func MachinesGone(ctx context.Context) bool { return ctx.Value(machinesGone{}) != nil }
+
 // ClusterSecrets is what a cluster runs under, written next to its Application and never into it.
 type ClusterSecrets struct {
 	Registration *cloud.ClusterLifecycle // portal-generated only, never derived from cluster values
@@ -655,10 +661,11 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 		}
 		// A Machine outlives its MachineDeployment while CAPMOX deletes the VM, with the token the release revokes.
 		machines, err := s.api.ListCRs(ctx, capiGroup, capiVersion, "machines", ns, labelClusterName+"="+cid)
+		releaseCtx := context.WithValue(ctx, machinesGone{}, true)
 		var ae *kamajik8s.APIError
 		if errors.As(err, &ae) && (ae.Status == http.StatusForbidden || ae.Status == http.StatusNotFound) {
 			// The ClusterRole of an older install (readProgress): the release's own look at the pool decides.
-			machines, err = nil, nil
+			machines, err, releaseCtx = nil, nil, ctx
 		}
 		if err != nil {
 			return pending, reaped, err
@@ -667,7 +674,7 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 			pending++
 			continue
 		}
-		if err := s.releaseLegacy(ctx, projectID, cid, digStr(sec, "metadata", "annotations", annotationComputeService), sec); errors.Is(err, ErrAppBusy) {
+		if err := s.releaseLegacy(releaseCtx, projectID, cid, digStr(sec, "metadata", "annotations", annotationComputeService), sec); errors.Is(err, ErrAppBusy) {
 			pending++ // another worker is at this cluster: pending, not failed
 			continue
 		} else if err != nil {

@@ -498,7 +498,8 @@ func (h *Handler) worker(ctx context.Context, c *call, node, vmid string) error 
 }
 
 // store checks that s is one of the cluster's stores and, when node is set, that it is active there. It reports whether
-// the store is shared.
+// the store is shared. A store that was removed from Proxmox answers 404, as Proxmox would: that is what lets the plugin
+// delete a PersistentVolume whose disk went with the store. For a node that was removed it asks nothing at all.
 func (h *Handler) store(ctx context.Context, c *call, node, s string) (shared bool, err error) {
 	if !slices.Contains(c.cred.Storages, s) {
 		return false, deny("storage %s is not offered to this cluster", s)
@@ -516,6 +517,9 @@ func (h *Handler) store(ctx context.Context, c *call, node, s string) (shared bo
 		active = active || (r.Node == node && r.Status == "available")
 	}
 	if !active {
+		if cl, err := h.Portal(ctx, c.cred.ComputeServiceID); err == nil && storeRemoved(ctx, cl, s) {
+			return false, &refusal{http.StatusNotFound, fmt.Sprintf("storage %s does not exist", s)}
+		}
 		return false, deny("storage %s is not active on %s", s, node)
 	}
 	return shared, nil

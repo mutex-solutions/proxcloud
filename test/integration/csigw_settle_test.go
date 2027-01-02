@@ -117,8 +117,11 @@ func TestCSIGatewayAbsenceNeedsProof(t *testing.T) {
 		down    map[string]string
 		offline map[string]bool
 		nodes   string
+		members string
+		noRight bool   // the gateway's token lost its right with the store
+		defs    string // the stores that Proxmox has
 		noDisk  bool
-		closed  bool // the sync closes the row
+		closed  bool // the sync closes the row, and a release without a sync does too
 		held    bool // the release cannot tell and comes back
 	}{
 		{name: "the row's node lists nothing, another lists the disk", down: map[string]string{"pve1/nfs": "empty"}},
@@ -140,6 +143,18 @@ func TestCSIGatewayAbsenceNeedsProof(t *testing.T) {
 		{name: "the store is for the row's node alone", down: map[string]string{"pve2/nfs": "absent"}, noDisk: true, closed: true},
 		{name: "the row's node is offline and the other says gone", offline: map[string]bool{"pve1": true}, noDisk: true, closed: true},
 		{name: "the row's node has the store no more and the other says gone", down: map[string]string{"pve1/nfs": "absent"}, noDisk: true, closed: true},
+		{name: "the node left the provider", down: map[string]string{"pve1/nfs": "error", "pve2/nfs": "absent"}, nodes: `[{"node":"pve2","status":"online"}]`, members: statusWithoutPVE1, noDisk: true, closed: true},
+		{name: "the node left the provider and the other says gone", down: map[string]string{"pve1/nfs": "error"}, nodes: `[{"node":"pve2","status":"online"}]`, members: statusWithoutPVE1, noDisk: true, closed: true},
+		// A node that is not connected to its cluster lists itself alone.
+		{name: "only the node that answers is listed", down: map[string]string{"pve1/nfs": "error", "pve2/nfs": "absent"}, nodes: `[{"node":"pve2","status":"online"}]`, members: statusAlone, held: true},
+		{name: "only the node that answers is listed, and its list is empty", down: map[string]string{"pve1/nfs": "error", "pve2/nfs": "empty"}, nodes: `[{"node":"pve2","status":"online"}]`, members: statusAlone, held: true},
+		{name: "the node is not listed, and there is no quorum", down: map[string]string{"pve1/nfs": "error", "pve2/nfs": "absent"}, nodes: `[{"node":"pve2","status":"online"}]`, members: strings.Replace(statusWithoutPVE1, `"quorate":1`, `"quorate":0`, 1), held: true},
+		{name: "the node is not listed, and still a member", down: map[string]string{"pve1/nfs": "error", "pve2/nfs": "absent"}, nodes: `[{"node":"pve2","status":"online"}]`, held: true},
+		{name: "the node is not listed, and the cluster gives no status", down: map[string]string{"pve1/nfs": "error", "pve2/nfs": "absent"}, nodes: `[{"node":"pve2","status":"online"}]`, members: `null`, held: true},
+		{name: "the node left the provider, another one is offline", down: map[string]string{"pve1/nfs": "error"}, offline: map[string]bool{"pve2": true}, nodes: `[{"node":"pve2","status":"offline"}]`, noDisk: true, held: true},
+		{name: "the store left the provider", down: map[string]string{"pve1/nfs": "absent", "pve2/nfs": "absent"}, defs: `[{"storage":"local-zfs"}]`, noDisk: true, closed: true},
+		{name: "the store left the provider, and the token's right with it", noRight: true, defs: `[{"storage":"local-zfs"}]`, noDisk: true, closed: true},
+		{name: "no node offers the store for now", down: map[string]string{"pve1/nfs": "absent", "pve2/nfs": "absent"}, held: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -150,13 +165,13 @@ func TestCSIGatewayAbsenceNeedsProof(t *testing.T) {
 			if err := st.InsertVolume(ctx, v); err != nil {
 				t.Fatal(err)
 			}
-			fs := &fakeStore{disks: map[string]int64{}, down: c.down, offline: c.offline, nodes: c.nodes}
+			fs := &fakeStore{disks: map[string]int64{}, down: c.down, offline: c.offline, nodes: c.nodes, members: c.members, noRight: c.noRight, defs: c.defs}
 			if !c.noDisk {
 				fs.disks[v.VolID] = 1 << 30
 			}
 			srv := fs.server()
 			defer srv.Close()
-			rows := &csigw.VolumeRows{Reg: st, ServiceID: "svc", Project: "p1", Region: "r", GW: gatewayClient(srv.URL)}
+			rows := &csigw.VolumeRows{Reg: st, ServiceID: "svc", Project: "p1", Region: "r", GW: gatewayClient(srv.URL), Portal: portalClient(srv.URL)}
 			if _, err := providers.Reconcile(ctx, rows, repo, "svc", time.Now().UTC()); err != nil {
 				t.Fatal(err)
 			}
@@ -171,7 +186,9 @@ func TestCSIGatewayAbsenceNeedsProof(t *testing.T) {
 				t.Errorf("billed rows %d, want %d", len(cached), billed)
 			}
 			if c.closed {
-				return
+				if err := st.UpdateVolume(ctx, v.ID, pgdoc.M{"state": csigw.StateReady, "deletedAt": nil}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			err := st.ReleaseCluster(ctx, "c1", gatewayClient(srv.URL), portalClient(srv.URL))
 			got, _ := st.Volume(ctx, v.ID)
@@ -182,6 +199,77 @@ func TestCSIGatewayAbsenceNeedsProof(t *testing.T) {
 				t.Errorf("release: %v, row %s, disks left %v", err, got.State, fs.disks)
 			}
 		})
+	}
+}
+
+// The node of a cluster's local volumes is taken out of Proxmox for good. Another node has a local store of the same name,
+// which says nothing of these disks. While only the list of the nodes lacks it, nothing changes. Once the cluster's status shows
+// that it was removed, the volumes end with the next sync, whatever they were doing, and a create that was never confirmed
+// frees its name. A create that may still run holds the release. When the node comes back with its disks, the rows
+// open again.
+func TestCSIGatewayLocalVolumesOfARemovedNode(t *testing.T) {
+	ctx := context.Background()
+	st := csigw.NewStore(freshPG(t))
+	if _, _, err := st.MintCredential(ctx, csigw.Credential{ID: "c1", ProjectID: "p1", ComputeServiceID: "svc", Pool: "pc-p1", Storages: []string{"local-zfs"}, ControllerVMID: 9999}); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().UTC().Add(-time.Hour)
+	ids := map[string]string{}
+	for _, state := range []string{csigw.StateReady, csigw.StateDeleting, csigw.StateCreating} {
+		v := csiVol("c1", "p1", "vm-9999-pvc-"+state, state, 1<<30, old)
+		ids[state] = v.ID
+		if err := st.InsertVolume(ctx, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	young := csiVol("c2", "p1", "vm-9999-pvc-young", csigw.StateCreating, 1<<30, time.Now().UTC())
+	if err := st.InsertVolume(ctx, young); err != nil {
+		t.Fatal(err)
+	}
+	fs := &fakeStore{disks: map[string]int64{}, down: map[string]string{"pve1/local-zfs": "error"}, nodes: `[{"node":"pve2","status":"online"}]`, members: statusAlone}
+	srv := fs.server()
+	defer srv.Close()
+	now := time.Now().UTC()
+	list := func() int {
+		t.Helper()
+		rows, err := (&csigw.VolumeRows{Reg: st, ServiceID: "svc", Project: "p1", GW: gatewayClient(srv.URL), Portal: portalClient(srv.URL), Now: func() time.Time { return now }}).List(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(rows)
+	}
+	if n := list(); n != 2 {
+		t.Errorf("the node is only missing from the list: %d volumes bill, want 2", n)
+	}
+	for state, id := range ids {
+		if v, _ := st.Volume(ctx, id); v == nil || v.State != state {
+			t.Errorf("the node is only missing from the list, and the %s row turned %+v", state, v)
+		}
+	}
+	fs.mu.Lock()
+	fs.members = statusWithoutPVE1
+	fs.mu.Unlock()
+	if n := list(); n != 0 {
+		t.Errorf("%d volumes still bill", n)
+	}
+	for _, state := range []string{csigw.StateReady, csigw.StateDeleting} {
+		if v, _ := st.Volume(ctx, ids[state]); v == nil || v.State != csigw.StateDeleted || v.DeletedAt == nil {
+			t.Errorf("the %s row: %+v, want deleted", state, v)
+		}
+	}
+	if v, _ := st.Volume(ctx, ids[csigw.StateCreating]); v != nil {
+		t.Errorf("the create that was never confirmed keeps its name: %+v", v)
+	}
+	if err := st.ReleaseCluster(ctx, "c2", gatewayClient(srv.URL), portalClient(srv.URL)); err == nil {
+		t.Error("a create that may still run does not hold the release")
+	}
+
+	fs.mu.Lock()
+	fs.down, fs.nodes, fs.members, fs.disks = nil, "", "", map[string]int64{"local-zfs:vm-9999-pvc-ready": 1 << 30}
+	fs.mu.Unlock()
+	now = now.Add(time.Hour)
+	if n := list(); n != 1 {
+		t.Errorf("the node is back with a disk: %d volumes bill, want 1", n)
 	}
 }
 

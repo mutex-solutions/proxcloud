@@ -124,18 +124,22 @@ func (s *Store) releaseVolumes(ctx context.Context, clusterID string, gw, portal
 // Volume.isDisk: a creating row on a file store holds "<s>:<name>" while PVE lists "<s>:9999/<name>", and the delete
 // takes the listed one. Before the delete the row turns deleting, if it is still as v was read: a sync drops an expired creating row, and
 // then the name, with the disk under it, can be another cluster's. A deleting row is never dropped. The log names the
-// disk before each try, so an operator can tell later what went. same: the row was as read at each write.
+// disk before each try, so an operator can tell later what went. A disk that went with its node or store (errLost) has
+// nothing left to delete: its row closes. same: the row was as read at each write.
 func (s *Store) releaseVolume(ctx context.Context, c *census, v Volume) (same bool, err error) {
 	closed := v.State == StateDeleted
 	if c != nil {
 		d, node, err := c.find(ctx, &v)
+		lost := errors.Is(err, errLost)
 		switch {
 		case closed && errors.Is(err, errNoPlace):
 			return true, nil
-		case err != nil:
+		case err != nil && !lost:
 			return false, err
 		case node == "" && v.young(time.Now()):
 			return false, errors.New("its create may still be running")
+		case lost:
+			v.logLost()
 		case node != "":
 			to := v
 			to.State, to.DeletedAt = StateDeleting, nil
@@ -160,6 +164,12 @@ func (s *Store) releaseVolume(ctx context.Context, c *census, v Volume) (same bo
 	to, now := v, time.Now().UTC()
 	to.State, to.DeletedAt = StateDeleted, &now
 	return s.SwapVolume(ctx, &v, &to)
+}
+
+// logLost names a volume whose row closes because its disk went with its node or store.
+func (v *Volume) logLost() {
+	slog.Warn("csi gateway: the node or the store of a volume was removed from Proxmox, the volume is closed as lost",
+		"cluster", v.ClusterID, "project", v.ProjectID, "volume", v.VolID, "node", v.Node)
 }
 
 // listedDisk is a disk as its store lists it.
@@ -190,6 +200,9 @@ var (
 	errNodesUnknown    = errors.New("csigw: Proxmox did not list its nodes")
 	errNoPlace         = errors.New("csigw: no node of the provider has the store")
 	errNoRight         = errors.New("so Proxmox hides the clusters' disks from it")
+	// errLost is the errNoPlace of a disk that is gone for good: the row's node left the Proxmox cluster (census.left), or the
+	// provider has no store of that name. Without it the store or the node may only be away for now, and the disk is there.
+	errLost = fmt.Errorf("%w, and the disk's node or store was removed from it", errNoPlace)
 )
 
 // census reads one provider's stores for one pass over the registry, each store of a node once.
@@ -197,8 +210,11 @@ type census struct {
 	cl    *pve.Client
 	lists map[string]storeList // by node/store
 	nodes []pve.Node
-	// portal builds the portal's client, to ask whether a store the gateway's token has no right on still exists. nil: the
-	// missing right is an error, whatever its cause.
+	// members are the nodes of the Proxmox cluster, nil when they are not known. asked: they were read (left).
+	members map[string]pve.ClusterMember
+	asked   bool
+	// portal builds the portal's client, to ask what the gateway's token cannot see: whether a store it has no right on still
+	// exists (removed), and which nodes the Proxmox cluster has (left). nil: neither is proven.
 	portal func(context.Context) (*pve.Client, error)
 }
 
@@ -210,7 +226,7 @@ func (c *census) list(ctx context.Context, node, s string) storeList {
 	if !ok {
 		l = listDisks(ctx, c.cl, node, s)
 		if errors.Is(l.err, errNoRight) && c.removed(ctx, s) {
-			l.err = fmt.Errorf("%w: %s was removed: %w", errNoPlace, s, l.err)
+			l.err = fmt.Errorf("%w: %s was removed: %w", errLost, s, l.err)
 		}
 		c.lists[key] = l
 	}
@@ -225,9 +241,26 @@ func (c *census) removed(ctx context.Context, s string) bool {
 		return false
 	}
 	cl, err := c.portal(ctx)
-	if err != nil {
-		return false
+	return err == nil && storeRemoved(ctx, cl, s)
+}
+
+// left: the Proxmox cluster has node as a member no more. A list of the nodes without it does not say so: a node that has
+// just started, or whose corosync does not run, lists itself alone. It then shows no cluster in its status, or one without
+// quorum. Asked once.
+func (c *census) left(ctx context.Context, node string) bool {
+	if !c.asked && c.portal != nil {
+		c.asked = true
+		if cl, err := c.portal(ctx); err == nil {
+			if members, quorate, err := cl.ClusterMembers(ctx); err == nil && quorate {
+				c.members = members
+			}
+		}
 	}
+	_, member := c.members[node]
+	return len(c.members) > 0 && !member
+}
+
+func storeRemoved(ctx context.Context, cl *pve.Client, s string) bool {
 	have, err := cl.Permissions(ctx, "/storage/"+s)
 	if err != nil || !have["Datastore.Audit"] && !have["Datastore.AllocateSpace"] {
 		return false
@@ -244,7 +277,8 @@ func (c *census) removed(ctx context.Context, s string) bool {
 // status is asked like one that is online. Everything else is an error, a list of nodes that is empty or lacks the node
 // that just answered too, and the caller keeps the row. errNoPlace is the error when nothing is left to ask: the store was
 // removed, or the row's node has it no more or is no node any more, and every other one is online and has no shared store
-// of that name.
+// of that name. It is errLost when the store or the node is proven to be out of the provider. A node that is missing from
+// the list without that proof (left) is errNoPlace too, whatever the others say of a shared store: more may be missing.
 func (c *census) find(ctx context.Context, v *Volume) (d listedDisk, node string, err error) {
 	own := c.list(ctx, v.Node, v.Storage)
 	if d, ok := own.disk(v); ok {
@@ -291,10 +325,17 @@ func (c *census) find(ctx context.Context, v *Volume) (d listedDisk, node string
 			answered = true
 		}
 	}
-	if failed == nil && own.err != nil && (!away || !answered) {
+	left := !known && failed == nil && c.left(ctx, v.Node)
+	if failed == nil && own.err != nil && (!away || !answered || !known && !left) {
 		failed = own.err
 		if away && !asleep && (!known || errors.Is(own.err, errStoreNotOffered)) {
-			failed = fmt.Errorf("%w: %w", errNoPlace, own.err)
+			why := errNoPlace
+			if left || c.removed(ctx, v.Storage) {
+				why = errLost
+			} else if !known {
+				why = fmt.Errorf("%w, and no quorate cluster status shows that %s was removed", errNoPlace, v.Node)
+			}
+			failed = fmt.Errorf("%w: %w", why, own.err)
 		}
 	}
 	return d, "", failed

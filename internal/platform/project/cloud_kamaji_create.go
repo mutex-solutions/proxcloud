@@ -1322,6 +1322,9 @@ func KamajiReleaseCluster(services serviceGetter, shares shareRowFinder, pveFor 
 			// CAPMOX deletes the workers with the cluster's token. The caller saw the cluster's objects gone from the
 			// management cluster; a worker still in the pool (a finalizer removed by hand, a ClusterRole too old to
 			// list Machines) holds the release, and with it the addresses and disks that worker uses.
+			if kamaji.MachinesGone(ctx) {
+				ps.RemoveLostClones(ctx, projectID, clusterID)
+			}
 			if err := kamajiWorkersGone(ctx, ps, projectID, clusterID); err != nil {
 				return err
 			}
@@ -1368,7 +1371,7 @@ func kamajiWorkersGone(ctx context.Context, ps *pve.Service, projectID, clusterI
 	pool := ps.PoolFor(projectID)
 	for _, r := range rows {
 		if r.Pool == pool && strings.HasPrefix(r.Name, clusterID+"-") {
-			return fmt.Errorf("kamaji: cluster %s: VM %d in pool %s may still be a worker, its token stays", clusterID, r.VMID, pool)
+			return pve.WorkerLeft(clusterID, r)
 		}
 	}
 	return nil

@@ -379,7 +379,8 @@ it, and a fourth one makes a clone again that found the cloud-init drive of an e
 whose number another VM got at the same moment; from then on no clone of a machine goes back to a number it has failed with, and
 the provider stores the number before it asks Proxmox for the clone. From `v0.9.2-pc.5` a fifth one attaches cards: the
 annotation `vm.proxcloud.io/hostpci` of a machine names a Proxmox PCI mapping and a count, Proxmox picks a free card at every
-start, and the provider never starts the VM without them. On a `proxcloud-capmox-v*`
+start, and the provider never starts the VM without them. From `v0.9.2-pc.7` the delete looks for a VM that moved to another
+Proxmox node meanwhile, instead of taking it for gone. On a `proxcloud-capmox-v*`
 tag that matches the image's version label and is on `main`, it scans the image with the Trivy gate,
 pushes it once and attests its build provenance. The BOM pins the digest as `images.capmox`; the
 provider manifest inside a release's `proxcloud-clusterctl` names it for a new platform, and a platform run sets

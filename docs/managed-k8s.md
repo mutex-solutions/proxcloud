@@ -869,6 +869,18 @@ none, permission `admin:service:manage`). The portal deletes that Machine and Cl
   its machine finds it by its UUID and destroys it, stopped or not: in a pool inside the project's, for example. When the
   token cannot read it, the machine counts as gone from build `v0.9.2-pc.4` on: the VM is left as it is, and its address can go to the
   next machine.
+- **A worker that changes its Proxmox node while its machine is being deleted** (a migration, or HA that starts it again elsewhere)
+  is deleted on its new node from provider build `v0.9.2-pc.7` on. Earlier builds take it for gone and leave the VM running without
+  a Machine. Tested in the build of the provider's image, not on a lab.
+- **A VM that is left when the cluster is deleted** blocks the release of the cluster, and with it the deletion of the project,
+  because the addresses and tokens may still be in use. The error names the VM, its Proxmox node and the command that removes it
+  (`qm stop <n> && qm destroy <n> --purge`). It is in the API's log, and on the project while the project is being deleted. Look
+  first whether the VM holds anything you need. A VM that is locked is named with its lock: when no task of it runs any more,
+  `qm unlock <n>` goes first. The next try goes on by itself.
+  From v0.20.0 on the release destroys one kind of such a VM itself: a clone that Cluster API asked for and whose answer was
+  lost. It must be in the project's pool, with a name that begins with `<clusterId>-`, stopped, with the tags of a node template, and have
+  no cluster tag, no creation stamp of the portal, no lock, no running task and no disk beside its boot disk. The release does
+  so only after the management cluster has listed the cluster's Machines and none is left. Every other VM stays and is named.
 - **The server list does not delete a worker (from v0.18.0).** A delete there destroyed the VM behind Cluster API's back: the
   node group was short of a node from then on, and only Replace brought it back. The portal answers `409` with
   `details.reason = "cluster_machine"` and names Replace and a lower count, and refuses a rebuild, a snapshot rollback and a
@@ -2003,8 +2015,19 @@ attached).
   the other nodes decide. Only a node that Proxmox calls `offline` is left out; one of `unknown` status is asked too. A
   store that cannot be read, or is not active on that node, a node that gives no list of its stores, or a list of nodes
   that is empty, changes nothing: the disk stays attachable and billed, and the release of a deleted cluster tries again later.
+  This also holds for a store that is still defined but that no node offers.
   On a file store the disk is the file in the directory `9999/`. A file of the same name in another VM's directory is not
   the cluster's: it opens no row, is not billed and is never deleted.
+- **A node or a store that was removed from Proxmox takes its disks with it (from v0.20.0).** When the Proxmox cluster has the
+  node as a member no more, or the store is not defined any more, the next sync closes the rows of its volumes: they
+  leave the bill, and neither the release of the cluster nor the deletion of the project waits for them. For each one the API logs
+  a warning with the cluster, the project and the volume. A volume on a shared store is not lost with one node. A PersistentVolume
+  on such a node or store can be deleted as usual. If the node comes back with the disk, the sync opens the row again, unless the
+  cluster is released. Before, such volumes were billed on and blocked both deletions.
+  The portal takes a node for removed only when the cluster's status (`GET /cluster/status`, `pvecm status`) has quorum and
+  does not name it. A list of nodes without it is not enough, because a node that has just started lists itself alone until it is
+  connected to the cluster. So on a cluster without quorum, and on a machine that was taken out of its cluster and stands alone, these
+  volumes stay billed and hold the release, and the error says that no quorate cluster status shows the removal.
 - A create asks the same nodes first. A name that any of them lists without a record is refused with a 409, and while a
   node cannot be read the create fails and the provisioner tries again. So on a shared store new volumes wait while a node
   that Proxmox does not call `offline` gives no answer.

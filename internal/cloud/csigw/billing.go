@@ -6,6 +6,7 @@ package csigw
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -28,6 +29,8 @@ type VolumeRows struct {
 	Region    string
 	// GW builds the gateway's client of the compute provider; the reconcile reads the stores with it.
 	GW func(ctx context.Context, serviceID string) (*pve.Client, error)
+	// Portal builds the portal's own, to tell a store that was removed (census.removed). nil: that cannot be told.
+	Portal func(ctx context.Context, serviceID string) (*pve.Client, error)
 	// ProfileOf names the storage profile and class of a store (externalservice.PVEVolumeProfileFunc). nil = the store.
 	ProfileOf pve.VolumeProfileFunc
 	Now       func() time.Time
@@ -64,6 +67,9 @@ func (p *VolumeRows) List(ctx context.Context) ([]cloud.CloudResource, error) {
 	if len(rows)+len(closed) > 0 && p.GW != nil {
 		if cl, err := p.GW(ctx, p.ServiceID); err == nil {
 			c := newCensus(cl)
+			if p.Portal != nil {
+				c.portal = func(ctx context.Context) (*pve.Client, error) { return p.Portal(ctx, p.ServiceID) }
+			}
 			if rows, err = p.settle(ctx, c, rows); err != nil {
 				return nil, err
 			}
@@ -83,7 +89,8 @@ func (p *VolumeRows) List(ctx context.Context) ([]cloud.CloudResource, error) {
 // disk PVE lists turns ready (a create whose answer and confirm were both lost: the name was unused, so the disk is
 // this row's), and the row of none goes. A live row whose disk is gone is deleted; a ready row takes the disk's real
 // size and volid, but no smaller size while the disk may still grow (Store.growing). Disks match by Volume.isDisk,
-// since a file store lists them under "9999/". Without a proof that a disk is gone (census.find) its row stays. A
+// since a file store lists them under "9999/". Without a proof that a disk is gone (census.find) its row stays. A disk
+// whose node or store was removed from the provider is gone: its bill ends. Should it come back, reopen opens the row. A
 // write holds only for the row as it was read: reading the stores takes time, and meanwhile another sync, a retry of
 // the create or a resize may have changed it. It returns the project's rows as they are now.
 func (p *VolumeRows) settle(ctx context.Context, c *census, rows []Volume) ([]Volume, error) {
@@ -99,10 +106,12 @@ func (p *VolumeRows) settle(ctx context.Context, c *census, rows []Volume) ([]Vo
 			continue
 		}
 		d, node, err := c.find(ctx, &v)
-		if err != nil {
+		lost := errors.Is(err, errLost)
+		if err != nil && !lost {
 			out = append(out, v)
 			continue
 		}
+		err = nil
 		to, written := v, true
 		switch {
 		case v.State == StateCreating && node == "":
@@ -119,6 +128,9 @@ func (p *VolumeRows) settle(ctx context.Context, c *census, rows []Volume) ([]Vo
 		}
 		if err == nil && to != v {
 			written, err = p.Reg.SwapVolume(ctx, &v, &to)
+		}
+		if lost && err == nil && written {
+			v.logLost()
 		}
 		switch {
 		case err != nil:

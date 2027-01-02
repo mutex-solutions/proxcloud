@@ -78,7 +78,8 @@ func TestRegisteredReleaseSettlesALateTask(t *testing.T) {
 	st, repo, ips := csigw.NewStore(db), cloud.NewRepo(db), NewPublicIPRepo(db)
 	const cluster, disk, upid = "pc-c-12345678", "vm-9999-pvc-33333333-3333-4333-8333-333333333333", "UPID:pve1:1:"
 	gone, answer := make(chan struct{}), make(chan struct{})
-	var deleted atomic.Bool
+	var deleted, cloneGone atomic.Bool // the clone: one whose answer was lost, no Machine has it
+	var workerLeft atomic.Bool         // a worker that runs on without a Machine
 	var task atomic.Value
 	task.Store("")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -89,6 +90,17 @@ func TestRegisteredReleaseSettlesALateTask(t *testing.T) {
 			close(gone)
 			<-answer
 			data(`"` + upid + `"`)
+		case strings.Contains(p, "/tasks/") && strings.Contains(p, "qmdestroy"):
+			data(`{"status":"stopped","exitstatus":"OK"}`)
+		case p == "/cluster/resources" && r.URL.Query().Get("type") == "vm" && workerLeft.Load():
+			data(`[{"type":"qemu","vmid":127,"node":"pve1","name":"` + cluster + `-workers-pve1-x7k2p","pool":"pc-p1","status":"running"}]`)
+		case p == "/cluster/resources" && r.URL.Query().Get("type") == "vm" && !cloneGone.Load():
+			data(`[{"type":"qemu","vmid":126,"node":"pve1","name":"` + cluster + `-workers-pve1-lost1","pool":"pc-p1","status":"stopped"}]`)
+		case r.Method == "GET" && p == "/nodes/pve1/qemu/126/config":
+			data(`{"name":"` + cluster + `-workers-pve1-lost1","tags":"proxcloud;pc-k8s;pc-k8s-1-33","boot":"order=scsi0","scsi0":"local-zfs:vm-126-disk-0,size=20G"}`)
+		case r.Method == "DELETE" && p == "/nodes/pve1/qemu/126":
+			cloneGone.Store(true)
+			data(`"UPID:pve1:0:0:0:qmdestroy:126:u:"`)
 		case strings.Contains(p, "/tasks/") && task.Load() == "":
 			w.WriteHeader(500)
 		case strings.Contains(p, "/tasks/"):
@@ -170,6 +182,11 @@ func TestRegisteredReleaseSettlesALateTask(t *testing.T) {
 		t.Fatalf("late task %+v %v, want an open one", late, err)
 	}
 	release := registeredInfrastructure(ks, repo, ips, gw, nil)
+	workerLeft.Store(true)
+	if err := release(ctx, a); err == nil || !strings.Contains(err.Error(), "on node pve1: qm stop 127 && qm destroy 127 --purge") {
+		t.Errorf("a worker is left, and the operator reads: %v", err)
+	}
+	workerLeft.Store(false)
 	for _, c := range []struct {
 		status string
 		ok     bool
@@ -178,5 +195,8 @@ func TestRegisteredReleaseSettlesALateTask(t *testing.T) {
 		if err := release(ctx, a); (err == nil) != c.ok {
 			t.Errorf("release with the task %q: %v", c.status, err)
 		}
+	}
+	if !cloneGone.Load() {
+		t.Error("the release left the lost clone")
 	}
 }

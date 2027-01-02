@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"strings"
@@ -1527,8 +1528,8 @@ func TestFinalizeCluster(t *testing.T) {
 		svc := NewWithAPI(api, testCfg(), "svc-1")
 		spec := testSpec()
 		released := &[]string{}
-		svc.OnClusterGone(func(_ context.Context, compute, project, cluster string) error {
-			*released = append(*released, compute+"/"+project+"/"+cluster)
+		svc.OnClusterGone(func(ctx context.Context, compute, project, cluster string) error {
+			*released = append(*released, fmt.Sprintf("%s/%s/%s %v", compute, project, cluster, MachinesGone(ctx)))
 			return nil
 		})
 		if _, err := svc.CreateCluster(ctx, spec, ClusterSecrets{Cloud: map[string]string{"token": "t"}, ComputeServiceID: "cs1"}); err != nil {
@@ -1577,7 +1578,7 @@ func TestFinalizeCluster(t *testing.T) {
 		if !done || err != nil {
 			t.Fatalf("done %v, err %v", done, err)
 		}
-		if len(*released) != 1 || (*released)[0] != "cs1/p1/"+spec.ID {
+		if len(*released) != 1 || (*released)[0] != "cs1/p1/"+spec.ID+" true" {
 			t.Fatalf("released = %v", *released)
 		}
 		if len(api.secrets) != 0 {
@@ -1602,8 +1603,15 @@ func TestFinalizeCluster(t *testing.T) {
 		}
 		// A ClusterRole from before the Machines grant is not that: the release decides by its look at the pool.
 		api.crsErr = &kamajik8s.APIError{Status: 403}
-		if done, err := svc.FinalizeCluster(ctx, "p1", spec.ID); !done || err != nil || len(*released) != 1 {
+		if done, err := svc.FinalizeCluster(ctx, "p1", spec.ID); !done || err != nil || len(*released) != 1 || (*released)[0] != "cs1/p1/"+spec.ID+" false" {
 			t.Fatalf("403 on machines: done %v, err %v, released %v", done, err, *released)
+		}
+	})
+
+	t.Run("failed create", func(t *testing.T) { // nobody listed the Machines
+		_, svc, spec, released := setup(t)
+		if err := svc.AbandonCluster(ctx, "p1", spec.ID, "cs1"); err != nil || len(*released) != 1 || (*released)[0] != "cs1/p1/"+spec.ID+" false" {
+			t.Fatalf("err %v, released %v", err, *released)
 		}
 	})
 
@@ -1634,7 +1642,7 @@ func TestFinalizeCluster(t *testing.T) {
 		if done, err := svc.FinalizeCluster(ctx, "p1", spec.ID); !done || err != nil {
 			t.Fatalf("done %v, err %v", done, err)
 		}
-		if len(*released) != 1 || (*released)[0] != "cs1/p1/"+spec.ID {
+		if len(*released) != 1 || (*released)[0] != "cs1/p1/"+spec.ID+" true" {
 			t.Fatalf("released = %v", *released)
 		}
 		if _, ok := api.secrets["pc-p1/"+MarkerSecretName("pc-c-other001")]; !ok {

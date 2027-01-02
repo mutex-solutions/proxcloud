@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -201,6 +202,8 @@ type fakePVE struct {
 	// onResize runs before a resize is answered, other calls go on meanwhile; a status other than 0 is the answer.
 	onResize    func() int
 	closedNodes func(context.Context) ([]string, error)
+	gone        string // a store that is on no node; removed: Proxmox has it no more
+	removed     bool
 }
 
 const (
@@ -253,7 +256,7 @@ func (f *fakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					map[string]any{"type": "storage", "storage": "nas", "node": n, "status": "available", "shared": 1},
 					map[string]any{"type": "storage", "storage": "other-store", "node": n, "status": "available", "shared": 0})
 			}
-			data(out)
+			data(slices.DeleteFunc(out, func(e map[string]any) bool { return e["storage"] == f.gone }))
 		case "vm":
 			data([]map[string]any{
 				{"type": "qemu", "vmid": 101, "node": "pve1", "pool": "pc-p1", "tags": "pc-k8s;pc-k8s-c1;proxcloud", "template": 0},
@@ -265,7 +268,13 @@ func (f *fakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	case p == "/access/permissions":
-		data(map[string]any{r.Form.Get("path"): map[string]any{"Datastore.Allocate": 1}})
+		data(map[string]any{r.Form.Get("path"): map[string]any{"Datastore.Allocate": 1, "Datastore.Audit": 1}})
+	case p == "/storage":
+		defs := []map[string]any{{"storage": "nas"}, {"storage": "other-store"}}
+		if !f.removed {
+			defs = append(defs, map[string]any{"storage": "local-zfs"})
+		}
+		data(defs)
 	case p == "/nodes":
 		data([]map[string]any{{"node": "pve1", "status": "online"}, {"node": "pve2", "status": "online"}})
 	case len(seg) == 3 && seg[2] == "storage":
@@ -713,6 +722,25 @@ func TestClosedNodeGateway(t *testing.T) {
 	w := r.do(c1, "GET", resources+"vm", "")
 	mustContain(t, w.Body.String(), `"vmid":101`)
 	mustLack(t, w.Body.String(), `"vmid":102`)
+}
+
+// The plugin deletes a PersistentVolume whose disk is gone only when the look at the store answers 404. A store that was
+// removed from Proxmox answers so; one that no node offers for now does not: its disks are still there.
+func TestRemovedStoreAnswersNotFound(t *testing.T) {
+	for removed, want := range map[bool]int{true: http.StatusNotFound, false: http.StatusForbidden} {
+		r := newRig(t)
+		r.pve.gone, r.pve.removed = "local-zfs", removed
+		for _, call := range []string{"/status", "/content"} {
+			if w := r.do(c1, "GET", j+"/nodes/pve1/storage/local-zfs"+call, ""); w.Code != want {
+				t.Errorf("removed %v: %s answers %d %s, want %d", removed, call, w.Code, w.Body, want)
+			}
+		}
+		// A store that is not the cluster's tells nothing, whatever became of it.
+		if w := r.do(c1, "GET", j+"/nodes/pve1/storage/never-there/status", ""); w.Code != http.StatusForbidden {
+			t.Errorf("a store of nobody: %d", w.Code)
+		}
+		noWrites(t, r)
+	}
 }
 
 func TestCreateRefusedByPVELeavesNoRow(t *testing.T) {

@@ -1,0 +1,187 @@
+Delete a machine's VM on the node where it is now (ProxCloud patch on v0.9.2, not from upstream; applied after
+local-control-plane).
+
+A VM can change its Proxmox node while its Machine is being deleted: somebody migrates it, or HA starts it again on another node.
+Only the normal reconcile looks for it on the other nodes, and that does not run any more for a machine in deletion. The old
+node answers the read with "Configuration file '...' does not exist", and the delete took that for a VM that is gone: the Machine
+went, and the VM stayed, running, without a Machine.
+
+Now that answer is no proof. The VM ID is known to be taken by then (CheckID), so the cluster's list of guests
+(/cluster/resources) says which node has it, for every failed read but a refused one (401 and 403, see delete-outside-pool):
+
+| What has the ID | Result |
+|---|---|
+| A VM on another node, and it is the machine's own (ownVM of delete-identity) | status.proxmoxNode is set to that node; the next look deletes the VM there, with every check as before |
+| A VM on another node that is not the machine's | The machine is finished, the VM is not touched |
+| A container | The machine is finished, the container is not touched |
+| No node lists the ID, or the list still names the node on record | The error stays and the next look asks again: the list lags by some seconds |
+| The VM cannot be read on the other node | The error stays |
+
+- A node that is down: the read fails, and the list names that node until HA has moved the VM. Then the VM is deleted on its new
+  node. Without HA the deletion waits for the node, as before.
+- "does not exist" on the last read before the delete is an error now too: the VM moved between the two reads.
+- A machine that was never cloned has no VM ID. The client then asks for -1, and "does not exist" still ends its deletion.
+- The list shows only what the token may read. An ID that it does not show is not taken for gone.
+
+The patch sends no stop, delete or migration of its own.
+
+diff --git a/internal/service/vmservice/delete.go b/internal/service/vmservice/delete.go
+index e12c61b..32ca6bc 100644
+--- a/internal/service/vmservice/delete.go
++++ b/internal/service/vmservice/delete.go
+@@ -68,7 +68,8 @@ func DeleteVM(ctx context.Context, machineScope *scope.MachineScope) error {
+ 	}
+ 
+ 	if gone || err != nil {
+-		if gone || VMNotFound(err) || errors.Is(err, goproxmox.ErrVMIDFree) || errors.Is(err, goproxmox.ErrVMNotOwn) {
++		// "does not exist" is an end only for a machine that was never cloned: it is also what the old node says of a VM that moved.
++		if gone || vmID < 100 && VMNotFound(err) || errors.Is(err, goproxmox.ErrVMIDFree) || errors.Is(err, goproxmox.ErrVMNotOwn) {
+ 			// remove machine from cluster status
+ 			machineScope.InfraCluster.ProxmoxCluster.RemoveNodeLocation(machineScope.Name(), util.IsControlPlaneMachine(machineScope.Machine))
+ 			// The VM is deleted so remove the finalizer.
+@@ -114,6 +115,7 @@ func vmIsGone(ctx context.Context, machineScope *scope.MachineScope, node string
+ 		return free, false, err
+ 	}
+ 
++	movedTo := ""
+ 	vm, err := machineScope.InfraCluster.ProxmoxClient.GetVM(ctx, node, vmID)
+ 	if err != nil {
+ 		if proxmox.IsForbidden(err) {
+@@ -126,7 +128,16 @@ func vmIsGone(ctx context.Context, machineScope *scope.MachineScope, node string
+ 				return gone, busy, nil
+ 			}
+ 		}
+-		return false, false, err // "does not exist" counts as gone in DeleteVM
++		if proxmox.IsNotAuthorized(err) {
++			return false, false, err
++		}
++		if vm, movedTo, err = vmElsewhere(ctx, machineScope, node, vmID, err); err != nil {
++			return false, false, err
++		}
++		if vm == nil {
++			machineScope.Info("vm id belongs to a container, the machine's own vm is gone", "vmID", vmID)
++			return true, false, nil
++		}
+ 	}
+ 
+ 	// The machine's clone may still run when its task is not known.
+@@ -137,10 +148,35 @@ func vmIsGone(ctx context.Context, machineScope *scope.MachineScope, node string
+ 	if !ownVM(machineScope, vm) {
+ 		return true, false, nil
+ 	}
++	if movedTo != "" {
++		machineScope.Info("the vm is on another node now, it is deleted there", "vmID", vmID, "from", node, "to", movedTo)
++		machineScope.ProxmoxMachine.Status.ProxmoxNode = &movedTo
++		return false, true, nil
++	}
+ 	busy, err = machineScope.InfraCluster.ProxmoxClient.HasActiveTask(ctx, vm)
+ 	return false, busy, err
+ }
+ 
++// vmElsewhere reads the VM that has the machine's VM ID on the node where the cluster lists it, when the node on record could
++// not read it (readErr): a VM that was migrated or that HA started again is on another one, and only the normal reconcile, which
++// no longer runs for a machine that is being deleted, looks for it. The ID is taken, so a list without it, or one that still
++// names the node on record, lags behind: that is an error, and the next look asks again. No VM and no error: a container has
++// the ID.
++func vmElsewhere(ctx context.Context, machineScope *scope.MachineScope, node string, vmID int64, readErr error) (*proxmox.VirtualMachine, string, error) {
++	rsc, err := machineScope.InfraCluster.ProxmoxClient.FindVMResource(ctx, uint64(vmID))
++	if err != nil {
++		return nil, "", errors.Wrapf(readErr, "vm id %d is taken and no node is known to have its vm (%v)", vmID, err)
++	}
++	if rsc.Type == "lxc" {
++		return nil, "", nil
++	}
++	if rsc.Node == node {
++		return nil, "", readErr
++	}
++	vm, err := machineScope.InfraCluster.ProxmoxClient.GetVM(ctx, rsc.Node, vmID)
++	return vm, rsc.Node, err
++}
++
+ // outsidePool reports whether the machine's VM is gone, when the token may not read the VM that has its ID: the machine's own
+ // pool answers and does not list the ID. The machine's VM is a member of that pool from the end of its clone on, so what has
+ // the ID is another VM, or one that somebody took out of the pool. Neither is touched. Whatever leaves this open is not
+diff --git a/internal/service/vmservice/delete_test.go b/internal/service/vmservice/delete_test.go
+index ebe2395..b095ca8 100644
+--- a/internal/service/vmservice/delete_test.go
++++ b/internal/service/vmservice/delete_test.go
+@@ -71,7 +71,6 @@ func TestDeleteVM(t *testing.T) {
+ 		{name: "vm 9999 is never deleted", vmID: 9999, err: "refusing to delete vm 9999"},
+ 		{name: "never cloned", vmID: -1, deleted: true, deleteErr: errors.New("vm with id -1 does not exist"), gone: true},
+ 		{name: "id is free", vmID: 123, free: true, gone: true},
+-		{name: "not on the node", vmID: 123, readErr: errors.New("nodes/node1/qemu-server/123.conf does not exist"), gone: true},
+ 		{name: "gone before the delete", vmID: 123, vmName: "test", deleted: true, deleteErr: goproxmox.ErrVMIDFree, gone: true},
+ 		{name: "another vm by its uuid", vmID: 123, providerID: "proxmox://" + testBiosUUID, vmName: "test", vmUUID: otherUUID, gone: true},
+ 		{name: "another vm without a uuid", vmID: 123, providerID: "proxmox://" + testBiosUUID, vmName: "test", gone: true},
+@@ -99,6 +98,7 @@ func TestDeleteVM(t *testing.T) {
+ 			lastUUID: otherUUID, annotations: map[string]string{deleteAcceptedAnnotation: "true"}, gone: true},
+ 		{name: "tasks not readable", vmID: 123, vmName: "test", taskErr: errors.New("node is offline"), err: "node is offline"},
+ 		{name: "delete fails", vmID: 123, vmName: "test", deleted: true, deleteErr: errors.New("node is offline"), err: "node is offline"},
++		{name: "moved right before the delete", vmID: 123, vmName: "test", deleted: true, deleteErr: errors.New("nodes/node1/qemu-server/123.conf does not exist"), err: "does not exist"},
+ 		{name: "not readable before a delete", vmID: 123, providerID: "proxmox://" + testBiosUUID, readErr: forbidden, err: "403"},
+ 		{name: "not readable after an accepted delete", vmID: 123, providerID: "proxmox://" + testBiosUUID, readErr: forbidden,
+ 			annotations: map[string]string{deleteAcceptedAnnotation: "true"}, gone: true},
+@@ -195,6 +195,63 @@ func TestDeleteVM(t *testing.T) {
+ 	}
+ }
+ 
++// The VM is not on the node on record while its ID is taken: the machine is finished only when what has the ID is another VM.
++func TestDeleteVM_Moved(t *testing.T) {
++	notHere := errors.New("cannot find vm with id 123: 500 Configuration file 'nodes/node1/qemu-server/123.conf' does not exist")
++	for _, tc := range []struct {
++		name     string
++		readErr  error  // of GetVM on node1
++		at       string // the node the cluster lists the VM on
++		typ      string // "" = qemu
++		listErr  error
++		thereErr error // of GetVM there
++		uuid     string
++		gone     bool
++		err      string
++	}{
++		{name: "migrated", readErr: notHere, at: "node2", uuid: testBiosUUID},
++		{name: "started again by ha, the old node is down", readErr: errors.New("595 No route to host"), at: "node2", uuid: testBiosUUID},
++		{name: "another vm has the id", readErr: notHere, at: "node2", uuid: "0e8f5d44-7a4e-4b8e-8f0f-3a3f0c0b9c55", gone: true},
++		{name: "a container has the id", readErr: notHere, at: "node1", typ: "lxc", gone: true},
++		{name: "no node lists it", readErr: notHere, listErr: errors.New("unable to find VM with ID 123 on any of the nodes"), err: "vm id 123 is taken"},
++		{name: "the list lags", readErr: notHere, at: "node1", err: "does not exist"},
++		{name: "moved again", readErr: notHere, at: "node2", thereErr: notHere, err: "does not exist"},
++		{name: "the node is down with its vm", readErr: errors.New("595 No route to host"), at: "node1", err: "595"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			machineScope, proxmoxClient, _ := setupReconcilerTest(t)
++			machine := machineScope.ProxmoxMachine
++			machine.Spec.VirtualMachineID, machine.Spec.ProviderID, machine.Status.ProxmoxNode = new(int64(123)), "proxmox://"+testBiosUUID, new("node1")
++			vm := newRunningVM()
++			vm.VirtualMachineConfig.SMBios1 = "uuid=" + tc.uuid
++			proxmoxClient.EXPECT().CheckID(context.TODO(), int64(123)).Return(false, nil)
++			proxmoxClient.EXPECT().GetVM(context.TODO(), "node1", int64(123)).Return(nil, tc.readErr).Once()
++			proxmoxClient.EXPECT().FindVMResource(context.TODO(), uint64(123)).Return(&proxmox.ClusterResource{Node: tc.at, VMID: 123, Type: cmp.Or(tc.typ, "qemu")}, tc.listErr).Once()
++			if tc.at == "node2" {
++				proxmoxClient.EXPECT().GetVM(context.TODO(), "node2", int64(123)).Return(vm, tc.thereErr)
++			}
++
++			err := DeleteVM(context.TODO(), machineScope)
++			if tc.err != "" {
++				require.ErrorContains(t, err, tc.err)
++			} else {
++				require.NoError(t, err)
++			}
++			require.Equal(t, tc.gone, len(machine.Finalizers) == 0)
++			if tc.err != "" || tc.gone {
++				require.Equal(t, "node1", *machine.Status.ProxmoxNode)
++				return
++			}
++
++			// The next look deletes it on its node.
++			proxmoxClient.EXPECT().HasActiveTask(context.TODO(), vm).Return(false, nil).Once()
++			proxmoxClient.EXPECT().DeleteVM(context.TODO(), "node2", int64(123), mock.Anything).Return(nil, nil).Once()
++			require.NoError(t, DeleteVM(context.TODO(), machineScope))
++			require.Equal(t, "true", machine.Annotations[deleteAcceptedAnnotation])
++		})
++	}
++}
++
+ // The clone worked, and its VM was destroyed and the ID given to a VM outside the pool before the controller looked at it
+ // once. Only the delete runs from then on: it keeps the time of its first look from one to the next, and ends by itself.
+ func TestDeleteVM_CloneNeverSeen(t *testing.T) {

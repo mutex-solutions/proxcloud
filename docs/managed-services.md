@@ -1090,7 +1090,10 @@ clones at once, and two of them ended so after 11 and 30 seconds. The same can h
   When Proxmox gave no answer to a clone (a gateway or a node that timed out), the next one is made a minute later under another ID
   and counted with the others: `vm id <id> went to another vm, or the answer to its clone was lost`. That clone may have been made
   all the same. A stopped VM with the machine's name and this ID then stays beside the machine's own: delete it by hand once
-  `spec.virtualMachineID` of the ProxmoxMachine names another ID.
+  `spec.virtualMachineID` of the ProxmoxMachine names another ID. In a customer's project such a VM also blocks the deletion of the
+  cluster and of the project. The deletion destroys it by itself from v0.20.0 on when nothing was done with it
+  ([which VMs](managed-k8s.md#a-worker-that-does-not-join)); for any other, the log and a project that is being deleted name the VM
+  and the command.
 - **Up to `-pc.2`**, and after the eleventh clone, the machine is given up. A run ends with [`machine_failed`](#6-failure-codes), and
   a customer's node with `vm_create_failed`. For a machine of a run, delete its Machine with the `kubectl` command of the message, then
   **Retry**. For a machine of a node group there is a way without `kubectl`: give the group another size in step 1, save and press
@@ -7244,7 +7247,7 @@ upstream source of its release tag with the two commits of that pull request, fr
 delete that is described below, from `-pc.3` on the second try of a clone that found its storage locked, and from `-pc.4` on
 the way past [a disk that a failed clone left](#a-disk-that-a-failed-clone-left), from `-pc.5` on GPU cards and from `-pc.6` on a
 control plane on [several nodes with local templates](#presets-and-the-control-plane-count) (`deploy/capmox`, built, scanned, published and attested by `.github/workflows/capmox.yml`,
-[ci-release.md](ci-release.md)). The provider version stays v0.9.2 everywhere: in `capi.seed.infrastructure` and
+[ci-release.md](ci-release.md)); `-pc.7` adds the delete of a VM that moved to another node. The provider version stays v0.9.2 everywhere: in `capi.seed.infrastructure` and
 `capi.workload.infrastructure`, in the clusterctl inventory, and in what an upgrade compares.
 
 - **A new platform** gets this build directly from the clusterctl hook. The [pinned image](ci-release.md#container-images-and-chart-versions)
@@ -7284,6 +7287,11 @@ control plane on [several nodes with local templates](#presets-and-the-control-p
 - **From build `-pc.6` on the provider places a control plane of three machines on three nodes**, each clone from that
   node's own template. Nothing changes for a platform whose control plane is on one node. A new installation can ask for
   [three nodes](#presets-and-the-control-plane-count): this build's BOM also pins the cluster chart it needs.
+- **From build `-pc.7` on the provider deletes a VM that moved while its machine was being deleted**, by a migration or because HA
+  started it again on another Proxmox node. It asks Proxmox which node has the VM number, compares the VM as before, and deletes it
+  there. While no node lists the number the machine waits. Earlier builds take the VM for gone: it keeps running without a
+  machine, and blocks the deletion of a customer's cluster ([what to do](managed-k8s.md#a-worker-that-does-not-join)). An installed
+  platform gets it with the upgrade to a release that names the build. Tested in the build of the image, not on a lab.
 - **The installer path** (`mode: split`) sets the same image on the mgmt cluster and on the services cluster in
   stage 50, at every run.
 

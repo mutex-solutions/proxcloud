@@ -26,7 +26,8 @@ UPSTREAM = "https://github.com/ionos-cloud/cluster-api-provider-proxmox"
 PATCHES = ["capmox-%s-go-proxmox-v0.12.0.patch" % VERSIONS["capmox"], "capmox-%s-modules.patch" % VERSIONS["capmox"],
            "capmox-%s-delete-identity.patch" % VERSIONS["capmox"], "capmox-%s-clone-retry.patch" % VERSIONS["capmox"],
            "capmox-%s-delete-outside-pool.patch" % VERSIONS["capmox"], "capmox-%s-clone-left-disk.patch" % VERSIONS["capmox"],
-           "capmox-%s-hostpci.patch" % VERSIONS["capmox"], "capmox-%s-local-control-plane.patch" % VERSIONS["capmox"]]
+           "capmox-%s-hostpci.patch" % VERSIONS["capmox"], "capmox-%s-local-control-plane.patch" % VERSIONS["capmox"],
+           "capmox-%s-delete-moved.patch" % VERSIONS["capmox"]]
 VERSION = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+-pc\.[0-9]+$")
 
 
@@ -224,6 +225,20 @@ class PinTests(unittest.TestCase):
         self.assertIn('go test ./pkg/cloudinit/...;', DOCKERFILE)
         for name in ("LocalControlPlaneClone", "LocalControlPlaneRefused", "LocalControlPlaneMetadata", "LocalTemplateRequired"):
             self.assertIn("\n+func Test%s(" % name, patch)
+
+    def test_the_moved_patch_looks_for_the_vm_on_the_other_nodes_and_sends_no_delete_of_its_own(self):
+        text = (IMAGE / "patches" / PATCHES[8]).read_text()
+        self.assertEqual(re.findall(r"^\+\+\+ b/(\S+)$", text, flags=re.M),
+                         ["internal/service/vmservice/delete.go", "internal/service/vmservice/delete_test.go"])
+        code = text.split("diff --git ")[1]
+        self.assertNotRegex(code, r"(?m)^\+.*(DeleteVM\(|\.Delete\(|\.Stop\()")
+        # "does not exist" ends the deletion of a machine that was never cloned, and no other.
+        self.assertIn("\n+\t\tif gone || vmID < 100 && VMNotFound(err) || ", code)
+        # Its test runs in the build, with one case for each answer about the VM ID.
+        self.assertIn("\n+func TestDeleteVM_Moved(", text)
+        for case in ("migrated", "started again by ha, the old node is down", "another vm has the id", "a container has the id",
+                     "no node lists it", "the list lags", "moved again", "the node is down with its vm"):
+            self.assertIn('{name: "%s"' % case, text)
 
     def test_the_binary_is_built_from_the_patched_source_and_says_which_modules_it_links(self):
         env = DOCKERFILE.split("\nENV CGO_ENABLED=0 ", 1)[1].split("\n\n", 1)[0].replace("\\\n", " ").split()
