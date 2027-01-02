@@ -114,13 +114,16 @@ func (r *CodingRunner) RunOnce(ctx context.Context) (bool, error) {
 		if err == nil || ctx.Err() != nil || errors.Is(err, durablejobs.ErrLeaseLost) {
 			return err
 		}
+		if errors.Is(err, errCodingScheduled) {
+			return r.Jobs.Defer(ctx, j, codingLookInterval, "project_scheduled")
+		}
 		// Do not persist or log raw errors: they can come from the sandbox or the repository.
 		return r.Jobs.Fail(ctx, j, codingLookInterval, false, "step_failed")
 	})
 }
 
 // codingTornDown says that the sandboxes belong to the teardown of the project. A scheduled deletion can still be cancelled:
-// until it begins, the turn ends as in a suspended project.
+// until it begins, a worker follows the turn or waits with it (see access), and the sweep ends a turn without one.
 func codingTornDown(p *Project) bool {
 	return p == nil || p.Status == StatusDeleteInProgress || p.Status == StatusDeleted
 }

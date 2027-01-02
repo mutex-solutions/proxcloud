@@ -50,6 +50,7 @@ type turnCluster struct {
 	failApply           bool
 	failInstall         bool
 	notReady            bool
+	maxTimeout          int
 }
 
 func (c *turnCluster) ApplyCR(ctx context.Context, _, _, kind string, obj map[string]any) error {
@@ -197,14 +198,15 @@ func turnPatch(t *testing.T, line string) kamajik8s.ExecResult {
 
 func newTurnCluster(s *codingSite) *turnCluster {
 	s.Helper()
-	a := &turnCluster{site: s, crs: make(map[string]map[string]any), exit: "exit 0\n", diff: turnPatch(s.T, "saved")}
+	a := &turnCluster{site: s, crs: make(map[string]map[string]any), exit: "exit 0\n", diff: turnPatch(s.T, "saved"),
+		maxTimeout: 960} // clamps the 30-minute request to 11 minutes plus cleanup
 	a.nodes = []map[string]any{{"metadata": map[string]any{"name": "ready"}, "status": map[string]any{
 		"allocatable": map[string]any{"cpu": "8", "memory": "32Gi"},
 		"conditions":  []any{map[string]any{"type": "Ready", "status": "True"}},
 	}}}
 	s.h.sandboxFor = func(es *externalservice.ExternalService) (*sandbox.Service, error) {
 		cfg := es.SandboxConfig()
-		cfg.Limits.MaxTimeoutSeconds = 960 // clamp the 30-minute request to 11 minutes plus cleanup
+		cfg.Limits.MaxTimeoutSeconds = a.maxTimeout
 		return sandbox.NewWithAPI(a, cfg, es.ID), nil
 	}
 	return a
@@ -427,47 +429,39 @@ func TestCodingRunnerGrantLostDuringStart(t *testing.T) {
 	}
 }
 
-// A scheduled deletion can be cancelled after the worker, or the sweep of a turn whose job is gone, has looked. The turn is
-// over then, and nothing of it runs on.
+// A scheduled deletion can be cancelled after the sweep of a turn whose job is gone has looked. The turn is over then, and
+// nothing of it runs on. What a worker does meanwhile is in TestCodingRunnerKeepsTheResult.
 func TestCodingRunnerScheduledDeletionCancelled(t *testing.T) {
 	s, r, key := newCodingRunSite(t)
 	turnGitHub(t)
 	a := newTurnCluster(s)
 	a.exit = "running\n"
-	for _, tc := range []struct{ by, state, reason string }{{"worker", coding.Stopped, "suspended"}, {"sweep", coding.Failed, "interrupted"}} {
-		t.Run(tc.by, func(t *testing.T) {
-			task := enqueueTurn(s, key, "scheduled-"+tc.by)
-			runTurnStep(s, r)
-			p, err := s.h.svc.GetProjectByID(s.ctx, "p")
-			s.must(err)
-			_, err = s.h.svc.ScheduleDeletion(s.ctx, p, false)
-			s.must(err)
-			if tc.by == "worker" {
-				runTurnStep(s, r)
-			} else {
-				_, err := s.h.cloud.DB().Pool.Exec(s.ctx, `UPDATE durable_job SET state='dead' WHERE key=$1`, codingJobKey(task.ID, 1))
-				s.must(err)
-				_, err = s.h.coding.store.Change(s.ctx, "p", task.ID, func(_ context.Context, t *coding.Task) error {
-					past := time.Now().Add(-11 * time.Minute)
-					t.Deadline = &past
-					return nil
-				})
-				s.must(err)
-				s.must(r.sweep(s.ctx))
-			}
-			_, err = s.h.svc.CancelDeletion(s.ctx, "p")
-			s.must(err)
-			got, err := s.h.coding.store.Task(s.ctx, "p", task.ID)
-			s.must(err)
-			if got.State != tc.state || got.Reason != tc.reason || got.SandboxID != "" || len(a.crs) != 0 {
-				t.Fatalf("state=%s reason=%s sandbox=%q live=%d", got.State, got.Reason, got.SandboxID, len(a.crs))
-			}
-			path := codingBase + "/tasks/" + task.ID
-			s.do(codingOwner, "POST", path+"/messages", `{"turn":1,"text":"more"}`, 200)
-			s.do(codingOwner, "POST", path+"/stop", "", 200)
-			runTurnStep(s, r) // the job of the message that was stopped
-		})
+	task := enqueueTurn(s, key, "scheduled-sweep")
+	runTurnStep(s, r)
+	p, err := s.h.svc.GetProjectByID(s.ctx, "p")
+	s.must(err)
+	_, err = s.h.svc.ScheduleDeletion(s.ctx, p, false)
+	s.must(err)
+	_, err = s.h.cloud.DB().Pool.Exec(s.ctx, `UPDATE durable_job SET state='dead' WHERE key=$1`, codingJobKey(task.ID, 1))
+	s.must(err)
+	_, err = s.h.coding.store.Change(s.ctx, "p", task.ID, func(_ context.Context, t *coding.Task) error {
+		past := time.Now().Add(-11 * time.Minute)
+		t.Deadline = &past
+		return nil
+	})
+	s.must(err)
+	s.must(r.sweep(s.ctx))
+	_, err = s.h.svc.CancelDeletion(s.ctx, "p")
+	s.must(err)
+	got, err := s.h.coding.store.Task(s.ctx, "p", task.ID)
+	s.must(err)
+	if got.State != coding.Failed || got.Reason != "interrupted" || got.SandboxID != "" || len(a.crs) != 0 {
+		t.Fatalf("state=%s reason=%s sandbox=%q live=%d", got.State, got.Reason, got.SandboxID, len(a.crs))
 	}
+	path := codingBase + "/tasks/" + task.ID
+	s.do(codingOwner, "POST", path+"/messages", `{"turn":1,"text":"more"}`, 200)
+	s.do(codingOwner, "POST", path+"/stop", "", 200)
+	runTurnStep(s, r) // the job of the message that was stopped
 }
 
 func TestCodingRunnerCrashRecovery(t *testing.T) {
@@ -506,7 +500,7 @@ func TestCodingRunnerCrashRecovery(t *testing.T) {
 			}
 			cur, err := s.h.coding.store.Task(s.ctx, "p", run.ID)
 			s.must(err)
-			if cur.State != coding.Ready || cur.SandboxID != "" || cur.Minutes != 11 || cur.Change == nil || cur.Change.Files != 1 || a.starts-oldStarts != 1 || *heads-oldHeads != 1 || len(a.crs) != 0 {
+			if cur.State != coding.Ready || cur.SandboxID != "" || cur.TurnMinutes() != 11 || cur.Change == nil || cur.Change.Files != 1 || a.starts-oldStarts != 1 || *heads-oldHeads != 1 || len(a.crs) != 0 {
 				t.Fatalf("turn did not finish once after %s: state=%s reason=%s starts=%d live=%d", step, cur.State, cur.Reason, a.starts-oldStarts, len(a.crs))
 			}
 			answer, err := s.h.coding.store.Text(s.ctx, "p", run.ID, 1, coding.TextAnswer)
@@ -518,6 +512,242 @@ func TestCodingRunnerCrashRecovery(t *testing.T) {
 			}
 			s.do(codingOwner, "DELETE", codingBase+"/tasks/"+run.ID, "", 200)
 		})
+	}
+}
+
+// What happens around a run while it works does not cost the customer its result.
+func TestCodingRunnerKeepsTheResult(t *testing.T) {
+	s, r, key := newCodingRunSite(t)
+	turnGitHub(t)
+	a := newTurnCluster(s)
+	task := func(id string) *coding.Task {
+		t.Helper()
+		cur, err := s.h.coding.store.Task(s.ctx, "p", id)
+		s.must(err)
+		return cur
+	}
+	saved := func(id string, turn int) {
+		t.Helper()
+		if cur := task(id); cur.State != coding.Ready || cur.Change == nil || cur.Change.Turn != turn || cur.SandboxID != "" || len(a.crs) != 0 {
+			t.Fatalf("result not saved: state=%s reason=%s change=%v live=%d", cur.State, cur.Reason, cur.Change, len(a.crs))
+		}
+	}
+	keyPath := codingBase + "/keys/" + key
+
+	// The key stays until the change is saved: only with it can the change be searched for it.
+	run := enqueueTurn(s, key, "key").ID
+	s.do(codingOwner, "DELETE", keyPath, "", 409)
+	runTurnStep(s, r)
+	s.do(codingOwner, "DELETE", keyPath, "", 409)
+	spare, err := s.h.coding.store.AddKey(s.ctx, "p", "Spare", "anthropic", codingKeyMark, "owner-p")
+	s.must(err)
+	s.do(codingOwner, "DELETE", codingBase+"/keys/"+spare.ID, "", 200)
+	runTurnStep(s, r)
+	saved(run, 1)
+
+	// A turn cut to the provider's limit leaves the next one what was asked for.
+	minutes := func(want float64) {
+		t.Helper()
+		if got := s.do(codingOwner, "GET", codingBase+"/tasks/"+run, "", 200)["minutes"]; got != want {
+			t.Fatalf("minutes %v, want %v", got, want)
+		}
+	}
+	minutes(11)
+	a.maxTimeout = 3600
+	s.do(codingOwner, "POST", codingBase+"/tasks/"+run+"/messages", `{"turn":1,"text":"more `+codingMark+`"}`, 200)
+	minutes(30)
+	runTurnStep(s, r)
+	if left := time.Until(*task(run).Deadline); left < 29*time.Minute || left > 30*time.Minute {
+		t.Fatalf("follow-up has %s left, want 30 minutes", left)
+	}
+	minutes(30)
+
+	// A deletion of the project that is only scheduled can be cancelled. An agent at work is followed to its end meanwhile:
+	// its sandbox may be gone before the cancel.
+	schedule := func() {
+		p, err := s.h.svc.repo.FindByID(s.ctx, "p")
+		s.must(err)
+		now := time.Now().UTC()
+		p.Status, p.StatusBeforeDeletion, p.ScheduledForDeletionAt = StatusScheduledForDeletion, StatusEnabled, &now
+		if ok, err := s.h.svc.repo.writeStatus(s.ctx, p, pgdoc.M{}, StatusEnabled, pgdoc.M{}); err != nil || !ok {
+			s.Errorf("deletion not scheduled: %v", err)
+		}
+	}
+	cancel := func() {
+		t.Helper()
+		_, err := s.h.svc.CancelDeletion(s.ctx, "p")
+		s.must(err)
+	}
+	waits := func(state string) {
+		t.Helper()
+		if n := s.count(`SELECT count(*) FROM durable_job WHERE state='pending' AND attempts=0 AND last_error='project_scheduled'`); n != 1 || task(run).State != state {
+			t.Fatalf("%d jobs wait for the project, state %s; want one and %s", n, task(run).State, state)
+		}
+	}
+	starts := a.starts
+	schedule()
+	a.exit = "running\n"
+	runTurnStep(s, r)
+	if cur := task(run); cur.State != coding.Working || cur.SandboxID == "" {
+		t.Fatalf("running turn not followed: state=%s reason=%s", cur.State, cur.Reason)
+	}
+	a.exit = "exit 0\n"
+	runTurnStep(s, r)
+	clear(a.crs) // the sandbox's own timeout
+	cancel()
+	saved(run, 2)
+	answer, err := s.h.coding.store.Text(s.ctx, "p", run, 2, coding.TextAnswer)
+	s.must(err)
+	if string(answer) != "Answer [removed]" || a.starts != starts {
+		t.Fatalf("answer %q after %d more starts", answer, a.starts-starts)
+	}
+
+	// A start waits for the cancel, before its sandbox and after it.
+	s.do(codingOwner, "POST", codingBase+"/tasks/"+run+"/messages", `{"turn":2,"text":"again `+codingMark+`"}`, 200)
+	schedule()
+	runTurnStep(s, r)
+	waits(coding.Queued)
+	cancel()
+	a.crashAt, a.crash = "clone", schedule
+	runTurnStep(s, r)
+	waits(coding.Starting)
+	if a.starts != starts {
+		t.Fatal("the key went to a sandbox of a project that is being deleted")
+	}
+	cancel()
+	runTurnStep(s, r)
+	runTurnStep(s, r)
+	saved(run, 3)
+
+	// A stop ends a waiting start at once, and a project that was suspended before stays so for the run.
+	for i, held := range []string{StatusEnabled, StatusDisabled} {
+		turn := 3 + i
+		s.do(codingOwner, "POST", codingBase+"/tasks/"+run+"/messages", fmt.Sprintf(`{"turn":%d,"text":"last %s"}`, turn, codingMark), 200)
+		want := ""
+		if held == StatusEnabled {
+			a.crashAt, a.crash = "clone", schedule
+			runTurnStep(s, r)
+			s.do(codingOwner, "POST", codingBase+"/tasks/"+run+"/stop", "", 200)
+		} else {
+			want = "suspended"
+			runTurnStep(s, r)
+			schedule()
+			_, err := s.h.cloud.DB().Pool.Exec(s.ctx, `UPDATE project SET doc=jsonb_set(doc,'{statusBeforeDeletion}',to_jsonb($1::text)) WHERE id='p'`, held)
+			s.must(err)
+		}
+		runTurnStep(s, r)
+		if cur := task(run); cur.State != coding.Stopped || cur.Reason != want || cur.SandboxID != "" || len(a.crs) != 0 {
+			t.Fatalf("turn %d: state=%s reason=%s live=%d, want it stopped with %q", turn+1, cur.State, cur.Reason, len(a.crs), want)
+		}
+		cancel()
+	}
+	s.do(codingOwner, "DELETE", keyPath, "", 200)
+}
+
+// A project that leaves ENABLED between the last look at it and the dispatch gets no agent: the key stays here.
+func TestCodingRunnerDispatchLosesToTheProject(t *testing.T) {
+	s, r, key := newCodingRunSite(t)
+	turnGitHub(t)
+	a := newTurnCluster(s)
+	db, repo := s.h.cloud.DB(), s.h.svc.repo
+	lockWait := func(event string) error {
+		for waiting, end := 0, time.Now().Add(10*time.Second); waiting == 0; time.Sleep(5 * time.Millisecond) {
+			if err := db.Pool.QueryRow(s.ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND wait_event=$1`, event).Scan(&waiting); err != nil {
+				return err
+			}
+			if time.Now().After(end) {
+				return fmt.Errorf("the start does not wait for the lock (%s)", event)
+			}
+		}
+		return nil
+	}
+	// start runs the first step of a turn that waits for a transaction that gives the project status: with its last look at
+	// the repository grant, or else with the dispatch.
+	start := func(status string, atGrant bool) string {
+		t.Helper()
+		run := enqueueTurn(s, key, fmt.Sprint(status, atGrant)).ID
+		done := make(chan error, 1)
+		a.crashAt, a.crash = "clone", func() {
+			// The look at the key comes between the two. Holding it back lets the grant pass first.
+			keys, err := db.Pool.Begin(s.ctx)
+			if err == nil && !atGrant {
+				_, err = keys.Exec(s.ctx, `LOCK TABLE coding_keys`)
+			}
+			if err != nil {
+				done <- err
+				return
+			}
+			locked := make(chan struct{})
+			go func() {
+				var once sync.Once
+				release := func() { once.Do(func() { close(locked) }) }
+				defer release()
+				defer func() { _ = keys.Rollback(s.ctx) }()
+				if !atGrant {
+					release()
+					if err := lockWait("relation"); err != nil {
+						done <- err
+						return
+					}
+				}
+				done <- db.WithTx(s.ctx, func(ctx context.Context) error {
+					p, err := repo.findForUpdate(ctx, "p")
+					if err != nil {
+						return err
+					}
+					release()
+					if err := keys.Rollback(s.ctx); err != nil {
+						return err
+					}
+					if err := lockWait("transactionid"); err != nil {
+						return err
+					}
+					now := time.Now().UTC()
+					p.Status = status
+					if status == StatusScheduledForDeletion {
+						p.StatusBeforeDeletion, p.ScheduledForDeletionAt = StatusEnabled, &now
+					}
+					ok, err := repo.writeStatus(ctx, p, pgdoc.M{}, StatusEnabled, pgdoc.M{})
+					if err == nil && !ok {
+						err = errors.New("project status not written")
+					}
+					return err
+				})
+			}()
+			<-locked
+		}
+		runTurnStep(s, r)
+		s.must(<-done)
+		return run
+	}
+	check := func(run, state, reason string, starts int) {
+		t.Helper()
+		cur, err := s.h.coding.store.Task(s.ctx, "p", run)
+		s.must(err)
+		if cur.State != state || cur.Reason != reason || cur.Dispatched != (starts > 0) || a.starts != starts {
+			t.Fatalf("state=%s reason=%s dispatched=%v starts=%d, want %s, %q and %d starts", cur.State, cur.Reason, cur.Dispatched, a.starts, state, reason, starts)
+		}
+	}
+
+	run := start(StatusDisabled, false)
+	check(run, coding.Starting, "", 0)
+	runTurnStep(s, r)
+	check(run, coding.Stopped, "suspended", 0)
+	_, err := repo.EnableIfDisabled(s.ctx, &Project{ID: "p"}, false)
+	s.must(err)
+
+	for _, atGrant := range []bool{true, false} {
+		a.starts = 0
+		run = start(StatusScheduledForDeletion, atGrant)
+		check(run, coding.Starting, "", 0)
+		runTurnStep(s, r)
+		check(run, coding.Starting, "", 0)
+		_, err = s.h.svc.CancelDeletion(s.ctx, "p")
+		s.must(err)
+		runTurnStep(s, r)
+		check(run, coding.Working, "", 1)
+		runTurnStep(s, r)
+		check(run, coding.Ready, "", 1)
 	}
 }
 

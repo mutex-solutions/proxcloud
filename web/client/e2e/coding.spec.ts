@@ -473,6 +473,18 @@ test("a key is deleted after a question, with the word to end it at the vendor",
   await expect(page.getByRole("row", { name: /team-deepseek/ })).toHaveCount(0)
 })
 
+test("a key that a run uses stays, and the question says why", async ({ page }) => {
+  await page.addInitScript(() => Object.assign(globalThis, { __mockCodingSeed: { "ct-1": { state: "queued" } } }))
+  await page.goto(AURORA)
+  await button(page, "Delete key team-anthropic").click()
+  const ask = page.getByRole("dialog", { name: "Delete key?" })
+  await expect(ask).toContainText("wait for the run to end, or stop it first")
+  await button(ask, "Delete").click()
+  await expect(ask.getByRole("alert")).toContainText("A run uses this key")
+  await button(ask, "Cancel").click()
+  await expect(page.getByRole("row", { name: /team-anthropic/ })).toBeVisible()
+})
+
 test("a change of project closes the form, and its late answer does not land in the new project", async ({ page }) => {
   await page.addInitScript(() => { (globalThis as Hooks).__mockLatency = (call) => (call.startsWith("POST") && call.endsWith("/coding/tasks") ? 1500 : undefined) })
   const form = await openForm(page)

@@ -7,7 +7,7 @@ const reasons = new Map(Object.entries({
   template_gone: "The sandbox template is no longer available. Ask your operator to restore it, or start a task in another location.",
   sandbox_failed: "The sandbox could not start. Try again or ask your operator to check the location.",
   patch_conflict: "The saved patch could not be applied. Download it to review locally, or start a new task.",
-  suspended: "The project was suspended or scheduled for deletion. Once it is active again, send a follow-up to continue.",
+  suspended: "The project was suspended. Once it is active again, send a follow-up to continue.",
   permission_lost: "The person who started the run can no longer manage this project. Send the next message yourself to continue.",
   coding_disabled: "Coding tasks were switched off for this project. Ask your operator before starting another run.",
   start_lost: "The start could not be confirmed. Check any saved change and send a follow-up to try again.",

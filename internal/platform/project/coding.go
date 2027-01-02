@@ -39,6 +39,7 @@ const (
 	codingMaxText              = 32 << 10
 	codingMaxTasks             = 50
 	codingMaxRunning           = 2
+	codingMaxTurns             = 100 // every read of a task has all its texts
 	codingMaxKeys              = 20
 )
 
@@ -260,7 +261,7 @@ type CodingTaskDetail struct {
 
 func codingView(t *coding.Task) CodingTask {
 	v := CodingTask{ID: t.ID, Title: t.Title, State: t.State, Reason: t.Reason, Turn: t.Turn, Agent: t.Agent, Model: t.Model, KeyID: t.KeyID,
-		Repository: CodingTaskRepository{t.RepositoryID, t.Repository}, Branch: t.Branch, Minutes: t.Minutes, SandboxID: t.SandboxID,
+		Repository: CodingTaskRepository{t.RepositoryID, t.Repository}, Branch: t.Branch, Minutes: t.TurnMinutes(), SandboxID: t.SandboxID,
 		ServiceID: t.ServiceID, CreatedBy: t.CreatedBy, CreatedAt: t.CreatedAt, Deadline: t.Deadline, Change: t.Change, Publishing: t.Publishing()}
 	if t.Pull != nil {
 		v.Pull = &CodingPull{t.Pull.Number, t.Pull.URL, t.Pull.Branch, t.Pull.BaseMoved}
@@ -343,9 +344,8 @@ func (h *Handler) queueCodingTurn(ctx context.Context, t *coding.Task) error {
 	return err
 }
 
-// codingAdd runs fn in a transaction that holds the project's row. What counts against a limit of the project is added one
-// request at a time, over all replicas, and never to a project that is suspended or whose deletion has begun.
-func (h *Handler) codingAdd(ctx context.Context, projectID string, fn func(ctx context.Context) error) error {
+// codingLocked runs fn in a transaction that holds the project's row: one request at a time, over all replicas.
+func (h *Handler) codingLocked(ctx context.Context, projectID string, fn func(ctx context.Context, p *Project) error) error {
 	db := h.cloud.DB()
 	return db.WithTx(ctx, func(ctx context.Context) error {
 		var p Project
@@ -356,7 +356,15 @@ func (h *Handler) codingAdd(ctx context.Context, projectID string, fn func(ctx c
 		if !ok {
 			return errNoProject(projectID)
 		}
-		if err := refuseNewUsage(&p); err != nil {
+		return fn(ctx, &p)
+	})
+}
+
+// codingAdd is codingLocked for what counts against a limit of the project, and never for a project that is suspended or
+// whose deletion has begun.
+func (h *Handler) codingAdd(ctx context.Context, projectID string, fn func(ctx context.Context) error) error {
+	return h.codingLocked(ctx, projectID, func(ctx context.Context, p *Project) error {
+		if err := refuseNewUsage(p); err != nil {
 			return err
 		}
 		return fn(ctx)
@@ -402,7 +410,7 @@ func codingTitle(text string) string {
 	return cmp.Or(line, "Coding task")
 }
 
-// codingKeyFits checks that agent, kind of key and model go together.
+// codingKeyFits checks that agent, kind of key and model go together. Call it in codingAdd: until then the key can be deleted.
 func (h *Handler) codingKeyFits(ctx context.Context, projectID, keyID string, a coding.Agent, model string) (kind string, err error) {
 	if err := coding.ValidModel(a.ID, model); err != nil {
 		return "", httpx.BadRequest("model: " + err.Error())
@@ -479,7 +487,8 @@ func (h *Handler) codingTaskCreate(w http.ResponseWriter, r *http.Request, u *us
 	var t *coding.Task
 	var kind string
 	if old == nil {
-		if t, kind, err = h.codingNewTask(r, p, in); err != nil {
+		var agent coding.Agent
+		if t, agent, err = h.codingNewTask(r, p, in); err != nil {
 			return err
 		}
 		t.CreatedBy, t.StartKey = u.Sub, startKey
@@ -488,6 +497,9 @@ func (h *Handler) codingTaskCreate(w http.ResponseWriter, r *http.Request, u *us
 				return err
 			}
 			if err := h.codingRoom(ctx, p.ID, true); err != nil {
+				return err
+			}
+			if kind, err = h.codingKeyFits(ctx, p.ID, t.KeyID, agent, t.Model); err != nil {
 				return err
 			}
 			if err := store.Create(ctx, t, body, []byte(in.Text)); err != nil {
@@ -506,22 +518,18 @@ func (h *Handler) codingTaskCreate(w http.ResponseWriter, r *http.Request, u *us
 	return h.answerCodingTask(ctx, w, t)
 }
 
-// codingNewTask checks a start against what the project has now.
-func (h *Handler) codingNewTask(r *http.Request, p *Project, in codingStart) (*coding.Task, string, error) {
+// codingNewTask checks a start against what the project has now, except for the key.
+func (h *Handler) codingNewTask(r *http.Request, p *Project, in codingStart) (*coding.Task, coding.Agent, error) {
 	ctx := r.Context()
 	agent, ok := coding.AgentByID(in.Agent)
 	if !ok {
-		return nil, "", httpx.BadRequest("agent: choose one of the agents in the options")
+		return nil, agent, httpx.BadRequest("agent: choose one of the agents in the options")
 	}
 	if in.Minutes < codingMinMinutes || in.Minutes > codingMaxMinutes {
-		return nil, "", httpx.BadRequest(fmt.Sprintf("minutes: choose %d to %d", codingMinMinutes, codingMaxMinutes))
+		return nil, agent, httpx.BadRequest(fmt.Sprintf("minutes: choose %d to %d", codingMinMinutes, codingMaxMinutes))
 	}
 	if !validSourceBranch(in.Branch) {
-		return nil, "", httpx.BadRequest("branch: give the name of a branch")
-	}
-	kind, err := h.codingKeyFits(ctx, p.ID, in.KeyID, agent, in.Model)
-	if err != nil {
-		return nil, "", err
+		return nil, agent, httpx.BadRequest("branch: give the name of a branch")
 	}
 	named := r.Clone(ctx)
 	if in.ServiceID != "" {
@@ -529,23 +537,23 @@ func (h *Handler) codingNewTask(r *http.Request, p *Project, in codingStart) (*c
 	}
 	place, err := h.sandboxPlace(named, p, agent.Title, func(es *externalservice.ExternalService) bool { return codingHasAgent(es, agent) })
 	if err != nil {
-		return nil, "", err
+		return nil, agent, err
 	}
 	if in.ServiceID != "" && place != in.ServiceID {
-		return nil, "", httpx.BadRequest("serviceId: choose one of the places in the options")
+		return nil, agent, httpx.BadRequest("serviceId: choose one of the places in the options")
 	}
 	if err := h.codingUsage(ctx, p, place, agent); err != nil {
-		return nil, "", err
+		return nil, agent, err
 	}
 	source, err := h.codingSource(ctx, p.ID, in.RepositoryID)
 	if errors.Is(err, errCodingNoGrant) {
-		return nil, "", httpx.BadRequest("repositoryId: this repository is not connected to the project")
+		return nil, agent, httpx.BadRequest("repositoryId: this repository is not connected to the project")
 	}
 	if err != nil {
-		return nil, "", err
+		return nil, agent, err
 	}
 	return &coding.Task{ProjectID: p.ID, ServiceID: place, Title: codingTitle(in.Text), Agent: agent.ID, Model: in.Model, KeyID: in.KeyID,
-		RepositoryID: source.repo.ID, Repository: source.repo.FullName, Branch: in.Branch, Minutes: in.Minutes}, kind, nil
+		RepositoryID: source.repo.ID, Repository: source.repo.FullName, Branch: in.Branch, Minutes: in.Minutes}, agent, nil
 }
 
 // codingMayFollow says why a task takes no message for its turn now.
@@ -559,6 +567,8 @@ func codingMayFollow(t *coding.Task, turn int) error {
 		return conflict("The agent is still working. Wait for the end of the run, or stop it")
 	case t.Turn != turn:
 		return conflict("The task has a newer turn. Reload it first")
+	case t.Turn >= codingMaxTurns:
+		return conflict(fmt.Sprintf("This task has %d turns, which is the limit. Start a new one", codingMaxTurns))
 	case t.SandboxID != "":
 		return conflict("The sandbox of the last run is still being removed. Try again in a moment").WithRetryAfter(10)
 	}
@@ -590,15 +600,15 @@ func (h *Handler) codingTaskMessage(w http.ResponseWriter, r *http.Request, u *u
 		return conflict("The agent of this task is not offered any more. Start a new task")
 	}
 	keyID := cmp.Or(in.KeyID, t.KeyID)
-	kind, err := h.codingKeyFits(ctx, p.ID, keyID, agent, t.Model)
-	if err != nil {
-		return err
-	}
+	var kind string
 	if err := h.codingUsage(ctx, p, t.ServiceID, agent); err != nil {
 		return err
 	}
 	if err := h.codingAdd(ctx, p.ID, func(ctx context.Context) error {
 		if err := h.codingRoom(ctx, p.ID, false); err != nil {
+			return err
+		}
+		if kind, err = h.codingKeyFits(ctx, p.ID, keyID, agent, t.Model); err != nil {
 			return err
 		}
 		t, err = store.Change(ctx, p.ID, t.ID, func(ctx context.Context, t *coding.Task) error {
@@ -607,7 +617,7 @@ func (h *Handler) codingTaskMessage(w http.ResponseWriter, r *http.Request, u *u
 			}
 			t.Turn++
 			t.State, t.Reason, t.KeyID, t.StartedBy = coding.Queued, "", keyID, u.Sub
-			t.Dispatched, t.StopAsked, t.Deadline, t.StartSeconds = false, false, nil, 0
+			t.Dispatched, t.StopAsked, t.Deadline, t.StartSeconds, t.RunMinutes = false, false, nil, 0, 0
 			if err := store.PutText(ctx, p.ID, t.ID, t.Turn, coding.TextMessage, []byte(in.Text)); err != nil {
 				return err
 			}

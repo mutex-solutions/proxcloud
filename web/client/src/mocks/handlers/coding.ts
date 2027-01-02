@@ -141,6 +141,7 @@ on("POST /project/:pid/coding/keys", ({ params, opts }) => {
 on("DELETE /project/:pid/coding/keys/:key", ({ params }) => {
   const own = list(keys, params.pid), i = own.findIndex((k) => k.id === params.key)
   if (i < 0) refuse(404, "key not found")
+  if (list(tasks, params.pid).some((t) => unfinished(t) && t.keyId === params.key)) refuse(409, "A run uses this key. Wait for it to end, or stop it, and delete the key then. To end the key at once, do it at your vendor")
   own.splice(i, 1)
   return { data: {} }
 })

@@ -13361,7 +13361,7 @@
   "/api/v1/project/{id}/coding/keys/{key}": {
    "delete": {
     "operationId": "deleteProjectByIdCodingKeysByKey",
-    "description": "Delete a model key. A run that has begun keeps it until it ends, but its change is not saved. End the key at the vendor too. Requires project:cloud_resource:manage, with a sign-in or a personal access token. 404 where the operator has not enabled coding tasks for the project. Project tokens cannot call this route.",
+    "description": "Delete a model key. 409 while an unfinished turn of a coding task uses it: wait for its end, or stop it. End the key at the vendor too. Requires project:cloud_resource:manage, with a sign-in or a personal access token. 404 where the operator has not enabled coding tasks for the project. Project tokens cannot call this route.",
     "parameters": [
      {
       "in": "path",
@@ -13406,6 +13406,10 @@
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
+     },
+     "409": {
+      "$ref": "#/components/responses/Error",
+      "description": "An unfinished turn of a coding task uses the key."
      },
      "default": {
       "$ref": "#/components/responses/Error"
@@ -13926,7 +13930,7 @@
      },
      "409": {
       "$ref": "#/components/responses/Error",
-      "description": "The turn is not the present one, the agent still works, the last sandbox is still being removed, the task is being published or is published, or a limit of the project is reached."
+      "description": "The turn is not the present one, the agent still works, the last sandbox is still being removed, the task has 100 turns, is being published or is published, or a limit of the project is reached."
      },
      "default": {
       "$ref": "#/components/responses/Error"

@@ -58,3 +58,12 @@ func TestCodingChangeStoresOnlyCheckedPatch(t *testing.T) {
 		}
 	}
 }
+
+func TestCodingTaskTakesABoundedNumberOfTurns(t *testing.T) {
+	if err := codingMayFollow(&coding.Task{State: coding.Ready, Turn: codingMaxTurns - 1}, codingMaxTurns-1); err != nil {
+		t.Errorf("the last message is refused: %v", err)
+	}
+	if err := codingMayFollow(&coding.Task{State: coding.Ready, Turn: codingMaxTurns}, codingMaxTurns); err == nil {
+		t.Error("a message over the limit is taken")
+	}
+}

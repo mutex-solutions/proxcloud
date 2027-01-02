@@ -144,7 +144,7 @@ export function CodingKeys({ pid, kinds, adding, onAdding }: {
           <DialogHeader>
             <DialogTitle>Delete key?</DialogTitle>
             <DialogDescription>
-              {toDelete ? `New runs cannot use "${toDelete.name}" any more. A run that already started keeps it until it ends, but its change is not saved.` : ""}
+              {toDelete ? `New runs cannot use "${toDelete.name}" any more. While a run uses it, it cannot be deleted: wait for the run to end, or stop it first.` : ""}
             </DialogDescription>
           </DialogHeader>
           {del.error && <p role="alert" className="text-sm text-destructive-text wrap-anywhere">{del.error.message}</p>}
