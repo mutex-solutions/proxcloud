@@ -81,10 +81,10 @@ function TokenForm({ providers, hosts = [], target, onDone }: { providers: DnsPr
       if (saved.zones.length > 1) notes.push(`This token can see ${saved.zones.length} domains. Limit it to one if your provider allows it.`)
       return { saved, notes }
     },
-    onSuccess: ({ saved, notes }) => {
+    onSuccess: async ({ saved, notes }) => {
       toast.success(`DNS token ${saved.name} stored`)
       for (const n of notes) toast.warning(n)
-      void qc.invalidateQueries({ queryKey: dnsTokensKey(pid) })
+      await qc.invalidateQueries({ queryKey: dnsTokensKey(pid) }) // the name of the next token comes from this list
       if (form.current) onDone()
     },
   })

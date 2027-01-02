@@ -913,13 +913,18 @@ test("readers cannot edit and managers without API access can still remove a ret
   await page.addInitScript((offer) => Object.assign(globalThis, {
     __mockFunctionOffers: { "prj-aurora": { "svc-sandbox-1": offer } },
   }), offer)
+  await page.clock.install()
   await page.goto(`${path}?as=editor`) // given access: the rights are in /init, not in a role
   await expect(page.getByRole("row").filter({ hasText: "hello-api" })).toBeVisible()
   await other(page, "PATCH", `/${functionId}`, { exposure: "public", auth: "token" })
-  const permissions = (manage: boolean) => page.evaluate(async (manage) => {
-    const { menuAccess } = await import(/* @vite-ignore */ "/src/mocks/handlers/access.ts" as string)
-    menuAccess.currentUserPermissions.splice(0, 9, "project:cloud_resource:read", ...(manage ? ["project:cloud_resource:manage"] : []))
-  }, manage)
+  const permissions = async (manage: boolean) => {
+    await page.evaluate(async (manage) => {
+      const { menuAccess } = await import(/* @vite-ignore */ "/src/mocks/handlers/access.ts" as string)
+      menuAccess.currentUserPermissions.splice(0, 9, "project:cloud_resource:read", ...(manage ? ["project:cloud_resource:manage"] : []))
+    }, manage)
+    // An answer stays fresh for 15 seconds (src/main.tsx): past that, the details read the rights again.
+    await page.clock.fastForward(16_000)
+  }
   let detail = await openDetails(page)
   await expect(detail.getByRole("button", { name: "Make private" })).toBeVisible()
   await expect.poll(() => mockCalls(page)).toContain(`GET ${domainPath}`)

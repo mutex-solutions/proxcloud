@@ -116,7 +116,7 @@ test("recapture the four published operator illustrations", async ({ page }) => 
   await open(page, "/system/cloud-providers", "Cloud providers")
   await page.getByRole("button", { name: "Add provider", exact: true }).click()
   await expect(page.getByRole("dialog")).toBeVisible()
-  await page.getByLabel("Display name", { exact: true }).fill("Example Proxmox")
+  await page.getByLabel("Provider name", { exact: true }).fill("Example Proxmox")
   await page.getByLabel("API URL", { exact: true }).fill("https://pve.example.invalid:8006")
   await page.getByLabel("API token ID", { exact: true }).fill("proxcloud@pve!platform")
   await expect(page.getByLabel("Token secret", { exact: true })).toHaveValue("")

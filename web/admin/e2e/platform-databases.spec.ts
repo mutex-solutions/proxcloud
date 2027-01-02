@@ -184,6 +184,7 @@ test("an installed platform: the tick puts MariaDB on sale and takes it off agai
 })
 
 test("a figure for the backups that was set by hand: it counts, and one too large for the disk is a warning in the place of a ceiling", async ({ page }) => {
+  await page.clock.install()
   await open(page, "enginesready")
   await page.evaluate(async (path) => {
     const { db } = await import(/* @vite-ignore */ path)
@@ -192,6 +193,8 @@ test("a figure for the backups that was set by hand: it counts, and one too larg
   }, "/src/mocks/db.ts")
   await navigate(page, "/system/price-plans")
   await expect(page.getByRole("heading", { name: "Managed services", exact: true })).toHaveCount(0)
+  // The page may have read the provider before: past the 15 seconds an answer stays fresh (src/main.tsx), it reads it again.
+  await page.clock.fastForward(16_000)
   await navigate(page, "/platform")
   await sell(page).check()
   await expect(disk(page)).toHaveValue("40")

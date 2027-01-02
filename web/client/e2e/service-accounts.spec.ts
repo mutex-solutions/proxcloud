@@ -119,6 +119,7 @@ test("a failed check does not block removal or leave a previous member’s links
   // An owner of the project is made a member before they can be removed.
   await page.getByLabel("Project role for dev@example.com").click()
   await page.getByRole("option", { name: "Member" }).click()
+  await expect(page.getByLabel("Project role for dev@example.com")).toHaveText("Member")
   await remove("dev@example.com")
   const dialog = page.getByRole("dialog")
   await expect(dialog.getByRole("link", { name: /inventory/ })).toBeVisible()

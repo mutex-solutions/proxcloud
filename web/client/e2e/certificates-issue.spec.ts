@@ -329,6 +329,8 @@ test("a token that is refused says why, one that may not write is said, and a ri
   await check.getByRole("button", { name: "Connect" }).click()
   await expect(check.getByRole("alert")).toContainText("You may not use this project's credentials")
   await page.evaluate(() => { (globalThis as Hooks).__mockFail = undefined })
+  // A slow list: the next token waits for it, or it would get the name of this one.
+  await page.evaluate(() => { (globalThis as Hooks).__mockLatency = (c) => (c === "GET /project/prj-aurora/dns-credentials" ? 1500 : undefined) })
   await token.fill(cfToken("readonly-wide"))
   await check.getByRole("button", { name: "Connect" }).click()
   await expect(page.getByText("This token may not change records of example.net")).toBeVisible()

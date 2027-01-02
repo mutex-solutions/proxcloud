@@ -105,7 +105,10 @@ async function serveServer(context: BrowserContext) {
   })
   await context.routeWebSocket(/mock-serial/, (socket) => { socket.send("OK") })
   await context.route(`${consoleURL}/api/v1/init/p1`, (route) =>
-    route.fulfill({ json: { data: { id: "p1", menu: { items: { compute: { enabled: true } } } } } }),
+    route.fulfill({ json: { data: {
+      id: "p1", menu: { items: { compute: { enabled: true } } },
+      currentUserPermissions: ["project:cloud_resource:read", "project:cloud_resource:manage"], // Console asks for manage
+    } } }),
   )
   await context.route(`${consoleURL}/api/v1/project`, (route) =>
     route.fulfill({ json: { data: [{ id: "p1", name: "Test project" }] } }),
