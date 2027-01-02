@@ -310,6 +310,77 @@ func TestReverseNetworkProviderGuards(t *testing.T) {
 	}
 }
 
+// A reverse zone serves one network. Another one that hands out addresses of the same block is neither switched on nor moved there, and
+// the zone is not made when both are on already.
+func TestReverseNetworkInTheZoneOfAnother(t *testing.T) {
+	s := newReverseAdmin(t)
+	ctx := t.Context()
+	const disjoint = reverseBase + "/networks/svc/disjoint"
+	s.call("PUT", wan, `{"on":true}`, 200)
+	s.must(s.reverseDNS.Zones.Upsert(ctx, "zone", reversedns.Zone{Block: "192.0.2.0/24", Zone: ptrZone + ".", DNSServiceID: "dns", ServiceID: "svc", NetworkID: "wan"}))
+	if got := s.call("PUT", disjoint, `{"on":true}`, 400); !strings.Contains(got, ptrZone+" of the public network wan") {
+		t.Fatalf("refusal: %s", got)
+	}
+	s.call("PUT", wan, `{"on":true,"dnsServiceId":"dns"}`, 200) // its own zone is no problem
+
+	edit := func(cidr, ranges string, want int) string {
+		t.Helper()
+		ctx := httpx.WithRC(ctx, &httpx.RequestContext{SigV4KeyID: "op"})
+		doc, err := s.repo.FindDoc(ctx, externalServiceCollection, "svc")
+		s.must(err)
+		was := readOf(doc)
+		network := doc["config"].(map[string]any)["network"].(map[string]any)
+		for _, n := range network["publicNetworks"].([]any) {
+			if n := n.(map[string]any); n["id"] == "disjoint" {
+				n["cidr"], n["ranges"] = cidr, []any{ranges}
+			}
+		}
+		err = s.writeProvider(ctx, "svc", doc, was, func(ctx context.Context) error { return s.repo.ReplaceDoc(ctx, externalServiceCollection, "svc", doc) })
+		if got := 200; err != nil {
+			he := (*httpx.HTTPError)(nil)
+			if !errors.As(err, &he) {
+				t.Fatal(err)
+			}
+			if got = he.Status; got != want {
+				t.Fatalf("%s: %d %s, want %d", ranges, got, he.Msg, want)
+			}
+			return he.Msg
+		} else if got != want {
+			t.Fatalf("%s: saved, want %d", ranges, want)
+		}
+		return ""
+	}
+	// The other order.
+	s.must(s.reverseDNS.Networks.Upsert(ctx, "svc/disjoint", reversedns.Network{On: true, ServiceID: "svc", NetworkID: "disjoint"}))
+	zones := &reversedns.Zones{Service: s.reverseDNS, Load: s.esSvc.Get}
+	if _, err := zones.Check(ctx, reversedns.ZoneInput{Block: "192.0.2.0/24", Zone: ptrZone, DNSServiceID: "dns", ServiceID: "svc", NetworkID: "wan"}); err == nil || !strings.Contains(err.Error(), "another enabled network") {
+		t.Fatalf("a zone over two networks: %v", err)
+	}
+	s.call("PUT", disjoint, `{"on":false}`, 200)
+
+	edit("198.51.100.0/24", "198.51.100.1-198.51.100.9", 200)
+	s.call("PUT", disjoint, `{"on":true}`, 200)
+	if got := edit("192.0.2.0/24", "192.0.2.150-192.0.2.160", 409); !strings.Contains(got, ptrZone) {
+		t.Fatalf("refusal: %s", got)
+	}
+	s.call("PUT", disjoint, `{"on":false}`, 200)
+	edit("192.0.2.0/24", "192.0.2.150-192.0.2.160", 200)
+	// A site that has both already keeps the addresses it has there, and gets no more of them, in this zone or in another one.
+	s.must(s.reverseDNS.Networks.Upsert(ctx, "svc/disjoint", reversedns.Network{On: true, ServiceID: "svc", NetworkID: "disjoint"}))
+	s.must(s.reverseDNS.Zones.Upsert(ctx, "zone2", reversedns.Zone{Block: "198.51.100.0/28", Zone: "0-28.100.51.198.in-addr.arpa.", DNSServiceID: "dns", ServiceID: "svc", NetworkID: "wan"}))
+	edit("192.0.2.0/24", "192.0.2.150-192.0.2.170", 409)
+	if got := edit("198.51.100.0/24", "198.51.100.1-198.51.100.9", 409); !strings.Contains(got, "0-28.100.51.198") {
+		t.Fatalf("refusal: %s", got)
+	}
+	edit("192.0.2.0/24", "192.0.2.150-192.0.2.160", 200)
+	edit("192.0.2.0/24", "192.0.2.152-192.0.2.158", 200)
+	edit("198.51.100.0/24", "198.51.100.100-198.51.100.109", 200)
+	edit("192.0.2.0/24", "192.0.2.152-192.0.2.158", 409) // it had left
+	s.call("PUT", disjoint, `{"on":false}`, 200)
+	s.must(s.reverseDNS.Zones.Upsert(ctx, "zone", reversedns.Zone{Block: "192.0.2.0/25", Zone: ptrZone + ".", DNSServiceID: "dns", ServiceID: "svc", NetworkID: "wan"}))
+	s.call("PUT", disjoint, `{"on":true}`, 200)
+}
+
 func TestReverseNetworkRemoved(t *testing.T) {
 	s := newReverseAdmin(t)
 	s.call("PUT", wan, withDNS, 200)

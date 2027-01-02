@@ -33,7 +33,9 @@ func (r *Repo) AccessSwitches(ctx context.Context) (Access, error) {
 			return Access{}, err
 		}
 	}
-	var c PlatformConfiguration
+	var c struct {
+		Access *Access `json:"access"` // alone: nothing else in the document can take the switches away
+	}
 	if _, err := r.findCurrent(ctx, &c); err != nil || c.Access == nil {
 		return Access{}, err
 	}

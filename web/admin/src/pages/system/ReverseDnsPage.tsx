@@ -146,7 +146,7 @@ function NetworkTable({ data, can }: { data: Networks; can: boolean }) {
                 {n.eligible ? null : (
                   <p className="text-xs text-muted-foreground">
                     {PRIVATE.test(n.cidr) ? "Addresses of this network are private; reverse names cannot be written by public DNS"
-                      : "The portal cannot give these addresses reverse names: they are not public, or another network of this location that is on has them too."}
+                      : "The portal cannot give these addresses reverse names: they are not public, or another network of this location that is on has them too, or the reverse zone of another network covers them."}
                   </p>
                 )}
               </TableCell>

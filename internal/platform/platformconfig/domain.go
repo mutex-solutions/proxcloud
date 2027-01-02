@@ -43,10 +43,11 @@ type RegionDisplayConfig struct {
 
 // ProvisioningQuota is an {enabled, limit} gate (server-side only; not in the
 // client DTO). limit 0 with enabled=true blocks self-service creation entirely
-// (operators create/assign instead).
+// (operators create/assign instead). Saves take whole limits only. Older ones could store a fraction, which
+// stays readable, so that the operator sees it in the console and corrects it.
 type ProvisioningQuota struct {
-	Enabled bool `json:"enabled"`
-	Limit   int  `json:"limit"`
+	Enabled bool    `json:"enabled"`
+	Limit   float64 `json:"limit"`
 }
 
 // ProjectProvisioningQuota keeps the original name for the project gate.

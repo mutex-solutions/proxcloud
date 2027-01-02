@@ -321,6 +321,6 @@ A provider of the kind `dns-hosted` lets customers connect domains that stay at 
 
 - **Keep the ending.** With another one, every customer who made such a record has to change it before his next renewal. His certificates serve until they end.
 - **Keep the site's token working.** While it is refused, orders over these records wait, and say that this cloud cannot write its own zone.
-- **To clear the site zone, or to move it to another domain,** choose a moment without an order: for the minutes in which a proof stands in it the save is refused.
+- **To clear the site zone, or to move it to another domain,** choose a moment without an order: for the minutes in which a proof stands in it the save is refused. It is also refused while an app has a name in the zone, and the message shows that name. Delete the app first, so that its name does not go on leading to an address that another customer can get.
 
 For names below the site zone itself, once your cloud gives them out: if your domain has CAA records, let the authority in with a line that names no account, since each project has an account of its own. The certificates for these names share the weekly limit of your domain, and a project gets five new ones in seven days. Neither is about the domains that customers prove with a CNAME record: there the CAA records and the limit of the customer's domain count.

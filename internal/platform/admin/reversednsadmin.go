@@ -52,7 +52,7 @@ type reverseNetwork struct {
 }
 
 // Compare what the pools actually hand out, not just their CIDRs.
-func reverseNetworkProblem(selected externalservice.PVEPublicNetwork, networks []externalservice.PVEPublicNetwork, switches map[string]reversedns.Network, serviceID string) string {
+func reverseNetworkProblem(selected externalservice.PVEPublicNetwork, networks []externalservice.PVEPublicNetwork, switches map[string]reversedns.Network, zones []reversedns.Zone, serviceID string) string {
 	pool := selected.InternetPool()
 	if len(pool) == 0 {
 		return "Addresses of this network are private, so public DNS servers know no names for them. Choose a public address range."
@@ -65,7 +65,48 @@ func reverseNetworkProblem(selected externalservice.PVEPublicNetwork, networks [
 			return "This address pool overlaps " + peer.Name + ". Switch reverse names off there first or choose non-overlapping ranges."
 		}
 	}
+	if z := reversedns.ZoneOver(zones, serviceID, selected, externalservice.PVEPublicNetwork{}); z != nil {
+		return reverseZoneOverText(z, networks)
+	}
 	return ""
+}
+
+func reverseZoneOverText(z *reversedns.Zone, networks []externalservice.PVEPublicNetwork) string {
+	owner := z.NetworkID
+	if i := slices.IndexFunc(networks, func(n externalservice.PVEPublicNetwork) bool { return n.ID == owner }); i >= 0 {
+		owner = cmp.Or(networks[i].Name, owner)
+	}
+	return "The reverse zone " + strings.TrimSuffix(z.Zone, ".") + " of the public network " + owner + " covers addresses of this network, and a reverse zone serves one network. Move the addresses to " + owner + " or delete the zone first."
+}
+
+// reverseRangesFree refuses a save that gives a switched-on public network more addresses in the reverse zone of another one. Those that it
+// had there before the save stay. The caller has reversedns.ZonesLock.
+func (h *Handler) reverseRangesFree(ctx context.Context, serviceID string, cfg, stored map[string]any) error {
+	var zones []reversedns.Zone
+	if err := h.reverseDNS.Zones.Find(ctx, pgdoc.M{"serviceId": serviceID}, &zones); err != nil || len(zones) == 0 {
+		return err
+	}
+	var on []reversedns.Network
+	if err := h.reverseDNS.Networks.Find(ctx, pgdoc.M{"serviceId": serviceID, "on": true}, &on); err != nil {
+		return err
+	}
+	before := (&externalservice.ExternalService{Config: stored}).PVENetworkConfig().PublicNetworks
+	networks := (&externalservice.ExternalService{Config: cfg}).PVENetworkConfig().PublicNetworks
+	for _, pn := range networks {
+		if !slices.ContainsFunc(on, func(n reversedns.Network) bool { return n.NetworkID == pn.ID }) {
+			continue
+		}
+		var was externalservice.PVEPublicNetwork
+		if i := slices.IndexFunc(before, func(n externalservice.PVEPublicNetwork) bool { return n.ID == pn.ID }); i >= 0 {
+			was = before[i]
+		}
+		z := reversedns.ZoneOver(zones, serviceID, pn, was)
+		if z == nil {
+			continue
+		}
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, "Public network "+cmp.Or(pn.Name, pn.ID)+": "+reverseZoneOverText(z, networks))
+	}
+	return nil
 }
 
 // Only configured networks are listed. Switches for removed networks still
@@ -88,6 +129,10 @@ func (h *Handler) reverseNetworkList(ctx context.Context, serviceID string) ([]r
 	for _, row := range rows {
 		switches[row.ID] = row
 	}
+	var zones []reversedns.Zone
+	if err := h.reverseDNS.Zones.Find(ctx, filter, &zones); err != nil {
+		return nil, nil, err
+	}
 	filter["name"] = pgdoc.M{"$ne": ""}
 	var names []struct{ ServiceID, NetworkID string }
 	if err := h.reverseDNS.Names.Find(ctx, filter, &names); err != nil {
@@ -106,7 +151,7 @@ func (h *Handler) reverseNetworkList(ctx context.Context, serviceID string) ([]r
 		networks := es.PVENetworkConfig().PublicNetworks
 		for _, pn := range networks {
 			id := es.ID + "/" + pn.ID
-			problem := reverseNetworkProblem(pn, networks, switches, es.ID)
+			problem := reverseNetworkProblem(pn, networks, switches, zones, es.ID)
 			out = append(out, reverseNetwork{ServiceID: es.ID, ServiceName: es.Name, NetworkID: pn.ID, Name: pn.Name, CIDR: pn.CIDR,
 				On: switches[id].On, DNSServiceID: switches[id].DNSServiceID, Names: counts[id], Eligible: problem == "", problem: problem})
 		}

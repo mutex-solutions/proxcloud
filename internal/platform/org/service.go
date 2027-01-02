@@ -106,7 +106,7 @@ func (s *Service) quotaReached(ctx context.Context, sub string, quota *platformc
 			owned++
 		}
 	}
-	return owned >= quota.Limit, nil
+	return owned >= int(quota.Limit), nil // at most 2.5 are two
 }
 
 func (s *Service) GetOrganization(ctx context.Context, id string) (*Organization, error) {

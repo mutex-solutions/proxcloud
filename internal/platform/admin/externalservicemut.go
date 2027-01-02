@@ -452,7 +452,7 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 				return err
 			}
 			return h.repo.db.WithTx(ctx, func(ctx context.Context) error {
-				if err := h.holdSiteZone(ctx, cfg, nil); err != nil {
+				if err := h.holdSiteZone(ctx, "", cfg, nil); err != nil {
 					return err
 				}
 				return row(ctx)
@@ -806,8 +806,9 @@ func (h *Handler) externalServiceDelete(w http.ResponseWriter, r *http.Request) 
 				return err
 			}
 		}
-		existing, err := h.repo.FindDoc(ctx, externalServiceCollection, id)
-		if err != nil {
+		// Locked as a save locks it (writeProvider): one that runs now is read with what it stored.
+		var existing pgdoc.M
+		if _, err := h.repo.c(externalServiceCollection).GetForUpdate(ctx, id, &existing); err != nil {
 			return err
 		}
 		stored, _ := existing["config"].(map[string]any)
@@ -851,7 +852,7 @@ func (h *Handler) externalServiceDelete(w http.ResponseWriter, r *http.Request) 
 		if herr := vaultProviderEditErr(nil, stored); herr != nil && stored[externalservice.DataGoneKey] == nil {
 			return herr
 		}
-		if err := h.holdSiteZone(ctx, map[string]any{"provider": stored["provider"]}, stored); err != nil {
+		if err := h.holdSiteZone(ctx, id, map[string]any{"provider": stored["provider"]}, stored); err != nil {
 			return err
 		}
 		if err := h.FunctionEdgeFree(ctx, id); err != nil {
@@ -862,7 +863,7 @@ func (h *Handler) externalServiceDelete(w http.ResponseWriter, r *http.Request) 
 				return err
 			}
 		}
-		_, err = h.repo.DeleteDoc(ctx, externalServiceCollection, id)
+		_, err := h.repo.DeleteDoc(ctx, externalServiceCollection, id)
 		return err
 	})
 	if httpx.WriteError(w, err) {
@@ -1808,7 +1809,8 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 	}
 	return run(ctx, func(ctx context.Context) error {
 		guardReverse := h.reverseDNS != nil && (was.provider == "powerdns" || cfg["provider"] == "powerdns")
-		if guardReverse {
+		guardRanges := h.reverseDNS != nil && cfg["provider"] == "proxmox" && networkSettings(cfg) != was.network
+		if guardReverse || guardRanges {
 			if err := h.repo.db.LockXact(ctx, reversedns.ZonesLock); err != nil {
 				return err
 			}
@@ -1835,7 +1837,7 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 		if was.managedDB && !runsWrite(stored) {
 			return httpx.NewError(http.StatusConflict, http.StatusConflict, "Managed services no longer own this database provider. Read it again before saving")
 		}
-		if err := h.holdSiteZone(ctx, cfg, stored); err != nil {
+		if err := h.holdSiteZone(ctx, id, cfg, stored); err != nil {
 			return err
 		}
 		installed, err := h.installedEngines(ctx, stored)
@@ -1880,6 +1882,11 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 				return errNetworkChanged
 			}
 			keepField(stored, cfg, "network")
+		}
+		if guardRanges {
+			if err := h.reverseRangesFree(ctx, id, cfg, stored); err != nil {
+				return err
+			}
 		}
 		keepSwitches(stored, cfg, was.switches)
 		keepRunOwned(stored, cfg)

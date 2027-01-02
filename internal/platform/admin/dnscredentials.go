@@ -106,11 +106,11 @@ func (h *Handler) siteZoneErr(ctx context.Context, cfg, stored map[string]any) *
 	return nil
 }
 
-// holdSiteZone runs in the transaction that stores a dns-hosted provider, over a row that has the config stored (nil: a new one). For
+// holdSiteZone runs in the transaction that stores the dns-hosted provider id, over a row that has the config stored (nil: a new one). For
 // another site zone than that, or none, it waits for the work in all zones, which goes by the old one (dnsnames.SiteNames). It refuses to
-// give up a zone while proofs of certificates stand there, since nobody could take them out any more, and keeps the token in place that
-// siteZoneErr checked: a delete of it waits, and then finds the provider.
-func (h *Handler) holdSiteZone(ctx context.Context, cfg, stored map[string]any) error {
+// give up a zone while proofs of certificates stand there, or names of apps that no other provider can take out (siteZoneLeft), since nobody
+// could do it any more. It keeps the token in place that siteZoneErr checked: a delete of it waits, and then finds the provider.
+func (h *Handler) holdSiteZone(ctx context.Context, id string, cfg, stored map[string]any) error {
 	es, was := &externalservice.ExternalService{Config: cfg}, &externalservice.ExternalService{Config: stored}
 	name, credentialID, zoneID, domain := es.SiteZone()
 	wasName, wasCredentialID, wasZoneID, wasDomain := was.SiteZone()
@@ -126,6 +126,15 @@ func (h *Handler) holdSiteZone(ctx context.Context, cfg, stored map[string]any) 
 		} else if proving {
 			return httpx.NewError(http.StatusConflict, http.StatusConflict, "Certificates are being proved in the zone "+wasDomain+" at this moment, and their records there have to go first. Nothing was changed. Try again in a few minutes")
 		}
+		if left, err := h.siteZoneLeft(ctx, id, wasZoneID); err != nil {
+			return err
+		} else if !left {
+			if app, err := dnsnames.AppName(ctx, h.repo.c("dns_name"), dnsnames.HostedKey(wasZoneID)); err != nil {
+				return err
+			} else if app != "" {
+				return httpx.NewError(http.StatusConflict, http.StatusConflict, "An app uses the name "+app+" in the zone "+wasDomain+", and nobody could take its record out afterwards. Nothing was changed. Delete the apps with names of this cloud first")
+			}
+		}
 	}
 	if name == "" {
 		return nil
@@ -134,4 +143,34 @@ func (h *Handler) holdSiteZone(ctx context.Context, cfg, stored map[string]any) 
 		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "DNS tokens are not available on this portal")
 	}
 	return h.dnsCreds.Hold(ctx, dnsnames.Site, credentialID, zoneID)
+}
+
+// siteZoneLeft says whether the site can still write a zone without the provider id. The names engine goes by the first of the others that
+// has it (project's siteZones, in the same order), so it is that one's token that counts.
+func (h *Handler) siteZoneLeft(ctx context.Context, id, zoneID string) (bool, error) {
+	var others []externalservice.ExternalService
+	if err := h.repo.c(externalServiceCollection).Find(ctx, pgdoc.M{"_id": pgdoc.M{"$ne": id}, "type": externalservice.TypeCloud,
+		"config.provider": externalservice.ProviderHostedDNS, "config." + externalservice.SiteDomainKey + ".zoneId": zoneID},
+		&others, pgdoc.Sort(pgdoc.Asc("name"), pgdoc.Asc("_id"))); err != nil {
+		return false, err
+	}
+	for i := range others {
+		name, credentialID, _, domain := others[i].SiteZone()
+		if name == "" {
+			continue
+		}
+		if h.dnsCreds == nil {
+			return false, nil
+		}
+		// The token stays as it is until the end of the transaction. It has to have proved that it writes this zone, and to be readable.
+		err := h.dnsCreds.Hold(ctx, dnsnames.Site, credentialID, zoneID)
+		if err == nil {
+			_, err = h.dnsCreds.Zone(ctx, dnsnames.Site, credentialID, zoneID, domain)
+		}
+		if errors.As(err, new(*httpx.HTTPError)) {
+			return false, nil
+		}
+		return err == nil, err
+	}
+	return false, nil
 }

@@ -530,7 +530,12 @@ on("PUT /admin/update-check", ({ opts }) => {
 })
 
 on("PUT /admin/platform-configuration/:id", ({ opts }) => {
-  Object.assign(db.platformConfiguration, (opts.body ?? {}) as Doc)
+  // Like the API: a switch that is left out stays as it is.
+  const was = db.platformConfiguration
+  const body = JSON.parse(JSON.stringify(opts.body ?? {})) as Doc
+  const showVersion = was.branding?.showVersion
+  db.platformConfiguration = { ...was, ...body, access: { ...was.access, ...body.access } }
+  if (body.branding) db.platformConfiguration.branding = { ...(showVersion === undefined ? {} : { showVersion }), ...body.branding }
   return { data: db.platformConfiguration }
 })
 
