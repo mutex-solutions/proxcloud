@@ -20,7 +20,8 @@ package pve
 // asked or gives no name.
 //
 // CreateImage and a rebuild's donor use the same idea under imageBuildPrefix. A donor's name carries its time as well
-// ("pc-img-build-rebuild-<unix>-<server>"), so RemoveStaleBuilds also takes a donor a rebuild could not destroy.
+// ("pc-img-build-rebuild-<unix>-<server>"), so RemoveStaleBuilds also takes a donor a rebuild could not destroy. So does
+// the VM of an image import ("pc-img-build-import-<unix>-<nonce>"), which becomes the template before it is renamed.
 
 import (
 	"context"
@@ -48,6 +49,13 @@ var buildNameRe = regexp.MustCompile(`^pc-build-([0-9]{9,12})-[0-9a-f]{12}$`)
 // rebuildDonorRe is the disk donor of a rebuild by a release before v0.20.0, which the stale sweep still takes.
 var rebuildDonorRe = regexp.MustCompile(`^pc-img-build-rebuild-([0-9]{9,12})-.`)
 
+// importBuildRe is the VM of an image import that has not ended (newImportBuildName).
+var importBuildRe = regexp.MustCompile(`^pc-img-build-import-([0-9]{9,12})-[0-9a-z]+$`)
+
+func newImportBuildName(now time.Time) string {
+	return imageBuildPrefix + "import-" + strconv.FormatInt(now.Unix(), 10) + "-" + importSuffix()
+}
+
 // ErrBuilding is ResolveVM refusing a VM whose create has not finished. It wraps ErrNotInProject: it is nobody's
 // server yet. The API tells the two apart, and answers this one as "still being created, try again".
 var ErrBuilding = fmt.Errorf("%w: its create has not finished", ErrNotInProject)
@@ -55,6 +63,9 @@ var ErrBuilding = fmt.Errorf("%w: its create has not finished", ErrNotInProject)
 // buildingGrace is the age past which a VM with a build name is a leftover: no create runs longer than
 // createTimeout, and its rollback takes opTimeout at most. The rest covers the difference between two pods' clocks.
 var buildingGrace = createTimeout + opTimeout + 5*time.Minute
+
+// importGrace is buildingGrace for the VM of an image import.
+const importGrace = ImportTimeout + opTimeout + 5*time.Minute
 
 // BuildingGrace is how old an unfinished server gets before the sync removes it.
 func BuildingGrace() time.Duration { return buildingGrace }
@@ -335,8 +346,8 @@ func (s *Service) undoClone(ctx context.Context, vmid int, up UPID, buildName st
 // goes on: a new create may already have the freed vmid, so only older state from the build can be cleared. Every
 // doubt leaves the VM for the next sync: a lock, a node that is down, a config that cannot be read or no longer has
 // the name (a create that finished meanwhile). A rebuild's donor left as old goes the same way; it held no address,
-// so removed is not called for it. A lock that outlives the grace is logged (a task that died can leave one, and only
-// an operator can clear it).
+// so removed is not called for it, and so does the VM or template of an image import that was cut. A lock that outlives
+// the grace is logged (a task that died can leave one, and only an operator can clear it).
 func (s *Service) RemoveStaleBuilds(ctx context.Context, projectID string, removed func(vmid int, vmUUID string, destroyBegan time.Time)) error {
 	rows, err := s.C.ClusterResources(ctx, "vm")
 	if err != nil {
@@ -345,15 +356,23 @@ func (s *Service) RemoveStaleBuilds(ctx context.Context, projectID string, remov
 	pool := s.PoolFor(projectID)
 	var problems []error
 	for _, r := range rows {
-		if r.Type != "qemu" || r.Pool != pool || r.Template == 1 || r.NodeDown {
+		if r.Type != "qemu" || r.Pool != pool || r.NodeDown {
 			continue
 		}
 		since, ok := buildingSince(r.Name)
-		donor := !ok
+		donor, imported, grace := !ok, false, buildingGrace
 		if donor {
 			since, ok = donorSince(r.Name)
 		}
-		if !ok || time.Since(since) < buildingGrace {
+		if !ok {
+			since, ok = nameSince(importBuildRe, r.Name)
+			imported, grace = ok, importGrace
+		}
+		if !ok && r.Template != 1 && oldImportVM(r.Name) {
+			slog.Warn("pve: the VM of an image build of an earlier release is left in the project's pool; if no image import runs in the project, remove it (qm destroy <vmid>)",
+				"vmid", r.VMID, "name", r.Name, "node", r.Node, "pool", pool)
+		}
+		if !ok || r.Template == 1 && !imported || time.Since(since) < grace {
 			continue
 		}
 		if r.Lock != "" {
@@ -362,7 +381,7 @@ func (s *Service) RemoveStaleBuilds(ctx context.Context, projectID string, remov
 			continue
 		}
 		cfg, err := s.C.GetVMConfigCurrent(ctx, r.Node, r.VMID) // as undoBuild reads it
-		if err != nil || cfg.Str("name") != r.Name || cfg.Str("lock") != "" || cfg.Int("template") == 1 {
+		if err != nil || cfg.Str("name") != r.Name || cfg.Str("lock") != "" || cfg.Int("template") == 1 && !imported {
 			continue
 		}
 		var left *VMLeftError
@@ -370,6 +389,10 @@ func (s *Service) RemoveStaleBuilds(ctx context.Context, projectID string, remov
 		vmUUID := vmConfigUUID(cfg)
 		if err := s.undoBuild(ctx, r.Node, r.VMID, r.Name, vmUUID, nil); errors.As(err, &left) {
 			problems = append(problems, fmt.Errorf("pve: remove unfinished build %d: not confirmed destroyed", r.VMID))
+			continue
+		}
+		if imported {
+			slog.Warn("pve: removed the VM of an image import that never finished", "vmid", r.VMID, "name", r.Name, "node", r.Node, "pool", pool, "since", since.UTC())
 			continue
 		}
 		if donor {
@@ -395,9 +418,17 @@ func (s *Service) RemoveStaleBuilds(ctx context.Context, projectID string, remov
 	return errors.Join(problems...)
 }
 
+// oldImportVM reports a name that a release before v0.20.0 gave the VM of an image build. It says no time, so the sweep
+// cannot tell it from one still at work. The jobs of today (image_job.go, rebuild_job.go) remove their own.
+func oldImportVM(name string) bool {
+	rest, ok := strings.CutPrefix(name, imageBuildPrefix)
+	return ok && !strings.HasPrefix(rest, "job-") && !strings.HasPrefix(rest, "rjob-")
+}
+
 // releaseLostBuilds frees the installation media of builds that are gone but were not released with their destroy (the
 // process stopped, the database failed, or PVE finished the destroy after it was given up on). Past the grace, no VM of
-// vms may have the build's name or its server's tag, and no guest may refer to the disc's file.
+// vms may have the build's name or its server's tag, and no guest may refer to the file of a project's disc. Servers of
+// other projects may have a disc of the catalog: its removal checks the guests itself.
 func (s *Service) releaseLostBuilds(ctx context.Context, projectID string, vms []ClusterResource) error {
 	discs, err := s.Media.BuildDiscs(ctx, s.ServiceID, projectID)
 	if err != nil {
@@ -411,7 +442,10 @@ func (s *Service) releaseLostBuilds(ctx context.Context, projectID string, vms [
 				slices.ContainsFunc(vms, func(r ClusterResource) bool { return r.Name == b.Name || MediaServerID(r.Tags) == b.ServerID }) {
 				continue
 			}
-			err := s.C.MediaUnreferenced(ctx, path.Base(d.Volume))
+			var err error
+			if d.ProjectID != "" {
+				err = s.MediaUnreferenced(ctx, d.ProjectID, path.Base(d.Volume))
+			}
 			if err == nil {
 				err = s.Media.BuildGone(ctx, s.ServiceID, projectID, b.Name)
 			}
@@ -450,7 +484,7 @@ func (s *Service) ReleaseRetiredServers(ctx context.Context, projectID string) e
 			}
 			err := errors.New("the disc has no file name")
 			if d.Volume != "" {
-				err = s.C.MediaUnreferenced(ctx, path.Base(d.Volume))
+				err = s.MediaUnreferenced(ctx, d.ProjectID, path.Base(d.Volume))
 			}
 			if err != nil {
 				keep = append(keep, d.ID)

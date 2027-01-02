@@ -1880,7 +1880,7 @@ sequenceDiagram
   J->>R: Checkpoint: the row moves to the vmid (ChangeExternalID) and takes the server's data, reservation and record deleted
   J->>R: Complete the job; audit CLOUD_RESOURCE_CREATE SUCCESS under the vmid (a failed build: FAILURE with the reason, the ERROR row written by id, key freed in the same transaction)
   SPA->>R: GET the row every 5 s while it reads BUILD
-  SJ->>PVE: every 15 min, per project: RemoveStaleBuilds (build-named VMs older than 25 min are destroyed; rebuild donors older than 25 min too, they hold no address; one still locked is logged)
+  SJ->>PVE: every 15 min, per project: RemoveStaleBuilds (build-named VMs older than 25 min are destroyed; rebuild donors older than 25 min and VMs of cut image imports older than 70 min too, they hold no address; one still locked is logged)
   SJ->>SJ: right after each destroy, PublicIPRepo.ReleaseServerBefore: the project's addresses of that vmid made before it (own 30 s context)
   SJ->>R: ForgetSweptBuildEgress: drop the project's pre-destroy policy only if it matches the removed build's UUID (own 30 s context)
   SJ->>PVE: pool VMs (a build-named VM, or one without the proxcloud tag and without a row, is no server)

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
@@ -172,6 +173,105 @@ func TestTeardownWaitsForBackupsTheTokenCannotSee(t *testing.T) {
 	_ = g.h.TeardownProject(ctx, "p1") // what follows is not this test's: only that the servers go now
 	if w := g.wrote(); !slices.Contains(w, "DELETE /nodes/pve1/qemu/301") {
 		t.Fatalf("teardown with the right wrote %v", w)
+	}
+}
+
+// A file that cannot go yet keeps the project in deletion, with the guest or the upload that is in its way, and nothing
+// else of the project. A server of another project, locked and on a dead node, is not in the way of the ISO.
+func TestTeardownWithFilesThatCannotGoYet(t *testing.T) {
+	ctx := t.Context()
+	g, addresses := unseenRig(t)
+	g.hidden = ""
+	if _, err := g.db.C("externalService").SetByID(ctx, "pve", pgdoc.M{"config.importStorage": "imp"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.db.C("cloudResource").DeleteMany(ctx, pgdoc.M{"serviceId": "k8s"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.db.C("project").SetByID(ctx, "p1", pgdoc.M{"services": []any{
+		pgdoc.M{"serviceId": "pve", "provider": "proxmox", "region": "r1", "pool": "pc-p1"}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	const iso, image = "pc-disc-1.iso", "pc-import-p1-abc.qcow2"
+	const task = "UPID:pve1:00000001:00000002:00000003:imgdel::t:"
+	ca := strings.Repeat("a", 64)
+	gone := func(file string) bool { return slices.Contains(g.writes, "DELETE /nodes/pve1/storage/"+file) }
+	pool, upload := "", `{"node":"pve1","type":"imgcopy","starttime":1}`
+	g.mu.Lock()
+	g.task = task
+	g.answer = func(read string) (string, bool) {
+		path, _, _ := strings.Cut(read, "?")
+		switch {
+		case path == "/nodes/pve1/certificates/info":
+			return `{"data":[{"filename":"pve-root-ca.pem","fingerprint":"` + ca + `"}]}`, true
+		case path == "/nodes/pve1/tasks/"+task+"/status":
+			return `{"data":{"status":"stopped","exitstatus":"OK"}}`, true
+		case path == "/nodes/pve1/tasks":
+			return `{"data":[` + upload + `]}`, true
+		case path == "/nodes":
+			return `{"data":[{"node":"pve1","status":"online"}]}`, true
+		case path == "/access/permissions":
+			return `{"data":{"/storage/iso":{"Datastore.Audit":1}}}`, true
+		case path == "/storage":
+			return `{"data":[{"storage":"iso","type":"dir","path":"/iso","content":"iso"},{"storage":"imp","type":"dir","path":"/imp","content":"import"}]}`, true
+		case path == "/nodes/pve1/storage":
+			return `{"data":[{"storage":"iso","active":1,"enabled":1,"content":"iso"}]}`, true
+		case read == "/cluster/resources?type=storage":
+			return `{"data":[{"type":"storage","storage":"imp","node":"pve1","status":"available"}]}`, true
+		case read == "/cluster/resources?type=vm":
+			return `{"data":[{"type":"qemu","vmid":900,"node":"pve9","pool":"` + pool + `","name":"x","lock":"migrate"}]}`, true
+		case path == "/nodes/pve9/qemu/900/firewall/rules": // not readable, it would hold the security groups
+			return `{"data":[]}`, true
+		case strings.HasPrefix(path, "/nodes/pve9/"):
+			return "", true
+		case path == "/nodes/pve1/storage/iso/content":
+			if gone("iso/content/iso/" + iso) {
+				return `{"data":[]}`, true
+			}
+			return `{"data":[{"volid":"iso:iso/` + iso + `","content":"iso","size":42,"ctime":1234}]}`, true
+		case path == "/nodes/pve1/storage/imp/content":
+			return `{"data":[{"volid":"imp:import/` + image + `","content":"import","size":42,"ctime":1234}]}`, true
+		}
+		return "", false
+	}
+	g.mu.Unlock()
+	repo := media.NewRepo(g.db)
+	if err := repo.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	g.h.SetPVEMedia(repo, "")
+	backing, err := g.ps.C.MediaBacking(ctx, "pve1", "iso")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Insert(ctx, &media.Row{ID: "disc", ServiceID: "pve", ProjectID: "p1", State: media.Ready, Source: media.URLSource, Size: 42,
+		Volume: "iso:iso/" + iso, Node: "pve1", ReadyAt: time.Now().UTC(), ClusterKey: ca,
+		Attempts: []media.Attempt{{Name: iso, Node: "pve1", Storage: "iso", Backing: backing, Size: 42, CTime: 1234, Settled: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	err = g.h.TeardownProject(ctx, "p1")
+	p, perr := project.NewRepo(g.db).FindByID(ctx, "p1")
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	reason := p.ProvisionFailures["pve"].Message
+	if err == nil || p.Status != project.StatusDeleteInProgress || !strings.Contains(reason, "guest 900 on node pve9") || !strings.Contains(reason, "an upload is running on node pve1") {
+		t.Fatalf("teardown with files in use: %v, status %s, reason %q", err, p.Status, reason)
+	}
+	if w := g.wrote(); slices.ContainsFunc(w, func(s string) bool { return strings.Contains(s, "/storage/") }) || g.has("srv") || addresses() != 0 {
+		t.Fatalf("teardown with files in use wrote %v, server %v, %d addresses, reason %q", w, g.has("srv"), addresses(), reason)
+	}
+	g.mu.Lock()
+	pool, upload = "pc-p2", ""
+	g.mu.Unlock()
+	err = g.h.TeardownProject(ctx, "p1")
+	if p, perr = project.NewRepo(g.db).FindByID(ctx, "p1"); perr != nil {
+		t.Fatal(perr)
+	}
+	w := g.wrote()
+	if err != nil || p.Status != project.StatusDeleted || len(p.ProvisionFailures) != 0 ||
+		!slices.Contains(w, "DELETE /nodes/pve1/storage/iso/content/iso/"+iso) || !slices.Contains(w, "DELETE /nodes/pve1/storage/imp/content/import/"+image) {
+		t.Fatalf("teardown: %v, status %s, reason %v, wrote %v", err, p.Status, p.ProvisionFailures, w)
 	}
 }
 

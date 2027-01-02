@@ -1,8 +1,10 @@
 package pve
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -205,29 +207,62 @@ func (c *Client) MediaFile(ctx context.Context, node, storage, name string) (*St
 	return item, nil
 }
 
-// Claims exclude concurrent portal attaches. Also veto any reference in the
-// provider's visible current or pending configs, including operator edits. A lock that leaves the config as it is
-// (lockKeepsConfig) does not stop the scan. Any other does, and is named: nobody may be at work on that guest any more.
-func (c *Client) MediaUnreferenced(ctx context.Context, name string) error {
+// MediaHeldError names the guest that keeps an ISO from being removed or released, for the operator: it can be a server
+// of another project, so a customer never reads it.
+type MediaHeldError struct {
+	VMID   int
+	Node   string
+	Reason string
+}
+
+func (e *MediaHeldError) Error() string {
+	return fmt.Sprintf("guest %d on node %s %s", e.VMID, e.Node, e.Reason)
+}
+
+// MediaUnreferenced is nil when no guest refers to an ISO. Claims exclude concurrent portal attaches. Also veto any
+// reference in the provider's visible current or pending configs, including operator edits.
+//
+// An ISO of a project is only ever attached to servers of that project, so what cannot be known of another project's
+// server does not hold it: neither an unreadable config (its node is down) nor a lock. In the project's own pool a lock
+// does, as a clone or a rollback at work can bring a reference back, unless it leaves the config as it is
+// (lockKeepsConfig). A lock that came or went since the list does too. An empty projectID is an ISO of the catalog,
+// which every project can attach: there each guest counts.
+func (s *Service) MediaUnreferenced(ctx context.Context, projectID, name string) error {
 	var guests []ClusterResource
-	if err := c.seedRead(ctx, "/cluster/resources", url.Values{"type": {"vm"}}, &guests); err != nil {
+	if err := s.C.seedRead(ctx, "/cluster/resources", url.Values{"type": {"vm"}}, &guests); err != nil {
 		return err
 	}
+	s.C.markNodeDown(ctx, guests)
 	for _, vm := range guests {
 		if vm.Node == "" || vm.VMID <= 0 || (vm.Type != "qemu" && vm.Type != "lxc") {
 			return fmt.Errorf("cannot verify guest references")
 		}
-		if vm.Lock != "" && !lockKeepsConfig(vm.Lock) {
-			return fmt.Errorf("cannot verify guest references: guest %d on node %s is locked (%s)", vm.VMID, vm.Node, vm.Lock)
+		held := func(reason string) error { return &MediaHeldError{VMID: vm.VMID, Node: vm.Node, Reason: reason} }
+		own := projectID == "" || vm.Pool == s.PoolFor(projectID)
+		foreign := !own && s.PoolPrefix != "" && strings.HasPrefix(vm.Pool, s.PoolPrefix)
+		if foreign && vm.NodeDown {
+			continue // each read would wait for the dead node, and a node has many guests
 		}
 		base := fmt.Sprintf("/nodes/%s/%s/%d", url.PathEscape(vm.Node), vm.Type, vm.VMID)
 		var current VMConfig
-		if err := c.seedRead(ctx, base+"/config", url.Values{"current": {"1"}}, &current); err != nil || len(current) == 0 || current.Str("lock") != vm.Lock || seedMentions(map[string]any(current), name) {
-			return fmt.Errorf("cannot exclude a current media reference")
-		}
 		var pending []map[string]any
-		if err := c.seedRead(ctx, base+"/pending", nil, &pending); err != nil || seedMentions(pending, name) {
-			return fmt.Errorf("cannot exclude a pending media reference")
+		err := s.C.seedRead(ctx, base+"/config", url.Values{"current": {"1"}}, &current)
+		if err == nil && len(current) == 0 {
+			err = errors.New("empty config")
+		}
+		if err == nil {
+			err = s.C.seedRead(ctx, base+"/pending", nil, &pending)
+		}
+		lock := current.Str("lock")
+		switch {
+		case seedMentions(map[string]any(current), name) || seedMentions(pending, name):
+			return held("has the ISO in its config")
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case err != nil && !foreign:
+			return held("has a config that cannot be read; bring its node back, or remove the node from the cluster if it is lost")
+		case own && (lock != vm.Lock || lock != "" && !lockKeepsConfig(lock)):
+			return held(fmt.Sprintf("is locked (%s); if no task is at work on it, clear the lock (qm unlock %d)", cmp.Or(lock, vm.Lock), vm.VMID))
 		}
 	}
 	return nil

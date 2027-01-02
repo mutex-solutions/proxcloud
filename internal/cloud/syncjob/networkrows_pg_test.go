@@ -158,11 +158,15 @@ func TestOpenVolumeCopyDoesNotBlockVerifiedNetworkSync(t *testing.T) {
 	var logs bytes.Buffer
 	job := New(nil, nil, repo, slog.New(slog.NewTextHandler(&logs, nil))).WithNow(func() time.Time { return now }).
 		WithSDNLock(lock.New(db)).WithProxmoxFactory(func(*externalservice.ExternalService) (*pve.Service, error) { return ps, nil })
-	es := &externalservice.ExternalService{ID: "s", Config: map[string]any{"provider": "proxmox", "network": map[string]any{"cidrPool": "192.0.2.0/24"}}}
+	es := &externalservice.ExternalService{ID: "s", Config: map[string]any{"provider": "proxmox", "importStorage": "imp", "network": map[string]any{"cidrPool": "192.0.2.0/24"}}}
 	job.syncProxmoxService(withInventoryFailures(ctx), &project.Project{ID: "p1"}, es)
 	rows, err := repo.FindByServiceProjectAndType(ctx, "s", "p1", cloud.TypeNetwork)
 	if err != nil || len(rows) != 1 || accepts.Load() == 0 || !strings.Contains(logs.String(), "alert=pve_holder_operation_stale") {
 		t.Fatalf("network rows %d, isolation rules %d, err %v; logs: %s", len(rows), accepts.Load(), err, logs.String())
+	}
+	// The sync looks for files that image imports left, and this site cannot list its stores.
+	if !strings.Contains(logs.String(), "remove the files of image imports") {
+		t.Fatalf("the sync did not look for the files of cut imports: %s", logs.String())
 	}
 }
 

@@ -89,7 +89,9 @@ func (h *Handler) recoverMedia(ctx context.Context, log *slog.Logger, after stri
 			return err
 		})
 		stop()
-		if err != nil && !errors.Is(err, media.ErrState) && !errors.Is(err, media.ErrNotFound) {
+		if held := (*pve.MediaHeldError)(nil); errors.As(err, &held) {
+			log.Warn("an ISO is not removed yet because of a guest, trying again", "mediaId", candidate.ID, "serviceId", candidate.ServiceID, "vmid", held.VMID, "node", held.Node, "reason", held.Reason)
+		} else if err != nil && !errors.Is(err, media.ErrState) && !errors.Is(err, media.ErrNotFound) {
 			log.Warn("could not recover ISO operation", "mediaId", candidate.ID)
 		}
 	}

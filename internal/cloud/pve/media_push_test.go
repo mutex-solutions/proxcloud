@@ -93,7 +93,7 @@ func TestMediaReferenceVeto(t *testing.T) {
 				var data string
 				switch r.URL.Path {
 				case "/api2/json/cluster/resources":
-					data = fmt.Sprintf(`[{"type":"qemu","node":"n","vmid":100,"lock":%q}]`, tc.lock)
+					data = fmt.Sprintf(`[{"type":"qemu","node":"n","vmid":100,"pool":"pc-p1","lock":%q}]`, tc.lock)
 				case "/api2/json/nodes/n/qemu/100/config":
 					data = tc.config
 				case "/api2/json/nodes/n/qemu/100/pending":
@@ -104,12 +104,64 @@ func TestMediaReferenceVeto(t *testing.T) {
 				}
 				fmt.Fprintf(w, `{"data":%s}`, data)
 			})
-			err := c.MediaUnreferenced(t.Context(), "pc-1.iso")
-			if (err == nil) != tc.allowed {
-				t.Fatalf("got %v", err)
+			s := &Service{C: c, PoolPrefix: "pc-"}
+			for _, project := range []string{"", "p1"} { // an ISO of the catalog, and one of the guest's own project
+				err := s.MediaUnreferenced(t.Context(), project, "pc-1.iso")
+				if (err == nil) != tc.allowed {
+					t.Fatalf("project %q: got %v", project, err)
+				}
+				if tc.lock == "clone" && !strings.Contains(err.Error(), "guest 100 on node n is locked (clone)") {
+					t.Fatalf("the operator is not told which guest: %v", err)
+				}
 			}
-			if tc.lock == "clone" && !strings.Contains(err.Error(), "guest 100 on node n is locked (clone)") {
-				t.Fatalf("the operator is not told which guest: %v", err)
+		})
+	}
+}
+
+// What is not known of another project's server does not hold a project's ISO. A reference does, wherever it is, and so
+// does all that is unsure in the project's own pool, in no pool of a project, and for an ISO of the catalog.
+func TestMediaHeldByAGuest(t *testing.T) {
+	const with = `{"name":"vm","sata4":"store:iso/pc-1.iso,media=cdrom"}`
+	for _, tc := range []struct {
+		name, pool, lock, config string // config "" cannot be read
+		project, catalog         string // why it is held, "" = it is not
+	}{
+		{"another project's, locked", "pc-p2", "migrate", `{"name":"vm","lock":"migrate"}`, "", "is locked"},
+		{"another project's, on a dead node", "pc-p2", "", "", "", "cannot be read"},
+		{"another project's, locked, with the ISO", "pc-p2", "backup", with, "has the ISO", "has the ISO"},
+		{"its own, locked", "pc-p1", "", `{"name":"vm","lock":"rollback"}`, "qm unlock 100", "is locked"},
+		{"its own, lock in the list alone", "pc-p1", "clone", `{"name":"vm"}`, "is locked", "is locked"},
+		{"its own, on a dead node", "pc-p1", "", "", "cannot be read", "cannot be read"},
+		{"its own, under a backup, with the ISO", "pc-p1", "backup", with, "has the ISO", "has the ISO"},
+		{"its own, backup ended since the list", "pc-p1", "backup", `{"name":"vm"}`, "is locked (backup)", "is locked (backup)"},
+		{"in no pool, locked", "", "migrate", `{"name":"vm","lock":"migrate"}`, "", "is locked"},
+		{"in no pool, on a dead node", "", "", "", "cannot be read", "cannot be read"},
+		{"in the operator's pool, on a dead node", "ops", "", "", "cannot be read", "cannot be read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Service{PoolPrefix: "pc-", C: mediaTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				switch path := strings.TrimPrefix(r.URL.Path, "/api2/json"); {
+				case path == "/cluster/resources" && r.URL.Query().Get("type") == "node":
+					fmt.Fprint(w, `{"data":[{"type":"node","node":"n","status":"online"},{"type":"node","node":"dead","status":"offline"}]}`)
+				case path == "/cluster/resources":
+					fmt.Fprintf(w, `{"data":[{"type":"qemu","node":"n","vmid":100,"pool":%q,"lock":%q},{"type":"qemu","node":"dead","vmid":200,"pool":"pc-p3"}]}`, tc.pool, tc.lock)
+				case strings.HasPrefix(path, "/nodes/dead/"):
+					t.Errorf("asked a dead node about another project's server: %s", path)
+					w.WriteHeader(595)
+				case tc.config == "":
+					w.WriteHeader(595)
+				case path == "/nodes/n/qemu/100/config":
+					fmt.Fprintf(w, `{"data":%s}`, tc.config)
+				default:
+					fmt.Fprint(w, `{"data":[]}`)
+				}
+			})}
+			for project, want := range map[string]string{"p1": tc.project, "": tc.catalog} {
+				err := s.MediaUnreferenced(t.Context(), project, "pc-1.iso")
+				var held *MediaHeldError
+				if want == "" && err != nil || want != "" && (!errors.As(err, &held) || held.VMID != 100 || held.Node != "n" || !strings.Contains(held.Reason, want)) {
+					t.Errorf("project %q: %v, want %q", project, err, want)
+				}
 			}
 		})
 	}

@@ -1039,13 +1039,14 @@ func TestRemoveStaleBuildsReleasesDiscsOfALostBuild(t *testing.T) {
 	old := newBuildName(time.Now().Add(-buildingGrace - time.Minute))
 	for _, c := range []struct {
 		name, build, project, vmName, tags, cd string
-		released, fails                        bool
+		released, fails, catalog               bool
 	}{
 		{name: "gone", build: old, project: "p1", vmName: "web-1", released: true},
 		{name: "a create may still be at work", build: newBuildName(time.Now()), project: "p1", vmName: "web-1"},
 		{name: "another project's claim", build: old, project: "p2", vmName: "web-1"},
 		{name: "its server was published", build: old, project: "p1", vmName: "web-1", tags: mediaServerPrefix + testServerID},
 		{name: "a guest still has the disc", build: old, project: "p1", vmName: "web-1", cd: testDisc + ",media=cdrom", fails: true},
+		{name: "a server has the disc of the catalog", build: old, project: "p1", vmName: "web-1", cd: testDisc + ",media=cdrom", catalog: true, released: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := (&buildCluster{}).service(t, fakeRoutes{
@@ -1053,7 +1054,10 @@ func TestRemoveStaleBuildsReleasesDiscsOfALostBuild(t *testing.T) {
 				"GET /api2/json/nodes/pve1/qemu/500/config":  say(fmt.Sprintf(`{"data":{"name":%q,"sata4":%q}}`, c.vmName, c.cd)),
 				"GET /api2/json/nodes/pve1/qemu/500/pending": say(`{"data":[]}`),
 			})
-			f := &discFake{row: media.Row{Volume: testDisc, BuildClaims: []media.BuildClaim{{ProjectID: c.project, ServerID: testServerID, Name: c.build}}}}
+			f := &discFake{row: media.Row{ProjectID: "p1", Volume: testDisc, BuildClaims: []media.BuildClaim{{ProjectID: c.project, ServerID: testServerID, Name: c.build}}}}
+			if c.catalog {
+				f.row.ProjectID = ""
+			}
 			s.Media = f
 			err := s.RemoveStaleBuilds(t.Context(), "p1", nil)
 			if (err != nil) != c.fails || (len(f.gone) == 1 && f.gone[0] == c.build) != c.released {
@@ -1084,6 +1088,41 @@ func TestRemoveStaleBuildsTakesOldDonors(t *testing.T) {
 			err := b.service(t, nil).RemoveStaleBuilds(context.Background(), c.project, func(vmid int, _ string, _ time.Time) { removed = append(removed, vmid) })
 			if err != nil || len(removed) != 0 || (b.deleted == 1) != c.destroyed {
 				t.Fatalf("removed = %v, err = %v, destroys = %d, want destroyed = %v", removed, err, b.deleted, c.destroyed)
+			}
+		})
+	}
+}
+
+// The VM of an image import that was cut goes once no import can still be at work on it, also when it is a template that
+// was not renamed yet. One that an earlier release named says no time: it stays, and the operator reads of it.
+func TestRemoveStaleBuildsTakesCutImports(t *testing.T) {
+	name := func(age time.Duration) string { return newImportBuildName(time.Now().Add(-age)) }
+	old := name(importGrace + time.Minute)
+	for _, c := range []struct {
+		name, vmName, project string
+		template              int
+		destroyed, told       bool
+	}{
+		{"a VM", old, "p1", 0, true, false},
+		{"a template without its name", old, "p1", 1, true, false},
+		{"another project's", old, "p2", 0, false, false},
+		{"an import may still be at work", name(importGrace - time.Minute), "p1", 0, false, false},
+		{"and on a template", name(time.Minute), "p1", 1, false, false},
+		{"an earlier release's", imageBuildPrefix + "golden", "p1", 0, false, true},
+		{"an image of the project", "golden", "p1", 1, false, false},
+		{"an image an earlier release did not rename", imageBuildPrefix + "golden", "p1", 1, false, false},
+		{"an image job's", imageJobPrefix + "x", "p1", 0, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			logged := captureLog(t)
+			b := &buildCluster{name: c.vmName}
+			s := b.service(t, fakeRoutes{
+				"GET /api2/json/cluster/resources":          say(fmt.Sprintf(`{"data":[{"id":"qemu/500","type":"qemu","vmid":500,"node":"pve1","pool":"tp-p1","name":%q,"template":%d}]}`, c.vmName, c.template)),
+				"GET /api2/json/nodes/pve1/qemu/500/config": say(fmt.Sprintf(`{"data":{"name":%q,"template":%d}}`, c.vmName, c.template)),
+			})
+			err := s.RemoveStaleBuilds(t.Context(), c.project, func(int, string, time.Time) { t.Error("an import's VM held no address") })
+			if err != nil || (b.deleted == 1) != c.destroyed || strings.Contains(logged.String(), "qm destroy") != c.told {
+				t.Fatalf("destroys = %d, err = %v, log:\n%s", b.deleted, err, logged)
 			}
 		})
 	}

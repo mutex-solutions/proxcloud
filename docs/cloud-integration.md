@@ -1289,8 +1289,15 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   URL whose server states no size is refused unless `config.importUnknownSizeMaxGiB` allows it: then it is spooled to the
   portal's temporary directory up to that limit, first. The client waits; if it gives up the import finishes and the
   sampler adds the image, and whatever ends an import, the portal waits for the upload's task on the node before it lets go of
-  the project's lock and removes the file. Nothing is left on a failure except, with no `Datastore.Allocate` on the store, the uploaded
-  file (Test connection warns, see `docs/proxmox-permissions.md`). A template on local storage clones on its own node
+  the project's lock and removes the file. An import that fails leaves nothing except, with no `Datastore.Allocate` on the store, the uploaded
+  file (Test connection warns, see `docs/proxmox-permissions.md`). **An import that is cut** (its API process is killed, or a node goes
+  down) is not resumed. It can leave the uploaded file `pc-import-<project>-<random>.<format>` on the import store and the VM or template
+  `pc-img-build-import-<unix>-<random>` in the project's pool. The project can import again within about a minute, when the lock of the
+  dead process ends. The services sync removes the VM after 1 hour 10 minutes and the file when it is 2 hours 15 minutes old, with a WARN
+  line for each. The deletion of a project removes both at once. It waits while an import of the project or an upload by the portal's token
+  runs, while a node's local import store cannot be read, and while the token may not delete the file. The project then shows the reason,
+  and its networks and addresses are released all the same. Only the store in `config.importStorage` is searched: before you change that
+  setting, look for `pc-import-*` files on the old store. A template on local storage clones on its own node
   only, like any project image. Billed as `image`.
 - **Spread groups** (`spreadGroup`, `spreadStrict` on create): a `grp-<name>` tag on the VM. The scheduler
   prefers the node with the fewest members of the group in the project; strict refuses a node that has one.
@@ -2363,8 +2370,10 @@ server behind (`internal/cloud/pve/building.go`):
   address release, since a donor holds no address. A tenant cannot make a VM look like a donor: a server name under
   `pc-img-build-`, and a server or image name that under that prefix would read as a donor's
   (`rebuild-<unix>-...`), answer 400 at create, rename and image create or import. A donor named before this rule
-  (`pc-img-build-rebuild-<server>`, no time) is left; an operator destroys it by hand. The VMs of an image create or import (`pc-img-build-<name>`)
-  are not swept.
+  (`pc-img-build-rebuild-<server>`, no time) is left; an operator destroys it by hand. The VM of an image import
+  (`pc-img-build-import-<unix>-<random>`) goes the same way after 1 hour 10 minutes, also when it is a template already. The VM of an
+  image create or import of a release before v0.20.0 (`pc-img-build-<name>`) has no time in its name either: each sync logs a WARN with
+  its number, and an operator destroys it (`qm destroy <vmid>`) when no import runs in the project. The job of an image create removes its own VM.
 - **A clone whose task is lost.** `WaitTask` asks again, with a backoff, after a poll that failed in passing (no
   connection, 408, 429, 502, 503, 504, pveproxy's 595 to 599), for 2 minutes at most since the last answer; an answer
   of the API itself (another 4xx, a plain 500) ends the wait as before. When the wait for the clone still fails, the
