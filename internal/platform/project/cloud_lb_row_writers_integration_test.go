@@ -649,6 +649,60 @@ func TestLBReplaceWaitsForAnApplianceOutOfSight(t *testing.T) {
 	}
 }
 
+// A replace whose portal stopped leaves its clone under the build name, with the balancer's tag. The delete takes it away
+// with the pair, and before the pair: while it cannot go, or while another replica builds, nothing is destroyed.
+func TestLBDeleteTakesTheCloneOfAStoppedReplace(t *testing.T) {
+	ctx := context.Background()
+	s := newLBBuildSite(t, 3, "net-1")
+	s.personLB(true)
+	lb := s.personLBUntil("the create", nil, pairActive)
+	es, proj := s.site()
+	s.f.vm.Lock()
+	s.f.vms["303"] = &lbBuiltVM{node: "n1", pool: "pc-p1", sets: map[string][]string{}, cfg: map[string]string{
+		"name": pve.NewBuildName(), "tags": "proxcloud;" + pve.LBTag(lb.ID), "lock": "clone", "smbios1": "uuid=11111111-1111-4111-8111-000000000303"}}
+	s.f.vm.Unlock()
+	s.f.mu.Lock()
+	s.f.guests["303"] = &lbGuest{stopped: true}
+	s.f.mu.Unlock()
+	vnet := externalservice.PVEPublicNetwork{ID: "v1", CIDR: "10.0.0.0/24", Gateway: "10.0.0.1", Ranges: []string{"10.0.0.2-10.0.0.254"}}
+	if _, err := s.h.publicIPs.Allocate(ctx, "svc", "p1", "303", privateNIC, vnet); err != nil {
+		t.Fatal(err)
+	}
+	held := func(owner string) int {
+		t.Helper()
+		ips, err := s.h.publicIPs.ForServer(ctx, "svc", owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(ips)
+	}
+	refused := func(what, why string) {
+		t.Helper()
+		err := s.h.pveDeleteLoadBalancer(ctx, es, proj, s.personRow())
+		var he *httpx.HTTPError
+		if !errors.As(err, &he) || he.Status != http.StatusConflict || !strings.Contains(he.Msg, why) {
+			t.Fatalf("%s: the delete: %v", what, err)
+		}
+		if vms := s.f.built(); len(vms) != 3 || s.servers() != 2 || held("303") != 1 || held(LBAddressOwner(lb.ID)) != 1 {
+			t.Fatalf("%s: VMs %+v, %d SERVER rows; want nothing destroyed", what, vms, s.servers())
+		}
+	}
+	refused("a clone Proxmox still works on", "unfinished VM of this load balancer is locked")
+	s.f.vm.Lock()
+	delete(s.f.vms["303"].cfg, "lock")
+	s.f.vm.Unlock()
+	end := s.building()
+	refused("a build of another replica", "is being built")
+	end()
+
+	if err := s.h.pveDeleteLoadBalancer(ctx, es, proj, s.personRow()); err != nil {
+		t.Fatalf("the delete: %v", err)
+	}
+	if vms := s.f.built(); len(vms) != 0 || s.servers() != 0 || held("303") != 0 || held(LBAddressOwner(lb.ID)) != 0 {
+		t.Fatalf("after the delete: VMs %+v, %d SERVER rows, %d and %d addresses", vms, s.servers(), held("303"), held(LBAddressOwner(lb.ID)))
+	}
+}
+
 // The mark of a replace whose portal stopped goes at the next pass, and stays while the replace is at work.
 func TestLBReplaceMarkOfAStoppedPortal(t *testing.T) {
 	s := newLBBuildSite(t, 3, "net-1")
