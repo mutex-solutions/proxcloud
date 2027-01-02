@@ -1,10 +1,13 @@
 """Offline structure checks; no containers, daemon, cluster, or credentials."""
 import ast
 import configparser
+from ipaddress import ip_address, ip_network
 import json
+import os
 from pathlib import Path
 import subprocess
 import unittest
+from unittest.mock import patch
 
 import yaml
 
@@ -71,6 +74,28 @@ class IronicPackagingTest(unittest.TestCase):
                     self.assertIs(original['bind']['create_host_path'], False)
                     self.assertIs(mount.get('bind', {}).get('create_host_path', False), False)
         self.assertIn('/var/lib/mysql', {v['target'] for v in services['mariadb']['volumes']})
+
+    def test_compose_rpc_pool_excludes_conductor_address(self):
+        for subnet, pool, address in (('', '', ''), ('192.0.2.0/24', '192.0.2.64/26', '192.0.2.10')):
+            with self.subTest(subnet=subnet or 'default'), patch.dict(os.environ, {
+                'IRONIC_COMPOSE_RPC_SUBNET': subnet,
+                'IRONIC_COMPOSE_RPC_IP_RANGE': pool,
+                'IRONIC_COMPOSE_RPC_IP': address,
+            }):
+                rendered = compose('--profile', 'ironic')
+                rpc, = rendered['networks']['rpc']['ipam']['config']
+                conductor = ip_address(rendered['services']['conductor']['networks']['rpc']['ipv4_address'])
+                dynamic = ip_network(rpc['ip_range'])
+                self.assertTrue(dynamic.subnet_of(ip_network(rpc['subnet'])))
+                self.assertIn(conductor, ip_network(rpc['subnet']))
+                self.assertNotIn(conductor, dynamic)
+
+    def test_compose_rpc_upgrade_documents_profiled_restart(self):
+        guide = (ROOT / 'docs/ironic-packaging.md').read_text(encoding='utf-8')
+        lifecycle = guide.split('## Qualification and lifecycle\n', 1)[1]
+        prefix = f'docker compose --profile ironic -f {COMPOSE}'
+        self.assertEqual([f'{prefix} down', f'{prefix} up -d'],
+                         [line for line in lifecycle.splitlines() if line.startswith('docker compose ')])
 
     def test_helm_isolation_and_start_order(self):
         rendered = helm('-f', FIXTURE)
