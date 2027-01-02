@@ -109,6 +109,18 @@ export function ProxmoxProviderForm({
           ) : null}
         </div>
       </div>
+      {secretAgain && (
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-2">
+            <Label htmlFor="pve-media-secret">Kubernetes token secret for customer ISOs (if stored)</Label>
+            <Input id="pve-media-secret" type="password" value={form.mediaCAPITokenSecret} onChange={(e) => setForm({ ...form, mediaCAPITokenSecret: e.target.value })} autoComplete="new-password" />
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="pve-seed-secret">Seed inventory token secret (if stored)</Label>
+            <Input id="pve-seed-secret" type="password" value={form.seedInventoryTokenSecret} onChange={(e) => setForm({ ...form, seedInventoryTokenSecret: e.target.value })} autoComplete="new-password" />
+          </div>
+        </div>
+      )}
       <div className="grid gap-2">
         <Label htmlFor="pve-urls">Other API URLs for failover (other nodes or a VIP, optional)</Label>
         <Textarea id="pve-urls" className="font-mono" rows={2} value={form.apiUrls} onChange={(e) => setForm({ ...form, apiUrls: e.target.value })} placeholder="https://pve2.example:8006" />

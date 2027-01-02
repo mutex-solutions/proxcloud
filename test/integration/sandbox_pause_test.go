@@ -134,6 +134,17 @@ func (c *pauseCluster) DeleteCore(_ context.Context, plural, _, name string) err
 	return nil
 }
 
+func (c *pauseCluster) DeleteUnscheduledPod(_ context.Context, ns, name, uid, revision string) error {
+	c.pmu.Lock()
+	defer c.pmu.Unlock()
+	pod := c.pods[name]
+	if ns != sandbox.BuildNamespace || pod == nil || uid != "assembly" || revision != "7" || pod["spec"].(map[string]any)["nodeName"] != nil {
+		return fmt.Errorf("not the unscheduled revision")
+	}
+	delete(c.pods, name)
+	return nil
+}
+
 // s3Bucket is a bucket that keeps what is put and answers HEAD, DELETE and a listing.
 type s3Bucket struct {
 	mu      sync.Mutex
@@ -629,11 +640,17 @@ func TestE2BSlowSiteHeldLifecycleKeepsNamedCaptureAndPinnedCreate(t *testing.T) 
 	if c, b := f.e2b(key, http.MethodPost, "/sandboxes/"+id+"/snapshots", `{"name":"late"}`); c != 201 {
 		t.Fatal(c, b)
 	}
-	if c, b := f.e2b(key, http.MethodPost, "/sandboxes", `{"templateID":"late:default","timeout":60}`); c != 503 || !strings.Contains(b, "still being assembled") {
-		t.Errorf("E2B did not wait for replacement: %d", c)
+	start := time.Now()
+	if c, _ := f.e2b(key, http.MethodPost, "/sandboxes", `{"templateID":"late:default","timeout":60}`); c != 201 || time.Since(start) < project.SnapshotRequestWait {
+		t.Errorf("E2B create during replacement: %d after %v", c, time.Since(start))
 	}
-	if c, b := f.do(sbxA, http.MethodPost, "/project/pa/cloud", `{"type":"SANDBOX","data":{"template":"late","timeoutSeconds":60}}`); c != 503 || !strings.Contains(b, "still being assembled") {
-		t.Errorf("native create did not wait for replacement: %d", c)
+	start = time.Now()
+	if c, _ := f.do(sbxA, http.MethodPost, "/project/pa/cloud", `{"type":"SANDBOX","data":{"template":"late","timeoutSeconds":60}}`); c != 200 || time.Since(start) < project.SnapshotRequestWait {
+		t.Errorf("native create during replacement: %d after %v", c, time.Since(start))
+	}
+	// Free a quota slot before starting from the replacement.
+	if c, _ := f.e2b(key, http.MethodDelete, "/sandboxes/"+id, ""); c != 204 {
+		t.Fatal("delete source", c)
 	}
 	pc.release()
 	if c, _ := f.e2b(key, http.MethodPost, "/sandboxes", `{"templateID":"late","timeout":60}`); c != 201 {
@@ -645,9 +662,9 @@ func TestSnapshotAbandonedRetakeKeepsReadyDefault(t *testing.T) {
 	old := project.SnapshotRequestWait
 	project.SnapshotRequestWait = time.Second
 	t.Cleanup(func() { project.SnapshotRequestWait = old })
-	for _, mode := range []string{"create", "sync"} {
+	for _, mode := range []string{"create", "sync", "unscheduled"} {
 		t.Run(mode, func(t *testing.T) {
-			f, _, key, _ := newPauseFixture(t)
+			f, pc, key, _ := newPauseFixture(t)
 			const tpl = "0123456789abcdef0123"
 			mustInsert(t, f.db, "sandbox_templates", pgdoc.M{
 				"_id": tpl, "projectId": "pa", "serviceId": "sbx", "name": "late", "kind": "snapshot", "cpu": 1, "memoryGiB": 1,
@@ -657,8 +674,21 @@ func TestSnapshotAbandonedRetakeKeepsReadyDefault(t *testing.T) {
 					pgdoc.M{"buildID": "second", "status": "building", "createdAt": time.Now().Add(-16*time.Minute - 30*time.Second), "sizeBytes": 42},
 				},
 			})
-			if mode == "sync" {
+			if mode == "unscheduled" {
+				pod := sandbox.SnapshotObjects(sandbox.Config{}, sandbox.SnapshotRequest{ProjectID: "pa", TemplateID: tpl, BuildID: "second"})
+				meta := pod["metadata"].(map[string]any)
+				meta["uid"], meta["resourceVersion"] = "assembly", "6"
+				pod["status"] = map[string]any{"phase": "Pending"}
+				pc.pods[sandbox.BuildResourceID("second")] = pod
+				// A stale delete must not end the build or discard its layer.
 				f.h.SyncSandboxBuilds(t.Context())
+				meta["resourceVersion"] = "7"
+			}
+			if mode != "create" {
+				f.h.SyncSandboxBuilds(t.Context())
+				if len(pc.pods) != 0 {
+					t.Fatal("the unscheduled assembly pod survived")
+				}
 			} else if c, _ := f.e2b(key, http.MethodPost, "/sandboxes", `{"templateID":"`+tpl+`:default","timeout":60}`); c != http.StatusCreated {
 				t.Errorf("create from previous default: %d", c)
 			}

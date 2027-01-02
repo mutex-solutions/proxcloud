@@ -15,7 +15,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { apiFetch, apiFetchEnvelope } from "@/lib/api"
 import { FUNCTION_GATE_LABEL, isFunctionGate, isFunctionWarning } from "@/pages/platform/model"
 import {
-  type SandboxFormState, type TemplateOffer, automaticActionError, FN_NUMBERS, FN_QUOTA, functionsFormError, withMissingTemplates,
+  type SandboxFormState, type TemplateOffer, automaticActionError, FN_NUMBERS, FN_QUOTA, functionsFormError, hasNewRegistryHost, withMissingTemplates,
 } from "./sandboxForm"
 
 function Field({ id, label, value, onChange, placeholder, hint }: {
@@ -36,6 +36,7 @@ export function SandboxProviderForm({ form, setForm, mode = "create" }: {
   mode?: "create" | "edit"
 }) {
   const edit = mode === "edit"
+  const registryMoved = edit && hasNewRegistryHost(form)
   const providers = useQuery({
     queryKey: ["admin-list", "/admin/service"],
     queryFn: () => apiFetchEnvelope<Array<{ id: string; name?: string; config?: Record<string, any> }>>("/admin/service"),
@@ -200,8 +201,15 @@ export function SandboxProviderForm({ form, setForm, mode = "create" }: {
           <Field id="sb-gcu" label="Registry gc user" value={form.registryGcUser} onChange={set("registryGcUser")} placeholder={edit ? "unchanged" : "gc"} />
           <div className="grid gap-2">
             <Label htmlFor="sb-gcp">Registry gc password</Label>
-            <Input id="sb-gcp" type="password" value={form.registryGcPassword} onChange={(e) => setForm({ ...form, registryGcPassword: e.target.value })} placeholder={edit ? "unchanged" : ""} autoComplete="off" />
+            <Input id="sb-gcp" type="password" value={form.registryGcPassword} onChange={(e) => setForm({ ...form, registryGcPassword: e.target.value })} placeholder={edit && !registryMoved ? "unchanged" : ""} autoComplete="off" />
           </div>
+          {registryMoved && (
+            <div className="grid gap-2">
+              <Label htmlFor="sb-mirror">Registry mirror password</Label>
+              <Input id="sb-mirror" type="password" value={form.registryMirror} onChange={(e) => setForm({ ...form, registryMirror: e.target.value })} autoComplete="new-password" aria-describedby="sb-mirror-help" />
+              <p id="sb-mirror-help" className="text-xs text-muted-foreground">For a new registry host, enter the gc and mirror passwords again if stored.</p>
+            </div>
+          )}
         </div>
       </div>
       <div className="grid gap-2">

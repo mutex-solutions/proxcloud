@@ -37,6 +37,10 @@ Open **System → Cloud providers**, choose **Add provider**, and pick the **Pro
 
 Saving creates the provider as `PUBLIC` and enables the four services a Proxmox cluster serves in its region: `compute`, `network`, `volumev3` and `image`. There is no discovery round-trip. Traffic is metered from Proxmox's own counters (`pve`) from the start (see *Usage metrics* below).
 
+When adding a Proxmox address, enter the **Kubernetes token secret for customer ISOs** and **Seed inventory token secret** in the same save as the platform token if the provider stores them. If installer stage 60 asks for these secrets, save the addresses here first and rerun that stage. On a sandbox provider, changing the **Template registry** host likewise requires the stored **Registry gc password** and **Registry mirror password** in the same save.
+
+**Tiếng Việt:** Khi thêm địa chỉ Proxmox, hãy nhập lại các giá trị bí mật của token nền tảng, token Kubernetes cho ISO của khách hàng và token kiểm kê seed nếu đã lưu. Nếu bước 60 yêu cầu các giá trị này, hãy lưu cùng lúc với địa chỉ mới tại đây rồi chạy lại bước 60. Khi đổi máy chủ kho ảnh sandbox, hãy nhập lại mật khẩu của các tài khoản `gc` và `mirror` nếu đã lưu.
+
 ## Test connection
 
 **Test connection** is available both in the Add dialog and on the provider's **Connection** tab. It authenticates with the token and then runs these preflight checks. The test **fails** when:

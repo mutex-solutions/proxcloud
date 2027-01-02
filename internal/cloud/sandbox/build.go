@@ -1001,6 +1001,31 @@ func (s *Service) StartSnapshot(ctx context.Context, req SnapshotRequest) error 
 	return nil
 }
 
+// DeleteUnscheduledSnapshot removes only an assembly pod that has never had a node.
+// Its kubelet deadline has not started. The revision precondition fences a concurrent assignment.
+func (s *Service) DeleteUnscheduledSnapshot(ctx context.Context, projectID, templateID, buildID, uid string) (bool, error) {
+	api, ok := s.api.(interface {
+		DeleteUnscheduledPod(context.Context, string, string, string, string) error
+	})
+	if !ok || uid == "" {
+		return false, ErrNotFound
+	}
+	name := buildName(buildID)
+	pod, err := s.api.GetCore(ctx, "pods", BuildNamespace, name)
+	if err != nil || pod == nil {
+		return false, err
+	}
+	if !s.ownsBuild(pod, projectID, buildID) || digStr(pod, "metadata", "uid") != uid ||
+		digStr(pod, "metadata", "labels", LabelTemplateID) != templateID || digStr(pod, "metadata", "labels", "proxcloud.io/sandbox-kind") != "snapshot" {
+		return false, ErrNotFound
+	}
+	if digStr(pod, "status", "phase") != "Pending" || digStr(pod, "spec", "nodeName") != "" || digStr(pod, "status", "startTime") != "" {
+		return false, nil
+	}
+	err = api.DeleteUnscheduledPod(ctx, BuildNamespace, name, uid, digStr(pod, "metadata", "resourceVersion"))
+	return err == nil, err
+}
+
 // SnapshotFS streams the sandbox's filesystem changes since boot (gzip tar) into w, by running
 // `sandbox-init -snapshot` in it.
 func (s *Service) SnapshotFS(ctx context.Context, projectID, id string, w io.Writer) error {

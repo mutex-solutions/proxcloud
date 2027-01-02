@@ -1437,8 +1437,8 @@ of machines, and for a GPU, the answer is the `409`.
 ### Starting from a named sandbox snapshot
 
 Native and E2B creates by snapshot name or ID (with no tag or with `:default`) wait up to 60 seconds for a
-replacement. If the capture fails or there is no assembly pod at the end of the wait, the previous ready build
-can start instead. If assembly is still running, `503` asks you to retry the create, not the capture.
+replacement. If it fails or is still pending after the wait, the previous ready build can start instead.
+If no build is ready and assembly is still pending, `503` asks you to retry the create, not the capture.
 
 A template change before launch can also return `503` asking you to retry. A quota refusal returns `429` for
 templates and snapshots just as for built-ins. That includes the cluster's own quota, which can still count a sandbox
@@ -2100,6 +2100,10 @@ answers `409` when its server was moved and the disks were matched only now: rea
 size of the server's disks. Each storage must have room for its attached disks again while keeping `storageHeadroomPct`
 free. A count, quota or space refusal returns `409`. Platform snapshots do not count. Existing snapshots can still be
 listed or deleted above the limit. Proxmox reserves `current` and `pending` (including `Pending`); these names return `400`.
+
+`ROLLBACK_SNAPSHOT` keeps the server's current network cards and addresses. If they cannot be set back, it returns `409`
+and the server stays stopped. `DETACH_PUBLIC_NETWORK` also frees a public address allocated to the current server
+when an earlier rollback left a different address on the card.
 
 **Naming a server, with one Proxmox location or several.** Every Proxmox cluster numbers its VMs from 100, so
 one project can have a server 101 in each of its locations. Where a request names a server in `serverId` (a volume
@@ -4467,7 +4471,7 @@ While the status of a provider is `DISABLED`, a request that makes or enlarges s
 `This location takes no new work now.`, whatever `config.notOffered` says. This covers:
 
 - every `POST /api/v1/project/{id}/cloud` except a `KEYPAIR`, which belongs to the account. Restores and clones into a new server or database, imports of a server, images, networks and security groups are included;
-- `RETRY`, `SET_VALUES` or `UPDATE` on an app when a failed server create needs a replacement. If the provider is enabled but `compute` is not offered, these requests return `403` instead. Neither refusal queues a run. Repairs that reuse the app's servers still work;
+- `RETRY`, `SET_VALUES` or `UPDATE` on an app when a failed server create needs a replacement. If the provider is enabled but `compute` is not offered, these requests return `403` instead. Neither refusal queues a run. An existing run also checks before ordering a replacement, including after a project suspension, and ends as `FAILED` on refusal. Repairs that reuse the app's servers still work;
 - an order of a physical server;
 - `POST /api/v1/project/{id}/s3-keys` for a new key. Listing, rotating and deleting existing keys still work;
 - `SET_QUOTA` on a bucket if it raises or removes either the byte limit or the object count limit, even if it lowers the other. Adding a limit to an unlimited bucket is allowed;

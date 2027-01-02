@@ -138,6 +138,31 @@ func TestPublicNICThatTheGuestDidNotRelease(t *testing.T) {
 		t.Fatalf("err=%v held=%d cfg=%v filter=%v", err, held, cfg, filter)
 	}
 
+	// An earlier rollback restored a different static address. Only the allocation
+	// tied to this VM's row goes back, not another VM's under the same number.
+	server, err := h.cloud.Insert(ctx, &cloud.CloudResource{ProjectID: "p1", ServiceID: "svc", Type: cloud.TypeServer, ExternalID: "101", Data: map[string]any{"pveUUID": "current"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		row, uuid string
+		wantHeld  int
+	}{{"", "current", 1}, {"previous", "current", 1}, {server.ID, "different", 1}, {server.ID, "current", 0}} {
+		ip := PublicIP{ID: "svc/vmbr1/203.0.113.5", ServiceID: "svc", NetworkID: "vmbr1", IP: "203.0.113.5", Prefix: 29, ProjectID: "p1", ServerID: "101", NIC: publicNIC, RowID: tc.row}
+		if _, err := h.publicIPs.col.InsertOne(ctx, ip); err != nil {
+			t.Fatal(err)
+		}
+		cfg["net1"], cfg["ipconfig1"], cfg["smbios1"] = "virtio=BC:24:11:00:00:01,bridge=vmbr1", "ip=203.0.113.6/29", "uuid="+tc.uuid
+		if held, err = detach(); err != nil || held != tc.wantHeld {
+			t.Fatalf("after rollback: %+v err=%v held=%d", tc, err, held)
+		}
+		if held > 0 {
+			if _, err := h.publicIPs.col.DeleteByID(ctx, ip.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
 	// Proxmox refuses the write that gives the private card its gateway back, once: the detach still ends complete.
 	for _, ip := range []PublicIP{
 		{ID: "svc/vmbr1/203.0.113.5", NetworkID: "vmbr1", IP: "203.0.113.5", Prefix: 29, NIC: publicNIC},

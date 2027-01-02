@@ -1548,7 +1548,7 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 		}
 		ours := false
 		if vm != nil {
-			if ours, err = h.pveHasAddress(ctx, ps, vm, held[i]); err != nil {
+			if ours, err = h.pveHasAddress(ctx, ps, vm, held[i], false); err != nil {
 				return err
 			}
 		}

@@ -77,6 +77,10 @@ func (w *appWork) server(ctx context.Context) error {
 }
 
 func (w *appWork) replaceServer(ctx context.Context, old *cloud.CloudResource, archived bool) error {
+	// A held install can resume without a new request, but a replacement is a new order.
+	if err := requireOffer(w.es, createOffer[cloud.TypeApp]); err != nil {
+		return w.end(ctx, err.Error())
+	}
 	gone, err := w.appSettleBuild(ctx, w.ps, w.proj, old)
 	if errors.Is(err, errBuildTooEarly) {
 		return w.pause(ctx, time.Minute, "app_server_busy")

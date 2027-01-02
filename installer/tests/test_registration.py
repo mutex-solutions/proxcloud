@@ -793,6 +793,19 @@ class StageRenderTests(unittest.TestCase):
             self.assertFalse(templar.template("{{ " + task["when"] + " }}"))
             self.assertEqual(templar.template(probe["loop"]), [])
 
+    def test_provider_update_refusal_shows_only_the_api_message(self):
+        save = TASKS["Keep the configuration of an existing provider in line"]
+        self.assertEqual(save["proxcloud_api"]["ok_status"], [200, 400])
+        refusal = PLAY["tasks"][PLAY["tasks"].index(save) + 1]
+        message = "Enter secret.mediaCAPITokenSecret again"
+        for result, stop in (({"skipped": True}, False), ({"status": 200}, False),
+                             ({"status": 400, "json": {"errors": {"message": message, "details": "private"}},
+                               "invocation": "private"}, True)):
+            templar = Templar(loader=DataLoader(), variables={save["register"]: result})
+            self.assertIs(templar.template("{{ " + refusal["when"] + " }}"), stop)
+            if stop:
+                self.assertEqual(templar.template(refusal["ansible.builtin.fail"]["msg"]), message)
+
     def test_a_new_address_replaces_the_gateway_token(self):
         put, give, again = (TASKS[n] for n in ("Keep the configuration of an existing provider in line", "Give the provider the CSI gateway token",
                             "Make the portal's own block volumes token again (if this fails, press Turn on block volumes in the console)"))

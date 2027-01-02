@@ -27,6 +27,8 @@ export type ProxmoxFormState = {
   apiUrl: string
   tokenId: string
   tokenSecret: string
+  mediaCAPITokenSecret: string
+  seedInventoryTokenSecret: string
   fingerprint: string
   // Failover: other nodes or a VIP, comma or newline separated, with the cluster CA they all chain to
   apiUrls: string
@@ -59,6 +61,8 @@ export const emptyProxmoxForm: ProxmoxFormState = {
   apiUrl: "",
   tokenId: "",
   tokenSecret: "",
+  mediaCAPITokenSecret: "",
+  seedInventoryTokenSecret: "",
   fingerprint: "",
   apiUrls: "",
   caCert: "",
@@ -153,9 +157,19 @@ export function proxmoxFormToBody(f: ProxmoxFormState) {
       network: proxmoxNetworkConfig(f),
       metrics: (f.storedConfig?.metrics as Record<string, any>) ?? { source: "pve" },
     },
-    // Secret merge skips blank values server-side, so an empty tokenSecret keeps the stored one.
-    secret: f.tokenSecret.trim() ? { tokenSecret: f.tokenSecret.trim() } : {},
+    secret: proxmoxSecret(f),
   }
+}
+
+export function proxmoxSecret(f: ProxmoxFormState) {
+  const secret: Record<string, string> = {}
+  if (f.tokenSecret.trim()) secret.tokenSecret = f.tokenSecret.trim()
+  // A provider read cannot tell us which secrets remain stored after settings were cleared.
+  if (hasNewAddress(f)) {
+    if (f.mediaCAPITokenSecret.trim()) secret.mediaCAPITokenSecret = f.mediaCAPITokenSecret.trim()
+    if (f.seedInventoryTokenSecret.trim()) secret.seedInventoryTokenSecret = f.seedInventoryTokenSecret.trim()
+  }
+  return secret
 }
 
 const CONNECTION_KEYS = ["apiUrl", "tokenId", "fingerprint", "apiUrls", "caCert", "insecureTls", "poolPrefix"] as const
