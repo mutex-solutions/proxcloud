@@ -905,22 +905,18 @@ func (h *Handler) pvePlugPublic(ctx context.Context, ps *pve.Service, es *extern
 	if err = still(); err == nil && pinned {
 		err = ps.PinAppNIC(ctx, vm.Node, vm.VMID, net0IP.NetworkID, net0IP.IP, still)
 	} else if err == nil {
-		err = ps.SecureVM(ctx, vm.Node, vm.VMID)
-	}
-	pin := func(nic, ip string) error {
-		if resume {
-			if err := still(); err != nil {
-				return err
-			}
+		// net0 of an ordinary server stays pinned too: rebuilding its set cuts the private card, for good when this stops halfway.
+		var net0 []string
+		if net0IP != nil {
+			net0 = []string{net0IP.IP + "/32"}
 		}
-		return ps.SetIPFilter(ctx, vm.Node, vm.VMID, nic, []string{ip + "/32"})
+		err = ps.SecureVM(ctx, vm.Node, vm.VMID, net0...)
 	}
-	// SecureVM widened net0 to its subnet. Pin ordinary servers to their address; a gateway server keeps its network.
-	if err == nil && !pinned && net0IP != nil && !pve.HasTag(vm.Tags, pve.TagGateway) {
-		err = pin("net0", net0IP.IP)
+	if err == nil && resume {
+		err = still()
 	}
 	if err == nil {
-		err = pin(publicNIC, ip.IP)
+		err = ps.SetIPFilter(ctx, vm.Node, vm.VMID, publicNIC, []string{ip.IP + "/32"})
 	}
 	if err == nil {
 		err = still()

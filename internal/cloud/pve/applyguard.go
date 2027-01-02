@@ -154,8 +154,9 @@ func (c *Client) nodesWithPendingEdit(ctx context.Context) (map[string][]string,
 // them and changes nothing of one but a vnet's alias (RestoreNetworkOwners), a label that no apply acts on. So any other
 // change is somebody's edit, and so is the delete of a vnet without its alias.
 // Not seen: a new vnet or zone (it cuts nobody), and an edit of a subnet, a controller or a fabric.
-// ponytail: a project's zone or the routed platform vnet that was deleted, not applied, and made again with another
-// value reads as changed. The reason names it and an SDN apply ends it; the native SDN lock with rollback would too.
+// A project's zone that was deleted, not applied, and made again has its running values (EnsureProjectZone).
+// ponytail: the routed platform vnet that was deleted, not applied, and made again with another value reads as changed.
+// The reason names it and an SDN apply ends it; the native SDN lock with rollback would too.
 func (c *Client) foreignSDNEdits(ctx context.Context) (out []string, err error) {
 	for _, kind := range []string{"zone", "vnet"} {
 		var rows []struct {

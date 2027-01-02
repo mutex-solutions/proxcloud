@@ -75,6 +75,7 @@ type Client struct {
 	bases       []string // ".../api2/json", the configured order
 	token       string   // "PVEAPIToken=user@realm!tokenid=secret"
 	tokenID     string   // "user@realm!tokenid", for the commands an error names
+	serviceID   string   // the provider, for the log
 	http        *http.Client
 	closedNodes func(context.Context) ([]string, error)
 	lists       map[string]any // see PeerSnapshot
@@ -312,7 +313,11 @@ func isFirewallLockTimeout(err error) bool {
 // answers that its own lock timed out.
 func (c *Client) do(ctx context.Context, method, path string, form url.Values, out any) error {
 	if !isClusterFirewallWrite(method, path) {
-		return c.send(ctx, method, path, form, out)
+		err := c.send(ctx, method, path, form, out)
+		if method != http.MethodGet && strings.HasPrefix(path, "/cluster/sdn") {
+			err = c.sdnLockRefusal(err)
+		}
+		return err
 	}
 	v, _ := clusterFirewallLocks.LoadOrStore(strings.Join(c.bases, "|"), make(chan struct{}, 1))
 	slot := v.(chan struct{})

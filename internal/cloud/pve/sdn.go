@@ -3,6 +3,7 @@ package pve
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"net/netip"
 	"net/url"
@@ -18,6 +19,22 @@ import (
 // A native lock keeps other Proxmox API writers out between inventory and
 // commit. Bind it only to this operation's SDN creates and apply, never reads.
 type sdnLockKey struct{}
+
+// sdnLockRefusal turns Proxmox's refusal of an SDN write while somebody holds that lock into an *ApplyRefused. The lock has
+// no end of its own: one that a dead process left refuses every network change of the site. No read shows it, so the
+// alert comes from here and not from the sync. Nothing is unlocked: who holds it cannot be told.
+func (c *Client) sdnLockRefusal(err error) error {
+	var ae *APIError
+	if !errors.As(err, &ae) || !strings.Contains(ae.Error(), "invalid lock token") {
+		return err
+	}
+	refused := &ApplyRefused{Reason: "somebody holds the SDN lock of Proxmox, so Proxmox refuses every network change. " +
+		"Another tool may be changing SDN right now, or a runner site preparation that was cut off left the lock. " +
+		"Make sure that neither is at work, then run on one cluster node as root: pvesh delete /cluster/sdn/lock --force 1"}
+	slog.Error("network changes are paused on this provider: Proxmox refused one for its SDN lock",
+		"alert", "network_changes_paused", "serviceId", c.serviceID, "reason", refused.Reason, "err", err)
+	return refused
+}
 
 func (f formVals) sdnValues(ctx context.Context) url.Values {
 	form := f.values()

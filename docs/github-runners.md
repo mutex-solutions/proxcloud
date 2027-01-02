@@ -256,8 +256,22 @@ Keep the grant while the site runs runners: admission checks the same visibility
 Keep TLS verification and the SDN apply guard on. An SDN apply reloads networking
 cluster-wide. Preparation takes the Proxmox SDN lock and checks for unrelated
 pending edits, including controllers, fabrics and their nodes, prefix lists and
-route maps. Resolve those edits in Proxmox first. If preparation stops, check
-for a remaining lock and confirm the previous operation has ended before retrying.
+route maps. Resolve those edits in Proxmox first.
+
+The Proxmox SDN lock has no end of its own. If the API stops during a preparation,
+or the answer to the lock request is lost, the lock stays, and Proxmox then refuses
+every network change of the site, customers' included: they read that network
+changes are paused. The next refused change, or a repeated preparation, writes an
+error with `alert=network_changes_paused` to the API log and names the lock. Confirm
+that the preparation has ended and that no other tool is changing SDN, then run
+as root on one cluster node:
+
+```sh
+pvesh delete /cluster/sdn/lock --force 1
+```
+
+ProxCloud does not force the lock itself, because it cannot tell who holds it.
+Then repeat the preparation: it resumes the interrupted work.
 
 The portal creates `proxcloud-runners`, a simple zone `pcrunzon` scoped to those
 nodes without IPAM, DHCP or a dedicated VRF, and an untagged `pcrunnet` with

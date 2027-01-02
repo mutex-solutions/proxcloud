@@ -149,6 +149,23 @@ func TestSecureVM(t *testing.T) {
 	}
 }
 
+// A public network is attached to a running server: the set of its private card is the server's own address and not the
+// subnets, and is not touched when it is right.
+func TestSecureVMKeepsThePinOfNet0(t *testing.T) {
+	const options = "options dhcp=1&enable=1&ipfilter=1&macfilter=1&policy_in=DROP"
+	create := []string{"create comment=proxcloud+anti-spoof&name=ipfilter-net0", "add cidr=10.100.0.5%2F32", options}
+	for existing, want := range map[string][]string{
+		`{"data":[{"cidr":"10.100.0.5"}]}`:    {options},
+		"":                                    create,
+		`{"data":[{"cidr":"10.100.0.0/24"}]}`: append([]string{"drop force=1"}, create...),
+	} {
+		s, calls := vmFirewallFake(t, existing)
+		if err := s.SecureVM(t.Context(), "pve1", 101, "10.100.0.5/32"); err != nil || !reflect.DeepEqual(*calls, want) {
+			t.Errorf("%s: %v, calls:\n%v\nwant:\n%v", existing, err, *calls, want)
+		}
+	}
+}
+
 // A load balancer's appliance takes no DHCP: dhcp=0 and no 0.0.0.0 in its ip filter set, even on a network with DHCP
 // (which pveBuildServer refuses it). A server on the same network keeps both.
 //

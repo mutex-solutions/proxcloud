@@ -26,7 +26,7 @@ func AppVPNRule(cidr string) FirewallRule {
 
 var errVPNFirewall = errors.New("pve app: VPN firewall does not match the server and its networks")
 
-// PinAppNIC makes sure that the filter of net0 holds the address of an app's server and nothing else. An attach that stopped
+// PinAppNIC makes sure that the filter of net0 holds the address of a server and nothing else, an app's or (ReconcileServerPins) any. An attach that stopped
 // while it rebuilt the filter leaves no set, or a set of the portal that is empty or holds subnets of the network: the pin is
 // narrower than each. A set with anything else, one that the portal did not make, and the set of a server that is not as
 // recorded stay as they are, with an error.

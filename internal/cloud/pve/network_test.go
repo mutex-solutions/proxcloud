@@ -683,6 +683,67 @@ func TestSetProjectIsolationOrderOfWrites(t *testing.T) {
 	}
 }
 
+// One rule names all networks of a project. A delete that stops before the isolation is reconciled, here because Proxmox
+// refuses it, leaves the other networks theirs, with no moment without, and the connection with another network too.
+func TestRefusedDeleteKeepsTheAccessOfOtherNetworks(t *testing.T) {
+	const freed = "10.100.2.0/24"
+	all := []string{"10.100.0.0/24", "10.100.1.0/24", freed}
+	peer, err := peeringAccepts("p1", []string{"10.100.0.0/24"}, []string{"10.100.7.0/24"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refuse := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }
+	for name, run := range map[string]func(*Service) error{
+		"subnet":  func(s *Service) error { return s.RemoveSubnet(t.Context(), "p1", "vaaa11", freed) },
+		"network": func(s *Service) error { return s.DeleteNetwork(t.Context(), "p1", "vddd44") },
+	} {
+		subnets := func(cidrs ...string) func(http.ResponseWriter, *http.Request) {
+			var subs []SDNSubnet
+			for _, c := range cidrs {
+				subs = append(subs, SDNSubnet{Subnet: "gone", CIDR: c})
+			}
+			return func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": subs})
+			}
+		}
+		routes := map[string]func(http.ResponseWriter, *http.Request){
+			"GET /api2/json/cluster/sdn/vnets/vaaa11/subnets":         subnets(all[1], freed),
+			"DELETE /api2/json/cluster/sdn/vnets/vaaa11/subnets/gone": refuse,
+		}
+		if name == "network" {
+			routes["GET /api2/json/cluster/sdn/vnets"] = say(`{"data":[{"vnet":"vaaa11","zone":"overlay","alias":"st:p1:web"},
+				{"vnet":"vbbb22","zone":"overlay","alias":"st:p1:db"},{"vnet":"vddd44","zone":"overlay","alias":"st:p1:old"}]}`)
+			routes["GET /api2/json/cluster/sdn/vnets/vaaa11/subnets"] = subnets(all[1])
+			routes["GET /api2/json/cluster/sdn/vnets/vddd44/subnets"] = subnets(freed)
+			routes["DELETE /api2/json/cluster/sdn/vnets/vddd44/subnets/gone"] = refuse
+		}
+		drops := isolationRules("10.100.0.0/16", nil, nil, isolationComment)
+		srv, rules, _ := isolationFakeNodes(t, slices.Concat(projectIsolationRules("p1", all), peer, drops), routes)
+		srv.C.http.Transport = afterWrite{cmp.Or(srv.C.http.Transport, http.DefaultTransport), func(method string) {
+			for _, p := range []packet{{"between networks", "10.100.1.10", "10.100.0.10", "tcp", 5432}, {"to the connected network", "10.100.0.10", "10.100.7.10", "tcp", 443}} {
+				if got := hostChain(*rules, "forward", p); got != "allow" {
+					t.Errorf("%s, after a %s: %s is %s", name, method, p.what, got)
+				}
+			}
+			if got := hostChain(*rules, "in", packet{"DNS", "10.100.1.10", "10.100.1.1", "udp", 53}); got != "allow" {
+				t.Errorf("%s, after a %s: DNS is %s", name, method, got)
+			}
+		}}
+		if err := run(srv); err == nil {
+			t.Fatalf("%s: the refused delete went through", name)
+		}
+		if got := hostChain(*rules, "forward", packet{"", "10.100.2.10", "10.100.0.10", "tcp", 22}); got != "drop" {
+			t.Errorf("%s: the freed range still has access: %s", name, got)
+		}
+		want := slices.Concat(projectIsolationRules("p1", all[:2]), peer, drops)
+		if len(*rules) != len(want) || slices.ContainsFunc(want, func(w FirewallRule) bool {
+			return !slices.ContainsFunc(*rules, func(r FirewallRule) bool { return sameLiveRule(r, w) })
+		}) {
+			t.Errorf("%s: rules\n%+v\nwant\n%+v", name, *rules, want)
+		}
+	}
+}
+
 func TestRemoveSubnetLeaseLostAtDelete(t *testing.T) {
 	const pool, freed = "10.100.0.0/16", "10.100.2.0/24"
 	ctx, lose := context.WithCancel(t.Context())
@@ -994,6 +1055,54 @@ func TestEnsureProjectZonePayload(t *testing.T) {
 	}
 }
 
+// A project's zone whose delete waits for an apply still runs. Made again with other values it would read as somebody's
+// edit, and every network change of the site would wait for an operator. A new zone does not take its number either.
+func TestEnsureProjectZoneWhileItsDeleteIsStaged(t *testing.T) {
+	id := ZoneIDFor("p1")
+	const live = `{"zone":"pother01","type":"evpn","vrf-vxlan":10007}`
+	running := `{"zone":"` + id + `","type":"evpn","state":"deleted","vrf-vxlan":10009,"controller":"oldctl","mtu":8950,"exitnodes":"pve1","ipam":"pve","mac":"BC:24:11:00:00:01"}`
+	for _, tc := range []struct {
+		name, project, zones, vnets string
+		want                        map[string]string // nil = refused
+	}{
+		{"its own", "p1", live + "," + running, `{"vnet":"v1","zone":"` + id + `","alias":"st:p1:web","state":"deleted"}`, map[string]string{"zone": id, "type": "evpn",
+			"vrf-vxlan": "10009", "controller": "oldctl", "mtu": "8950", "exitnodes": "pve1", "ipam": "pve", "mac": "BC:24:11:00:00:01"}},
+		{"another project's", "p2", live + "," + running, "", map[string]string{"zone": ZoneIDFor("p2"), "type": "evpn",
+			"vrf-vxlan": "10010", "controller": "ctl", "mtu": "1450", "ipam": "pve"}},
+		{"another owner's network in it", "p1", running, `{"vnet":"v1","zone":"` + id + `","alias":"ops","state":"deleted"}`, nil},
+		{"another kind of zone", "p1", `{"zone":"` + id + `","type":"vlan","state":"deleted"}`, "", nil},
+	} {
+		var got map[string]string
+		_, c := fakePVE(t, map[string]func(http.ResponseWriter, *http.Request){
+			"GET /api2/json/cluster/sdn/zones": func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("pending") == "1" {
+					fmt.Fprint(w, `{"data":[`+tc.zones+`]}`)
+				} else {
+					fmt.Fprint(w, `{"data":[`+live+`]}`)
+				}
+			},
+			"GET /api2/json/cluster/sdn/vnets":       say(`{"data":[` + tc.vnets + `]}`),
+			"GET /api2/json/cluster/sdn/controllers": say(`{"data":[{"controller":"ctl","type":"evpn"}]}`),
+			"POST /api2/json/cluster/sdn/zones": func(w http.ResponseWriter, r *http.Request) {
+				_ = r.ParseForm()
+				got = map[string]string{}
+				for k := range r.PostForm {
+					got[k] = r.PostFormValue(k)
+				}
+				fmt.Fprint(w, `{"data":null}`)
+			},
+		})
+		z, err := (&Service{C: c}).EnsureProjectZone(t.Context(), tc.project, ZoneConfig{Key: "overlay", Kind: "evpn"}, "ctl")
+		if tc.want == nil {
+			if err == nil || !strings.Contains(err.Error(), "collides") || got != nil {
+				t.Errorf("%s: %v, wrote %v", tc.name, err, got)
+			}
+		} else if err != nil || !reflect.DeepEqual(got, tc.want) || z.Key != tc.want["zone"] || strconv.Itoa(z.VRFVxlan) != tc.want["vrf-vxlan"] {
+			t.Errorf("%s: %v, %+v, wrote\n%v\nwant\n%v", tc.name, err, z, got, tc.want)
+		}
+	}
+}
+
 func TestEnsureProjectZoneCollision(t *testing.T) {
 	id := ZoneIDFor("p1")
 	tests := []struct{ name, zones, vnets string }{
@@ -1053,7 +1162,7 @@ func TestDeleteProjectZoneIfEmpty(t *testing.T) {
 }
 
 // TestTeardownProjectNetworks: teardown stages the delete of every vnet the
-// project owns (subnet, then vnet), drops its isolation rule and never touches
+// project owns (subnet, then vnet), drops its isolation rule once, before, and never touches
 // another project's or an operator's vnet.
 func TestTeardownProjectNetworks(t *testing.T) {
 	var calls []string
@@ -1074,8 +1183,11 @@ func TestTeardownProjectNetworks(t *testing.T) {
 			]}`)
 		},
 		"GET /api2/json/cluster/firewall/rules": func(w http.ResponseWriter, r *http.Request) {
-			fmt.Fprint(w, `{"data":[{"pos":0,"type":"forward","action":"ACCEPT","comment":"proxcloud:isolation:p1"},
-				{"pos":1,"type":"forward","action":"DROP","comment":"proxcloud:isolation"}]}`)
+			own := `{"pos":0,"type":"forward","action":"ACCEPT","source":"10.100.0.0/24","dest":"10.100.0.0/24","comment":"proxcloud:isolation:p1"},`
+			if slices.Contains(calls, "del rule 0") {
+				own = ""
+			}
+			fmt.Fprint(w, `{"data":[`+own+`{"pos":1,"type":"forward","action":"DROP","comment":"proxcloud:isolation"}]}`)
 		},
 		"DELETE /api2/json/cluster/firewall/rules/0": rec("del rule 0"),
 		"GET /api2/json/cluster/sdn/vnets/vaaa11/subnets": func(w http.ResponseWriter, r *http.Request) {
@@ -1089,7 +1201,7 @@ func TestTeardownProjectNetworks(t *testing.T) {
 	if err != nil || !staged {
 		t.Fatalf("staged=%v err=%v", staged, err)
 	}
-	if want := []string{"del subnet vaaa11", "del vnet vaaa11", "del rule 0"}; !reflect.DeepEqual(calls, want) {
+	if want := []string{"del rule 0", "del subnet vaaa11", "del vnet vaaa11"}; !reflect.DeepEqual(calls, want) {
 		t.Fatalf("calls = %v, want %v", calls, want)
 	}
 	if staged, err := srv.TeardownProjectNetworks(context.Background(), "p9"); err != nil || staged {

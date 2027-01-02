@@ -3005,10 +3005,16 @@ the apply, while one of these is true (`pve.Service.BeforeApply`):
 - A node has a network edit that was saved and not applied (`changes` in `GET /nodes/{node}/network`): the apply would
   activate it.
 - The SDN configuration has an edit that is not ProxCloud's: a zone or vnet in state `changed` (ProxCloud makes and
-  deletes them and never changes one), or a vnet in state `deleted` that has no ProxCloud alias. A new zone or vnet
+  deletes them and never changes one; a project's own zone that is made again while its delete still waits for an apply
+  gets the values it runs with), or a vnet in state `deleted` that has no ProxCloud alias. A new zone or vnet
   pauses nothing. Staged edits of subnets, controllers and fabrics are not seen.
 - A node cannot be read. Every node is asked except one that Proxmox calls `offline`, which no apply reaches; the
   error is in the log of the API.
+
+Proxmox also has an SDN lock of its own, which a tool that changes SDN holds, and so does a runner site preparation.
+While somebody holds it, Proxmox refuses every SDN write, and the change answers the same `409`. No read shows that lock,
+so `config.networkChanges` stays `ok`; the refused change writes the `ERROR` line `alert=network_changes_paused` with the
+reason and the command that ends a left lock ([github-runners.md](github-runners.md)).
 
 If the second check refuses, a network that was being created is taken out again; a delete or a subnet change stays
 staged, and the next change that goes through applies it. A list of nodes or an SDN configuration that cannot be read

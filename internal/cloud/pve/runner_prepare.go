@@ -100,6 +100,9 @@ func (s *Service) PrepareRunnerSite(ctx context.Context, nodes []string, cidr, g
 		if errors.As(err, &ae) && strings.Contains(ae.Message, "/etc/pve/sdn/") && strings.Contains(ae.Message, "No such file or directory") {
 			return conflictf("This site has no SDN configuration directory yet: run mkdir /etc/pve/sdn once on one cluster node, then retry")
 		}
+		if errors.As(err, new(*ApplyRefused)) { // it names the command that ends a left lock
+			return err
+		}
 		reason := "Cannot lock the Proxmox SDN configuration; check pending edits and locks"
 		if err != nil {
 			reason += ": " + err.Error()

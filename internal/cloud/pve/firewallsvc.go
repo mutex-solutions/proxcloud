@@ -858,7 +858,9 @@ var applianceFirewallOptions = map[string]string{
 // ponytail: on a DHCP zone the set is the vnet subnet, not the exact lease (PVE's IPAM
 // assigns it, not us), so a VM can still spoof a sibling inside its own project subnet;
 // a zone without DHCP pins the allocated /32 instead (CreateServer).
-func (s *Service) SecureVM(ctx context.Context, node string, vmid int) error {
+// net0 is what the set of net0 holds instead of the subnets: a running server whose address is pinned passes its pin, so
+// that its set is as wanted and is not rebuilt. A gateway server's sets are its own (secureGateway).
+func (s *Service) SecureVM(ctx context.Context, node string, vmid int, net0 ...string) error {
 	cfg, err := s.C.GetVMConfig(ctx, node, vmid)
 	if err != nil {
 		return err
@@ -893,6 +895,12 @@ func (s *Service) SecureVM(ctx context.Context, node string, vmid int) error {
 		vnetZone[v.Vnet] = v.Zone
 	}
 	for _, key := range nicKeys(cfg) {
+		if key == "net0" && len(net0) > 0 {
+			if err := s.setIPFilter(ctx, node, vmid, key, net0); err != nil {
+				return err
+			}
+			continue
+		}
 		br := nicBridge(cfg.Str(key))
 		zone, isVnet := vnetZone[br]
 		if !isVnet {

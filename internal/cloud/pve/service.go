@@ -147,6 +147,7 @@ func NewService(cfg Config, serviceID, poolPrefix string) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.serviceID = serviceID
 	if poolPrefix == "" {
 		poolPrefix = "pc-"
 	}

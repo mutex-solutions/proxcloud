@@ -443,6 +443,10 @@ func (s *Service) TeardownProjectNetworks(ctx context.Context, projectID string)
 			if err := s.BeforeApply(ctx); err != nil {
 				return false, err
 			}
+			// At once: else each delete would write the rules of the networks that are left (revokeSubnetAccess).
+			if err := s.setProjectIsolation(ctx, projectID, "", nil); err != nil {
+				return false, err
+			}
 		}
 		if err := s.DeleteNetwork(ctx, projectID, v.Vnet); err != nil {
 			return staged, err
@@ -545,7 +549,9 @@ func ZoneIDFor(projectID string) string {
 // admin's default EVPN zone (asn/peers/exitnodes/mtu); controller overrides its
 // controller so every project zone shares one. The VRF VNI is the next free one.
 // Collision check: an existing zone with our id must be evpn and hold only this
-// project's vnets. The caller holds the sdn-apply lock and applies.
+// project's vnets. A zone whose delete is staged runs until an apply: it comes back with
+// every value it runs with, since another one would read as somebody's edit and pause the
+// whole site (foreignSDNEdits). The caller holds the sdn-apply lock and applies.
 func (s *Service) EnsureProjectZone(ctx context.Context, projectID string, tmpl ZoneConfig, controller string) (ZoneConfig, error) {
 	switch tmpl.Kind {
 	case "evpn", "overlay", "":
@@ -566,6 +572,20 @@ func (s *Service) EnsureProjectZone(ctx context.Context, projectID string, tmpl 
 	if err != nil {
 		return ZoneConfig{}, err
 	}
+	owned := func(typ string, vnets []SDNVnet) error {
+		if typ != "evpn" {
+			return fmt.Errorf("pve zone %s: id collides with a %s zone", id, typ)
+		}
+		for _, v := range vnets {
+			if v.Zone != id {
+				continue
+			}
+			if pid, _, ok := aliasProject(v.Alias); !ok || pid != projectID {
+				return fmt.Errorf("pve zone %s: id collides with another owner's zone", id)
+			}
+		}
+		return nil
+	}
 	maxVRF := 0
 	for _, existing := range zones {
 		if existing.VRFVxlan > maxVRF {
@@ -574,23 +594,44 @@ func (s *Service) EnsureProjectZone(ctx context.Context, projectID string, tmpl 
 		if existing.Zone != id {
 			continue
 		}
-		if existing.Type != "evpn" {
-			return ZoneConfig{}, fmt.Errorf("pve zone %s: id collides with a %s zone", id, existing.Type)
-		}
 		vnets, err := s.C.ListSDNVnets(ctx)
 		if err != nil {
 			return ZoneConfig{}, err
 		}
-		for _, v := range vnets {
-			if v.Zone != id {
-				continue
-			}
-			if pid, _, ok := aliasProject(v.Alias); !ok || pid != projectID {
-				return ZoneConfig{}, fmt.Errorf("pve zone %s: id collides with another owner's zone", id)
-			}
+		if err := owned(existing.Type, vnets); err != nil {
+			return ZoneConfig{}, err
 		}
 		z.VRFVxlan = existing.VRFVxlan
 		return z, nil
+	}
+	pending := url.Values{"pending": {"1"}}
+	var running []VMConfig // rows with every option of the zone
+	if err := s.C.get(ctx, "/cluster/sdn/zones", pending, &running); err != nil {
+		return ZoneConfig{}, err
+	}
+	for _, row := range running {
+		if row.Str("state") != "deleted" {
+			continue
+		}
+		maxVRF = max(maxVRF, row.Int("vrf-vxlan")) // its project may take the number back
+		if row.Str("zone") != id {
+			continue
+		}
+		var vnets []SDNVnet
+		if err := s.C.get(ctx, "/cluster/sdn/vnets", pending, &vnets); err != nil {
+			return ZoneConfig{}, err
+		}
+		if err := owned(row.Str("type"), vnets); err != nil {
+			return ZoneConfig{}, err
+		}
+		params := map[string]string{}
+		for key := range row {
+			if !slices.Contains([]string{"zone", "type", "state", "pending", "digest"}, key) && row.Str(key) != "" {
+				params[key] = row.Str(key)
+			}
+		}
+		z.VRFVxlan = row.Int("vrf-vxlan")
+		return z, s.C.CreateSDNZone(ctx, id, "evpn", params)
 	}
 	// VRF VNIs stay below the vnet VNI floor (100000).
 	z.VRFVxlan = max(maxVRF+1, 10000)
@@ -873,13 +914,25 @@ func (s *Service) reconcileIsolation(ctx context.Context, projectID, pool string
 		return err
 	}
 
-	// An answer without a list is not a project without networks: its rules stay as they are.
-	vnets, err := s.C.ListSDNVnets(ctx)
+	cidrs, err := s.projectCIDRs(ctx, projectID)
 	if err != nil {
 		return err
 	}
+	if verifiedCIDRs != nil && !slices.Equal(cidrs, slices.Sorted(slices.Values(*verifiedCIDRs))) {
+		return errors.New("pve isolation: network inventory changed before reconciliation; retry after sync")
+	}
+	return s.setProjectIsolation(ctx, projectID, pool, cidrs)
+}
+
+// projectCIDRs are the subnets of the project's vnets, sorted. An answer without a list is an error and not a project
+// without networks: its rules stay as they are.
+func (s *Service) projectCIDRs(ctx context.Context, projectID string) ([]string, error) {
+	vnets, err := s.C.ListSDNVnets(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if vnets == nil {
-		return errors.New("pve isolation: no SDN vnet list returned")
+		return nil, errors.New("pve isolation: no SDN vnet list returned")
 	}
 	var cidrs []string
 	for _, v := range vnets {
@@ -888,20 +941,17 @@ func (s *Service) reconcileIsolation(ctx context.Context, projectID, pool string
 		}
 		subs, err := s.C.ListSDNSubnets(ctx, v.Vnet)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if subs == nil {
-			return fmt.Errorf("pve isolation: no subnet list returned for vnet %s", v.Vnet)
+			return nil, fmt.Errorf("pve isolation: no subnet list returned for vnet %s", v.Vnet)
 		}
 		for _, sub := range subs {
 			cidrs = append(cidrs, sub.CIDR)
 		}
 	}
 	slices.Sort(cidrs)
-	if verifiedCIDRs != nil && !slices.Equal(cidrs, slices.Sorted(slices.Values(*verifiedCIDRs))) {
-		return errors.New("pve isolation: network inventory changed before reconciliation; retry after sync")
-	}
-	return s.setProjectIsolation(ctx, projectID, pool, cidrs)
+	return cidrs, nil
 }
 
 // ErrIsolationRefused marks the cases in which ReconcileProviderIsolation writes nothing on purpose and the next cycle
@@ -1733,24 +1783,43 @@ func (s *Service) RemoveSubnet(ctx context.Context, projectID, vnet, cidr string
 	return s.C.DeleteSDNSubnet(ctx, vnet, sub.Subnet)
 }
 
-// A later holder can apply a staged deletion and reuse the CIDR. Withdraw the
-// old grants first; the caller's reconcile restores access among remaining subnets.
+// A later holder can apply a staged deletion and reuse the CIDR, so the grants that name it go first. One rule names all
+// subnets of the project: the rules of those that stay are added before, or a delete that is cut off here would leave
+// the project's other networks without any until a sync can prove its servers. The rule of a connection with another
+// network (peerRules) does not name the CIDR, a connected network is not deleted, and stays as it is.
 func (s *Service) revokeSubnetAccess(ctx context.Context, projectID string, subs []SDNSubnet) error {
 	rules, err := s.listedRules(ctx)
 	if err != nil {
 		return err
 	}
+	goes := func(cidr string) bool {
+		return slices.ContainsFunc(subs, func(sub SDNSubnet) bool { return sub.CIDR == cidr })
+	}
+	var old []FirewallRule
 	for _, r := range rules {
-		if r.Comment != isolationComment+":"+projectID || r.Action != "ACCEPT" {
+		if r.Comment == isolationComment+":"+projectID && r.Action == "ACCEPT" &&
+			(slices.ContainsFunc(strings.Split(r.Source, ","), goes) || slices.ContainsFunc(strings.Split(r.Dest, ","), goes)) {
+			old = append(old, r)
+		}
+	}
+	if len(old) == 0 {
+		return nil
+	}
+	cidrs, err := s.projectCIDRs(ctx, projectID)
+	if err != nil {
+		return err
+	}
+	for _, r := range projectIsolationRules(projectID, slices.DeleteFunc(cidrs, goes)) {
+		if slices.ContainsFunc(rules, func(have FirewallRule) bool { return sameLiveRule(have, r) }) {
 			continue
 		}
-		for _, sub := range subs {
-			if slices.Contains(strings.Split(r.Source, ","), sub.CIDR) || slices.Contains(strings.Split(r.Dest, ","), sub.CIDR) {
-				if err := s.deleteClusterRule(ctx, r); err != nil {
-					return err
-				}
-				break
-			}
+		if err := s.C.AddClusterFirewallRule(ctx, r); err != nil {
+			return err
+		}
+	}
+	for _, r := range old {
+		if err := s.deleteClusterRule(ctx, r); err != nil {
+			return err
 		}
 	}
 	return nil

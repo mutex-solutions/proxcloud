@@ -174,9 +174,9 @@ func (p *ServerSyncProvider) Skipped() []SkippedVM { return p.skipped }
 
 // ListedServer is a server of the last List, with the rates its cards had in force (observedSpeed).
 type ListedServer struct {
-	VMID              int
-	UUID, Tags, Speed string
-	Running           bool
+	VMID                    int
+	Node, UUID, Tags, Speed string
+	Running                 bool
 }
 
 // Servers are the project's servers, workers and balancer machines of the last List.
@@ -184,7 +184,7 @@ func (p *ServerSyncProvider) Servers() []ListedServer {
 	out := make([]ListedServer, 0, len(p.listed))
 	for _, r := range p.listed {
 		cfg := p.inventory.configs[r.VMID]
-		out = append(out, ListedServer{VMID: r.VMID, UUID: vmConfigUUID(cfg), Tags: cfg.Str("tags"), Speed: observedSpeed(cfg), Running: r.Status == "running"})
+		out = append(out, ListedServer{VMID: r.VMID, Node: r.Node, UUID: vmConfigUUID(cfg), Tags: cfg.Str("tags"), Speed: observedSpeed(cfg), Running: r.Status == "running"})
 	}
 	return out
 }
