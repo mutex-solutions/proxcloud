@@ -7,6 +7,7 @@ import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable } from "@/components/data-table"
 import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
+import { LoadError } from "@/components/load-error"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -287,6 +288,8 @@ function FlavorCategoriesTab() {
               <Label>Flavors</Label>
               {liveQ.isLoading ? (
                 <Skeleton className="h-24" />
+              ) : liveQ.error && !liveQ.data ? (
+                <LoadError subject="flavors" error={liveQ.error} retry={liveQ.refetch} />
               ) : flavorChoices.length === 0 ? (
                 <p className="text-sm text-muted-foreground">No live flavors available from the cloud provider.</p>
               ) : (
@@ -813,6 +816,7 @@ function ImageGroupsTab() {
                 <Plus className="size-4" /> Add template
               </Button>
               {osImagesQ.isLoading ? <p className="text-xs text-muted-foreground">Loading templates…</p> : null}
+              {osImagesQ.error && !osImagesQ.data ? <LoadError subject="templates" error={osImagesQ.error} retry={osImagesQ.refetch} /> : null}
             </div>
           </div>
           <DialogFooter>

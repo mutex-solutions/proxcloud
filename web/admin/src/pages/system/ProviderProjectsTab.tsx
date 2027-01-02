@@ -9,6 +9,7 @@ import { useEffect, useMemo, useState } from "react"
 import { Link } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
+import { LoadError } from "@/components/load-error"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -385,6 +386,7 @@ function FailedList({ serviceId, runId, live }: { serviceId: string; runId: stri
     refetchInterval: live ? 5000 : false,
   })
   const rows = items.data?.items ?? []
+  if (items.error && !items.data) return <LoadError subject="failed projects" error={items.error} retry={items.refetch} />
   return (
     <div className="grid gap-2">
       <span className="text-sm font-medium">

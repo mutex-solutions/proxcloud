@@ -61,6 +61,9 @@ func TestBucketObjectRoutes(t *testing.T) {
 		switch {
 		case broken.Load():
 			w.WriteHeader(http.StatusForbidden)
+			if r.Method == http.MethodGet { // a HEAD or an empty answer has no code
+				_, _ = io.WriteString(w, "<Error><Code>InvalidAccessKeyId</Code></Error>")
+			}
 		case r.Method == http.MethodHead && object && slices.Contains(names(), key): // the headers a change of metadata keeps
 		case r.Header.Get("X-Amz-Copy-Source") != "":
 			_, _ = io.WriteString(w, "<CopyObjectResult><ETag>x</ETag></CopyObjectResult>")
@@ -222,6 +225,10 @@ func TestBucketObjectRoutes(t *testing.T) {
 	broken.Store(true)
 	for _, action := range []string{"CREATE_FOLDER", "UPDATE_OBJECT", "DELETE_OBJECT"} {
 		act(action, http.StatusForbidden)
+	}
+	// A bucket that cannot be listed is an error that says what to do, never an empty bucket.
+	if code, body := post("/action", `{"action":"LIST_OBJECTS","data":{}}`); code != http.StatusConflict || !strings.Contains(body, "Rotate the project's S3 key") {
+		t.Errorf("a list with a refused key: %d %s", code, body)
 	}
 	if len(secrets) != 4 {
 		t.Fatalf("no download token in the answers: %v", secrets)

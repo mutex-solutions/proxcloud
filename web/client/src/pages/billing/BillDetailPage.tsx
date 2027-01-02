@@ -5,6 +5,7 @@ import { toast } from "sonner"
 import { CreditCard as CreditCardIcon, Download, Landmark, Wallet } from "lucide-react"
 import { InvoiceRoundingNote } from "@/components/invoice-rounding-note"
 import { PageHeader } from "@/components/layout/PageHeader"
+import { LoadError } from "@/components/load-error"
 import { StatusBadge } from "@/components/status-badge"
 import {
   Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator,
@@ -53,7 +54,7 @@ export default function BillDetailPage() {
     queryFn: () => apiFetch<Bill>(`/bill/${bp}/${billId}`),
     enabled: !!bp && !!billId,
   })
-  const { data: txns } = useQuery({
+  const { data: txns, error: txnsError, refetch: refetchTxns } = useQuery({
     queryKey: ["bill-transactions", bp, billId],
     queryFn: () => apiFetch<Transaction[]>(`/collect-transactions/${bp}/bill/${billId}`),
     enabled: !!bp && !!billId,
@@ -526,6 +527,12 @@ export default function BillDetailPage() {
                   </TableCell>
                 </TableRow>
               ))
+            ) : txnsError ? (
+              <TableRow>
+                <TableCell colSpan={4}>
+                  <LoadError subject="payments" error={txnsError} retry={refetchTxns} />
+                </TableCell>
+              </TableRow>
             ) : (
               <TableRow>
                 <TableCell colSpan={4} className="py-6 text-center text-sm text-muted-foreground">

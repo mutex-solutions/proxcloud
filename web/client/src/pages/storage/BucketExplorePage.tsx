@@ -12,6 +12,7 @@ import {
 import type { LucideIcon } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { EmptyState } from "@/components/empty-state"
+import { LoadError } from "@/components/load-error"
 import { Badge } from "@/components/ui/badge"
 import {
   Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator,
@@ -288,9 +289,7 @@ export default function BucketExplorePage() {
       </Breadcrumb>
 
       {objects.isError ? (
-        <div className="border bg-card py-10 text-center text-sm text-destructive">
-          {(objects.error as Error).message}
-        </div>
+        <LoadError subject="objects" error={objects.error} retry={objects.refetch} />
       ) : !objects.isLoading && !objects.data?.length ? (
         <EmptyState
           icon={Folder}

@@ -296,8 +296,13 @@ func (h *Handler) consoleTemplateList(w http.ResponseWriter, r *http.Request) {
 		httpx.Err(w, status, status, msg)
 		return
 	}
+	ts, err := h.projectTemplates(r.Context(), of)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
 	out := []consoleTemplate{}
-	for _, t := range h.projectTemplates(r.Context(), of) {
+	for _, t := range ts {
 		if only == "" || t.ServiceID == only {
 			out = append(out, consoleView(&t))
 		}

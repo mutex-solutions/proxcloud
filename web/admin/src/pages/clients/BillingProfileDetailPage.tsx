@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useState, type ReactNode } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
@@ -9,6 +9,7 @@ import {
 import { PageHeader } from "@/components/layout/PageHeader"
 import { EmptyState } from "@/components/empty-state"
 import { StatusBadge } from "@/components/status-badge"
+import { LoadError } from "@/components/load-error"
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -132,6 +133,8 @@ export default function BillingProfileDetailPage() {
     },
   })
   const raw = rawQ.data ?? null
+  // The forms below write the whole section. Filled from a read that failed they would show empty fields, and save them.
+  const rawError = rawQ.error && !rawQ.data ? <LoadError subject="billing settings" error={rawQ.error} retry={rawQ.refetch} /> : null
 
   const act = useMutation({
     mutationFn: (target: string) =>
@@ -251,7 +254,7 @@ export default function BillingProfileDetailPage() {
         <TabsContent value="address" className="mt-4">
           {rawQ.isLoading ? (
             <Skeleton className="h-64" />
-          ) : (
+          ) : rawError ?? (
             <AddressTab key={raw ? "raw" : "summary"} bpId={id} bp={bp} raw={raw} />
           )}
         </TabsContent>
@@ -262,7 +265,7 @@ export default function BillingProfileDetailPage() {
           <CreditsTab bpId={id} currency={bp.currency} />
         </TabsContent>
         <TabsContent value="suspend" className="mt-4">
-          <SuspendTab bpId={id} status={status} raw={raw} rawLoading={rawQ.isLoading} />
+          <SuspendTab bpId={id} status={status} raw={raw} rawLoading={rawQ.isLoading} rawError={rawError} />
         </TabsContent>
         <TabsContent value="bills" className="mt-4">
           <BillsTab bpId={id} />
@@ -274,7 +277,7 @@ export default function BillingProfileDetailPage() {
           <PromoCreditsTab bpId={id} currency={bp.currency} />
         </TabsContent>
         <TabsContent value="tax" className="mt-4">
-          {rawQ.isLoading ? <Skeleton className="h-48" /> : <TaxTab key={raw ? "raw" : "summary"} bpId={id} raw={raw} />}
+          {rawQ.isLoading ? <Skeleton className="h-48" /> : rawError ?? <TaxTab key={raw ? "raw" : "summary"} bpId={id} raw={raw} />}
         </TabsContent>
         <TabsContent value="transactions" className="mt-4">
           <TransactionsTab bpId={id} />
@@ -283,7 +286,7 @@ export default function BillingProfileDetailPage() {
           <ValidationTab bpId={id} bp={bp} />
         </TabsContent>
         <TabsContent value="quota" className="mt-4">
-          {rawQ.isLoading ? <Skeleton className="h-48" /> : <QuotaTab key={raw ? "raw" : "summary"} bpId={id} raw={raw} />}
+          {rawQ.isLoading ? <Skeleton className="h-48" /> : rawError ?? <QuotaTab key={raw ? "raw" : "summary"} bpId={id} raw={raw} />}
         </TabsContent>
       </Tabs>
 
@@ -916,11 +919,13 @@ function SuspendTab({
   status,
   raw,
   rawLoading,
+  rawError,
 }: {
   bpId: string
   status: string
   raw: Doc | null
   rawLoading: boolean
+  rawError: ReactNode
 }) {
   const { data, isLoading, isError, error } = useAdminList<Doc>(`/admin/suspensions/${bpId}`)
   const rows = data?.data ?? []
@@ -941,7 +946,7 @@ function SuspendTab({
 
       {rawLoading ? (
         <Skeleton className="h-64" />
-      ) : (
+      ) : rawError ?? (
         <AutoSuspensionOverrideCard key={`${bpId}-${raw ? "raw" : "summary"}`} bpId={bpId} raw={raw} />
       )}
 
@@ -2017,7 +2022,9 @@ function ValidationTab({ bpId, bp }: { bpId: string; bp: Summary }) {
             <div>
               <h3 className="font-medium">Identity validation</h3>
               <p className="mt-1 text-sm text-muted-foreground">
-                {mine
+                {pendingQ.error && !pendingQ.data
+                  ? "Whether a request waits for a review could not be read."
+                  : mine
                   ? "A validation request is pending review. Approving it activates the billing profile, unless it still waits for a payment method."
                   : bp.validationStatus
                     ? `Validation status: ${bp.validationStatus}`
@@ -2026,6 +2033,8 @@ function ValidationTab({ bpId, bp }: { bpId: string; bp: Summary }) {
             </div>
             {pendingQ.isLoading ? (
               <Skeleton className="h-8 w-40" />
+            ) : pendingQ.error && !pendingQ.data ? (
+              <LoadError subject="validation requests" error={pendingQ.error} retry={pendingQ.refetch} />
             ) : mine ? (
               <div className="flex gap-2">
                 <Button size="sm" onClick={() => setDecide("APPROVED")}>

@@ -283,7 +283,11 @@ func (h *Handler) kubernetesGPUPrices(ctx context.Context, es *externalservice.E
 			}
 		}
 	}
-	for _, u := range h.unpricedFlavorsOf(ctx, es) {
+	unpriced, err := h.unpricedFlavorsOf(ctx, es)
+	if err != nil {
+		found = append(found, "Whether a price rule bills the GPUs could not be checked: "+err.Error())
+	}
+	for _, u := range unpriced {
 		if slices.Contains(models, cloud.NormalizeGPUAlias(u.GpuModel)) {
 			found = append(found, "Flavor "+u.ID+": no price rule of an enabled public plan bills its GPUs ("+u.Reason+").")
 		}

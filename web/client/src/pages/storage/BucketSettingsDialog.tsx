@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { toast } from "sonner"
 import { ExternalLink, ShieldAlert } from "lucide-react"
+import { LoadError } from "@/components/load-error"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -57,9 +58,18 @@ type Props = {
   onOpenChange: (open: boolean) => void
 }
 
+const PARTS: Record<string, string> = {
+  versioning: "versioning", quota: "quota", cors: "CORS rules", tags: "tags", grants: "keys with access", policyJson: "policy", website: "website",
+}
+
+function NotRead({ what }: { what: string }) {
+  return <p className="text-sm text-muted-foreground">The {what} of this bucket could not be read, so nothing can be changed here. Press Retry above.</p>
+}
+
 export function BucketSettingsDialog({ pid, resourceId, bucketName, open, onOpenChange }: Props) {
-  const { data: s, isLoading, isError, error } = useBucketSettings(pid, resourceId, open)
-  const { data: keys } = useS3KeyNames(pid, open)
+  const { data: s, isLoading, isError, error, refetch } = useBucketSettings(pid, resourceId, open)
+  const { data: keys, error: keysError } = useS3KeyNames(pid, open)
+  const unread = (part: string) => !!s?.unread?.includes(part)
   const mut = useBucketSettingsMutation(pid, resourceId)
 
   const run = (action: string, data?: Record<string, unknown>, msg?: string) =>
@@ -110,9 +120,16 @@ export function BucketSettingsDialog({ pid, resourceId, bucketName, open, onOpen
         {isLoading ? (
           <Skeleton className="h-72" />
         ) : isError ? (
-          <p className="bg-muted p-4 text-sm text-muted-foreground">{(error as Error).message}</p>
+          <LoadError subject="bucket settings" error={error} retry={refetch} />
         ) : !s ? null : (
           <>
+          {s.unread?.length ? (
+            <LoadError
+              subject="all settings"
+              error={new Error(`the object store did not answer for ${s.unread.map((p) => PARTS[p] ?? p).join(", ")}. The other settings are below.`)}
+              retry={refetch}
+            />
+          ) : null}
           {s.access?.state !== "private" ? (
             <Alert variant={s.access?.state === "public" ? "destructive" : "default"}>
               <ShieldAlert className="size-4" />
@@ -147,6 +164,8 @@ export function BucketSettingsDialog({ pid, resourceId, bucketName, open, onOpen
                   </p>
                 </div>
                 <Switch
+                  aria-label="Versioning"
+                  disabled={unread("versioning")}
                   checked={s.versioning === "Enabled"}
                   onCheckedChange={(v) => run("SET_VERSIONING", { enabled: v }, v ? "Versioning enabled" : "Versioning suspended")}
                 />
@@ -207,7 +226,7 @@ export function BucketSettingsDialog({ pid, resourceId, bucketName, open, onOpen
                     <Label className="text-xs text-muted-foreground">Max size (GiB)</Label>
                     <Input
                       className="w-32"
-                      placeholder={s.quota.enabled && s.quota.maxSizeBytes > 0 ? bytesToGb(s.quota.maxSizeBytes) : "unlimited"}
+                      placeholder={s.quota.enabled && s.quota.maxSizeBytes > 0 ? bytesToGb(s.quota.maxSizeBytes) : unread("quota") ? "not read" : "unlimited"}
                       value={quotaGb}
                       onChange={(e) => setQuotaGb(e.target.value)}
                     />
@@ -217,7 +236,7 @@ export function BucketSettingsDialog({ pid, resourceId, bucketName, open, onOpen
                       <Label className="text-xs text-muted-foreground">Max objects</Label>
                       <Input
                         className="w-32"
-                        placeholder={s.quota.enabled && s.quota.maxObjects > 0 ? String(s.quota.maxObjects) : "unlimited"}
+                        placeholder={s.quota.enabled && s.quota.maxObjects > 0 ? String(s.quota.maxObjects) : unread("quota") ? "not read" : "unlimited"}
                         value={quotaObjects}
                         onChange={(e) => setQuotaObjects(e.target.value)}
                       />
@@ -261,6 +280,7 @@ export function BucketSettingsDialog({ pid, resourceId, bucketName, open, onOpen
 
             {/* --- website --- */}
             <TabsContent value="website" className="grid gap-4 pt-4">
+              {unread("website") ? <NotRead what="website" /> : <>
               {s.website?.enabled ? (
                 <Alert variant="destructive">
                   <ShieldAlert className="size-4" />
@@ -319,6 +339,7 @@ export function BucketSettingsDialog({ pid, resourceId, bucketName, open, onOpen
                   Enable website (makes objects public)
                 </Button>
               )}
+              </>}
             </TabsContent>
 
             {/* --- access: per-key grants --- */}
@@ -362,6 +383,8 @@ export function BucketSettingsDialog({ pid, resourceId, bucketName, open, onOpen
                     ))}
                   </TableBody>
                 </Table>
+              ) : unread("grants") ? (
+                <NotRead what="keys with access" />
               ) : (
                 <p className="text-sm text-muted-foreground">No keys have access to this bucket.</p>
               )}
@@ -371,7 +394,7 @@ export function BucketSettingsDialog({ pid, resourceId, bucketName, open, onOpen
                   <Label className="text-xs text-muted-foreground">Access key</Label>
                   <Select value={grantKey} onValueChange={setGrantKey}>
                     <SelectTrigger className="w-56">
-                      <SelectValue placeholder={ungranted.length ? "Select a key" : "No keys available"} />
+                      <SelectValue placeholder={ungranted.length ? "Select a key" : keysError ? "The keys could not be read" : "No keys available"} />
                     </SelectTrigger>
                     <SelectContent>
                       {ungranted.map((k) => (
@@ -460,6 +483,8 @@ export function BucketSettingsDialog({ pid, resourceId, bucketName, open, onOpen
                 Allow web apps on other origins to call this bucket from the browser. Without a matching rule,
                 cross-origin downloads and uploads are blocked by the browser — direct links still work.
               </p>
+              {/* Adding a rule writes the whole list, so without the list nothing can be added. */}
+              {unread("cors") ? <NotRead what="CORS rules" /> : <>
               {s.cors.length ? (
                 <Table>
                   <TableHeader>
@@ -511,6 +536,7 @@ export function BucketSettingsDialog({ pid, resourceId, bucketName, open, onOpen
                 <p className="text-sm text-muted-foreground">No CORS rules.</p>
               )}
               <CorsAdd onAdd={(rule) => run("SET_CORS", { rules: [...s.cors, rule] }, "CORS rule added")} />
+              </>}
             </TabsContent>
 
             {/* --- raw policy --- */}
@@ -519,6 +545,7 @@ export function BucketSettingsDialog({ pid, resourceId, bucketName, open, onOpen
                 Advanced. ProxCloud-managed statements (website public-read and key grants) are preserved automatically
                 and cannot be edited here.
               </p>
+              {unread("policyJson") ? <NotRead what="policy" /> : <>
               <Textarea
                 rows={12}
                 className="font-mono text-xs"
@@ -551,6 +578,7 @@ export function BucketSettingsDialog({ pid, resourceId, bucketName, open, onOpen
               {policy === null ? (
                 <p className="text-xs text-muted-foreground">Edit the document to enable Save.</p>
               ) : null}
+              </>}
             </TabsContent>
           </Tabs>
           </>

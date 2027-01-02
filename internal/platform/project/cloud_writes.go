@@ -1527,12 +1527,16 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 	switch req.Action {
 	case "LIST_OBJECTS":
 		// Object-storage explore: the bucket's objects/folders.
-		// data.folderName scopes to a sub-path. Empty on error/empty bucket.
-		objs := []map[string]any{}
-		if cc, ok := h.tryTenantClient(r.Context(), proj, svcID); ok {
-			if list, err := cc.ListBucketObjects(r.Context(), externalID, strAny(req.Data["folderName"])); err == nil {
-				objs = list
-			}
+		// data.folderName scopes to a sub-path. A store that does not answer is an error, never an empty bucket.
+		cc, ok := h.tryTenantClient(r.Context(), proj, svcID)
+		if !ok {
+			httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "cloud client not ready")
+			return
+		}
+		objs, err := cc.ListBucketObjects(r.Context(), externalID, strAny(req.Data["folderName"]))
+		if err != nil {
+			h.failBucketFeature(w, err)
+			return
 		}
 		httpx.OK(w, map[string]any{"result": objs})
 		return
@@ -1548,11 +1552,15 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 		return
 	case "LIST_APIS":
 		// Object-storage: the bucket's S3 access URLs (s3Apis).
-		s3Apis := []string{}
-		if cc, ok := h.tryTenantClient(r.Context(), proj, svcID); ok {
-			if s3, err := cc.BucketAPIs(r.Context(), externalID); err == nil {
-				s3Apis = s3
-			}
+		cc, ok := h.tryTenantClient(r.Context(), proj, svcID)
+		if !ok {
+			httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "cloud client not ready")
+			return
+		}
+		s3Apis, err := cc.BucketAPIs(r.Context(), externalID)
+		if err != nil {
+			h.failBucketFeature(w, err)
+			return
 		}
 		httpx.OK(w, map[string]any{"result": map[string]any{"s3Apis": s3Apis}})
 		return

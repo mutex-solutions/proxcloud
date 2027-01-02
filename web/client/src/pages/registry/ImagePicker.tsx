@@ -2,11 +2,11 @@
 // the image field as the reference a pull uses.
 import { useId, useState } from "react"
 
+import { LoadError } from "@/components/load-error"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import type { Registry } from "@/lib/types"
-import { LoadError } from "./RegistryTokens"
 import { ownImage, useRepositories, useTags, type RegistryTarget } from "./useRegistry"
 
 export function ImagePicker({ pid, target, registry, image, onPick }: { pid: string; target: RegistryTarget; registry: Registry; image: string; onPick: (image: string) => void }) {

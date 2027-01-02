@@ -2,6 +2,7 @@ import { useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { CheckCircle2, Landmark } from "lucide-react"
+import { LoadError } from "@/components/load-error"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -173,7 +174,8 @@ export function BankTransferPanel({
 
 // Shown before a card pays a bill that a bank transfer is registered for: both would be taken.
 export function WaitingTransferWarning({ bp, billId }: { bp: string; billId?: string }) {
-  const { data } = useBankTransfers(bp)
+  const { data, error, refetch } = useBankTransfers(bp)
+  if (billId && error && !data) return <LoadError subject="bank transfers" error={error} retry={refetch} />
   if (!billId || !waitingTransfers(data, billId).length) return null
   return (
     <p role="alert" className="border bg-muted/40 p-3 text-sm">
@@ -191,7 +193,8 @@ export function PendingBankTransfers({
 }: {
   bp: string; billId?: string; savingsContractIds?: string[]; gateways?: Gateway[]; currency?: string; exclude?: string; className?: string
 }) {
-  const { data } = useBankTransfers(bp)
+  const { data, error, refetch } = useBankTransfers(bp)
+  if (error && !data) return <LoadError subject="bank transfers" error={error} retry={refetch} />
   const pending = waitingTransfers(data, billId).filter(
     (t) => t.id !== exclude && (!savingsContractIds || savingsContractIds.includes(t.savingsContractId ?? "")),
   )

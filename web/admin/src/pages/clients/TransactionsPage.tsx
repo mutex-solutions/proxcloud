@@ -9,6 +9,7 @@ import { DataTable } from "@/components/data-table"
 import { sortableHeader, sortableRightHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { StatusBadge } from "@/components/status-badge"
+import { LoadError } from "@/components/load-error"
 import { Button } from "@/components/ui/button"
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
@@ -303,7 +304,9 @@ export default function TransactionsPage() {
           </TabsContent>
 
           <TabsContent value="collects" className="mt-4">
-            {!collects.isLoading && collectTotal === 0 ? (
+            {collects.error && !collects.data ? (
+              <LoadError subject="collect transactions" error={collects.error} retry={collects.refetch} />
+            ) : !collects.isLoading && collectTotal === 0 ? (
               <EmptyState
                 icon={CreditCard}
                 title="No collect transactions"

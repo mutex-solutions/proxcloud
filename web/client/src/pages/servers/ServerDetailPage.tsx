@@ -18,6 +18,7 @@ import {
 import { CopyButton, DetailItem, DetailList } from "@/components/detail-list"
 import { FirewallNotEnforcingBanner } from "@/components/firewall-banner"
 import { PageHeader } from "@/components/layout/PageHeader"
+import { LoadError } from "@/components/load-error"
 import { StatusBadge } from "@/components/status-badge"
 import {
   Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator,
@@ -1103,7 +1104,7 @@ function NetworkTab({
       <div className="flex flex-wrap items-center gap-2">
         <Select value={attachId} onValueChange={setAttachId}>
           <SelectTrigger className="w-72">
-            <SelectValue placeholder={freePorts.length ? "Select an unattached port" : "No unattached ports"} />
+            <SelectValue placeholder={freePorts.length ? "Select an unattached port" : allPorts.error ? "The ports could not be read" : "No unattached ports"} />
           </SelectTrigger>
           <SelectContent>
             {freePorts.map((p) => (
@@ -1124,6 +1125,8 @@ function NetworkTab({
 
       {ports.isLoading ? (
         <Skeleton className="h-40" />
+      ) : ports.error && !ports.data ? (
+        <LoadError subject="ports" error={ports.error} retry={ports.refetch} />
       ) : !ports.data?.length ? (
         <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">
           No ports attached to this server.
@@ -1309,6 +1312,8 @@ function SecurityTab({
 
       {attached.isLoading ? (
         <Skeleton className="h-40" />
+      ) : attached.error && !attached.data ? (
+        <LoadError subject="security groups" error={attached.error} retry={attached.refetch} />
       ) : !attached.data?.length ? (
         <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">
           {attached.data
@@ -1393,7 +1398,7 @@ function VolumesTab({ pid, server, scope, fixed }: { pid: string; server: CloudR
       {!fixed && <div className="flex flex-wrap items-center gap-2">
         <Select value={attachId} onValueChange={setAttachId}>
           <SelectTrigger className="w-72">
-            <SelectValue placeholder={freeVols.length ? "Select an unattached volume" : "No unattached volumes"} />
+            <SelectValue placeholder={freeVols.length ? "Select an unattached volume" : volumes.error ? "The volumes could not be read" : "No unattached volumes"} />
           </SelectTrigger>
           <SelectContent>
             {freeVols.map((v) => (
@@ -1415,6 +1420,8 @@ function VolumesTab({ pid, server, scope, fixed }: { pid: string; server: CloudR
 
       {volumes.isLoading ? (
         <Skeleton className="h-40" />
+      ) : volumes.error && !volumes.data ? (
+        <LoadError subject="volumes" error={volumes.error} retry={volumes.refetch} />
       ) : !attachedVols.length ? (
         <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">
           No volumes attached to this server.
@@ -1472,6 +1479,7 @@ function EventsTab({ pid, resourceId, scope }: { pid: string; resourceId: string
   })
 
   if (events.isLoading) return <Skeleton className="h-40" />
+  if (events.error && !events.data) return <LoadError subject="events" error={events.error} retry={events.refetch} />
   if (!events.data?.length) {
     return (
       <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">
@@ -1848,6 +1856,8 @@ function DiskSnapshotsTab({ pid, resourceId, scope, canRestore }: { pid: string;
       </div>
       {snaps.isLoading ? (
         <Skeleton className="h-40" />
+      ) : snaps.error && !snaps.data ? (
+        <LoadError subject="snapshots" error={snaps.error} retry={snaps.refetch} />
       ) : !rows.length ? (
         <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">
           No snapshots of this server yet.
@@ -1989,6 +1999,8 @@ function SnapshotsTab({
 
       {snaps.isLoading ? (
         <Skeleton className="h-40" />
+      ) : snaps.error && !snaps.data ? (
+        <LoadError subject="images" error={snaps.error} retry={snaps.refetch} />
       ) : !rows.length ? (
         <p className="border border-dashed p-6 text-center text-sm text-muted-foreground">
           No images made from this server yet.

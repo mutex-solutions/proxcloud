@@ -3,6 +3,7 @@ package project
 // cloud_protect_pve.go = the "Protected" server add-on on a Proxmox provider. See pve/protect.go.
 
 import (
+	"log/slog"
 	"net/http"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -47,9 +48,11 @@ func (h *Handler) pveProtectionAction(w http.ResponseWriter, r *http.Request, u 
 		h.fail(w, serverLookupErr(verr))
 		return true
 	}
-	out := map[string]any{"available": false}
+	out := map[string]any{"available": false, "reason": "The cluster could not be asked whether a server can be protected. Try again."}
 	if ready, reason, err := ps.ProtectionReady(ctx); err == nil {
 		out["available"], out["reason"] = ready, reason
+	} else {
+		slog.Warn("pve protection: read whether it is ready", "service", es.ID, "err", err)
 	}
 	state, err := ps.ReconcileProtection(ctx, *vm)
 	if err != nil {

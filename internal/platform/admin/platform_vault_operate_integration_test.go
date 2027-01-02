@@ -14,8 +14,10 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
@@ -100,6 +102,32 @@ func TestVaultRoutesBeforeCustody(t *testing.T) {
 	}
 	if w := tuDo(r, "GET", "/platform/installations/pi-99999999/vault", "", &httpx.RequestContext{Sub: "op", Issuer: "operator", Azp: "console"}); w.Code != http.StatusNotFound {
 		t.Error("unknown installation", w.Code)
+	}
+
+	// A Check that cannot read where Vault stands says so, in place of leaving Vault out.
+	h.esSvc = externalservice.NewService(externalservice.NewRepo(db), textcrypt.New(""))
+	h.pveFor = func(*externalservice.ExternalService) (*pve.Service, error) {
+		return pve.NewService(pve.Config{APIURL: "http://127.0.0.1:1", TokenID: "t", Secret: "s"}, "loc", "pc-")
+	}
+	const unread = "Managed Vault: its state could not be read."
+	check := func() string {
+		w := tuDo(r, "POST", "/platform/installations/"+id+"/preflight", "", &httpx.RequestContext{Sub: "op", Issuer: "operator", Azp: "console"})
+		if w.Code != http.StatusOK {
+			t.Error("check", w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	if body := check(); strings.Contains(body, unread) {
+		t.Error(body)
+	}
+	if _, err := db.Pool.Exec(ctx, `ALTER TABLE "platformVaultJobs" RENAME TO unread; CREATE VIEW "platformVaultJobs" AS SELECT * FROM unread OFFSET 1/(pg_backend_pid()*0)`); err != nil {
+		t.Fatal(err)
+	}
+	if body := check(); !strings.Contains(body, unread) {
+		t.Error("the check leaves out a Vault whose state could not be read:", body)
+	}
+	if _, err := db.Pool.Exec(ctx, `DROP VIEW "platformVaultJobs"; ALTER TABLE unread RENAME TO "platformVaultJobs"`); err != nil {
+		t.Fatal(err)
 	}
 
 	// The caller goes away while the registration is checked: the failure row is written all the same.

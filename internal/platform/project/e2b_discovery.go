@@ -24,7 +24,8 @@ func (h *Handler) e2bDocs() string {
 }
 
 func (h *Handler) unknownTemplate(ctx context.Context, c *e2bCaller, ref string) string {
-	catalog := readyTemplateCatalog(c.proj.ID, c.ss.Config(), h.projectTemplates(ctx, c.templates()))
+	ts, _ := h.projectTemplates(ctx, c.templates()) // only a hint: without them it names the built-in ones
+	catalog := readyTemplateCatalog(c.proj.ID, c.ss.Config(), ts)
 	return fmt.Sprintf("unknown template %.128q (available: %s); use name[:tag] or template ID; GET /templates for this project's catalog; see %s", ref, catalog, h.e2bDocs())
 }
 

@@ -582,7 +582,9 @@ func (h *Handler) readSetupSnapshot(ctx context.Context, serviceID string, live 
 			return s, err
 		}
 		if s.Provider != nil {
-			s.Unpriced = h.unpricedFlavorsOf(ctx, s.Provider)
+			if s.Unpriced, err = h.unpricedFlavorsOf(ctx, s.Provider); err != nil {
+				return s, err
+			}
 		}
 	}
 	if _, s.Regions, err = h.repo.currentRegions(ctx); err != nil {

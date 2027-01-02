@@ -5,6 +5,7 @@ import { toast } from "sonner"
 import { ChevronRight, Plus, Trash2, TriangleAlert } from "lucide-react"
 
 import { LoadMore } from "@/components/load-more"
+import { LoadError } from "@/components/load-error"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -15,7 +16,6 @@ import type {
   RegistryLifecycleDocument, RegistryLifecyclePolicy, RegistryLifecyclePreview, RegistryLifecycleRule,
   RegistryLifecycleRun, RegistryLifecycleRunDetails, RegistryLifecycleRunLine, RegistryLifecycleSettings,
 } from "@/lib/types"
-import { LoadError } from "./RegistryTokens"
 import { useLifecycle, useManageRegistry, type RegistryTarget } from "./useRegistry"
 
 // Said beside the policies: the page cannot know what a cluster still runs from its own node.

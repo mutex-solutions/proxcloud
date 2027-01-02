@@ -2,11 +2,11 @@ import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 
+import { LoadError } from "@/components/load-error"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { apiFetch } from "@/lib/api"
 import { fmtDateTime } from "@/lib/format"
-import { LoadError } from "./RegistryTokens"
 import { useManageRegistry, type RegistryTarget } from "./useRegistry"
 
 type Mirror = {

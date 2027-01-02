@@ -6,6 +6,7 @@ import { Link } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { PageHeader } from "@/components/layout/PageHeader"
+import { LoadError } from "@/components/load-error"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -279,14 +280,17 @@ export default function TemplateUpdatesPage() {
             <VMTab rows={disc.data?.vm} loading={disc.isLoading} canManage={canManage} enabled={!!status.data?.vmUpdatesEnabled} onUpdate={setTarget} onPublishAll={setPublishAll} />
           </TabsContent>
           <TabsContent value="imported">
-            <ImportedTab data={templates.data} loading={templates.isLoading} canManage={canManage} catalog={catalog.data} onAction={(kind, t) => setAction({ kind, t })} />
+            {templates.error && !templates.data ? <LoadError subject="imported templates" error={templates.error} retry={templates.refetch} /> :
+            <ImportedTab data={templates.data} loading={templates.isLoading} canManage={canManage} catalog={catalog.data} onAction={(kind, t) => setAction({ kind, t })} />}
           </TabsContent>
           <TabsContent value="sandbox">
+            {sbx.error && !sbx.data && <LoadError subject="what the sandbox locations run" error={sbx.error} retry={sbx.refetch} />}
             <SandboxTab rows={disc.data?.sandbox} loading={disc.isLoading} state={sbx.data} enabled={sbxEnabled} canManage={canManage}
               onUpdate={(row, serviceId) => setSbxTarget({ row, serviceId })} onRollback={setSbxRollback} />
           </TabsContent>
           <TabsContent value="history">
-            <HistoryTab data={history.data} loading={history.isLoading} />
+            {history.error && !history.data ? <LoadError subject="jobs" error={history.error} retry={history.refetch} /> :
+            <HistoryTab data={history.data} loading={history.isLoading} />}
             <SmokeHistory smokes={templates.data?.smokes} />
           </TabsContent>
           {disc.data && (

@@ -709,7 +709,12 @@ func (h *Handler) e2bList(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []any{}
 	// A pausing sandbox still runs but lists once, as paused.
-	paused := slices.DeleteFunc(h.projectPaused(r.Context(), c.proj.ID), func(p pausedSandbox) bool { return cmp.Or(p.ServiceID, c.es.ID) != c.es.ID })
+	all, err := h.projectPaused(r.Context(), c.proj.ID)
+	if err != nil {
+		e2bFail(w, err)
+		return
+	}
+	paused := slices.DeleteFunc(all, func(p pausedSandbox) bool { return cmp.Or(p.ServiceID, c.es.ID) != c.es.ID })
 	isPaused := make(map[string]bool, len(paused))
 	for _, p := range paused {
 		isPaused[p.ID] = true
@@ -1128,8 +1133,13 @@ func e2bTime(known ...*time.Time) string {
 func (h *Handler) e2bTemplates(w http.ResponseWriter, r *http.Request) {
 	c := e2bFrom(r)
 	cfg := c.ss.Config()
+	ts, err := h.projectTemplates(r.Context(), c.templates())
+	if err != nil {
+		e2bFail(w, err)
+		return
+	}
 	out := []any{}
-	for _, t := range h.projectTemplates(r.Context(), c.templates()) {
+	for _, t := range ts {
 		out = append(out, t.e2bView())
 	}
 	for _, name := range cfg.TemplateNames() {

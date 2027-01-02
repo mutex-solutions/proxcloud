@@ -18,6 +18,7 @@ import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable } from "@/components/data-table"
 import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
+import { LoadError } from "@/components/load-error"
 import { StatusBadge } from "@/components/status-badge"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -586,7 +587,8 @@ function useNodeFlavors(pid: string, kamajiServiceId: string | undefined, comput
       })
       .filter((o) => !!o.id)
   }, [services.data, flavors.data, projectQuota.data, gpuCapacity.data, kamajiServiceId, editing])
-  return { options, computeScope, canMakeNetwork: compute?.resourceTypes?.includes("NETWORK") }
+  const unread = flavors.error && !flavors.data ? <LoadError subject="flavors" error={flavors.error} retry={flavors.refetch} /> : undefined
+  return { options, unread, computeScope, canMakeNetwork: compute?.resourceTypes?.includes("NETWORK") }
 }
 
 export default function KubernetesPage() {
@@ -611,7 +613,7 @@ export default function KubernetesPage() {
   const createScope: CloudScope | undefined =
     createLoc?.serviceId && createLoc?.region ? { serviceId: createLoc.serviceId, region: createLoc.region } : undefined
   const createVersions = useMemo(() => versionsFor(createLoc?.serviceId), [versionsFor, createLoc?.serviceId])
-  const { options: createFlavorOptions, computeScope, canMakeNetwork } = useNodeFlavors(pid, createLoc?.serviceId, createLoc?.computeServiceId)
+  const { options: createFlavorOptions, unread: createFlavorsUnread, computeScope, canMakeNetwork } = useNodeFlavors(pid, createLoc?.serviceId, createLoc?.computeServiceId)
 
   // Detached services' networks appear on every list, but cannot host this cluster's workers.
   const selection = useContext(LocationContext)
@@ -796,9 +798,11 @@ export default function KubernetesPage() {
           platformAccess={services.data?.find((s) => s.id === createLoc?.serviceId)?.platform_access}
           variantsForVersion={(v) => variantsFor(createLoc?.serviceId, v)}
           flavors={createFlavorOptions}
+          flavorsUnread={createFlavorsUnread}
          
           networks={networkOptions}
           networksLoading={networksQ.isLoading}
+          networksUnread={networksQ.error && !networksQ.data ? <LoadError subject="networks" error={networksQ.error} retry={networksQ.refetch} /> : undefined}
           onCreateNetwork={createScope && (!selection || (computeScope && canMakeNetwork)) ? createNetwork : undefined}
           locations={kLocs}
           workersHere={!!createLoc?.location && createLoc.computeServiceId === createLoc.location}
@@ -884,7 +888,7 @@ export function KubernetesClusterDetailPage() {
   const computeId = workers.find((r) => r.serviceId)?.serviceId ?? provider?.computeServiceId
   const workersHere = servers.isSuccess && !!resource?.serviceId && !!provider?.location &&
     (!selection || workers.length > 0) && computeId === provider.location && workers.every((r) => r.serviceId === computeId)
-  const { options: flavors, computeScope } = useNodeFlavors(pid, kamajiServiceId, locating ? undefined : computeId, true)
+  const { options: flavors, unread: flavorsUnread, computeScope } = useNodeFlavors(pid, kamajiServiceId, locating ? undefined : computeId, true)
   const [deleteOpen, setDeleteOpen] = useState(false)
 
   const del = useMutation({
@@ -955,6 +959,7 @@ export function KubernetesClusterDetailPage() {
           haOffer={haFor(rowServiceId(resource))}
           platformAccess={services.data?.find((s) => s.id === rowServiceId(resource))?.platform_access}
           flavors={flavors}
+          flavorsUnread={flavorsUnread}
          
           onDeleted={() => setDeleteOpen(true)}
           onPatch={(patch) => patchCluster(resource.id, patch)}
@@ -1126,7 +1131,7 @@ function ClusterLoadBalancer({ pid, computeScope, mode, gatewayFabric, view, rel
 
 // ── create/edit form ─────────────────────────────────────────────────────────
 function ClusterFormDialog({
-  title, submitLabel, versions, platformVersion, blockVolumes, haOffer, platformAccess, variantsForVersion, flavors, networks, networksLoading, onCreateNetwork, locations, workersHere, locKey, onLocKey, onClose, onSubmit,
+  title, submitLabel, versions, platformVersion, blockVolumes, haOffer, platformAccess, variantsForVersion, flavors, flavorsUnread, networks, networksLoading, networksUnread, onCreateNetwork, locations, workersHere, locKey, onLocKey, onClose, onSubmit,
 }: {
   workersHere: boolean
   title: string
@@ -1138,8 +1143,10 @@ function ClusterFormDialog({
   platformAccess?: ProjectService["platform_access"]
   variantsForVersion: (version: string) => string[]
   flavors: FlavorOption[]
+  flavorsUnread?: ReactNode // instead of "none", when they could not be read
   networks: NetworkOption[]
   networksLoading?: boolean
+  networksUnread?: ReactNode
   onCreateNetwork?: (name: string) => Promise<void>
   locations: Location[]
   locKey: string
@@ -1311,7 +1318,7 @@ function ClusterFormDialog({
             <Switch checked={ha} onCheckedChange={setHa} disabled={haOffer?.available === false} aria-label="High availability" />
           </div>
 
-          <NodeGroupsEditor groups={groups} setGroups={setGroups} flavors={flavors} variants={variants} />
+          <NodeGroupsEditor groups={groups} setGroups={setGroups} flavors={flavors} flavorsUnread={flavorsUnread} variants={variants} />
 
           <div className="grid gap-3 border p-3">
             <div>
@@ -1357,7 +1364,8 @@ function ClusterFormDialog({
               Worker nodes run on this network and reserve 24 of its addresses. It needs a way to the internet, and it must
               not hand out addresses by DHCP: the create is refused when it does.
             </p>
-            {!networksLoading && networks.length === 0 && onCreateNetwork ? (
+            {networksUnread}
+            {!networksLoading && !networksUnread && networks.length === 0 && onCreateNetwork ? (
               <div className="flex flex-wrap items-center gap-3 text-sm">
                 <span>This project has no network yet.</span>
                 <Button type="button" variant="outline" size="sm" disabled={makingNetwork} onClick={() => void makeNetwork()}>
@@ -1458,7 +1466,7 @@ function OidcFields({
 }
 
 function NodeGroupsEditor({
-  groups, setGroups: updateGroups, flavors, variants, live = [], pluginOff = false,
+  groups, setGroups: updateGroups, flavors, flavorsUnread, variants, live = [], pluginOff = false,
 }: {
   groups: NodeGroupRow[]
   // The cluster's NVIDIA device plugin is turned off.
@@ -1467,6 +1475,7 @@ function NodeGroupsEditor({
   live?: NodeGroupRow[]
   setGroups: (g: NodeGroupRow[]) => void
   flavors: FlavorOption[]
+  flavorsUnread?: ReactNode
   // Image-variant names offered for the cluster's version ("" = default is always offered).
   variants: string[]
 }) {
@@ -1499,6 +1508,7 @@ function NodeGroupsEditor({
           <Plus className="size-4" /> Add group
         </Button>
       </div>
+      {flavorsUnread}
       {groups.map((g, i) => (
         <div key={i} className="grid gap-3 border p-3">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1511,7 +1521,7 @@ function NodeGroupsEditor({
               <Label>Flavor</Label>
               <Select value={g.flavorId} onValueChange={(v) => set(i, { flavorId: v, gpu: flavors.find((o) => o.id === v)?.gpu })} disabled={keepsGpus(g)}>
                 <SelectTrigger className="w-full min-w-0">
-                  <SelectValue placeholder={flavors.length ? "Pick a flavor" : "No flavors available"} />
+                  <SelectValue placeholder={flavors.length || flavorsUnread ? "Pick a flavor" : "No flavors available"} />
                 </SelectTrigger>
                 <SelectContent>
                   {/* An existing group's flavor that is no longer offered (allowlist change,
@@ -1621,7 +1631,7 @@ const API_CIDRS_HELP =
 
 // ── cluster detail body (the manage surface, rendered by the detail page) ────
 function ClusterDetail({
-  pid, scope, computeScope, workers, workersHere, locationLabel, resource, versions, variantsForVersion, platformVersion, blockVolumes, haOffer, platformAccess, flavors, onDeleted, onPatch,
+  pid, scope, computeScope, workers, workersHere, locationLabel, resource, versions, variantsForVersion, platformVersion, blockVolumes, haOffer, platformAccess, flavors, flavorsUnread, onDeleted, onPatch,
 }: {
   // The maintenance addresses that a save of the API's source ranges adds.
   platformAccess?: ProjectService["platform_access"]
@@ -1639,6 +1649,7 @@ function ClusterDetail({
   blockVolumes?: BlockVolumes
   haOffer?: HAOffer
   flavors: FlavorOption[]
+  flavorsUnread?: ReactNode
   onDeleted: () => void
   // Optimistically applies a partial data.cluster patch to the cached row (and this sheet's
   // resource prop) — MUST be called after every successful mutating action, or the next
@@ -2480,6 +2491,7 @@ function ClusterDetail({
           <EditNodeGroupsDialog
             cluster={c}
             flavors={flavors}
+            flavorsUnread={flavorsUnread}
             variants={variantsForVersion(current)}
             pluginOff={addonStates?.nvidiaDevicePlugin === false}
             onClose={() => setEditOpen(false)}
@@ -2716,11 +2728,12 @@ function OidcEditDialog({
 }
 
 function EditNodeGroupsDialog({
-  cluster, flavors, variants, pluginOff, onClose, onSubmit,
+  cluster, flavors, flavorsUnread, variants, pluginOff, onClose, onSubmit,
 }: {
   cluster: Cluster
   pluginOff: boolean
   flavors: FlavorOption[]
+  flavorsUnread?: ReactNode
   variants: string[]
   onClose: () => void
   onSubmit: (rows: NodeGroupRow[], expected: { nodeGroups: Cluster[] }) => Promise<void>
@@ -2763,7 +2776,7 @@ function EditNodeGroupsDialog({
             remaining groups.
           </DialogDescription>
         </DialogHeader>
-        <NodeGroupsEditor groups={groups} setGroups={setGroups} flavors={flavors} variants={variants} live={initial} pluginOff={pluginOff} />
+        <NodeGroupsEditor groups={groups} setGroups={setGroups} flavors={flavors} flavorsUnread={flavorsUnread} variants={variants} live={initial} pluginOff={pluginOff} />
         {emptied.map((g) => (
           <p key={g.name} role="alert" className="border border-warning/50 bg-warning/5 p-3 text-sm">
             {hostsText(g)}

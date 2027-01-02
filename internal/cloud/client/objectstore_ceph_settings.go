@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -99,6 +100,18 @@ type BucketSettings struct {
 	Caps          ObjectCaps          `json:"caps"`
 	IndexType     string              `json:"indexType,omitempty"`     // read-only
 	PlacementRule string              `json:"placementRule,omitempty"` // read-only
+	// Unread names the parts (by their JSON key) that could not be read: what stands there is not what the bucket has.
+	Unread []string `json:"unread,omitempty"`
+}
+
+// read notes the part whose read ended with err, and reports whether the part has a value. One of the codes says that the
+// bucket has no such configuration, or that the store has no such feature.
+func (s *BucketSettings) read(part string, err error, absent ...string) bool {
+	if err != nil && !notFound(err, append(absent, "NotImplemented", "MethodNotAllowed")...) {
+		slog.Warn("bucket settings: a part could not be read", "part", part, "err", err)
+		s.Unread = append(s.Unread, part)
+	}
+	return err == nil
 }
 
 // notFound reports whether an S3 error means "this configuration was never set" (not a real failure).
@@ -486,11 +499,11 @@ func (b *cephBackend) GetBucketSettings(ctx context.Context, bucket string) (*Bu
 		return nil, err
 	}
 	s.Caps = b.Caps()
-	if site, err := b.GetBucketWebsite(ctx, bucket); err == nil {
+	if site, err := b.GetBucketWebsite(ctx, bucket); s.read("website", err) {
 		s.Website = site
 	}
 	// Quota + the read-only placement fields come from Admin Ops (admin keys).
-	if st, err := b.adminBucketInfo(ctx, bucket); err == nil {
+	if st, err := b.adminBucketInfo(ctx, bucket); s.read("quota", err) {
 		s.Quota = BucketQuota{Enabled: st.BucketQuota.Enabled, MaxSize: st.BucketQuota.MaxSize, MaxObjects: st.BucketQuota.MaxObjects}
 		s.IndexType, s.PlacementRule = st.IndexType, st.PlacementRule
 	}
@@ -539,7 +552,7 @@ func (b *cephBackend) s3Settings(ctx context.Context, bucket string) (*BucketSet
 	}
 	s := &BucketSettings{Versioning: VersioningDisabled, Lifecycle: []LifecycleRule{}, CORS: []CORSRule{}, Tags: map[string]string{}, Grants: []BucketGrant{}}
 
-	if v, err := b.s3.GetBucketVersioning(ctx, &s3.GetBucketVersioningInput{Bucket: &bucket}); err == nil && v.Status != "" {
+	if v, err := b.s3.GetBucketVersioning(ctx, &s3.GetBucketVersioningInput{Bucket: &bucket}); s.read("versioning", err) && v.Status != "" {
 		s.Versioning = string(v.Status)
 	}
 	if lock, err := b.objectLock(ctx, bucket); err == nil {
@@ -555,7 +568,7 @@ func (b *cephBackend) s3Settings(ctx context.Context, bucket string) (*BucketSet
 		lr, _ := lifecycleView(r)
 		s.Lifecycle = append(s.Lifecycle, lr)
 	}
-	if cs, err := b.s3.GetBucketCors(ctx, &s3.GetBucketCorsInput{Bucket: &bucket}); err == nil {
+	if cs, err := b.s3.GetBucketCors(ctx, &s3.GetBucketCorsInput{Bucket: &bucket}); s.read("cors", err, "NoSuchCORSConfiguration") {
 		for _, r := range cs.CORSRules {
 			s.CORS = append(s.CORS, CORSRule{
 				AllowedMethods: r.AllowedMethods, AllowedOrigins: r.AllowedOrigins,
@@ -564,15 +577,15 @@ func (b *cephBackend) s3Settings(ctx context.Context, bucket string) (*BucketSet
 			})
 		}
 	}
-	if tg, err := b.s3.GetBucketTagging(ctx, &s3.GetBucketTaggingInput{Bucket: &bucket}); err == nil {
+	if tg, err := b.s3.GetBucketTagging(ctx, &s3.GetBucketTaggingInput{Bucket: &bucket}); s.read("tags", err, "NoSuchTagSet") {
 		for _, t := range tg.TagSet {
 			s.Tags[awsv2.ToString(t.Key)] = awsv2.ToString(t.Value)
 		}
 	}
-	if grants, err := b.ListBucketGrants(ctx, bucket); err == nil {
+	if grants, err := b.ListBucketGrants(ctx, bucket); s.read("grants", err) {
 		s.Grants = grants
 	}
-	if pol, err := b.GetBucketPolicyJSON(ctx, bucket); err == nil {
+	if pol, err := b.GetBucketPolicyJSON(ctx, bucket); s.read("policyJson", err) {
 		s.PolicyJSON = pol
 	}
 	if access, err := b.BucketAccess(ctx, bucket); err == nil {

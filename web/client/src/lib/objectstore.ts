@@ -80,6 +80,8 @@ export type BucketSettings = {
   caps?: { backend: string; website: boolean; quotaObjects: boolean }
   indexType?: string
   placementRule?: string
+  /** The parts (by their key here) whose read failed: what stands there is not what the bucket has. */
+  unread?: string[]
 }
 
 /** Cloud action against ONE bucket. The server resolves the backend from the resource itself. */

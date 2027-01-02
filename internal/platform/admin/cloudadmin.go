@@ -106,8 +106,10 @@ func (h *Handler) loadServiceOr(w http.ResponseWriter, r *http.Request, id strin
 		return nil, false
 	}
 	es, err := h.esSvc.Get(r.Context(), id)
-	if err != nil || es == nil {
-		httpx.WriteError(w, serviceNotFoundErr(id))
+	if errors.Is(err, externalservice.ErrNotFound) {
+		err = serviceNotFoundErr(id)
+	}
+	if httpx.WriteError(w, err) {
 		return nil, false
 	}
 	return es, true
@@ -248,7 +250,10 @@ func (h *Handler) imagesAll(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []ImagesByLocationDto{}
 	if h.esSvc != nil {
-		services, _ := h.esSvc.ListByType(r.Context(), externalservice.TypeCloud)
+		services, err := h.esSvc.ListByType(r.Context(), externalservice.TypeCloud)
+		if httpx.WriteError(w, err) {
+			return
+		}
 		for i := range services {
 			es := &services[i]
 			if es.IsDisabled() || !es.IsProxmox() {
@@ -278,10 +283,12 @@ func (h *Handler) osFlavorsByService(w http.ResponseWriter, r *http.Request) {
 	out := []map[string]any{}
 	if h.pveFlavors != nil && es.IsProxmox() {
 		region := es.PVERegion()
-		if fls, err := h.pveFlavors.List(r.Context(), false); err == nil {
-			for i := range fls {
-				out = append(out, fls[i].LiveShape(es.ID, region))
-			}
+		fls, err := h.pveFlavors.List(r.Context(), false)
+		if httpx.WriteError(w, err) {
+			return
+		}
+		for i := range fls {
+			out = append(out, fls[i].LiveShape(es.ID, region))
 		}
 	}
 	httpx.List(w, r, out)
@@ -295,22 +302,24 @@ func (h *Handler) flavorsAll(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []map[string]any{}
 	if h.pveFlavors != nil {
-		if fls, err := h.pveFlavors.List(r.Context(), false); err == nil {
-			for i := range fls {
-				name := fls[i].Name
-				if name == "" {
-					name = fls[i].Slug
-				}
-				row := map[string]any{
-					"id": fls[i].Slug, "name": name, "vcpus": fls[i].VCPUs,
-					"ram": fls[i].RAMMb, "disk": fls[i].DiskGb,
-					"extraSpecs": fls[i].ExtraSpecs(),
-				}
-				if speed := fls[i].NetworkMbps; speed != nil && *speed > 0 {
-					row["networkMbps"] = *speed
-				}
-				out = append(out, row)
+		fls, err := h.pveFlavors.List(r.Context(), false)
+		if httpx.WriteError(w, err) {
+			return
+		}
+		for i := range fls {
+			name := fls[i].Name
+			if name == "" {
+				name = fls[i].Slug
 			}
+			row := map[string]any{
+				"id": fls[i].Slug, "name": name, "vcpus": fls[i].VCPUs,
+				"ram": fls[i].RAMMb, "disk": fls[i].DiskGb,
+				"extraSpecs": fls[i].ExtraSpecs(),
+			}
+			if speed := fls[i].NetworkMbps; speed != nil && *speed > 0 {
+				row["networkMbps"] = *speed
+			}
+			out = append(out, row)
 		}
 	}
 	httpx.List(w, r, out)
@@ -327,9 +336,11 @@ func (h *Handler) gpuInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []GPURegionCapacity{}
 	if es.IsProxmox() && h.pveFor != nil {
-		if ps, err := h.pveFor(es); err == nil {
-			out = append(out, h.gpuRegion(r.Context(), ps, es))
+		ps, err := h.pveFor(es)
+		if httpx.WriteError(w, err) {
+			return
 		}
+		out = append(out, h.gpuRegion(r.Context(), ps, es))
 	}
 	httpx.List(w, r, out)
 }
@@ -440,7 +451,10 @@ func (h *Handler) serviceRegionsList(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []Location{}
 	if h.esSvc != nil {
-		services, _ := h.esSvc.List(r.Context())
+		services, err := h.esSvc.List(r.Context())
+		if httpx.WriteError(w, err) {
+			return
+		}
 		for i := range services {
 			es := &services[i]
 			for _, region := range es.RegionNames() {

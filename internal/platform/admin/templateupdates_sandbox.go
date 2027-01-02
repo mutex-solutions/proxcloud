@@ -222,7 +222,10 @@ func (h *Handler) templateUpdatesSandboxState(w http.ResponseWriter, r *http.Req
 	}
 	states := []SandboxImageState{}
 	if h.esSvc != nil {
-		services, _ := h.esSvc.ListByType(ctx, externalservice.TypeCloud)
+		services, err := h.esSvc.ListByType(ctx, externalservice.TypeCloud)
+		if httpx.WriteError(w, err) {
+			return
+		}
 		for i := range services {
 			es := &services[i]
 			if !es.IsSandbox() || es.IsDisabled() {

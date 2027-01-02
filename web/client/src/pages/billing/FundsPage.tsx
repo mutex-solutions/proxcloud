@@ -3,6 +3,7 @@ import { Link } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { BadgePercent } from "lucide-react"
+import { LoadError } from "@/components/load-error"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -87,14 +88,16 @@ function DepositCard({
   const [methodChoice, setMethodChoice] = useState<"card" | "bank">("card")
   const [bankResult, setBankResult] = useState<DepositResponse | null>(null)
 
-  const { data: gateways } = useQuery({
+  const gatewaysRead = useQuery({
     queryKey: ["payment-gateways", bp],
     queryFn: () => apiFetch<Gateway[]>(`/payment/${bp}/gateway`),
   })
-  const { data: cards, isLoading: cardsLoading } = useQuery({
+  const gateways = gatewaysRead.data
+  const cardsRead = useQuery({
     queryKey: ["cards", bp],
     queryFn: () => apiFetch<CreditCard[]>(`/card/${bp}`),
   })
+  const { data: cards, isLoading: cardsLoading } = cardsRead
 
   // Preselect the profile's default card so the primary flow is one click —
   // never auto-pick a non-default card for a charge.
@@ -150,6 +153,9 @@ function DepositCard({
         <CardDescription>Deposits become account credit and settle future bills.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
+        {gatewaysRead.error && !gateways ? (
+          <LoadError subject="payment methods" error={gatewaysRead.error} retry={gatewaysRead.refetch} />
+        ) : null}
         <div>
           <Label className="mb-2 block" htmlFor="deposit-amount">Amount</Label>
           <div className="relative">
@@ -246,6 +252,8 @@ function DepositCard({
                     ))}
                   </SelectContent>
                 </Select>
+              ) : cardsRead.error ? (
+                <LoadError subject="saved cards" error={cardsRead.error} retry={cardsRead.refetch} />
               ) : (
                 <p className="text-sm text-muted-foreground">
                   No saved cards.{" "}

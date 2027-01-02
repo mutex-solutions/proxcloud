@@ -900,7 +900,9 @@ A project cannot be deleted while it rents a server.
 
 `POST /api/v1/project/{id}/cloud/{resourceId}/action` with `DELETE_OBJECT` deletes exactly the object in
 `data.objectName`. A name that ends in `/` is a folder: everything under it is deleted, and an object of the same name
-without the `/` stays. `LIST_OBJECTS` returns folder names with the `/`. `DELETE_OBJECT`, `UPDATE_OBJECT` and `DOWNLOAD`
+without the `/` stays. `LIST_OBJECTS` returns folder names with the `/`. From v0.20.0 an empty list means that the bucket or
+the folder is empty: when the store cannot be read, `LIST_OBJECTS` and `LIST_APIS` answer an error, `409` with "Rotate the
+project's S3 key" when it refuses the stored key of the project, and `503` when the location has no connection yet. `DELETE_OBJECT`, `UPDATE_OBJECT` and `DOWNLOAD`
 without an `objectName`, `CREATE_FOLDER` without a `folderName`, and an upload without the `objectName` parameter answer
 `400`. An upload over the bucket's quota answers `409`, and `503` when the store is busy, as RustFS is for the first
 uploads after a quota was set: nothing was stored, send it again.
@@ -950,6 +952,10 @@ rule applies to all objects. Omitted rules are removed; an empty list removes al
 the configuration, it does not write a replacement. If a rule you want to keep contains an unrecognized filter,
 the save returns `400` rather than risk applying the rule to more objects. Check the filter with an S3 client.
 
+When the store does not answer for one part of the settings, `GET_SETTINGS` names it in `result.unread` (`versioning`, `quota`,
+`cors`, `tags`, `grants`, `policyJson`, `website`; absent when every part was read). The value of such a part is not what the
+bucket has: read again before you write it, because a save replaces the whole part.
+
 ### Who can use a bucket without a key
 
 `POST /project/{id}/cloud/{resourceId}/action` with `IS_BUCKET_PUBLIC`, `MAKE_BUCKET_PUBLIC` or `MAKE_BUCKET_PRIVATE` answers
@@ -976,6 +982,9 @@ has access, the three actions answer `503`; before v0.20.0 `IS_BUCKET_PUBLIC` an
 `accountCredit`, `promotionalCredit` and `currentMonthUsage`. Each is left out when it could not
 be read (`balance` needs the credits and the bills). A missing figure is unknown, not zero; an
 amount that was read and is zero is `0`.
+
+From v0.20.0 the operator's list, `GET /api/v1/admin/billing-profile`, does the same with its figures: `balance`, `accountCredit`,
+`promotionalCredit`, `currentMonth`, `lastMonth` and `forecastedMonthEnd`. Before, one that could not be read was `0`.
 
 Where another organization owns the profile that pays for the project, `GET /project/{id}/billing` answers the full profile
 only to a caller with `billing_profile:read` in that organization. Everybody else on the project gets `id`, `status` and
@@ -3140,6 +3149,11 @@ list gave it, percent-encoded. The answer has `volid`, `name`, `uuid`, `firmware
 at any time. `400`: the node is not an online node of the provider, or the storage is not an enabled ESXi source
 there. `404`: the source does not list that `volid`. `409`: the VM has to change in VMware first (snapshots, no BIOS
 UUID). `502`: Proxmox or the source cannot be read; an unavailable source is never an empty list.
+
+**Lists that could not be read.** From v0.20.0 a list, a count or a search whose source could not be read answers an error and
+never an empty list or a 0: the project's services, locations and menu, `quota-usage`, `search`, `LIST_EVENTS`,
+`sandbox-paused`, `sandbox-templates` and snapshots, and for operators `/admin/stats`, the service regions,
+OS images, flavors and `unpriced-flavors`. Try again; do not take the error for "there is nothing".
 
 Quota usage: `GET /api/v1/project/{id}/quota-usage` answers the limits that apply to the project (`limits`) and,
 for a Proxmox project, what is in use against them: `compute` (`instances`, `cores`, `ramMb`), `storage`

@@ -332,7 +332,7 @@ on("PUT /admin/cloud-resource/:id/network-speed", ({ params, opts }) => {
 
 // ─── Billing profiles ─────────────────────────────────────────────────────────
 
-on("GET /admin/billing-profile", () => ({ data: db.billingProfiles }))
+on("GET /admin/billing-profile", () => ({ data: db.billingProfiles, paging: { limit: 50, offset: 0, total: db.billingProfiles.length } }))
 
 // Exact-match raw-doc filter (organizationId / email).
 on("GET /admin/billing-profile/search", ({ query }) => {

@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -38,20 +39,24 @@ func (h *Handler) adminStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	count := func(c string) int64 { n, _ := h.repo.CountDocs(ctx, c); return n }
+	// A figure that could not be read is an error, never a 0 or "not configured".
+	var errs []error
+	count := func(c string) int64 { n, err := h.repo.CountDocs(ctx, c); errs = append(errs, err); return n }
 	// mailGatewayConfigured is true when some Mail-category catalog entry (SMTP)
 	// has an installed thirdPartyIntegration doc.
 	mailConfigured := false
-	if installed, err := h.repo.InstalledThirdParties(ctx); err == nil {
-		for _, e := range ThirdPartyCatalog {
-			for _, c := range e.Categories {
-				if c == "Mail" && installed[e.Name] {
-					mailConfigured = true
-				}
+	installed, err := h.repo.InstalledThirdParties(ctx)
+	errs = append(errs, err)
+	for _, e := range ThirdPartyCatalog {
+		for _, c := range e.Categories {
+			if c == "Mail" && installed[e.Name] {
+				mailConfigured = true
 			}
 		}
 	}
-	httpx.OK(w, AdminStatsResponse{
+	insights, err := h.buildInsights(ctx)
+	errs = append(errs, err)
+	out := AdminStatsResponse{
 		Users:          count("users"),
 		Projects:       count("project"),
 		CloudResources: count("cloudResource"),
@@ -62,6 +67,10 @@ func (h *Handler) adminStats(w http.ResponseWriter, r *http.Request) {
 		BrandingConfigured:      count("platformConfiguration") > 0,
 		MailGatewayConfigured:   mailConfigured,
 		PricePlanConfigured:     count("pricePlan") > 0,
-		Insights:                h.buildInsights(ctx),
-	})
+		Insights:                insights,
+	}
+	if httpx.WriteError(w, errors.Join(errs...)) {
+		return
+	}
+	httpx.OK(w, out)
 }

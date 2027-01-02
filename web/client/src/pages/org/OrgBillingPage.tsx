@@ -8,6 +8,7 @@ import { PageHeader } from "@/components/layout/PageHeader"
 import { EmptyState } from "@/components/empty-state"
 import { InvoiceRoundingNote } from "@/components/invoice-rounding-note"
 import { StatCard } from "@/components/stat-card"
+import { LoadError } from "@/components/load-error"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -46,9 +47,9 @@ function typeLabel(key: string): string {
 
 export default function OrgBillingPage() {
   const pid = useProjectId()
-  const { data: summary, error: summaryError } = useBillingSummary(pid)
+  const { data: summary, error: summaryError, refetch: refetchSummary } = useBillingSummary(pid)
   const bp = summary?.id
-  const { data, isLoading } = useOrgCostInfo(bp)
+  const { data, error, isLoading, refetch } = useOrgCostInfo(bp)
   const { data: projects } = useProjects()
 
   const [month, setMonth] = useState<"current" | "last">("current")
@@ -140,6 +141,15 @@ export default function OrgBillingPage() {
     )
   }
 
+  const failed = summary ? (data ? null : error) : summaryError
+  if (failed) {
+    return (
+      <>
+        <PageHeader title="Organization billing" eyebrow="Organization" />
+        <LoadError subject="spend" error={failed} retry={summary ? refetch : refetchSummary} />
+      </>
+    )
+  }
   if (isLoading || !bp) {
     return (
       <>

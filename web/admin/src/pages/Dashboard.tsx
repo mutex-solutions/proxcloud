@@ -5,6 +5,7 @@ import { Area, AreaChart, CartesianGrid, Cell, Pie, PieChart, XAxis, YAxis } fro
 import { CreditCard, Cpu, FolderKanban, Server, Users } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { StatCard } from "@/components/stat-card"
+import { LoadError } from "@/components/load-error"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import {
   ChartContainer,
@@ -43,6 +44,7 @@ function sumTotals(total?: Record<string, number>): number {
 function ServiceGpuRows({ svc }: { svc: { id: string; name?: string } }) {
   const q = useAdminList<GpuRegionCapacity>(`/admin/service/${svc.id}/gpu-info`, !!svc.id)
   if (q.isLoading) return <Skeleton className="h-10" />
+  if (q.error && !q.data) return <LoadError subject={`the GPUs of ${svc.name ?? svc.id}`} error={q.error} retry={q.refetch} />
   const regions = q.data?.data ?? []
   const rows = regions.flatMap((r) => gpuByModel([r]).map((g) => ({ ...g, region: r.region })))
   const problems = regions.flatMap((r) => r.problems ?? [])

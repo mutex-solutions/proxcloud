@@ -7,12 +7,14 @@ package project
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/netip"
 	"slices"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -225,7 +227,12 @@ func (h *Handler) quotaUsage(w http.ResponseWriter, r *http.Request) {
 	limits := proj.Quota
 	isProxmox := false
 	if svcID != "" && h.esSvc != nil {
-		if es, err := h.esSvc.Get(r.Context(), svcID); err == nil && es.IsProxmox() {
+		es, err := h.esSvc.Get(r.Context(), svcID)
+		if err != nil && !errors.Is(err, externalservice.ErrNotFound) {
+			h.fail(w, err)
+			return
+		}
+		if err == nil && es.IsProxmox() {
 			isProxmox = true
 			if len(limits) == 0 {
 				limits = pveQuotaLimits(proj, es)
@@ -269,7 +276,9 @@ func (h *Handler) quotaUsage(w http.ResponseWriter, r *http.Request) {
 			out.Warnings = append(out.Warnings, "Quota usage is temporarily unavailable")
 		}
 	}
-	out.Functions = h.functionQuotaUsage(r.Context(), proj, svcID)
+	if out.Functions, err = h.functionQuotaUsage(r.Context(), proj, svcID); err != nil {
+		out.Warnings = append(out.Warnings, "Function usage is temporarily unavailable")
+	}
 	if usage, err := h.cloud.GPUUsageByProject(r.Context(), proj.ID); err == nil {
 		out.GPU.Usage = usage
 		out.GPU.UsageAvailable = true

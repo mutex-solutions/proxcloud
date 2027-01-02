@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { Copy, FolderTree, KeyRound, Maximize2, Plus, RefreshCw, ShieldCheck, Trash2, TriangleAlert } from "lucide-react"
+import { LoadError } from "@/components/load-error"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { useProviderChoice } from "@/components/provider-choice"
@@ -46,7 +47,7 @@ function CopyLine({ text }: { text: string }) {
 export default function FileSharesPage() {
   const pid = useProjectId()
   const qc = useQueryClient()
-  const { data, isLoading, refetch, isFetching } = useCloudList(pid, "SHARE")
+  const { data, error, isLoading, refetch, isFetching } = useCloudList(pid, "SHARE")
   const { data: attached, isSuccess } = useLocations(pid)
   const locations = (attached ?? []).filter((l) => l.resourceTypes?.includes("SHARE"))
   const { scope, picker } = useProviderChoice(locations)
@@ -193,7 +194,9 @@ export default function FileSharesPage() {
           <AlertDescription>{w}</AlertDescription>
         </Alert>
       ))}
-      {rows.length === 0 && !isLoading ? (
+      {error && !data ? (
+        <LoadError subject="file shares" error={error} retry={refetch} />
+      ) : rows.length === 0 && !isLoading ? (
         <EmptyState resourceType="SHARE" icon={FolderTree} title="No file shares" hint={isSuccess && !locations.length ? NO_PROVIDER_HINT : "Create a share and mount it from your servers."} />
       ) : (
         <DataTable columns={columns} data={rows} isLoading={isLoading} />

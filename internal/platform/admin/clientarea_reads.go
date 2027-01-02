@@ -11,6 +11,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -174,7 +175,8 @@ func (h *Handler) billAdminList(w http.ResponseWriter, r *http.Request) {
 // billingProfileAdminList returns every billing profile for the admin table: the profile doc +
 // the 6 computed financials (balance/accountCredit/promotionalCredit via the balance layer;
 // currentMonth/lastMonth from the bills; forecastedMonthEnd = currentMonth, flagged
-// forecastApproximate — the projection is per profile, in its cost info). Sorted _id DESC.
+// forecastApproximate — the projection is per profile, in its cost info). One that could not be read is
+// left out. Sorted _id DESC.
 func (h *Handler) billingProfileAdminList(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, "admin:billing_profile:read") {
 		return
@@ -193,36 +195,31 @@ func (h *Handler) billingProfileAdminList(w http.ResponseWriter, r *http.Request
 	for _, p := range profiles {
 		id := idToString(p["_id"])
 		sd, _ := shapeDeep(p).(pgdoc.M)
-		zero := json.Number("0")
-		accountCredit, balance, promo := zero, zero, zero
-		currentMonth, lastMonth, forecast := zero, zero, zero
 		if id != "" {
-			if v, err := h.billing.AccountCreditTotal(r.Context(), id); err == nil {
-				accountCredit = json.Number(v.String())
+			// A figure that could not be read is left out, never sent as 0: a customer in debt would read as owing nothing.
+			figure := func(name string, v decimal.Decimal, err error) {
+				if err != nil {
+					slog.Warn("billing profile list: read "+name, "billingProfile", id, "err", err)
+					return
+				}
+				sd[name] = json.Number(v.String())
 			}
-			if v, err := h.billing.AvailablePromotionalTotal(r.Context(), id, now); err == nil {
-				promo = json.Number(v.String())
-			}
-			if v, err := bal.CurrentBalance(r.Context(), id, now); err == nil {
-				balance = json.Number(v.String())
-			}
+			credit, err := h.billing.AccountCreditTotal(r.Context(), id)
+			figure("accountCredit", credit, err)
+			promo, err := h.billing.AvailablePromotionalTotal(r.Context(), id, now)
+			figure("promotionalCredit", promo, err)
+			balance, err := bal.CurrentBalance(r.Context(), id, now)
+			figure("balance", balance, err)
 			// This Month / Prev. Month — the profile's bill-item net per month (same bill summation as
 			// the client cost-info dashboard). forecastedMonthEnd stays the current cost here: the
 			// projection resolves and rates every billable resource of the profile, too heavy for
 			// every row of a list. forecastApproximate says so; the profile's cost info projects it.
-			if bills, err := h.billing.BillsByBillingProfile(r.Context(), id); err == nil {
-				cur, lst := billing.MonthlyBillCosts(bills, now)
-				currentMonth = json.Number(cur.String())
-				lastMonth = json.Number(lst.String())
-				forecast = currentMonth
-			}
+			bills, err := h.billing.BillsByBillingProfile(r.Context(), id)
+			cur, last := billing.MonthlyBillCosts(bills, now)
+			figure("currentMonth", cur, err)
+			figure("lastMonth", last, err)
+			figure("forecastedMonthEnd", cur, err)
 		}
-		sd["balance"] = balance
-		sd["accountCredit"] = accountCredit
-		sd["promotionalCredit"] = promo
-		sd["currentMonth"] = currentMonth
-		sd["lastMonth"] = lastMonth
-		sd["forecastedMonthEnd"] = forecast
 		sd["forecastApproximate"] = true
 		out = append(out, sd)
 	}

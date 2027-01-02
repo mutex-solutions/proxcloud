@@ -2400,7 +2400,12 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 		return true
 
 	case "LIST_EVENTS":
-		httpx.OK(w, map[string]any{"result": h.pveServerEvents(ctx, es, proj.ID, cr)})
+		events, err := h.pveServerEvents(ctx, es, proj.ID, cr)
+		if err != nil {
+			h.fail(w, err)
+			return true
+		}
+		httpx.OK(w, map[string]any{"result": events})
 		return true
 	}
 	return false
@@ -2410,7 +2415,7 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 // the row was created: vmids get reused, and the older tasks are another VM's, maybe another tenant's.
 // A task's UPID and PVE user name the platform's token or an operator's account, so the tenant sees neither:
 // the id is a digest of the UPID, the user a role.
-func (h *Handler) pveServerEvents(ctx context.Context, es *externalservice.ExternalService, projectID string, cr *cloud.CloudResource) []map[string]any {
+func (h *Handler) pveServerEvents(ctx context.Context, es *externalservice.ExternalService, projectID string, cr *cloud.CloudResource) ([]map[string]any, error) {
 	out := []map[string]any{}
 	var since time.Time
 	if cr.CreatedAt != nil {
@@ -2418,8 +2423,7 @@ func (h *Handler) pveServerEvents(ctx context.Context, es *externalservice.Exter
 	}
 	events, err := h.cloud.TaskEventsForVM(ctx, es.ID, projectID, cr.ExternalID, since, 200)
 	if err != nil {
-		slog.Error("pve list events", "server", cr.ExternalID, "err", err)
-		return out
+		return nil, err
 	}
 	platformUser, _, _ := strings.Cut(es.PVEConfig().TokenID, "!")
 	for _, e := range events {
@@ -2432,7 +2436,7 @@ func (h *Handler) pveServerEvents(ctx context.Context, es *externalservice.Exter
 			"date": e.StartedAt, "action": e.Type, "message": e.Status, "requestId": hex.EncodeToString(sum[:8]), "userId": by,
 		})
 	}
-	return out
+	return out, nil
 }
 
 // pveRefreshServerRow re-reads live VM state into the cached row (best-effort). What the row holds of the VM's
