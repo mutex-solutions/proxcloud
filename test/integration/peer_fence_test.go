@@ -276,7 +276,7 @@ func TestPeerFenceInstallation(t *testing.T) {
 		SandboxSite: rig.adminH.PlatformSandboxSite, Disable: rig.adminH.PlatformDisable}
 	run := func(kind, answer string, peers ...string) {
 		t.Helper()
-		job, err := store.StartRun(ctx, rig.jobs, id, kind, "op", answer, "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, false)
+		job, err := store.StartRun(ctx, rig.jobs, id, kind, "op", answer, "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, false, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

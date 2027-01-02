@@ -521,7 +521,7 @@ func TestARemoveEndsTheRowsWithItsRecord(t *testing.T) {
 	r, jobs := s.remover()
 	start := func() *platformlife.Run {
 		t.Helper()
-		run, err := s.store.StartRun(ctx, jobs, "pi-1", platformlife.RunRemove, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, true)
+		run, err := s.store.StartRun(ctx, jobs, "pi-1", platformlife.RunRemove, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, true, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -592,7 +592,7 @@ func (s *removedSite) remove() *platformlife.Run {
 		s.record(func(st *platformlife.Status) { halfRemoved(st); st.Seed = nil })
 	}
 	r, jobs := s.remover()
-	run, err := s.store.StartRun(ctx, jobs, "pi-1", platformlife.RunRemove, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, true)
+	run, err := s.store.StartRun(ctx, jobs, "pi-1", platformlife.RunRemove, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, true, nil)
 	if err != nil {
 		s.t.Fatal(err)
 	}

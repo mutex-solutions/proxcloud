@@ -78,7 +78,7 @@ func TestPlatformFunctionsAtTheSave(t *testing.T) {
 		t.Fatal(err)
 	}
 	var run *platformlife.Run
-	if _, err := store.StartRun(ctx, jobs, id, platformlife.RunApply, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, true, false); !errors.Is(err, platformlife.ErrNoFunctionWake) {
+	if _, err := store.StartRun(ctx, jobs, id, platformlife.RunApply, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, true, false, nil); !errors.Is(err, platformlife.ErrNoFunctionWake) {
 		t.Fatalf("a rotation where no run built functions: %v", err)
 	}
 	cur, err := platformlife.Current()
@@ -128,14 +128,14 @@ func TestPlatformFunctionsAtTheSave(t *testing.T) {
 	}
 
 	// The rotation: taken by an apply and recorded on the run; refused on a remove.
-	if _, err := store.StartRun(ctx, jobs, id, platformlife.RunRemove, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, true, false); !errors.Is(err, platformlife.ErrNoFunctionWake) {
+	if _, err := store.StartRun(ctx, jobs, id, platformlife.RunRemove, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, true, false, nil); !errors.Is(err, platformlife.ErrNoFunctionWake) {
 		t.Fatalf("a rotation on a remove: %v", err)
 	}
 	// Nor on the seed part of an upgrade: it ends before the token is made, and would record a rotation that never happens.
-	if _, err := store.StartRun(ctx, jobs, id, platformlife.RunApply, "admin-sub", "", "", platformlife.PartSeed, platformlife.SeedBackup{}, platformlife.RollRead{}, true, false); !errors.Is(err, platformlife.ErrNoFunctionWake) {
+	if _, err := store.StartRun(ctx, jobs, id, platformlife.RunApply, "admin-sub", "", "", platformlife.PartSeed, platformlife.SeedBackup{}, platformlife.RollRead{}, true, false, nil); !errors.Is(err, platformlife.ErrNoFunctionWake) {
 		t.Fatalf("a rotation on part seed: %v", err)
 	}
-	run, err = store.StartRun(ctx, jobs, id, platformlife.RunApply, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, true, false)
+	run, err = store.StartRun(ctx, jobs, id, platformlife.RunApply, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, true, false, nil)
 	if err != nil || !run.RotateFunctionWake {
 		t.Fatalf("a rotation of built functions: %+v %v", run, err)
 	}
@@ -150,7 +150,7 @@ func TestPlatformFunctionsAtTheSave(t *testing.T) {
 	}
 	mustInsert(t, db, "function_builds", pgdoc.M{"_id": "b1", "serviceId": "svc-sbx", "openAttempt": "a1"})
 	remove := func(confirm string) error {
-		_, err := store.StartRun(ctx, jobs, id, platformlife.RunRemove, "admin-sub", confirm, "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, false)
+		_, err := store.StartRun(ctx, jobs, id, platformlife.RunRemove, "admin-sub", confirm, "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, false, nil)
 		return err
 	}
 	phrase := "remove " + created.Data.Name

@@ -208,7 +208,7 @@ func (x managedFunctionExecutor) offered(ctx context.Context, j FunctionBuildJob
 	if !ok || fw.Mode != "shared" || fw.Owner != sb.OwningInstallation() || !slices.Contains(fw.Deny, in.Spec.Network.Prefix) || fw.BuildStorage.Address != "" || fw.Registry.Address != in.Spec.Registry.Address || fw.Registry.Port != 443 {
 		return nil, v, sandbox.ErrFunctionBuildFence
 	}
-	v, err = in.qualify(j, cfg.Host, sb.ObservationGeneration, reg.ObservationGeneration, runtimeProviderHash(pve))
+	v, err = in.qualify(j, cfg.Host, sb.ObservationGeneration, reg.ObservationGeneration, pve.FunctionBuildFirewallGeneration())
 	if err != nil {
 		return nil, v, err
 	}

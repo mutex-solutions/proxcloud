@@ -1104,7 +1104,7 @@ func TestPlatformTakeBackNeverBuiltStore(t *testing.T) {
 		fenced(says)
 	}
 	set(platformlife.InstallationCollection, id, pgdoc.M{"status": free()})
-	run, err := store.StartRun(ctx, jobs, id, platformlife.RunApply, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, false)
+	run, err := store.StartRun(ctx, jobs, id, platformlife.RunApply, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -330,7 +330,7 @@ func TestVaultOperatorPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	remove := func(confirm string, deleteData bool) (*Run, error) {
-		return s.StartRun(ctx, runs, in.ID, RunRemove, "op", confirm, "", "", SeedBackup{}, RollRead{}, false, deleteData)
+		return s.StartRun(ctx, runs, in.ID, RunRemove, "op", confirm, "", "", SeedBackup{}, RollRead{}, false, deleteData, nil)
 	}
 	refused := func(confirm, says string) *VaultRemoveRefused {
 		t.Helper()

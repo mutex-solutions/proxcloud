@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -51,7 +52,7 @@ func newBuildpacksEnv(t *testing.T) (*fnEnv, *platformlife.Installation, *buildp
 		t.Helper()
 		config := pgdoc.M{"provider": kind, "platformInstallationId": in.ID, kind: cfg}
 		if kind == "proxmox" {
-			config = pgdoc.M{"provider": kind, "sandbox": cfg}
+			config = pgdoc.M{"provider": kind, "sandbox": cfg, "firewallEnforced": externalservice.PVEFirewallEnforced{OK: true, At: time.Now()}}
 		}
 		es := &externalservice.ExternalService{ID: id, Type: externalservice.TypeCloud, Status: externalservice.StatusPublic, Config: config, Secret: h.esSvc.EncryptSecret(secret)}
 		if err := providers.Upsert(ctx, id, es); err != nil {
@@ -67,7 +68,7 @@ func newBuildpacksEnv(t *testing.T) (*fnEnv, *platformlife.Installation, *buildp
 	reg := provider("r", "registry", pgdoc.M{"host": in.Spec.Registry.Host, "functions": true}, lifecyclePreviewService(t).Secret)
 	pve := provider("pve", "proxmox", pgdoc.M{"platformInstallationId": in.ID, "mode": "shared", "pool": "workers", "deny": []string{in.Spec.Network.Prefix},
 		"registry": pgdoc.M{"address": in.Spec.Registry.Address, "port": 443}}, nil)
-	probe.SandboxGeneration, probe.RegistryGeneration, probe.FirewallGeneration = sb.ObservationGeneration, reg.ObservationGeneration, runtimeProviderHash(pve)
+	probe.SandboxGeneration, probe.RegistryGeneration, probe.FirewallGeneration = sb.ObservationGeneration, reg.ObservationGeneration, pve.FunctionBuildFirewallGeneration()
 	sites := e.db.C("platformInstallation")
 	if err := sites.Ensure(ctx); err != nil {
 		t.Fatal(err)
@@ -86,6 +87,47 @@ func saveBuildpacksSite(e *fnEnv, in *platformlife.Installation) {
 	if err := e.db.C("platformInstallation").Upsert(e.ctx, in.ID, in); err != nil {
 		e.t.Fatal(err)
 	}
+}
+
+func TestFunctionBuildQualificationSurvivesProviderSync(t *testing.T) {
+	e, in, _ := newBuildpacksEnv(t)
+	h, ctx := e.h, e.ctx
+	h.buildProjects = map[string]bool{"p": true}
+	job := FunctionBuildJob{ProjectID: "p", ServiceID: "s", RegistryID: "r", Dockerfile: "Dockerfile", Destination: in.Spec.Registry.Host + "/p/functions/fn:proxcloud-b-a"}
+	sb, err := h.esSvc.Get(ctx, job.ServiceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := managedFunctionExecutor{h: h}
+	check := func(want error) {
+		t.Helper()
+		if _, _, err := x.offered(ctx, job, sb); !errors.Is(err, want) {
+			t.Fatalf("dispatch eligibility: got %v, want %v", err, want)
+		}
+	}
+	check(nil)
+	// Write the same observations that a successful scheduled sync refreshes.
+	now := time.Now().Add(15 * time.Minute)
+	if err := h.esSvc.SetPVEFirewallEnforced(ctx, in.ServiceID, externalservice.PVEFirewallEnforced{OK: true, At: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.esSvc.SetPVENetworkChanges(ctx, in.ServiceID, externalservice.PVENetworkChanges{OK: true, At: now}); err != nil {
+		t.Fatal(err)
+	}
+	check(nil)
+	providers := e.db.C("externalService")
+	if _, err := providers.SetByID(ctx, in.ServiceID, pgdoc.M{"config.network": pgdoc.M{"blockedCidrs": []string{"192.0.2.128/25"}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	check(sandbox.ErrFunctionBuildFence)
+	if _, err := providers.SetByID(ctx, in.ServiceID, nil, []string{"config.network"}); err != nil {
+		t.Fatal(err)
+	}
+	check(nil)
+	if err := h.esSvc.SetPVEFirewallEnforced(ctx, in.ServiceID, externalservice.PVEFirewallEnforced{OK: false, At: now}); err != nil {
+		t.Fatal(err)
+	}
+	check(sandbox.ErrFunctionBuildFence)
 }
 
 func TestFunctionBuildpacksOffered(t *testing.T) {

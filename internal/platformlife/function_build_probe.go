@@ -16,7 +16,6 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/functionarchive"
-	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
 const functionBuildTrust = "On this platform a build always runs on a machine of the platform cluster. gVisor is the one wall between a customer's Dockerfile and that machine."
@@ -165,13 +164,9 @@ func (x *acq) probeIdentity(ctx context.Context) (FunctionBuildProbe, sandbox.Co
 	if e != nil || !rc.Functions || rc.Host != st.Registry.Host {
 		return r, cfg, closed
 	}
-	r = FunctionBuildProbe{RunID: x.run.ID, BOMSHA: x.run.BOM.SHA256, SandboxGeneration: sb.ObservationGeneration, RegistryGeneration: reg.ObservationGeneration, FirewallGeneration: firewallProbeGeneration(pve), PlatformPrefix: x.in.Spec.Network.Prefix, RegistryAddress: st.Registry.Address, FetchImage: x.full.Images.FunctionFetch}
+	r = FunctionBuildProbe{RunID: x.run.ID, BOMSHA: x.run.BOM.SHA256, SandboxGeneration: sb.ObservationGeneration, RegistryGeneration: reg.ObservationGeneration, FirewallGeneration: pve.FunctionBuildFirewallGeneration(), PlatformPrefix: x.in.Spec.Network.Prefix, RegistryAddress: st.Registry.Address, FetchImage: x.full.Images.FunctionFetch}
 	return r, cfg, nil
 }
-func firewallProbeGeneration(p *externalservice.ExternalService) string {
-	return probeHash([]any{p.ID, p.Type, p.Status, p.Config, p.ObservationGeneration})
-}
-
 func functionProbeKey(installationID string, r FunctionBuildProbe, canaries functionarchive.CanarySet, host string) string {
 	return probeHash([]any{installationID, r.RunID, r.BOMSHA, r.SandboxGeneration, r.RegistryGeneration, r.FirewallGeneration, r.PlatformPrefix, r.RegistryAddress, r.FetchImage, canaries, host})
 }

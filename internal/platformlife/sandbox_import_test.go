@@ -300,11 +300,11 @@ func TestSandboxImportsReadyWhileRunWaitsForCapacity(t *testing.T) {
 		case "/api/v1/nodes":
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{map[string]any{
 				"metadata": map[string]any{"name": "worker", "labels": sandbox.BuildNodeSelector()},
-				"status": map[string]any{"allocatable": map[string]any{"cpu": "500m", "memory": "1Gi", "ephemeral-storage": "20Gi"},
+				"status": map[string]any{"allocatable": map[string]any{"cpu": "2", "memory": "4Gi", "ephemeral-storage": "20Gi"},
 					"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}},
 			}}})
 		case "/api/v1/pods":
-			_, _ = w.Write([]byte(`{"items":[]}`))
+			_, _ = w.Write([]byte(`{"items":[{"spec":{"nodeName":"worker","containers":[{"resources":{"requests":{"cpu":"2"}}}]},"status":{"phase":"Running"}}]}`))
 		case "/apis/cilium.io/v2/namespaces/" + sandbox.BuildNamespace + "/ciliumnetworkpolicies/build-egress":
 			_, _ = w.Write([]byte(`{"specs":[{"egress":[{"toCIDR":["` + address + `/32"],"toPorts":[{"ports":[{"port":"443","protocol":"TCP"}]}]}]}]}`))
 		case seedNS + sandbox.PrepullNamespace + "/secrets/sandbox-import-worker":
@@ -336,7 +336,9 @@ func TestSandboxImportsReadyWhileRunWaitsForCapacity(t *testing.T) {
 		in.Spec.Sandbox, in.Spec.Registry = sharedSandbox(), withRegistry()
 		in.Spec.Registry.Address = address
 		in.Spec.Sandbox.Templates = &SandboxTemplateSpec{Imports: &SandboxTemplateSwitch{Enabled: &on}, Builds: &SandboxTemplateSwitch{Enabled: &on}}
-		in.Status.Sandbox, in.Status.Registry, in.Status.Providers = &SandboxStatus{}, &RegistryStatus{}, ids
+		in.Spec.Sandbox.Count = 1
+		in.Status.BOM = &BOMRef{Release: bom.Release, SHA256: bom.SHA256}
+		in.Status.Sandbox, in.Status.Registry, in.Status.Providers = &SandboxStatus{Placement: SandboxShared, Count: 1}, &RegistryStatus{}, ids
 		sec.Registry = &RegistrySecrets{}
 	})
 	run, in, sec := e.state.snapshot()
@@ -374,7 +376,11 @@ func TestSandboxImportsReadyWhileRunWaitsForCapacity(t *testing.T) {
 	}
 	x.in.Spec.Sandbox.Templates.Imports = nil
 	if check := x.in.sandboxImportCheck(t.Context(), wl, e.r.Provider); check.Status != CheckFail {
-		t.Errorf("RUN-only preflight should still fail: %+v", check)
+		t.Errorf("RUN-only preflight should still fail without growth: %+v", check)
+	}
+	x.in.Spec.Sandbox.Count = 2
+	if check := x.in.sandboxImportCheck(t.Context(), wl, e.r.Provider); !OK([]Check{*check}) || check.Status != CheckWarn {
+		t.Errorf("RUN-only preflight should let Apply add a worker: %+v", check)
 	}
 	e.r.Register = func(context.Context, map[string]any) (string, error) {
 		t.Fatal("RUN-only registration published without capacity")
@@ -382,6 +388,77 @@ func TestSandboxImportsReadyWhileRunWaitsForCapacity(t *testing.T) {
 	}
 	if err := x.registerSandboxImports(t.Context(), wl); err == nil || !strings.Contains(err.Error(), "Sandbox build capacity:") {
 		t.Fatalf("RUN-only registration should still wait: %v", err)
+	}
+}
+
+func TestSandboxRunRetryWhileWorkersArePending(t *testing.T) {
+	sb := sharedSandbox()
+	sb.Count = 2
+	on := true
+	sb.Templates = &SandboxTemplateSpec{Builds: &SandboxTemplateSwitch{Enabled: &on}}
+	p := sandboxPlatform(t, RunApply, sb)
+	p.mutate(func(run *Run, in *Installation, _ *Secrets) {
+		in.Spec.Registry = withRegistry()
+		in.Status.BOM = &run.BOM
+		in.Status.Sandbox = &SandboxStatus{Placement: SandboxShared, Count: 1}
+	})
+	worker := func(name string, taints ...any) {
+		n := meta(name, sandbox.BuildNodeSelector())
+		n["spec"] = map[string]any{"taints": taints}
+		n["status"] = map[string]any{"allocatable": map[string]any{"cpu": "2", "memory": "4Gi", "ephemeral-storage": "20Gi"},
+			"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
+		p.wl.put("/api/v1/nodes/"+name, n)
+	}
+	occupy := func(name string) {
+		p.wl.put(seedNS+"test/pods/busy-"+name, map[string]any{
+			"spec":   map[string]any{"nodeName": name, "containers": []any{map[string]any{"resources": map[string]any{"requests": map[string]any{"cpu": "2"}}}}},
+			"status": map[string]any{"phase": "Running"},
+		})
+	}
+	const first, second = "pc-platform-sandbox-pve1", "pc-platform-sandbox-second"
+	worker(first)
+	occupy(first)
+	p.upTo(stageSeedPlatform)
+	p.until(8)
+	if s := p.stage(stageCluster); s.State != StageWaiting || !strings.Contains(s.Message, "5 of 6 machines are Running (5 exist)") {
+		t.Fatalf("cluster should wait for the second worker: %+v", s)
+	}
+	p.mutate(func(run *Run, _ *Installation, _ *Secrets) { run.CancelRequested = true })
+	p.once()
+	failed, in, sec := p.state.snapshot()
+	if failed.State != RunCancelled || in.Status.Sandbox.Count != 2 {
+		t.Fatalf("cancelled run should leave the requested count recorded: %s, %+v", failed.State, in.Status.Sandbox)
+	}
+
+	x := &acq{in: in, sec: sec}
+	_, wl, err := x.clusters(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.r.Preflight = func(ctx context.Context, in *Installation) ([]Check, error) {
+		return []Check{*in.sandboxImportCheck(ctx, wl, p.r.Provider)}, nil
+	}
+	// Run only stage 1 of the next Apply. The second worker still does not exist.
+	retry := &Run{ID: "pr-2", InstallationID: in.ID, Kind: RunApply, State: RunQueued, BOM: failed.BOM,
+		Stages: []Stage{{ID: StageValidate, State: StagePending}}}
+	p.state.put(retry, in, sec)
+	p.job.Payload, _ = json.Marshal(Payload{Version: 1, RunID: retry.ID, InstallationID: in.ID})
+	p.once()
+	stage := p.stage(StageValidate)
+	if check := item(stage, "sandbox-imports"); stage.State != StageDone || check == nil || check.State != CheckWarn {
+		t.Errorf("Retry should pass stage 1 with a warning: %+v", stage)
+	}
+
+	worker(second, taint(UnsecuredTaintKey))
+	if check := in.sandboxImportCheck(t.Context(), wl, p.r.Provider); check.Status != CheckWarn {
+		t.Errorf("the second worker is Ready but still unsecured: %+v", check)
+	}
+	worker(second)
+	occupy(second)
+	in.Spec.Sandbox.Count = 3
+	in.Spec.Sandbox.Autoscale = &Autoscale{Enabled: true, Min: 2, Max: 3}
+	if check := in.sandboxImportCheck(t.Context(), wl, p.r.Provider); check.Status != CheckFail {
+		t.Errorf("the configured minimum of secured workers is present but full: %+v", check)
 	}
 }
 

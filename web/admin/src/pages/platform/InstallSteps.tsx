@@ -777,7 +777,10 @@ export function SettingsStep({ installation, live, serviceId, multiple, canManag
       : apiFetch<Installation>("/admin/platform/installations", { method: "POST", body: { name: form.name, serviceId, layout: "shared", spec: spec() } }),
     onSuccess: (saved) => {
       toast.success("Settings saved")
-      qc.setQueryData(siteKey, saved.siteChanges ?? null)
+      const { siteChanges, ...row } = saved
+      qc.setQueryData(siteKey, siteChanges ?? null)
+      // Apply sends the rev this page holds: take the saved one now, or a click before the list is read again is refused.
+      qc.setQueryData<Installation[]>([...PLATFORM_KEY, "installations"], (all) => all?.map((i) => i.id === row.id ? row : i))
       void qc.invalidateQueries({ queryKey: ["es-live", serviceId, "peer-fence"] })
       onDirty(false)
       onConflict(false)

@@ -22504,6 +22504,27 @@
     }
    }
   },
+  "/api/v1/admin/platform/installations/{id}/runs": {
+   "post": {
+    "summary": "Start a platform apply or removal (admin:service:manage)",
+    "description": "Send the reviewed installation revision for Apply, Retry and upgrade starts. A stale revision returns 409 rev_conflict and starts no run. An apply without a revision uses the settings read by the request.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "required": ["kind"], "additionalProperties": false, "properties": {
+      "kind": {"type": "string", "enum": ["apply", "remove"]},
+      "rev": {"type": "integer", "format": "int64", "description": "Revision of the installation settings reviewed by the caller."},
+      "confirm": {"type": "string"}, "targetBom": {"type": "string"}, "seedBackupTaken": {"type": "boolean"},
+      "part": {"type": "string", "enum": ["", "seed"]}, "rotateFunctionWakeToken": {"type": "boolean"}, "deleteData": {"type": "string"}
+     }
+    }}}},
+    "responses": {
+     "202": {"description": "Run queued.", "content": {"application/json": {"schema": {
+      "type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["runId"], "properties": {"runId": {"type": "string"}}}}
+     }}}},
+     "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
   "/api/v1/admin/platform/installations/{id}/github-builds/manifest": {
    "post": {
     "summary": "Start GitHub builds App registration",
