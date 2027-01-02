@@ -269,7 +269,8 @@ compressed and 5 GB on disk). On a slow connection, pull the builder by digest o
 Pulls count toward the 30-minute deadline; [billing](#what-a-build-costs) covers only the verified interval.
 
 **To stop offering it**, clear the box (or set `buildpacks` to `false`), save, Check and Apply. New Buildpacks source
-requests and **Build latest** return `409`. Open attempts stop. Branch polling, queued starts and pending rollout
+requests and **Build latest** return `409`. Open attempts stop, and their builds say so. They do not start again by
+themselves: choose **Build latest commit** once the site offers Buildpacks again. Branch polling, queued starts and pending rollout
 claims pause until the site offers Buildpacks again. Running functions, history, rollback, disconnect and deletion
 remain available. Dockerfile builds start again once Apply passes the probe.
 
@@ -311,7 +312,7 @@ a platform whose release it does not know: for the next Check, Apply or upgrade 
 
 #### Remove a build pod the portal gave up on
 
-The portal deletes a build pod only when it has ended and is the very pod it recorded. Do the same by hand, one pod at
+The portal deletes a build pod only when it is the very pod it recorded and has ended, or is 35 minutes past its start. Do the same by hand, one pod at
 a time, once the cluster answers. **If a check below fails, do not delete the pod.** Once it has ended it can stay: it
 runs nothing and does not count as a running build.
 
@@ -405,11 +406,19 @@ Switching builds off for the site stops active attempts and blocks rollout
 claims. A failed check of that setting defers new work without treating a
 temporary read error as a request to stop an existing attempt.
 
-A cluster that stops answering keeps its attempt open for 35 minutes from the
-start, the longest time a build can take. Then the attempt is closed as lost and
-charged only through the last verified running time. Other locations go on
-building meanwhile. The build stays `QUEUED` for another attempt until the pod
-of the lost one is cleaned up. The worker tries that for a day.
+A cluster that stops answering, or a sandbox machine that is lost during a
+build, keeps its attempt open for 35 minutes from the start, the longest time a
+build can take. Then the attempt is closed as lost and charged only through the
+last verified running time: a machine that is not `Ready` verifies nothing.
+Other locations go on building meanwhile. The build stays `QUEUED` for another
+attempt until the pod of the lost one is deleted. The worker tries that for a
+day. On a lost machine the pod is shown as `Terminating` until the machine
+returns or its Node is removed. It holds up no other build.
+
+An attempt that was over its own disk limit ends the build at once, with the
+reason `the build needed more disk space than a build may use`: the same commit
+would only reach the limit again. An attempt that had to go because its machine
+ran short of disk or memory is tried again.
 
 ### What a build costs
 

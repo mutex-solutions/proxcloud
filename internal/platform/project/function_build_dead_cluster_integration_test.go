@@ -106,6 +106,143 @@ func TestFunctionBuildDeadClusterEndsTheAttempt(t *testing.T) {
 	}
 }
 
+// lostMachine is a cluster that answers, with a pod whose machine is gone: it says "running" and never ends.
+type lostMachine struct {
+	deadCluster
+	off     bool
+	refused bool // the read contradicts itself, so nothing of it may be used
+	stopped *int
+}
+
+func (l lostMachine) Enabled(context.Context, FunctionBuildJob) (bool, error) { return !l.off, nil }
+func (l lostMachine) Observe(_ context.Context, j FunctionBuildJob) (FunctionBuildObservation, error) {
+	since := j.DispatchedAt.Add(time.Minute)
+	if l.refused {
+		since = time.Now().Add(time.Hour)
+	}
+	return FunctionBuildObservation{AttemptID: j.AttemptID, PodUID: "pod", Destination: j.Destination, RunningSince: since, VerifiedThrough: since.Add(2 * time.Minute)}, nil
+}
+func (l lostMachine) Stop(context.Context, FunctionBuildJob) error  { *l.stopped++; return nil }
+func (lostMachine) Cleanup(context.Context, FunctionBuildJob) error { return nil }
+
+// The attempt of a lost machine must end although the cluster answers, or it holds its location for ever.
+func TestFunctionBuildLostMachineEndsTheAttempt(t *testing.T) {
+	e := newFnEnv(t)
+	h := e.h
+	h.SetRegistryTokens(e.db.C("registry_tokens"))
+	h.buildProjects = map[string]bool{"p": true}
+	stopped := 0
+	h.SetFunctionBuildExecutor(lostMachine{stopped: &stopped}, 1)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	fn, b := queuedFixture(t, now)
+	read := func() (out buildRecord) {
+		t.Helper()
+		if ok, err := h.buildStore().Get(e.ctx, b.ID, &out); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		return out
+	}
+	watch := func(age time.Duration, uid string) buildRecord {
+		t.Helper()
+		at := now.Add(-age)
+		b.Attempts = []buildAttempt{{ID: "0123456789abcdef01234567", DispatchedAt: at, PodUID: uid}}
+		b.OpenAttempt, b.LastAttempt, b.State = b.Attempts[0].ID, &at, functionBuildBuilding
+		if err := errors.Join(h.fns.Upsert(e.ctx, fn.ID, fn), h.buildStore().Upsert(e.ctx, b.ID, b)); err != nil {
+			t.Fatal(err)
+		}
+		h.watchBuilds(e.ctx)
+		return read()
+	}
+	if got := watch(20*time.Minute, "pod"); got.OpenAttempt == "" || stopped != 0 {
+		t.Fatal("closed an attempt that may still run", got)
+	}
+	// The first read that succeeds comes late: what it proves is charged, and no more. The pod of a lost start reply
+	// is recorded by the same read, so that it is cleaned up by its UID.
+	var got buildRecord
+	for _, uid := range []string{"pod", ""} {
+		got = watch(time.Hour, uid)
+		if a := got.Attempts[0]; got.OpenAttempt != "" || got.State != functionBuildQueued || !got.CleanupPending || a.PodUID != "pod" || a.EndedAt == nil || !a.EndedAt.Equal(a.DispatchedAt.Add(3*time.Minute)) {
+			t.Fatalf("UID %q: the attempt is still open, or billed past the last proof: %+v", uid, got)
+		} else if use := a.usage(fn.ID); use["attemptId"] != a.ID || use["runningSince"] != a.DispatchedAt.Add(time.Minute).Format(time.RFC3339Nano) ||
+			use["verifiedThrough"] != a.DispatchedAt.Add(3*time.Minute).Format(time.RFC3339Nano) || use["endedAt"] != use["verifiedThrough"] {
+			t.Fatalf("UID %q: the proven time is not billable: %v", uid, use)
+		}
+		if left, err := h.cloud.FindByProjectAndType(e.ctx, "p", cloud.TypeSandbox); err != nil || len(left) != 0 {
+			t.Fatal("the attempt's row is still billed", left, err)
+		}
+	}
+	other := *b
+	other.ID, other.FunctionID, other.ProjectID = "other", "fn-other", "p2"
+	other.Attempts, other.OpenAttempt, other.State = nil, "", functionBuildQueued
+	otherFn := *fn
+	source := *fn.SourceBuild
+	source.BuildID = other.ID
+	otherFn.ID, otherFn.ProjectID, otherFn.SourceBuild = other.FunctionID, other.ProjectID, &source
+	if !other.admit(&otherFn, []buildRecord{got}, 1, now) {
+		t.Fatal("the location still waits for the lost build")
+	}
+	// Its pod is deleted and the next attempt may start.
+	h.cleanBuilds(e.ctx)
+	h.cleanBuilds(e.ctx)
+	if got = read(); got.CleanupPending || got.Attempts[0].CleanedAt == nil || !got.admit(fn, nil, 1, now) {
+		t.Fatal("the next attempt cannot start", got)
+	}
+	// A read that is refused neither keeps the attempt open nor is charged, and its pod is still cleaned up.
+	h.SetFunctionBuildExecutor(lostMachine{refused: true, stopped: &stopped}, 1)
+	for _, uid := range []string{"pod", ""} {
+		got = watch(time.Hour, uid)
+		if a := got.Attempts[0]; got.OpenAttempt != "" || !got.CleanupPending || a.PodUID != "pod" || a.usage(fn.ID)["attemptId"] != nil {
+			t.Fatalf("UID %q: a refused read: %+v", uid, got)
+		}
+	}
+}
+
+// A build that the operator's switch stops says so, and its function does not go on showing BUILDING.
+func TestFunctionBuildSwitchOffSaysWhy(t *testing.T) {
+	e := newFnEnv(t)
+	h := e.h
+	h.SetRegistryTokens(e.db.C("registry_tokens"))
+	h.buildProjects = map[string]bool{"p": true}
+	stopped := 0
+	h.SetFunctionBuildExecutor(lostMachine{off: true, stopped: &stopped}, 1)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	for _, tc := range []struct {
+		why, image    string
+		state         functionBuildState
+		reason, error string
+	}{
+		{"a first build", "", functionBuildBuilding, buildStoppedOff, buildStoppedOff},
+		{"a function that serves", "nginx:1", functionBuildBuilding, buildStoppedOff, ""},
+		{"a build that a newer one replaced", "", functionBuildSuperseded, "", ""},
+	} {
+		fn, b := queuedFixture(t, now)
+		fn.Image = tc.image
+		at := now.Add(-5 * time.Minute)
+		b.Attempts = []buildAttempt{{ID: pgdoc.NewID(), DispatchedAt: at, PodUID: "pod"}}
+		b.OpenAttempt, b.LastAttempt, b.State = b.Attempts[0].ID, &at, tc.state
+		if err := errors.Join(h.fns.Upsert(e.ctx, fn.ID, fn), h.buildStore().Upsert(e.ctx, b.ID, b)); err != nil {
+			t.Fatal(err)
+		}
+		before := stopped
+		h.watchBuilds(e.ctx)
+		h.watchBuilds(e.ctx) // the pod takes a moment to end: the reason stays
+		var got buildRecord
+		if ok, err := h.buildStore().Get(e.ctx, b.ID, &got); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		saved := e.fn(fn.ID)
+		if got.State != functionBuildSuperseded || got.Reason != tc.reason || saved.LastError != tc.error || stopped != before+2 {
+			t.Errorf("%s: %s %q, function %q, %d stops", tc.why, got.State, got.Reason, saved.LastError, stopped-before)
+		}
+		if tc.error != "" && functionStatus(&saved, 0) != fnFailed {
+			t.Errorf("%s: the function shows %s", tc.why, functionStatus(&saved, 0))
+		}
+		if _, err := h.buildStore().DeleteByID(e.ctx, b.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // A build that cannot start says why, and the reason goes with the state it explains.
 func TestFunctionBuildWaitingReason(t *testing.T) {
 	e := newFnEnv(t)

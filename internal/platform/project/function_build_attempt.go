@@ -210,6 +210,9 @@ func (b *buildRecord) observe(o FunctionBuildObservation, now time.Time) bool {
 		if o.Missing {
 			a.Reason = "build worker unavailable"
 		}
+		if o.Reason != "" {
+			a.Reason = o.Reason
+		}
 		if o.Retryable && len(b.Attempts) < functionAttemptLimit {
 			b.State = functionBuildQueued
 			return true

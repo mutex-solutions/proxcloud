@@ -498,11 +498,21 @@ func (s *Store) query(ctx context.Context, filter M, o findOpts) (pgx.Rows, erro
 // GetForUpdate loads and row-locks the document (use inside WithTx — the
 // replacement for the single-document atomic claim/OCC patterns).
 func (s *Store) GetForUpdate(ctx context.Context, id string, out any) (bool, error) {
+	return s.getLocked(ctx, id, "UPDATE", out)
+}
+
+// GetForShare loads the document and keeps writers from it until the transaction ends, but not other GetForShare
+// readers. Do not write the document in the same transaction: two that both do deadlock.
+func (s *Store) GetForShare(ctx context.Context, id string, out any) (bool, error) {
+	return s.getLocked(ctx, id, "SHARE", out)
+}
+
+func (s *Store) getLocked(ctx context.Context, id, mode string, out any) (bool, error) {
 	if !validID(id) {
 		return false, nil
 	}
 	var body []byte
-	err := s.scanRow(ctx, "SELECT doc FROM "+s.ident()+" WHERE id = $1 FOR UPDATE", []any{id}, &body)
+	err := s.scanRow(ctx, "SELECT doc FROM "+s.ident()+" WHERE id = $1 FOR "+mode, []any{id}, &body)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

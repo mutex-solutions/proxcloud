@@ -237,9 +237,11 @@ func (g *gitHubLinks) withApp(ctx context.Context, purpose githubapp.Purpose, pr
 	})
 }
 
+// app only reads the registration, which every project of the site shares: the lock keeps a rotation out until the
+// caller commits, but not the other projects. A caller can hold it for as long as a cluster takes to answer.
 func (g *gitHubLinks) app(ctx context.Context, purpose githubapp.Purpose) (*githubapp.Client, string, error) {
 	var row ghRegistration
-	ok, err := g.db.C(ghApps).GetForUpdate(ctx, "github-app-"+string(purpose), &row)
+	ok, err := g.db.C(ghApps).GetForShare(ctx, "github-app-"+string(purpose), &row)
 	if err != nil {
 		return nil, "", err
 	}

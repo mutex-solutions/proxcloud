@@ -65,6 +65,10 @@ Connect your GitHub installation on the Functions page and select the repositori
 
 Saving the source requests the current branch head. Leave automatic builds off for a one-time build, or turn them on to deploy later branch changes. Whoever can push to that branch can then change the code that runs with the function’s secrets. Use **Build latest commit** to request the head again; it supersedes older pending builds.
 
+A build has limited disk space. With Buildpacks, the installed dependencies, the build tools' caches and temporary files share 2032 MiB. A Dockerfile build may write 10 GiB. With both, the unpacked repository may take 1 GiB and the finished image 4 GiB. A build that needs more ends with the reason "the build needed more disk space than a build may use" and is not tried again. Use fewer or smaller dependencies, or build the image elsewhere and deploy it by name.
+
+If your operator switches off the way a build is made while it runs, the build stops and its reason says so. Once it is offered again, choose **Build latest commit**.
+
 The **Builds** tab lists up to 20 builds. A queued build is not a running deployment. Expand **Show build logs** for archived attempts; missing or truncated logs are marked. After a verified output is available, the build shows its digest; **View deployments** shows the rollout. To restore an earlier image, roll back to a superseded deployment. A successful rollback pauses the source so the branch does not immediately undo it.
 
 If the project loses its connection to the repository, for example because the person who connected GitHub left the project, the tab stays with the builds and the reason. No new build starts until somebody connects the repository again. To go back to an image, choose **Disconnect source** and then **Deploy new version**. The function keeps serving its current image.
