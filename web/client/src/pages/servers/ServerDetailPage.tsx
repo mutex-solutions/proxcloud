@@ -1522,7 +1522,7 @@ function ServerAccess({
     : "From your browser: More actions → Console, with a password set when the server was created."
   return (
     <Panel title="Connect" data-testid="server-access">
-      <div className="grid gap-3 text-sm">
+      <div className="grid grid-cols-1 gap-3 text-sm">
         {publicIp || privateIp ? <CommandLine command={`ssh <user>@${publicIp ?? privateIp}`} /> : null}
         {publicIp ? (
           <p>

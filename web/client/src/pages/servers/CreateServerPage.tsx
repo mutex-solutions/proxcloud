@@ -1028,7 +1028,7 @@ export default function CreateServerPage() {
                         The operating system boots from persistent block storage. It is deleted with the server.
                       </p>
                     </div>
-                    <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
                       {fromFiles ? <p className="text-sm text-muted-foreground">All disks use this storage type. The quota is checked against their virtual sizes before copying.</p> : <div className="grid content-start gap-2">
                         <Label htmlFor="root-volume-size">Size (GiB)</Label>
                         <Input
@@ -1044,7 +1044,7 @@ export default function CreateServerPage() {
                           Defaults from the flavor; minimum {minimumRootSizeGiB} GiB{fromISO ? " for the blank boot disk." : " for the selected image."}
                         </p>
                       </div>}
-                      <div className="grid content-start gap-2">
+                      <div className="grid grid-cols-1 content-start gap-2">
                         <Label>Storage type</Label>
                         {soleVolumeType ? (
                           <div className="flex h-9 items-center gap-2 border border-border bg-muted/30 px-3 text-sm">
@@ -1119,7 +1119,7 @@ export default function CreateServerPage() {
                               }
                             />
                           </div>
-                          <div className="grid gap-2">
+                          <div className="grid grid-cols-1 gap-2">
                             <Label>Storage type</Label>
                             {soleVolumeType ? (
                               <div className="flex h-9 items-center gap-2 border border-border bg-muted/30 px-3 text-sm">

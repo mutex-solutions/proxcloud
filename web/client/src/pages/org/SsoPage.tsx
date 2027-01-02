@@ -23,6 +23,7 @@ import { ApiError, apiFetch } from "@/lib/api"
 import { roleLabel } from "@/lib/format"
 import { useProjectId, useProjects } from "@/lib/hooks"
 import { BASIC, offeredRoles, withSelected } from "./access"
+import { RemoveDialog } from "./RemoveDialog"
 import { useAccess, useOrg } from "./useOrg"
 import type { OrgRole } from "./RolesPage"
 
@@ -101,6 +102,7 @@ function ToggleRow({ id, label, hint, checked, onChange, disabled }: {
 function DomainsCard({ orgId, domains }: { orgId: string; domains: DomainClaim[] }) {
   const qc = useQueryClient()
   const [domain, setDomain] = useState("")
+  const [target, setTarget] = useState<string>() // the domain that is about to be removed
   const path = `/organizations/${orgId}/sso/domains`
   const refresh = () => qc.invalidateQueries({ queryKey: ["org-sso", orgId] })
   const claim = useMutation({
@@ -115,7 +117,7 @@ function DomainsCard({ orgId, domains }: { orgId: string; domains: DomainClaim[]
   })
   const remove = useMutation({
     mutationFn: (d: string) => apiFetch(`${path}/${encodeURIComponent(d)}`, { method: "DELETE" }),
-    onSuccess: refresh,
+    onSuccess: () => { setTarget(undefined); return refresh() },
     onError: (e) => toast.error((e as Error).message),
   })
   return (
@@ -137,7 +139,7 @@ function DomainsCard({ orgId, domains }: { orgId: string; domains: DomainClaim[]
               {!d.verified && (
                 <Button size="sm" variant="outline" disabled={verify.isPending} onClick={() => verify.mutate(d.domain)}>Verify</Button>
               )}
-              <Button size="icon-sm" variant="ghost" aria-label={`Remove ${d.domain}`} onClick={() => remove.mutate(d.domain)}>
+              <Button size="icon-sm" variant="ghost" aria-label={`Remove ${d.domain}`} disabled={remove.isPending} onClick={() => setTarget(d.domain)}>
                 <Trash2 className="size-4" />
               </Button>
             </div>
@@ -159,6 +161,11 @@ function DomainsCard({ orgId, domains }: { orgId: string; domains: DomainClaim[]
           <Plus className="size-4" /> Add domain
         </Button>
       </form>
+      {target && (
+        <RemoveDialog title="Remove domain?" action="Remove domain" pending={remove.isPending} close={() => setTarget(undefined)} onConfirm={() => remove.mutate(target)}>
+          Your identity provider then cannot sign in people with an address at {target}. To use the domain again, you must add it and publish a new TXT record.
+        </RemoveDialog>
+      )}
     </Card>
   )
 }

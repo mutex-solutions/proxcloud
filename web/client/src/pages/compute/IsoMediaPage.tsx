@@ -58,7 +58,7 @@ export function MediaTable({ rows, catalog, canManage, onDelete, onResume }: {
   rows: CustomerMedia[]; catalog?: boolean; canManage?: boolean; onDelete?: (row: CustomerMedia) => void; onResume?: (row: CustomerMedia) => void
 }) {
   if (!rows.length) return <p className="text-sm text-muted-foreground">{catalog ? "No catalog ISOs are available on this provider." : "No project ISOs on this provider."}</p>
-  return <div className="overflow-x-auto rounded-md border">
+  return <div className="relative overflow-x-auto rounded-md border">
     <table className="w-full text-left text-sm">
       <caption className="sr-only">{catalog ? "Provider catalog" : "Project ISOs"}</caption>
       <thead className="border-b bg-muted text-muted-foreground"><tr>

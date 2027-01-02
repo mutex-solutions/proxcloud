@@ -3,11 +3,11 @@ import "./lib/github-return"
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { Toaster } from "sonner"
 import "./index.css"
 import App from "./App"
 import { AccountCheck, AuthBridge, ProxCloudAuthProvider } from "@/lib/auth-provider"
 import { ErrorBoundary } from "./components/error-boundary"
+import { Toasts } from "./components/toasts"
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 15_000 } },
@@ -31,7 +31,7 @@ void prepare.then(() =>
             <AuthBridge>
               <QueryClientProvider client={queryClient}>
                 <App />
-                <Toaster richColors position="top-right" />
+                <Toasts />
               </QueryClientProvider>
             </AuthBridge>
           </AccountCheck>
