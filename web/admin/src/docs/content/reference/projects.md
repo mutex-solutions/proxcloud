@@ -12,6 +12,7 @@ Manage cloud projects. Base path: `/admin-api/v1/projects`.
 | `organization_id` | string | Owning organization. |
 | `billing_profile_id` | string | The **effective** billing profile: the project's own, or the owning organization's when the project has none. |
 | `provisioned_services` | array | Always present. One entry per provider binding: `service_id`, `provider` (`PROXMOX`, `CEPH_S3`, `RUSTFS`, `TRUENAS`, `POWERDNS`, `DNS_HOSTED`, `KAMAJI`, `DBAAS` or `SANDBOX`), `region`, and `pool` (the project's PVE pool; Proxmox bindings only). Empty fields are omitted. |
+| `deletion_wait` | object | Only while the deletion waits for images that may still be being uploaded to the container registry: `reason` (`REGISTRY_UPLOADS`), `message` and `until`, at most half an hour ahead. Nothing is charged meanwhile. |
 | `members` | array | Always present. Each entry has `sub`. |
 
 ## GET /admin-api/v1/projects

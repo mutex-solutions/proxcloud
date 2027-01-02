@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json/v2"
+	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -397,6 +398,13 @@ func (h *Handler) registryMirrorJob(w http.ResponseWriter, r *http.Request) {
 	}
 	if op.CheckID != "" {
 		registryJSON(w, 200, job)
+		return
+	}
+	if err := h.notePushRight(ctx, p); errors.Is(err, ErrProjectDeleting) {
+		w.WriteHeader(403)
+		return
+	} else if err != nil {
+		w.WriteHeader(503)
 		return
 	}
 	job.Pass, job.Expires, err = registry.Sign(cfg.SigningKey, registry.Claims{Subject: registry.KindMirror, Audience: cfg.Host, Access: []registry.Access{registryAccess(op.Repository, "pull", "push")}, Portal: registry.PortalClaim{Project: project, Kind: registry.KindMirror, QuotaBytes: cfg.QuotaBytes, Mirrors: []string{upstream}}}, now, nil)

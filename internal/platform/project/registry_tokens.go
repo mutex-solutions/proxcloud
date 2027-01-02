@@ -730,6 +730,13 @@ func (h *Handler) registryPassFor(r *http.Request, scopes []string) (string, tim
 	if identity && len(access) != len(scopes) { // a cluster pull never needs a cross-project layer mount
 		return "", none, registryDenied("this cluster may only pull from its own project")
 	}
+	if slices.ContainsFunc(access, func(a registry.Access) bool { return slices.Contains(a.Actions, "push") }) {
+		if err := h.notePushRight(ctx, proj); errors.Is(err, ErrProjectDeleting) {
+			return "", none, registryDenied("this project is being deleted")
+		} else if err != nil {
+			return "", none, err
+		}
+	}
 	subject := name
 	if stored {
 		subject = tok.Kind + "." + tok.ID[:12]

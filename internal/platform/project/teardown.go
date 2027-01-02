@@ -123,6 +123,9 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	}
 	// First: what follows can take months, and the customer's keys would write to the buckets all that time.
 	h.closeS3Keys(ctx, p)
+	if err := h.noteOldPushes(ctx, p); err != nil {
+		return err
+	}
 	// Each namespace has its own confirmed deletion. Nothing below can delete a Vault.
 	if err := h.removeProjectVaults(ctx, p); err != nil {
 		return err

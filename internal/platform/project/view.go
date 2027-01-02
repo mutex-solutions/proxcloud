@@ -29,7 +29,8 @@ type ProjectView struct {
 	PublicNetworksVisible bool `json:"publicNetworksVisible"`
 	// GpuCapacityVisible mirrors the project flag so the client dashboard only fetches/shows the
 	// region GPU-capacity panel when the operator enabled it (false/default = hidden).
-	GpuCapacityVisible bool `json:"gpuCapacityVisible"`
+	GpuCapacityVisible bool          `json:"gpuCapacityVisible"`
+	DeletionWait       *DeletionWait `json:"deletionWait,omitempty"`
 }
 
 // MarshalJSON omits null fields: null billingProfileId is OMITTED, but the
@@ -55,10 +56,11 @@ func (v ProjectView) MarshalJSON() ([]byte, error) {
 		ResourcesCount        []ResourceCount `json:"resourcesCount"`
 		PublicNetworksVisible bool            `json:"publicNetworksVisible"`
 		GpuCapacityVisible    bool            `json:"gpuCapacityVisible"`
+		DeletionWait          *DeletionWait   `json:"deletionWait,omitempty"`
 	}{
 		ID: v.ID, Name: v.Name, Status: v.Status, BillingProfileID: v.BillingProfileID,
 		OrganizationID: v.OrganizationID, Memberships: ms, CreatedAt: v.CreatedAt, ResourcesCount: rc,
-		PublicNetworksVisible: v.PublicNetworksVisible, GpuCapacityVisible: v.GpuCapacityVisible,
+		PublicNetworksVisible: v.PublicNetworksVisible, GpuCapacityVisible: v.GpuCapacityVisible, DeletionWait: v.DeletionWait,
 	})
 }
 

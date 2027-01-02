@@ -289,9 +289,16 @@ existing routes.
    tokens (those of its members, its clusters and its builds), then every tag and
    image, then the row that bills them. A pass from just before the deletion holds
    for 5 minutes, and the registry front may take up to 20 more to hand on a manifest
-   that came with it. Nothing would ever remove such an image, so a
-   project that was `ENABLED` less than 26 minutes ago stays `DELETE_IN_PROGRESS`
-   until a sweep after that has looked again. A large registry takes several sweeps,
+   that came with it. Nothing would ever remove such an image, so the portal records
+   before each right to push (a login's pass, a build, a mirror, its own tags) until when
+   such a push can end: `registryPushesUntil` in the project's row, written at most once a
+   minute, 27 minutes ahead. Until then the project stays `DELETE_IN_PROGRESS`, and a sweep
+   after that looks again. A project nobody could push into does not wait. A project without
+   a record, from before this version, waits until 26 minutes after it left `ENABLED`, unless
+   it never had a login that can push, a build, a mirror or a repository. The
+   project's answers carry the wait as `deletionWait` (`deletion_wait` in the Admin API) with
+   `reason`, `message` and `until`. Nothing is charged for that time: the final charge ends at
+   `billingStoppedAt`. A large registry takes several sweeps,
    which empty one repository after the other. Each goes on with the tags that are
    left, and the images whose tag is gone wait in `registry_teardown_cleanups` until what is
    attached to them (signatures, SBOMs) is deleted too. Once no such push can come any

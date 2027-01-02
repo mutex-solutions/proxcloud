@@ -57,6 +57,8 @@ type ProjectDoc = {
   services?: Array<{ serviceId?: string; provider?: string; region?: string; pool?: string; rgwUid?: string }>
   // Per provider id: a provisioning attempt that failed and is retried when the project is next opened.
   provisionFailures?: Record<string, { message?: string; at?: string }>
+  // Until when a push into the project's container registry can still end; its deletion waits for that.
+  registryPushesUntil?: string
   // absent/null = all public networks allowed; array = allow-list of public network ids.
   publicNetworkIds?: string[] | null
   // false/absent = the client can't choose an external network (server auto-picks); true = client picks.
@@ -238,7 +240,7 @@ export default function ProjectDetailPage() {
 
   const projectPath = `/admin/project/${id}`
   const [tab, setTab] = useTabParam("overview")
-  const { data: project, isLoading, error, refetch: refetchProject } = useAdminGet<ProjectDoc>(projectPath, !!id)
+  const { data: project, dataUpdatedAt, isLoading, error, refetch: refetchProject } = useAdminGet<ProjectDoc>(projectPath, !!id)
   // GET /admin/project/{id}/resources/counts (projectmut.go projectResourceCounts) — {TYPE: n, TOTAL: n}.
   const counts = useAdminGet<Record<string, number>>(`${projectPath}/resources/counts`, !!id)
   const members = useAdminList<MemberUser>(`${projectPath}/members`, !!id)
@@ -849,6 +851,12 @@ export default function ProjectDetailPage() {
                 </Button>
               </CardHeader>
               <CardContent>
+                {project?.status === "DELETE_IN_PROGRESS" && project.registryPushesUntil && Date.parse(project.registryPushesUntil) > dataUpdatedAt && (
+                  <div className="mb-2 text-sm text-muted-foreground">
+                    <p>The deletion waits until {fmtDateTime(project.registryPushesUntil)} for images that may still be being uploaded to the container registry. Nothing is charged meanwhile.</p>
+                    <p lang="vi">Việc xóa chờ đến thời điểm trên vì có thể vẫn còn ảnh container đang được tải lên registry. Trong lúc chờ không tính phí.</p>
+                  </div>
+                )}
                 {Object.entries(project?.provisionFailures ?? {}).map(([id, f]) => (
                   <p key={id} role="alert" className="mb-2 text-sm text-destructive">
                     {/* A teardown's failure is of an attached provider, a provisioning failure of one that is not. */}

@@ -172,6 +172,9 @@ func (h *Handler) holdImportSource(ctx context.Context, c *e2bCaller, es *extern
 		if err != nil {
 			return err
 		}
+		if err := h.notePushRight(ctx, current); err != nil {
+			return err
+		}
 		if err := reg.tagImage(ctx, src.repository, src.digest, hold.Tag); err != nil {
 			return err
 		}

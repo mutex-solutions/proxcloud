@@ -458,6 +458,22 @@ func TestFunctionOwnRegistryImageSurvivesRestart(t *testing.T) {
 			t.Fatalf("%s, after the sync: deployment %+v, tag %q", what, dep, r.pin(dep))
 		}
 	}
+	// The platform's own tag is on record as a push that may still end, and a deletion that began gets none, whatever its
+	// caller read before.
+	var p Project
+	if _, err := r.db.C("project").Get(r.ctx, "p", &p); err != nil || p.RegistryPushesUntil == nil || time.Until(*p.RegistryPushesUntil) < registryDrain-time.Minute {
+		t.Fatalf("the tag of a deployment is not on record: %v %v", p.RegistryPushesUntil, err)
+	}
+	if _, err := r.db.C("project").SetByID(r.ctx, "p", pgdoc.M{"status": StatusDeleteInProgress}, []string{"registryPushesUntil"}); err != nil {
+		t.Fatal(err)
+	}
+	p.RegistryPushesUntil = nil
+	if err := r.h.notePushRight(r.ctx, &p); !errors.Is(err, ErrProjectDeleting) {
+		t.Fatalf("a right to push after the deletion began: %v", err)
+	}
+	if _, err := r.db.C("project").SetByID(r.ctx, "p", pgdoc.M{"status": p.Status}, nil); err != nil {
+		t.Fatal(err)
+	}
 	// A deployment that was settled or forgotten meanwhile gets no tag that nobody would take away again.
 	for _, set := range []pgdoc.M{{"state": depFailed}, {"state": depDeploying, "unpin": true}} {
 		dep := functionDeployment{ID: pgdoc.NewID(), FunctionID: "fn-gone", ProjectID: "p", RegistryID: "reg", State: depDeploying, Snapshot: function.Snapshot{Image: fnRegHost + "/p/app:v1@" + one}}

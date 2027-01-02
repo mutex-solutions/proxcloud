@@ -128,3 +128,14 @@ for (const [path, button] of [["object-storage", "Create bucket"], ["file-shares
     await expect(page.getByRole("button", { name: button })).toBeDisabled()
   })
 }
+
+test("a project whose deletion waits for uploads says so in its row", async ({ page }) => {
+  const wait = { reason: "REGISTRY_UPLOADS", message: "Waits for images that may still be being uploaded to the container registry: up to half an hour.", until: new Date(Date.now() + 1500e3).toISOString() }
+  await open(page, "/p/p1/org/projects", "proxmox", {
+    "/project": [{ id: "p1", name: "p1", status: "ENABLED", services: [at] }, { id: "p2", name: "leaving", status: "DELETE_IN_PROGRESS", services: [at], deletionWait: wait }],
+  })
+  const row = page.locator('[data-slot="data-table-desktop"]').getByRole("row", { name: /leaving/ })
+  await expect(row).toContainText("up to half an hour. Nothing is charged meanwhile.")
+  await expect(row.locator('[lang="vi"]')).toContainText("nửa giờ")
+  expect(await outside(page, /leaving/)).toEqual([])
+})

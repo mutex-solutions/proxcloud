@@ -1669,6 +1669,10 @@ The operator reads the reason per provider in `provisionFailures` (`GET /api/v1/
 keeps the project waiting in the same way, with its reason there. So does an object store or a Proxmox provider on which the
 project's provisioning failed or was cut off before the project was attached: it may hold the project's store user or pool.
 That entry stays until the project is gone. The deletion ends when the provider answers, or is removed from the platform.
+While an image may still be being uploaded to the container registry, a project in `DELETE_IN_PROGRESS` carries
+`deletionWait` (`GET /api/v1/project` and `GET /api/v1/project/{id}`; `deletion_wait` in the Admin API) with `reason`
+`REGISTRY_UPLOADS`, a `message` and `until`, at most half an hour ahead. A project that nobody could push into shortly
+before does not wait. Charging stops at the delete, not at the end of the wait.
 
 A customer's bills: `GET /api/v1/bill/{billingProfileId}` (list) and `GET /api/v1/bill/{billingProfileId}/{billId}`
 answer `sentAt`, the instant the bill was issued, and `dueAt`, the instant it is due (RFC 3339), on a `SENT` or `PAID`

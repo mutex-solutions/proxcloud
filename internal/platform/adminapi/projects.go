@@ -42,7 +42,9 @@ type apiProject struct {
 	// ProvisionFailures is what provision could not attach and a later open retries: the answer is still 200 when the project
 	// got onto another provider. On a project that is being deleted it says why its data there is not gone yet.
 	ProvisionFailures []apiProvisionFailure `json:"provision_failures,omitempty"`
-	Members           []apiProjectMember    `json:"members"`
+	// DeletionWait is what the deletion waits for with nothing wrong, and until when.
+	DeletionWait *project.DeletionWait `json:"deletion_wait,omitempty"`
+	Members      []apiProjectMember    `json:"members"`
 }
 
 type apiProvisionFailure struct {
@@ -73,7 +75,8 @@ func (h *Handler) mapProject(r *http.Request, p *project.Project) apiProject {
 	}
 	return apiProject{
 		ID: p.ID, Name: p.Name, Status: p.Status, OrganizationID: p.OrganizationID,
-		BillingProfileID: bpID, ProvisionedServices: provisionedServices(p), ProvisionFailures: provisionFailures(p), Members: members,
+		BillingProfileID: bpID, ProvisionedServices: provisionedServices(p), ProvisionFailures: provisionFailures(p),
+		DeletionWait: p.DeletionWait(), Members: members,
 	}
 }
 

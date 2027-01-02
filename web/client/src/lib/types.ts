@@ -14,6 +14,8 @@ export type Project = {
   publicNetworksVisible?: boolean
   // false/absent = the dashboard does not show the region GPU capacity; true = it does.
   gpuCapacityVisible?: boolean
+  // Only while the project is being deleted: what the deletion waits for, with nothing wrong.
+  deletionWait?: { reason: string; message: string; until: string }
 }
 
 // GET /project/{id}/gpu-capacity — the region's cluster GPU capacity (available/total per model),

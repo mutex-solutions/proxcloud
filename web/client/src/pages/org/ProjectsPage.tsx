@@ -203,7 +203,19 @@ export default function ProjectsPage() {
               Scheduled for deletion
             </span>
           ) : (
-            <StatusBadge status={p.status} />
+            <div>
+              <StatusBadge status={p.status} />
+              {p.deletionWait && (
+                <div className="mt-1 max-w-sm whitespace-normal text-xs text-muted-foreground">
+                  <p>{p.deletionWait.message} Nothing is charged meanwhile.</p>
+                  {p.deletionWait.reason === "REGISTRY_UPLOADS" && (
+                    <p lang="vi">
+                      Đang chờ các ảnh container có thể vẫn đang được tải lên registry: tối đa khoảng nửa giờ. Trong lúc chờ không tính phí.
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
           )
         },
       },

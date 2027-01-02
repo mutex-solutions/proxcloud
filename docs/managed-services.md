@@ -2856,6 +2856,9 @@ platform run installed the operator on 0.17, and a MariaDB of one instance and o
 The API shares repository listings for up to 10 seconds per registry. A newly pushed or removed repository
 may take that long to appear or disappear from the list. Deletion and cleanup still read the registry directly.
 
+A project that somebody could push into shortly before its deletion stays in deletion for up to half an hour, until no
+upload can arrive any more; every other project does not wait, and charging stops at the delete in both cases.
+
 **Off until you switch it on.** A platform run builds the registry of the chart
 [`proxcloud-registry`](../deploy/charts/proxcloud-registry/README.md) on a platform whose BOM has it, from 0.18.0 on. The
 settings page (step 1, **Container registry**) has the switch and the fields: it reads from `GET …/platform/bom` whether the
