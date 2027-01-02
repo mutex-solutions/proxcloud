@@ -184,8 +184,12 @@ func holderTakenBack(p holderProof, after map[string]string) bool {
 }
 
 // holderLanded is p with the slot that a moved disk has on the target now: the one it was to get, or the unused slot
-// that it has once the attach was taken back. The caller still proves the move for that slot.
+// that it has once the attach was taken back. The caller still proves the move for that slot. A type change of a volume
+// with a stored identity keeps its slot: its node can die after the new disk is in the config and before the task ends.
 func (s *Service) holderLanded(ctx context.Context, p holderProof) (holderProof, bool) {
+	if p.Kind == "retype" && p.Volume != nil {
+		return p, true
+	}
 	if p.Kind != "move" || p.Target == nil {
 		return p, false
 	}
