@@ -263,6 +263,40 @@ func TestFunctionDomainReconciliation(t *testing.T) {
 		t.Fatal("failed write advanced publication status")
 	}
 
+	// A removal whose audit event hangs is given up, and does not hold up the route of another domain.
+	now := e.domainNow()
+	if _, err := h.functionDomains().InsertOne(ctx, functionDomain{ID: "lost", FunctionID: native.ID, ProjectID: native.ProjectID, ServiceID: "svc", Hostname: "lost.example.org",
+		Claim: "lost.example.org", CreatedAt: now, CheckedAt: &now, WrongSince: new(now.Add(-functionDomainMaxAge))}); err != nil {
+		t.Fatal(err)
+	}
+	blocker, err := e.db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = blocker.Rollback(ctx) }()
+	if _, err := blocker.Exec(ctx, `LOCK TABLE "auditEvent" IN SHARE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	pass()
+	check(serial)
+	if row := get(); row.ReasonCode != "" || row.PublishedUntil == nil || !row.PublishedUntil.After(*old.PublishedUntil) {
+		t.Fatalf("a hanging removal held up the route of another domain: %+v", row)
+	}
+	var lost functionDomain
+	if found, err := h.functionDomains().Get(ctx, "lost", &lost); err != nil || !found || lost.DeletingAt != nil || lost.ReasonCode != "DNS_LOST" {
+		t.Fatalf("removed without its audit event: %v %v %+v", found, err, lost)
+	}
+	if err := blocker.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pass()
+	if found, err := h.functionDomains().Get(ctx, "lost", &lost); err != nil || !found || lost.DeletingAt == nil {
+		t.Fatalf("kept once its audit event could be stored: %v %v %+v", found, err, lost)
+	}
+	if _, err := h.functionDomains().DeleteOne(ctx, pgdoc.M{"_id": "lost"}); err != nil {
+		t.Fatal(err)
+	}
+
 	// A Secret of that name which the installer did not make for this installation gets no keys.
 	kept, writes := kube.data, kube.attempts
 	for _, labels := range []map[string]any{nil, {"installation": "pi-1"}, {"app.kubernetes.io/managed-by": "proxcloud-platform"},
@@ -334,7 +368,7 @@ func TestFunctionDomainReconciliation(t *testing.T) {
 		t.Fatal("an inconclusive answer did not break continuous mismatch")
 	}
 	dnsState.Store(2)
-	now := e.domainNow()
+	now = e.domainNow()
 	set(h.functionDomains(), d.ID, pgdoc.M{"wrongSince": now.Add(-functionDomainMaxAge), "checkedAt": now.Add(-6 * time.Minute)})
 	pass()
 	if get().DeletingAt != nil {
@@ -406,6 +440,120 @@ func TestFunctionDomainReconciliation(t *testing.T) {
 	h.ReconcileFunctionDomains(ctx)
 	if any, err := h.functionDomains().Exists(ctx, pgdoc.M{"_id": "stale-draft"}); err != nil || any {
 		t.Fatalf("expired draft kept after its provider disappeared: %v", err)
+	}
+}
+
+// A domain goes by itself only seven days after its CNAME was last right, and each one that goes leaves one audit event.
+func TestFunctionDomainExpiry(t *testing.T) {
+	e, _ := domainReplicas(t)
+	h, ctx, s := e.h, e.ctx, e.h.functionDomains()
+	h.SetSDNLock(lock.New(e.db))
+	d := e.domain(e.domainFunction("p", "svc"), "api.example.org")
+	var state *atomic.Int32
+	h.dnsNames, state = domainResolver(t, d)
+	for i := range 32 { // the location is full
+		id := "taken" + strconv.Itoa(i)
+		host := id + ".example.org"
+		if _, err := s.InsertOne(ctx, functionDomain{ID: id, FunctionID: id, ServiceID: "svc", ProjectID: "foreign", Hostname: host, Claim: host, CreatedAt: d.CreatedAt}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set := func(id string, fields pgdoc.M) {
+		t.Helper()
+		if ok, err := s.SetByID(ctx, id, fields, nil); !ok || err != nil {
+			t.Fatalf("could not move fixture state: %v", err)
+		}
+	}
+	pass := func(id string) (row functionDomain, found bool) {
+		t.Helper()
+		h.ReconcileFunctionDomains(ctx)
+		found, err := s.Get(ctx, id, &row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return row, found
+	}
+	now := e.domainNow()
+	set(d.ID, pgdoc.M{"createdAt": now.Add(-8 * 24 * time.Hour), "checkedAt": now.Add(-time.Minute), "reasonCode": "EDGE_FULL"})
+	if row, found := pass(d.ID); !found || row.ReasonCode != "EDGE_FULL" || row.LastGoodAt == nil || row.removalAt() != nil {
+		t.Fatalf("a draft with the right CNAME on a full location: %v %+v", found, row)
+	}
+	state.Store(3)
+	if row, found := pass(d.ID); !found || row.ReasonCode != "DNS_UNAVAILABLE" || row.removalAt() == nil {
+		t.Fatalf("one check without an answer: %v %+v", found, row)
+	}
+	state.Store(2)
+	if row, found := pass(d.ID); !found || row.ReasonCode != "DNS_MISSING" {
+		t.Fatalf("one check without the CNAME: %v %+v", found, row)
+	}
+	now = e.domainNow()
+	set(d.ID, pgdoc.M{"lastGoodAt": now.Add(-functionDomainMaxAge), "reasonCode": "EDGE_FULL"})
+	for _, silent := range []int32{1, 3} { // a timeout and SERVFAIL
+		state.Store(silent)
+		if row, found := pass(d.ID); !found || row.ReasonCode != "DNS_UNAVAILABLE" {
+			t.Fatalf("seven days are over and DNS gives no answer (%d): %v %+v", silent, found, row)
+		}
+	}
+	if _, expired := h.checkFunctionDomainDrafts(ctx, "svc", "", false); len(expired) != 0 { // the provider could not be read
+		t.Fatalf("seven days are over and the provider was not read: %+v", expired)
+	}
+
+	// A removal that cannot be recorded does not happen, and the next pass makes up for it.
+	state.Store(2)
+	now = e.domainNow()
+	set("taken0", pgdoc.M{"wrongSince": now.Add(-functionDomainMaxAge), "checkedAt": now.Add(-time.Minute)})
+	if _, err := e.db.Pool.Exec(ctx, `CREATE FUNCTION refuse_expire() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$;
+		CREATE TRIGGER refuse_expire BEFORE INSERT ON "auditEvent" FOR EACH ROW WHEN (NEW.doc->>'action' = 'EXPIRE') EXECUTE FUNCTION refuse_expire()`); err != nil {
+		t.Fatal(err)
+	}
+	if row, found := pass(d.ID); !found || row.DeletingAt != nil {
+		t.Fatalf("a draft was removed without its audit event: %v %+v", found, row)
+	}
+	var kept functionDomain
+	if found, err := s.Get(ctx, "taken0", &kept); err != nil || !found || kept.DeletingAt != nil {
+		t.Fatalf("a proved name was removed without its audit event: %v %v %+v", found, err, kept)
+	}
+	// As many of them as one pass checks do not keep a later draft, whose CNAME is right by now, from its check.
+	for i := range 16 {
+		id := "stuck" + strconv.Itoa(i)
+		if _, err := s.InsertOne(ctx, functionDomain{ID: id, FunctionID: id, ServiceID: "svc", ProjectID: "foreign", Hostname: id + ".example.org",
+			CreatedAt: now.Add(-functionDomainMaxAge), CheckedAt: new(now.Add(-time.Hour))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state.Store(0) // right for d alone
+	pass(d.ID)
+	if row, found := pass(d.ID); !found || row.ReasonCode != "EDGE_FULL" {
+		t.Fatalf("drafts that cannot be removed kept another one from its check: %v %+v", found, row)
+	}
+	if n, err := s.Count(ctx, pgdoc.M{"projectId": "foreign", "claim": nil}); err != nil || n != 16 {
+		t.Fatalf("drafts removed without their audit events: %d left, %v", n, err)
+	}
+	if _, err := s.DeleteMany(ctx, pgdoc.M{"projectId": "foreign", "claim": nil}); err != nil {
+		t.Fatal(err)
+	}
+	state.Store(2)
+	set(d.ID, pgdoc.M{"lastGoodAt": now.Add(-functionDomainMaxAge)})
+	if _, err := e.db.Pool.Exec(ctx, `DROP FUNCTION refuse_expire CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+	if row, found := pass(d.ID); found {
+		t.Fatalf("kept seven days after its CNAME was last right: %+v", row)
+	}
+	if row, found := pass("taken0"); !found || row.DeletingAt == nil {
+		t.Fatalf("a proved name kept after seven days of a wrong CNAME: %v %+v", found, row)
+	}
+
+	var events []map[string]any // committed with the removals, so there is nothing to wait for
+	if err := e.db.C("auditEvent").Find(ctx, pgdoc.M{"action": "EXPIRE"}, &events); err != nil {
+		t.Fatal(err)
+	}
+	expired := map[string]int{}
+	for _, ev := range events {
+		expired[digAnyStr(ev, "resourceMetadata", "bindingId")]++
+	}
+	if len(expired) != 2 || expired[d.ID] != 1 || expired["taken0"] != 1 {
+		t.Errorf("audit events of the removals: %v", expired)
 	}
 }
 

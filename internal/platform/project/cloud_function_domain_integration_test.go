@@ -165,6 +165,9 @@ func TestFunctionDomainLifecycle(t *testing.T) {
 		record["type"] != "CNAME" || record["name"] != "api.example.org" || record["target"] != "xfd-"+d.ID+".edge.example.net" {
 		t.Fatalf("add: %d %v %v", code, first, err)
 	}
+	if end, err := time.Parse(time.RFC3339, strFrom(first["removalAt"])); err != nil || !end.Equal(d.CreatedAt.Add(functionDomainMaxAge)) {
+		t.Errorf("a new domain ends at %v, want seven days after %s", first["removalAt"], d.CreatedAt)
+	}
 	if code, again := e.call("owner-p", "POST", path, `{"hostname":"API.example.org."}`); code != 202 || again["trafficRecord"].(map[string]any)["target"] != record["target"] {
 		t.Errorf("the same name again: %d %v", code, again)
 	}

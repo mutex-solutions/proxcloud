@@ -688,6 +688,8 @@ export type FunctionDomainView = {
   trafficRecord: { type: "CNAME"; name: string; target: string }
   checkedAt?: string
   certificateNotAfter?: string
+  /** From when on a check that finds the CNAME wrong or missing removes the domain. Absent while it is right. */
+  removalAt?: string
 }
 export type FunctionDeployment = {
   id: string

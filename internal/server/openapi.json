@@ -5551,6 +5551,11 @@
      "certificateNotAfter": {
       "type": "string",
       "format": "date-time"
+     },
+     "removalAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "From this time on, a check that finds the CNAME wrong or missing removes the domain. Absent while the CNAME is right and with REMOVING."
      }
     }
    },

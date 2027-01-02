@@ -43,6 +43,7 @@ type functionDomainView struct {
 	TrafficRecord       functionDomainCNAME `json:"trafficRecord"`
 	CheckedAt           *time.Time          `json:"checkedAt,omitempty"`
 	CertificateNotAfter *time.Time          `json:"certificateNotAfter,omitempty"`
+	RemovalAt           *time.Time          `json:"removalAt,omitempty"`
 }
 
 type functionDomainCNAME struct {
@@ -91,6 +92,29 @@ func (d *functionDomain) state(eligible bool, now time.Time) (status, reason str
 	return domainBlocked, reason
 }
 
+// removalAt is from when on a check that finds the CNAME wrong or missing removes the domain, nil while it was right at the
+// last check. A draft has
+// seven days from its creation or from the last check that found the CNAME right, a proved name seven days of a wrong one.
+func (d *functionDomain) removalAt() *time.Time {
+	since := d.CreatedAt
+	switch {
+	case d.DeletingAt != nil:
+		return nil
+	case d.Claim != "":
+		if d.LastGoodAt != nil || d.WrongSince == nil {
+			return nil
+		}
+		since = *d.WrongSince
+	case d.LastGoodAt != nil:
+		if d.CheckedAt == nil || !d.LastGoodAt.Before(*d.CheckedAt) {
+			return nil
+		}
+		since = *d.LastGoodAt
+	}
+	end := since.Add(functionDomainMaxAge)
+	return &end
+}
+
 // functionDomainAnswer is the view of a binding now. A provider that is gone leaves the binding readable: blocked,
 // and without the target it no longer has.
 func (h *Handler) functionDomainAnswer(ctx context.Context, d functionDomain) (functionDomainView, error) {
@@ -98,7 +122,7 @@ func (h *Handler) functionDomainAnswer(ctx context.Context, d functionDomain) (f
 	if err != nil {
 		return functionDomainView{}, err
 	}
-	v := functionDomainView{Hostname: d.Hostname, URL: "https://" + d.Hostname, CheckedAt: d.CheckedAt,
+	v := functionDomainView{Hostname: d.Hostname, URL: "https://" + d.Hostname, CheckedAt: d.CheckedAt, RemovalAt: d.removalAt(),
 		CertificateNotAfter: d.CertificateNotAfter, TrafficRecord: functionDomainCNAME{Type: "CNAME", Name: d.Hostname}}
 	if es, err := h.esSvc.Get(ctx, d.ServiceID); err != nil {
 		slog.Warn("function domain: read the provider", "service", d.ServiceID, "function", d.FunctionID, "reason", "PROVIDER_READ")

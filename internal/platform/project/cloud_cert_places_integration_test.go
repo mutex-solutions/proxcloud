@@ -403,7 +403,7 @@ func TestCertificateLimitAgainstUpload(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-uploaded; statusOf(err) != http.StatusConflict {
+	if err := <-uploaded; statusOf(err) != http.StatusConflict || !strings.Contains(err.Error(), "custom domain") { // not listed, and counted
 		t.Errorf("the upload: %v", err)
 	}
 	if n, err := x.h.lbCerts.Count(ctx, pgdoc.M{}); err != nil || n != lbMaxProjectCerts {

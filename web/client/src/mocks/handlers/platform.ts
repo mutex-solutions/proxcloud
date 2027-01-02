@@ -241,6 +241,7 @@ on("GET /init/:pid", ({ params }) => ({
     },
     menu: {
       ...uiMenu.menu,
+      hiddenServices: (globalThis as { __mockHiddenServices?: string[] }).__mockHiddenServices,
       codingTasks: !(globalThis as { __mockCodingOff?: boolean }).__mockCodingOff,
       items: {
         ...uiMenu.menu.items,

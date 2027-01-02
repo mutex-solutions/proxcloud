@@ -1108,7 +1108,7 @@ func (h *Handler) lbCertsDue(ctx context.Context, projectID, serviceID, external
 	return false, nil
 }
 
-var errLBCertQuota = httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("A project holds at most %d certificates. Delete one that nothing uses", lbMaxProjectCerts))
+var errLBCertQuota = httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("A project holds at most %d certificates, and the one of each custom domain of a function counts too. Delete one that nothing uses", lbMaxProjectCerts))
 
 // lbCertRoom refuses one more certificate in a project that holds all it may.
 func (h *Handler) lbCertRoom(ctx context.Context, projectID string) error {

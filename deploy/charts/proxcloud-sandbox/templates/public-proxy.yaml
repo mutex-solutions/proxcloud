@@ -119,7 +119,9 @@ spec:
           image: {{ $image | quote }}
           env:
             - {name: FUNCTION_PUBLIC_DOMAIN, value: {{ $domain | quote }}}
-            - {name: FUNCTION_PUBLIC_REPLICAS, value: {{ $replicas | quote }}}
+            # How many replicas share the traffic, not how many run. One machine answers for the address at a time (layer 2),
+            # and externalTrafficPolicy Local keeps the traffic on its replica: that one allows the whole rate limit.
+            - {name: FUNCTION_PUBLIC_REPLICAS, value: "1"}
             - {name: SANDBOX_TLS_DIR, value: /etc/sandbox-proxy/tls}
             - {name: PROXCLOUD_FUNCTION_WAKE_URL, value: {{ $wakeURL | quote }}}
             - name: PROXCLOUD_FUNCTION_PUBLIC_WAKE_TOKEN
