@@ -38,6 +38,12 @@ export function LBHTTPRules({ rules, pools, protocol, hasHTTPS, mode, onChange, 
         Rules are tried from top to bottom and the first match decides, also when its pool has no server up. A request that
         matches no rule goes to the listener's own pool. The query string is ignored. Rules route requests, they are not access control.
       </p>
+      {protocol === "http" && (
+        <p className="text-xs text-muted-foreground">
+          Adding the first rule overwrites X-Forwarded-Proto with http for every forwarded request, including requests to the default pool.
+          If a proxy ends TLS, connect it to an HTTPS listener so your servers see https.
+        </p>
+      )}
       {rules.length > 0 && (
         <ol className="grid gap-2">
           {rules.map((r, i) => {

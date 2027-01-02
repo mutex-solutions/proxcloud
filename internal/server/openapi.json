@@ -2820,9 +2820,9 @@
      "type": "object", "required": ["port", "pool"],
      "properties": {
       "port": {"type": "integer", "minimum": 1, "maximum": 65535},
-      "protocol": {"type": "string", "enum": ["tcp", "udp", "tls", "http", "https"], "description": "What clients speak. Absent: the pool's protocol; older rows can omit it."},
+      "protocol": {"type": "string", "enum": ["", "tcp", "udp", "tls", "http", "https"], "description": "What clients speak. Absent or empty on write: the pool's protocol; older rows can omit it."},
       "pool": {"type": "string", "description": "Name of the pool that takes what no rule matches. Required with rules too; it can have no members, and then answers 503."},
-      "rules": {"type": "array", "maxItems": 16, "items": {"$ref": "#/components/schemas/LoadBalancerHTTPRule"}, "description": "Ordered rules of an http or https listener. Omitted from reads when there are none."},
+      "rules": {"type": "array", "maxItems": 16, "items": {"$ref": "#/components/schemas/LoadBalancerHTTPRule"}, "description": "Ordered rules of an http or https listener. With rules, the listener overwrites X-Forwarded-Proto with its protocol on every forwarded request, including the default pool. Omitted from reads when there are none."},
       "certificates": {"type": "array", "maxItems": 10, "items": {"type": "string"}, "description": "tls and https: 1 to 10 ids of this project's certificates, in order. SNI picks one; the first serves clients with no or an unknown name."},
       "certFiles": {"type": "array", "items": {"type": "string"}, "description": "Set by the platform. Keep it in data.expected; it is ignored in the new list."},
       "sourceRanges": {"type": "array", "items": {"type": "string"}, "description": "IPv4 networks the port admits. Absent: any."},
@@ -2831,7 +2831,7 @@
       "timeoutClientData": {"type": "integer", "minimum": 0, "maximum": 86400000, "description": "Milliseconds; 0 or absent: 60 seconds on a project's own load balancer."}
      },
      "allOf": [
-      {"if": {"required": ["protocol", "rules"], "properties": {"rules": {"minItems": 1}}}, "then": {"properties": {"protocol": {"enum": ["http", "https"]}}}},
+      {"if": {"required": ["protocol", "rules"], "properties": {"rules": {"minItems": 1}}}, "then": {"properties": {"protocol": {"enum": ["", "http", "https"]}}}},
       {"if": {"required": ["protocol"], "properties": {"protocol": {"const": "https"}}}, "then": {"properties": {"rules": {"items": {"properties": {"action": {"enum": ["forward", "fixed"]}}}}}}}
      ]
     },
@@ -2848,7 +2848,7 @@
     "LoadBalancerHealthCheck": {
      "type": "object", "description": "Zero or an absent number means the load balancer's own value. docs/api.md lists which fields each type takes.",
      "properties": {
-      "type": {"type": "string", "enum": ["tcp", "http", "https", "tls-hello", "udp-connect", "none"]},
+      "type": {"type": "string", "enum": ["", "tcp", "http", "https", "tls-hello", "udp-connect", "none"], "description": "Absent or empty on write: udp-connect for UDP pools, tcp otherwise."},
       "port": {"type": "integer", "minimum": 0, "maximum": 65535, "description": "0 or absent: the member's port."},
       "path": {"type": "string", "description": "http and https: path of the GET; any 2xx or 3xx is healthy. Use one that needs no particular Host."},
       "interval": {"type": "integer", "minimum": 0, "maximum": 300}, "timeout": {"type": "integer", "minimum": 0, "maximum": 300},
@@ -2868,13 +2868,24 @@
      "type": "object", "required": ["name"],
      "properties": {
       "name": {"type": "string"},
-      "protocol": {"type": "string", "enum": ["http", "tcp", "udp"], "description": "What the members speak. Always present on reads."},
-      "algorithm": {"type": "string", "enum": ["roundrobin", "leastconn", "source"], "description": "Always present on reads."},
+      "protocol": {"type": "string", "enum": ["", "http", "tcp", "udp"], "description": "Absent or empty on write: what the first listener needs, or http if unspecified. Always present on reads."},
+      "algorithm": {"type": "string", "enum": ["", "roundrobin", "leastconn", "source"], "description": "Absent or empty on write: roundrobin. Always present on reads."},
       "members": {"type": ["array", "null"], "items": {"$ref": "#/components/schemas/LoadBalancerMember"}, "description": "Always present on reads, null or empty without members."},
       "healthCheck": {"oneOf": [{"$ref": "#/components/schemas/LoadBalancerHealthCheck"}, {"type": "null"}], "description": "null or absent: a TCP connection to the member's port, or udp-connect on a udp pool."},
       "proxyProtocol": {"type": "boolean"}, "proxyVersion": {"type": "integer", "enum": [0, 1, 2]},
       "sessionPersistence": {"oneOf": [{"$ref": "#/components/schemas/LoadBalancerSessionPersistence"}, {"type": "null"}], "description": "null or absent: none. Omitted from reads when there is none."},
       "timeoutMemberConnect": {"type": "integer", "minimum": 0, "maximum": 86400000}, "timeoutMemberData": {"type": "integer", "minimum": 0, "maximum": 86400000}
+     }
+    },
+    "LoadBalancerSavedListener": {
+     "$ref": "#/components/schemas/LoadBalancerListener",
+     "properties": {"protocol": {"minLength": 1}}
+    },
+    "LoadBalancerSavedPool": {
+     "$ref": "#/components/schemas/LoadBalancerPool", "required": ["name", "protocol", "algorithm", "members"],
+     "properties": {
+      "protocol": {"minLength": 1}, "algorithm": {"minLength": 1},
+      "healthCheck": {"properties": {"type": {"minLength": 1}}}
      }
     },
     "LoadBalancer": {
@@ -2885,8 +2896,8 @@
       "vips": {"type": "array", "items": {"type": "string"}}, "ha": {"type": "boolean"},
       "flavorId": {"type": "string", "description": "Flavor slug when known."},
       "converged": {"type": "boolean", "description": "True when the saved listeners and pools were applied completely, on both appliances of a pair. A save clears it. It says nothing about the health of members. Absent on an older row: unknown."},
-      "listeners": {"type": ["array", "null"], "items": {"$ref": "#/components/schemas/LoadBalancerListener"}, "description": "null on a new load balancer."},
-      "pools": {"type": ["array", "null"], "items": {"$ref": "#/components/schemas/LoadBalancerPool", "required": ["name", "protocol", "algorithm", "members"]}, "description": "null on a new load balancer."}
+      "listeners": {"type": ["array", "null"], "items": {"$ref": "#/components/schemas/LoadBalancerSavedListener"}, "description": "null on a new load balancer."},
+      "pools": {"type": ["array", "null"], "items": {"$ref": "#/components/schemas/LoadBalancerSavedPool"}, "description": "null on a new load balancer."}
      }
     },
     "TailscaleStatus": {
@@ -12996,8 +13007,8 @@
          "listeners": {"type": ["array", "null"], "maxItems": 20, "items": {"$ref": "#/components/schemas/LoadBalancerListener"}},
          "pools": {"type": ["array", "null"], "maxItems": 20, "items": {"$ref": "#/components/schemas/LoadBalancerPool", "properties": {"members": {"maxItems": 50}}}},
          "expected": {"required": ["listeners", "pools"], "maxProperties": 2, "properties": {
-          "listeners": {"items": {"$ref": "#/components/schemas/LoadBalancerListener", "unevaluatedProperties": false}},
-          "pools": {"items": {"$ref": "#/components/schemas/LoadBalancerPool", "required": ["name", "protocol", "algorithm", "members"], "unevaluatedProperties": false}}
+          "listeners": {"items": {"$ref": "#/components/schemas/LoadBalancerSavedListener", "unevaluatedProperties": false}},
+          "pools": {"items": {"$ref": "#/components/schemas/LoadBalancerSavedPool", "unevaluatedProperties": false}}
          }}},
          "if": {"anyOf": [
           {"required": ["listeners"], "properties": {"listeners": {"type": "array", "contains": {"type": "object", "required": ["rules"], "properties": {"rules": {"minItems": 1}}}}}},

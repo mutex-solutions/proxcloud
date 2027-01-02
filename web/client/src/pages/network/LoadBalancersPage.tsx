@@ -25,7 +25,7 @@ import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import { createOnce } from "@/lib/create-key"
 import { fmtDate, fmtMbps, timeAgo } from "@/lib/format"
 import { isCustomerGatewayNetwork } from "./networkFields"
-import { sameService, useCloudList, useCloudScope, useProjectId, useCanCreate, useLocationForm, useLocations, useServiceScope } from "@/lib/hooks"
+import { sameService, useCloudList, useCloudScope, useProjectId, useCanCreate, useLocationForm, useLocations } from "@/lib/hooks"
 import { ExpiryNote } from "./CertificatesPage"
 import { CertificateDialog } from "./CertificateDialog"
 import { ReverseNames } from "./ReverseName"
@@ -481,6 +481,11 @@ function LoadBalancerDetail({ pid, resourceId }: { pid: string; resourceId: stri
   const qc = useQueryClient()
   const rowKey = ["cloud-resource", pid, resourceId]
   const [saved, setSaved] = useState<string>()
+  const locations = useLocations(pid, { all: true })
+  const locationFor = (id?: string) => locations.isError ? undefined : locations.data?.find((l) => !!id && l.serviceId === id && l.provider === "proxmox")
+  // The last rule or cookie can still be in service after it has disappeared from the row.
+  const trackDelivery = (lb: LB, id?: string) => !lb.cluster && (!!saved ||
+    (lb.converged !== undefined && (hasPolicy(lb) || !!locationFor(id)?.lbHttpRouting)))
   const row = useQuery({
     queryKey: rowKey,
     queryFn: () => apiFetch<CloudResource>(`/project/${pid}/cloud/${resourceId}`),
@@ -488,18 +493,18 @@ function LoadBalancerDetail({ pid, resourceId }: { pid: string; resourceId: stri
     refetchInterval: (q) => {
       const cur = q.state.data && lbOf(q.state.data)
       if (!cur || (q.state.error instanceof ApiError && q.state.error.status === 404)) return false
-      if (!cur.cluster && (hasPolicy(cur) || saved) && cur.converged !== true) return 5000
+      if (trackDelivery(cur, q.state.data?.serviceId) && cur.converged !== true) return 5000
       return BUSY.has(cur.status) ? 10000 : cur.ha ? 15000 : false
     },
   })
   const lb = row.data ? lbOf(row.data) : undefined
   const serviceId = row.data?.serviceId
-  const locations = useLocations(pid, { all: true })
-  const own = locations.data?.find((l) => !!serviceId && l.serviceId === serviceId && l.provider === "proxmox")
-  const capability = locations.isError ? undefined : own?.lbHttpRouting
-  const legacyScope = useServiceScope(pid, serviceId)
+  const own = locationFor(serviceId)
+  const capability = own?.lbHttpRouting
+  const legacyScope = useCloudScope(pid)
   const region = row.data?.region || own?.region
-  const scope = serviceId ? (region ? { serviceId, region } : undefined) : legacyScope
+  // A detached provider cannot be named in a header. The API resolves it from the owned row.
+  const scope = serviceId ? (own && region ? { serviceId, region } : undefined) : legacyScope
   const health = useQuery({
     queryKey: ["lb-health", pid, resourceId],
     queryFn: async () => (await action<{ result?: Health[] }>(pid, resourceId, scope, "GET_HEALTH")).result ?? [],
@@ -706,7 +711,7 @@ function LoadBalancerDetail({ pid, resourceId }: { pid: string; resourceId: stri
             <StatusBadge status={lb?.status} />
             {lb?.status === "BUILD" && <span className="text-muted-foreground">Its VM is booting and installing HAProxy, usually a few minutes.</span>}
             {lb?.statusMessage && <span className="text-muted-foreground" data-testid="lb-status-message">{lb.statusMessage}</span>}
-            {!managed && (saved || (hasPolicy(lb) && lb?.converged !== undefined)) && <span role="status">{delivery}</span>}
+            {lb && trackDelivery(lb, serviceId) && <span role="status">{delivery}</span>}
           </CardContent>
         </Card>
 

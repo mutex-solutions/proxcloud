@@ -63,6 +63,12 @@ test("rules are listed in order with readable conditions and actions", () => {
   assert.match(plain, /query string is ignored.*not access control/)
 })
 
+test("the HTTP editor warns about the forwarded scheme before the first rule", () => {
+  const warning = /X-Forwarded-Proto.*http.*default pool.*HTTPS listener/
+  assert.match(list({ protocol: "http", rules: [] }).html, warning)
+  assert.doesNotMatch(list({ protocol: "https" }).html, warning)
+})
+
 test("removing the middle and the last rule leaves the others as they are", () => {
   for (const mode of ["edit", "clear"]) {
     const { sent, click } = list({ mode })
