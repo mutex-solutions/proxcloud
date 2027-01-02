@@ -180,6 +180,16 @@ test("hides cached messages and changes when a task read is refused", async ({ p
   await expect(page.getByRole("region", { name: "Change" })).toHaveCount(0)
 })
 
+test("shows the error output of a failed run as plain text", async ({ page }) => {
+  await page.goto(`${project}/ct-3`)
+  const output = page.getByRole("group", { name: "Error output of the agent" })
+  await expect(output).toContainText("warning: <b>the cache</b> is off")
+  await expect(output.locator("b")).toHaveCount(0)
+  await page.goto(task)
+  await expect(page.getByRole("region", { name: "Messages" })).toBeVisible()
+  await expect(output).toHaveCount(0)
+})
+
 test("shows the branch fallback but never links to another host", async ({ page }) => {
   await page.addInitScript(() => Object.assign(globalThis, { __mockCodingSeed: { "ct-2": { pull: {
     number: 0, branch: "proxcloud/ct-2", url: "https://github.com.example.org/acme/api", baseMoved: true,

@@ -43,6 +43,7 @@ const agents: CodingOptions["agents"] = [
   { id: "claude", title: "Claude Code", keyKinds: ["anthropic"], modelRequired: false },
   { id: "codex", title: "Codex", keyKinds: ["openai"], modelRequired: false },
   { id: "opencode", title: "opencode", keyKinds: ["anthropic", "openai", "openrouter", "deepseek"], modelRequired: true },
+  { id: "dsh", title: "DeepSeek Harness", keyKinds: ["deepseek"], modelRequired: false, modelFixed: true },
 ]
 const keyKinds: CodingOptions["keyKinds"] = [
   { id: "anthropic", title: "Anthropic API key", help: "Made in the Anthropic console, under API keys." },
@@ -85,7 +86,7 @@ const tasks = new Map<string, CodingTaskDetail[]>([[PID, [
     id: "ct-2", title: "Add a health endpoint", state: "published", agent: "opencode", model: "deepseek/deepseek-chat", keyId: "ck-2", createdAt: "2026-12-30T10:00:00Z",
     pull: { number: 7, url: "https://github.com/acme/api/pull/7", branch: "proxcloud/ct-2" },
   }),
-  task({ id: "ct-3", title: "Move the tests to the new runner", state: "failed", reason: "time_limit", createdAt: "2026-12-29T10:00:00Z", repository: { id: 46, fullName: "acme/website" }, branch: "trunk" }),
+  task({ id: "ct-3", title: "Move the tests to the new runner", state: "failed", reason: "time_limit", error: "warning: <b>the cache</b> is off", createdAt: "2026-12-29T10:00:00Z", repository: { id: 46, fullName: "acme/website" }, branch: "trunk" }),
 ]]])
 const list = <T,>(of: Map<string, T[]>, pid: string) => of.get(pid) ?? of.set(pid, []).get(pid)!
 

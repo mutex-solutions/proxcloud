@@ -7,9 +7,8 @@ import (
 )
 
 type Result struct {
-	Done    bool // The agent reported success, independently of its exit code.
-	Text    string
-	Problem string
+	Done bool // The agent reported success, independently of its exit code.
+	Text string
 }
 
 // ReadEvents reads only the last answer and the closing event. Tool output
@@ -39,12 +38,10 @@ func ReadEvents(agent string, tail []byte, secrets ...string) Result {
 			}
 		case agent == "codex" && e.Type == "item.completed" && e.Item.Type == "agent_message":
 			r.Text = e.Item.Text
-			continue
 		case agent == "codex" && (e.Type == "turn.completed" || e.Type == "turn.failed"):
 			r.Done = e.Type == "turn.completed"
 		case agent == "opencode" && e.Type == "text":
 			r.Text = e.Part.Text
-			continue
 		case agent == "opencode" && e.Type == "step_finish" && e.Part.Reason != "tool-calls":
 			r.Done = e.Part.Reason == "stop"
 		case agent == "dsh" && e.Type == "final":
@@ -52,15 +49,8 @@ func ReadEvents(agent string, tail []byte, secrets ...string) Result {
 			r.Text = e.Text
 		case agent == "codex" && e.Type == "turn.started", agent == "opencode" && e.Type == "step_start":
 			r = Result{}
-			continue
 		case e.Type == "error":
 			r.Done = false
-		default:
-			continue
-		}
-		r.Problem = ""
-		if !r.Done {
-			r.Problem = "agent_failed"
 		}
 	}
 	if len(secrets) != 0 {

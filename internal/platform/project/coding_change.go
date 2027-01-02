@@ -131,7 +131,8 @@ func (h *Handler) publishCodingTask(ctx context.Context, u *user.User, p *Projec
 	if t.Change == nil || in.Digest != t.Change.Digest || t.DraftDigest != "" && t.DraftDigest != in.Digest {
 		return nil, errChangeRead
 	}
-	if t.DraftDigest != "" && t.DraftTitle != in.Title {
+	// Also of an intent that was released: GitHub can have its branch, which only the same commit finds again.
+	if !t.DraftAt.IsZero() && t.DraftTitle != in.Title {
 		return nil, conflict("Retry the draft with the saved title: " + t.DraftTitle).WithDetails(map[string]string{"title": t.DraftTitle})
 	}
 	if p.IsEnabled() && t.State == coding.Published && t.Pull != nil && t.DraftDigest == in.Digest {
@@ -171,7 +172,10 @@ func (h *Handler) publishCodingTask(ctx context.Context, u *user.User, p *Projec
 			if row.Revision != t.Revision { // a message could have started a new turn during review
 				return errChangeRead
 			}
-			row.DraftDigest, row.DraftTitle, row.DraftAt = in.Digest, in.Title, time.Now().UTC().Truncate(time.Second)
+			row.DraftDigest, row.DraftTitle = in.Digest, in.Title
+			if row.DraftAt.IsZero() {
+				row.DraftAt = time.Now().UTC().Truncate(time.Second)
+			}
 			return nil
 		})
 		return err
@@ -219,13 +223,18 @@ func (h *Handler) codingDraftAllowed(ctx context.Context, sub string, p *Project
 	return refuseNewUsage(p)
 }
 
+// codingDraftFailure releases the task when a refusal comes long after the intent. Title and date stay with the change, unless
+// GitHub said that there is no branch: the refusal alone says nothing about an earlier write whose answer was lost.
 func (h *Handler) codingDraftFailure(ctx context.Context, t *coding.Task, cause error) error {
 	answer, refused := codingDraftError(cause)
-	if !refused || !t.Publishing() || time.Since(t.DraftAt) <= 15*time.Minute {
+	if !refused || !t.Publishing() || time.Since(t.UpdatedAt) <= 15*time.Minute {
 		return answer
 	}
 	_, err := h.coding.store.Change(ctx, t.ProjectID, t.ID, func(_ context.Context, row *coding.Task) error {
-		row.DraftDigest, row.DraftTitle, row.DraftAt = "", "", time.Time{}
+		row.DraftDigest = ""
+		if errors.Is(cause, githubapp.ErrNoBranchMade) {
+			row.DraftTitle, row.DraftAt = "", time.Time{}
+		}
 		return nil
 	})
 	if err != nil {

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -350,11 +351,104 @@ func TestCodingDraftRecovery(t *testing.T) {
 
 func (s *codingSite) ageDraft(id string) {
 	s.Helper()
-	_, err := s.h.coding.store.Change(s.ctx, "p", id, func(_ context.Context, row *coding.Task) error {
-		row.DraftAt = row.DraftAt.Add(-16 * time.Minute)
-		return nil
-	})
+	_, err := s.h.cloud.DB().Pool.Exec(s.ctx, `UPDATE coding_tasks SET doc=jsonb_set(doc,'{updatedAt}',to_jsonb($2::text)) WHERE id=$1`,
+		id, time.Now().Add(-16*time.Minute).UTC().Format(time.RFC3339))
 	s.must(err)
+}
+
+// The answer to the new ref is lost, and the next refusal comes late. The change keeps the identity of its commit, so that
+// the branch is found again after a reconnect.
+func TestCodingDraftLostRefThenReconnect(t *testing.T) {
+	s := newCodingDraftSite(t)
+	raw := codingAddPatch("add", "new")
+	first, _, path, body := s.draftTask(raw)
+	s.do(codingOwner, "POST", path+"/draft", body, 200)
+	cut := 1 + slices.IndexFunc(first.Calls, func(call string) bool {
+		return strings.HasPrefix(call, "POST ") && strings.HasSuffix(call, "/git/refs")
+	})
+
+	g, task, path, body := s.draftTask(raw)
+	g.Cut = cut
+	s.do(codingOwner, "POST", path+"/draft", body, 503)
+	made := g.Refs["proxcloud/"+task.ID]
+	if made == "" {
+		t.Fatal("GitHub did not take the ref")
+	}
+	grants := s.h.cloud.DB().C(codingGrants)
+	var grant ghGrant
+	if ok, err := grants.Get(s.ctx, "p", &grant); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	_, err := grants.DeleteByID(s.ctx, "p")
+	s.must(err)
+	s.ageDraft(task.ID)
+	s.do(codingOwner, "POST", path+"/draft", body, 409)
+	if s.do(codingOwner, "GET", path, "", 200)["publishing"] != nil {
+		t.Fatal("old refused intent not released")
+	}
+	s.must(grants.Upsert(s.ctx, "p", grant))
+	time.Sleep(1100 * time.Millisecond) // a commit date has whole seconds
+	if got := s.do(codingOwner, "POST", path+"/draft", strings.Replace(body, codingDraftTitle, "different", 1), 409); !strings.Contains(fmt.Sprint(got), codingDraftTitle) {
+		t.Fatal("no word about the title of the branch that can be there")
+	}
+	s.do(codingOwner, "POST", path+"/draft", body, 200)
+	if s.published(g, task) != made {
+		t.Fatal("the branch was not found again as it was made")
+	}
+}
+
+// The same without a reconnect, but GitHub first does not say what the branch holds. The next retry publishes the first commit and leaves the branch alone.
+func TestCodingDraftLostRefThenUnclearRead(t *testing.T) {
+	s := newCodingDraftSite(t)
+	g, task, path, body := s.draftTask(codingAddPatch("add", "new"))
+	refs, reads := 0, 0
+	g.Before = func(w http.ResponseWriter, r *http.Request) bool {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/git/refs"):
+			if refs++; refs == 1 {
+				g.Cut = len(g.Calls) // GitHub takes the ref, its answer is lost
+			}
+		case strings.HasSuffix(r.URL.Path, "/git/ref/heads/proxcloud/"+task.ID):
+			if reads++; reads == 1 {
+				w.WriteHeader(409)
+				return true
+			}
+		}
+		return false
+	}
+	s.do(codingOwner, "POST", path+"/draft", body, 503)
+	made := g.Refs["proxcloud/"+task.ID]
+	s.ageDraft(task.ID)
+	time.Sleep(1100 * time.Millisecond) // a new commit date would differ
+	s.do(codingOwner, "POST", path+"/draft", body, 503)
+	s.do(codingOwner, "DELETE", path, "", 409)
+	s.do(codingOwner, "POST", path+"/draft", body, 200)
+	if made == "" || refs != 3 || reads != 2 || s.published(g, task) != made {
+		t.Fatal("the first commit was not published", made, refs, reads)
+	}
+	if slices.ContainsFunc(g.Calls, func(call string) bool { return !strings.HasPrefix(call, "GET ") && !strings.HasPrefix(call, "POST ") }) {
+		t.Fatal("changed the branch", g.Calls)
+	}
+}
+
+// A refused title is free again once GitHub has said that there is no branch.
+func TestCodingDraftRefusedRef(t *testing.T) {
+	s := newCodingDraftSite(t)
+	g, task, path, body := s.draftTask(codingAddPatch("add", "new"))
+	g.Before = func(w http.ResponseWriter, r *http.Request) bool {
+		if !strings.HasSuffix(r.URL.Path, "/git/refs") {
+			return false
+		}
+		w.WriteHeader(422)
+		return true
+	}
+	s.do(codingOwner, "POST", path+"/draft", body, 409)
+	s.ageDraft(task.ID)
+	s.do(codingOwner, "POST", path+"/draft", body, 409)
+	g.Before = nil
+	if got := s.do(codingOwner, "POST", path+"/draft", strings.Replace(body, codingDraftTitle, "different", 1), 200); got["state"] != coding.Published {
+		t.Fatal("another title is not taken", got)
+	}
 }
 
 func TestCodingDraftLostGrant(t *testing.T) {

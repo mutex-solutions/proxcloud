@@ -77,7 +77,8 @@ func TestCommandValidation(t *testing.T) {
 			t.Errorf("accepted model %q", model)
 		}
 	}
-	if ValidModel("codex", "a.b_c:@-/1") != nil || ValidModel("opencode", "model") == nil || ValidModel("opencode", "openai/") == nil {
+	if ValidModel("codex", "a.b_c:@-/1") != nil || ValidModel("opencode", "model") == nil || ValidModel("opencode", "openai/") == nil ||
+		ValidModel("dsh", "") != nil || ValidModel("dsh", "deepseek-chat") == nil {
 		t.Error("wrong model syntax")
 	}
 	for _, s := range []Start{

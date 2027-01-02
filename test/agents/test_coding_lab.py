@@ -71,6 +71,7 @@ class World:
         self.commits = {"c0": {"README.md": "hello\n"}}
         self.heads, self.pulls = {"main": "c0", "proxcloud/somebody": "c0"}, []
         self.executable, self.payers, self.asked = set(), {P: "payer-one", OTHER: "payer-two"}, []
+        self.organizations = 2
         self.resumed_with = []  # the tasks that could still go on when the suspension ended
 
     def new(self, prefix):
@@ -304,6 +305,8 @@ class World:
         assert "default_transaction_read_only = on" in sql and KEY not in sql
         if "pg_tables" in sql:
             return coding_lab.TABLES if self.tables else []
+        if "organizationId')" in sql and "DISTINCT" in sql:
+            return [self.organizations]
         if sql.find("WITH paid") > 0:
             return [p for p, payer in self.payers.items() if payer == self.payers[P]]
         if "doc->'pull'" in sql:
@@ -449,6 +452,11 @@ class DrillTest(unittest.TestCase):
         _, _, failed, out, world = self.drill(["suspend"], "breaks while suspended")
         self.assertEqual((failed, world.suspended), (["suspend"], False), out)
         self.assertEqual(world.asked[-1], "DO: end the suspension of the billing profile.")
+
+    def test_strangers_of_the_same_organization_prove_nothing(self):
+        code, _, failed, out, _ = self.drill(["strangers"], prepare=lambda world: setattr(world, "organizations", 1))
+        self.assertEqual((code, failed), (1, ["strangers"]), out)
+        self.assertIn("of two organizations", out)
 
     def test_no_text_of_an_error_is_printed(self):
         _, _, failed, out, _ = self.drill(["draft"], "talks")

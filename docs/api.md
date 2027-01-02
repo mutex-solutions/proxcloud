@@ -3109,12 +3109,12 @@ field in a body is a `400`; the stop and the two deletes take no body. The lists
 
 | Route | Body and answer |
 |---|---|
-| `GET /options` | `agents` (`id`, `title`, `keyKinds`, `modelRequired`), `keyKinds` (`id`, `title`, `help`), `places` (live sandbox providers: `serviceId`, `name`, `agents`), `repositories` (the connected ones: `id`, `fullName`, `defaultBranch`, `private`), `cpu`, `memoryGiB`, `minutes` (`min`, `max`, `default`) |
+| `GET /options` | `agents` (`id`, `title`, `keyKinds`, `modelRequired`, and `modelFixed: true` for one that takes no `model`), `keyKinds` (`id`, `title`, `help`), `places` (live sandbox providers: `serviceId`, `name`, `agents`), `repositories` (the connected ones: `id`, `fullName`, `defaultBranch`, `private`), `cpu`, `memoryGiB`, `minutes` (`min`, `max`, `default`) |
 | `GET /keys`, `POST /keys` | `{name, kind, value}` saves an API key of a model vendor, at most 20 for a project. Answers have `id`, `name`, `kind` and `createdAt`, never the value. A sign-in token (`sk-ant-oat…`) is a `400`: make an API key at the vendor |
-| `DELETE /keys/{key}` | Deletes it here. A run that has begun keeps it until it ends, so end the key at the vendor too |
+| `DELETE /keys/{key}` | Deletes it here. A run that has begun keeps it until it ends, but its change is not saved, because the portal can no longer check it for the key. End the key at the vendor too |
 | `GET /tasks` | The tasks, newest first, without `base` and `messages` |
 | `POST /tasks` | `{serviceId?, repositoryId, branch, agent, model?, keyId, minutes?, text}` and a required `Idempotency-Key` header; answers the task |
-| `GET /tasks/{task}` | The task with `base` (absent until the first turn has read it) and `messages` (`turn`, `from`: `person` or `agent`, `text`, `at`) |
+| `GET /tasks/{task}` | The task with `base` (absent until the first turn has read it) and `messages` (`turn`, `from`: `person` or `agent`, `text`, `at`), and after a failed turn `error`, the end of the agent's error output without the model key |
 | `POST /tasks/{task}/messages` | `{turn, text, keyId?}` starts the next turn. `409` when `turn` is not the present one, while the agent works, or while the last sandbox is still being removed |
 | `POST /tasks/{task}/stop` | Stops the turn, a queued one at once. Repeating it changes nothing |
 | `GET /tasks/{task}/change` | The saved `turn`, `digest`, `base` commit, complete `patch`, `files` (`path`, `status`, `added`, `deleted`), `warnings` (`code`, `path`, `line`), `canPublish` and `why`. `404` before a change is saved. Send `Accept-Encoding: gzip` for compression. |
@@ -3148,7 +3148,8 @@ Closing the browser does not cancel publication. While `publishing` is true, mes
 Retry the same digest and title after a lost reply, a `409` saying publication is in progress or a `503` (respect
 `Retry-After`). A different title returns `409` with the saved title in `errors.details.title`. If a retry after 15
 minutes confirms a definitive refusal, such as a lost repository connection or a file over the size limit, you can
-send a message or delete the task again. A taken branch name or a temporary error does not release it.
+send a message or delete the task again. The same change keeps its title even then, so that a later retry finds a branch
+that GitHub made although its reply was lost; only when GitHub confirmed that there is no branch is the title free. A taken branch name or a temporary error does not release it.
 
 Example in Bash with `curl`, `jq` and a full-scope personal access token in `TOKEN`. Set `API` to the API origin and
 `PROJECT` to the project ID. Use a connected repository with a `main` branch and a saved vendor API key. From

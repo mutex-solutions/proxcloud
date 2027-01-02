@@ -123,9 +123,6 @@ The customer can always press **Stop**. Deleting the sandbox ends the run as wel
 the rows, and do not replay the job: a replay is refused, because an agent must not be started twice for one message. The customer
 sends a new message instead.
 
-Two more reasons have no sentence of their own in the console: `permission_lost` (the person who started the run has no manage
-access any more) and `coding_disabled` (the project is no longer in the switch).
-
 ## Going back to an older version
 
 An older version does not know the tables and the job kind and leaves both alone. Before the change, wait until no run is left:

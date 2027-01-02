@@ -148,6 +148,26 @@ test("opencode cannot start without a model in the form provider/model", async (
   expect((await starts(page))[0]).toMatchObject({ agent: "opencode", model: "deepseek/deepseek-chat", keyId: "ck-2" })
 })
 
+test("an agent that takes no model has no field for one", async ({ page }) => {
+  const form = await openForm(page)
+  await fill(page, form)
+  await field(form, "Model (optional)").fill("opus")
+  await choose(page, form, "Agent", "DeepSeek Harness")
+  await expect(form.getByLabel(/^Model( \(optional\))?$/)).toHaveCount(0)
+  await button(form, "Start").click()
+  await expect(form).toHaveCount(0)
+  const [start] = await starts(page)
+  expect(start).toMatchObject({ agent: "dsh", keyId: "ck-2" })
+  expect(start).not.toHaveProperty("model")
+})
+
+test("a location without any agent offers no start", async ({ page }) => {
+  await page.addInitScript(() => { (globalThis as Hooks).__mockCodingPlaces = [{ serviceId: "svc-a", name: "Hanoi", agents: [] }] })
+  await page.goto(STAGING)
+  await expect(page.getByText("No location runs coding agents yet")).toBeVisible()
+  await expect(button(page, "New coding task").first()).toBeDisabled()
+})
+
 test("the branch can be changed, and another repository starts at its own default", async ({ page }) => {
   const form = await openForm(page)
   await fill(page, form)

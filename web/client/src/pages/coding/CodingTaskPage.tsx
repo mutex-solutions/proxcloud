@@ -164,6 +164,10 @@ function TaskDetail({ pid, task, back, updatedAt, readError, reload }: {
             ))}
           </dl>
           {task.reason && <p className="break-words rounded-md border bg-muted/30 p-3 text-sm">{reasonText(visibleText(task.reason))}</p>}
+          {task.error && <div className="grid min-w-0 gap-1 text-sm" role="group" aria-label="Error output of the agent">
+            <p className="text-muted-foreground">Error output of the agent</p>
+            <p className="whitespace-pre-wrap break-words rounded-md border p-3 font-mono text-xs" dir="auto">{visibleText(task.error)}</p>
+          </div>}
         </div>
         <section className="grid min-w-0 gap-3" aria-label="Messages">
           <h2 className="font-semibold">Messages</h2>

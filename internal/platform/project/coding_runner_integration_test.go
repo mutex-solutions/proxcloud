@@ -36,19 +36,20 @@ const (
 // turnCluster keeps the CR independently of the worker's context, like the cluster would after a worker dies.
 type turnCluster struct {
 	fitAPI
-	site                        *codingSite
-	mu                          sync.Mutex
-	crs                         map[string]map[string]any
-	createBudget                time.Duration
-	starts, appliesPatch, stops int
-	exit                        string
-	diff                        kamajik8s.ExecResult
-	crashAt                     string
-	crash                       func()
-	failDelete                  bool
-	failApply                   bool
-	failInstall                 bool
-	notReady                    bool
+	site                *codingSite
+	mu                  sync.Mutex
+	crs                 map[string]map[string]any
+	createBudget        time.Duration
+	clones, starts      int
+	appliesPatch, stops int
+	exit                string
+	diff                kamajik8s.ExecResult
+	crashAt             string
+	crash               func()
+	failDelete          bool
+	failApply           bool
+	failInstall         bool
+	notReady            bool
 }
 
 func (c *turnCluster) ApplyCR(ctx context.Context, _, _, kind string, obj map[string]any) error {
@@ -78,6 +79,14 @@ func (c *turnCluster) ApplyCR(ctx context.Context, _, _, kind string, obj map[st
 	return nil
 }
 
+// ready ends the wait for all sandboxes. The caller holds the lock.
+func (c *turnCluster) ready() {
+	c.notReady = false
+	for _, cr := range c.crs {
+		cr["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
+	}
+}
+
 func (c *turnCluster) hit(step string) {
 	if c.crashAt == step {
 		c.crashAt = ""
@@ -93,6 +102,9 @@ func (c *turnCluster) GetCR(_ context.Context, _, _, _, _, id string) (map[strin
 
 // GetCore is asked for the pod of a sandbox that is not ready: none yet.
 func (c *turnCluster) GetCore(context.Context, string, string, string) (map[string]any, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.hit("wait")
 	return nil, nil
 }
 
@@ -138,6 +150,7 @@ func (c *turnCluster) Exec(ctx context.Context, _, _, _ string, argv []string, i
 			out.ExitCode = 1
 		}
 	case "clone":
+		c.clones++
 		if string(input) != turnGitToken || argv[6] != turnBaseSHA {
 			c.site.Error("clone did not receive the scoped token and fixed base")
 		}
@@ -331,10 +344,7 @@ func TestCodingRunnerStartsLeaveAWorkerForLooks(t *testing.T) {
 		s.do(codingOwner, "POST", codingBase+"/tasks/"+id+"/stop", "", 200)
 	}
 	a.mu.Lock()
-	a.notReady = false
-	for _, cr := range a.crs {
-		cr["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
-	}
+	a.ready()
 	a.mu.Unlock()
 	until("end of the starts", func() bool {
 		return s.count(`SELECT count(*) FROM coding_tasks WHERE doc->>'state'='stopped' AND NOT doc ? 'sandboxId'`) == 4
@@ -372,6 +382,91 @@ func TestCodingRunnerStartRetries(t *testing.T) {
 	s.must(err)
 	if cur := look(); cur.State != coding.Failed || cur.Reason != "sandbox_failed" || cur.SandboxID != "" || a.starts != 0 {
 		t.Fatalf("retries did not end: state=%s reason=%s starts=%d", cur.State, cur.Reason, a.starts)
+	}
+}
+
+// The repository can be taken away while the sandbox starts or while it is set up. The person who connected it is not the one
+// who started the run.
+func TestCodingRunnerGrantLostDuringStart(t *testing.T) {
+	s, r, key := newCodingRunSite(t)
+	turnGitHub(t)
+	a := newTurnCluster(s)
+	db := s.h.cloud.DB()
+	_, err := db.C("organization_members").InsertOne(s.ctx, pgdoc.M{"organizationId": "org", "sub": "linker", "roles": []string{"MEMBER"}})
+	s.must(err)
+	p, err := s.h.svc.repo.FindByID(s.ctx, "p")
+	s.must(err)
+	without := *p
+	p.Memberships = append(slices.Clone(p.Memberships), Membership{Sub: "linker", Role: RoleOwner})
+	generation := func(to string) {
+		if ok, err := db.C(ghApps).SetByID(s.ctx, "github-app-agents", pgdoc.M{"generation": to}, nil); err != nil || !ok {
+			s.Error(ok, err)
+		}
+	}
+	for i, step := range []string{"wait", "clone"} {
+		for name, lose := range map[string]func(){
+			"empty selection":  func() { _, err := db.C(codingGrants).DeleteByID(s.ctx, "p"); s.must(err) },
+			"linker left":      func() { s.must(db.C("project").Upsert(s.ctx, "p", &without)) },
+			"app registration": func() { generation("rotated") },
+		} {
+			t.Run(name+" at "+step, func(t *testing.T) {
+				s.must(db.C("project").Upsert(s.ctx, "p", p))
+				generation("g")
+				s.grant("p", "linker", 35)
+				task := enqueueTurn(s, key, strings.ReplaceAll(name, " ", "-")+"-"+step)
+				a.clones, a.starts, a.notReady = 0, 0, step == "wait"
+				a.crashAt, a.crash = step, func() { a.ready(); lose() }
+				runTurnStep(s, r)
+				got, err := s.h.coding.store.Task(s.ctx, "p", task.ID)
+				s.must(err)
+				if a.crashAt != "" || got.State != coding.Failed || got.Reason != "repository_gone" || got.SandboxID != "" || len(a.crs) != 0 || a.clones != i || a.starts != 0 {
+					t.Fatalf("state=%s reason=%s clones=%d starts=%d live=%d", got.State, got.Reason, a.clones, a.starts, len(a.crs))
+				}
+			})
+		}
+	}
+}
+
+// A scheduled deletion can be cancelled after the worker, or the sweep of a turn whose job is gone, has looked. The turn is
+// over then, and nothing of it runs on.
+func TestCodingRunnerScheduledDeletionCancelled(t *testing.T) {
+	s, r, key := newCodingRunSite(t)
+	turnGitHub(t)
+	a := newTurnCluster(s)
+	a.exit = "running\n"
+	for _, tc := range []struct{ by, state, reason string }{{"worker", coding.Stopped, "suspended"}, {"sweep", coding.Failed, "interrupted"}} {
+		t.Run(tc.by, func(t *testing.T) {
+			task := enqueueTurn(s, key, "scheduled-"+tc.by)
+			runTurnStep(s, r)
+			p, err := s.h.svc.GetProjectByID(s.ctx, "p")
+			s.must(err)
+			_, err = s.h.svc.ScheduleDeletion(s.ctx, p, false)
+			s.must(err)
+			if tc.by == "worker" {
+				runTurnStep(s, r)
+			} else {
+				_, err := s.h.cloud.DB().Pool.Exec(s.ctx, `UPDATE durable_job SET state='dead' WHERE key=$1`, codingJobKey(task.ID, 1))
+				s.must(err)
+				_, err = s.h.coding.store.Change(s.ctx, "p", task.ID, func(_ context.Context, t *coding.Task) error {
+					past := time.Now().Add(-11 * time.Minute)
+					t.Deadline = &past
+					return nil
+				})
+				s.must(err)
+				s.must(r.sweep(s.ctx))
+			}
+			_, err = s.h.svc.CancelDeletion(s.ctx, "p")
+			s.must(err)
+			got, err := s.h.coding.store.Task(s.ctx, "p", task.ID)
+			s.must(err)
+			if got.State != tc.state || got.Reason != tc.reason || got.SandboxID != "" || len(a.crs) != 0 {
+				t.Fatalf("state=%s reason=%s sandbox=%q live=%d", got.State, got.Reason, got.SandboxID, len(a.crs))
+			}
+			path := codingBase + "/tasks/" + task.ID
+			s.do(codingOwner, "POST", path+"/messages", `{"turn":1,"text":"more"}`, 200)
+			s.do(codingOwner, "POST", path+"/stop", "", 200)
+			runTurnStep(s, r) // the job of the message that was stopped
+		})
 	}
 }
 
@@ -529,7 +624,7 @@ func TestCodingRunnerStopFollowAndSweep(t *testing.T) {
 	}
 
 	db := s.h.cloud.DB()
-	for _, reason := range []string{"stopped", "branch_gone", "repository_gone", "template_gone", "key_gone", "no_room", "quota", "sandbox_ended", "time_limit", "start_lost", "permission_lost", "suspended", "deletion", "lease_lost"} {
+	for _, reason := range []string{"stopped", "branch_gone", "repository_gone", "template_gone", "key_gone", "no_room", "quota", "sandbox_ended", "time_limit", "start_lost", "agent_failed", "permission_lost", "coding_disabled", "suspended", "deletion", "lease_lost"} {
 		t.Run(reason, func(t *testing.T) {
 			s := &codingSite{T: t, h: s.h, ctx: s.ctx, router: s.router}
 			a.site = s
@@ -590,6 +685,15 @@ func TestCodingRunnerStopFollowAndSweep(t *testing.T) {
 					} else {
 						runTurnStep(s, r) // signal stop before saving
 					}
+				case "agent_failed":
+					a.exit = "exit 1\n"
+				case "coding_disabled":
+					links := s.h.codingLinks
+					off := *links
+					off.projects, off.all = map[string]bool{"foreign": true}, false
+					s.h.codingLinks = &off
+					t.Cleanup(func() { s.h.codingLinks = links })
+					wantState = coding.Stopped
 				case "permission_lost":
 					change(func(t *coding.Task) { t.StartedBy = "removed-person" })
 					wantState = coding.Stopped
@@ -610,6 +714,12 @@ func TestCodingRunnerStopFollowAndSweep(t *testing.T) {
 			s.must(err)
 			if got.State != wantState || got.Reason != wantReason || (got.SandboxID != "") != (reason == "deletion") {
 				t.Fatalf("state=%s reason=%s sandbox=%v; want state=%s reason=%s", got.State, got.Reason, got.SandboxID != "", wantState, wantReason)
+			}
+			if reason == "agent_failed" || reason == "lease_lost" { // the end of the error output is there for a failed turn only
+				shown, _ := s.do(codingOwner, "GET", codingBase+"/tasks/"+task.ID, "", 200)["error"].(string)
+				if want := map[string]string{"agent_failed": "Tail [removed]"}[reason]; shown != want {
+					t.Errorf("error output = %q, want %q", shown, want)
+				}
 			}
 			if reason == "deletion" {
 				if a.crs[got.SandboxID] == nil {

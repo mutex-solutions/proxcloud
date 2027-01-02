@@ -58,7 +58,7 @@ test("bounds each page even with a very long line, without losing text or number
 })
 
 test("every documented reason says what to do", () => {
-  const codes = "no_room quota key_gone repository_gone branch_gone template_gone sandbox_failed patch_conflict suspended start_lost sandbox_ended time_limit agent_failed interrupted binary mode name collision too-large too-many format secret".split(" ")
+  const codes = "no_room quota key_gone repository_gone branch_gone template_gone sandbox_failed patch_conflict suspended permission_lost coding_disabled start_lost sandbox_ended time_limit agent_failed interrupted binary mode name collision twice too-large too-many format secret".split(" ")
   for (const code of codes) {
     const text = reasonText(code)
     assert.ok(text.split(". ").length >= 2, code)

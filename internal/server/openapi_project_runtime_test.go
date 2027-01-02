@@ -232,7 +232,7 @@ func TestOpenAPIProjectRuntimeShapes(t *testing.T) {
 		{"CodingPull", project.CodingPull{}, project.CodingPull{BaseMoved: true}},
 		{"CodingMessage", coding.Message{}, coding.Message{}},
 		{"CodingTask", project.CodingTask{}, codingTask},
-		{"CodingTaskDetail", project.CodingTaskDetail{}, project.CodingTaskDetail{CodingTask: codingTask, Base: "b"}},
+		{"CodingTaskDetail", project.CodingTaskDetail{}, project.CodingTaskDetail{CodingTask: codingTask, Base: "b", Error: "e"}},
 		{"GitHubBranches", zeroMap("branches"), map[string]any{"branches": []string{"main"}}},
 		{"GitHubRunnerGrant", zeroMap("purpose", "organization", "networkModes"), map[string]any{"purpose": "runners", "organization": "acme", "networkModes": map[string]any{"compute": []string{runners.NetworkStatic}}}},
 		{"GitHubCallbackRequest", zeroMap("state"), map[string]any{"state": "st", "code": "c", "repositoryIds": []int64{1}}},

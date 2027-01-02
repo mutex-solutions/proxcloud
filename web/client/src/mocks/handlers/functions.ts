@@ -186,9 +186,6 @@ function settle(f: Fn) {
   if (d.rollbackOf && f.imageFollow) f.imageFollow.paused = true
 }
 
-// Functions also probes for a builds grant, which the mock does not offer.
-on("GET /project/:pid/github", () => { throw new ApiError(404, 404, "GitHub builds connections are not offered here") })
-
 on("GET /project/:pid/functions", ({ params, query }) => {
   const at = query.get("location")
   const places = (globalThis as { __mockLocations?: Location[] }).__mockLocations

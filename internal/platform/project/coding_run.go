@@ -59,7 +59,7 @@ func (r *codingRun) change(ctx context.Context, fn func(context.Context, *coding
 // access reads the project and the person anew, including for follow-up messages sent by another person.
 func (r *codingRun) access(ctx context.Context) (*user.User, string, error) {
 	p, err := r.h.svc.repo.FindByID(ctx, r.task.ProjectID)
-	if err != nil || p == nil || p.Deleting() {
+	if err != nil || codingTornDown(p) {
 		r.project = nil
 		return nil, "", err
 	}
@@ -92,6 +92,25 @@ func (r *codingRun) access(ctx context.Context) (*user.User, string, error) {
 		return nil, "permission_lost", nil
 	}
 	return person, "", nil
+}
+
+// current repeats the checks of a start with what holds now, since a start can take many minutes. When one fails it ends the
+// turn and ok is false.
+func (r *codingRun) current(ctx, setup context.Context) (source codingRepo, ok bool, err error) {
+	_, reason, err := r.access(setup)
+	if err != nil {
+		return source, false, err
+	}
+	if r.project == nil {
+		return source, false, r.jobs.Complete(ctx, r.job, nil)
+	}
+	if reason != "" {
+		return source, false, r.finish(ctx, coding.Stopped, reason, nil)
+	}
+	if source, err = r.h.codingSource(setup, r.project.ID, r.task.RepositoryID); err != nil {
+		return source, false, r.sourceError(ctx, err)
+	}
+	return source, true, nil
 }
 
 func (r *codingRun) step(ctx context.Context) error {
@@ -279,6 +298,15 @@ func (r *codingRun) start(ctx context.Context, person *user.User) error {
 	if err := r.setupExec(setup, ss, install, script); err != nil {
 		return r.startError(ctx, err)
 	}
+	// The wait for the sandbox can outlive the grant. Fetch only with what the project may read now.
+	source, ok, err := r.current(ctx, setup)
+	if err != nil || !ok {
+		return err
+	}
+	access, err = source.client.Open(setup, source.installation, source.repo)
+	if err != nil {
+		return r.sourceError(ctx, err)
+	}
 	if err := access.WithGitRead(setup, func(ctx context.Context, token string) error {
 		clone, input := coding.Clone(source.repo.FullName, base, token)
 		return r.setupExec(ctx, ss, clone, input)
@@ -305,15 +333,8 @@ func (r *codingRun) start(ctx context.Context, person *user.User) error {
 		}
 	}
 	// Setup may have taken minutes. Don't send the key on the strength of an old permission check.
-	_, reason, err := r.access(setup)
-	if err != nil {
+	if _, ok, err := r.current(ctx, setup); err != nil || !ok {
 		return err
-	}
-	if r.project == nil {
-		return r.jobs.Complete(ctx, r.job, nil)
-	}
-	if reason != "" {
-		return r.finish(ctx, coding.Stopped, reason, nil)
 	}
 	if _, err := r.h.coding.store.KeyKind(setup, r.project.ID, r.task.KeyID); errors.Is(err, coding.ErrNotFound) {
 		return r.finish(ctx, coding.Failed, "key_gone", nil)
@@ -558,7 +579,7 @@ func (r *codingRun) save(ctx context.Context, ss *sandbox.Service, exitCode int)
 			if err := store.PutText(ctx, t.ProjectID, t.ID, t.Turn, coding.TextPatch, packed); err != nil {
 				return err
 			}
-			t.Change = change
+			t.Change, t.DraftTitle, t.DraftAt = change, "", time.Time{} // the kept title and date are of the old change
 		}
 		for _, text := range []struct{ kind, value string }{{coding.TextAnswer, result.Text}, {coding.TextError, tail}} {
 			if text.value != "" {

@@ -14,7 +14,7 @@ Coding tasks are offered only where your operator has enabled them. If the menu 
 | Claude Code | Anthropic | Optional |
 | Codex | OpenAI | Optional |
 | OpenCode | Anthropic, OpenAI, OpenRouter or DeepSeek | Required, as `provider/model`. The provider must be the vendor of the key |
-| DeepSeek Harness | DeepSeek | Optional |
+| DeepSeek Harness | DeepSeek | Not selectable |
 
 The form offers the agents that your operator has installed at the location. Without a model, the agent uses its own default.
 
@@ -34,7 +34,7 @@ Everybody who can manage the project can start tasks on these repositories. The 
 
 The key is stored encrypted and is never shown again. It belongs to the project, not to you: everybody who can manage the project can start tasks with it. Make a key for this purpose alone, with a spending limit.
 
-Deleting a key here does not end it at the vendor, and a run that has begun keeps it until it ends. End the key at the vendor too.
+Deleting a key here does not end it at the vendor, and a run that has begun keeps it until it ends. The change of that run is not saved, because the portal can no longer check it for the key. Stop the run first, or wait for its end, and end the key at the vendor too.
 
 ## Starting a task
 
@@ -129,12 +129,13 @@ A run also counts towards the project's limits for sandboxes. When there is no r
 | The base branch is gone | Restore the branch, or start a task on another one |
 | The sandbox template is no longer available | Ask your operator, or start a task at another location |
 | The run reached its time limit | Read what was saved and send a follow-up, with a longer limit in a new task if needed |
-| The run failed | Read the agent's last words. Most often the key is wrong, its spending limit is reached, or the model's name does not exist |
+| The run failed | Read the agent's last words and its error output. Most often the key is wrong, its spending limit is reached, or the model's name does not exist |
 | The run was interrupted, or the sandbox ended early | Read what was saved and send a follow-up |
 | The change has a binary file, too many files, or is too large | Ask for a smaller change to text files |
 | The change contained a credential | The agent wrote the key into a file, and the change was not stored. Replace the key at the vendor and say in the task that no key may be written |
-| Reason `permission_lost` | The person who started the run cannot manage the project any more. Somebody else sends the next message |
-| The project is suspended | Ask your operator. Tasks can be read and deleted meanwhile |
+| The person who started the run can no longer manage the project | Somebody else sends the next message |
+| Coding tasks were switched off for the project | Ask your operator |
+| The project was suspended or scheduled for deletion | Ask your operator, or cancel the deletion. Tasks of a suspended project can be read and deleted meanwhile |
 
 ## What is not offered
 

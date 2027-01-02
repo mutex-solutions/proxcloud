@@ -6875,6 +6875,10 @@
         },
         "modelRequired": {
          "type": "boolean"
+        },
+        "modelFixed": {
+         "type": "boolean",
+         "description": "True if the agent takes no model."
         }
        }
       }
@@ -7283,6 +7287,10 @@
      "base": {
       "type": "string",
       "description": "Commit that the change is made against. Absent until the first turn has read it."
+     },
+     "error": {
+      "type": "string",
+      "description": "End of the agent's error output, if the last turn failed and wrote one. At most 2 KiB; the model key is removed."
      },
      "messages": {
       "type": "array",
@@ -13209,7 +13217,7 @@
   "/api/v1/project/{id}/coding/keys/{key}": {
    "delete": {
     "operationId": "deleteProjectByIdCodingKeysByKey",
-    "description": "Delete a model key. A run that has begun keeps it until it ends. End the key at the vendor too. Requires project:cloud_resource:manage, with a sign-in or a personal access token. 404 where the operator has not enabled coding tasks for the project. Project tokens cannot call this route.",
+    "description": "Delete a model key. A run that has begun keeps it until it ends, but its change is not saved. End the key at the vendor too. Requires project:cloud_resource:manage, with a sign-in or a personal access token. 404 where the operator has not enabled coding tasks for the project. Project tokens cannot call this route.",
     "parameters": [
      {
       "in": "path",

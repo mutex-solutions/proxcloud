@@ -169,17 +169,19 @@ export function NewCodingTaskDialog({ pid, options, onClose, onStarted }: {
                   <AddKeyForm key={agent.id} pid={pid} kinds={kinds} onSaved={(k) => { setKeyId(k.id); setAddingKey(false) }} onCancel={() => setAddingKey(false)} />
                 </div>
               )}
-              <div className="grid gap-2">
-                <Label htmlFor={`${id}-model`}>{agent.modelRequired ? "Model" : "Model (optional)"}</Label>
-                <Input
-                  id={`${id}-model`} value={model} maxLength={100} autoComplete="off" spellCheck={false} required={agent.modelRequired}
-                  onChange={(e) => setModel(e.target.value)} placeholder={agent.modelRequired ? "provider/model" : "The agent's own choice"}
-                  aria-describedby={`${id}-model-hint`}
-                />
-                <p id={`${id}-model-hint`} className="text-xs text-muted-foreground">
-                  {agent.modelRequired ? "Written as provider/model, for example deepseek/deepseek-chat." : "Leave it empty for the agent's own choice."}
-                </p>
-              </div>
+              {!agent.modelFixed && (
+                <div className="grid gap-2">
+                  <Label htmlFor={`${id}-model`}>{agent.modelRequired ? "Model" : "Model (optional)"}</Label>
+                  <Input
+                    id={`${id}-model`} value={model} maxLength={100} autoComplete="off" spellCheck={false} required={agent.modelRequired}
+                    onChange={(e) => setModel(e.target.value)} placeholder={agent.modelRequired ? "provider/model" : "The agent's own choice"}
+                    aria-describedby={`${id}-model-hint`}
+                  />
+                  <p id={`${id}-model-hint`} className="text-xs text-muted-foreground">
+                    {agent.modelRequired ? "Written as provider/model, for example deepseek/deepseek-chat." : "Leave it empty for the agent's own choice."}
+                  </p>
+                </div>
+              )}
             </>
           )}
           <div className="grid gap-2">
