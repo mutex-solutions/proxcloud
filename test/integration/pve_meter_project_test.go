@@ -46,9 +46,11 @@ type meterSite struct {
 	down string // the node that is offline
 	mute bool   // the VM list does not answer
 	read func() // called at each read of the VM list
-	seen func(*http.Request)
-	job  *syncjob.Job
-	ops  pve.HolderOperationStore // nil = the provider has no operation journal
+	// tasks are those at work on every node; nil = the node does not say.
+	tasks []any
+	seen  func(*http.Request)
+	job   *syncjob.Job
+	ops   pve.HolderOperationStore // nil = the provider has no operation journal
 }
 
 func meterUUID(id int) string { return fmt.Sprintf("00000000-0000-4000-8000-000000000%d", id) }
@@ -101,6 +103,10 @@ func (s *meterSite) pve(w http.ResponseWriter, r *http.Request) {
 			nodes = append(nodes, map[string]any{"type": "node", "node": n, "status": status})
 		}
 		write(nodes)
+		return
+	}
+	if s.tasks != nil && strings.HasSuffix(path, "/tasks") && r.URL.Query().Get("source") == "active" {
+		write(s.tasks)
 		return
 	}
 	if path == "/access/permissions" {

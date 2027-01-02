@@ -126,6 +126,12 @@ snapshot only: delete newer ones first. A server with a disk on capacity storage
 Right after a rollback the server is busy for some seconds. Deleting a snapshot then waits for it, up to about half a
 minute, before it answers that the server is busy.
 
+A snapshot marked **incomplete** is still being made or deleted, or was cut off by a fault of the host. You are not billed for
+it and cannot roll back to it. If it stays like this, delete it and make a new one. If an action says that a backup or a
+snapshot was cut off and left the server locked, contact support: trying again does not help.
+
+**Tiếng Việt:** Bản chụp có nhãn **incomplete** đang được tạo hoặc xóa, hoặc đã bị ngắt giữa chừng do máy chủ vật lý gặp lỗi. Bạn không bị tính phí và không thể khôi phục về bản chụp này. Nếu nhãn không mất đi, hãy xóa nó và tạo bản chụp mới. Nếu một thao tác báo rằng việc sao lưu hoặc chụp đã bị ngắt và máy chủ vẫn bị khóa, hãy liên hệ bộ phận hỗ trợ: thử lại sẽ không có tác dụng.
+
 A rollback keeps the network cards and addresses that the server has now, also when they changed since the snapshot. If they cannot be set back, the server stays stopped and the answer says what to do. If an earlier rollback left an old address on the public card, detaching the public network also releases the address reserved for this server.
 
 **Tiếng Việt:** Khi khôi phục bản chụp, máy chủ giữ nguyên các card mạng và địa chỉ hiện tại, kể cả khi chúng đã thay đổi sau lúc chụp. Nếu không thể đặt lại mạng, máy chủ sẽ ở trạng thái tắt và thông báo cho biết cần làm gì. Nếu lần khôi phục trước để lại địa chỉ cũ, việc ngắt mạng công cộng cũng trả lại địa chỉ đang giữ cho máy chủ này.

@@ -22604,7 +22604,7 @@
    "get": {
     "summary": "Read a provider (admin:service:read)",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
-    "responses": {"200": {"description": "Provider without credentials. For Proxmox, configNotes can include unresolved node reload failures after an SDN apply."}, "404": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+    "responses": {"200": {"description": "Provider without credentials. For Proxmox, configNotes can include unresolved node reload failures after an SDN apply, and leftLocks lists the VMs that are locked while no Proxmox task is at work on them."}, "404": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
    },
    "put": {
     "summary": "Update a provider (admin:service:manage)",

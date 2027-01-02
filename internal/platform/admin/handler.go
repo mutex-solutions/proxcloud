@@ -1298,7 +1298,8 @@ func shapeExternalService(d pgdoc.M) {
 	// Computed at each read, never stored: what a kamaji config does not say by itself (a stored value that is not
 	// valid and reads as its default, repair keys on a chart that does not render them).
 	delete(d, "configNotes")
-	delete(d, "meteringWaits") // serviceByID reads it
+	delete(d, "meteringWaits") // serviceByID reads it, and the next
+	delete(d, "leftLocks")
 	if cfg, _ := d["config"].(map[string]any); cfg["provider"] == "kamaji" {
 		if notes := externalservice.KamajiConfigNotes(cfg); len(notes) > 0 {
 			d["configNotes"] = notes
@@ -1363,6 +1364,9 @@ func (h *Handler) serviceByID(w http.ResponseWriter, r *http.Request) {
 		}
 		if waits := meteringWaits(state, time.Now().UTC()); len(waits) > 0 {
 			doc["meteringWaits"] = waits
+		}
+		if locks := leftLocks(state); len(locks) > 0 {
+			doc["leftLocks"] = locks
 		}
 	}
 	httpx.OK(w, doc)

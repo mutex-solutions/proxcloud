@@ -65,6 +65,8 @@ export type CloudProvider = {
   configNotes?: string[]
   // The projects whose VMs the per-minute sampler cannot prove now, and why (GET /admin/service/{id} only).
   meteringWaits?: { projectId: string; project?: string; lastOkAt: string; reason: string; billingStopped: boolean }[]
+  // The VMs that a dead task of Proxmox left locked (GET /admin/service/{id} only).
+  leftLocks?: { vmid: number; name: string; node: string; lock: string; projectId?: string; project?: string; since: string }[]
   config?: {
     apiUrl?: string
     provider?: string

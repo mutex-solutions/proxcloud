@@ -305,7 +305,8 @@ func (c *Client) SeedReferences(ctx context.Context, owner *Client, a *SeedArtif
 		if vm.VMID <= 0 || vm.Node == "" {
 			return fmt.Errorf("seed inventory includes an unknown guest")
 		}
-		if vm.Lock != "" {
+		// A backup and a snapshot leave what this scan reads as it is, also when their task is gone and the lock stays.
+		if vm.Lock != "" && !lockKeepsConfig(vm.Lock) {
 			return errSeedBusy
 		}
 		if vm.Type != "qemu" {
@@ -316,17 +317,17 @@ func (c *Client) SeedReferences(ctx context.Context, owner *Client, a *SeedArtif
 		}
 		base := qemuPath(vm.Node, vm.VMID)
 		for _, q := range []url.Values{{"current": {"1"}}, {"current": {"0"}}} {
-			var cfg map[string]any
+			var cfg VMConfig
 			if err := c.seedRead(ctx, base+"/config", q, &cfg); err != nil {
 				return err
 			}
 			if len(cfg) == 0 {
 				return fmt.Errorf("seed inventory has an empty guest config")
 			}
-			if lock, ok := cfg["lock"]; ok && lock != nil && lock != "" {
+			if cfg.Str("lock") != vm.Lock {
 				return errSeedBusy
 			}
-			if seedMentions(cfg, name) {
+			if seedMentions(map[string]any(cfg), name) {
 				return seedInUse
 			}
 			id, err := uuid.Parse(vmConfigUUID(cfg))
@@ -345,15 +346,14 @@ func (c *Client) SeedReferences(ctx context.Context, owner *Client, a *SeedArtif
 			return seedInUse
 		}
 		var snaps []struct {
-			Name      string `json:"name"`
-			SnapState string `json:"snapstate"`
-			Lock      string `json:"lock"`
+			Name string `json:"name"`
+			Lock string `json:"lock"`
 		}
 		if err := c.seedRead(ctx, base+"/snapshot", nil, &snaps); err != nil {
 			return err
 		}
 		for _, sn := range snaps {
-			if sn.Lock != "" || sn.SnapState != "" {
+			if sn.Lock != "" && !lockKeepsConfig(sn.Lock) {
 				return errSeedBusy
 			}
 			if sn.Name == "current" {
@@ -369,7 +369,8 @@ func (c *Client) SeedReferences(ctx context.Context, owner *Client, a *SeedArtif
 			if len(cfg) == 0 {
 				return fmt.Errorf("seed inventory has an empty snapshot config")
 			}
-			if cfg.Str("lock") != "" || cfg.Str("snapstate") != "" {
+			// One that is being made or removed, or was cut off, has its whole config: it is written first and goes last.
+			if lock := cfg.Str("lock"); lock != "" && !lockKeepsConfig(lock) {
 				return errSeedBusy
 			}
 			if seedMentions(map[string]any(cfg), name) {

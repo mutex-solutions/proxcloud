@@ -285,7 +285,7 @@ func (c *Client) nodeTasks(ctx context.Context, node string, form formVals) ([]N
 
 // TaskRunning reports a task of type typ (e.g. qmclone, qmcreate, qmrestore) running on node under vmid: the VM the
 // task is logged under, which for a clone is its source. The token's own tasks need no Sys.Audit to see. An unreadable
-// task list is an error, never "not running".
+// task list is an error, never "not running". An open console is no task here (isConsole).
 //
 // PVE adds a created, cloned or restored VM to its pool only at the end of the task, so a token whose rights reach VMs
 // through pools cannot see the VM itself until then: a caller that reads a 403 as "gone" must ask this first.
@@ -298,8 +298,12 @@ func (c *Client) TaskRunning(ctx context.Context, node string, vmid int, typ str
 	if out == nil {
 		return false, fmt.Errorf("pve: active %s task list is unavailable", typ)
 	}
-	return slices.ContainsFunc(out, func(t NodeTask) bool { return t.EndTime == 0 }), nil
+	return slices.ContainsFunc(out, func(t NodeTask) bool { return t.EndTime == 0 && !t.isConsole() }), nil
 }
+
+// isConsole: Proxmox logs an open console as a task of the VM for as long as the browser stays connected. It holds no lock
+// and changes nothing.
+func (t NodeTask) isConsole() bool { return t.Type == "vncproxy" || t.Type == "qmtermproxy" }
 
 // RestoreRunning reports a restore task running on a VM.
 func (c *Client) RestoreRunning(ctx context.Context, node string, vmid int) (bool, error) {

@@ -1195,6 +1195,8 @@ func p8FakeDB(t *testing.T, log *p8DeleteLog, dataVolume, keepVolume bool, audit
 					} else if dataVolume && strings.Contains(sql, "'VOLUME'") {
 						row = [][]byte{[]byte("data-volume-row"), []byte(volumeDoc())}
 					}
+				case strings.HasPrefix(sql, `SELECT doc FROM "meterState"`): // no lock was left
+					cols = []string{"doc"}
 				case strings.HasPrefix(sql, `SELECT EXISTS(SELECT 1 FROM "externalService"`):
 					v := "f"
 					if multiProvider {

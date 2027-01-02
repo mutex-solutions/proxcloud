@@ -50,9 +50,11 @@ Every delete or empty-CD fallback goes through one gate:
    filename on **any** storage vetoes, including a physical NFS/CephFS alias. No DNS resolution or guessing
    storage aliases is needed. LXC/unknown guest types conservatively block this first implementation.
 5. Two no-reference observations separated by 24 hours and an immediate fresh recheck. Observed reference,
-   ACL change, malformed/null response or failed read resets evidence and prevents erasure. A guest that is locked
-   (a backup, for example), or a list of guests that changes during the scan, prevents erasure in that pass only: the
-   first observation stands.
+   ACL change, malformed/null response or failed read resets evidence and prevents erasure. A guest whose lock says that its
+   configuration may be half written (a clone, a restore, a rollback, a migration), or a list of guests that changes during
+   the scan, prevents erasure in that pass only: the first observation stands. A backup or a snapshot, also one that was cut
+   off and left its lock or an incomplete snapshot, leaves the configuration whole: that guest is read like any other. A
+   [lock that nobody holds](vm-inventory-safety.md#a-lock-that-nobody-holds) is named to the operator.
    Each scan must find the exact ISO on its store and prove the original VM's SMBIOS UUID is gone, even
    under another number. Earlier CDs of a rebuilt VM stay until the VM is gone. A
    replacement VM with the old number does not keep the old CD alive. Sync retires the old rebuild source

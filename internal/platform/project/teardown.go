@@ -711,15 +711,17 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 				h.noteNotDeleted(ctx, p, svcID, terr)
 				continue
 			}
-			h.noteNotDeleted(ctx, p, svcID, nil)
+			// From here on the VMs are gone. What holds up the rest is named at the project too, or nobody learns why it stays.
 			if err := h.releaseProjectDiscs(ctx, ps, svcID, p.ID); err != nil {
 				slog.Error("teardown: release ISO claims", "project", p.ID, "serviceId", svcID, "err", err)
 				pveTeardownFailed = true
+				h.noteNotDeleted(ctx, p, svcID, err)
 				continue
 			}
 			if err := h.removeProjectMedia(ctx, es, p.ID); err != nil {
 				slog.Error("teardown: customer ISO media", "project", p.ID, "serviceId", svcID, "err", err)
 				pveTeardownFailed = true
+				h.noteNotDeleted(ctx, p, svcID, err)
 				continue
 			}
 			if nerr := h.pveTeardownNetworks(ctx, ps, svcID, p.ID); errors.Is(nerr, errNetworkBusy) || errors.Is(nerr, pve.ErrFirewallLockBusy) {
@@ -727,25 +729,30 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 				if ctx.Err() != nil { // the sweep ended while it waited: no later leg can do anything
 					return nerr
 				}
+				h.noteNotDeleted(ctx, p, svcID, nil)
 				networksWait = append(networksWait, svcID)
 				continue
 			} else if nerr != nil {
 				slog.Error("teardown: pve networks", "project", p.ID, "serviceId", svcID, "err", nerr)
 				pveTeardownFailed = true
+				h.noteNotDeleted(ctx, p, svcID, nerr)
 				continue
 			}
 			if serr := h.pveReleaseProjectSeeds(ctx, ps, svcID, p.ID); serr != nil {
 				slog.Error("teardown: release seeds", "project", p.ID, "serviceId", svcID, "err", serr)
 				pveTeardownFailed = true
+				h.noteNotDeleted(ctx, p, svcID, serr)
 				continue
 			}
 			if h.publicIPs != nil {
 				if rerr := h.publicIPs.ReleaseProject(ctx, svcID, p.ID); rerr != nil {
 					slog.Error("teardown: release public IPs", "project", p.ID, "serviceId", svcID, "err", rerr)
 					pveTeardownFailed = true
+					h.noteNotDeleted(ctx, p, svcID, rerr)
 					continue
 				}
 			}
+			h.noteNotDeleted(ctx, p, svcID, nil)
 			now := time.Now().UTC()
 			var stillLeft []cloud.CloudResource
 			for i := range remaining {

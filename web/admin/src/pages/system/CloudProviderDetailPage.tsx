@@ -2519,6 +2519,24 @@ export default function CloudProviderDetailPage() {
           </ul>
         </div>
       ) : null}
+      {p.leftLocks?.length ? (
+        <div role="alert" className="mb-4 rounded-md border border-warning/50 bg-warning/5 p-3 text-sm">
+          <p>
+            These VMs are locked, and no Proxmox task is at work on them: the task that took the lock died. Nobody can start,
+            back up or delete them until the lock is gone, and only you can take it away. Check the VM in Proxmox, then run the
+            command as root on its node. ProxCloud looks every minute, and this clears after that.
+          </p>
+          <ul className="mt-2 space-y-1">
+            {p.leftLocks.map((l) => (
+              <li key={l.vmid} className="break-words">
+                VM {l.vmid}{l.name ? ` (${l.name})` : ""} on node {l.node},{" "}
+                {l.projectId ? `project ${l.project || l.projectId}` : "in no project"}: lock <span className="font-mono">{l.lock}</span> since{" "}
+                {new Date(l.since).toLocaleString()}. <code className="font-mono">qm unlock {l.vmid}</code>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       {p.configNotes?.length ? (
         <ul aria-label="Notes on this provider's settings" className="mb-4 space-y-1 border border-warning/50 bg-warning/5 p-3 text-sm">
           {p.configNotes.map((n) => <li key={n} className="break-words">{n}</li>)}

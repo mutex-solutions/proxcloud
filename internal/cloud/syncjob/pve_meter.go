@@ -206,6 +206,7 @@ func (j *Job) samplePVE(ctx context.Context, es *externalservice.ExternalService
 		j.meterFailed(ctx, es, err)
 		return 0
 	}
+	j.checkLeftLocks(ctx, ps, es, page)
 	attached := map[string]string{} // id -> name of the projects this pass answers for
 	unproved := map[string]error{}  // those it could not prove, and why
 	region := es.PVERegion()

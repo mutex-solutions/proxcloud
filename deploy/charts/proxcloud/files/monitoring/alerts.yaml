@@ -64,6 +64,15 @@ groups:
           summary: "The servers of provider {{ $labels.provider_id }}, or of one of its projects, were not metered for {{ $value | humanizeDuration }}. After 30 minutes they are no longer billed."
           runbook: "Open the provider in the operator console: it names the projects that wait and the cause. Then check that the API reaches Proxmox, and that the job pveStateSync runs."
 
+      # The sampler counts a lock only once it has seen it for 5 minutes with no task at work.
+      - alert: ProxCloudServerLocked
+        expr: max by (site, provider_id) (proxcloud_provider_left_locks) > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} VMs of provider {{ $labels.provider_id }} are locked by a Proxmox task that is gone. Their customers can do nothing with them."
+          runbook: "Open the provider in the operator console: it names each VM, its node and the lock. Check the VM in Proxmox, then run qm unlock with its number on that node."
+
       # The last run is the newest of all replicas, and stays known for 10 minutes after the replica that did it is gone.
       # A site that starts has as long for its first run. Without the scheduler there is no such series and no alert.
       - alert: ProxCloudChargeNotRunning

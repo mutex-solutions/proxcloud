@@ -26,6 +26,34 @@ type MeterState struct {
 	// for a pass that runs late or did not run at all, for a project that stopped in one, and for something found later
 	// that is older than it (a snapshot says when it was taken).
 	Unobserved []UnobservedTime `json:"unobserved,omitempty"`
+	// Locks are the VMs, by VMID, that are locked while no task is at work on them. Ask LeftLock: a new one may still be a
+	// task that the sample did not see.
+	Locks map[string]LeftLock `json:"locks,omitempty"`
+}
+
+// LeftLockAfter is how long every sample must see a lock without a task before it counts as left behind.
+const LeftLockAfter = 5 * time.Minute
+
+// LeftLock is one VM whose lock no task holds.
+type LeftLock struct {
+	Name      string    `json:"name,omitempty"`
+	Node      string    `json:"node"`
+	Lock      string    `json:"lock"`
+	ProjectID string    `json:"projectId,omitempty"` // "" = in no project's pool
+	Project   string    `json:"project,omitempty"`
+	Since     time.Time `json:"since"` // the first of the samples that saw it so
+	At        time.Time `json:"at"`    // the last
+	// AlertedAt is when it was announced: only from then on it counts.
+	AlertedAt *time.Time `json:"alertedAt,omitempty"`
+}
+
+// LeftLock is the lock that a dead task left on the VM, if the samples are sure of it.
+func (m *MeterState) LeftLock(vmid string) (LeftLock, bool) {
+	if m == nil {
+		return LeftLock{}, false
+	}
+	l := m.Locks[vmid]
+	return l, l.AlertedAt != nil
 }
 
 // UnobservedTime is one stale time of a project, or of every project of the provider ("").

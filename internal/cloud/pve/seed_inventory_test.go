@@ -164,7 +164,14 @@ func seedInventoryFake(t *testing.T, mode string) (*Client, *SeedArtifact, func(
 			reply(w, nil)
 			return
 		}
-		reply(w, []ClusterResource{{VMID: 7, Node: node, Type: "qemu"}})
+		lock := strings.TrimPrefix(mode, "lock-")
+		if lock == mode {
+			lock = ""
+		}
+		if mode == "lock-goes" {
+			lock = []string{"", "backup"}[min(reads, 2)-1]
+		}
+		reply(w, []ClusterResource{{VMID: 7, Node: node, Type: "qemu", Lock: lock}})
 	})
 	mux.HandleFunc("/api2/json/nodes/n1/qemu/7/config", func(w http.ResponseWriter, r *http.Request) {
 		if mode == "403" {
@@ -182,6 +189,9 @@ func seedInventoryFake(t *testing.T, mode string) (*Client, *SeedArtifact, func(
 			cfg["lock"] = "restore"
 			cfg["memory"] = 128
 		}
+		if lock, ok := strings.CutPrefix(mode, "lock-"); ok && lock != "goes" {
+			cfg["lock"] = lock
+		}
 		q := r.URL.Query()
 		if (mode == "current" && q.Get("current") == "1") || (mode == "merged" && q.Get("current") == "0") || (mode == "snapshot" && q.Get("snapshot") == "keep") {
 			cfg["sata5"] = "alias:iso/" + testSeedName + ",media=cdrom"
@@ -196,11 +206,18 @@ func seedInventoryFake(t *testing.T, mode string) (*Client, *SeedArtifact, func(
 		reply(w, out)
 	})
 	mux.HandleFunc("/api2/json/nodes/n1/qemu/7/snapshot", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, []map[string]string{{"name": "current"}, {"name": "keep"}})
+		keep := map[string]string{"name": "keep"}
+		if strings.HasPrefix(mode, "cut") {
+			keep["snapstate"] = "prepare"
+		}
+		reply(w, []map[string]string{{"name": "current"}, keep})
 	})
 	mux.HandleFunc("/api2/json/nodes/n1/qemu/7/snapshot/keep/config", func(w http.ResponseWriter, r *http.Request) {
 		cfg := map[string]any{"name": "snapshot"}
-		if mode == "snapshot" {
+		if strings.HasPrefix(mode, "cut") {
+			cfg["snapstate"] = "prepare"
+		}
+		if mode == "snapshot" || mode == "cut-snapshot" {
 			cfg["ide1"] = "alias:iso/" + testSeedName + ",media=cdrom"
 		}
 		reply(w, cfg)
@@ -252,6 +269,15 @@ func TestSeedReferencesWithTheDefaultGrants(t *testing.T) {
 		{"403", "8", "pc-p", "request failed"},
 		{"migrate", "8", "pc-p", "busy guest"},
 		{"cfglock", "8", "pc-p", "busy guest"},
+		// A lock that leaves the config as it is may never go: the guest is read like any other. So is a snapshot cut off halfway.
+		{"lock-backup", "8", "pc-p", ""},
+		{"lock-snapshot", "8", "pc-p", ""},
+		{"lock-snapshot-delete", "8", "pc-p", ""},
+		{"lock-clone", "8", "pc-p", "busy guest"},
+		{"lock-rollback", "8", "pc-p", "busy guest"},
+		{"lock-goes", "8", "pc-p", "busy guest"},
+		{"cut", "8", "pc-p", ""},
+		{"cut-snapshot", "8", "pc-p", "remains referenced"},
 		{"changed-size", "8", "pc-p", "does not match the upload"},
 	} {
 		for _, site := range []string{"", "standalone-"} {

@@ -1293,6 +1293,9 @@ func (h *Handler) pveDeleteServerResource(ctx context.Context, es *externalservi
 		}
 		defer release()
 		ctx = work
+		if err := h.refuseLeftLock(ctx, es, proj.ID, "DELETE", cr.ExternalID); err != nil {
+			return err
+		}
 	}
 	if h.pveFor == nil {
 		if guard {
@@ -1485,12 +1488,16 @@ func (h *Handler) pveDeleteServerResource(ctx context.Context, es *externalservi
 // pveDeleteResource deletes one cached resource on a proxmox provider.
 func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, deleteVolumes bool) error {
 	if (cr.Type == cloud.TypeServer || cr.Type == cloud.TypeVolume) && !cr.PendingCreate() {
-		work, release, err := h.admitRebuild(ctx, proj.ID, es.ID, h.rebuildVMs(ctx, cr, "")...)
+		vms := h.rebuildVMs(ctx, cr, "")
+		work, release, err := h.admitRebuild(ctx, proj.ID, es.ID, vms...)
 		if err != nil {
 			return err
 		}
 		defer release()
 		ctx = work
+		if err := h.refuseLeftLock(ctx, es, proj.ID, "DELETE", vms...); err != nil {
+			return err
+		}
 	}
 	switch cr.Type {
 	case cloud.TypeServer:
@@ -1986,6 +1993,9 @@ func (h *Handler) pveAdmit(ctx context.Context, proj *Project, es *externalservi
 	}
 	if (cr.Type == cloud.TypeServer || cr.Type == cloud.TypeVolume) && !isRebuildRead(action) {
 		vms := h.rebuildVMs(ctx, cr, strAny(data["serverId"]))
+		if err := h.refuseLeftLock(ctx, es, proj.ID, action, vms...); err != nil {
+			return ctx, release, err
+		}
 		if cr.Type == cloud.TypeServer && isQuickAction(action) {
 			if err := h.refuseRebuildVM(ctx, proj.ID, es.ID, vms...); err != nil {
 				return ctx, release, err

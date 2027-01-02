@@ -2116,6 +2116,11 @@ halfway, its growth stays held for up to 25 minutes. Each storage must have room
 free. A count, quota or space refusal returns `409`. Platform snapshots do not count. Existing snapshots can still be
 listed or deleted above the limit. Proxmox reserves `current` and `pending` (including `Pending`); these names return `400`.
 
+`LIST_SNAPSHOTS` gives a snapshot `"state": "incomplete"` while it is being made or deleted, and when that was cut off
+halfway. It is not billed and does not count against `diskGb`, but keeps its name and its place among the 32. `ROLLBACK_SNAPSHOT`
+to it answers `409`. `DELETE_SNAPSHOT` removes it once the server has no lock and no task is at work on it, and answers
+`409` until then. An open console does not count.
+
 `ROLLBACK_SNAPSHOT` keeps the server's current network cards and addresses. If they cannot be set back, it returns `409`
 and the server stays stopped. After a rollback that was interrupted, `START`, `REBOOT` and `REBUILD` set the network back
 before anything else, and return `409` while that is not possible. `ATTACH_PUBLIC_NETWORK` keeps the reverse name when it
@@ -4464,6 +4469,17 @@ projects. It is read at each request, and absent when no project waits:
 `lastOkAt` is the last sample that proved the project. `billingStopped` is true once that is more than 30 minutes ago:
 its resources on this provider are not billed until it is proved again, and that time is not billed later
 ([billing.md](billing.md#metering-staleness)). `reason` names VMs and nodes, for the operator.
+
+The same answer has `leftLocks` while VMs of the provider are locked by a Proxmox task that is gone. `projectId` and `project`
+are absent for a VM in no project; a project that is disabled or being deleted is named like any other:
+
+```json
+"leftLocks": [{"vmid": 101, "name": "web", "node": "pve1", "lock": "backup", "projectId": "p1", "project": "Shop",
+  "since": "2026-12-22T10:40:00Z"}]
+```
+
+An operator [takes the lock away](vm-inventory-safety.md#a-lock-that-nobody-holds). Until then every action on the server that
+the lock stops answers `409`, says what was cut off and asks the customer to contact support.
 
 ### New resources
 

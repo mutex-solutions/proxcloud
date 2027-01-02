@@ -250,6 +250,7 @@ These series show the work that costs money when it stops unnoticed.
 | `proxcloud_provider_info` | Gauge | `provider_id`, `name`, `region`; always `1`. One for each enabled Proxmox provider with compute on. |
 | `proxcloud_provider_metering_clock_timestamp_seconds` | Gauge | `provider_id`. The provider's metering clock: the time of the last sample that proved its servers. |
 | `proxcloud_provider_unproved_oldest_timestamp_seconds` | Gauge | `provider_id`. The oldest metering clock among its enabled projects whose servers could not be proved. Absent when none waits. |
+| `proxcloud_provider_left_locks` | Gauge | `provider_id`. VMs that are locked while no Proxmox task is at work on them. Absent when there is none. |
 
 The scheduled job and charge dispatch series belong to the replica that did the
 work. A replica that finds a job's lock taken counts nothing. Use `sum` for the
@@ -263,7 +264,7 @@ The job, billing and provider gauges come from the primary database every 30
 seconds, with at most five seconds for each reading. Every replica reports the
 same facts, so use `max`, never `sum`. A reading that fails removes its series
 until the next good one: an absent value is unknown, not zero. The two clocks
-exist only on replicas that run the scheduler, and only once a value is stored.
+and the left locks exist only on replicas that run the scheduler, and only once a value is stored.
 No reading calls a provider, looks at finished jobs, or changes a charge.
 
 | What you see | What it means | What to do |
@@ -275,6 +276,7 @@ No reading calls a provider, looks at finished jobs, or changes a charge.
 | `proxcloud_billing_jobs_dead` is above `0` | Charges were given up. They hold back the customer's invoice. | Repair the cause, then replay each job ([Status, selftest and replay](durable-jobs.md#status-selftest-and-replay)). Never delete one. |
 | The metering clock is several minutes old | Samples of the provider fail or the sampler does not run. After 30 minutes its servers are no longer billed, and that time is not billed later. | Check that the API reaches Proxmox, and the runs of `pveStateSync`. |
 | The oldest unproved clock is several minutes old | Proxmox answers, but the servers of a project cannot be proved. The same 30 minutes hold for that project alone. | Open the provider in the operator console. It names the projects and the cause, such as a locked VM or an offline node. |
+| `proxcloud_provider_left_locks` is there | A backup, snapshot or other task died and left its VM locked. Its customer can do nothing with it. | [ProxCloudServerLocked](#proxcloudserverlocked). |
 
 `returned` means only that the job came back. Jobs log the errors they handle,
 so a job can return and still have failed at its work. The metering clock is not
@@ -292,7 +294,7 @@ Prometheus, name it and reload:
 rule_files: [/etc/prometheus/proxcloud/alerts.yaml]
 ```
 
-The page **Alerts** of Prometheus then lists nine rules in the group `proxcloud`. Prometheus only evaluates them;
+The page **Alerts** of Prometheus then lists ten rules in the group `proxcloud`. Prometheus only evaluates them;
 your Alertmanager tells people. Each alert has the label `severity` (`critical`: act now, money or the whole portal is
 at stake; `warning`: act today), a `summary` and a `runbook` with the first thing to look at. This example calls
 somebody for a critical alert, sends the others to a chat, and holds back the warning when the same alert is critical:
@@ -368,6 +370,17 @@ long. After 30 minutes they are [no longer billed](billing.md#metering-staleness
 VM or an offline node. If all projects wait, check that the API reaches Proxmox and that `pveStateSync` runs. The label
 `provider_id` is in the address of the provider's page. Look up the name and region in `proxcloud_provider_info`. *Clears* with the next good
 sample, taken every minute.
+
+### ProxCloudServerLocked
+
+**Warning, after 2 minutes.** A VM is locked and for at least 5 minutes its node has listed no task at work on it. The task
+died with its node or its worker. Every action on the server is refused until an operator takes the lock away, and a server
+under the lock of a backup or a snapshot is still billed, so no other alert says it.
+
+*First look:* open the provider in the operator console. It names each VM, its project, node and lock. Check the VM in
+Proxmox, then run `qm unlock <vmid>` as root on that node ([what each lock leaves behind](vm-inventory-safety.md#a-lock-that-nobody-holds)).
+The API logs the same once as an error with `alert=pve_lock_left`, and the audit trail has `VM_LOCK_LEFT` and
+`VM_LOCK_GONE`. *Clears* with the next sample after the unlock.
 
 ### ProxCloudChargeNotRunning
 

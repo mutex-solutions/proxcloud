@@ -76,18 +76,24 @@ func TestMediaReferenceVeto(t *testing.T) {
 	for _, tc := range []struct {
 		name, config, pending string
 		allowed               bool
+		lock                  string
 	}{
-		{"clear", `{"name":"vm"}`, `[]`, true},
-		{"current", `{"sata4":"store:iso/pc-1.iso,media=cdrom"}`, `[]`, false},
-		{"pending", `{"name":"vm"}`, `[{"pending":"store:iso/pc-1.iso,media=cdrom"}]`, false},
-		{"unknown", `{"name":"vm"}`, `null`, false},
+		{"another guest under a backup", `{"name":"vm","lock":"backup"}`, `[]`, true, "backup"},
+		{"another guest under a cut snapshot", `{"name":"vm","lock":"snapshot"}`, `[]`, true, "snapshot"},
+		{"current under a backup", `{"lock":"backup","sata4":"store:iso/pc-1.iso,media=cdrom"}`, `[]`, false, "backup"},
+		{"a clone", `{"name":"vm","lock":"clone"}`, `[]`, false, "clone"},
+		{"locked since the list", `{"name":"vm","lock":"rollback"}`, `[]`, false, ""},
+		{"clear", `{"name":"vm"}`, `[]`, true, ""},
+		{"current", `{"sata4":"store:iso/pc-1.iso,media=cdrom"}`, `[]`, false, ""},
+		{"pending", `{"name":"vm"}`, `[{"pending":"store:iso/pc-1.iso,media=cdrom"}]`, false, ""},
+		{"unknown", `{"name":"vm"}`, `null`, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := mediaTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 				var data string
 				switch r.URL.Path {
 				case "/api2/json/cluster/resources":
-					data = `[{"type":"qemu","node":"n","vmid":100}]`
+					data = fmt.Sprintf(`[{"type":"qemu","node":"n","vmid":100,"lock":%q}]`, tc.lock)
 				case "/api2/json/nodes/n/qemu/100/config":
 					data = tc.config
 				case "/api2/json/nodes/n/qemu/100/pending":
@@ -98,8 +104,12 @@ func TestMediaReferenceVeto(t *testing.T) {
 				}
 				fmt.Fprintf(w, `{"data":%s}`, data)
 			})
-			if err := c.MediaUnreferenced(t.Context(), "pc-1.iso"); (err == nil) != tc.allowed {
+			err := c.MediaUnreferenced(t.Context(), "pc-1.iso")
+			if (err == nil) != tc.allowed {
 				t.Fatalf("got %v", err)
+			}
+			if tc.lock == "clone" && !strings.Contains(err.Error(), "guest 100 on node n is locked (clone)") {
+				t.Fatalf("the operator is not told which guest: %v", err)
 			}
 		})
 	}

@@ -206,19 +206,23 @@ func (c *Client) MediaFile(ctx context.Context, node, storage, name string) (*St
 }
 
 // Claims exclude concurrent portal attaches. Also veto any reference in the
-// provider's visible current or pending configs, including operator edits.
+// provider's visible current or pending configs, including operator edits. A lock that leaves the config as it is
+// (lockKeepsConfig) does not stop the scan. Any other does, and is named: nobody may be at work on that guest any more.
 func (c *Client) MediaUnreferenced(ctx context.Context, name string) error {
 	var guests []ClusterResource
 	if err := c.seedRead(ctx, "/cluster/resources", url.Values{"type": {"vm"}}, &guests); err != nil {
 		return err
 	}
 	for _, vm := range guests {
-		if vm.Node == "" || vm.VMID <= 0 || vm.Lock != "" || (vm.Type != "qemu" && vm.Type != "lxc") {
+		if vm.Node == "" || vm.VMID <= 0 || (vm.Type != "qemu" && vm.Type != "lxc") {
 			return fmt.Errorf("cannot verify guest references")
 		}
+		if vm.Lock != "" && !lockKeepsConfig(vm.Lock) {
+			return fmt.Errorf("cannot verify guest references: guest %d on node %s is locked (%s)", vm.VMID, vm.Node, vm.Lock)
+		}
 		base := fmt.Sprintf("/nodes/%s/%s/%d", url.PathEscape(vm.Node), vm.Type, vm.VMID)
-		var current map[string]any
-		if err := c.seedRead(ctx, base+"/config", url.Values{"current": {"1"}}, &current); err != nil || len(current) == 0 || current["lock"] != nil || seedMentions(current, name) {
+		var current VMConfig
+		if err := c.seedRead(ctx, base+"/config", url.Values{"current": {"1"}}, &current); err != nil || len(current) == 0 || current.Str("lock") != vm.Lock || seedMentions(map[string]any(current), name) {
 			return fmt.Errorf("cannot exclude a current media reference")
 		}
 		var pending []map[string]any

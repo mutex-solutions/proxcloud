@@ -1805,7 +1805,8 @@ function BackupsTab({ pid, resourceId, scope, canCreate, canRestore, readOnly }:
 
 // ── Snapshots tab: the VM's disk snapshots. ZFS rolls back to the newest one only; a disk on storage
 // without snapshots refuses (409 with the reason). ──
-type DiskSnapshot = { name: string; description?: string; createdAt?: number; latest?: boolean }
+// state "incomplete": being made or deleted, or cut off halfway. Nothing to roll back to.
+type DiskSnapshot = { name: string; description?: string; createdAt?: number; latest?: boolean; state?: string }
 
 function DiskSnapshotsTab({ pid, resourceId, scope, canRestore }: { pid: string; resourceId: string; scope?: CloudScope; canRestore: boolean }) {
   const qc = useQueryClient()
@@ -1867,12 +1868,15 @@ function DiskSnapshotsTab({ pid, resourceId, scope, canRestore }: { pid: string;
                   <TableCell className="font-medium">
                     {sn.name}
                     {sn.latest ? <span className="ml-2 text-xs text-muted-foreground">newest</span> : null}
+                    {sn.state === "incomplete" ? (
+                      <span className="ml-2 text-xs text-warning-text">incomplete: not billed, cannot be rolled back to. If it stays like this, delete it</span>
+                    ) : null}
                   </TableCell>
                   <TableCell className="text-sm text-muted-foreground">
                     {sn.createdAt ? timeAgo(new Date(sn.createdAt * 1000).toISOString()) : "—"}
                   </TableCell>
                   <TableCell className="text-right">
-                    {canRestore && (
+                    {canRestore && sn.state !== "incomplete" && (
                       <Button variant="ghost" size="sm" onClick={() => setPending({ action: "ROLLBACK_SNAPSHOT", name: sn.name })}>
                         <History className="size-4" /> Roll back
                       </Button>
