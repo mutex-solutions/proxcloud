@@ -111,8 +111,13 @@ These hold across the schema; individual tables note only their departures.
   | `auditEvent_actorId_id` on `(actor.id, id, timestamp)` | an account's audit log |
   | `auditEvent_projectId_id` on `(projectId, id, timestamp)` | the operator's audit log of one project |
   | `bill_billingProfileId` on `(billingProfileId)` | the open and the issued bill at each charge, bill lists and counts |
+  | `cloudResourceHistory_projectId_serviceId` on `(projectId, serviceId)` | the archived resources that a charge still owes an interval for |
+  | `cloudResourceHistory_cloudResourceId` on `(cloudResourceId)` | the archive of one resource |
+  | `cloudResourceHistory_billingProfileId` on `(data.billingProfileId, serviceId, type)` | the runner minutes of a billing profile |
+  | `durable_job_created` on the columns `(created_at DESC, id DESC)` | the newest jobs on the operator's job page |
 
-  `cloudResource` is small enough for `EnsureIndex`: `projectId`, `(serviceId, externalId)` and `userId`. A query uses an
+  `cloudResource` is small enough for `EnsureIndex`: `projectId`, `(serviceId, externalId)` and `userId`. So is
+  `pvePublicIp`: `(projectId, serviceId)`. A query uses an
   expression index only when it writes the expression the same way, so build filters with the store's operators.
 - **Atomicity via transactions (pgx).** The old single-document
   `FindOneAndUpdate` / optimistic-concurrency patterns are replaced by

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -54,23 +55,33 @@ func zoneError(w http.ResponseWriter, err error) bool {
 	return httpx.WriteError(w, httpx.NewError(502, 502, "The reverse zone could not be read or changed"))
 }
 
-func (h *Handler) joinZoneProjects(ctx context.Context, names []reversedns.ZoneName) error {
+// joinZoneProjects fills in the project names of one or more zones with one read.
+func (h *Handler) joinZoneProjects(ctx context.Context, zones ...[]reversedns.ZoneName) error {
 	projects := map[string]string{}
-	for i := range names {
-		id := names[i].ProjectID
-		if id == "" {
-			continue
-		}
-		if _, ok := projects[id]; !ok {
-			var p struct {
-				Name string `json:"name"`
+	for _, names := range zones {
+		for _, n := range names {
+			if n.ProjectID != "" {
+				projects[n.ProjectID] = ""
 			}
-			if _, err := h.repo.c("project").Get(ctx, id, &p); err != nil {
-				return err
-			}
-			projects[id] = p.Name
 		}
-		names[i].ProjectName = projects[id]
+	}
+	if len(projects) == 0 {
+		return nil
+	}
+	var rows []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := h.repo.c("project").Find(ctx, pgdoc.M{"_id": pgdoc.M{"$in": slices.Collect(maps.Keys(projects))}}, &rows); err != nil {
+		return err
+	}
+	for _, p := range rows {
+		projects[p.ID] = p.Name
+	}
+	for _, names := range zones {
+		for i := range names {
+			names[i].ProjectName = projects[names[i].ProjectID]
+		}
 	}
 	return nil
 }
@@ -87,13 +98,16 @@ func (h *Handler) reverseZonesList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slices.SortFunc(rows, func(a, b reversedns.Zone) int { return strings.Compare(a.ID, b.ID) })
-	out := make([]reversedns.ZoneView, 0, len(rows))
-	for _, row := range rows {
-		view, err := s.View(ctx, row)
-		if zoneError(w, err) || zoneError(w, h.joinZoneProjects(ctx, view.Names)) {
-			return
-		}
-		out = append(out, view)
+	out, err := s.Views(ctx, rows)
+	if zoneError(w, err) {
+		return
+	}
+	names := make([][]reversedns.ZoneName, len(out))
+	for i := range out {
+		names[i] = out[i].Names
+	}
+	if zoneError(w, h.joinZoneProjects(ctx, names...)) {
+		return
 	}
 	httpx.OK(w, out)
 }

@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -563,5 +564,66 @@ func TestTeardownEndsReverseNames(t *testing.T) {
 	var n reversedns.Name
 	if found, err := s.h.reverseDNS.Names.Get(t.Context(), "svc/203.0.113.7", &n); err != nil || !found || n.ProjectID != "" || n.Name != "" || len(n.Remove) != 1 {
 		t.Errorf("%+v, %v", n, err)
+	}
+}
+
+// countQueries keeps the statements that a database runs (countedDB).
+type countQueries struct {
+	mu   sync.Mutex
+	sqls []string
+}
+
+func (c *countQueries) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sqls = append(c.sqls, q.SQL)
+	return ctx
+}
+
+func (*countQueries) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (c *countQueries) of(text string) (n int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, sql := range c.sqls {
+		if strings.Contains(sql, text) {
+			n++
+		}
+	}
+	return n
+}
+
+func countedDB(t *testing.T, db *pgdoc.DB) (*pgdoc.DB, *countQueries) {
+	t.Helper()
+	cfg, count := db.Pool.Config(), &countQueries{}
+	cfg.ConnConfig.Tracer = count
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return &pgdoc.DB{Pool: pool}, count
+}
+
+// The list reads the names and the zones once, however many addresses the project has.
+func TestPublicAddressesReadOnce(t *testing.T) {
+	s := newReverseSite(t)
+	ctx := t.Context()
+	for i := range 5 {
+		s.holds("p1", "wan", fmt.Sprintf("203.0.113.%d", i+20), "101")
+	}
+	s.send("alice", 200, "PUT", reverseMine, `{"name":"mail.example.org"}`)
+	for id, block := range map[string]string{"a": "203.0.113.0/25", "b": "203.0.113.24/31"} { // .24 is in two zones
+		s.must(s.h.reverseDNS.Zones.Upsert(ctx, id, reversedns.Zone{ServiceID: "svc", NetworkID: "wan", Block: block, Zone: id}))
+	}
+	db, count := countedDB(t, s.db)
+	s.h.SetReverseDNS(reversedns.New(db))
+	got := s.list("alice", "p1")
+	if len(got) != 6 || got["203.0.113.7"].Reverse.Name != "mail.example.org" || got["203.0.113.20"].Reverse.Name != "" ||
+		!got["203.0.113.20"].Reverse.Offered || got["203.0.113.24"].Reverse.Offered {
+		t.Errorf("%+v", got)
+	}
+	if names, zones := count.of(`FROM "dns_ptr"`), count.of(`FROM "dns_reverse_zone"`); names != 1 || zones != 1 {
+		t.Errorf("names read %d times, zones %d times", names, zones)
 	}
 }

@@ -78,6 +78,14 @@ type PublicIPRepo struct {
 
 func NewPublicIPRepo(db *pgdoc.DB) *PublicIPRepo { return &PublicIPRepo{col: db.C("pvePublicIp")} }
 
+// EnsureIndexes creates the table and the index of ForProject, which the minute server pass asks for each project.
+func (r *PublicIPRepo) EnsureIndexes(ctx context.Context) error {
+	if err := r.col.Ensure(ctx); err != nil {
+		return err
+	}
+	return r.col.EnsureIndex(ctx, "projectId_serviceId", false, pgdoc.F("projectId"), pgdoc.F("serviceId"))
+}
+
 // SetPublicIPs wires the public-IP store (nil = public NICs cannot attach).
 func (h *Handler) SetPublicIPs(r *PublicIPRepo) {
 	h.publicIPs = r

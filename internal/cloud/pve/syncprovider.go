@@ -257,7 +257,7 @@ func (p *ServerSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, e
 	} else if known, err = p.svc.knownServers(ctx, p.projectID); err != nil {
 		return nil, err
 	}
-	lookup, err := p.svc.speeds(ctx)
+	lookup, err := p.svc.passSpeeds(ctx)
 	p.keepSpeed = err != nil
 	if err != nil {
 		slog.Warn("pve sync: cannot read network speeds; keeping the last observation", "project", p.projectID)

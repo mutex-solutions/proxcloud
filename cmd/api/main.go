@@ -526,6 +526,9 @@ func run() error {
 	projectH.EnableMediaUploads(mediaCtx, cfg.Server.UploadResumable)
 	// Public-NIC IP allocations (pgdoc `pvePublicIp`).
 	publicIPRepo := project.NewPublicIPRepo(pg)
+	if err := publicIPRepo.EnsureIndexes(ctx); err != nil {
+		return fmt.Errorf("public addresses store: %w", err)
+	}
 	// After each network apply the state sync looks whether tenants still reach the platform (syncjob/tenantpath.go).
 	noteApply := func(ctx context.Context, serviceID string) {
 		if err := esSvc.NotePVENetworkApply(ctx, serviceID, time.Now().UTC()); err != nil {
@@ -2217,7 +2220,7 @@ func run() error {
 	indexesDone := make(chan struct{})
 	go func() {
 		defer close(indexesDone)
-		pg.BuildIndexes(indexCtx, log, slices.Concat(audit.Indexes, pricing.Indexes))
+		pg.BuildIndexes(indexCtx, log, slices.Concat(audit.Indexes, pricing.Indexes, cloud.Indexes, durablejobs.Indexes))
 	}()
 	defer func() { stopIndexes(); <-indexesDone }()
 	// CSI gateway for tenant clusters' proxmox-csi controllers: its own TLS listener, never the public port or the mgmt

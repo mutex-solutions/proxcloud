@@ -23,8 +23,8 @@ type PeerNetwork struct {
 
 // peerZone includes changes awaiting an SDN apply. A missing zone has an empty ID.
 func (c *Client) peerZone(ctx context.Context, zone string) (SDNZone, error) {
-	var zones []SDNZone
-	if err := c.get(ctx, "/cluster/sdn/zones", url.Values{"pending": {"1"}}, &zones); err != nil {
+	zones, err := peerList[SDNZone](ctx, c, "/cluster/sdn/zones", url.Values{"pending": {"1"}})
+	if err != nil {
 		return SDNZone{}, err
 	}
 	if zones == nil {
@@ -46,8 +46,8 @@ func (c *Client) PeerNetwork(ctx context.Context, projectID, vnet string) (PeerN
 		return PeerNetwork{}, &PeerRefused{"A network with its own gateway server cannot be connected."}
 	}
 	pending := url.Values{"pending": {"1"}}
-	var vnets []SDNVnet
-	if err := c.get(ctx, "/cluster/sdn/vnets", pending, &vnets); err != nil {
+	vnets, err := peerList[SDNVnet](ctx, c, "/cluster/sdn/vnets", pending)
+	if err != nil {
 		return PeerNetwork{}, err
 	}
 	if vnets == nil {

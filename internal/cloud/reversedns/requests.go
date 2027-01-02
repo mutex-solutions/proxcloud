@@ -35,6 +35,8 @@ func (s *Service) ProviderRequests(ctx context.Context) ([]Name, error) {
 	if err := s.Names.Find(ctx, providerRequestFilter(), &rows); err != nil {
 		return nil, err
 	}
+	ctx = ReadZonesOnce(ctx)
+	servers := map[string][]string{} // the name servers of a DNS provider, read once
 	out := rows[:0]
 	for _, n := range rows {
 		ip, err := netip.ParseAddr(n.IP)
@@ -42,7 +44,7 @@ func (s *Service) ProviderRequests(ctx context.Context) ([]Name, error) {
 			continue
 		}
 		if n.State != Asked {
-			here, err := s.answeredHere(ctx, &n, ip)
+			here, err := s.answeredHere(ctx, &n, ip, servers)
 			if err != nil {
 				return nil, err
 			}
@@ -85,7 +87,7 @@ func (s *Service) ProviderRequests(ctx context.Context) ([]Name, error) {
 	return out, nil
 }
 
-func (s *Service) answeredHere(ctx context.Context, n *Name, ip netip.Addr) (bool, error) {
+func (s *Service) answeredHere(ctx context.Context, n *Name, ip netip.Addr, servers map[string][]string) (bool, error) {
 	z, err := s.zoneOf(ctx, n, ip)
 	if err != nil || z == nil {
 		return false, err
@@ -93,11 +95,16 @@ func (s *Service) answeredHere(ctx context.Context, n *Name, ip netip.Addr) (boo
 	r := dnsnames.Reverse{Name: n.At, Zone: n.Zone, NameServers: n.NameServers, Pointers: n.Listed, Confirmed: n.ObservedAt != nil}
 	if zones, ok := s.Writer.(*Zones); ok {
 		// Zones.Here without its silence about a provider that cannot be read.
-		ds, _, err := zones.Server(ctx, z.DNSServiceID)
-		if err != nil {
-			return false, powerdns.Failure{Op: "read reverse zone provider", ProviderID: z.DNSServiceID}
+		ns, ok := servers[z.DNSServiceID]
+		if !ok {
+			ds, _, err := zones.Server(ctx, z.DNSServiceID)
+			if err != nil {
+				return false, powerdns.Failure{Op: "read reverse zone provider", ProviderID: z.DNSServiceID}
+			}
+			ns = ds.Nameservers
+			servers[z.DNSServiceID] = ns
 		}
-		return here(*z, ip, r, ds.Nameservers), nil
+		return here(*z, ip, r, ns), nil
 	}
 	return s.Writer.Here(z, ip, r), nil
 }
