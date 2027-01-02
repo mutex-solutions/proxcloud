@@ -437,6 +437,8 @@ const (
 	// AnnotationRunningSince pins the first time proxcloud saw the sandbox Ready. Billing starts
 	// there; a later container restart (Ready flapping) must not move it.
 	AnnotationRunningSince = "proxcloud.io/running-since"
+	// AnnotationPodUID is the pod that was Ready then: another pod under the same name has none of the sandbox's files.
+	AnnotationPodUID = "proxcloud.io/pod-uid"
 	// AnnotationAutoPause / AnnotationEndAt: E2B autoPause. The sandbox should end at end-at;
 	// proxcloud pauses it then (snapshot + delete). shutdownTime is end-at + AutoPauseGrace, so the
 	// controller only deletes it if pausing failed for that long.

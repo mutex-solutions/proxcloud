@@ -43,6 +43,7 @@ type buildRegistryOperation struct {
 	Pins                                   []registrypins.Pin `json:"pins,omitempty"`
 	PodUID                                 string             `json:"podUID,omitempty"`
 	TerminalPhase                          string             `json:"terminalPhase,omitempty"`
+	PreparedAt                             *time.Time         `json:"preparedAt,omitempty"` // nil in a record of an earlier version
 	// No request steps, credentials, env, CR payload, or presigned URLs are stored.
 }
 
@@ -76,7 +77,8 @@ func (h *Handler) prepareBuild(ctx context.Context, t *sandboxTemplateDoc, b *te
 	if err := pgdoc.RejectInheritedTransaction(ctx); err != nil {
 		return nil, err
 	}
-	op := &buildRegistryOperation{Operation: registrypins.Operation{ID: uuid.NewString(), ProjectID: t.ProjectID, Owner: pinOwner(t, b.BuildID), Generation: uuid.NewString()}, State: buildPreparing, Base: base.Ref, Destination: templateImage(cfg, t, b.BuildID), ParentID: base.ParentTemplateID, Candidate: parentFingerprint(base)}
+	now := time.Now().UTC()
+	op := &buildRegistryOperation{PreparedAt: &now, Operation: registrypins.Operation{ID: uuid.NewString(), ProjectID: t.ProjectID, Owner: pinOwner(t, b.BuildID), Generation: uuid.NewString()}, State: buildPreparing, Base: base.Ref, Destination: templateImage(cfg, t, b.BuildID), ParentID: base.ParentTemplateID, Candidate: parentFingerprint(base)}
 	err := h.sbTemplates.DB().WithTx(ctx, func(tc context.Context) error {
 		var cur sandboxTemplateDoc
 		found, err := h.sbTemplates.GetForUpdate(tc, t.ID, &cur)
@@ -512,8 +514,9 @@ func (h *Handler) finishPinnedBuild(ctx context.Context, c *e2bCaller, t *sandbo
 // A managed worker cannot start without its recipe and push secret. Both wait
 // for RecordUID to commit on this same row. Fence a late create response there
 // and close only the exact, still unobserved dispatch. Absence alone isn't proof.
-// A launch that stopped before its dispatch was saved is still PINNED: leaving that
-// state on this row, under the lock of the authorizer, refuses a delayed one.
+// A launch that stopped before its dispatch was saved is still PREPARING or PINNED:
+// leaving that state on this row, under the lock of the authorizer, refuses a delayed
+// one. That holds for every build, managed or not: none starts before DISPATCHING.
 func (h *Handler) cancelUnprovisionedBuild(ctx context.Context, store *registrypins.Store, t *sandboxTemplateDoc, b *templateBuild) {
 	db := h.sbTemplates.DB()
 	op := b.Registry.Operation
@@ -527,7 +530,8 @@ func (h *Handler) cancelUnprovisionedBuild(ctx context.Context, store *registryp
 			return err
 		}
 		return h.buildRegistryWrite(tc, t, b.BuildID, op, b.Registry.State, func(cur *sandboxTemplateDoc, cb *templateBuild) error {
-			if !cur.ManagedBuild || cb.Registry.PodUID != "" {
+			early := cb.Registry.State == buildPreparing || cb.Registry.State == buildPinned
+			if !cur.ManagedBuild && !early || cb.Registry.PodUID != "" {
 				return errBuildPinState
 			}
 			tag, err := tx.Exec(tc, `UPDATE registry_build_dispatch SET state='known_no_effect',epoch=epoch+1,updated_at=clock_timestamp()
@@ -536,10 +540,13 @@ func (h *Handler) cancelUnprovisionedBuild(ctx context.Context, store *registryp
 			if err != nil {
 				return err
 			}
-			if tag.RowsAffected() != 1 && cb.Registry.State != buildPinned {
+			if tag.RowsAffected() != 1 && !early {
 				return errBuildPinState
 			}
 			refuseBuild(cb)
+			if !cur.ManagedBuild { // only a managed attempt has logins of its own
+				return nil
+			}
 			return h.RevokeRegistryTokens(tc, cur.ProjectID, cb.BuildID)
 		})
 	})
@@ -553,7 +560,8 @@ func (h *Handler) cancelUnprovisionedBuild(ctx context.Context, store *registryp
 }
 
 // recoverPinnedBuild never redispatches. PREPARING/PINNED receipts can be read
-// after a lost attach return, but only an explicitly observed dispatch proceeds.
+// after a lost attach return, but only an explicitly observed dispatch proceeds;
+// past the longest build time such an attempt ends as refused.
 func (h *Handler) recoverPinnedBuild(ctx context.Context, c *e2bCaller, t *sandboxTemplateDoc, b *templateBuild) {
 	if b.Registry == nil {
 		return
@@ -563,7 +571,14 @@ func (h *Handler) recoverPinnedBuild(ctx context.Context, c *e2bCaller, t *sandb
 		return
 	}
 	if b.Registry.State == buildPreparing || b.Registry.State == buildPinned {
-		if t.ManagedBuild && b.LaunchStartedAt != nil && time.Since(*b.LaunchStartedAt) >= buildLaunchGrace {
+		// The request that made the record can have died with its process. By then none of its steps runs any more, and
+		// one that does finds its state gone.
+		since, limit := cmp.Or(b.LaunchStartedAt, b.Registry.PreparedAt, b.CreatedAt), sandbox.BuildTimeout+buildLaunchGrace
+		if t.ManagedBuild && b.LaunchStartedAt != nil {
+			limit = buildLaunchGrace
+		}
+		if since != nil && time.Since(*since) >= limit {
+			slog.WarnContext(ctx, "build sync: a build that never started is given up", "template", t.ID, "build", b.BuildID, "state", b.Registry.State)
 			h.cancelUnprovisionedBuild(ctx, store, t, b)
 			return
 		}
@@ -571,7 +586,7 @@ func (h *Handler) recoverPinnedBuild(ctx context.Context, c *e2bCaller, t *sandb
 		if e == nil {
 			b.Registry.Pins = pins
 		}
-		// Do not race the live preparer's state or dispatch; mere age is not proof.
+		// Do not race the live preparer's state or dispatch.
 		return
 	}
 	if b.Registry.State == buildTerminalObserved {

@@ -205,3 +205,77 @@ func TestRunnerVMProviderPreparationAndGuardedCleanup(t *testing.T) {
 		t.Fatalf("verified absence not recognized: %+v %v", ob, err)
 	}
 }
+
+// The number of a deleted runner VM is free at once, and the next guest can have it before anybody looks: that guest's own
+// name and UUID then prove that the VM is gone. A guest that is not proven to be another one proves nothing.
+func TestRunnerVMWhoseNumberIsAnotherGuests(t *testing.T) {
+	const name = "pc-build-1800000000-0123456789ab"
+	ca := strings.Repeat("a", 64)
+	other := VMConfig{"name": "web", "smbios1": "uuid=other"}
+	runner := `{"type":"qemu","node":"pve1","vmid":150}`
+	for _, tc := range []struct {
+		name, members, row string
+		cfg                VMConfig
+		unknown, absent    bool
+	}{
+		{name: "another runner VM", members: runner, cfg: VMConfig{"name": "pc-build-1800000001-0123456789ab", "smbios1": "uuid=other"}, absent: true},
+		{name: "another runner VM on another node", members: `{"type":"qemu","node":"pve2","vmid":150}`, row: `{"type":"qemu","node":"pve2","vmid":150}`, cfg: other, absent: true},
+		{name: "a server", row: `{"type":"qemu","node":"pve1","vmid":150}`, cfg: other, absent: true},
+		{name: "a server on another node", row: `{"type":"qemu","node":"pve2","vmid":150}`, cfg: other, absent: true},
+		{name: "a container", row: `{"type":"lxc","node":"pve2","vmid":150}`, absent: true},
+		{name: "a clone that still runs", members: runner, cfg: VMConfig{"name": "web", "smbios1": "uuid=other", "lock": "clone"}},
+		{name: "a server's clone that still runs", row: `{"type":"qemu","node":"pve1","vmid":150}`, cfg: VMConfig{"name": "web", "smbios1": "uuid=other", "lock": "clone"}},
+		{name: "a guest without a UUID", row: `{"type":"qemu","node":"pve1","vmid":150}`, cfg: VMConfig{"name": "web"}},
+		{name: "the same UUID", members: runner, cfg: VMConfig{"name": "web", "smbios1": "uuid=owned"}},
+		{name: "the same name", members: runner, cfg: VMConfig{"name": name, "smbios1": "uuid=other"}},
+		{name: "the VM itself, moved", row: `{"type":"qemu","node":"pve2","vmid":150}`, cfg: VMConfig{"name": name, "smbios1": "uuid=owned"}},
+		{name: "a guest the token cannot see"},
+		{name: "a config that cannot be read", row: `{"type":"qemu","node":"pve1","vmid":150}`},
+		{name: "a slot whose VM was never seen", members: runner, cfg: other, unknown: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := func(w http.ResponseWriter, _ *http.Request) {
+				if tc.cfg == nil {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				if err := json.NewEncoder(w).Encode(map[string]any{"data": tc.cfg}); err != nil {
+					t.Error(err)
+				}
+			}
+			_, c := fakePVE(t, fakeRoutes{ // a read of the volumes fails the test: they are the new guest's
+				"GET /api2/json/nodes/pve1/certificates/info": say(fmt.Sprintf(`{"data":[{"filename":"pve-root-ca.pem","fingerprint":%q}]}`, ca)),
+				"GET /api2/json/nodes":                        say(`{"data":[{"node":"pve1","status":"online"},{"node":"pve2","status":"online"}]}`),
+				"GET /api2/json/pools/proxcloud-runners":      say(`{"data":{"poolid":"proxcloud-runners","members":[` + tc.members + `]}}`),
+				"GET /api2/json/cluster/nextid": func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusBadRequest)
+					fmt.Fprint(w, `{"data":null,"errors":{"vmid":"VM 150 already exists"}}`)
+				},
+				"GET /api2/json/cluster/resources": func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Query().Get("type") != "vm" {
+						fmt.Fprint(w, `{"data":[]}`)
+						return
+					}
+					fmt.Fprintf(w, `{"data":[%s]}`, tc.row)
+				},
+				"GET /api2/json/nodes/pve1/qemu/150/config": config,
+				"GET /api2/json/nodes/pve2/qemu/150/config": config,
+			})
+			want := RunnerVMIdentity{Cluster: ca, Node: "pve1", Name: name, UUID: "owned", Store: "runner", VMID: 150, TemplateID: 9010}
+			if tc.unknown {
+				want.UUID = ""
+			}
+			ob, err := c.ObserveRunnerVM(t.Context(), want)
+			if ob.Absent != tc.absent || (err == nil) != tc.absent {
+				t.Fatalf("%+v %v, want absent=%v", ob, err, tc.absent)
+			}
+			// Nothing is done to the guest that has the number.
+			if _, err := c.StopRunnerVM(t.Context(), want); !errors.Is(err, ErrRunnerVMIdentity) {
+				t.Errorf("stop: %v", err)
+			}
+			if _, err := c.DeleteRunnerVM(t.Context(), want, "runner"); !errors.Is(err, ErrRunnerVMIdentity) {
+				t.Errorf("delete: %v", err)
+			}
+		})
+	}
+}

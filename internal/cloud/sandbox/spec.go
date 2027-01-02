@@ -212,6 +212,10 @@ func boundDisk(container map[string]any) {
 	}
 }
 
+// neverRestart ends a sandbox with its main container, also one saved before. Kubernetes' default starts the container
+// again with the image's first state, and the sandbox would run on without its files (the machine restarted).
+func neverRestart(podSpec map[string]any) { podSpec["restartPolicy"] = "Never" }
+
 // BuildCR renders the Sandbox custom resource for a validated spec.
 //
 // Security posture (customer code is untrusted):
@@ -243,6 +247,7 @@ func BuildCR(cfg Config, serviceID string, s Spec, shutdown time.Time) map[strin
 		"enableServiceLinks":            false,
 		"terminationGracePeriodSeconds": int64(5),
 	}
+	neverRestart(podSpec)
 	if s.GPUs() > 0 {
 		res[ResourceGPU] = strconv.Itoa(s.GPUs())
 		podSpec["nodeSelector"] = map[string]any{LabelGPU: s.GPU.Model}

@@ -1,0 +1,5 @@
+### Fixed
+
+- A GitHub runner slot could stay held for good when another VM took the number of its deleted VM. The pool, its deletion and the deletion of its project then never ended. The portal now recognises the other guest by its name and UUID and frees the slot. Slots that are already held this way are freed after the upgrade.
+- A template build whose request was cut off before its launch stayed "waiting" for ever, and neither its template nor its project could be deleted. Such a build now ends as failed after about half an hour. Builds that already wait this way end after the upgrade.
+- A sandbox whose machine restarted or was lost came back under the same ID with an empty disk, still read as running, and was charged for the outage. It now ends with a reason, and charging stops when it stopped working. A sandbox also ends when its main process exits or it runs out of memory. Sandboxes that were started before the upgrade keep the old behaviour until they end. If a template of your own sets a `command` on a location without the E2B API, that command has to keep running.

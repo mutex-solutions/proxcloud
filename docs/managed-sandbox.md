@@ -914,6 +914,15 @@ still counts against the project's number of sandboxes, unless it is deleted. Th
 (the machine is short of disk or memory, or shuts down) ends the same way with a general reason; the kubelet's own words
 are in the portal's log line `sandbox: ended before its time`.
 
+**A machine that restarts or is lost.** The files of a sandbox live in its container only, so a sandbox ends with its
+container (`restartPolicy: Never`) instead of starting again empty. When its machine restarts, its main process ends or it
+runs out of memory, the pod fails and the sandbox ends as above. This also holds for a native template (`envd` off) with a
+`command`: when the command exits, the sandbox ends, so a template's command has to keep running. When the machine stays
+away, Kubernetes removes the pod after about five minutes and the controller makes a new, empty one under the same name.
+The portal keeps the UID of the pod that was first ready (`proxcloud.io/pod-uid` on the custom resource). Once that pod is
+being removed, is gone or is another one, it ends the sandbox at the time it was last ready. A sandbox started before this
+rule keeps the old behaviour until it ends.
+
 #### Coding task runs
 
 Each [coding task turn](api.md#coding-tasks) uses a fresh sandbox from a built-in provider template, not a project

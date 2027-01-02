@@ -416,7 +416,11 @@ why with `runner VM held`, and `unproven` in `GET /api/v1/admin/runners/fleet` l
    `DELETE /api/v1/admin/runners/slots/{id}` with the `id` of the list. It needs
    `admin:service:manage` and `admin:cloud_resource:manage`, changes nothing in Proxmox and is audited.
 
-A slot whose VM is known is refused with `409`: the portal releases it after it has seen the VM go.
+A slot whose VM is known is refused with `409`: the portal releases it after it has seen the VM go. The number of a
+deleted VM is free at once, and the next server, cluster node or runner can have it before the portal looks again. That is
+no obstacle: when the guest under the number has another name **and** another SMBIOS UUID, or is a container, the slot's VM
+is gone and the slot is free. The slot waits while that guest is locked by its clone, cannot be read with the portal's
+Proxmox token, or shares the name or the UUID. The log then says `runner VM held`.
 
 ### Approve the image and the site
 
