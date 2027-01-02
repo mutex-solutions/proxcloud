@@ -809,7 +809,8 @@ func (h *Handler) certDeliverBalancers(ctx context.Context, certs map[string]cer
 // certDeliverBalancer is one apply of a balancer that is still behind once its lock is held: whoever held it before may have
 // brought the certificates, and a balancer that has them gets no call. A push that is held waits for the next one of these
 // (certBalancerEvery). A VM that it started is looked at again soon: the row reads DEGRADED until then, and with every
-// certificate in place by now no other pass of this loop comes.
+// certificate in place by now no other pass of this loop comes. So is a standby whose keepalived update waits, a pair
+// whose roles were not clear, or an appliance that gave no answer after the pushes (loadBalancer.recheck).
 func (h *Handler) certDeliverBalancer(ctx context.Context, row *cloud.CloudResource) error {
 	ctx, cancel := context.WithTimeout(ctx, lbLockMaxFor)
 	defer cancel()
@@ -824,7 +825,7 @@ func (h *Handler) certDeliverBalancer(ctx context.Context, row *cloud.CloudResou
 		certs, err := h.certsNow(ctx)
 		return err == nil && certBehind(lb, row.ProjectID, certs), err
 	})
-	if applied != nil && applied.started {
+	if applied != nil && (applied.started || applied.recheck) {
 		h.lbApplyAgain(es, proj, row.ExternalID)
 	}
 	return err

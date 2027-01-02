@@ -123,7 +123,7 @@ type lbPass struct {
 	digest  string // of the state it applied (lbStateDigest)
 	at      time.Time
 	settled bool // the row then read ACTIVE, with every Service answered and no address left to give back
-	waiting bool // it left a change an appliance could not take now (loadBalancer.waiting)
+	waiting bool // it left a change an appliance could not take now, or has to look again (loadBalancer.waiting, recheck)
 }
 
 // lbStateDigest names a cluster's state by content: the Services and nodes in the order the controller sent them,
@@ -984,7 +984,7 @@ func (h *Handler) lbClusterApply(ctx context.Context, es *externalservice.Extern
 	if errors.Is(err, errLBProjectOff) { // the state is applied after the resume
 		return false, false, nil
 	}
-	return settled, lb.waiting, err
+	return settled, lb.waiting || lb.recheck, err
 }
 
 // lbServedDigest names a Service as an appliance serves it: everything the controller sent of it, and its address.

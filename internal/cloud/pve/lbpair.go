@@ -350,12 +350,20 @@ func (s *Service) StopKeepalived(ctx context.Context, node string, vmid int) err
 }
 
 // RefreshStandby picks up deferred keepalived updates after the peer has taken over. A change of role, a
-// package still being configured or a service already refreshed leaves nothing to do until the next pass.
+// package still being configured or a service already refreshed leaves nothing to do until the next pass. It returns
+// once the restarted services say that they are back, so a state read right after it does not meet them starting.
 func (s *Service) RefreshStandby(ctx context.Context, node string, vmid int, publicIface string) error {
 	if !lbIfaceRe.MatchString(publicIface) {
 		return fmt.Errorf("keepalived: bad interface %q", publicIface)
 	}
-	script := lbPkgSettledFn + lbStandbyFn + lbStaleFn + `pkgsettled keepalived || exit 0
+	script := lbPkgSettledFn + lbStandbyFn + lbStaleFn + lvsServingFn + `back() (
+  for unit in $units; do
+    if [ "$unit" = keepalived ]; then grep -qxE 'BACKUP|MASTER' ` + lbStateFile + ` || exit 1; continue; fi
+    (lvsserving) >/dev/null 2>&1
+    [ $? != 1 ] || exit 1
+  done
+)
+pkgsettled keepalived || exit 0
 units=$(stale)
 [ -n "$units" ] || exit 0
 for unit in $units; do
@@ -364,7 +372,13 @@ for unit in $units; do
   keepalived -t -f "$conf" || exit 1
 done
 standby ` + publicIface + ` || exit 0
-systemctl try-restart $units`
+systemctl try-restart $units || exit 1
+n=0
+until back; do
+  n=$((n+1))
+  [ $n -lt 20 ] || { echo "$units not back after the restart" >&2; exit 1; }
+  sleep 0.5
+done`
 	exit, _, stderr, err := s.C.GuestRun(ctx, node, vmid, guestTimeout, "sh", "-c", script)
 	if err != nil {
 		return err

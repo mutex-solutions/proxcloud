@@ -1,0 +1,6 @@
+### Fixed
+
+- A keepalived update that waits on the standby of a load balancer pair takes effect in the same pass that brings a new listener or another change, after both appliances took the change. Before, such a pass left it until the next services sync, and the status message stayed. If the standby cannot restart keepalived yet, the platform tries again by itself, also after a pass that only brought a new certificate. The address does not move.
+- When a pass finds that the roles of the two appliances are not clear, for example while they choose which one holds the address, the platform looks again by itself, every 20 s for 2 minutes. It does the same when an appliance gives no answer at the end of a pass, also after one that only brought a new certificate. Before, `converged` could stay `false` until the next change or services sync.
+- The status message of a pending keepalived update says whether the VM holds the address and what the update waits for. It no longer advises you to replace appliances that are in order.
+- A pending keepalived update no longer withholds the confirmation that both appliances of a Kubernetes cluster's load balancer stopped using a worker that is being removed.

@@ -68,6 +68,16 @@ func TestLBDrainWaitBothAppliances(t *testing.T) {
 	if lb.Cluster.DrainAck == "" {
 		t.Fatalf("missing acknowledgment: %s %q %+v", lb.Status, lb.StatusMessage, lb.Appliances)
 	}
+	// A keepalived update that waits for the address to move says nothing of the workers: both are out of the worker.
+	if box := f.guests["302"].box; box != nil {
+		box.Write("/run/keepalived.pid", "42\n")
+		box.Write("/proc/42/maps", "0000 r-xp 0000 00:00 42 /usr/sbin/keepalived (deleted)\n")
+		apply(st.DrainMembers["web"])
+		if lb.Cluster.DrainAck == "" || !strings.Contains(lb.StatusMessage, "pending on VM 302, which holds the address") {
+			t.Fatalf("an update on the holder withheld the acknowledgment: %q", lb.StatusMessage)
+		}
+		box.Remove("/proc/42/maps")
+	}
 	// A file rename can precede the reload. Same binds and current file
 	// hashes must not confirm the old worker out of either running service.
 	for _, proto := range []string{"HAProxy", "IPVS"} {

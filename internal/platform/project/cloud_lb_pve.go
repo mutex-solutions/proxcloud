@@ -136,6 +136,10 @@ type loadBalancer struct {
 	// waiting is the last apply's word that a change is still to reach an appliance that could not take it now, the first
 	// configuration of one that still boots or installs among them: the platform tries again by itself (lbRetry).
 	waiting bool
+	// recheck is the last pair apply's word that a keepalived update is still to take effect on the standby, that the
+	// appliances' roles were not clear, or that one gave no answer after everything else was done. The platform looks again as for waiting, but no change of the balancer waits for it:
+	// it says nothing against converged.
+	recheck bool
 	// started is the last pair apply's word that it started the stopped VM of an appliance: it is DEGRADED until a later
 	// apply reads that one.
 	started bool
@@ -726,8 +730,9 @@ func (h *Handler) WaitForLoadBalancers(ctx context.Context, p *Project) error {
 }
 
 // lbApplyOnce is one apply under the balancer's lock. waiting: it left a change, or a first configuration, an appliance
-// could not take now, an appliance of a pair is down only because it could not be read (lbUnreachable), or another apply
-// holds the lock, which may have read a certificate before its new content was stored.
+// could not take now, an update of a standby or the appliances' roles are to be looked at again (recheck), an appliance of a
+// pair is down only because it could not be read (lbUnreachable), or another apply holds the lock, which may have read a
+// certificate before its new content was stored.
 func (h *Handler) lbApplyOnce(ctx context.Context, es *externalservice.ExternalService, proj *Project, externalID string) (status string, waiting bool, err error) {
 	return h.lbApplyWhen(ctx, es, proj, externalID, nil)
 }
@@ -781,7 +786,7 @@ func (h *Handler) lbApplyWhen(ctx context.Context, es *externalservice.ExternalS
 		return "", false, err
 	}
 	// An appliance the pass has just started, or whose guest agent does not answer yet, is back in a minute or so.
-	return lb.Status, lb.waiting || slices.ContainsFunc(lb.Appliances, lbUnreachable), err
+	return lb.Status, lb.waiting || lb.recheck || slices.ContainsFunc(lb.Appliances, lbUnreachable), err
 }
 
 func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, lb *loadBalancer) error {
