@@ -829,6 +829,7 @@ test("manages a custom domain without changing the internal URL or minting a tok
   await context.grantPermissions(["clipboard-read", "clipboard-write"])
   await page.setViewportSize({ width: 420, height: 840 })
   await page.addInitScript((offer) => Object.assign(globalThis, {
+    __mockHiddenServices: ["network"],
     __mockFunctionOffers: { "prj-aurora": { "svc-sandbox-1": offer } },
   }), offer)
   await page.goto(path)
@@ -867,6 +868,7 @@ test("manages a custom domain without changing the internal URL or minting a tok
   await expect(panel).toContainText("Waiting for traffic DNS")
   await expect(panel).toContainText("DNS-only CNAME, without proxying or flattening")
   await expect(panel).toContainText("separate DNS-01 proof")
+  await expect(panel).toContainText(/After .+, this domain is removed as soon as a check finds the traffic CNAME wrong or missing/)
   const target = panel.getByText(/^xfd-[0-9a-f]{32}\.edge\.example\.com$/)
   await panel.getByRole("button", { name: "Copy CNAME target" }).click()
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(await target.textContent())
@@ -874,6 +876,15 @@ test("manages a custom domain without changing the internal URL or minting a tok
   await expect(panel.getByRole("link", { name: url })).toHaveCount(0)
   await page.evaluate(() => Object.assign(globalThis, { __mockFunctionDomainStatus: { status: "ISSUING", reasonCode: "CERT_DNS" } }))
   await expect(panel).toContainText("Issuing certificate", { timeout: 9_000 })
+  // The record is here: this site hides Network, so there is no Certificates page to send the customer to.
+  await expect(page.locator('a[href="/p/prj-aurora/certificates"]')).toHaveCount(0)
+  const setup = panel.getByRole("group", { name: "Certificate DNS setup" })
+  await expect(setup.getByRole("region", { name: "Name", exact: true })).toHaveText("_acme-challenge.api.custom.example.com")
+  await expect(setup.getByRole("region", { name: "Type", exact: true })).toHaveText("CNAME")
+  await expect(setup.getByRole("region", { name: "Target", exact: true })).toHaveText("k3v9q1.acme.apps.example.com")
+  await expect(panel).not.toContainText("this domain is removed")
+  const waiting = await new AxeBuilder({ page }).include('[role="dialog"]').withTags(["wcag2a", "wcag2aa"]).analyze()
+  expect(waiting.violations.map((v) => v.id)).toEqual([])
   await expect(panel.getByRole("link", { name: url })).toHaveCount(0)
   const expiry = "2027-03-05T00:00:00Z"
   await page.evaluate((certificateNotAfter) => Object.assign(globalThis, {

@@ -26,7 +26,7 @@ type functionDomain struct {
 	CreatedAt           time.Time  `json:"createdAt"`
 	Claim               string     `json:"claim,omitempty"`
 	CheckedAt           *time.Time `json:"checkedAt,omitempty"`
-	LastGoodAt          *time.Time `json:"lastGoodAt,omitempty"`
+	LastGoodAt          *time.Time `json:"lastGoodAt,omitempty"` // the last check that found its CNAME right, of a draft too
 	WrongSince          *time.Time `json:"wrongSince,omitempty"`
 	ReasonCode          string     `json:"reasonCode,omitempty"`
 	DeletingAt          *time.Time `json:"deletingAt,omitempty"`

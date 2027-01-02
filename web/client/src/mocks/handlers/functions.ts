@@ -276,8 +276,8 @@ on("GET /project/:pid/functions/:fn/domain", ({ params }) => {
   if (f.suspended || f.exposure !== "public" || !functionOffers(params.pid)[f.serviceId ?? DEFAULT_SERVICE]?.customDomains) {
     return { data: { ...binding, status: "BLOCKED", reasonCode: "NOT_ELIGIBLE" } }
   }
-  const checked = (globalThis as { __mockFunctionDomainStatus?: Pick<FunctionDomainView, "status" | "reasonCode" | "certificateNotAfter"> }).__mockFunctionDomainStatus
-  return { data: { ...binding, ...checked } }
+  const checked = (globalThis as { __mockFunctionDomainStatus?: Pick<FunctionDomainView, "status" | "reasonCode" | "certificateNotAfter" | "removalAt"> }).__mockFunctionDomainStatus
+  return { data: { ...binding, ...(checked && { removalAt: undefined }), ...checked } }
 })
 on("POST /project/:pid/functions/:fn/domain", ({ params, opts }) => {
   const f = owned(params.pid, params.fn)
@@ -294,6 +294,7 @@ on("POST /project/:pid/functions/:fn/domain", ({ params, opts }) => {
   const binding: FunctionDomainView = {
     hostname, url: `https://${hostname}`, status: "PENDING_DNS", reasonCode: "DNS_MISSING",
     trafficRecord: { type: "CNAME", name: hostname, target: `xfd-${hex(32)}.${offer.publicDomain}` },
+    removalAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
   }
   domainBindings.set(f.id, binding)
   return { data: binding }

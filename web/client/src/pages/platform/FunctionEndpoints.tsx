@@ -9,6 +9,9 @@ import { useAuth } from "@/lib/auth"
 import { copy } from "@/lib/copy"
 import { useProject } from "@/lib/hooks"
 import type { CloudFunction, FunctionDomainView, FunctionLimits } from "@/lib/types"
+import { type TodoItem, neededItems, useCertificateOptions } from "@/pages/network/certificates"
+import { TokenWay } from "@/pages/network/DnsTokens"
+import { TodoItems } from "@/pages/network/TodoItems"
 import { holds, useOrg } from "@/pages/org/useOrg"
 import { functionPath } from "./useFunctionBuilds"
 
@@ -28,7 +31,7 @@ export function FunctionEndpoints({ pid, fn, limits, onChanged }: {
   return (
     <>
       {limits?.publicDomain && <PublicAccess path={path} fn={fn} domain={limits.publicDomain} manage={manage} onChanged={onChanged} />}
-      <CustomDomain path={`${path}/domain`} fn={fn} offered={limits?.customDomains === true} manage={manage} apiAccess={apiAccess} />
+      <CustomDomain pid={pid} path={`${path}/domain`} fn={fn} offered={limits?.customDomains === true} manage={manage} apiAccess={apiAccess} />
     </>
   )
 }
@@ -94,17 +97,42 @@ const statusText: Record<FunctionDomainView["status"], string> = {
 const remedy = new Map([
   ["DNS_MISSING", "Publish the traffic CNAME exactly as shown and wait for DNS propagation."],
   ["DNS_UNAVAILABLE", "Public DNS could not be checked. Keep the CNAME in place and check that your DNS provider is responding."],
-  ["CERT_DNS", "Check that your project can write the separate DNS-01 proof for this hostname."],
+  ["CERT_DNS", "The separate DNS-01 proof for this hostname cannot be written. Check your DNS token or connected zone, or add the _acme-challenge CNAME if this location offers one."],
   ["CERT_PENDING", "Certificate issuance is queued. Check back after DNS has propagated."],
   ["CA_RETRY", "The certificate authority will be retried automatically. Check the DNS-01 setup if this persists."],
   ["DELIVERY", "The certificate could not be published yet. If this persists, contact your operator."],
   ["IN_USE", "This hostname is not available. Check that you control it, or remove the binding and choose another hostname."],
-  ["EDGE_FULL", "This location has reached its domain limit. Wait for a slot or contact your operator."],
-  ["CERT_QUOTA", "The project has reached its certificate limit. Free an unused certificate slot or contact your operator."],
+  ["EDGE_FULL", "This location has reached its domain limit. Keep the CNAME in place and wait for a slot, or contact your operator."],
+  ["CERT_QUOTA", "The project has reached its certificate limit, which counts custom domains too. Delete a certificate that nothing uses or contact your operator."],
   ["NOT_ELIGIBLE", "Public serving is paused. Check the function's exposure, suspension and project eligibility."],
   ["DNS_LOST", "Restore the traffic CNAME exactly as shown to prove ownership again."],
   ["CERT_UNAVAILABLE", "No usable certificate is available. Check DNS-01 setup or contact your operator."],
 ])
+
+// What the certificate of the domain waits for, here because a site can offer functions and hide the Certificates page.
+// The order looks again by itself once the record is there or a token was connected.
+function CertificateSetup({ pid, hostname }: { pid: string; hostname: string }) {
+  const options = useCertificateOptions(pid)
+  const check = useQuery({
+    queryKey: ["certificate-check", pid, hostname],
+    queryFn: async () => (await apiFetch<TodoItem[] | null>(`/project/${pid}/certificates/check`, { method: "POST", body: { names: [hostname] } })) ?? [],
+    staleTime: 0, gcTime: 0, retry: false,
+    refetchInterval: (q) => (neededItems(q.state.data).length ? 10_000 : false),
+  })
+  return (
+    <div className="grid min-w-0 grid-cols-1 gap-2 border p-3" role="group" aria-label="Certificate DNS setup">
+      {check.data ? check.data.length ? (
+        <TodoItems items={check.data} extra={(item) => <TokenWay item={item} providers={options.data?.providers} hosts={[hostname]} onDone={() => void check.refetch()} />} />
+      ) : <p className="text-sm">Nothing to do.</p>
+        : check.isError ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-sm text-destructive" role="alert">Could not check the DNS setup of the certificate.</p>
+            <Button variant="outline" size="sm" disabled={check.isFetching} onClick={() => void check.refetch()}>Check again</Button>
+          </div>
+        ) : <p className="text-sm text-muted-foreground" role="status">Checking the DNS setup of the certificate…</p>}
+    </div>
+  )
+}
 
 async function readDomain(path: string) {
   try {
@@ -119,8 +147,8 @@ async function readDomain(path: string) {
   }
 }
 
-function CustomDomain({ path, fn, offered, manage, apiAccess }: {
-  path: string; fn: CloudFunction; offered: boolean; manage: boolean; apiAccess: boolean
+function CustomDomain({ pid, path, fn, offered, manage, apiAccess }: {
+  pid: string; path: string; fn: CloudFunction; offered: boolean; manage: boolean; apiAccess: boolean
 }) {
   const qc = useQueryClient()
   const [hostname, setHostname] = useState("")
@@ -183,12 +211,15 @@ function CustomDomain({ path, fn, offered, manage, apiAccess }: {
             <a className="break-all text-sm underline" href={binding.url} target="_blank" rel="noreferrer">{binding.url}</a>
           )}
           {expires && <p className="text-xs text-muted-foreground">Certificate expires <time dateTime={expires}>{new Date(expires).toLocaleString()}</time>.</p>}
+          {binding.removalAt && <p className="text-xs text-muted-foreground">After <time dateTime={binding.removalAt}>{new Date(binding.removalAt).toLocaleString()}</time>, this domain is removed as soon as a check finds the traffic CNAME wrong or missing. If you add it again later, it gets a new CNAME target.</p>}
           {binding.status === "REMOVING" ? <p className="text-xs text-muted-foreground">You can delete the traffic CNAME from your DNS provider now.</p> : (
             <>
               <p className="text-sm">Traffic CNAME: <code className="break-all">{record.name}</code> to <code className="break-all">{record.target}</code></p>
               <Button className="justify-self-start" size="sm" variant="outline" onClick={() => void copy("CNAME target", record.target)}>Copy CNAME target</Button>
               <p className="text-xs text-muted-foreground">Use a DNS-only CNAME, without proxying or flattening. Keep it in place while you use the domain.</p>
               <p className="text-xs text-muted-foreground">Certificate issuance and renewal use a separate DNS-01 proof. Set up a <a className="underline" href={`${guide}#custom-domains`} target="_blank" rel="noreferrer">project DNS credential, connected zone or supported delegation</a>. The traffic CNAME does not set this up.</p>
+              <p className="text-xs text-muted-foreground">Without a DNS token or connected zone, a CNAME for <code>_acme-challenge</code> does it where this location offers one. Once the traffic CNAME is found, a manager of the project sees here what to add.</p>
+              {manage && (binding.reasonCode === "CERT_DNS" || binding.reasonCode === "CA_RETRY") && <CertificateSetup pid={pid} hostname={binding.hostname} />}
             </>
           )}
           {canRemove && <Button className="justify-self-start" size="sm" variant="outline" disabled={mutation.isPending || domain.isError} onClick={() => setRemoveTarget(record.target)}>Remove domain…</Button>}

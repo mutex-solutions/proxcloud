@@ -207,11 +207,14 @@ A public function can have one host name of its own. `POST …/domain` takes `{ 
   "status": "PENDING_DNS",
   "reasonCode": "DNS_MISSING",
   "trafficRecord": { "type": "CNAME", "name": "api.example.org", "target": "xfd-<32 hexadecimal digits>.<publicDomain>" },
-  "checkedAt": "2026-12-31T09:00:00Z"
+  "checkedAt": "2026-12-31T09:00:00Z",
+  "removalAt": "2027-01-07T08:58:00Z"
 }
 ```
 
 Create `trafficRecord` at your DNS provider and keep it: it proves the name and carries its traffic. The certificate needs a DNS setup of its own, see the [guide](/docs/guides/functions#custom-domains). Checks run about once a minute, so poll `GET …/domain` no more often than every few seconds. It answers **404** when the function has no custom domain.
+
+`removalAt` is there while the CNAME is not right: from that time on, the next check that finds the CNAME wrong or missing removes the domain. A check without a usable answer does not. It is seven days after you added it or after the last check that found it right, and for a name that was proved before, seven days after the wrong CNAME was first seen. A domain added again gets a new `target`.
 
 | `status` | Meaning and `reasonCode` |
 |---|---|

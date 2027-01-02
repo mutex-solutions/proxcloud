@@ -382,7 +382,7 @@ the name: that shows as `IN_USE` once the caller has proved the name. `GET` and 
 
 No route asks a DNS server, a certificate authority or the cluster. The minute's pass does, and the answer shows what it
 found: `{hostname, url, status, reasonCode?, trafficRecord: {type: "CNAME", name, target}, checkedAt?,
-certificateNotAfter?}`.
+certificateNotAfter?, removalAt?}`.
 
 | `status` | `reasonCode` |
 |---|---|
@@ -392,11 +392,27 @@ certificateNotAfter?}`.
 | `BLOCKED` | `NOT_ELIGIBLE` (the `403` cases above, and a suspended project), `IN_USE`, `EDGE_FULL` (32 proved names on the location), `DNS_LOST`, `CERT_QUOTA`, `CERT_UNAVAILABLE`, `DELIVERY` |
 | `REMOVING` | none. The name is free again about 15 minutes after the `DELETE` |
 
+**A domain whose CNAME is not right is removed after seven days**, and `removalAt` says when. From then
+on, the next check that finds the CNAME wrong or missing removes it. A check without a usable answer (a timeout,
+`SERVFAIL`, a provider that cannot be read) never does; only where the provider no longer exists, a name that was not
+proved goes without one:
+
+- A name that was not proved yet has seven days from the `POST`, or from the last check that found its CNAME right. So
+  one that waits for something else with the right CNAME (`EDGE_FULL`, `IN_USE`, `NOT_ELIGIBLE`) stays.
+- A proved name has seven days from the first check that found a wrong CNAME or none (`DNS_LOST`). They start again after
+  a check without a usable answer or more than 5 minutes without a check.
+
+A domain that is added again gets a new `target`. The certificate of each proved domain is one of the 50 a project may
+hold; the list of certificates does not show it.
+
 The service a project reads (`GET /project/{id}/service`) has `functions.publicDomain`, the zone of the public hosts,
 where the location offers this project public endpoints, and `functions.customDomains: true` where it can also add a
 custom domain. The function's own `url` never changes. Adding and removing are the event `CLOUD_RESOURCE_ACTION` with
 the verbs `ADD_DOMAIN` and `REMOVE_DOMAIN`, with the host name and the ids of the function and the binding, and nothing
-else of the function.
+else of the function. What the pass does by itself are system events of the project with the action `CLAIM`, `PROVE`,
+`LOSE_PROOF` or, for a removal after seven days, `EXPIRE`, with the same host name and ids. `EXPIRE` is
+stored together with the removal: one that cannot be recorded does not happen and is tried again at the
+next check of the domain, and a slow one does not hold up the routes of the other domains.
 
 ### The public proxy
 
@@ -421,8 +437,11 @@ the mark, a host nobody has and a sandbox host are not routed or woken.
   is checked by the SHA-256 of `Proxcloud-Function-Token` against the hash on the Deployment, in constant time; a
   function with the mark and no hash answers `401` to everyone. The header never reaches the instance. The rate
   limit is a token bucket per function at the limit on the Deployment, never above the provider's
-  (`FUNCTION_PUBLIC_RATE_LIMIT`, default `20/40`); none or a malformed one is the provider's. Each replica allows
-  its share (`FUNCTION_PUBLIC_REPLICAS`), so requests spread unevenly over the replicas get fewer through. A request
+  (`FUNCTION_PUBLIC_RATE_LIMIT`, default `20/40`); none or a malformed one is the provider's. Each replica
+  counts for itself and allows the limit divided by `FUNCTION_PUBLIC_REPLICAS`, the number of replicas that share the
+  traffic. The managed chart runs two and sets `1`: one machine answers for the address at a time and hands the traffic
+  to its own replica, which allows the whole limit. When the other machine takes over, its replica starts with a full
+  burst. A request
   that fails the token takes from a second bucket of the same size: requests without the token cannot keep the
   function's callers at `429`.
 - **Limits.** A body above `FUNCTION_PUBLIC_MAX_BODY_BYTES` (default 32 MiB) answers `413`, before the instance sees

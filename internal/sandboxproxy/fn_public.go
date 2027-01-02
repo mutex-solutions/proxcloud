@@ -64,7 +64,7 @@ type FnPublic struct {
 	// RateLimit is the provider's: what a function is served at when its Deployment names no usable limit, and the
 	// most one may name (a function may lower it, never raise it).
 	RateLimit sandbox.RateLimit
-	// Replicas is how many replicas the public proxy runs: each allows a function its limit divided by it, so that
+	// Replicas is how many replicas share the traffic: each allows a function its limit divided by it, so that
 	// together they allow the limit (fnLimiter).
 	Replicas int
 	// MaxBodyBytes caps a request's body (413). ResponseHeaderTimeout bounds how long an instance may take to start its
@@ -142,11 +142,11 @@ func (p *FnPublic) admit(w http.ResponseWriter, r *http.Request, f Fn, limits, r
 }
 
 // fnLimiter is the rate limit of the public functions: a token bucket each, of burst tokens, refilled rps a second.
-// With several replicas each one allows its share, the limit divided by their number (a burst of one at least), so that
-// together they allow the limit and no more.
+// Each of the replicas that share the traffic allows its share, the limit divided by their number (a burst of one at
+// least), so that together they allow the limit and no more.
 //
-// ponytail: exact while the load balancer spreads a function's requests evenly and replicas is the number that runs;
-// a replica that restarts hands each function its share of the burst again, and so does dropping the buckets
+// ponytail: exact while the load balancer spreads a function's requests evenly over that number of replicas; one that
+// restarts or takes over the address hands each function its share of the burst again, and so does dropping the buckets
 // wholesale past 4096 functions. A shared counter when the limit must be exact.
 type fnLimiter struct {
 	replicas int

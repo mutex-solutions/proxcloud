@@ -102,20 +102,26 @@ func (h *Handler) reconcileFunctionDomainEdge(ctx context.Context, id string) {
 	} else {
 		es, err = h.esSvc.Get(work, id)
 	}
+	gone := errors.Is(err, externalservice.ErrNotFound) // and not only a failed read
 	var zone string
 	if es != nil {
 		if edge := es.SandboxConfig().Functions.PublicEdge; edge != nil {
 			zone = edge.Domain
 		}
 	}
-	fresh, proofErr := h.checkFunctionDomainProofs(work, id, zone)
+	fresh, expired, proofErr := h.checkFunctionDomainProofs(work, id, zone)
 	if proofErr != nil {
 		return
 	}
 	if err == nil && fs != nil && zone != "" {
 		h.publishFunctionDomains(work, es, fs)
 	}
-	fresh = append(fresh, h.checkFunctionDomainDrafts(work, id, zone)...)
+	proved, old := h.checkFunctionDomainDrafts(work, id, zone, gone)
+	fresh, expired = append(fresh, proved...), append(expired, old...)
+	// Only now, and not for long: a slow removal must not hold up the routes of the other domains.
+	expiry, stop := context.WithTimeout(work, 8*time.Second)
+	h.expireFunctionDomains(expiry, expired)
+	stop()
 	// Binding a new place can ask the DNS writer for guidance. Do not hold up incumbent routes on it.
 	if h.functionDomainCertificates() && len(fresh) > 0 {
 		reserved, err := h.functionDomainReserved(work)
@@ -143,9 +149,7 @@ func (h *Handler) retireFunctionDomains(ctx context.Context, id string) {
 		return
 	}
 	// Drafts never had a place or a route. The claim predicate also protects against a concurrent proof.
-	_, _ = s.DeleteMany(ctx, pgdoc.M{"serviceId": id, "claim": nil, "$or": []pgdoc.M{
-		{"createdAt": pgdoc.M{"$lte": now.Add(-functionDomainMaxAge)}}, {"deletingAt": pgdoc.M{"$ne": nil}},
-	}})
+	_, _ = s.DeleteMany(ctx, pgdoc.M{"serviceId": id, "claim": nil, "deletingAt": pgdoc.M{"$ne": nil}})
 	var rows []functionDomain
 	if err := s.Find(ctx, pgdoc.M{"serviceId": id, "claim": pgdoc.M{"$ne": nil}, "deletingAt": pgdoc.M{"$lte": now.Add(-functionDomainFence)}},
 		&rows, pgdoc.Sort(pgdoc.AscK("deletingAt", pgdoc.KTime))); err != nil {
@@ -185,18 +189,20 @@ func (h *Handler) functionDomainProofs(ctx context.Context, rows []functionDomai
 	return proofs
 }
 
-func (h *Handler) checkFunctionDomainDrafts(ctx context.Context, id, zone string) []functionDomain {
+// checkFunctionDomainDrafts returns the drafts it claimed and the ones whose time is over.
+func (h *Handler) checkFunctionDomainDrafts(ctx context.Context, id, zone string, gone bool) (fresh, expired []functionDomain) {
 	rows, err := h.functionDomainDrafts(ctx, id)
 	if err != nil || len(rows) == 0 {
-		return nil
+		return nil, nil
 	}
 	checked, err := lifecycleClock(ctx, h.functionDomains().DB())
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	var fresh []functionDomain
 	for i, proof := range h.functionDomainProofs(ctx, rows, zone) {
 		d := rows[i]
+		d.CheckedAt = &checked
+		set := pgdoc.M{"checkedAt": checked}
 		reason := functionDomainClaimError("DNS_UNAVAILABLE")
 		switch {
 		case proof.good:
@@ -211,26 +217,33 @@ func (h *Handler) checkFunctionDomainDrafts(ctx context.Context, id, zone string
 			if !errors.As(err, &reason) {
 				reason = "NOT_ELIGIBLE"
 			}
+			set["lastGoodAt"], d.LastGoodAt = checked, &checked // its DNS is right: it waits for something else
 		case proof.known:
 			reason = "DNS_MISSING"
 		}
+		set["reasonCode"] = string(reason)
 		call, cancel := context.WithTimeout(ctx, time.Second)
-		_, _ = h.updateFunctionDomain(call, d.ID, pgdoc.M{"checkedAt": checked, "reasonCode": string(reason)}, nil)
+		// Also for one that is to go: if its removal fails, it must not keep its place in front of the drafts checked later.
+		_, _ = h.updateFunctionDomain(call, d.ID, set, nil)
 		cancel()
+		// Only an answer that its CNAME is wrong or missing ends a draft, or a provider that is gone: no answer proves nothing.
+		if end := d.removalAt(); (proof.known || gone) && end != nil && !end.After(checked) {
+			expired = append(expired, d)
+		}
 	}
-	return fresh
+	return fresh, expired
 }
 
-func (h *Handler) checkFunctionDomainProofs(ctx context.Context, id, zone string) ([]functionDomain, error) {
+// checkFunctionDomainProofs returns the proved names whose CNAME is right and the ones whose time is over.
+func (h *Handler) checkFunctionDomainProofs(ctx context.Context, id, zone string) (fresh, expired []functionDomain, err error) {
 	var claims []functionDomain
 	if err := h.functionDomains().Find(ctx, pgdoc.M{"serviceId": id, "claim": pgdoc.M{"$ne": nil}, "deletingAt": nil}, &claims); err != nil || len(claims) == 0 {
-		return nil, err
+		return nil, nil, err
 	}
 	checked, err := lifecycleClock(ctx, h.functionDomains().DB())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var fresh []functionDomain
 	for i, p := range h.functionDomainProofs(ctx, claims, zone) {
 		d := claims[i]
 		set, unset := pgdoc.M{"checkedAt": checked}, []string{"wrongSince"}
@@ -255,7 +268,7 @@ func (h *Handler) checkFunctionDomainProofs(ctx context.Context, id, zone string
 		}
 		updated, err := h.updateFunctionDomain(ctx, d.ID, set, unset)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if !updated {
 			continue
@@ -266,23 +279,62 @@ func (h *Handler) checkFunctionDomainProofs(ctx context.Context, id, zone string
 		if p.good {
 			fresh = append(fresh, d)
 		} else if wrong, ok := set["wrongSince"].(time.Time); ok && checked.Sub(wrong) >= functionDomainMaxAge {
-			if err := h.markFunctionDomainsRemoving(ctx, pgdoc.M{"_id": d.ID}); err != nil {
-				return nil, err
-			}
+			expired = append(expired, d)
 		}
 	}
-	return fresh, nil
+	return fresh, expired, nil
+}
+
+func (h *Handler) expireFunctionDomains(ctx context.Context, rows []functionDomain) {
+	for _, d := range rows {
+		if ctx.Err() != nil {
+			return
+		}
+		call, cancel := context.WithTimeout(ctx, time.Second)
+		h.expireFunctionDomain(call, d)
+		cancel()
+	}
+}
+
+// expireFunctionDomain removes d, unless it was removed or claimed meanwhile, and records that in the same transaction.
+// A failure leaves d as it was, out of service, for the next pass: it must not hold up the other domains of the edge.
+func (h *Handler) expireFunctionDomain(ctx context.Context, d functionDomain) {
+	s := h.functionDomains()
+	filter := pgdoc.M{"_id": d.ID, "claim": nil, "deletingAt": nil}
+	if d.Claim != "" {
+		filter["claim"] = d.Claim
+	}
+	if err := s.DB().WithTx(ctx, func(tc context.Context) error {
+		_, live, err := s.FindOneForUpdate(tc, filter, &struct{}{})
+		if err != nil || !live {
+			return err
+		}
+		if d.Claim != "" {
+			err = h.markFunctionDomainsRemoving(tc, filter)
+		} else {
+			_, err = s.DeleteOne(tc, filter)
+		}
+		if err != nil || h.audit == nil {
+			return err
+		}
+		return h.audit.Log(tc, functionDomainEvent(d, "EXPIRE"))
+	}); err != nil {
+		slog.Warn("function domain: expire", "binding", d.ID, "reason", "STORE_WRITE")
+	}
 }
 
 func (h *Handler) auditFunctionDomainProof(d functionDomain, action string) {
-	if h.audit == nil {
-		return
+	if h.audit != nil {
+		h.audit.LogAsync(functionDomainEvent(d, action))
 	}
+}
+
+func functionDomainEvent(d functionDomain, action string) audit.AuditEvent {
 	ev := audit.SystemEvent()
 	ev.EventContext, ev.ResourceType = audit.ContextProject, audit.ResourceProject
 	ev.ProjectID, ev.ResourceID, ev.Action, ev.Outcome = d.ProjectID, d.ProjectID, action, audit.OutcomeSuccess
 	ev.ResourceMetadata = map[string]any{"field": "functionDomain", "bindingId": d.ID, "functionId": d.FunctionID, "hostname": d.Hostname}
-	h.audit.LogAsync(ev)
+	return ev
 }
 
 func (h *Handler) ensureFunctionDomainCertificate(ctx context.Context, d functionDomain, reserved []string) {

@@ -137,7 +137,7 @@ var privateSettings = []string{"SANDBOX_DOMAIN", "FUNCTION_DOMAIN", "FUNCTION_IN
 // stays off and lets the proxy serve sandboxes. It needs SANDBOX_TLS_DIR (its certificate, read now),
 // PROXCLOUD_FUNCTION_WAKE_URL (the portal's function routes) and PROXCLOUD_FUNCTION_PUBLIC_WAKE_TOKEN (a bearer of its
 // own, which the portal takes for functions with the mark only). It takes FUNCTION_PUBLIC_RATE_LIMIT ("<rps>/<burst>",
-// the provider's limit, default 20/40), FUNCTION_PUBLIC_REPLICAS (its replica count, default 1),
+// the provider's limit, default 20/40), FUNCTION_PUBLIC_REPLICAS (how many replicas share the traffic, default 1),
 // FUNCTION_PUBLIC_MAX_BODY_BYTES (default 32 MiB) and FUNCTION_PUBLIC_MAX_CONNECTIONS (per replica, default 1000).
 // FUNCTION_DOMAIN_SNAPSHOT_NAMESPACE, the namespace of the Secret with the custom domains, switches those on (unset = off).
 func publicMode(env func(string) string) (string, *sandboxproxy.FnPublic, error) {

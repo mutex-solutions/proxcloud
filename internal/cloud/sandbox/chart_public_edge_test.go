@@ -70,16 +70,17 @@ func TestSandboxChartPublicEdgeWorkload(t *testing.T) {
 			dig(dep, "spec", "template", "metadata", "annotations", "proxcloud.io/function-wake-token-version") != "2" {
 			t.Fatal("public Deployment lost its image, replica count, scoped identity or token version")
 		}
+		// Two replicas run, and externalTrafficPolicy Local (below) gives all traffic to one: it allows the whole rate limit.
 		env := fmt.Sprintf(`
 - {name: FUNCTION_PUBLIC_DOMAIN, value: functions.example.org}
-- {name: FUNCTION_PUBLIC_REPLICAS, value: %q}
+- {name: FUNCTION_PUBLIC_REPLICAS, value: "1"}
 - {name: SANDBOX_TLS_DIR, value: /etc/sandbox-proxy/tls}
 - {name: PROXCLOUD_FUNCTION_WAKE_URL, value: %s}
 - name: PROXCLOUD_FUNCTION_PUBLIC_WAKE_TOKEN
   valueFrom: {secretKeyRef: {name: sandbox-public-proxy-wake, key: PROXCLOUD_FUNCTION_PUBLIC_WAKE_TOKEN}}
 - {name: FUNCTION_DOMAIN_SNAPSHOT_NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
 - {name: DRAIN_TIMEOUT, value: 120s}
-`, fmt.Sprint(replicas), wakeURL)
+`, wakeURL)
 		volumes := "- {name: tls, secret: {secretName: sandbox-public-proxy-tls}}\n"
 		mounts := "- {name: tls, mountPath: /etc/sandbox-proxy/tls, readOnly: true}\n"
 		if ca != "" {

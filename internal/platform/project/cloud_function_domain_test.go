@@ -49,3 +49,27 @@ func TestFunctionDomainState(t *testing.T) {
 		}
 	}
 }
+
+func TestFunctionDomainRemovalAt(t *testing.T) {
+	made := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	at := func(days int) *time.Time { v := made.AddDate(0, 0, days); return &v }
+	for name, c := range map[string]struct {
+		d    functionDomain
+		want *time.Time
+	}{
+		"draft not looked at yet":         {functionDomain{}, at(7)},
+		"draft never right":               {functionDomain{CheckedAt: at(3)}, at(7)},
+		"draft right, and waits":          {functionDomain{CheckedAt: at(9), LastGoodAt: at(9), ReasonCode: "EDGE_FULL"}, nil},
+		"draft right before":              {functionDomain{CheckedAt: at(10), LastGoodAt: at(9), ReasonCode: "EDGE_FULL"}, at(16)},
+		"proved":                          {functionDomain{Claim: "x", CheckedAt: at(9), LastGoodAt: at(9)}, nil},
+		"proved, no answer since":         {functionDomain{Claim: "x", CheckedAt: at(9), LastGoodAt: at(8)}, nil},
+		"proof lost":                      {functionDomain{Claim: "x", CheckedAt: at(9), WrongSince: at(8)}, at(15)},
+		"proof lost, and no answer since": {functionDomain{Claim: "x", CheckedAt: at(9)}, nil},
+		"removing":                        {functionDomain{DeletingAt: at(1)}, nil},
+	} {
+		c.d.CreatedAt = made
+		if got := c.d.removalAt(); (got == nil) != (c.want == nil) || got != nil && !got.Equal(*c.want) {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+}

@@ -2461,7 +2461,7 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     PKCS #8, PKCS #1 or SEC 1, **without a passphrase**). Checked: the key belongs to the first certificate; the
     chain is in order; no certificate of it is signed over SHA-1, MD5, MD2 or RIPEMD-160, unless it signed itself (a root); RSA
     of 2048 to 8192 bits or ECDSA on P-256 or P-384; 16 KiB at most together. `400` with the reason otherwise,
-    `409` for a name the project has, past 50 certificates, or in a project that is suspended or being deleted. An expired certificate, one not valid yet and one
+    `409` for a name the project has, past 50 certificates (the one of each custom domain of a function counts too), or in a project that is suspended or being deleted. An expired certificate, one not valid yet and one
     that names no host are taken, and the answer carries `warnings`. The answer is the certificate as `GET` gives
     it.
   - **Certificates the portal gets and renews**, where the site offers an authority (`authorities` in `certificate-options`
@@ -3135,7 +3135,7 @@ Functions: `/api/v1/project/{id}/functions` (list, create), `/functions/{fn}` (g
 `project:cloud_resource:read`, everything else `project:cloud_resource:manage`. `GET`, `POST` (`{hostname}`, `202`) and
 `DELETE` (`202`, or `204` without one) `/functions/{fn}/domain` are the custom domain of a public function; the `POST`
 also needs `project:cloud_resource:api_access`, and a project token of level `full`. They answer `{hostname, url, status,
-reasonCode?, trafficRecord, checkedAt?, certificateNotAfter?}`; the statuses, the reasons and the refusals are in
+reasonCode?, trafficRecord, checkedAt?, certificateNotAfter?, removalAt?}`; the statuses, the reasons and the refusals are in
 [managed-functions.md](managed-functions.md#custom-domains). Functions are off by default.
 Operators can [switch them on](managed-functions.md#switching-functions-on) on a managed platform with shared
 sandbox placement and a capable BOM. Where the provider does not offer functions, `GET` and `DELETE` still work
