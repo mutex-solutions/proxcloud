@@ -1650,7 +1650,9 @@ While an object store cannot revoke the project's credentials, or a Proxmox prov
 cannot see one of them, the project stays `DELETE_IN_PROGRESS` and the job keeps its existing retry behavior.
 The operator reads the reason per provider in `provisionFailures` (`GET /api/v1/admin/project/{id}`) and
 `provision_failures` (Admin API). It is gone once the buckets or VMs are. A NAS whose file shares are not known to be gone
-keeps the project waiting in the same way, with its reason there.
+keeps the project waiting in the same way, with its reason there. So does an object store or a Proxmox provider on which the
+project's provisioning failed or was cut off before the project was attached: it may hold the project's store user or pool.
+That entry stays until the project is gone. The deletion ends when the provider answers, or is removed from the platform.
 
 A customer's bills: `GET /api/v1/bill/{billingProfileId}` (list) and `GET /api/v1/bill/{billingProfileId}/{billId}`
 answer `sentAt`, the instant the bill was issued, and `dueAt`, the instant it is due (RFC 3339), on a `SENT` or `PAID`

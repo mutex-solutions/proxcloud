@@ -310,6 +310,17 @@ func TestCephForceDeleteOwnBucket(t *testing.T) {
 	}
 }
 
+// The purge of a user that is not there is done when RGW says so itself. Any other 404 may be a wrong admin URL.
+func TestCephPurgeOfAnAbsentUser(t *testing.T) {
+	for body, done := range map[string]bool{`{"Code":"NoSuchUser"}`: true, `<h1>Not Found</h1>`: false} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, body, http.StatusNotFound) }))
+		defer srv.Close()
+		if err := newTestCeph(t, srv.URL, false).PurgeProjectUser(t.Context()); (err == nil) != done {
+			t.Errorf("purge answered 404 %s: %v", body, err)
+		}
+	}
+}
+
 // A bucket/key name with characters outside the admin allow-list must be rejected BEFORE any network
 // call — attacker-influenced input must not shape the Admin Ops request URL (CWE-918). The mock server
 // fails the test if it is ever reached with such a name.
@@ -458,7 +469,12 @@ func TestCephCreateBucketNameTaken(t *testing.T) {
 // The purge of a project's user that an earlier pass of the deletion removed is done. Any other refusal is not.
 func TestCephPurgeOfAUserThatIsGone(t *testing.T) {
 	status := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		if status == http.StatusNotFound {
+			_, _ = w.Write([]byte(`{"Code":"NoSuchUser"}`))
+		}
+	}))
 	defer srv.Close()
 	cc := newTestCeph(t, srv.URL, false)
 	for code, done := range map[int]bool{http.StatusOK: true, http.StatusNotFound: true, http.StatusForbidden: false, http.StatusServiceUnavailable: false} {

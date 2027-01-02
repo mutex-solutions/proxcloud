@@ -51,8 +51,8 @@ func (k *cutKube) ListApplications(ctx context.Context, ns, selector string) ([]
 	return out, nil
 }
 
-// cutRig is project pa on one database provider.
-func cutRig(t *testing.T) (*sbxFixture, *cutKube) {
+// cutDatabaseRig is project pa on one database provider.
+func cutDatabaseRig(t *testing.T) (*sbxFixture, *cutKube) {
 	t.Helper()
 	f := newSbxFixture(t, nil)
 	kube := &cutKube{sweepKube: newSweepKube("pa"), made: time.Now().Add(-time.Hour)}
@@ -109,7 +109,7 @@ func (k *cutKube) running() (ids []string) {
 // A database is on the cluster with its row or not at all: a caller that hangs up does not cut the create, and a row that
 // cannot be written takes the database along.
 func TestDatabaseCreateEndsWithItsRow(t *testing.T) {
-	f, kube := cutRig(t)
+	f, kube := cutDatabaseRig(t)
 	ctx, hangUp := context.WithCancel(t.Context())
 	defer hangUp()
 	kube.onApply = hangUp
@@ -139,7 +139,7 @@ func TestDatabaseCreateEndsWithItsRow(t *testing.T) {
 
 // A create that was cut after it applied its Application has no row, and the deletion of its project deletes it all the same.
 func TestTeardownFindsADatabaseWithoutItsRow(t *testing.T) {
-	f, kube := cutRig(t)
+	f, kube := cutDatabaseRig(t)
 	if code, body := f.do(sbxA, http.MethodPost, "/project/pa/cloud?serviceId=db", cutCreate); code != http.StatusOK {
 		t.Fatalf("create: %d %s", code, body)
 	}
@@ -212,7 +212,7 @@ func TestTeardownFindsAClusterWithoutItsRow(t *testing.T) {
 
 // What an earlier deletion left running is named to the operator, and nothing is done to it.
 func TestSweepNamesWhatRunsForADeletedProject(t *testing.T) {
-	f, kube := cutRig(t)
+	f, kube := cutDatabaseRig(t)
 	if code, body := f.do(sbxA, http.MethodPost, "/project/pa/cloud?serviceId=db", cutCreate); code != http.StatusOK {
 		t.Fatalf("create: %d %s", code, body)
 	}
@@ -256,7 +256,7 @@ func (f *sbxFixture) cephProject(handler http.Handler, more ...pgdoc.M) (creds *
 
 // The first pass purges the store's user and waits for a database. The second one finds no user, which is no failure.
 func TestTeardownPurgesACephUserOnce(t *testing.T) {
-	f, kube := cutRig(t)
+	f, kube := cutDatabaseRig(t)
 	store := &keyStore{keys: map[string][]string{"pc-pa": {"X"}, "pc-pa-app": {"Y"}}}
 	f.cephProject(store, pgdoc.M{"serviceId": "db", "provider": "dbaas", "region": "r1"})
 	if err := kube.ApplySecret(t.Context(), dbaas.NamespaceFor("pa"), dbaas.MarkerSecretName("pc-d-0000000c"), nil,

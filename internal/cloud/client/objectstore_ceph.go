@@ -428,14 +428,9 @@ func (b *cephBackend) setUserQuota(ctx context.Context, maxBytes int64) error {
 	return b.adminDo(ctx, "PUT", "/user", q, nil, nil)
 }
 
-// purgeUser removes the tenant-user and all its data (deprovision). One that is gone is done: a deletion that still waits
-// for something else of the project purges again on every pass.
+// purgeUser removes the tenant-user and all its data (deprovision).
 func (b *cephBackend) purgeUser(ctx context.Context) error {
-	err := b.adminDo(ctx, "DELETE", "/user", url.Values{"uid": {b.uid}, "purge-data": {"true"}}, nil, nil)
-	if isAdminNotFound(err) {
-		return nil
-	}
-	return err
+	return b.adminDo(ctx, "DELETE", "/user", url.Values{"uid": {b.uid}, "purge-data": {"true"}}, nil, nil)
 }
 
 // --- bucket surface (behind objectstore.go's Client methods) ---
@@ -1017,9 +1012,16 @@ func (b *cephBackend) EnsureProjectUser(ctx context.Context, displayName string)
 	return access, secret, nil
 }
 
-// PurgeProjectUser removes the project's RGW user and its data (deprovision).
+// PurgeProjectUser removes the project's RGW user and its data (deprovision). One that was never made, or that an earlier
+// pass removed, is gone: a deletion that still waits for something else of the project purges again on every pass. Only
+// RGW's own answer says so: a wrong admin URL is a 404 too.
 func (b *cephBackend) PurgeProjectUser(ctx context.Context) error {
-	return b.purgeUser(ctx)
+	err := b.purgeUser(ctx)
+	var ae *adminError
+	if errors.As(err, &ae) && ae.Status == http.StatusNotFound && strings.Contains(ae.Body, "NoSuchUser") {
+		return nil
+	}
+	return err
 }
 
 // ForceDeleteBucket removes a bucket AND its objects via Admin Ops. TEARDOWN path only — the

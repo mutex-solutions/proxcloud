@@ -6,8 +6,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
@@ -203,6 +208,72 @@ func TestTeardownRemovesTheRegistryTokens(t *testing.T) {
 	e.count(t, "project", pgdoc.M{"_id": "p1"}, 0)
 	e.count(t, "registry_tokens", pgdoc.M{"projectId": "p1"}, 0)
 	e.count(t, "registry_tokens", pgdoc.M{"projectId": "p2"}, 3)
+}
+
+// What the portal keeps per project goes before the project is DELETED: after that no sweep comes back for it. So a sweep
+// that cannot delete one table, or that dies before the status is written, leaves the project to the next one.
+func TestDeletionRepeatsTheCleanupOfRows(t *testing.T) {
+	ctx := t.Context()
+	e := newTeardownEnv(t)
+	mustInsert(t, e.db, "project", pgdoc.M{"_id": "p1", "name": "p1", "status": project.StatusScheduledForDeletion,
+		"scheduledForDeletionAt": time.Now().UTC().Add(-time.Hour)})
+	for _, table := range []string{"sandbox_api_keys", "dns_ownership"} {
+		mustInsert(t, e.db, table, pgdoc.M{"_id": table, "projectId": "p1"})
+	}
+	job := project.NewDeletionJob(project.NewRepo(e.db), teardownDeleter(e.h.TeardownProject), nil)
+	blocked := func(table, when string, keys int64) {
+		t.Helper()
+		if _, err := e.db.Pool.Exec(ctx, `CREATE OR REPLACE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'down'; END $$;
+			CREATE TRIGGER refuse BEFORE `+when+` EXECUTE FUNCTION refuse()`); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := job.ExecuteAll(ctx); err != nil || n != 0 {
+			t.Fatalf("the sweep deleted %d projects (%v)", n, err)
+		}
+		e.status(t, "p1", project.StatusDeleteInProgress)
+		e.count(t, "sandbox_api_keys", pgdoc.M{"projectId": "p1"}, keys)
+		e.count(t, "dns_ownership", pgdoc.M{"projectId": "p1"}, 0) // one table does not keep the others
+		if _, err := e.db.Pool.Exec(ctx, `DROP TRIGGER refuse ON `+table); err != nil {
+			t.Fatal(err)
+		}
+	}
+	blocked("sandbox_api_keys", "DELETE ON sandbox_api_keys FOR EACH ROW", 1)
+	blocked("project", "UPDATE ON project FOR EACH ROW WHEN (NEW.doc->>'status' = 'DELETED')", 0)
+	if n, err := job.ExecuteAll(ctx); err != nil || n != 1 {
+		t.Fatalf("the last sweep deleted %d projects, want 1 (%v)", n, err)
+	}
+	e.count(t, "project", pgdoc.M{"_id": "p1"}, 0)
+}
+
+// The query the deletion document gives an operator lists the certificate of a project that is gone, and none in use: not a
+// project's, and not a Kubernetes cluster's, whose owner names no project.
+func TestDocumentedQueryListsOnlyLeftCertificates(t *testing.T) {
+	e := newTeardownEnv(t)
+	doc, err := os.ReadFile("../../docs/admin-api-delete-organization-project.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, query, _ := strings.Cut(string(doc), "```sql\n")
+	query, _, found := strings.Cut(query, "```")
+	if !found || !strings.Contains(query, "lb_certificates") {
+		t.Fatalf("the document has no query for certificates: %q", query)
+	}
+	mustInsert(t, e.db, "project", pgdoc.M{"_id": "live", "name": "live", "status": project.StatusEnabled})
+	for id, owner := range map[string]string{"c-live": "live", "c-cluster": "lbc:c1", "c-gone": "gone"} {
+		mustInsert(t, e.db, "lb_certificates", pgdoc.M{"_id": id, "projectId": owner})
+	}
+	rows, err := e.db.Pool.Query(t.Context(), query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (s string, err error) {
+		var of string
+		err = row.Scan(&s, &of)
+		return s + " of " + of, err
+	})
+	if err != nil || !slices.Equal(got, []string{"c-gone of gone"}) {
+		t.Fatalf("the query lists %v, want only the certificate of the project that is gone (%v)", got, err)
+	}
 }
 
 // No invitation gets into a project that is being deleted: refused when it is asked for, and when the deletion starts

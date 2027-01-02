@@ -3499,6 +3499,9 @@ bounded to 45 seconds. A failed one leaves the others provisioned, and it is rec
 project, retried when the project is next opened and no more than once in 5 minutes, and in `provisionError` on the
 provider's row, which the provider's page shows. A project on no provider at all gets an error on every open until one attaches, also inside
 the 5 minutes when nothing is tried. An operator can also attach the provider by hand.
+Before the first provider is asked, `provisionFailures` gets an entry for each one that is about to be provisioned, and it goes
+when the project is attached. So when the API stops in the middle, the next open after the 5 minutes finishes the rest.
+Before v0.20.0 nothing said so: a project that lacks a provider for no reason on record is attached by hand, or in bulk.
 On a project that is being deleted, `provisionFailures` says why an object store still holds its buckets, a Proxmox provider its VMs or a NAS its shares.
 
 Accessors: `IsCephS3`, `S3Endpoint`, `AdminAPIURL`, `S3WebsiteEndpoint`,

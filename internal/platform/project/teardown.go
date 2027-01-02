@@ -101,6 +101,16 @@ func (h *Handler) clusterInOtherHands(ctx context.Context, res *cloud.CloudResou
 // TeardownProject cascade-deletes the project's resources and provider anchors. An incomplete pass keeps
 // the project and its remaining rows; retryable work stays DELETE_IN_PROGRESS.
 func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
+	// A provisioning that began before the deletion may still make things. None begins after it: each reads the status under
+	// this lock, so it is enough that the lock was free once.
+	release, free, err := h.svc.repo.col.DB().TryAdvisoryLock(ctx, attachLockKey(projectID))
+	if err != nil {
+		return err
+	}
+	if !free {
+		return fmt.Errorf("teardown is waiting for a provisioning of the project to end; %w", errTeardownWaits)
+	}
+	release()
 	p, err := h.svc.GetProjectByID(ctx, projectID)
 	if err != nil {
 		return err
@@ -829,12 +839,25 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	}
 	p = stored
 	expect := p.Status
-	teardownOutcome(p, retryRemaining || invitesLeft || registryErr != nil || certsLeft || ordersWait || dnsTokensLeft || cephRevokeFailed || dbaasCredFailed || pveTeardownFailed || len(networksWait) > 0 || zonesLeft || appsLeft || sandboxesLeft || functionsLeft || domainsLeft || dbaasPending > 0)
+	retry := retryRemaining || invitesLeft || registryErr != nil || certsLeft || ordersWait || dnsTokensLeft || cephRevokeFailed || dbaasCredFailed || pveTeardownFailed || len(networksWait) > 0 || zonesLeft || appsLeft || sandboxesLeft || functionsLeft || domainsLeft || dbaasPending > 0
+	// Before DELETED, after which no pass comes back for them.
+	var rowsErr error
+	if !retry {
+		rowsErr = h.dropProjectRows(ctx, p.ID)
+	}
+	teardownOutcome(p, retry || rowsErr != nil)
 	if _, err := h.svc.SaveIfStatus(ctx, p, expect); err != nil {
 		return err
 	}
+	if rowsErr != nil {
+		return fmt.Errorf("teardown could not remove what the portal keeps of the project; the deletion job retries: %w", rowsErr)
+	}
+	// Only those of projects that are DELETED go. It works across projects and the certificate job repeats it, so it holds up none.
+	// The orders of certificates stay: they are what the authorities count by, and the receipts of revocations.
 	if p.Status == StatusDeleted {
-		h.dropProjectRows(ctx, p.ID)
+		if err := h.certDropAccounts(ctx); err != nil {
+			slog.Warn("teardown: delete accounts at certificate authorities", "project", p.ID, "err", err)
+		}
 	}
 	if invitesLeft {
 		return fmt.Errorf("teardown could not remove the project's invitations; the deletion job retries")
@@ -936,10 +959,15 @@ func (h *Handler) addMissingRows(ctx context.Context, projectID string, es *exte
 // teardownGone answers the project without its bindings to providers whose data is gone for good
 // (externalservice.DataGoneSince): the legs would ask them for ever. Their rows ended when the data went; what is left here
 // are the keys stored for the project. A provider that is only away stays: its legs fail, and the deletion job retries.
+// It adds those of unfinishedServices.
 func (h *Handler) teardownGone(ctx context.Context, p *Project) (*Project, error) {
+	unfinished, err := h.unfinishedServices(ctx, p)
+	if err != nil {
+		return nil, err
+	}
 	left := *p
 	left.Services = nil
-	for _, svc := range p.Services {
+	for _, svc := range slices.Concat(p.Services, unfinished) {
 		id := svcField(svc, "serviceId")
 		if id == "" { // names nothing, for the legs either
 			continue
@@ -987,6 +1015,32 @@ func (h *Handler) teardownGone(ctx context.Context, p *Project) (*Project, error
 		}
 	}
 	return &left, nil
+}
+
+// bindingUnfinished marks a binding of unfinishedServices. It is never stored.
+const bindingUnfinished = "unfinished"
+
+// unfinishedServices are bindings, for the teardown alone, to the providers on which a provisioning of the project failed or
+// was cut: the pool and the security group, or the store user and its stored key, are made before the binding.
+// ponytail: an empty namespace on a Kubernetes, database or sandbox cluster stays; their legs hold up all others while the
+// cluster is away.
+func (h *Handler) unfinishedServices(ctx context.Context, p *Project) (out []any, err error) {
+	for _, id := range slices.Sorted(maps.Keys(p.ProvisionFailures)) {
+		if p.HasService(id) {
+			continue
+		}
+		es, err := h.esSvc.Get(ctx, id)
+		if errors.Is(err, externalservice.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if es.IsProxmox() || es.IsObjectStore() {
+			out = append(out, map[string]any{"serviceId": id, bindingUnfinished: "true"})
+		}
+	}
+	return out, nil
 }
 
 // teardownStoreClient reaches an object store as the operator, for the store user of cred.
@@ -1060,12 +1114,13 @@ func (h *Handler) deleteExtraS3Keys(ctx context.Context, cc *client.Client, proj
 
 // dropProjectRows removes what the platform keeps per project and nothing reads once it is DELETED: sandbox API keys,
 // load balancer certificates with their sealed keys (the balancers are gone), the outbound filters its servers were
-// asked for, the abuse sweep's observations of its sandboxes, DNS ownership proofs and remembered creates. Best effort:
-// a row left behind is harmless. Bills, archived resources, usage and audit events are history and stay.
-func (h *Handler) dropProjectRows(ctx context.Context, projectID string) {
+// asked for, the abuse sweep's observations of its sandboxes, DNS ownership proofs and remembered creates. It tries all of
+// them, and can run again. Bills, archived resources, usage and audit events are history and stay.
+func (h *Handler) dropProjectRows(ctx context.Context, projectID string) error {
+	var errs []error
 	if h.peerings != nil {
 		if err := h.peerings.DropPendingProject(ctx, projectID); err != nil {
-			slog.WarnContext(ctx, "teardown: delete pending network peerings", "project", projectID)
+			errs = append(errs, fmt.Errorf("pending network peerings: %w", err))
 		}
 	}
 	of := pgdoc.M{"projectId": projectID}
@@ -1102,18 +1157,21 @@ func (h *Handler) dropProjectRows(ctx context.Context, projectID string) {
 			continue
 		}
 		if _, err := x.store.DeleteMany(ctx, x.rows); err != nil {
-			slog.Warn("teardown: delete "+x.what, "project", projectID, "err", err)
+			errs = append(errs, fmt.Errorf("%s: %w", x.what, err))
 		}
 	}
-	// The orders of certificates stay: they are what the authorities count by, and the receipts of revocations.
-	if err := h.certDropAccounts(ctx); err != nil {
-		slog.Warn("teardown: delete accounts at certificate authorities", "project", projectID, "err", err)
-	}
+	return errors.Join(errs...)
 }
 
 // noteNotDeleted shows the operator at the project why its data on a provider is still there, where the provisioning
-// failures are shown; nil takes the reason away. A pass that was cut has none: the next one goes on.
+// failures are shown; nil takes the reason away. A pass that was cut has none: the next one goes on. Where no binding names
+// the provider the entry stays to the end: it is all that leads the next pass there (unfinishedServices).
 func (h *Handler) noteNotDeleted(ctx context.Context, p *Project, serviceID string, why error) {
+	if why == nil && slices.ContainsFunc(p.Services, func(svc any) bool {
+		return svcField(svc, "serviceId") == serviceID && svcField(svc, bindingUnfinished) != ""
+	}) {
+		return
+	}
 	if _, known := p.ProvisionFailures[serviceID]; ctx.Err() != nil || why == nil && !known {
 		return
 	}

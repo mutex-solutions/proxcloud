@@ -100,9 +100,9 @@ DBaaS clusters (ArgoCD delete, orphan finalization, project namespace, the
 project's limited backup user on the internal store); every other cloud
 resource in dependency order over up to three 20-second sweeps; file shares; DNS
 zones; provider anchors (Ceph RGW user, its child keys and stored credentials;
-Proxmox backups, pool, networks, seeds, public IPs). On a clean pass the
-project becomes `DELETED`, its sandbox API keys and load-balancer certificates
-are removed, and the job deletes the doc.
+Proxmox backups, pool, networks, seeds, public IPs). On a clean pass its
+sandbox API keys and load-balancer certificates are removed, the project becomes
+`DELETED`, and the job deletes the doc.
 
 A project whose `DELETED` doc removal fails is stranded: `ScheduledForDeletion`
 (`repo.go`) selects only `SCHEDULED_FOR_DELETION` and `DELETE_IN_PROGRESS`, and
@@ -276,7 +276,10 @@ existing routes.
    backup store is active on no online node, or while the token may not see
    the backups of a VM in the pool). The Proxmox part starts only when every VM on record is in the
    project's pool or proved gone, also one that a failed create of an app's server may have left
-   (`data.createBuild`, `appLeftVMs`). After a good Proxmox part the stored settings of the project's
+   (`data.createBuild`, `appLeftVMs`). Both parts also run for a provider on which a provisioning of the
+   project failed or was cut off (`provisionFailures`) without a binding: the pool and the default security
+   group, or the store user and its stored key, are made before the binding. Such a provider has to answer
+   or be removed from the platform. After a good Proxmox part the stored settings of the project's
    apps (`app_instance`) go; a failure there keeps the project `DELETE_IN_PROGRESS`. The reverse names of
    the released addresses are left to the job `reverseNames`, which takes them out of the DNS;
 8. project invitations (`projectinvite.DeleteForProject`, under the invite
@@ -315,14 +318,33 @@ existing routes.
    other tags and repositories, but after eight failures the sweep stops, as the
    registry itself is at fault. While only such an index or attachment holds the
    project, the next try comes after 10 minutes, then 30, then every hour;
-9. after the pass is marked `DELETED`: sandbox API keys, load-balancer
-   certificates, and the four other rows this design adds (`server_egress_policies`,
-   the `sandbox_safety` abuse rows, `dns_ownership`, `cloudIdempotency`), best-effort
-   like sandbox API keys and load-balancer certificates today;
+9. once nothing above asks for a retry, and before the project is marked `DELETED`:
+   what the portal keeps per project (`dropProjectRows`), such as sandbox API keys,
+   load-balancer certificates, GitHub links, `server_egress_policies`, the
+   `sandbox_safety` abuse rows, `dns_ownership` and `cloudIdempotency`. A table that
+   cannot be cleaned does not keep the others, and the project stays
+   `DELETE_IN_PROGRESS` until a later sweep has cleaned it;
 10. the `project` doc is deleted.
 
 A retrying pass leaves step 9 rows for the next sweep, so a project not yet delivered
 as deleted keeps its records; step 8 runs on every pass until it succeeds.
+
+A pass begins only when no provisioning or attach of the project runs any more
+(the lock `project-attach:<id>`); until then it waits for the next sweep.
+
+Before v0.20.0 step 9 came after `DELETED` and was not repeated, so a database failure could leave such rows of a
+project that is gone. Nobody can use them through the portal. This lists the certificates, whose sealed private keys
+matter most (run it with `psql` on the primary of the portal's database):
+
+```sql
+SELECT c.id, c.doc->>'projectId' AS project FROM lb_certificates c
+WHERE c.doc->>'projectId' NOT LIKE 'lbc:%'
+  AND NOT EXISTS (SELECT 1 FROM project p WHERE p.id = c.doc->>'projectId');
+```
+
+A row with the owner `lbc:<cluster id>` belongs to a Kubernetes cluster and never to a project. It is in use: keep the
+`lbc:` line in the query. Do not use the query for other tables: some of them keep the project in another place, and it
+would list rows of projects that still exist.
 
 **Kept:** everything under "What a deletion keeps today" and the **Kept on purpose** list
 above (function host labels, image pins, seed journal, provider incidents, settled holder
