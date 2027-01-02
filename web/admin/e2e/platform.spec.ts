@@ -228,7 +228,7 @@ test("from an empty form to a failed run, then Retry and Cancel", async ({ page 
 
   // Review, then Install: the first run of the mock fails at the seed's API.
   await expect(page.getByText("1 control plane machine and 3 worker machines in the pool")).toBeVisible()
-  await expect(page.getByRole("list", { name: "Cores and memory per node" })).toContainText("pve1: 12 cores and 26 GiB of memory")
+  await expect(page.getByRole("list", { name: "Cores and memory per node" })).toContainText("pve1: 14 cores and 26 GiB of memory")
   await page.getByRole("button", { name: "Install", exact: true }).click()
   const stages = page.getByRole("list", { name: "Stages" })
   await expect(stages.locator('[data-stage="validate"]')).toContainText("Running")
@@ -1067,6 +1067,8 @@ test("the Homelab preset: one control plane machine and one machine per group on
   await recordCalls(page)
   await expect(page.getByRole("checkbox", { name: "Group system: node pve1" })).toBeVisible() // the nodes are read
   await expect(page.getByRole("radio", { name: /^Custom/ })).toBeChecked()
+  await expect(page.getByLabel("Control plane: Cores")).toHaveValue("4")
+  await page.getByLabel("Control plane: Cores").fill("2")
   await page.getByRole("radio", { name: /^Homelab/ }).check()
   // Filled in, and still the form's own fields: the nodes, the counts, the sizes, the count of the control plane.
   await expect(page.getByLabel("Seed node", { exact: true })).toHaveValue("pve1")
@@ -1082,12 +1084,12 @@ test("the Homelab preset: one control plane machine and one machine per group on
   await expect(page.getByText("2. Proxmox identities")).toBeVisible()
   const [created] = await calls(page, "POST", "/admin/platform/installations")
   expect(created.body.preset).toBeUndefined() // the form sends the fields, not the choice
-  expect(created.body.spec.clusters[0].controlPlane).toEqual({ node: "pve1", cores: 2, memoryMiB: 6144, diskGiB: 30 })
+  expect(created.body.spec.clusters[0].controlPlane).toEqual({ node: "pve1", cores: 4, memoryMiB: 6144, diskGiB: 30 })
   expect(created.body.spec.clusters[0].nodeGroups.map(sizes)).toEqual([["system", ["pve1"], 1, 2, 4096], ["kamaji", ["pve1"], 1, 2, 4096], ["dbaas", ["pve1"], 1, 4, 8192]])
   expect(created.body.spec.network.mode).toBeUndefined()
   // The review counts the machines and their spares against what the node has free.
   await expect(page.getByText("1 control plane machine and 3 worker machines in the pool")).toBeVisible()
-  await expect(page.getByRole("list", { name: "Cores and memory per node" })).toContainText("pve1: 12 cores and 26 GiB of memory; 32 GiB with the one more machine an update of the control plane makes, 48 GiB with one more of each group as well. The node has 112 GiB free of 128 GiB.")
+  await expect(page.getByRole("list", { name: "Cores and memory per node" })).toContainText("pve1: 14 cores and 26 GiB of memory; 32 GiB with the one more machine an update of the control plane makes, 48 GiB with one more of each group as well. The node has 112 GiB free of 128 GiB.")
 })
 
 test("the Standard preset: three control plane machines on one node, two machines per group over two nodes", async ({ page }) => {
@@ -1105,12 +1107,12 @@ test("the Standard preset: three control plane machines on one node, two machine
   await expect(page.getByText("2. Proxmox identities")).toBeVisible()
   const [created] = await calls(page, "POST", "/admin/platform/installations")
   expect(created.body.spec.seed).toMatchObject({ node: "pve1", cores: 2, memoryMiB: 6144 })
-  expect(created.body.spec.clusters[0].controlPlane).toEqual({ node: "pve1", replicas: 3, cores: 2, memoryMiB: 6144, diskGiB: 30 })
+  expect(created.body.spec.clusters[0].controlPlane).toEqual({ node: "pve1", replicas: 3, cores: 4, memoryMiB: 6144, diskGiB: 30 })
   expect(created.body.spec.clusters[0].nodeGroups.map(sizes)).toEqual([["system", ["pve1", "pve2"], 2, 4, 8192], ["kamaji", ["pve2", "pve1"], 3, 4, 8192], ["dbaas", ["pve1", "pve2"], 2, 4, 8192]])
   // pve1: seed 6, control plane 3 x 6, system 8, kamaji 8, dbaas 8 = 48 GiB running; 54 with the control plane's spare, 78 with the three groups' too.
   await expect(page.getByText("3 control plane machines on pve1 and 7 worker machines in the pool")).toBeVisible()
   const load = page.getByRole("list", { name: "Cores and memory per node" })
-  await expect(load).toContainText("pve1: 20 cores and 48 GiB of memory; 54 GiB with the one more machine an update of the control plane makes, 78 GiB with one more of each group as well. The node has 112 GiB free of 128 GiB.")
+  await expect(load).toContainText("pve1: 26 cores and 48 GiB of memory; 54 GiB with the one more machine an update of the control plane makes, 78 GiB with one more of each group as well. The node has 112 GiB free of 128 GiB.")
   await expect(load).toContainText("pve2: 16 cores and 32 GiB of memory; 32 GiB with the one more machine an update of the control plane makes, 56 GiB with one more of each group as well.")
   // With both secrets stored the Check has its capacity row.
   await storeSecrets(page)

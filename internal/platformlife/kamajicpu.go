@@ -1,6 +1,6 @@
 package platformlife
 
-// kamajicpu.go: whether the machines that run the customers' control planes have CPU to spare. During an upgrade Cilium
+// kamajicpu.go: whether the platform's own control plane and the machines that run customers' control planes have CPU to spare. During an upgrade Cilium
 // restarts there and API servers start beside the ones they replace, and what is short then is taken from the API servers
 // that serve. And whether they have room for the CPU that the members of etcd request (etcdRoom).
 
@@ -22,37 +22,54 @@ const (
 	// kamajiBusyPercent is the use of its cores above which a machine is called short. On test sites at about 70 percent
 	// customers noticed an upgrade, and on those with time to spare they did not; nothing in between was measured.
 	kamajiBusyPercent = 50
-	// kamajiCPUMinutes is how much of the last hour must be recorded: the first minutes of a new machine say nothing.
-	kamajiCPUMinutes = 30
+	// Warn when the platform API and controllers have less than a fifth of the machine left for bursts.
+	controlPlaneBusyPercent = 80
+	// The first minutes of a new machine say nothing.
+	cpuMinutes = 30
 )
 
-// kamajiCPU is what each running machine of the group kamaji used of its cores in the last hour, by Proxmox's own record,
-// which needs no more than the VM.Audit the CAPI token lists the VMs with; busy are those above kamajiBusyPercent.
-func kamajiCPU(ctx context.Context, capi *pve.Client, in *Installation) (all, busy []string, err error) {
+type cpuUsage struct {
+	all, busy []string
+	unread    string
+}
+
+// Read both groups from one inventory with the CAPI token's VM.Audit. The upgrade plan needs only kamaji.
+func readMachineCPU(ctx context.Context, capi *pve.Client, in *Installation, includeControlPlane bool) (kamaji, cp cpuUsage) {
 	vms, err := capi.ClusterResources(ctx, "vm")
 	if err != nil {
-		return nil, nil, err
+		kamaji.unread, cp.unread = "the VM list", "the VM list"
+		return kamaji, cp
 	}
 	for _, vm := range vms {
-		if vm.Type != "qemu" || vm.Status != "running" || vm.NodeDown || !strings.HasPrefix(vm.Name, ClusterName+"-"+groupKamaji+"-") || !hasTag(vm.Tags, "pc-platform-"+in.ID) {
+		if vm.Type != "qemu" || vm.Status != "running" || vm.NodeDown || !hasTag(vm.Tags, "pc-platform-"+in.ID) {
+			continue
+		}
+		group, threshold := &kamaji, kamajiBusyPercent
+		if includeControlPlane && strings.HasPrefix(vm.Name, ClusterName+"-cp-") {
+			group, threshold = &cp, controlPlaneBusyPercent
+		} else if !strings.HasPrefix(vm.Name, ClusterName+"-"+groupKamaji+"-") {
 			continue
 		}
 		use, minutes, err := capi.VMCPULastHour(ctx, vm.Node, vm.VMID)
 		if err != nil {
-			return nil, nil, fmt.Errorf("VM %d on %s: %w", vm.VMID, vm.Node, err)
+			group.unread = fmt.Sprintf("the CPU history of VM %d on %s", vm.VMID, vm.Node)
+			continue // a missing reading must not hide another busy machine
 		}
-		if minutes < kamajiCPUMinutes {
+		if minutes < cpuMinutes {
 			continue
 		}
 		percent := int(use*100 + 0.5)
 		text := fmt.Sprintf("%s used %d%% of its %g cores", vm.Name, percent, vm.MaxCPU)
-		if all = append(all, text); percent > kamajiBusyPercent {
-			busy = append(busy, text)
+		group.all = append(group.all, text)
+		if percent > threshold {
+			group.busy = append(group.busy, text)
 		}
 	}
-	slices.Sort(all)
-	slices.Sort(busy)
-	return all, busy, nil
+	for _, g := range []*cpuUsage{&kamaji, &cp} {
+		slices.Sort(g.all)
+		slices.Sort(g.busy)
+	}
+	return kamaji, cp
 }
 
 // kamajiShort says what busy machines mean for an upgrade and what to do.
@@ -63,22 +80,34 @@ func kamajiShort(busy []string) string {
 		strings.Join(busy, "; "), kamajiBusyPercent)
 }
 
-// kamajiCPUCheck is the row kamaji-cpu: a warning or ok, never a failure; nil while no machine of the group has run for
-// long enough.
-func kamajiCPUCheck(ctx context.Context, capi *pve.Client, in *Installation) *Check {
+// cpuChecks only warns. A group with too little history has no row.
+func cpuChecks(ctx context.Context, capi *pve.Client, in *Installation) []Check {
 	if capi == nil {
 		return nil
 	}
-	all, busy, err := kamajiCPU(ctx, capi, in)
+	kamaji, cp := readMachineCPU(ctx, capi, in, true)
+	var out []Check
 	switch {
-	case err != nil:
-		return &Check{ID: "kamaji-cpu", Status: CheckWarn, Message: "Could not read the CPU use of the kamaji machines with " + pve.CAPITokenID + ", so whether they have enough for an upgrade is not known: " + err.Error()}
-	case len(busy) > 0:
-		return &Check{ID: "kamaji-cpu", Status: CheckWarn, Message: kamajiShort(busy)}
-	case len(all) > 0:
-		return &Check{ID: "kamaji-cpu", Status: CheckOK, Message: "The machines of the group kamaji have CPU to spare: in the last hour " + strings.Join(all, "; ") + "."}
+	case len(cp.busy) > 0:
+		msg := fmt.Sprintf("The platform control plane is short of CPU: in the last hour %s. Above %d%% the API and controllers may stop responding. "+
+			"Finish any upgrade first. In step 1 give the control plane more cores (at least 4 cores per machine), save, then press Apply this release. "+
+			"This replaces the machines one at a time and needs room for one extra machine. With one machine, expect about a minute without the platform API.",
+			strings.Join(cp.busy, "; "), controlPlaneBusyPercent)
+		out = append(out, Check{ID: "control-plane-cpu", Status: CheckWarn, Message: msg})
+	case cp.unread != "":
+		out = append(out, Check{ID: "control-plane-cpu", Status: CheckWarn, Message: "The platform control plane's CPU use is not known. Could not read " + cp.unread + " with " + pve.CAPITokenID + "."})
+	case len(cp.all) > 0:
+		out = append(out, Check{ID: "control-plane-cpu", Status: CheckOK, Message: "Platform control plane in the last hour: " + strings.Join(cp.all, "; ") + "."})
 	}
-	return nil
+	switch {
+	case len(kamaji.busy) > 0:
+		out = append(out, Check{ID: "kamaji-cpu", Status: CheckWarn, Message: kamajiShort(kamaji.busy)})
+	case kamaji.unread != "":
+		out = append(out, Check{ID: "kamaji-cpu", Status: CheckWarn, Message: "Could not read " + kamaji.unread + " with " + pve.CAPITokenID + ", so whether the kamaji machines have enough CPU for an upgrade is not known."})
+	case len(kamaji.all) > 0:
+		out = append(out, Check{ID: "kamaji-cpu", Status: CheckOK, Message: "The machines of the group kamaji have CPU to spare: in the last hour " + strings.Join(kamaji.all, "; ") + "."})
+	}
+	return out
 }
 
 // NeedKamajiCPU says on the line of the Kubernetes clusters, for each move of p that has not started and restarts
@@ -101,10 +130,10 @@ func (p *Plan) NeedKamajiCPU(ctx context.Context, in *Installation, capi *pve.Cl
 	if len(moves) == 0 {
 		return
 	}
-	if _, busy, err := kamajiCPU(ctx, capi, in); err == nil && len(busy) > 0 { // the Check says what could not be read
+	if usage, _ := readMachineCPU(ctx, capi, in, false); len(usage.busy) > 0 { // the Check says what could not be read
 		for _, u := range moves {
 			u.Effects[0].Interrupts = true
-			u.Effects[0].What += " That holds while the platform has CPU to spare, and now it does not. " + kamajiShort(busy)
+			u.Effects[0].What += " That holds while the platform has CPU to spare, and now it does not. " + kamajiShort(usage.busy)
 		}
 	}
 }

@@ -96,7 +96,7 @@ oidc: {issuerUrl: "https://id.example.com", clientId: k8s}
 	oldPlatform = `
 controlPlane:
   kind: kubeadm
-  kubeadm: {endpoint: 192.0.2.10, machineImageId: "pve1=9100", replicas: 3, machineTags: [pc-platform]}
+  kubeadm: {endpoint: 192.0.2.10, machineImageId: "pve1=9100", machineCores: 2, replicas: 3, machineTags: [pc-platform]}
 ` + oldGroups
 )
 

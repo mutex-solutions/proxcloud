@@ -4997,8 +4997,9 @@ are several, `errors.details.problems`.
   layout?, preset?, spec}` in phase `draft`. `preset` (`homelab`, `standard` or `custom`; also on the PUT of an
   installation that is not installed yet) fills what
   `spec` leaves out before the checks and is not stored: sizes, counts, the three node groups, the control plane's
-  node (the seed's) and its count (`standard`: 3 where the installation's release builds three, else 1), and for
-  `homelab` with every machine of the spec on one node and no bridge named a `routed` network on the vnet
+  node (the seed's) and its count (`standard`: 3 where the installation's release builds three, else 1). From v0.20.0
+  `homelab` and `standard` default `controlPlane.cores` to 4 per machine. Explicit and saved sizes do not change. For
+  `homelab` with every machine of the spec on one node and no bridge named, the preset selects a `routed` network on the vnet
   `pcplat0` ([the table](managed-services.md#presets-and-the-control-plane-count)). An unknown preset is a
   `400 invalid_installation`. On an installed platform a preset other than `custom` is a `409 fixed_fields`
   (below). `spec` has `pveApiUrl`, `storage {boot,
@@ -5330,7 +5331,7 @@ are several, `errors.details.problems`.
   `404` until a run recorded it.
 - `POST /installations/{id}/preflight`: read-only, not audited; `{ok, checks}`
   with rows `flags`, `scheduler` (a `warn` that says what tenants miss and the command that turns the job scheduler
-  on; `ok` while it runs), `spec`, `network`, `bridge`, `isolation`, `sandbox-dns` (when sandboxes are enabled and the node networks are known: `fail` if isolation blocks every resolver in `spec.sandbox.dns` or its default `spec.network.dns`, `warn` if only some are blocked or the installed platform has already registered this sandbox deployment), `tenant-network`, `tenant-path`, `csi-vmid`, `sandbox` (present while `spec.sandbox` asks for sandboxes: whether the portal token can make pool `proxcloud-sbx` and open it for the sandbox machines, and whether the pool is free; a warning when the ACL row of a built shared group is gone), `functions-portal` (present while `spec.sandbox.functions` is enabled: `fail` while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's roots and `portalCA`, as sandbox-proxy would verify it, as on a compose portal in TLS mode `internal` that still serves Traefik's default certificate; `warn` when the API got no certificate from there; the route opens that one TLS connection), `credentials`, `machines`, `kamaji-cpu`, `nodes`, `certificates`, `capacity`,
+  on; `ok` while it runs), `spec`, `network`, `bridge`, `isolation`, `sandbox-dns` (when sandboxes are enabled and the node networks are known: `fail` if isolation blocks every resolver in `spec.sandbox.dns` or its default `spec.network.dns`, `warn` if only some are blocked or the installed platform has already registered this sandbox deployment), `tenant-network`, `tenant-path`, `csi-vmid`, `sandbox` (present while `spec.sandbox` asks for sandboxes: whether the portal token can make pool `proxcloud-sbx` and open it for the sandbox machines, and whether the pool is free; a warning when the ACL row of a built shared group is gone), `functions-portal` (present while `spec.sandbox.functions` is enabled: `fail` while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's roots and `portalCA`, as sandbox-proxy would verify it, as on a compose portal in TLS mode `internal` that still serves Traefik's default certificate; `warn` when the API got no certificate from there; the route opens that one TLS connection), `credentials`, `machines`, `control-plane-memory`, `control-plane-cpu`, `kamaji-cpu`, `nodes`, `certificates`, `capacity`,
   `privileges:capi`, `privileges:csi`, `privileges:kubemint`, `mint-scope`, `pool-fence`,
   `token-scope`, `iso-store-visibility`, `boot-iso-grant`, `boot-iso`, `placement`, `boot-store`,
   `pve-api-rule`, `seed-backup`, `argocd-access`, `images`, `vault` (present while a Vault is recorded, never a `fail`: the phase of [its status](managed-vault.md#vault-status) and what it needs, `ok` when it is ready or published), `database-price` (from v0.18.0, present while `spec.databases.offer` names an engine: a `warn` when no price
@@ -5400,6 +5401,9 @@ are several, `errors.details.problems`.
   (`status.clusters[].controlPlaneReplicas`, absent means one) and their node has no room for them. The message
   names the node, the memory the settings place there, what can be reserved, and both counts.
   `control-plane-memory` is a `warn` and is present only while the settings give a control plane machine less than 6144 MiB.
+  `control-plane-cpu` reports the platform cluster's own control plane, not hosted clusters. It is `warn` if a running
+  machine averaged over 80% CPU in the last hour or Proxmox could not be read, `ok` otherwise. It uses the same VM
+  history and 30-minute minimum as `kamaji-cpu` below. Neither CPU warning blocks a run.
   `kamaji-cpu` never fails: `warn` when a running machine of the group `kamaji` used more than half of its cores in the last hour, by
   the record Proxmox keeps of the VM (`rrddata`, with `capmox@pve!capi`), and when that cannot be read; `ok` with the numbers otherwise.
   It is absent until such a machine has 30 minutes of that hour on record.

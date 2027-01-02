@@ -338,7 +338,7 @@ export const emptyForm: Form = {
   networkMode: "bridge", bridge: "", vlan: "", prefix: "", gateway: "", dns: "", mtu: "",
   seedNode: "", seedAddress: "", seed: { cores: "2", memoryGiB: "6", diskGiB: "30" }, sshKeys: "", apiSources: "",
   endpoint: "", nodeRange: "", metallbRange: "",
-  cpNode: "", cpNodes: [], cpReplicas: "1", cp: { cores: "2", memoryGiB: "6", diskGiB: "30" },
+  cpNode: "", cpNodes: [], cpReplicas: "1", cp: { cores: "4", memoryGiB: "6", diskGiB: "30" },
   groups: { system: group("4", "8"), kamaji: group("4", "8"), dbaas: group("4", "8") },
   attach: "", argoAddress: "", argoSources: "",
   s3: emptyManagedS3Form(),
@@ -405,8 +405,8 @@ export const AUTOSCALE_HINT: Record<string, string> = {
 
 export type Preset = "homelab" | "standard" | "custom"
 export const PRESETS: { id: Preset; title: string; text: string }[] = [
-  { id: "homelab", title: "Homelab", text: "One Proxmox node or a small site. One control plane machine (6 GiB), one small machine per group (4 cores and 8 GiB for dbaas), everything on one node. On a site with one node the platform network is one that node routes." },
-  { id: "standard", title: "Standard", text: "Three control plane machines on one node when that node has the memory, two machines per group, spread over two nodes when the site has several." },
+  { id: "homelab", title: "Homelab", text: "One Proxmox node or a small site. One control plane machine (4 cores and 6 GiB), one small machine per group (4 cores and 8 GiB for dbaas), everything on one node. On a site with one node the platform network is one that node routes." },
+  { id: "standard", title: "Standard", text: "Three control plane machines (4 cores and 6 GiB each) on one node when that node has the memory, two machines per group, spread over two nodes when the site has several." },
   { id: "custom", title: "Custom", text: "Nothing is filled in: every count, size and node is yours to set." },
 ]
 // What a preset reads of the site: its nodes with their memory in MiB as Proxmox reports it (0 when not read), and
@@ -435,7 +435,7 @@ export function applyPreset(preset: Preset, f: Form, site: Site): { form: Form; 
   }))
   let form: Form = {
     ...f, seedNode, cpNode: seedNode, cpNodes: [], cpReplicas: home ? "1" : "3",
-    seed: { ...f.seed, cores: "2", memoryGiB: home ? "4" : "6" }, cp: { ...f.cp, cores: "2", memoryGiB: "6" }, groups,
+    seed: { ...f.seed, cores: "2", memoryGiB: home ? "4" : "6" }, cp: { ...emptyForm.cp, diskGiB: f.cp.diskGiB }, groups,
   }
   if (!home) {
     const node = site.nodes.find((n) => n.node === seedNode)

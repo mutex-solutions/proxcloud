@@ -31,7 +31,7 @@ const (
 // Check is one row of the preflight. The ids are part of the API (docs/api.md): flags, scheduler (a warning, present only while the job scheduler is off), spec, network, bridge (a failure before the
 // first install, a warning after it), isolation (a warning when the rules in place differ from the provider's settings only in what names the installation's own sandbox range, which a run writes itself),
 // tenant-network and tenant-path (a warning or ok, never a failure; absent when the provider names no zone), sandbox and sandbox-dns (present while spec.sandbox asks for sandboxes), csi-vmid (a warning or ok, never a failure), credentials,
-// machines (a warning or ok, never a failure; absent while the installation has no VM), kamaji-cpu (a warning or ok, never a failure; absent until a machine of the group kamaji has run for half an hour), nodes (a warning or ok, never a failure; absent while the platform cluster cannot be read), certificates (a warning or ok, never a failure; absent while the seed or the platform cluster cannot be read), capacity (a failure before the first install; after it a warning, and a failure only where the settings make a control plane larger than the one a run built and it does not fit; a warning when it cannot be read; absent while the CAPI token is not stored), privileges:capi, privileges:csi, privileges:kubemint, mint-scope, pool-fence, token-scope, iso-store-visibility,
+// machines (a warning or ok, never a failure; absent while the installation has no VM), control-plane-cpu and kamaji-cpu (warning or ok, never a failure; each needs half an hour of VM readings), nodes (a warning or ok, never a failure; absent while the platform cluster cannot be read), certificates (a warning or ok, never a failure; absent while the seed or the platform cluster cannot be read), capacity (a failure before the first install; after it a warning, and a failure only where the settings make a control plane larger than the one a run built and it does not fit; a warning when it cannot be read; absent while the CAPI token is not stored), privileges:capi, privileges:csi, privileges:kubemint, mint-scope, pool-fence, token-scope, iso-store-visibility,
 // boot-iso-grant, boot-iso, placement, argocd-access (present while spec.access.argocd is set: a failure on an address or networks Validate refuses, a warning when the operator networks contain a Proxmox node's address), boot-store (a failure when the store is missing or takes no disk image, a warning
 // when it holds other VMs' disks), pve-api-rule (a warning or ok, never a failure), seed-backup (a warning or ok, never a failure; present once the installation has a seed VM), images, registry-* (present while spec.registry is enabled: registryChecks), block-volumes (a warning or ok, never a failure; the admin handler adds it, last), vault (a warning or ok, never a failure; present in the Check only, while a Vault is recorded). A run's first stage fails preflight_failed with the failed rows as its items, or
 // isolation_not_enforced when isolation is the only one.
@@ -396,9 +396,7 @@ func (p Preflight) Run(ctx context.Context) []Check {
 		}
 	}
 
-	if c := kamajiCPUCheck(ctx, p.CAPI, in); c != nil {
-		out = append(out, *c)
-	}
+	out = append(out, cpuChecks(ctx, p.CAPI, in)...)
 
 	if c := NodesCheck(ctx, p.Seed, p.Workload); c != nil {
 		out = append(out, *c)

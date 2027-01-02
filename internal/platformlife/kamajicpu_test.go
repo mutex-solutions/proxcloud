@@ -44,12 +44,9 @@ func TestKamajiCPU(t *testing.T) {
 			defer srv.Close()
 			capi := f.client(t, srv.URL, pve.CAPITokenID)
 
-			row := kamajiCPUCheck(t.Context(), capi, in)
-			if (row == nil) != (c.status == "") {
-				t.Fatalf("row %+v", row)
-			}
-			if row != nil && (row.Status != c.status || !strings.Contains(row.Message, c.want) || strings.Contains(row.Message, "%!") ||
-				strings.Contains(row.Message, "99%")) {
+			row := checkMap(cpuChecks(t.Context(), capi, in))["kamaji-cpu"]
+			if row.Status != c.status || !strings.Contains(row.Message, c.want) || strings.Contains(row.Message, "%!") ||
+				strings.Contains(row.Message, "99%") {
 				t.Errorf("row %+v", row)
 			}
 			plan := must(PlanFor(in, ""))
