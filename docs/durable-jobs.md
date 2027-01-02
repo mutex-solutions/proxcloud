@@ -392,8 +392,12 @@ The [maintenance job](jobs-scheduling.md#maintenance-jobs) `jobCleanup` deletes 
 after they ended, every five minutes, with `Store.Prune` in batches of 500 until none is due. 1,000 billing profiles that
 are charged each minute make 1.44 million rows a day, about 0.9 GB with their indexes; a busy 4-CPU PostgreSQL deleted 6,000
 rows a second, against the 17 a second that arrive. Before v0.20.0 nothing called it, so the first runs after an upgrade delete
-the whole history, more than a million rows each. Finished jobs of the other kinds stay: there are few, and their runners
-look at them. Dead letters, independent financial receipts and
+the whole history, more than a million rows each.
+
+The same job deletes succeeded jobs of the other kinds 7 days after they ended, those of deleted projects too. What they did
+stays in records of their own, and a missing row reads as an ended job. Updates of sandbox templates
+(`templateupdate.sandbox/v1`) stay: the next update of an image looks at the finished job of the one before.
+Dead letters, independent financial receipts and
 replay audits are never automatically deleted. Deleting financial receipts while
 allowing historical publication/replay loses dedupe protection; archive and reconcile
 under a separate approved retention policy first. Unresolved dead billing jobs block

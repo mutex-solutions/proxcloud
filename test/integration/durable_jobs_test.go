@@ -518,7 +518,7 @@ func TestDurableJobsBillingCrashAfterCommitBeforeAck(t *testing.T) {
 	if _, err = db.Pool.Exec(ctx, `UPDATE durable_job SET finished_at=clock_timestamp()-interval '8 days' WHERE id=$1`, id); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := q.Prune(ctx, 7*24*time.Hour); err != nil || n != 1 {
+	if n, err := q.Prune(ctx, 7*24*time.Hour, []string{durablejobs.Billing}); err != nil || n != 1 {
 		t.Fatalf("prune=%d %v", n, err)
 	}
 	if _, err = q.Enqueue(ctx, durablejobs.Billing, c.Key(), body, 8); err != nil {
