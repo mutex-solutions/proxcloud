@@ -8,12 +8,15 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"crypto/md5"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
@@ -57,6 +60,34 @@ func TestMain(m *testing.M) {
 	testPG.Close(context.Background())
 	_ = testcontainers.TerminateContainer(pgc)
 	os.Exit(code)
+}
+
+// A Docker subnet stays allocated until the test's containers and network are removed.
+var dockerNetworkSlots = make(chan struct{}, 4)
+
+func createDockerNetwork(t *testing.T, name string) string {
+	t.Helper()
+	dockerNetworkSlots <- struct{}{}
+	t.Cleanup(func() { <-dockerNetworkSlots })
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, "docker", "network", "create", name)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("create Docker network: %v: %s", err, stderr.String())
+	}
+	id := strings.TrimSpace(string(out))
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if out, err := exec.CommandContext(ctx, "docker", "network", "rm", id).CombinedOutput(); err != nil {
+			t.Errorf("remove Docker network: %v: %s", err, out)
+		}
+	})
+	return id
 }
 
 // freshPG returns a pgdoc.DB on a uniquely-named database so each test is

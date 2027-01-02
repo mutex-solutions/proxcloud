@@ -112,14 +112,12 @@ func newRebuildRig(t *testing.T) *rebuildRig {
 	if err := r.jobs.Ensure(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	createDockerNetwork(t, r.name) // not every Docker host has the default bridge
 	r.docker("volume", "create", r.name)
-	r.docker("network", "create", r.name) // not every Docker host has the default bridge
 	t.Cleanup(func() {
 		_ = exec.Command("docker", "rm", "-f", r.name).Run()
-		for _, kind := range []string{"volume", "network"} {
-			if out, err := exec.Command("docker", kind, "rm", r.name).CombinedOutput(); err != nil {
-				t.Errorf("%s cleanup: %v: %s", kind, err, out)
-			}
+		if out, err := exec.Command("docker", "volume", "rm", r.name).CombinedOutput(); err != nil {
+			t.Errorf("volume cleanup: %v: %s", err, out)
 		}
 	})
 	r.docker("run", "--rm", "--network", "none", "--user", "0", "-v", r.name+":/pg", "--entrypoint", "/bin/sh", rebuildOld, "-ec", "chown 26:26 /pg; chmod 700 /pg")

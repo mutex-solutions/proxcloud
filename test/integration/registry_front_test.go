@@ -235,10 +235,11 @@ func newRegistryRig(t *testing.T, data string) *registryRig {
 		"log":{"level":"warn"}}`, r.host, r.host))
 	// A network of its own: its gateway is this machine, where the portal listens.
 	name := fmt.Sprintf("proxcloud-registry-front-%d", ln.Addr().(*net.TCPAddr).Port)
-	r.must("network", "create", name)
-	t.Cleanup(func() { _, _ = r.docker("network", "rm", name) })
-	gateway := r.must("network", "inspect", "-f", "{{(index .IPAM.Config 0).Gateway}}", name)
+	networkID := createDockerNetwork(t, name)
+	gateway := r.must("network", "inspect", "-f", "{{(index .IPAM.Config 0).Gateway}}", networkID)
 	run := func(name string, args ...string) {
+		r.must(append([]string{"run", "-d", "--name", name, "--read-only", "--cap-drop", "ALL", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
+			"-v", conf + ":/conf:ro"}, args...)...)
 		t.Cleanup(func() {
 			if t.Failed() {
 				out, _ := r.docker("logs", name)
@@ -246,8 +247,6 @@ func newRegistryRig(t *testing.T, data string) *registryRig {
 			}
 			_, _ = r.docker("rm", "-f", "-v", name)
 		})
-		r.must(append([]string{"run", "-d", "--name", name, "--read-only", "--cap-drop", "ALL", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
-			"-v", conf + ":/conf:ro"}, args...)...)
 	}
 	for try := 1; ; try++ { // ghcr.io is slow on some days
 		out, err := r.dockerWithin(3*time.Minute, "pull", "-q", registryZot)
@@ -260,7 +259,7 @@ func newRegistryRig(t *testing.T, data string) *registryRig {
 		t.Logf("docker pull %s, try %d: %v\n%s", registryZot, try, err, out)
 		time.Sleep(5 * time.Second)
 	}
-	run(name+"-zot", "--network", name, "--add-host", "portal.test:"+gateway, "-p", "127.0.0.1::8443", "-p", "127.0.0.1::8081", "-v", r.data+":/var/lib/registry", registryZot, "serve", "/conf/zot.json")
+	run(name+"-zot", "--network", networkID, "--add-host", "portal.test:"+gateway, "-p", "127.0.0.1::8443", "-p", "127.0.0.1::8081", "-v", r.data+":/var/lib/registry", registryZot, "serve", "/conf/zot.json")
 	run(name+"-front", "--network", "container:"+name+"-zot", "-v", r.data+":/var/lib/registry:ro", "--entrypoint", "/conf/sandbox-proxy",
 		"-e", "REGISTRY_HOST="+r.host, "-e", fmt.Sprintf("REGISTRY_PORTAL_URL=https://portal.test:%d", ln.Addr().(*net.TCPAddr).Port),
 		"-e", "REGISTRY_UPSTREAM=http://127.0.0.1:5000", "-e", "REGISTRY_DATA_DIR=/var/lib/registry", "-e", "REGISTRY_PUBLIC_KEY_FILE=/conf/pass.pub",

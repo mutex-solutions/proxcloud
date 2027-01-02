@@ -167,13 +167,24 @@ jobs:
           /tmp/iv/bin/python installer/tests/render_prepull_policy.py /tmp/prepull-policy.yaml
           cd test/policy && POLICY_YAML=/tmp/prepull-policy.yaml go test -json ./... 2>&1 | python3 ../../.github/scripts/go_test_report.py
 
-  # The integration tests that start no guest, and cmd/api. A job of their own: with the unit tests before them they
-  # passed 20 minutes.
+  # The integration tests that start no guest, and cmd/api. The two parts split by test name, not by a list of
+  # tests, so new tests need no matrix edit. test_go_test_split.py checks that the patterns are complementary.
   go-integration:
+    name: go-integration (${{ matrix.part }})
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go_integration == 'true') }}
     runs-on: *runner
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: a-p
+            run: '^Test[A-P]'
+            skip: '^TestCephE2E'
+          - part: rest
+            run: ''
+            skip: '^Test[A-P]|^TestCephE2E'
     services: *postgres
     defaults:
       run:
@@ -200,7 +211,9 @@ jobs:
       - name: Integration tests (testcontainers PostgreSQL, no guest)
         env:
           PROJECT_INVITE_TEST_PG: postgresql://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
-        run: go test -json -tags=integration -timeout 35m -skip '^TestCephE2E' ./test/integration/... ./cmd/api/... 2>&1 | python3 .github/scripts/go_test_report.py --no-skip
+          RUN: ${{ matrix.run }}
+          SKIP: ${{ matrix.skip }}
+        run: go test -json -tags=integration -timeout 35m -run "$RUN" -skip "$SKIP" ./test/integration/... ./cmd/api/... 2>&1 | python3 .github/scripts/go_test_report.py --no-skip
 
   # Real-guest tests (build tag `guest`) run in privileged systemd guests. The apps shard runs names beginning
   # with TestApp. The load balancer -run / -skip patterns partition TestLB names into five shards:
