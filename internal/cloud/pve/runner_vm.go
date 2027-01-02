@@ -151,6 +151,43 @@ func runnerRoot(cfg VMConfig, store string, id, templateID int, template bool) (
 	return diskSizeBytes(cfg.Str("scsi0"))
 }
 
+// runnerReplaced: cfg is another guest's, so the slot's VM is gone. A number is unique in the cluster and a VM keeps its
+// own for life. A locked config can be a clone that has no UUID of its own yet, and a guest that shares the name or the
+// UUID is not told from the VM: both prove nothing. The volumes of the number are the new guest's, so no caller looks at them.
+func runnerReplaced(cfg VMConfig, want RunnerVMIdentity) bool {
+	name, uuid := cfg.Str("name"), vmConfigUUID(cfg)
+	return want.UUID != "" && cfg.Str("lock") == "" && name != "" && name != want.Name && uuid != "" && uuid != want.UUID
+}
+
+// runnerNumberTaken looks at the guest that has the number outside the slot's pool or node. held is the answer while that
+// guest is not proven to be another one; a guest the token cannot see is not.
+func (c *Client) runnerNumberTaken(ctx context.Context, want RunnerVMIdentity, held error) (RunnerObservation, VMConfig, error) {
+	if want.UUID == "" {
+		return RunnerObservation{}, nil, held
+	}
+	rows, err := c.ClusterResources(ctx, "vm")
+	if err != nil {
+		return RunnerObservation{}, nil, errors.Join(held, err)
+	}
+	for _, r := range rows {
+		if r.VMID != want.VMID {
+			continue
+		}
+		if r.Type == "lxc" {
+			return RunnerObservation{Absent: true}, nil, nil
+		}
+		cfg, err := c.GetVMConfig(ctx, r.Node, r.VMID)
+		if err != nil {
+			return RunnerObservation{}, nil, errors.Join(held, err)
+		}
+		if runnerReplaced(cfg, want) {
+			return RunnerObservation{Absent: true}, nil, nil
+		}
+		break
+	}
+	return RunnerObservation{}, nil, held
+}
+
 func (c *Client) runnerConfigOf(ctx context.Context, want RunnerVMIdentity) (RunnerObservation, VMConfig, error) {
 	if want.Cluster == "" || want.VMID < 100 || want.VMID == CSIControllerVMID || !IsBuildName(want.Name) || c.ClusterCAFingerprint(ctx, want.Node) != want.Cluster {
 		return RunnerObservation{}, nil, &RunnerCheckError{"its node does not answer, or is not of the cluster it was made on"}
@@ -171,11 +208,14 @@ func (c *Client) runnerConfigOf(ctx context.Context, want RunnerVMIdentity) (Run
 			continue
 		}
 		if member.Type != "qemu" || member.Node != want.Node || member.Template != 0 {
-			return RunnerObservation{}, nil, ErrRunnerVMIdentity
+			return c.runnerNumberTaken(ctx, want, ErrRunnerVMIdentity)
 		}
 		cfg, err := c.GetVMConfig(ctx, want.Node, want.VMID)
 		if err != nil {
 			return RunnerObservation{}, nil, err
+		}
+		if runnerReplaced(cfg, want) {
+			return RunnerObservation{Absent: true}, nil, nil
 		}
 		uuid := vmConfigUUID(cfg)
 		if cfg.Str("name") != want.Name || cfg.Int("template") != 0 || cfg.Str("lock") != "" || uuid == "" || want.UUID != "" && uuid != want.UUID {
@@ -195,7 +235,7 @@ func (c *Client) runnerConfigOf(ctx context.Context, want RunnerVMIdentity) (Run
 		return RunnerObservation{}, nil, errors.Join(ErrRunnerVMIdentity, err)
 	}
 	if !free {
-		return RunnerObservation{}, nil, &RunnerCheckError{"its number belongs to a guest outside the runner pool"}
+		return c.runnerNumberTaken(ctx, want, &RunnerCheckError{"its number belongs to a guest outside the runner pool"})
 	}
 	// A task can remove the config before its last disk is removed, or a
 	// failed clone can leave volumes without ever appearing in the pool.

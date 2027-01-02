@@ -637,7 +637,14 @@ func (s *Service) pinRunningSince(ctx context.Context, obj map[string]any) error
 	if err != nil {
 		return fmt.Errorf("sandbox: ready timestamp missing or invalid")
 	}
+	pod, err := s.api.GetCore(ctx, "pods", digStr(obj, "metadata", "namespace"), digStr(obj, "metadata", "name"))
+	if err != nil {
+		return err
+	}
 	annPatch := map[string]any{AnnotationRunningSince: at}
+	if podUID := digStr(pod, "metadata", "uid"); podUID != "" {
+		annPatch[AnnotationPodUID] = podUID
+	}
 	patch := map[string]any{"metadata": map[string]any{"uid": uid, "resourceVersion": rv, "annotations": annPatch}}
 	if pending {
 		seconds, err := strconv.Atoi(digStr(obj, "metadata", "annotations", AnnotationRuntimeSeconds))
@@ -717,15 +724,51 @@ func exitedAt(obj, pod map[string]any) string {
 	return seen
 }
 
+// podInDoubt: the sandbox has not been Ready all the time since it started, so its pod can be another one by now.
+func podInDoubt(obj map[string]any) bool {
+	return digStr(obj, "metadata", "annotations", AnnotationPodUID) != "" &&
+		(!conditionTrue(obj, "Ready") || conditionTransition(obj, "Ready") != digStr(obj, "metadata", "annotations", AnnotationRunningSince))
+}
+
+// lostAt is when a sandbox lost the pod that held its files ("" while it has it): its machine is gone, and Kubernetes
+// removes that pod for good or the controller has made a new, empty one. That is the last time the sandbox was Ready,
+// or, with the new pod Ready, when that was made. A pod that goes with its sandbox, at a delete or within a minute of
+// its timeout, is no loss: the controller deletes the pod before the sandbox.
+func (s *Service) lostAt(obj, pod map[string]any) string {
+	same := digStr(pod, "metadata", "uid") == digStr(obj, "metadata", "annotations", AnnotationPodUID)
+	if same && dig(pod, "metadata", "deletionTimestamp") == nil || dig(obj, "metadata", "deletionTimestamp") != nil {
+		return ""
+	}
+	now := s.now().UTC()
+	if end, err := time.Parse(time.RFC3339, digStr(obj, "spec", "shutdownTime")); err != nil || end.Before(now.Add(time.Minute)) {
+		return ""
+	}
+	seen := conditionTransition(obj, "Ready")
+	if conditionTrue(obj, "Ready") {
+		seen = digStr(pod, "metadata", "creationTimestamp")
+	}
+	since, err := time.Parse(time.RFC3339, digStr(obj, "metadata", "annotations", AnnotationRunningSince))
+	if at, err2 := time.Parse(time.RFC3339, seen); err == nil && err2 == nil && !at.Before(since) && !at.After(now) {
+		return at.UTC().Format(time.RFC3339)
+	}
+	return now.Format(time.RFC3339)
+}
+
 // recordEnd writes once when and why a sandbox's pod ended, and moves the sandbox's removal up to endedKeep from now, so
 // a dead one does not hold the project's quota until its timeout. The controller would start a new pod once the failed
 // one is gone: the same patch suspends the sandbox, which removes the pod and starts none.
 func (s *Service) recordEnd(ctx context.Context, obj map[string]any) error {
 	ns, name, uid := digStr(obj, "metadata", "namespace"), digStr(obj, "metadata", "name"), digStr(obj, "metadata", "uid")
-	for try := 1; failedAt(obj) != "" && digStr(obj, "metadata", "annotations", AnnotationEndReason) == ""; try++ {
+	for try := 1; (failedAt(obj) != "" || podInDoubt(obj)) && digStr(obj, "metadata", "annotations", AnnotationEndReason) == ""; try++ {
 		pod, err := s.api.GetCore(ctx, "pods", ns, name)
 		if err != nil {
 			return err
+		}
+		var at, reason string
+		if failedAt(obj) != "" {
+			at, reason = exitedAt(obj, pod), failureReason(pod)
+		} else if at, reason = s.lostAt(obj, pod), endedMachine; at == "" {
+			return nil
 		}
 		spec := map[string]any{"operatingMode": "Suspended"}
 		remove := s.now().Add(endedKeep)
@@ -735,7 +778,7 @@ func (s *Service) recordEnd(ctx context.Context, obj map[string]any) error {
 		// Against the state just read: another replica may have recorded the end and the pod may be gone since.
 		now, err := s.api.MergePatchCR(ctx, CRGroup, CRVersion, CRPlural, ns, name, map[string]any{"spec": spec, "metadata": map[string]any{
 			"uid": uid, "resourceVersion": digStr(obj, "metadata", "resourceVersion"),
-			"annotations": map[string]any{AnnotationEndReason: failureReason(pod), AnnotationEndedAt: exitedAt(obj, pod)}}})
+			"annotations": map[string]any{AnnotationEndReason: reason, AnnotationEndedAt: at}}})
 		if err == nil { // the pod goes now, and with it the kubelet's own words
 			slog.Warn("sandbox: ended before its time", "namespace", ns, "sandbox", name, "reason", digStr(pod, "status", "reason"), "message", digStr(pod, "status", "message"))
 		} else if kamajik8s.Conflict(err) && try < patchTries {
@@ -1058,7 +1101,7 @@ func sandboxData(obj map[string]any) map[string]any {
 	status := StatusPending
 	runningSince := digStr(obj, "metadata", "annotations", AnnotationRunningSince)
 	if runningSince != "" {
-		// Started once: it stays billable while its pod exists, even through a container restart.
+		// Started once: it stays billable until its end, also while it is not Ready.
 		status = StatusRunning
 	} else if conditionTrue(obj, "Ready") && digStr(obj, "metadata", "annotations", AnnotationStartupPending) != "true" {
 		status = StatusRunning

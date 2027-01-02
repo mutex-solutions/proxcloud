@@ -1061,6 +1061,7 @@ func (s *Service) SavedSandbox(ctx context.Context, projectID, id string) (map[s
 	}
 	if ann, ok := keep["annotations"].(map[string]any); ok {
 		delete(ann, AnnotationRunningSince) // the resumed sandbox starts billing anew
+		delete(ann, AnnotationPodUID)
 	}
 	return map[string]any{"apiVersion": obj["apiVersion"], "kind": obj["kind"], "metadata": keep, "spec": obj["spec"]}, nil
 }
@@ -1131,9 +1132,12 @@ func (s *Service) ResumeSandbox(ctx context.Context, projectID string, saved map
 			c["args"] = []any{"--serve"}
 		}
 	}
-	// The snapshot image is private even when the sandbox started from a public one.
-	if ps, ok := dig(cr, "spec", "podTemplate", "spec").(map[string]any); ok && s.cfg.pullsFromRegistry(image) {
-		ps["imagePullSecrets"] = []any{map[string]any{"name": TemplatePullSecret}}
+	if ps, ok := dig(cr, "spec", "podTemplate", "spec").(map[string]any); ok {
+		neverRestart(ps)
+		// The snapshot image is private even when the sandbox started from a public one.
+		if s.cfg.pullsFromRegistry(image) {
+			ps["imagePullSecrets"] = []any{map[string]any{"name": TemplatePullSecret}}
+		}
 	}
 	if spec, ok := cr["spec"].(map[string]any); ok {
 		if digStr(cr, "metadata", "annotations", AnnotationStartupPending) == "true" {

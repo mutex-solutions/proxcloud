@@ -70,6 +70,7 @@
         }
       ],
       "enableServiceLinks": false,
+      "restartPolicy": "Never",
       "runtimeClassName": "gvisor",
       "terminationGracePeriodSeconds": 5,
       "volumes": [
@@ -159,6 +160,7 @@
       "nodeSelector": {
         "node-restriction.kubernetes.io/proxcloud-gpu": "nvidia-a6000"
       },
+      "restartPolicy": "Never",
       "runtimeClassName": "gvisor",
       "terminationGracePeriodSeconds": 5,
       "tolerations": [
@@ -227,6 +229,7 @@
         }
       ],
       "enableServiceLinks": false,
+      "restartPolicy": "Never",
       "runtimeClassName": "gvisor",
       "terminationGracePeriodSeconds": 5,
       "volumes": [

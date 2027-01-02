@@ -14,6 +14,10 @@ A sandbox can write up to **10 GiB**, in files and output together. The template
 
 A sandbox that writes more is stopped and its files are lost. The list then shows it as **Ended**, with the reason, for about 10 minutes, and charging stops at that moment. Start a new one; it cannot be restarted or extended. Through the E2B API the same sandbox answers **404** with the reason. Sandboxes that were already running when your operator installed this release keep running without the limit until they end.
 
+### When the machine restarts
+
+A sandbox is never restarted. If its machine restarts or fails, if its main process ends or if it runs out of memory, the sandbox ends and its files are lost. The list shows it as **Ended** with the reason, and charging stops at the time it stopped working. Start a new one, and keep results you need outside the sandbox.
+
 ### Outbound traffic
 
 **Outbound traffic** in the same dialog decides what the sandbox may reach:

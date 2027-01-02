@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -73,6 +74,12 @@ var errStartupLifetimeExpired = fmt.Errorf("sandbox lifetime expired during star
 // A failed start's sandbox is deleted before the answer, so no reason points at its logs.
 const exitedBeforeReady = "container exited before readiness; check the template's start and ready commands"
 
+// Of a sandbox that ran: the pod of one cannot tell a restart of its machine from the end of its main process.
+const (
+	endedProcess = "its main process ended, it ran out of memory or its machine restarted; its files are lost. Start a new one"
+	endedMachine = "its machine was lost or taken out of service; its files are lost. Start a new one"
+)
+
 // failureReason is why a failed pod ended, in public words. The kubelet's message for a pod over its own limit names an
 // ephemeral storage "limit"; the one for a machine short of disk does not.
 func failureReason(pod map[string]any) string {
@@ -80,7 +87,17 @@ func failureReason(pod map[string]any) string {
 	if digStr(pod, "status", "reason") == "Evicted" && strings.Contains(msg, "ephemeral") && strings.Contains(msg, "limit") {
 		return fmt.Sprintf("it wrote more than the %d GiB of disk a sandbox may use", DiskLimitGiB)
 	}
+	if mainExited(pod) {
+		return endedProcess
+	}
 	return "pod failed or was evicted; try again or contact support"
+}
+
+// mainExited: the main container ended by itself, and the kubelet gave the pod no reason of its own (an eviction).
+func mainExited(pod map[string]any) bool {
+	return digStr(pod, "status", "reason") == "" && slices.ContainsFunc(containerStatuses(pod, "containerStatuses"), func(cs map[string]any) bool {
+		return str(cs["name"]) == "main" && dig(cs, "state", "terminated") != nil
+	})
 }
 
 func startupProgress(pod map[string]any) StartupProgress {
@@ -94,7 +111,7 @@ func startupProgress(pod map[string]any) StartupProgress {
 	if digStr(pod, "metadata", "annotations", annotationAwaitsMachine) == "true" {
 		p.Reason = "no sandbox machine has room yet; one more was asked for and can take up to 45 minutes to open. Try again later"
 	}
-	if digStr(pod, "status", "phase") == "Failed" {
+	if digStr(pod, "status", "phase") == "Failed" && !mainExited(pod) { // an exit is told from the container below
 		return StartupProgress{"runtime", failureReason(pod), true}
 	}
 	if digStr(pod, "spec", "nodeName") == "" {
@@ -220,6 +237,7 @@ func armStartup(cr map[string]any, cfg Config, runtimeSeconds int, now time.Time
 		meta["annotations"] = ann
 	}
 	delete(ann, AnnotationRunningSince)
+	delete(ann, AnnotationPodUID)
 	delete(ann, AnnotationReadyCandidate)
 	delete(ann, AnnotationReadyCandidateUID)
 	delete(ann, AnnotationExecKill) // a sandbox started from a saved CR may land on a node with another runtime
